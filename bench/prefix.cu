@@ -6,6 +6,7 @@
 #include "startup.hpp"
 #include "round.cuh"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -183,7 +184,7 @@ struct Experts {
 struct Layer {
     enum class Kind { dense, delta, attention };
     Kind kind;
-    int attention_slot;
+    int state_slot;
     Weight read, norm, write, retain;
     Weight wq{}, wk{}, wv{}, gate{}, decay{}, beta{}, qconv{}, kconv{}, vconv{};
     Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
@@ -191,9 +192,12 @@ struct Layer {
 
     Layer(Weights& weights, int layer, bool fp8 = false, bool dense_fp8 = false) {
         const auto p = "layers." + std::to_string(layer) + ".";
-        bool dense = layer == 1 || layer == 3;
-        kind = dense ? Kind::dense : (layer == 5 || layer == 12) ? Kind::attention : Kind::delta;
-        attention_slot = layer == 12 ? 1 : 0;
+        const auto& pattern = weights.source.layer_pattern();
+        const char symbol = pattern.at(layer);
+        if (symbol == 'E') throw std::invalid_argument("MoE must follow a mixer");
+        const bool dense = symbol == '-';
+        kind = dense ? Kind::dense : symbol == '*' ? Kind::attention : Kind::delta;
+        state_slot = std::count(pattern.begin(), pattern.begin() + layer, symbol);
         const auto type = p + (dense ? "ffn" : "attention");
         const auto port = type + "_connection.";
         read = weights.load(port + "reader.read_logit", {streams});
@@ -381,9 +385,9 @@ struct Session {
     }
 
     void attention(const Layer& w) {
-        if (w.attention_slot < 0 || size_t(w.attention_slot) >= attention_cache.size())
+        if (w.state_slot < 0 || size_t(w.state_slot) >= attention_cache.size())
             throw std::runtime_error("invalid attention slot");
-        auto& kv = *attention_cache[w.attention_slot];
+        auto& kv = *attention_cache[w.state_slot];
         auto& keys = kv.keys;
         auto& values = kv.values;
         auto& position = kv.position;
@@ -411,7 +415,7 @@ struct Session {
         }
     }
 
-    void step(const Layer& w, int index) {
+    void step(const Layer& w) {
         if (wide) read_mix<double><<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
         else read_mix<<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
         if (w.kind == Layer::Kind::attention) {
@@ -427,7 +431,7 @@ struct Session {
                 scaled_project<double><<<width, 128>>>(w.down, w.oscale->data(), scratch.data(), hidden, update.data());
             } else linear(width, w.down, scratch.data(), hidden, update.data());
         } else {
-            mixer(w, index / 2);
+            mixer(w, w.state_slot);
         }
         if (wide) write_mix<double><<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
         else write_mix<<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
@@ -519,6 +523,25 @@ struct Shared {
     }
 };
 
+// An E consumes the preceding mixer's shortcut and post-mixer residual.
+// Dense stages have their own source index and no shortcut.
+struct Stage {
+    Layer layer;
+    std::unique_ptr<Router> router;
+    std::unique_ptr<Experts> moe;
+    std::unique_ptr<Shared> shared;
+
+    Stage(Weights& weights, int source, bool paired)
+        : layer(weights, source, true, true) {
+        if (!paired) return;
+        if (layer.kind == Layer::Kind::dense) throw std::invalid_argument("invalid MoE pairing");
+        router = std::make_unique<Router>(weights, source);
+        moe = std::make_unique<Experts>(weights, source);
+        moe->reporting = false;
+        shared = std::make_unique<Shared>(weights, true, source);
+    }
+};
+
 int parse(std::string_view s) {
     int id = 0;
     auto end = s.data() + s.size();
@@ -530,7 +553,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool block12 = argc > 1 && std::string_view(argv[1]) == "--block12";
+    const bool through = argc > 1 && std::string_view(argv[1]) == "--through-stage";
+    const bool block12 = through || (argc > 1 && std::string_view(argv[1]) == "--block12");
     const bool attention12 = block12 || (argc > 1 && std::string_view(argv[1]) == "--attention12");
     const bool delta11 = attention12 || (argc > 1 && std::string_view(argv[1]) == "--delta11");
     const bool block9 = delta11 || (argc > 1 && std::string_view(argv[1]) == "--block9");
@@ -547,9 +571,14 @@ int main(int argc, char** argv) try {
     const bool fp8 = block_fp8 || (argc > 1 && std::string_view(argv[1]) == "--shared-fp8");
     const bool with_block = fp8 || (argc > 1 && std::string_view(argv[1]) == "--block");
     startup::Options options;
-    const int root = dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
+    const int root = through ? 3 : dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+    const int last = through ? parse(argv[2]) : block12 ? 13 : attention12 ? 12 : delta11 ? 11 :
+                     block9 ? 10 : delta9 ? 9 : block7 ? 8 : delta7 ? 7 : with_block ? 6 :
+                     with_attention ? 5 : 4;
+    if (through && (last < 14 || last >= 72))
+        throw std::invalid_argument("expected a stage from 14 to 71");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -567,10 +596,8 @@ int main(int argc, char** argv) try {
         }
     }
     std::optional<kestrel::Lora> lora;
-    if (options.enabled) {
-        verify_metadata(argv[root]);
-        if (!options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
-    }
+    if (through || options.enabled) verify_metadata(argv[root]);
+    if (options.enabled && !options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
@@ -586,15 +613,20 @@ int main(int argc, char** argv) try {
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i, attention_fp8, dense_fp8);
-    // Pattern positions 5/6 form the attention+MoE block under layers.5.
-    // The next mixer starts at checkpoint layers.7; no layers.6 exists.
-    auto next_delta = delta7 ? std::make_unique<Layer>(weights, 7) : nullptr;
-    auto third_delta = delta9 ? std::make_unique<Layer>(weights, 9) : nullptr;
-    auto fourth_delta = delta11 ? std::make_unique<Layer>(weights, 11) : nullptr;
-    auto next_attention = attention12 ? std::make_unique<Layer>(weights, 12, true) : nullptr;
+    const auto& pattern = cp.layer_pattern();
+    if (size_t(last) >= pattern.size()) throw std::invalid_argument("stage exceeds layer pattern");
+    std::vector<Stage> tail;
+    for (int i = 7; i <= last; ++i) {
+        const bool paired = i < last && pattern[i + 1] == 'E';
+        tail.emplace_back(weights, i, paired);
+        if (paired) ++i;
+    }
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta11 ? 6 : delta9 ? 5 : delta7 ? 4 : 3, attention12 ? 2 : 1);
+    const auto end = pattern.begin() + last + 1;
+    const int slots = std::count(pattern.begin(), end, 'M');
+    const int kv_slots = std::count(pattern.begin(), end, '*');
+    Session s(capacity, fp8 || attention_fp8 || dense_fp8, slots, std::max(1, kv_slots));
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -606,18 +638,6 @@ int main(int argc, char** argv) try {
     auto router = with_route || with_experts || with_block ? std::make_unique<Router>(weights) : nullptr;
     auto moe = with_experts || with_block ? std::make_unique<Experts>(weights) : nullptr;
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
-    auto next_router = block7 ? std::make_unique<Router>(weights, 7) : nullptr;
-    auto next_moe = block7 ? std::make_unique<Experts>(weights, 7) : nullptr;
-    auto next_shared = block7 ? std::make_unique<Shared>(weights, true, 7) : nullptr;
-    auto third_router = block9 ? std::make_unique<Router>(weights, 9) : nullptr;
-    auto third_moe = block9 ? std::make_unique<Experts>(weights, 9) : nullptr;
-    auto third_shared = block9 ? std::make_unique<Shared>(weights, true, 9) : nullptr;
-    auto router12 = block12 ? std::make_unique<Router>(weights, 12) : nullptr;
-    auto moe12 = block12 ? std::make_unique<Experts>(weights, 12) : nullptr;
-    auto shared12 = block12 ? std::make_unique<Shared>(weights, true, 12) : nullptr;
-    if (moe12) moe12->reporting = false;
-    if (third_moe) third_moe->reporting = false;
-    if (next_moe) next_moe->reporting = false;
     if (with_block) moe->reporting = false;
     // Match the wide prefix's projection accumulators at the MoE boundaries.
     auto run_routed = [&](Router& r, Experts& e) {
@@ -647,46 +667,19 @@ int main(int argc, char** argv) try {
             if (with_block && i == 5) {
                 run_routed(*router, *moe);
             }
-            s.step(layers[i], i);
+            s.step(layers[i]);
             if (!router || with_block) s.trace();
         }
         if (with_block) {
             run_shared(*shared, *moe);
             s.trace();
-            if (next_delta) {
-                if (next_router) {
-                    run_routed(*next_router, *next_moe);
-                }
-                s.step(*next_delta, 7); // fourth independent DeltaProduct state
+            for (auto& stage : tail) {
+                if (stage.router) run_routed(*stage.router, *stage.moe);
+                s.step(stage.layer);
                 s.trace();
-                if (next_shared) {
-                    run_shared(*next_shared, *next_moe);
+                if (stage.shared) {
+                    run_shared(*stage.shared, *stage.moe);
                     s.trace();
-                    if (third_delta) {
-                        if (third_router) {
-                            run_routed(*third_router, *third_moe);
-                        }
-                        s.step(*third_delta, 9); // source 9 maps to DeltaProduct slot 4
-                        s.trace();
-                        if (third_shared) {
-                            run_shared(*third_shared, *third_moe);
-                            s.trace();
-                            if (fourth_delta) {
-                                s.step(*fourth_delta, 11); // slot 5; no FFN follows this mixer
-                                s.trace();
-                                if (next_attention) {
-                                    // Stage 13 routes on the shortcut before attention 12.
-                                    if (router12) run_routed(*router12, *moe12);
-                                    s.step(*next_attention, 12);
-                                    s.trace();
-                                    if (shared12) {
-                                        run_shared(*shared12, *moe12);
-                                        s.trace();
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         } else {

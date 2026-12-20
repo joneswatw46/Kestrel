@@ -34,11 +34,13 @@ class Checkpoint {
 public:
     explicit Checkpoint(std::filesystem::path root);
     const auto& tensors() const { return tensors_; }
+    const std::string& layer_pattern() const { return pattern_; }
     const Tensor& at(const std::string& name) const;
     Bytes read(const std::string& name) const;
 
 private:
     std::filesystem::path root_;
+    std::string pattern_;
     std::map<std::string, Tensor> tensors_;
 };
 
