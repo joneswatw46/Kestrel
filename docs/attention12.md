@@ -1,5 +1,15 @@
 # 第 12 組 attention 與 FP8 邊界調查
 
+## 既存 PyTorch runtime 與官方 Householder 展開
+
+本段計畫與設計自審：前輪僅查系統 Python 及 NumPy venv，不能推定整機缺少 PyTorch。本輪有界查找既存環境，選 `/home/msz/muse-1219/bf/bin/python`，原四鎖與隔離入口不變。新增 `tests/gdp_layout.py`，先檢查固定官方 GDP 全檔 digest，再僅擷取 `_expand_householder_updates`，以真實 CPU／SM120 tensor 執行。獨立 Python 索引 oracle 驗 token→Householder→head 排列、只有首步衰減及末步 query、dtype、strided 輸入、重播及輸入不變；同長錯序、query 提早及每步衰減反例須可辨。固定 24 heads、128 維、1/7 tokens、1/3 updates、FP32/BF16 與連續／非連續輸入。不載入模型、不執行投影或遞迴，通過僅能建立後續最小官方算子對照的 runtime 與資料排列基線。
+
+重播：`python -B tests/gdp_layout.py /path/to/pinned/gdp.py`，須已有可執行的 SM120 PyTorch。沿用 Basalt 算子與狀態分離、TensorFold 同長不代表同內容、Hyperflare 有界載入的驗證觀念；本段不改 CUDA、FP64 oracle、原門檻或 AC-013 的失敗結果。
+
+2026-12-21 原四鎖隔離 `basalt-_vjkwepn` build/test=0/0（build 只準備腳本和來源，無 CUDA 編譯）：既存環境為 PyTorch `2.15.0+cu132`、CUDA `13.2`，實際裝置 capability `[12,0]`。32 組、2,371,584 個值均逐項完全相等，48 個錯誤反例可辨，重播相同且輸入未改；digest 錯配另以 exit 1 拒絕。這已證明可用 runtime 存在並實際執行固定官方 helper，排除「必須先安裝 PyTorch 才能建立最小對照」這個前置假設。沒有載入完整 vLLM，resolved quant_config、convolve cache dtype、融合選擇及 GDP 遞迴仍未執行。
+
+五類證據與 manifest 完整，scratch removed；report SHA-256 `e43386ea030b3312bee413e2a56d6e0dfb7787cd2c115e926f1b3f4d473da307`。本機 CTest 4/4、Python AST 與 diff 檢查通過。測後無相關測試程序及四鎖持有者，顯存 17 MiB、31°C、300 W；Basalt inactive/Restart=no，對應服務 inactive/disabled/Restart=no。原累積 4,430/9,216 失敗未重跑，AC-013 維持 failed、TASK-005 未驗收、PR #25 保持草稿。下一段重用此 runtime，固定官方 causal-convolution／GDP recurrent 實作與依賴，先執行最小獨立算子，再判定投影及 cache 邊界；helper 排列通過不構成數值修復。
+
 ## 固定版官方 dispatch 分支核對
 
 本段計畫及設計自審：接續上一輪 dtype 未定事項，用 `tests/gdp_dispatch.py` 對官方 `16916ca8`、SHA-256 `9ebe8e459f49a91a97efcae263511f48df8dcc3a25cf14b0d84a7f399059f3b9` 的 GDP 原檔先核對 digest，再以 AST 擷取融合選擇方法及 BF16 helper 准入算式執行。只提供合成 metadata／platform 介面，不載入或仿造 GPU 算子。獨立允許集合對照 prefill、decode、spec mismatch、piecewise graph、LoRA、batch invariant、kernel width、Cake 支援及 logits 上限；另涵蓋 SM90、SM100、SM103、SM120、helper 可用性、dtype 與 hidden alignment。來源 digest 不符須拒絕。沿用三引擎的算子與狀態分離驗證觀念，不從單一 selector 通過推定官方運算已通過。
