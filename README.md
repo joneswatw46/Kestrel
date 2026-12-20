@@ -36,6 +36,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [Tekken v15 分詞與單輪對話](docs/text-chat.md)以官方 tokenizer 核對 UTF-8 切分、合併順位和預設設定，從文字輸入接到 SM120 固定長度生成。
 - [無圖文字基線](docs/text-baseline.md)量測含分詞及模板的冷暖首個 ID、主機記憶體與顯存，另核對視覺張量定位和對話取消後的完整重播。
 - [P0 Vision 圖文資料流與顯存預算](docs/vision.md)已核對選用的有界 RGB8／RGBA8 PNG 解碼、像素、單輪圖文模板、逐圖 patch 座標和佔位。尚未接入圖文推論。
+- [動態視覺權重](docs/vision.md#3-dynamic-vision)已在 SM120 載入與消費測試中核對整組回讀、兩路共用、取消排空和文字生成中的預算拒絕與重載。MTP 尚未執行。
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)
 
@@ -59,4 +60,4 @@ CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原
 
 [文字逐層驗證](docs/text-prefix.md)可透過固定 token 在 SM120 上核對前五個子層的 embedding、三路殘差、DeltaProduct 和 dense FFN，並分別驗證第 5 層的短上下文 attention、MoE 路由及[所選 MXFP4 專家運算](docs/moe-routed.md)。[第 5 層整合](docs/moe-block.md)另驗共享專家及兩分支殘差寫回的 BF16／FP32 參考路徑；全模型、官方 FP8 算術及端到端生成仍待驗證。
 
-Vision 列入 P0 第一批 Nano 95B。單路短文字已驗收，接續前處理、原生 CUDA Vision Encoder、圖文投影和按需載入與釋放。單圖、多圖、多輪、連續多圖工具呼叫 24/24、圖文混載後的文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。
+Vision 列入 P0 第一批 Nano 95B。單路短文字、主機端前處理與動態視覺權重已有實測，接續原生 CUDA Vision Encoder、圖文投影和共用 prefill。單圖、多圖、多輪、連續多圖工具呼叫 24/24、圖文混載後的文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。

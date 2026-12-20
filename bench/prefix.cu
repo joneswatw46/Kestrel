@@ -24,6 +24,10 @@
 #include <system_error>
 #include <unistd.h>
 
+#ifdef KESTREL_TEST_VISION
+void test_vision_between_tokens(const kestrel::Checkpoint&, int);
+#endif
+
 namespace {
 using namespace text;
 using device::check;
@@ -841,6 +845,9 @@ void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {
                         cancelled = true;
                         break;
                     }
+#ifdef KESTREL_TEST_VISION
+                    test_vision_between_tokens(cp, n);
+#endif
                 }
                 if (!advance_request(id, i)) break;
             }
