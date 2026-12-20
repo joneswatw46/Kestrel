@@ -3,17 +3,22 @@
 
 #include <algorithm>
 #include <iostream>
+#include <string_view>
 
 int main(int argc, char** argv) try {
     using device::check;
-    if (argc != 2) throw std::invalid_argument("usage: kestrel-patch-test CHECKPOINT");
+    const bool pre = argc == 3 && std::string_view(argv[1]) == "--pre";
+    if (argc != 2 && !pre)
+        throw std::invalid_argument("usage: kestrel-patch-test [--pre] CHECKPOINT");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
-    kestrel::Checkpoint cp(argv[1]);
+    kestrel::Checkpoint cp(argv[pre ? 2 : 1]);
     const auto& filter = cp.at("vision_encoder.patch_conv.weight");
     if (filter.dtype != "BF16" || filter.shape != std::vector<std::uint64_t>{2048, 3, 14, 14})
         throw std::runtime_error("unexpected patch convolution");
+    if (pre && cp.at("vision_encoder.ln_pre.weight").shape != std::vector<std::uint64_t>{2048})
+        throw std::runtime_error("unexpected pre-norm scale");
     int count;
     if (!(std::cin >> count) || count < 1 || count > 8) return 2;
     std::vector<kestrel::ImagePixels> batch;
@@ -38,13 +43,22 @@ int main(int argc, char** argv) try {
             const int w = image.layout.width, h = image.layout.height;
             check(cudaMemcpy(input.ptr, image.chw.data(), image.chw.size() * sizeof(float),
                              cudaMemcpyHostToDevice));
-            vision::patch_conv(views, reinterpret_cast<float*>(input.ptr), w, h,
-                               reinterpret_cast<float*>(output.ptr), nullptr);
-            std::vector<float> features((w / 14) * (h / 14) * 2048);
-            check(cudaMemcpy(features.data(), output.ptr, features.size() * sizeof(float),
-                             cudaMemcpyDeviceToHost));
-            std::cout.write(reinterpret_cast<const char*>(features.data()),
-                            features.size() * sizeof(float));
+            auto* values = reinterpret_cast<float*>(output.ptr);
+            const int patches = (w / 14) * (h / 14);
+            std::vector<float> features(patches * 2048);
+            auto trace = [&] {
+                check(cudaMemcpy(features.data(), output.ptr, features.size() * sizeof(float),
+                                 cudaMemcpyDeviceToHost));
+                std::cout.write(reinterpret_cast<const char*>(features.data()),
+                                features.size() * sizeof(float));
+            };
+            vision::patch_conv(views, reinterpret_cast<float*>(input.ptr), w, h, values, nullptr,
+                               pre ? vision::PatchPrecision::bf16 : vision::PatchPrecision::reference);
+            trace();
+            if (pre) {
+                vision::patch_pre_norm(views, values, patches, nullptr);
+                trace();
+            }
         }
     });
     std::cout.flush();

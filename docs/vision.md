@@ -198,6 +198,26 @@ python -B tests/vision_patch.py build/gpu/kestrel-patch-test build/gpu/kestrel-p
 
 2026-12-21，`basalt-86gmym6f` 0/0，RTX PRO 5000 72GB、300 W、CUDA 13.2，`cuobjdump` 確認 sm_120.cubin。8 圖共 12,352 個 patch，25,296,896 個值的最大絕對差 2.13243794e-7，最大相對差 5.95664398e-8，無非有限值。兩種錯誤排列都可分辨，另拒絕四個非法輸入。原載入與取消、A/B/A 文字存續、96 位置及重置、圖文前處理與 Linux CTest 9/9 通過。94 份輸入、配方及五類證據已核對，報告 SHA-256 為 `b9764c386e83111cfda23e432abf9fbbed8bc85576abf27f1dc4c137052ca864`。本輪未執行前置正規化、位置編碼、Transformer 或圖文生成。
 
+### TASK-008 BF16 投影與前置正規化
+
+前節的 Python 命令會再以 `--pre` 送入同一批像素。先將 FP32 像素捨入到 BF16，投影沿用 FP64 歸約，再轉 FP32、捨入 BF16。第二個觀測點依固定版 [Pixtral 的 ln_pre](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1188) 和 [RMSNorm 運算次序](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/ir/ops/layernorm.py#L8-L19)逐 patch 計算。ε = 1e-5，歸一化後先轉 BF16 再乘原始 BF16 權重，乘積也轉 BF16。兩個觀測點都展寬成 FP32 供回讀。
+
+這裡固定平方和為 FP64 歸約，均值轉 FP32，開根及倒數分兩次 FP32 捨入。CPU 只用原始像素及第三片 BF16 權重產生兩個參考結果，重用已驗過的最近偶數捨入。要求有限、逐位相符，並保留前節原有高精度門檻。此測法驗證所選累加方式和精度邊界，未在上游框架執行或驗證其原生 GEMM、RMSNorm 核心的歸約次序。
+
+以八圖的 25,296,896 個輸出為分母，改變單一條件的獨立 CPU 對照如下。差異數包含重播，僅表示數值有變，不能據此推論文字答案一定改變。
+
+| 對照 | 不同值數量 |
+| --- | ---: |
+| 對照 FP32 像素，僅將輸入捨入 BF16，兩邊都比較未捨入的投影 | 25,296,896 |
+| 固定 BF16 像素，將投影輸出也捨入 BF16 | 25,296,888 |
+| 固定 BF16 輸出，只省略輸入捨入 | 6,920,700 |
+| 固定投影，將 ln_pre 的 ε 改為 1e-6 | 214,442 |
+| 固定投影與 ε，省略乘權重前的 BF16 捨入 | 6,547,041 |
+
+其中省略輸入捨入的最大絕對差為 0.03125。只檢查卷積輸出格式會漏掉這個差異。
+
+2026-12-21，RTX PRO 5000 72GB、300 W、CUDA 13.2，`basalt-p9a2uu3i` 0/0。BF16 投影和 ln_pre 各 25,296,896 個值逐位相符，兩者最大絕對和相對差皆為零，無非有限值。前節原高精度誤差不變。原動態載入、A/B/A 文字存續、96 位置和重置、圖文前處理及 Linux CTest 9/9 通過。94 份輸入、配方及五類證據已核實。報告 SHA-256 為 `b6e6bb26e3d630c529ad81d5516d9f321ae4fd48e64c327d869c4f9f1e8a0a99`。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。

@@ -8,6 +8,7 @@ import subprocess
 import numpy as np
 
 from image_pixels import compute
+from mixer_projection_dtype import bf16
 from prefix import unpack
 
 
@@ -31,18 +32,33 @@ def rgb(w, h):
     return bytes(data)
 
 
-def reference_filters(root):
+def reference_tensor(root, name, shape):
     path = root / 'consolidated-00003-of-00004.safetensors'
     with path.open('rb') as f:
         size = int.from_bytes(f.read(8), 'little')
-        t = json.loads(f.read(size))['vision_encoder.patch_conv.weight']
-    assert t['dtype'] == 'BF16' and t['shape'] == [2048, 3, 14, 14]
-    view = np.memmap(path, '<u2', 'r', 8 + size + t['data_offsets'][0], (2048, 588))
+        t = json.loads(f.read(size))['vision_encoder.' + name + '.weight']
+    assert t['dtype'] == 'BF16' and t['shape'] == list(shape)
+    view = np.memmap(path, '<u2', 'r', 8 + size + t['data_offsets'][0], shape)
     return unpack(view)
 
 
+def normalized(projected, scale, epsilon, before=True):
+    mean = (projected * projected).mean(axis=-1, keepdims=True).astype('<f4')
+    inv = np.float32(1) / np.sqrt(mean + np.float32(epsilon))
+    unit = projected.astype('<f4') * inv
+    return bf16((bf16(unit) if before else unit) * scale)
+
+
+def exact(actual, expected, label, begin):
+    bad = ~np.isfinite(actual) | (actual.view('<u4') != expected.astype('<f4').view('<u4'))
+    if bad.any():
+        r, c = np.argwhere(bad)[0]
+        raise AssertionError((label, begin + r, c, actual[r, c], expected[r, c]))
+
+
 def audit(exe, pixels, root):
-    weights = reference_filters(root)
+    weights = reference_tensor(root, 'patch_conv', (2048, 3, 14, 14)).reshape(2048, 588)
+    scale = reference_tensor(root, 'ln_pre', (2048,))
     order = [*FIXTURES, (57, 123), (123, 57), (1, 1)]
     request = f'{len(order)}\n'.encode() + b''.join(
         f'{w} {h}\n'.encode() + rgb(w, h) for w, h in order)
@@ -50,8 +66,12 @@ def audit(exe, pixels, root):
         p = subprocess.run([exe, root], input=bad, capture_output=True)
         assert p.returncode == 2 and not p.stdout
     raw = subprocess.check_output([exe, root], input=request)
+    staged = subprocess.check_output([exe, '--pre', root], input=request)
+    assert len(staged) == 2 * len(raw)
     cursor = total = 0
     worst = relative = 0.
+    changed = {'input': 0, 'output': 0, 'output_only': 0, 'epsilon': 0, 'order': 0}
+    max_shift = 0.
     seen = {}
     for w, h in order:
         # Isolate the convolution from resize error. The host pixels have
@@ -61,6 +81,7 @@ def audit(exe, pixels, root):
         tiles = chw.transpose(1, 3, 0, 2, 4).reshape(-1, 588).astype(np.float64)
         size = len(tiles) * 2048 * 4
         actual = np.frombuffer(raw, '<f4', len(tiles) * 2048, cursor).reshape(-1, 2048)
+        pair = np.frombuffer(staged, '<f4', len(tiles) * 4096, 2 * cursor).reshape(2, -1, 2048)
         cursor += size
         total += len(tiles)
         if (w, h) == (28, 28):
@@ -78,12 +99,30 @@ def audit(exe, pixels, root):
                 raise AssertionError((w, h, begin + r, c, part[r, c], ref[r, c]))
             worst = max(worst, float(diff.max()))
             relative = max(relative, float((diff / np.maximum(np.abs(ref), 1e-8)).max()))
+            # Both traces derive from host pixels and raw filters. Do not
+            # feed GPU output into the RMSNorm oracle.
+            input_rounded = bf16(tiles[begin:begin+256]) @ weights.T
+            projected = bf16(input_rounded)
+            norm = normalized(projected, scale, 1e-5)
+            exact(pair[0, begin:begin+256], projected, (w, h, 'projection'), begin)
+            exact(pair[1, begin:begin+256], norm, (w, h, 'ln_pre'), begin)
+            changed['input'] += np.count_nonzero(input_rounded != ref)
+            changed['output'] += np.count_nonzero(projected != input_rounded)
+            changed['output_only'] += np.count_nonzero(bf16(ref) != projected)
+            changed['epsilon'] += np.count_nonzero(normalized(projected, scale, 1e-6) != norm)
+            changed['order'] += np.count_nonzero(normalized(projected, scale, 1e-5, False) != norm)
+            max_shift = max(max_shift, float(np.abs(bf16(ref) - projected).max()))
         if (w, h) in seen:
-            assert seen[w, h].tobytes() == actual.tobytes()
-        seen[w, h] = actual
+            old, old_pair = seen[w, h]
+            assert old.tobytes() == actual.tobytes()
+            assert old_pair.tobytes() == pair.tobytes()
+        seen[w, h] = actual, pair
     assert cursor == len(raw)
-    assert seen[123, 57].shape == seen[57, 123].shape == (60, 2048)
-    assert not np.array_equal(seen[123, 57], seen[57, 123])
+    assert seen[123, 57][0].shape == seen[57, 123][0].shape == (60, 2048)
+    assert not np.array_equal(seen[123, 57][0], seen[57, 123][0])
+    print('rounding', changed, 'output_only_max_abs', max_shift, flush=True)
+    assert all(changed.values())
+    print(f'PASS bf16 projected={total*2048} ln_pre={total*2048} bitwise nonfinite=0')
     print(f'PASS patch images={len(order)} patches={total} values={total*2048} '
           f'max_abs={worst:.9g} max_rel={relative:.9g} nonfinite=0 rejected=4 controls=2')
 
