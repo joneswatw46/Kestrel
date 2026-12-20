@@ -140,24 +140,27 @@ __global__ void gate_norm(float* y, const float* gate, Weight norm) {
 }
 // Before top-k pruning starts, all keys in [0, count) participate.
 // Each block computes one query head against the same KV head.
+template<class T = float>
 __global__ void attend(const float* query, const float* keys, const float* values,
                        int count, float* result) {
-    __shared__ float scores[top_k];
+    __shared__ T scores[top_k];
     const int h = blockIdx.x;
     const int i = threadIdx.x;
     const float* q = query + h * head_dim;
-    float maximum = -CUDART_INF_F;
+    T maximum = -CUDART_INF_F;
     for (int t = 0; t < count; ++t) {
         const float* k = keys + t * head_dim;
-        float dot = sum(q[i] * k[i] + q[i + 128] * k[i + 128]);
-        float score = dot * rsqrtf(float(head_dim));
+        T dot = sum(T(q[i]) * T(k[i]) + T(q[i + 128]) * T(k[i + 128]));
+        T score = dot * rsqrtf(float(head_dim));
         if (i == 0) scores[t] = score;
-        maximum = fmaxf(maximum, score);
+        maximum = maximum > score ? maximum : score;
     }
     __syncthreads();
-    float total = 0.f, lo = 0.f, hi = 0.f;
+    T total = 0, lo = 0, hi = 0;
     for (int t = 0; t < count; ++t) {
-        float weight = expf(scores[t] - maximum);
+        T weight;
+        if constexpr (std::is_same_v<T, float>) weight = expf(scores[t] - maximum);
+        else weight = exp(scores[t] - maximum);
         const float* v = values + t * head_dim;
         lo += weight * v[i];
         hi += weight * v[i + 128];
