@@ -4,6 +4,7 @@
 #include "moe.cuh"
 #include "plan.hpp"
 #include "startup.hpp"
+#include "round.cuh"
 
 #include <charconv>
 #include <cmath>
@@ -246,8 +247,15 @@ struct Session {
     Floats keys, values;
     int position = 0;
 
-    explicit Session(int capacity)
-        : keys(capacity * head_dim), values(capacity * head_dim) {}
+    bool wide;
+    explicit Session(int capacity, bool wide)
+        : keys(capacity * head_dim), values(capacity * head_dim), wide(wide) {}
+
+    // Avoid magnifying upstream reduction error at an E4M3 midpoint in the shared oracle.
+    void linear(int rows, Weight w, const float* x, int cols, float* y) {
+        if (wide) project<double><<<rows, 128>>>(w, x, cols, y);
+        else project<float><<<rows, 128>>>(w, x, cols, y);
+    }
 
     void reset() {
         // Previous KV entries become unreachable. Each position is overwritten
@@ -260,45 +268,47 @@ struct Session {
         float* state = cache.data() + slot * state_size;
         float* history = state + out * key;
         float* qkv = scratch.data();
-        project<<<qdim, 128>>>(w.wq, input.data(), width, qkv);
+        linear(qdim, w.wq, input.data(), width, qkv);
         if (slot == 0 && adapter) adapter->apply(input.data(), qkv);
-        project<<<kdim, 128>>>(w.wk, input.data(), width, qkv + qdim);
-        project<<<vdim, 128>>>(w.wv, input.data(), width, qkv + qdim + kdim);
-        project<<<out, 128>>>(w.gate, input.data(), width, gates.data());
-        project<<<heads, 128>>>(w.decay, input.data(), width, ab.data());
-        project<<<heads * steps, 128>>>(w.beta, input.data(), width, ab.data() + heads);
+        linear(kdim, w.wk, input.data(), width, qkv + qdim);
+        linear(vdim, w.wv, input.data(), width, qkv + qdim + kdim);
+        linear(out, w.gate, input.data(), width, gates.data());
+        linear(heads, w.decay, input.data(), width, ab.data());
+        linear(heads * steps, w.beta, input.data(), width, ab.data() + heads);
         convolve<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true);
         convolve<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim, kdim, true);
         convolve<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
                                       history + 3 * (qdim + kdim), vdim, false);
         delta<<<out, 128>>>(qkv, ab.data(), w.log_a, w.bias, state, mixed.data());
         gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm);
-        project<<<width, 128>>>(w.wo, mixed.data(), out, update.data());
+        linear(width, w.wo, mixed.data(), out, update.data());
     }
 
     void attention(const Layer& w) {
         float* q = scratch.data();
         float* context = q + query_width;
-        project<<<query_width, 128>>>(w.wq, input.data(), width, q);
-        project<<<head_dim, 128>>>(w.wk, input.data(), width, keys.data() + position * head_dim);
-        project<<<head_dim, 128>>>(w.wv, input.data(), width, values.data() + position * head_dim);
+        linear(query_width, w.wq, input.data(), width, q);
+        linear(head_dim, w.wk, input.data(), width, keys.data() + position * head_dim);
+        linear(head_dim, w.wv, input.data(), width, values.data() + position * head_dim);
         ++position;
         attend<<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
-        project<<<width, 128>>>(w.wo, context, query_width, update.data());
+        linear(width, w.wo, context, query_width, update.data());
     }
 
     void step(const Layer& w, int index) {
-        read_mix<<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
+        if (wide) read_mix<double><<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
+        else read_mix<<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
         if (index == 5) {
             attention(w);
         } else if (w.up) {
-            project<<<hidden, 128>>>(w.up, input.data(), width, scratch.data());
+            linear(hidden, w.up, input.data(), width, scratch.data());
             activation<<<hidden / 128, 128>>>(scratch.data());
-            project<<<width, 128>>>(w.down, scratch.data(), hidden, update.data());
+            linear(width, w.down, scratch.data(), hidden, update.data());
         } else {
             mixer(w, index / 2);
         }
-        write_mix<<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
+        if (wide) write_mix<double><<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
+        else write_mix<<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
         check(cudaGetLastError());
     }
 
@@ -311,21 +321,72 @@ struct Session {
     }
 };
 
+// Reference GEMV. Round each BF16 weight using its source scale, accumulate in FP32.
+__global__ void scaled_project(Weight w, const float* scale, const float* x, int cols, float* y) {
+    int row = blockIdx.x;
+    float dot = 0;
+    for (int i = threadIdx.x; i < cols; i += 128) {
+        int at = row * cols + i;
+        float s = scale[at / 32];
+        dot += (e4m3(bf(w, at) / s) * s) * x[i];
+    }
+    float result = sum(dot);
+    if (threadIdx.x == 0) y[row] = result;
+}
+
 struct Shared {
     Weight read, norm, up, down, write, retain;
-    explicit Shared(Weights& w) {
+    std::unique_ptr<Floats> up_scale, down_scale;
+    static std::unique_ptr<Floats> scales(Weights& w, const std::string& name) {
+        const auto& t = w.source.at(name);
+        auto raw = w.source.read(t.scale);
+        if (raw.size() != width * expert_hidden / 32 * sizeof(float))
+            throw std::runtime_error("invalid FP8 scale count");
+        for (size_t i = 0; i < raw.size(); i += sizeof(float)) {
+            float s;
+            std::memcpy(&s, raw.data() + i, sizeof(s));
+            int e;
+            if (!std::isfinite(s) || std::frexp(s, &e) != .5f)
+                throw std::runtime_error("invalid FP8 scale value");
+        }
+        auto result = std::make_unique<Floats>(raw.size() / sizeof(float));
+        check(cudaMemcpy(result->ptr, raw.data(), raw.size(), cudaMemcpyHostToDevice));
+        return result;
+    }
+    explicit Shared(Weights& w, bool fp8) {
         read = w.load("layers.5.ffn_connection.reader.read_logit", {streams});
         norm = w.load("layers.5.ffn_norm.weight", {width});
         up = w.load("layers.5.shared_experts.w1.weight", {expert_hidden, width});
         down = w.load("layers.5.shared_experts.w2.weight", {width, expert_hidden});
+        if (fp8) {
+            up_scale = scales(w, "layers.5.shared_experts.w1.weight");
+            down_scale = scales(w, "layers.5.shared_experts.w2.weight");
+        }
         write = w.load("layers.5.ffn_connection.writer.write_logit", {streams});
         retain = w.load("layers.5.ffn_connection.writer.discount.retention_logit", {streams});
     }
+    static void apply(Weight w, Floats* scale, float* input, int cols, int rows, float* output) {
+        if (!scale) {
+            project<<<rows, 128>>>(w, input, cols, output);
+            return;
+        }
+        // Each thread owns its entire group, so the scratch input can be reused in place.
+        dynamic_round<<<(cols / 32 + 127) / 128, 128>>>(input, nullptr, input, cols / 32);
+        scaled_project<<<rows, 128>>>(w, scale->data(), input, cols, output);
+    }
     void step(Session& s, Experts& routed) {
-        read_mix<<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
-        project<<<expert_hidden, 128>>>(up, s.input.data(), width, s.scratch.data());
+        if (up_scale) read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
+        else read_mix<<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
+        apply(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
         expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
-        project<<<width, 128>>>(down, s.scratch.data(), expert_hidden, s.update.data());
+        apply(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
+        if (down_scale) {
+            float row[width];
+            check(cudaMemcpy(row, s.update.ptr, sizeof(row), cudaMemcpyDeviceToHost));
+            for (float x : row)
+                if (!std::isfinite(x)) throw std::runtime_error("nonfinite shared output");
+            std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
+        }
         add_routed<<<width / 128, 128>>>(s.update.data(), routed.result.data());
         write_mix<<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
         check(cudaGetLastError());
@@ -346,11 +407,12 @@ int main(int argc, char** argv) try {
     const bool with_attention = argc > 1 && std::string_view(argv[1]) == "--attention";
     const bool with_route = argc > 1 && std::string_view(argv[1]) == "--route";
     const bool with_experts = argc > 1 && std::string_view(argv[1]) == "--experts";
-    const bool with_block = argc > 1 && std::string_view(argv[1]) == "--block";
+    const bool fp8 = argc > 1 && std::string_view(argv[1]) == "--shared-fp8";
+    const bool with_block = fp8 || (argc > 1 && std::string_view(argv[1]) == "--block");
     startup::Options options;
     const int root = with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts|--block | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts|--block|--shared-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -389,7 +451,7 @@ int main(int argc, char** argv) try {
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i);
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity);
+    Session s(capacity, fp8);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -400,7 +462,7 @@ int main(int argc, char** argv) try {
     }
     auto router = with_route || with_experts || with_block ? std::make_unique<Router>(weights) : nullptr;
     auto moe = with_experts || with_block ? std::make_unique<Experts>(weights) : nullptr;
-    auto shared = with_block ? std::make_unique<Shared>(weights) : nullptr;
+    auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
     if (with_block) moe->reporting = false;
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);

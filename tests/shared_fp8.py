@@ -15,9 +15,7 @@ def activation(x):
     return dynamic(x.astype(np.float32).reshape(-1, 32))[1].reshape(x.shape).astype(np.float64)
 
 
-def audit(checkpoint):
-    root = Path(checkpoint)
-    w, data = tensors(root), index(root)
+def projections(data):
     def bf(name):
         return unpack(load(data, 'layers.5.' + name))
     raw = [bf(f'shared_experts.{p}.weight') for p in ('w1', 'w2')]
@@ -30,6 +28,13 @@ def audit(checkpoint):
         z = weights[0] @ (activation(x) if rounding else x)
         z = (np.maximum(16 * np.tanh(z / 16), 0)**2).astype(np.float32).astype(np.float64)
         return weights[1] @ (activation(z) if rounding else z)
+    return shared, raw, quant
+
+
+def audit(checkpoint):
+    root = Path(checkpoint)
+    w, data = tensors(root), index(root)
+    shared, raw, quant = projections(data)
     controls, maximum, count = np.zeros(3, dtype=int), np.zeros(3), 0
     for seq in ([1,42,42,1001,262143,0,17], [0,42], [137,8191,65537]):
         for state in np.stack(list(reference(w, seq, 6))).reshape(len(seq), 7, 3, 3072):

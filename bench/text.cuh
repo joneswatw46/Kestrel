@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 #include <math_constants.h>
 #include <cstdint>
+#include <type_traits>
 
 // Single-token reference kernels for the fixed 8b1fcd46 text geometry.
 namespace text {
@@ -18,8 +19,9 @@ __device__ float bf(Weight w, int i) { return __uint_as_float(unsigned(w[i]) << 
 __device__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
 
 // All callers use exactly 128 lanes, including lanes with a zero contribution.
-__device__ float sum(float x) {
-    __shared__ float partial[128];
+template<class T>
+__device__ T sum(T x) {
+    __shared__ T partial[128];
     int i = threadIdx.x;
     partial[i] = x;
     __syncthreads();
@@ -27,7 +29,7 @@ __device__ float sum(float x) {
         if (i < stride) partial[i] += partial[i + stride];
         __syncthreads();
     }
-    float result = partial[0];
+    T result = partial[0];
     __syncthreads();
     return result;
 }
@@ -37,33 +39,51 @@ __global__ void embed(Weight table, int token, float* residual) {
     if (i < width * streams) residual[i] = bf(table, token * width + i % width);
 }
 
+template<class Acc = float>
 __global__ void read_mix(const float* residual, Weight gates, Weight norm, float* x) {
-    float ss = 0;
+    Acc* mixed;
+    if constexpr (std::is_same_v<Acc, double>) {
+        __shared__ double extended[width];
+        mixed = extended;
+    } else mixed = x;
+    Acc ss = 0;
     for (int i = threadIdx.x; i < width; i += 128) {
-        float v = 0;
-        for (int s = 0; s < streams; ++s)
-            v += residual[s * width + i] * sigmoid(bf(gates, s));
-        x[i] = v;
+        Acc v = 0;
+        for (int s = 0; s < streams; ++s) {
+            Acc gate = bf(gates, s);
+            if constexpr (std::is_same_v<Acc, double>) gate = 1. / (1. + exp(-gate));
+            else gate = sigmoid(gate);
+            v += residual[s * width + i] * gate;
+        }
+        mixed[i] = v;
         ss += v * v;
     }
-    float scale = rsqrtf(sum(ss) / width + 1e-6f);
-    for (int i = threadIdx.x; i < width; i += 128) x[i] *= scale * bf(norm, i);
+    Acc scale;
+    if constexpr (std::is_same_v<Acc, double>) scale = 1. / sqrt(sum(ss) / width + 1e-6);
+    else scale = rsqrtf(sum(ss) / width + 1e-6f);
+    for (int i = threadIdx.x; i < width; i += 128) x[i] = mixed[i] * (scale * bf(norm, i));
 }
 
+template<class Acc = float>
 __global__ void write_mix(float* residual, Weight retain, Weight write, const float* update) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= streams * width) return;
     const int s = i / width;
-    residual[i] = residual[i] * (1.f - 0.1f * sigmoid(-bf(retain, s)))
-                + update[i % width] * (2.f * sigmoid(bf(write, s)));
+    if constexpr (std::is_same_v<Acc, double>)
+        residual[i] = residual[i] * (1. - .1 / (1. + exp(double(bf(retain, s)))))
+                    + update[i % width] * (2. / (1. + exp(-double(bf(write, s)))));
+    else
+        residual[i] = residual[i] * (1.f - 0.1f * sigmoid(-bf(retain, s)))
+                    + update[i % width] * (2.f * sigmoid(bf(write, s)));
 }
 
+template<class Acc = float>
 __global__ void project(Weight matrix, const float* x, int cols, float* y) {
     int row = blockIdx.x;
-    float a = 0;
+    Acc a = 0;
     for (int i = threadIdx.x; i < cols; i += 128)
-        a += bf(matrix, row * cols + i) * x[i];
-    float dot = sum(a);
+        a += Acc(bf(matrix, row * cols + i)) * x[i];
+    float dot = float(sum(a));
     if (!threadIdx.x) y[row] = dot;
 }
 

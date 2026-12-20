@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T15:09:59+00:00",
-    "checked_revision": 363,
+    "checked_at": "2026-12-20T15:14:59+00:00",
+    "checked_revision": 368,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -612,6 +612,17 @@
       "summary": "12位置中漏權重捨入、漏activation捨入、提前reader三種錯誤各12/12超界；最大差0.40827/0.33843/15.04489。僅CPU組合參考，CUDAshared整合與重置未驗。",
       "title": "TASK-005 Shared FP8組合CPU參考與反例",
       "updated_revision": 362
+    },
+    {
+      "artifact": "docs/shared-cuda.md",
+      "basis_revision": 364,
+      "created_revision": 365,
+      "id": "EVD-020",
+      "method": "RTX PRO 5000 隔離收據 basalt-l9a1t8x2、basalt-_jx4a4n9，tests/block.py --shared-fp8，前綴對照及 CTest 6/6",
+      "status": "passed",
+      "summary": "辨識上游誤差跨 E4M3 中點的兩個反例。提高驗證路徑上游累加及殘差讀寫精度後，12 位置 shared 及殘差合併最大絕對誤差各 1.885e-6 與 8.126e-7 以內，重置及原五模式逐位一致。",
+      "title": "第 5 層 shared CUDA FP8 及殘差寫回對照",
+      "updated_revision": 367
     }
   ],
   "findings": [],
@@ -4180,6 +4191,55 @@
       "operation": "activity.update",
       "revision": 363,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:10:33+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 364,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:14:59+00:00",
+      "changed_ids": [
+        "EVD-020"
+      ],
+      "operation": "evidence.add",
+      "revision": 365,
+      "summary": "新增 EVD-020 第 5 層 shared CUDA FP8 及殘差寫回對照"
+    },
+    {
+      "at": "2026-12-20T15:14:59+00:00",
+      "changed_ids": [
+        "EVD-020",
+        "LINK-134",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 366,
+      "summary": "新增 produced_by：TASK-005 → EVD-020"
+    },
+    {
+      "at": "2026-12-20T15:14:59+00:00",
+      "changed_ids": [
+        "EVD-020"
+      ],
+      "operation": "evidence.status",
+      "revision": 367,
+      "summary": "EVD-020：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T15:14:59+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 368,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -5379,6 +5439,15 @@
       "to": "EVD-019",
       "type": "produced_by",
       "updated_revision": 361
+    },
+    {
+      "created_revision": 366,
+      "from": "TASK-005",
+      "id": "LINK-134",
+      "label": "",
+      "to": "EVD-020",
+      "type": "produced_by",
+      "updated_revision": 366
     }
   ],
   "phase": "implementation_validation",
@@ -5514,7 +5583,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 363,
+  "revision": 368,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -5526,9 +5595,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "Shared FP8 CPU組合參考及三種12/12反例已實測；下一步可選CUDAshared模式、合併殘差與重置回歸，原BF16模式保留",
-        "updated_at": "2026-12-20T15:09:59+00:00",
-        "updated_revision": 363
+        "summary": "第5層 shared FP8 驗證通過。接續檢查其他投影尺度、捨入敏感度與後續層。完整文字生成與整模 LoRA 待驗。",
+        "updated_at": "2026-12-20T15:14:59+00:00",
+        "updated_revision": 368
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -5850,6 +5919,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T15:09:59+00:00",
+  "updated_at": "2026-12-20T15:14:59+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
