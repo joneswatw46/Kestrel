@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T18:49:41+00:00",
-    "checked_revision": 475,
+    "checked_at": "2026-12-20T19:04:46+00:00",
+    "checked_revision": 478,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "四鎖basalt-_vjkwepn build/test0/0，官方16916ca8全檔digest固定，獨立Python索引oracle；五類證據完整scratch removed，report SHA256 e43386ea030b3312bee413e2a56d6e0dfb7787cd2c115e926f1b3f4d473da307。本機CTest4/4、AST、diff通過；未重跑完整CUDA前綴，resolved quant_config與cache dtype待驗。",
+      "method": "四鎖basalt-dg9if1jm build/test0/0、report SHA256 607f9fac0ff3520dd009457f487bc1851d2d7cd1855fa0baaa46ffd76c633258，五類證據完整scratch removed。本機CTest4/4、AST及diff通過。傳檔digest與缺cache indices兩失敗保留。未重跑完整前綴／十六模式；checkpoint卷積、resolved config及GDP recurrence待驗。",
       "status": "failed",
-      "summary": "既存PyTorch2.15.0+cu132實際SM120官方Householder helper32組2371584值完全相同、48反例及digest拒絕通過；不代表GDP遞迴或生成。原累積4430/9216失敗保留，PR25草稿。",
+      "summary": "SM120官方convolution 24組49344值固定門檻通過、cache/reset精確及40反例；合成算子非模型驗收。原累積4430/9216失敗保留，PR25草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 474
+      "updated_revision": 477
     }
   ],
   "findings": [],
@@ -5464,6 +5464,35 @@
       "operation": "activity.update",
       "revision": 475,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T19:02:06+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 476,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T19:04:34+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 477,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T19:04:46+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 478,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7023,7 +7052,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 475,
+  "revision": 478,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7035,9 +7064,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "既存torch2.15cu132於SM120執行官方Householder helper：32組2371584值、48反例、重播及digest拒絕通過。接續同runtime最小官方convolve/GDP遞迴；原累積失敗保留，PR25草稿。",
-        "updated_at": "2026-12-20T18:49:41+00:00",
-        "updated_revision": 475
+        "summary": "官方convolution在SM120執行24組49344值、40反例、cache/reset通過；接續checkpoint taps/projection/history實值與native對照，再GDP recurrence。原完整前綴失敗保留，PR25草稿。",
+        "updated_at": "2026-12-20T19:04:46+00:00",
+        "updated_revision": 478
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7359,6 +7388,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T18:49:41+00:00",
+  "updated_at": "2026-12-20T19:04:46+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
