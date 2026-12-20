@@ -31,6 +31,12 @@ if(KESTREL_SM120)
     target_compile_definitions(kestrel-prefix PRIVATE KESTREL_TEKKEN)
     target_include_directories(kestrel-prefix PRIVATE ${PCRE2_INCLUDE_DIR})
     target_link_libraries(kestrel-prefix PRIVATE simdjson::simdjson ${PCRE2_LIBRARY})
+    if(BUILD_TESTING)
+      add_executable(kestrel-prompt-test tests/image_prompt.cpp bench/tekken.cpp bench/plan.cpp)
+      target_include_directories(kestrel-prompt-test PRIVATE bench ${PCRE2_INCLUDE_DIR})
+      target_link_libraries(kestrel-prompt-test PRIVATE kestrel simdjson::simdjson
+                            OpenSSL::Crypto ${PCRE2_LIBRARY})
+    endif()
   endif()
   set_target_properties(kestrel-prefix PROPERTIES CUDA_ARCHITECTURES 120-real
                         CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
