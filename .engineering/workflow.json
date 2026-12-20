@@ -212,11 +212,6 @@
     "blockers": [
       {
         "code": "task",
-        "id": "TASK-005",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
         "id": "TASK-006",
         "message": "Task 尚未 verified"
       },
@@ -254,11 +249,6 @@
         "code": "task",
         "id": "TASK-015",
         "message": "Task 尚未 verified"
-      },
-      {
-        "code": "acceptance",
-        "id": "AC-013",
-        "message": "最新 Evidence 為 not_run"
       },
       {
         "code": "acceptance",
@@ -301,8 +291,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T22:42:50+00:00",
-    "checked_revision": 547,
+    "checked_at": "2026-12-20T22:49:17+00:00",
+    "checked_revision": 556,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -889,6 +879,16 @@
       "summary": "官方 1.13.1 裁決 aab 為 1097 1419，另一切法生成相同但全詞表皆異。17,576 個三字母與 539 筆兩種模式全對。對話重播 53 位置逐位一致。原 53、切法 8、對話 35，共 96 個位置均過 72 階段與重置，第一名 96/96，25,165,824 個 logits 最大差 9.49317549e-7。AC-013 尚待含分詞的冷暖時間與顯存、純文字未載入視覺張量的獨立證據。",
       "title": "官方 Tekken v15、預設單輪對話與 SM120 完整前綴",
       "updated_revision": 544
+    },
+    {
+      "artifact": "docs/text-baseline.md",
+      "created_revision": 551,
+      "id": "EVD-047",
+      "method": "5bbcc60 的原生執行檔 604a2f07，測試 360198f。basalt-cq5rdkil、basalt-_hx4dnwt、basalt-w2jwtbb0 均 0/0。tests/tekken.py、text_chat.py、text_logits.py、text_baseline.py、text_cancel.py、text_fd.py、text_recovery.py。報告與來源摘要見 docs/text-baseline.md 和 docs/text-chat.md。",
+      "status": "passed",
+      "summary": "固定官方 Tekken v15 預設模板與 greedy。96 位置的 72 階段、全詞表第一名和重置通過，25,165,824 個 logits 最大差 9.49317549e-7。法國首都提示首答及重啟一致。取消對話後重播 52 位置逐位一致，兩種 EMFILE 皆可復原。含分詞首 ID 冷 12.979、12.980 秒，暖 5.588、5.562 秒。整卡取樣最高 10,316 MiB。兩輪均未定位至 276 個視覺張量，正對照命中。限單路短文字驗證模式。",
+      "title": "AC-013 固定版官方單路文字、無圖載入、首答及狀態復原",
+      "updated_revision": 554
     }
   ],
   "findings": [],
@@ -6286,6 +6286,94 @@
       "operation": "activity.update",
       "revision": 547,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T22:45:27+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.stop",
+      "revision": 548,
+      "summary": "停止 ACT-009（completed）：官方單輪基線及純文字冷暖測試已實作，進入驗證。"
+    },
+    {
+      "at": "2026-12-20T22:45:28+00:00",
+      "changed_ids": [
+        "TASK-005"
+      ],
+      "operation": "task.status",
+      "revision": 549,
+      "summary": "TASK-005：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T22:45:28+00:00",
+      "changed_ids": [
+        "ACT-012",
+        "TASK-005"
+      ],
+      "operation": "activity.start",
+      "revision": 550,
+      "summary": "啟動 ACT-012：TASK-005 validation"
+    },
+    {
+      "at": "2026-12-20T22:49:11+00:00",
+      "changed_ids": [
+        "EVD-047"
+      ],
+      "operation": "evidence.add",
+      "revision": 551,
+      "summary": "新增 EVD-047 AC-013 固定版官方單路文字、無圖載入、首答及狀態復原"
+    },
+    {
+      "at": "2026-12-20T22:49:11+00:00",
+      "changed_ids": [
+        "EVD-047",
+        "LINK-179",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 552,
+      "summary": "新增 produced_by：TASK-005 → EVD-047"
+    },
+    {
+      "at": "2026-12-20T22:49:11+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-047",
+        "LINK-180"
+      ],
+      "operation": "link.add",
+      "revision": 553,
+      "summary": "新增 validates：AC-013 → EVD-047"
+    },
+    {
+      "at": "2026-12-20T22:49:17+00:00",
+      "changed_ids": [
+        "EVD-047"
+      ],
+      "operation": "evidence.status",
+      "revision": 554,
+      "summary": "EVD-047：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T22:49:17+00:00",
+      "changed_ids": [
+        "ACT-012",
+        "TASK-005"
+      ],
+      "operation": "activity.stop",
+      "revision": 555,
+      "summary": "停止 ACT-012（completed）：AC-013 已通過固定詞表、單路文字、完整前綴及無圖收據核對。"
+    },
+    {
+      "at": "2026-12-20T22:49:17+00:00",
+      "changed_ids": [
+        "TASK-005"
+      ],
+      "operation": "task.status",
+      "revision": 556,
+      "summary": "TASK-005：implemented → verified"
     }
   ],
   "links": [
@@ -7890,6 +7978,24 @@
       "to": "EVD-046",
       "type": "validates",
       "updated_revision": 546
+    },
+    {
+      "created_revision": 552,
+      "from": "TASK-005",
+      "id": "LINK-179",
+      "label": "",
+      "to": "EVD-047",
+      "type": "produced_by",
+      "updated_revision": 552
+    },
+    {
+      "created_revision": 553,
+      "from": "AC-013",
+      "id": "LINK-180",
+      "label": "",
+      "to": "EVD-047",
+      "type": "validates",
+      "updated_revision": 553
     }
   ],
   "phase": "implementation_validation",
@@ -8025,24 +8131,11 @@
       "updated_revision": 336
     }
   ],
-  "revision": 547,
+  "revision": 556,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [
-      {
-        "actor": "",
-        "created_revision": 255,
-        "id": "ACT-009",
-        "node_id": "TASK-005",
-        "stage": "implementation",
-        "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "running",
-        "summary": "TASK-005 單輪 UTF-8 對話與 96 位置均過原門檻。接續使用同一執行檔區分無圖請求的實際張量讀取和索引查閱，核對冷暖首 ID、RAM 與 VRAM。",
-        "updated_at": "2026-12-20T22:42:50+00:00",
-        "updated_revision": 547
-      }
-    ],
-    "primary_activity_id": "ACT-009"
+    "activities": [],
+    "primary_activity_id": null
   },
   "schema_version": 1,
   "specs": [
@@ -8213,9 +8306,9 @@
       "impact": [
         "tokenizer、文字 forward、KV 及 DeltaProduct"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "文字生成基線",
-      "updated_revision": 254,
+      "updated_revision": 556,
       "validation_intent": [
         "固定 token 對照逐層與 logits、首答、取消、重置和記憶體收據，無圖不啟動 Vision"
       ]
@@ -8361,6 +8454,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T22:42:50+00:00",
+  "updated_at": "2026-12-20T22:49:17+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
