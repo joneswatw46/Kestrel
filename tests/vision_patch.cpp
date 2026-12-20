@@ -3,13 +3,15 @@
 
 #include <algorithm>
 #include <iostream>
+#include <memory>
 #include <string_view>
 
 int main(int argc, char** argv) try {
     using device::check;
-    const bool pre = argc == 3 && std::string_view(argv[1]) == "--pre";
+    const bool qkv = argc == 3 && std::string_view(argv[1]) == "--qkv";
+    const bool pre = qkv || (argc == 3 && std::string_view(argv[1]) == "--pre");
     if (argc != 2 && !pre)
-        throw std::invalid_argument("usage: kestrel-patch-test [--pre] CHECKPOINT");
+        throw std::invalid_argument("usage: kestrel-patch-test [--pre|--qkv] CHECKPOINT");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
@@ -36,7 +38,9 @@ int main(int argc, char** argv) try {
 
     // Reuse the same device workspace across different shapes and orderings.
     device::Buffer input(capacity * sizeof(float));
-    device::Buffer output(capacity / (3 * 14 * 14) * 2048 * sizeof(float));
+    const auto plane_bytes = capacity / (3 * 14 * 14) * 2048 * sizeof(float);
+    device::Buffer output(plane_bytes);
+    auto planes = qkv ? std::make_unique<device::Buffer>(6 * plane_bytes) : nullptr;
     vision::Weights weights(cp, {3'340'763'136ULL, 1'878'470'656ULL});
     weights.use(nullptr, [&](const auto& views) {
         for (const auto& image : batch) {
@@ -46,18 +50,23 @@ int main(int argc, char** argv) try {
             auto* values = reinterpret_cast<float*>(output.ptr);
             const int patches = (w / 14) * (h / 14);
             std::vector<float> features(patches * 2048);
-            auto trace = [&] {
-                check(cudaMemcpy(features.data(), output.ptr, features.size() * sizeof(float),
+            auto trace = [&](const float* source) {
+                check(cudaMemcpy(features.data(), source, features.size() * sizeof(float),
                                  cudaMemcpyDeviceToHost));
                 std::cout.write(reinterpret_cast<const char*>(features.data()),
                                 features.size() * sizeof(float));
             };
             vision::patch_conv(views, reinterpret_cast<float*>(input.ptr), w, h, values, nullptr,
                                pre ? vision::PatchPrecision::bf16 : vision::PatchPrecision::reference);
-            trace();
+            if (!qkv) trace(values);
             if (pre) {
                 vision::patch_pre_norm(views, values, patches, nullptr);
-                trace();
+                if (!qkv) trace(values);
+            }
+            if (qkv) {
+                auto* result = reinterpret_cast<float*>(planes->ptr);
+                vision::first_attention_inputs(views, values, h / 14, w / 14, result, nullptr);
+                for (int i = 0; i < 6; ++i) trace(result + i * features.size());
             }
         }
     });

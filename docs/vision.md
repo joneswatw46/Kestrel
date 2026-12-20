@@ -218,6 +218,16 @@ python -B tests/vision_patch.py build/gpu/kestrel-patch-test build/gpu/kestrel-p
 
 2026-12-21，RTX PRO 5000 72GB、300 W、CUDA 13.2，`basalt-p9a2uu3i` 0/0。BF16 投影和 ln_pre 各 25,296,896 個值逐位相符，兩者最大絕對和相對差皆為零，無非有限值。前節原高精度誤差不變。原動態載入、A/B/A 文字存續、96 位置和重置、圖文前處理及 Linux CTest 9/9 通過。94 份輸入、配方及五類證據已核實。報告 SHA-256 為 `b6e6bb26e3d630c529ad81d5516d9f321ae4fd48e64c327d869c4f9f1e8a0a99`。
 
+### TASK-008 第 0 層 attention 輸入
+
+同一個 Python 測試以 `--qkv` 額外追蹤六組展寬的 BF16 值。依固定提交的 [attention 前置正規化](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1112-L1128)、[QKV 拆分](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1060-L1077)與[二維位置旋轉](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L903-L955)，保留 ln_pre 輸出作為殘差，複製後依第 0 層的權重執行 RMSNorm，再讀取三個原始 BF16 矩陣投影。逐圖回讀正規化、Q、K、V、旋轉後的 Q 與 K。六者均須與從主機像素獨立推導的參考逐位相符，V 不旋轉。
+
+每個 head 為 128 維。把相鄰兩個值組成一對。前 32 對依該圖 patch 的列座標旋轉，後 32 對依欄座標旋轉。頻率索引分別取 0、2、…、62 和 1、3、…、63。對索引 j，角度為座標乘以 10000 的 −j/64 次方。圖序改變時每張圖從自己的零座標開始。
+
+沿用前節正規化與投影的精度。為固定參考，角度使用 FP64，正弦和餘弦轉 FP32，先分別捨入各 FP32 乘積再加減，最後轉 BF16。上游有自己的頻率生成和複數運算路徑，本實驗只核對所列算術與資料對應，沒有驗證兩個框架逐位相同。六組追蹤同時保留，最大方圖在 GPU 需額外 594,739,200 bytes，主機測試還保留整批追蹤，不能以此推算上線所需空間。
+
+2026-12-21，RTX PRO 5000 72GB、300 W、CUDA 13.2，`basalt-uok5u1qd` 0/0。8 圖共 12,352 個 patch，六組 151,781,376 個值逐位吻合，無非有限值，最大絕對與相對差為零。旋轉後 Q 和 K 共 50,593,792 個值，錯換列欄會改變 46,612,184 個值，將頻率連續切半會改變 46,393,251 個值。Linux CTest 9/9、前述視覺、動態載入、文字存續及原 96 位置和重置均通過，核對 94 份輸入、配方和五類證據。報告 SHA-256 為 `3379562bc89e188290cc3eb4d64563afd4efff9fd713535f2f39e01e8b08e49c`。尚未執行注意力加權、輸出投影或 FFN。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。

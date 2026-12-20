@@ -39,6 +39,32 @@ __global__ void pre_norm_kernel(text::Weight scale, float* features) {
     for (int i = threadIdx.x; i < channels; i += 128)
         row[i] = rounded(rounded(row[i] * inv) * text::bf(scale, i));
 }
+
+__global__ void projection_kernel(text::Weight matrix, const float* norm, float* result) {
+    const int patch = blockIdx.y, row = blockIdx.x;
+    double dot = 0;
+    for (int i = threadIdx.x; i < channels; i += 128)
+        dot += double(text::bf(matrix, row * channels + i)) * norm[patch * channels + i];
+    dot = text::sum(dot);
+    if (!threadIdx.x) result[patch * channels + row] = rounded(float(dot));
+}
+
+__global__ void rotate_kernel(const float* source, int columns, float* result) {
+    const int patch = blockIdx.x;
+    const int pair = threadIdx.x;
+    // Each 128-channel head has 32 adjacent pairs per axis. The row
+    // takes even frequency indices and the column takes odd indices.
+    const int freq = (pair % 32) * 2 + pair / 32;
+    const int pos = pair < 32 ? patch / columns : patch % columns;
+    const double angle = pos * pow(10000., -double(freq) / 64.);
+    const float c = float(cos(angle)), s = float(sin(angle));
+    for (int head = 0; head < 16; ++head) {
+        const int i = patch * channels + head * 128 + pair * 2;
+        const float x = source[i], y = source[i + 1];
+        result[i] = rounded(__fmul_rn(x, c) - __fmul_rn(y, s));
+        result[i + 1] = rounded(__fmul_rn(x, s) + __fmul_rn(y, c));
+    }
+}
 } // namespace
 
 void patch_conv(const Views& weights, const float* pixels, int width, int height,
@@ -65,5 +91,37 @@ void patch_pre_norm(const Views& weights, float* features, int patches, cudaStre
         throw std::invalid_argument("invalid Nano ln_pre input");
     pre_norm_kernel<<<patches, 128, 0, stream>>>(reinterpret_cast<text::Weight>(norm.data), features);
     device::check(cudaGetLastError());
+}
+
+void first_attention_inputs(const Views& weights, const float* features, int rows, int columns,
+                            float* planes, cudaStream_t stream) {
+    if (!features || !planes || rows < 1 || rows > 110 || columns < 1 || columns > 110)
+        throw std::invalid_argument("invalid Nano attention input");
+    const int patches = rows * columns, stride = patches * channels;
+    auto tensor = [&](const char* suffix, std::size_t count) {
+        auto name = std::string("vision_encoder.transformer.layers.0.") + suffix + ".weight";
+        auto view = weights.at(name);
+        if (!view.data || view.bytes != count * sizeof(std::uint16_t))
+            throw std::invalid_argument("invalid vision weight: " + name);
+        return reinterpret_cast<text::Weight>(view.data);
+    };
+    auto scale = tensor("attention_norm", channels);
+    const text::Weight matrices[] = {tensor("attention.wq", channels * channels),
+                                     tensor("attention.wk", channels * channels),
+                                     tensor("attention.wv", channels * channels)};
+    device::check(cudaMemcpyAsync(planes, features, stride * sizeof(float),
+                                  cudaMemcpyDeviceToDevice, stream));
+    pre_norm_kernel<<<patches, 128, 0, stream>>>(scale, planes);
+    device::check(cudaGetLastError());
+    const dim3 grid(channels, patches);
+    for (int i = 0; i < 3; ++i) {
+        float* projection = planes + (1 + i) * stride;
+        projection_kernel<<<grid, 128, 0, stream>>>(matrices[i], planes, projection);
+        device::check(cudaGetLastError());
+        if (i < 2) {
+            rotate_kernel<<<patches, 64, 0, stream>>>(projection, columns, planes + (4 + i) * stride);
+            device::check(cudaGetLastError());
+        }
+    }
 }
 } // namespace vision
