@@ -69,11 +69,12 @@ struct Router {
     Floats bias{experts}, logits{experts};
     Buffer result{sizeof(Routing)};
 
-    explicit Router(Weights& w) {
-        reader = w.load("layers.5.shortcut_moe_reader.read_logit", {streams});
-        norm = w.load("layers.5.shortcut_moe_pre_norm.weight", {width});
-        gate = w.load("layers.5.gate.weight", {experts, width});
-        const std::string name = "layers.5.router_biases";
+    explicit Router(Weights& w, int layer = 5) {
+        const auto p = "layers." + std::to_string(layer) + ".";
+        reader = w.load(p + "shortcut_moe_reader.read_logit", {streams});
+        norm = w.load(p + "shortcut_moe_pre_norm.weight", {width});
+        gate = w.load(p + "gate.weight", {experts, width});
+        const std::string name = p + "router_biases";
         const auto& t = w.source.at(name);
         if (t.dtype != "F32" || t.shape != std::vector<uint64_t>{experts})
             throw std::runtime_error("unexpected router bias layout");
@@ -110,14 +111,16 @@ struct Router {
 struct Experts {
     bool reporting = true;
     const kestrel::Checkpoint& source;
+    const std::string prefix;
     Weight down, norm, up;
     Floats input{latent}, hidden_rows{expert_hidden}, outputs{selected * latent};
     Floats merged{latent}, normalized{latent}, result{width};
 
-    explicit Experts(Weights& w) : source(w.source) {
-        down = w.load("layers.5.routed_expert_down_proj.weight", {latent, width});
-        norm = w.load("layers.5.routed_expert_norm.weight", {latent});
-        up = w.load("layers.5.routed_expert_up_proj.weight", {width, latent});
+    explicit Experts(Weights& w, int layer = 5)
+        : source(w.source), prefix("layers." + std::to_string(layer) + ".") {
+        down = w.load(prefix + "routed_expert_down_proj.weight", {latent, width});
+        norm = w.load(prefix + "routed_expert_norm.weight", {latent});
+        up = w.load(prefix + "routed_expert_up_proj.weight", {width, latent});
     }
 
     void trace(const float* data, int count) {
@@ -155,7 +158,7 @@ struct Experts {
         for (int j = 0; j < selected; ++j) {
             if (pick.ids[j] < 0 || pick.ids[j] >= experts)
                 throw std::runtime_error("invalid expert ID");
-            const auto p = "layers.5.experts." + std::to_string(pick.ids[j]) + ".";
+            const auto p = prefix + "experts." + std::to_string(pick.ids[j]) + ".";
             matrix(p + "w1.weight", expert_hidden, latent, input.data(), hidden_rows.data());
             trace(hidden_rows.data(), expert_hidden);
             expert_activation<<<expert_hidden / 128, 128>>>(hidden_rows.data());
@@ -407,17 +410,18 @@ struct Shared {
         check(cudaMemcpy(result->ptr, raw.data(), raw.size(), cudaMemcpyHostToDevice));
         return result;
     }
-    explicit Shared(Weights& w, bool fp8) {
-        read = w.load("layers.5.ffn_connection.reader.read_logit", {streams});
-        norm = w.load("layers.5.ffn_norm.weight", {width});
-        up = w.load("layers.5.shared_experts.w1.weight", {expert_hidden, width});
-        down = w.load("layers.5.shared_experts.w2.weight", {width, expert_hidden});
+    explicit Shared(Weights& w, bool fp8, int layer = 5) {
+        const auto p = "layers." + std::to_string(layer) + ".";
+        read = w.load(p + "ffn_connection.reader.read_logit", {streams});
+        norm = w.load(p + "ffn_norm.weight", {width});
+        up = w.load(p + "shared_experts.w1.weight", {expert_hidden, width});
+        down = w.load(p + "shared_experts.w2.weight", {width, expert_hidden});
         if (fp8) {
-            up_scale = scales(w, "layers.5.shared_experts.w1.weight");
-            down_scale = scales(w, "layers.5.shared_experts.w2.weight");
+            up_scale = scales(w, p + "shared_experts.w1.weight");
+            down_scale = scales(w, p + "shared_experts.w2.weight");
         }
-        write = w.load("layers.5.ffn_connection.writer.write_logit", {streams});
-        retain = w.load("layers.5.ffn_connection.writer.discount.retention_logit", {streams});
+        write = w.load(p + "ffn_connection.writer.write_logit", {streams});
+        retain = w.load(p + "ffn_connection.writer.discount.retention_logit", {streams});
     }
     static void apply(Weight w, Floats* scale, float* input, int cols, int rows, float* output) {
         if (!scale) {
@@ -458,7 +462,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool delta7 = argc > 1 && std::string_view(argv[1]) == "--delta7";
+    const bool block7 = argc > 1 && std::string_view(argv[1]) == "--block7";
+    const bool delta7 = block7 || (argc > 1 && std::string_view(argv[1]) == "--delta7");
     const bool prefix_fp8 = delta7 || (argc > 1 && std::string_view(argv[1]) == "--prefix-fp8");
     const bool dense_fp8 = prefix_fp8 || (argc > 1 && std::string_view(argv[1]) == "--dense-fp8");
     const bool block_fp8 = prefix_fp8 || (argc > 1 && std::string_view(argv[1]) == "--block-fp8");
@@ -471,7 +476,7 @@ int main(int argc, char** argv) try {
     startup::Options options;
     const int root = dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -525,6 +530,10 @@ int main(int argc, char** argv) try {
     auto router = with_route || with_experts || with_block ? std::make_unique<Router>(weights) : nullptr;
     auto moe = with_experts || with_block ? std::make_unique<Experts>(weights) : nullptr;
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
+    auto next_router = block7 ? std::make_unique<Router>(weights, 7) : nullptr;
+    auto next_moe = block7 ? std::make_unique<Experts>(weights, 7) : nullptr;
+    auto next_shared = block7 ? std::make_unique<Shared>(weights, true, 7) : nullptr;
+    if (next_moe) next_moe->reporting = false;
     if (with_block) moe->reporting = false;
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
@@ -548,8 +557,16 @@ int main(int argc, char** argv) try {
             shared->step(s, *moe);
             s.trace();
             if (next_delta) {
+                if (next_router) {
+                    next_router->trace(s.residual.data(), s.input.data(), false);
+                    next_moe->trace(*next_router, s.input.data());
+                }
                 s.step(*next_delta, 7); // fourth independent DeltaProduct state
                 s.trace();
+                if (next_shared) {
+                    next_shared->step(s, *next_moe);
+                    s.trace();
+                }
             }
         } else {
             if (router) router->trace(s.residual.data(), s.input.data());
