@@ -15,11 +15,11 @@ def activation(x):
     return dynamic(x.astype(np.float32).reshape(-1, 32))[1].reshape(x.shape).astype(np.float64)
 
 
-def projections(data):
+def projections(data, layer=5):
     def bf(name):
-        return unpack(load(data, 'layers.5.' + name))
+        return unpack(load(data, f'layers.{layer}.' + name))
     raw = [bf(f'shared_experts.{p}.weight') for p in ('w1', 'w2')]
-    quant = [scaled(x, load(data, f'layers.5.shared_experts.{p}.qscale_weight')).astype(np.float64)
+    quant = [scaled(x, load(data, f'layers.{layer}.shared_experts.{p}.qscale_weight')).astype(np.float64)
              for x, p in zip(raw, ('w1', 'w2'))]
     reader = sigmoid(bf('ffn_connection.reader.read_logit'))
     norm = bf('ffn_norm.weight')

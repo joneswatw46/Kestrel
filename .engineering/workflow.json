@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T16:20:40+00:00",
-    "checked_revision": 411,
+    "checked_at": "2026-12-20T16:24:33+00:00",
+    "checked_revision": 416,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -719,6 +719,16 @@
       "summary": "分段已通過110592新殘差值，max_abs1.00160296e-6，reset逐位，狀態反例9/12與略過12/12；完整TASK005與AC013仍未驗收。",
       "title": "第7組DeltaProduct共同CUDA分段通過，完整文字待驗",
       "updated_revision": 408
+    },
+    {
+      "artifact": "docs/moe7.md",
+      "created_revision": 413,
+      "id": "EVD-030",
+      "method": "basalt-9yc0uioz build/test0，tests/block.py --block7；十一模式逐位、CTest6/6",
+      "status": "not_run",
+      "summary": "第7組最後殘差110592與shared36864值通過，最大差9.78709614e-7/1.60560012e-6，reset逐位，三反例各12/12；完整TASK005和AC013仍未驗收。",
+      "title": "第7組MoE共同CUDA分段通過，完整文字待驗",
+      "updated_revision": 413
     }
   ],
   "findings": [],
@@ -4759,6 +4769,57 @@
       "operation": "activity.update",
       "revision": 411,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:21:46+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 412,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:24:33+00:00",
+      "changed_ids": [
+        "EVD-030"
+      ],
+      "operation": "evidence.add",
+      "revision": 413,
+      "summary": "新增 EVD-030 第7組MoE共同CUDA分段通過，完整文字待驗"
+    },
+    {
+      "at": "2026-12-20T16:24:33+00:00",
+      "changed_ids": [
+        "EVD-030",
+        "LINK-145",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 414,
+      "summary": "新增 produced_by：TASK-005 → EVD-030"
+    },
+    {
+      "at": "2026-12-20T16:24:33+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-030",
+        "LINK-146"
+      ],
+      "operation": "link.add",
+      "revision": 415,
+      "summary": "新增 validates：AC-013 → EVD-030"
+    },
+    {
+      "at": "2026-12-20T16:24:33+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 416,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6057,6 +6118,24 @@
       "to": "EVD-029",
       "type": "validates",
       "updated_revision": 410
+    },
+    {
+      "created_revision": 414,
+      "from": "TASK-005",
+      "id": "LINK-145",
+      "label": "",
+      "to": "EVD-030",
+      "type": "produced_by",
+      "updated_revision": 414
+    },
+    {
+      "created_revision": 415,
+      "from": "AC-013",
+      "id": "LINK-146",
+      "label": "",
+      "to": "EVD-030",
+      "type": "validates",
+      "updated_revision": 415
     }
   ],
   "phase": "implementation_validation",
@@ -6192,7 +6271,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 411,
+  "revision": 416,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6204,9 +6283,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "第7組DeltaProduct CUDA與十模式逐位回歸通過；準備合併PR19，接續同組MoE。完整TASK005待驗。",
-        "updated_at": "2026-12-20T16:20:40+00:00",
-        "updated_revision": 411
+        "summary": "第7組完整MoE分段與十一模式逐位回歸通過，準備合併；接續完整hybrid來源映射，TASK005待驗。",
+        "updated_at": "2026-12-20T16:24:33+00:00",
+        "updated_revision": 416
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -6528,6 +6607,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T16:20:40+00:00",
+  "updated_at": "2026-12-20T16:24:33+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
