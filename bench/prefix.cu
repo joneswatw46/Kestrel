@@ -179,7 +179,7 @@ struct Layer {
     Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
     std::unique_ptr<Floats> qscale, kscale, vscale, oscale;
 
-    Layer(Weights& weights, int layer, bool fp8 = false) {
+    Layer(Weights& weights, int layer, bool fp8 = false, bool dense_fp8 = false) {
         const auto p = "layers." + std::to_string(layer) + ".";
         bool dense = layer == 1 || layer == 3;
         const auto type = p + (dense ? "ffn" : "attention");
@@ -191,6 +191,10 @@ struct Layer {
         if (dense) {
             up = weights.load(p + "ffn.ffn.w1.weight", {hidden, width});
             down = weights.load(p + "ffn.ffn.w2.weight", {width, hidden});
+            if (dense_fp8) {
+                qscale = weights.scales(p + "ffn.ffn.w1.weight", hidden * width / 32);
+                oscale = weights.scales(p + "ffn.ffn.w2.weight", width * hidden / 32);
+            }
             return;
         }
         const auto a = p + "attention.";
@@ -341,9 +345,15 @@ struct Session {
         if (index == 5) {
             attention(w);
         } else if (w.up) {
-            linear(hidden, w.up, input.data(), width, scratch.data());
+            if (w.qscale) {
+                dynamic_round<<<(width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), width / 32);
+                scaled_project<double><<<hidden, 128>>>(w.up, w.qscale->data(), input.data(), width, scratch.data());
+            } else linear(hidden, w.up, input.data(), width, scratch.data());
             activation<<<hidden / 128, 128>>>(scratch.data());
-            linear(width, w.down, scratch.data(), hidden, update.data());
+            if (w.oscale) {
+                dynamic_round<<<(hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), hidden / 32);
+                scaled_project<double><<<width, 128>>>(w.down, w.oscale->data(), scratch.data(), hidden, update.data());
+            } else linear(width, w.down, scratch.data(), hidden, update.data());
         } else {
             mixer(w, index / 2);
         }
@@ -445,6 +455,7 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    const bool dense_fp8 = argc > 1 && std::string_view(argv[1]) == "--dense-fp8";
     const bool block_fp8 = argc > 1 && std::string_view(argv[1]) == "--block-fp8";
     const bool attention_fp8 = block_fp8 || (argc > 1 && std::string_view(argv[1]) == "--attention-fp8");
     const bool with_attention = attention_fp8 || (argc > 1 && std::string_view(argv[1]) == "--attention");
@@ -453,9 +464,9 @@ int main(int argc, char** argv) try {
     const bool fp8 = block_fp8 || (argc > 1 && std::string_view(argv[1]) == "--shared-fp8");
     const bool with_block = fp8 || (argc > 1 && std::string_view(argv[1]) == "--block");
     startup::Options options;
-    const int root = with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
+    const int root = dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -491,10 +502,10 @@ int main(int argc, char** argv) try {
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
-    for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i, attention_fp8);
+    for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i, attention_fp8, dense_fp8);
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8 || attention_fp8);
+    Session s(capacity, fp8 || attention_fp8 || dense_fp8);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;

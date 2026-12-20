@@ -89,7 +89,7 @@ def attention(weights, x, keys, values):
     return weights["layers.5.attention.wo.weight"] @ context.ravel()
 
 
-def reference(w, tokens, depth, attention_impl=None):
+def reference(w, tokens, depth, attention_impl=None, dense_impl=None):
     caches = [{} for _ in range(5)]
     keys, values = [], []
     for token in tokens:
@@ -105,6 +105,8 @@ def reference(w, tokens, depth, attention_impl=None):
             elif layer % 2 == 0:
                 block = {k[len(p)+1:]: v for k, v in w.items() if k.startswith(p + ".")}
                 y = mixer(block, x, caches[layer])
+            elif dense_impl:
+                y = dense_impl(w, x, layer)
             else:
                 a = w[p + ".ffn.w1.weight"] @ x
                 z = np.maximum(16 * np.tanh(a / 16), 0)
