@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T15:14:59+00:00",
-    "checked_revision": 368,
+    "checked_at": "2026-12-20T15:32:05+00:00",
+    "checked_revision": 369,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4240,6 +4240,16 @@
       "operation": "activity.update",
       "revision": 368,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:32:05+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 369,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -5583,7 +5593,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 368,
+  "revision": 369,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -5595,9 +5605,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "第5層 shared FP8 驗證通過。接續檢查其他投影尺度、捨入敏感度與後續層。完整文字生成與整模 LoRA 待驗。",
-        "updated_at": "2026-12-20T15:14:59+00:00",
-        "updated_revision": 368
+        "summary": "接續 TASK-005：核對第5層 attention FP8 投影來源尺度，建立獨立裝置投影與反例驗證；routed down/up 無 qscale 保留 BF16。",
+        "updated_at": "2026-12-20T15:32:05+00:00",
+        "updated_revision": 369
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -5919,6 +5929,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T15:14:59+00:00",
+  "updated_at": "2026-12-20T15:32:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
