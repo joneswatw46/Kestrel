@@ -294,6 +294,8 @@ struct Session {
 
     bool wide;
     std::ofstream mixer_trace;
+    std::ofstream conv_trace;
+    std::unique_ptr<Floats> conv_probe;
     int delta_slots;
     explicit Session(int capacity, bool wide, int slots = 3, int attentions = 1)
         : cache(slots * state_size), wide(wide), delta_slots(slots) {
@@ -301,6 +303,11 @@ struct Session {
         if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
             mixer_trace.open(path, std::ios::binary | std::ios::out);
             if (!mixer_trace) throw std::runtime_error("cannot open mixer trace");
+        }
+        if (const char* path = std::getenv("KESTREL_CONV_TRACE")) {
+            conv_trace.open(path, std::ios::binary | std::ios::out);
+            if (!conv_trace) throw std::runtime_error("cannot open convolve trace");
+            conv_probe = std::make_unique<Floats>(4 * channels);
         }
     }
 
@@ -343,6 +350,18 @@ struct Session {
         observe(qkv, channels, slot);
         observe(gates.data(), out, slot);
         observe(ab.data(), heads * (1 + steps), slot);
+        if (slot == 0 && conv_probe) {
+            convolve_probe<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true,
+                                               conv_probe->data(), channels);
+            convolve_probe<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim,
+                                               kdim, true, conv_probe->data() + qdim, channels);
+            convolve_probe<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
+                history + 3 * (qdim + kdim), vdim, false, conv_probe->data() + qdim + kdim, channels);
+            std::vector<float> host(4 * channels);
+            check(cudaMemcpy(host.data(), conv_probe->data(), host.size() * sizeof(float), cudaMemcpyDeviceToHost));
+            conv_trace.write(reinterpret_cast<const char*>(host.data()), host.size() * sizeof(float));
+            if (!conv_trace) throw std::runtime_error("cannot write convolve trace");
+        }
         convolve<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true);
         convolve<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim, kdim, true);
         convolve<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,

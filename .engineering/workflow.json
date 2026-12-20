@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T17:21:02+00:00",
-    "checked_revision": 456,
+    "checked_at": "2026-12-20T17:36:23+00:00",
+    "checked_revision": 460,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "tests/mixer_boundary.py同輸入FP64分離state/reduction；tests/block.py --attention12保留原斷言。兩隔離收據五類證據完整、scratch removed；report_sha256=656cf869ce929a2aeed941147fe0723b4131ea602ef59a6f5b0b7afc64d257cd及5ebe3816aaaa84abd58216b48fb1d8ecf1a75b75eb5d6f43cfe238cf3898daf5",
+      "method": "tests/convolve_boundary.py擷取相同輸入逐段FP64參考；原完整tests/block.py --attention12斷言保留；Linux CTest6/6、本機4/4。五類證據完整，scratch removed，report_sha256=89420485f59c7890bb779c77f5b0f298a5be22dbe8aecdd64e4398d0e82bfc7c 第二次report_sha256=49fd1100cdb3a557537c08d4b0a8d63b3cb3a87860fc45731bdb6a2f8c828a79，兩次native來源及參數相同但binary雜湊不同，累積失敗沿用第一次。",
       "status": "failed",
-      "summary": "basalt-ww4mqko3 build0/test1：首mixer12位置相同輸入診斷通過；reader/project/output/writer轉FP32逐位，convolve118191、state1359100、query11644、gate_norm10662值不同。原position3累積4430/9216超界max0.00465905仍failed。basalt-4l11w1eo十六模式及trace開關逐位、Linux6/6本機4/4通過。未推定convolve為跨層唯一成因，PR25草稿。",
+      "summary": "basalt-t8eq050s build0/test1：convolve十二位置與reset、probe與原kernel逐位、stdout開關、十六模式逐位均通過；taps加總已有FP32儲存差異，SiLU及scale也有微差。原position3仍4430/9216超界max0.00465905，AC013 failed，PR25草稿。 basalt-we0mwfxb新診斷模型局部passed但FMA/非融合模型皆非逐位，未解釋全部加總差異；未改原oracle或CUDA，下一段查編譯PTX與官方精度契約。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 455
+      "updated_revision": 459
     }
   ],
   "findings": [],
@@ -5281,6 +5281,44 @@
       "operation": "activity.update",
       "revision": 456,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T17:32:11+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 457,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T17:34:42+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 458,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T17:36:22+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 459,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T17:36:23+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 460,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6840,7 +6878,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 456,
+  "revision": 460,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6852,9 +6890,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "首mixer同輸入12位置及16模式逐位回歸已保存；convolve起微差，原累積AC013仍failed。下一段拆convolve加總/SiLU/normalize及跨邊界FP64影響；PR25草稿，Basalt停止。",
-        "updated_at": "2026-12-20T17:21:02+00:00",
-        "updated_revision": 456
+        "summary": "convolve十二位置及16模式回歸保存；taps加總起微差，FMA/非融合模型皆非逐位。AC013原累積failed、PR25草稿；下一段隔離保留PTX核對次序及官方儲存契約。",
+        "updated_at": "2026-12-20T17:36:23+00:00",
+        "updated_revision": 460
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7176,6 +7214,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T17:21:02+00:00",
+  "updated_at": "2026-12-20T17:36:23+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

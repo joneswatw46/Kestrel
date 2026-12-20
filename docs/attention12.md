@@ -61,3 +61,24 @@ PR #24 之後先核對來源 12 的四份投影、尺度與 connection，建立�
 重播：`OPENBLAS_NUM_THREADS=4 python3 -B tests/mixer_boundary.py build/gpu/kestrel-prefix "$CHECKPOINT"`。診斷檔為 little-endian FP32，欄位順序與固定大小由測試的 `FIELDS` 定義；只適用本版固定 geometry，不作正式輸出介面。
 
 回歸隔離 `basalt-4l11w1eo` build/test=0/0：16 種模式（含未驗收的 attention12）在八位置與 reset 下，與新增觀測前的候選逐位一致；另驗 trace 開／關 stdout 相同及診斷檔大小。這證明行為保留，不代表 attention12 數值等價。Linux CTest 6/6、本機 4/4、Python 語法與差異檢查通過。report SHA-256 `5ebe3816aaaa84abd58216b48fb1d8ecf1a75b75eb5d6f43cfe238cf3898daf5`；保存執行檔 `/home/msz/Kestrel/artifacts/mixer-0118/kestrel-prefix`，SHA-256 `a97c85ce4f09bdc6bf8f34be3441fd9153a0c6708c66b077fb5cdd54122729e3`。兩次入口 scratch 均清理；測後無相關程序或鎖持有者，顯存 17 MiB，Basalt inactive／disabled／Restart=no。PR #25 保持草稿，TASK-005 及完整文字生成仍未驗收。
+
+convolve 拆解計畫與自審：用獨立診斷 kernel 在原 convolve 執行前唯讀相同 raw projection、history、BF16 taps，輸出加總、SiLU、normalize scale 與結果。原 convolve 不修改；診斷結果必須與原 kernel 逐位相等，否則不能用它歸因。另以 FP64 oracle 對三個擷取邊界逐段比較，避免把前段微差傳到後段後誤認為新的來源。固定原三組序列與 reset，保留原累積失敗，回歸十六模式與觀測開關 stdout。若加總已不同，排除僅 SiLU/normalize 的解釋；若加總一致而 SiLU 不同則定位非線性，normalize 用擷取 SiLU 獨立計算。診斷不作效能或累積等價證據。
+
+2026-12-21 原四鎖隔離 `basalt-t8eq050s`，CUDA 13.2 Release，build/test=0/1。`tests/convolve_boundary.py` 的十二位置、reset、probe 與原 convolve 結果逐位一致、觀測開關 stdout 一致全部通過；十六模式各八位置含 reset 與前候選逐位相同，Linux CTest 6/6、本機 4/4 通過。完整前綴原 position 3 仍有 4,430/9,216 值超標，最大差 0.00465905；沒有放寬判定。五類證據與 manifest 已保存，scratch removed，report SHA-256 `89420485f59c7890bb779c77f5b0f298a5be22dbe8aecdd64e4398d0e82bfc7c`。
+
+| 擷取輸入的獨立 FP64 對照 | Q／K／V 轉 FP32 後不同元素數（十二位置合計） | Q／K／V 最大絕對差 |
+| --- | --- | --- |
+| taps 加總 | 7,000／20,363／9,438 | 2.23e-7／3.08e-7／1.45e-7 |
+| SiLU（擷取加總） | 16,014／48,535／23,929 | 1.12e-7／2.03e-7／8.20e-8 |
+| normalize scale（擷取 SiLU） | 11,520／33,664／0 | 5.43e-5／7.81e-5／0 |
+| normalize 乘積（擷取 scale） | 0／0／0 | 2.91e-8／2.98e-8／0 |
+
+所有局部比較符合原 2e-4 混合門檻；scale 以每個元素重複列出，計數不是獨立 head 數。加總已不同否定「只由 SiLU 或 normalize 產生最早差異」，而相同儲存輸入的最後乘法轉 FP32 逐位相等。這不代表其中任一實作違反官方精度契約，也未證明只改 convolve 可修復跨層中點。下段應把 FP32 加總次序／FMA 與 FP64 跨算子儲存分離，對照官方來源的 dtype 與算術邊界，再選擇有證據的最小修正。不得以改 oracle 為了通過取代契約核對。
+
+重播：`OPENBLAS_NUM_THREADS=4 python3 -B tests/convolve_boundary.py build/gpu/kestrel-prefix "$CHECKPOINT"`。另設 `KESTREL_CONV_TRACE` 時，little-endian FP32 每個位置四個 16,896 值平面依序為 taps 加總、SiLU、scale、結果；只觀察第一個 mixer。診斷額外 GPU buffer 264 KiB，不作時間或顯存基線。此為 Kestrel 的失敗方法回饋：算子／狀態分離仍須再拆非線性與 reduction，局部門檻通過不能證明 FP8 組合連續；未將它冒充 Basalt、TensorFold 或 Hyperflare 的實測。TASK-005 未驗收，PR #25 保持草稿，不接後續 MoE。
+
+後續最小對照：只擴充診斷參考，按 native「當前投影乘最後 tap，再累加三個歷史 tap」次序各計算 FP32 FMA 與乘加分離模型，與擷取加總比較。BF16 tap 與 FP32 raw projection 乘積最多 32 位有效數，用 FP64 計算一項乘加後轉 FP32 模擬 accumulator 邊界。若 FMA 模型逐位且分離模型不同，支持融合乘加的算術邊界解釋；若兩者都不同，須查 compiler 的實際指令或次序，不能把近似模型當契約。兩模型皆不替代完整 FP64 oracle；原累積失敗沿用相同 native 來源及建置參數的既有收據，不為診斷模型重跑不變的數值驗收。
+
+隔離 `basalt-we0mwfxb` build/test=0/0，十二位置與 reset、probe 逐位、stdout 開關及所有邊界局部門檻通過。兩個新模型卻都未逐位：FMA 模型 Q/K/V 分別 2,079／6,143／2,979 個不同元素，乘加分離模型為 6,685／20,696／10,447；最大差分別不超過 2.39e-7、4.77e-7。這否決「按來源順序模擬 FMA 就完全解釋 taps 加總」的假設；局部門檻通過不將該假設轉為成立。沒有修改 CUDA 運算或完整 oracle。第二次 native 來源與建置參數相同，路徑不同且執行檔雜湊不同，完整累積失敗與十六模式回歸仍引用第一次收據，不宣稱第二份 binary 重跑過它們。
+
+第二次五類證據完整、scratch removed，report SHA-256 `49fd1100cdb3a557537c08d4b0a8d63b3cb3a87860fc45731bdb6a2f8c828a79`；保存 `/home/msz/Kestrel/artifacts/conv-0135/kestrel-prefix`，SHA-256 `ad6d4692f849072753f0e2372c120916c13c08c8fbc72fbfface64e71434d81a`。現有 CUDA 工具鏈未提供 `cuobjdump` 或 `nvdisasm`，未自行安裝。下一段可在隔離入口以相同來源保留編譯 PTX，核對實際乘加次序，再與官方參考的 dtype／儲存邊界交叉核對；不可直接假定原始 C++ 的算式次序就是編譯結果。

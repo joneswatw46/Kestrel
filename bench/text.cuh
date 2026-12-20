@@ -111,6 +111,26 @@ __global__ void convolve(float* x, Weight taps, float* history, int size, bool n
     if (i < size) x[i] = z;
 }
 
+// Read-only diagnostic replica; the original convolve kernel stays unchanged.
+// Four planes: accumulated taps, SiLU, normalization scale, final result.
+__global__ void convolve_probe(const float* x, Weight taps, const float* history,
+                               int size, bool normalize, float* trace, int stride) {
+    int i = blockIdx.x * 128 + threadIdx.x;
+    float z = 0;
+    if (i < size) {
+        z = x[i] * bf(taps, i * 4 + 3);
+        for (int j = 0; j < 3; ++j) z += history[3 * i + j] * bf(taps, i * 4 + j);
+        trace[i] = z;
+        z *= sigmoid(z);
+        trace[stride + i] = z;
+    }
+    float scale = normalize ? rsqrtf(sum(z * z) + 1e-6f) : 1.f;
+    if (i < size) {
+        trace[2 * stride + i] = scale;
+        trace[3 * stride + i] = z * scale;
+    }
+}
+
 // Each block owns one row of a head's [value, key] state. Apply decay once,
 // then update that row sequentially for the three Householder steps.
 __global__ void delta(const float* qkv, const float* ab, Weight log_a, Weight bias,
