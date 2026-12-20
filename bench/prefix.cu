@@ -273,14 +273,16 @@ void verify_metadata(const std::filesystem::path& root) {
 struct Session {
     std::unique_ptr<Adapter> adapter;
     static constexpr int state_size = out * key + channels * 3;
-    Floats cache{3 * state_size}, residual{streams * width}, input{width}, update{width};
+    Floats cache, residual{streams * width}, input{width}, update{width};
     Floats scratch{channels}, gates{out}, ab{heads * (1 + steps)}, mixed{out};
     Floats keys, values;
     int position = 0;
 
     bool wide;
-    explicit Session(int capacity, bool wide)
-        : keys(capacity * head_dim), values(capacity * head_dim), wide(wide) {}
+    int delta_slots;
+    explicit Session(int capacity, bool wide, int slots = 3)
+        : cache(slots * state_size), keys(capacity * head_dim), values(capacity * head_dim),
+          wide(wide), delta_slots(slots) {}
 
     // Avoid magnifying upstream reduction error at an E4M3 midpoint in the shared oracle.
     void linear(int rows, Weight w, const float* x, int cols, float* y) {
@@ -292,10 +294,11 @@ struct Session {
         // Previous KV entries become unreachable. Each position is overwritten
         // before the inclusive attention read. DeltaProduct has no such cursor.
         position = 0;
-        check(cudaMemset(cache.ptr, 0, 3 * state_size * sizeof(float)));
+        check(cudaMemset(cache.ptr, 0, delta_slots * state_size * sizeof(float)));
     }
 
     void mixer(const Layer& w, int slot) {
+        if (slot < 0 || slot >= delta_slots) throw std::runtime_error("invalid DeltaProduct slot");
         float* state = cache.data() + slot * state_size;
         float* history = state + out * key;
         float* qkv = scratch.data();
@@ -455,7 +458,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool prefix_fp8 = argc > 1 && std::string_view(argv[1]) == "--prefix-fp8";
+    const bool delta7 = argc > 1 && std::string_view(argv[1]) == "--delta7";
+    const bool prefix_fp8 = delta7 || (argc > 1 && std::string_view(argv[1]) == "--prefix-fp8");
     const bool dense_fp8 = prefix_fp8 || (argc > 1 && std::string_view(argv[1]) == "--dense-fp8");
     const bool block_fp8 = prefix_fp8 || (argc > 1 && std::string_view(argv[1]) == "--block-fp8");
     const bool attention_fp8 = block_fp8 || (argc > 1 && std::string_view(argv[1]) == "--attention-fp8");
@@ -467,7 +471,7 @@ int main(int argc, char** argv) try {
     startup::Options options;
     const int root = dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -504,9 +508,12 @@ int main(int argc, char** argv) try {
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i, attention_fp8, dense_fp8);
+    // Pattern positions 5/6 form the attention+MoE block under layers.5.
+    // The next mixer starts at checkpoint layers.7; no layers.6 exists.
+    auto next_delta = delta7 ? std::make_unique<Layer>(weights, 7) : nullptr;
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8 || attention_fp8 || dense_fp8);
+    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta7 ? 4 : 3);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -540,6 +547,10 @@ int main(int argc, char** argv) try {
         if (with_block) {
             shared->step(s, *moe);
             s.trace();
+            if (next_delta) {
+                s.step(*next_delta, 7); // fourth independent DeltaProduct state
+                s.trace();
+            }
         } else {
             if (router) router->trace(s.residual.data(), s.input.data());
             if (moe) moe->trace(*router, s.input.data());
