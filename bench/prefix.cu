@@ -462,7 +462,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool block7 = argc > 1 && std::string_view(argv[1]) == "--block7";
+    const bool delta9 = argc > 1 && std::string_view(argv[1]) == "--delta9";
+    const bool block7 = delta9 || (argc > 1 && std::string_view(argv[1]) == "--block7");
     const bool delta7 = block7 || (argc > 1 && std::string_view(argv[1]) == "--delta7");
     const bool prefix_fp8 = delta7 || (argc > 1 && std::string_view(argv[1]) == "--prefix-fp8");
     const bool dense_fp8 = prefix_fp8 || (argc > 1 && std::string_view(argv[1]) == "--dense-fp8");
@@ -516,9 +517,10 @@ int main(int argc, char** argv) try {
     // Pattern positions 5/6 form the attention+MoE block under layers.5.
     // The next mixer starts at checkpoint layers.7; no layers.6 exists.
     auto next_delta = delta7 ? std::make_unique<Layer>(weights, 7) : nullptr;
+    auto third_delta = delta9 ? std::make_unique<Layer>(weights, 9) : nullptr;
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta7 ? 4 : 3);
+    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta9 ? 5 : delta7 ? 4 : 3);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -566,6 +568,10 @@ int main(int argc, char** argv) try {
                 if (next_shared) {
                     next_shared->step(s, *next_moe);
                     s.trace();
+                    if (third_delta) {
+                        s.step(*third_delta, 9); // source 9 maps to DeltaProduct slot 4
+                        s.trace();
+                    }
                 }
             }
         } else {

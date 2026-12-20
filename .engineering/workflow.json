@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T16:27:15+00:00",
-    "checked_revision": 421,
+    "checked_at": "2026-12-20T16:34:29+00:00",
+    "checked_revision": 426,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -739,6 +739,16 @@
       "summary": "72階段40mixer32Delta槽44來源組，58436張量形狀及dtype條件，四反例拒絕。未讀payload、未執行後續GPU層，AC013和TASK005完整驗收未跑。",
       "title": "全hybrid來源映射前置通過，完整forward待驗",
       "updated_revision": 418
+    },
+    {
+      "artifact": "docs/delta9.md",
+      "created_revision": 423,
+      "id": "EVD-032",
+      "method": "獨立CPU共同前綴，tests/block.py --delta9，四鎖隔離；report_sha256=0d8a22276be2f59b809f16435ba0142957a91c290e2126e300a70cfc81ba02e1",
+      "status": "not_run",
+      "summary": "basalt-hz3hxucm build/test0；新增110592值 max_abs1.10298669e-6，reset逐位，清狀態9/12、略過12/12；十二模式逐位與CTest6/6。本段不含MoE9與生成，AC013未跑。",
+      "title": "第9組DeltaProduct共同CUDA逐層通過，生成待驗",
+      "updated_revision": 423
     }
   ],
   "findings": [],
@@ -4881,6 +4891,57 @@
       "operation": "activity.update",
       "revision": 421,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:32:13+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 422,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:34:29+00:00",
+      "changed_ids": [
+        "EVD-032"
+      ],
+      "operation": "evidence.add",
+      "revision": 423,
+      "summary": "新增 EVD-032 第9組DeltaProduct共同CUDA逐層通過，生成待驗"
+    },
+    {
+      "at": "2026-12-20T16:34:29+00:00",
+      "changed_ids": [
+        "EVD-032",
+        "LINK-149",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 424,
+      "summary": "新增 produced_by：TASK-005 → EVD-032"
+    },
+    {
+      "at": "2026-12-20T16:34:29+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-032",
+        "LINK-150"
+      ],
+      "operation": "link.add",
+      "revision": 425,
+      "summary": "新增 validates：AC-013 → EVD-032"
+    },
+    {
+      "at": "2026-12-20T16:34:29+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 426,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6215,6 +6276,24 @@
       "to": "EVD-031",
       "type": "validates",
       "updated_revision": 420
+    },
+    {
+      "created_revision": 424,
+      "from": "TASK-005",
+      "id": "LINK-149",
+      "label": "",
+      "to": "EVD-032",
+      "type": "produced_by",
+      "updated_revision": 424
+    },
+    {
+      "created_revision": 425,
+      "from": "AC-013",
+      "id": "LINK-150",
+      "label": "",
+      "to": "EVD-032",
+      "type": "validates",
+      "updated_revision": 425
     }
   ],
   "phase": "implementation_validation",
@@ -6350,7 +6429,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 421,
+  "revision": 426,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6361,10 +6440,10 @@
         "node_id": "TASK-005",
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "waiting",
-        "summary": "PR19/20已合併；完整hybrid metadata與四反例通過。下一段由本worktree接第9組(slot4)、11組(slot5)與12組獨立KV；本輪已無遠端測試。",
-        "updated_at": "2026-12-20T16:27:15+00:00",
-        "updated_revision": 421
+        "state": "running",
+        "summary": "第9組DeltaProduct逐層、第五槽reset、十二模式逐位與CTest通過，準備合併後接MoE9；TASK005完整生成待驗。",
+        "updated_at": "2026-12-20T16:34:29+00:00",
+        "updated_revision": 426
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -6686,6 +6765,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T16:27:15+00:00",
+  "updated_at": "2026-12-20T16:34:29+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

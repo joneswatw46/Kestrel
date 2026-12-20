@@ -23,6 +23,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [dense 與首個 MoE block 的共同資料流](docs/prefix-fp8.md)將兩段 FP8 路徑串接，另做組合數值驗證。
 - [下一組 DeltaProduct](docs/delta7.md)核對 hybrid 映射，將 checkpoint 第 7 組 mixer 接入共同資料流並驗第四狀態槽。
 - [第 7 組 MoE](docs/moe7.md)接入該 mixer 前的 routed shortcut、寫回後的 shared FP8 與 FFN 殘差。
+- [第 9 組 DeltaProduct](docs/delta9.md)接入第五個獨立狀態槽，驗證共同前綴、重置及既有模式逐位回歸。
 - [P0 Vision 圖文資料流與顯存預算](docs/vision.md)
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)

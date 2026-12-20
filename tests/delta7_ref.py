@@ -6,11 +6,12 @@ from experts import index, load
 from prefix import tensors, reference, unpack, mixer, rms, sigmoid
 
 
-def layer_weights(root):
-    source = index(root, 7)
+def layer_weights(root, layer=7):
+    source = index(root, layer)
     assert source and not any('attention' in n and 'qscale_weight' in n for n in source)
-    return {n[len('layers.7.'):]: unpack(load(source, n))
-            for n, entry in source.items() if entry[1] == '<u2' and n.startswith('layers.7.attention')}
+    prefix = f'layers.{layer}.'
+    return {n[len(prefix):]: unpack(load(source, n))
+            for n, entry in source.items() if entry[1] == '<u2' and n.startswith(prefix+'attention')}
 
 
 def step(w, residual, cache):
