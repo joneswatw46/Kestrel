@@ -22,20 +22,6 @@ Bytes read_range(const fs::path& root, const Range& r) {
     return data;
 }
 
-// Physical CuTe order [N/128, G/4, 32, 4, 4], G = logical K/32.
-// Leave the packed E2M1 byte stream untouched.
-Bytes tile(const Bytes& linear, size_t groups) {
-    Bytes result(linear.size());
-    for (size_t i = 0; i < linear.size(); i += 4) {
-        const auto row = i / groups;
-        const auto group = i % groups;
-        const auto out = (row / 128 * (groups / 4) + group / 4) * 512
-                       + (row % 32) * 16 + (row % 128 / 32) * 4;
-        std::copy_n(linear.data() + i, 4, result.data() + out);
-    }
-    return result;
-}
-
 uint64_t peak_rss() {
     struct rusage usage{};
     if (getrusage(RUSAGE_SELF, &usage)) throw std::runtime_error("getrusage failed");

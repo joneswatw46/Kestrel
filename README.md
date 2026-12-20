@@ -19,7 +19,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 
 ## CPU 原生載入原型
 
-M1 已驗固定版四份 header 與兩組真實張量。完整權重、GPU 運算及首次生成尚待實測。建置需要 C++20、CMake 3.20+、提供 CMake config 的 simdjson，測試另需 Python 3.9+。
+M1 已驗固定版四份 header 與兩組真實張量。CPU 建置需要 C++20、CMake 3.20+、提供 CMake config 的 simdjson，測試另需 Python 3.9+。
 
 ```sh
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
@@ -30,3 +30,7 @@ ctest --test-dir build/release --output-on-failure
 CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原生載入驗證](docs/native-loader.md)。
 
 [T-37 CPU 載入對照](docs/load-comparison.md)比較原生直讀、指定張量的索引快取與 MXFP4 尺度預排。選讀快取縮短了本機片段載入，尺度預排未見穩定增益。實驗工具預設關閉，`kestrel-inspect` 仍從原檔讀取。
+
+## RTX PRO 5000 全量載入
+
+[SM120 實機驗證](docs/sm120.md)涵蓋官方四片來源的完整權重上傳、裝置回讀及 MXFP4 專家解碼。可選的 `KESTREL_SM120` 預設關閉。模型 forward、KV 與首次生成仍待實作及驗證。
