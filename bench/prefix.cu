@@ -2,12 +2,16 @@
 #include "device.hpp"
 #include "text.cuh"
 #include "moe.cuh"
+#include "plan.hpp"
+#include "startup.hpp"
 
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace {
@@ -23,14 +27,18 @@ struct Floats : Buffer {
 struct Weights {
     const kestrel::Checkpoint& source;
     std::vector<std::unique_ptr<Buffer>> storage;
+    startup::Upload* upload;
 
     Weight load(const std::string& name, std::vector<uint64_t> shape) {
         const auto& t = source.at(name);
         if (t.dtype != "BF16" || t.shape != shape)
             throw std::runtime_error("unexpected BF16 layout: " + name);
-        auto host = source.read(name);
-        auto& w = storage.emplace_back(std::make_unique<Buffer>(host.size()));
-        check(cudaMemcpy(w->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+        auto& w = storage.emplace_back(std::make_unique<Buffer>(t.size));
+        if (upload) upload->copy(t, w->ptr);
+        else {
+            auto host = source.read(name);
+            check(cudaMemcpy(w->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+        }
         return reinterpret_cast<Weight>(w->ptr);
     }
 };
@@ -187,7 +195,51 @@ struct Layer {
     }
 };
 
+// Keep the base projection immutable. The two passes share a rank-sized vector.
+__global__ void lora_dot(const float* w, const float* x, int cols, float* y,
+                         bool add, float scale) {
+    const int row = blockIdx.x;
+    float dot = 0;
+    for (int i = threadIdx.x; i < cols; i += 128) dot += w[row * cols + i] * x[i];
+    dot = sum(dot);
+    if (threadIdx.x == 0) y[row] = add ? y[row] + scale * dot : dot;
+}
+
+struct Adapter {
+    Floats a, b, temp;
+    unsigned rank;
+    float scale;
+
+    explicit Adapter(const kestrel::Lora& l)
+        : a(l.a.size()), b(l.b.size()), temp(l.rank), rank(l.rank), scale(l.scale) {
+        check(cudaMemcpy(a.ptr, l.a.data(), l.a.size() * sizeof(float), cudaMemcpyHostToDevice));
+        check(cudaMemcpy(b.ptr, l.b.data(), l.b.size() * sizeof(float), cudaMemcpyHostToDevice));
+    }
+
+    void apply(const float* x, float* y) {
+        lora_dot<<<rank, 128>>>(a.data(), x, width, temp.data(), false, 1.f);
+        lora_dot<<<qdim, 128>>>(b.data(), temp.data(), rank, y, true, scale);
+        check(cudaGetLastError());
+    }
+};
+
+void verify_metadata(const std::filesystem::path& root) {
+    auto verify = [&](const char* name, const char* sha) {
+        const auto path = root / name;
+        auto n = std::filesystem::file_size(path);
+        if (n > 16 * 1024 * 1024) throw std::runtime_error("unexpected base metadata size");
+        kestrel::Bytes bytes(n);
+        std::ifstream in(path, std::ios::binary);
+        if (!in.read(reinterpret_cast<char*>(bytes.data()), n) || bench::digest(bytes) != sha)
+            throw std::runtime_error("base metadata mismatch: " + std::string(name));
+    };
+    verify("params.json", "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297");
+    verify("consolidated.safetensors.index.json",
+           "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c");
+}
+
 struct Session {
+    std::unique_ptr<Adapter> adapter;
     static constexpr int state_size = out * key + channels * 3;
     Floats cache{3 * state_size}, residual{streams * width}, input{width}, update{width};
     Floats scratch{channels}, gates{out}, ab{heads * (1 + steps)}, mixed{out};
@@ -209,6 +261,7 @@ struct Session {
         float* history = state + out * key;
         float* qkv = scratch.data();
         project<<<qdim, 128>>>(w.wq, input.data(), width, qkv);
+        if (slot == 0 && adapter) adapter->apply(input.data(), qkv);
         project<<<kdim, 128>>>(w.wk, input.data(), width, qkv + qdim);
         project<<<vdim, 128>>>(w.wv, input.data(), width, qkv + qdim + kdim);
         project<<<out, 128>>>(w.gate, input.data(), width, gates.data());
@@ -294,9 +347,10 @@ int main(int argc, char** argv) try {
     const bool with_route = argc > 1 && std::string_view(argv[1]) == "--route";
     const bool with_experts = argc > 1 && std::string_view(argv[1]) == "--experts";
     const bool with_block = argc > 1 && std::string_view(argv[1]) == "--block";
-    const int root = with_attention || with_route || with_experts || with_block ? 2 : 1;
+    startup::Options options;
+    const int root = with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts|--block] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts|--block | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -313,16 +367,37 @@ int main(int argc, char** argv) try {
             if (length > capacity) capacity = length;
         }
     }
+    std::optional<kestrel::Lora> lora;
+    if (options.enabled) {
+        verify_metadata(argv[root]);
+        if (!options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
+    }
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
     kestrel::Checkpoint cp(argv[root]);
-    Weights weights{cp, {}};
+    std::optional<startup::Upload> upload;
+    if (options.enabled) {
+        const size_t work = sizeof(float) * (3 * Session::state_size + streams * width +
+            2 * width + channels + 2 * out + heads * (1 + steps) + 2 * capacity * head_dim);
+        upload = startup::configure(options, argv[root], cp, prop, lora, work);
+    }
+    Weights weights{cp, {}, upload ? &*upload : nullptr};
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i);
+    upload.reset();
+    weights.upload = nullptr;
     Session s(capacity);
+    if (lora) s.adapter = std::make_unique<Adapter>(*lora);
+    if (options.enabled) {
+        size_t available, total;
+        check(cudaMemGetInfo(&available, &total));
+        std::cerr << "free_after=" << available << '\n';
+        if (available < size_t(options.reserve_mib) * 1048576)
+            throw std::runtime_error("insufficient VRAM after allocation to preserve reservation");
+    }
     auto router = with_route || with_experts || with_block ? std::make_unique<Router>(weights) : nullptr;
     auto moe = with_experts || with_block ? std::make_unique<Experts>(weights) : nullptr;
     auto shared = with_block ? std::make_unique<Shared>(weights) : nullptr;

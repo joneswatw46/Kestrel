@@ -170,6 +170,42 @@
       "status": "ready",
       "title": "六路 256K 容量驗證",
       "updated_revision": 205
+    },
+    {
+      "created_revision": 295,
+      "id": "AC-020",
+      "oracle": "相容性及損壞負例、合成 adapter 在官方權重的逐值對照、停用回歸與重置",
+      "required": true,
+      "status": "passed",
+      "title": "單一 LoRA 載入與前向",
+      "updated_revision": 347
+    },
+    {
+      "created_revision": 296,
+      "id": "AC-021",
+      "oracle": "SM120 實測，手動優先、重用、失效、超額拒絕及各模式輸出一致",
+      "required": true,
+      "status": "passed",
+      "title": "啟動硬體偵測與短測選擇",
+      "updated_revision": 358
+    },
+    {
+      "created_revision": 297,
+      "id": "AC-022",
+      "oracle": "核對訓練來源、基座及格式，對照 logits、生成、停用、錯誤復原與跨請求隔離",
+      "required": true,
+      "status": "ready",
+      "title": "整模 LoRA 驗收",
+      "updated_revision": 322
+    },
+    {
+      "created_revision": 298,
+      "id": "AC-023",
+      "oracle": "固定品質與上下文，分列冷暖、TTFT、p95/p99 出字間隔、最大停頓、可持續容量與回退",
+      "required": true,
+      "status": "ready",
+      "title": "整模自動設定與流暢度驗收",
+      "updated_revision": 323
     }
   ],
   "completion": {
@@ -210,6 +246,16 @@
         "message": "Task 尚未 verified"
       },
       {
+        "code": "task",
+        "id": "TASK-014",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-015",
+        "message": "Task 尚未 verified"
+      },
+      {
         "code": "acceptance",
         "id": "AC-013",
         "message": "最新 Evidence 為 not_run"
@@ -243,10 +289,20 @@
         "code": "acceptance",
         "id": "AC-019",
         "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-022",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-023",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:51:59+00:00",
-    "checked_revision": 291,
+    "checked_at": "2026-12-20T15:08:56+00:00",
+    "checked_revision": 359,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -315,6 +371,19 @@
       "tradeoffs": "以單份動態視覺區換取文字空間，須預留重新載入及暫存峰值，冷啟成本另量",
       "updated_revision": 231,
       "verification": "固定獨立參考逐層核對，單圖至多輪、工具 3×8、純文字回歸與容量雙向掃描，保存失敗收據"
+    },
+    {
+      "created_revision": 327,
+      "id": "DES-006",
+      "impact": "主機端驗證、CUDA 投影、啟動配置、工作區及文件",
+      "reuse": "Checkpoint、原生 CUDA prefix、快取檔及 FP64 對照",
+      "risks": "模型或 adapter 錯配、精度改變、切換後沿用錯誤 KV、快取過期及記憶體過度承諾",
+      "solution": "先驗模型身分和矩陣形狀。SM120 探測在權重上傳前，量測有限候選，依環境與模型鍵重用。LoRA 對首層查詢投影加 B(Ax) × alpha/r，保留既有命令。",
+      "status": "converged",
+      "title": "硬體預檢、載入分塊與唯讀 LoRA 增量",
+      "tradeoffs": "分塊短測只決定載入策略，整模流暢度與真實 adapter 必須另外驗收",
+      "updated_revision": 337,
+      "verification": "固定官方基座與合成 A/B，數值與回歸測試，冷暖、手動、超額與反例，整模驗收保持待驗"
     }
   ],
   "evidence": [
@@ -509,6 +578,28 @@
       "summary": "4817組154144值的尺度/還原與CPU搜尋參考逐位一致，重播一致，兩錯誤對照可識別；原FP8權重與CTest5/5回歸。極小尺度僅按Basalt參考契約，官方GEMM等價未驗。",
       "title": "TASK-005 動態FP8逐組參考算術",
       "updated_revision": 290
+    },
+    {
+      "artifact": "tests/lora.py",
+      "basis_revision": 340,
+      "created_revision": 343,
+      "id": "EVD-017",
+      "method": "tests/lora.py，執行檔 kestrel-inspect 及 kestrel-prefix，隔離收據 basalt-nm5wrvmr",
+      "status": "passed",
+      "summary": "Linux Release 首次迭代暫存問題修正後 RTX5000 CTest 6/6。合成 rank 3 BF16/F32 各 165888 項與 FP64 參考最大差 1.108e-6，啟用差 0.04904，重播及另起程序停用逐位相同。19 個格式反例均拒絕。",
+      "title": "LoRA 讀取、疊加及停用回歸",
+      "updated_revision": 346
+    },
+    {
+      "artifact": "docs/startup-lora.md",
+      "basis_revision": 351,
+      "created_revision": 354,
+      "id": "EVD-018",
+      "method": "tests/startup.py、tests/lora.py，隔離收據 basalt-y9oifttv，SM120 CTest 6/6，本機 Release 和 ASan/UBSan 各 4/4",
+      "status": "passed",
+      "summary": "RTX PRO 5000 固定三 token，64 MiB 樣本中 4/16/64 MiB 各 4.637/5.098/8.215 ms。基座與合成 LoRA 皆選 4 MiB。命中、損壞重測、手動覆寫、保留量、倍率失效及超額拒絕通過，前綴逐位一致。未測整模流暢度。",
+      "title": "SM120 啟動預算、短測及設定重用",
+      "updated_revision": 357
     }
   ],
   "findings": [],
@@ -3368,6 +3459,676 @@
       "operation": "activity.update",
       "revision": 291,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:00:11+00:00",
+      "changed_ids": [
+        "SPEC-006"
+      ],
+      "operation": "spec.add",
+      "revision": 292,
+      "summary": "新增 SPEC-006 T-37 · 啟動自動設定與單一 LoRA"
+    },
+    {
+      "at": "2026-12-20T15:00:11+00:00",
+      "changed_ids": [
+        "REQ-006"
+      ],
+      "operation": "requirement.add",
+      "revision": 293,
+      "summary": "新增 REQ-006 相容的 LoRA 增量權重載入與推論"
+    },
+    {
+      "at": "2026-12-20T15:00:11+00:00",
+      "changed_ids": [
+        "REQ-007"
+      ],
+      "operation": "requirement.add",
+      "revision": 294,
+      "summary": "新增 REQ-007 可重播的硬體自動配置與安全容量限制"
+    },
+    {
+      "at": "2026-12-20T15:00:11+00:00",
+      "changed_ids": [
+        "AC-020"
+      ],
+      "operation": "acceptance.add",
+      "revision": 295,
+      "summary": "新增 AC-020 單一 LoRA 載入與前向"
+    },
+    {
+      "at": "2026-12-20T15:00:11+00:00",
+      "changed_ids": [
+        "AC-021"
+      ],
+      "operation": "acceptance.add",
+      "revision": 296,
+      "summary": "新增 AC-021 啟動硬體偵測與短測選擇"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "AC-022"
+      ],
+      "operation": "acceptance.add",
+      "revision": 297,
+      "summary": "新增 AC-022 整模 LoRA 驗收"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "AC-023"
+      ],
+      "operation": "acceptance.add",
+      "revision": 298,
+      "summary": "新增 AC-023 整模自動設定與流暢度驗收"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "TASK-012"
+      ],
+      "operation": "task.add",
+      "revision": 299,
+      "summary": "新增 TASK-012 單一 LoRA 載入與前向"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "TASK-013"
+      ],
+      "operation": "task.add",
+      "revision": 300,
+      "summary": "新增 TASK-013 啟動硬體偵測與短測選擇"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "TASK-014"
+      ],
+      "operation": "task.add",
+      "revision": 301,
+      "summary": "新增 TASK-014 整模 LoRA 驗收"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "TASK-015"
+      ],
+      "operation": "task.add",
+      "revision": 302,
+      "summary": "新增 TASK-015 整模自動設定與流暢度驗收"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "LINK-106",
+        "REQ-006",
+        "SPEC-006"
+      ],
+      "operation": "link.add",
+      "revision": 303,
+      "summary": "新增 contains：SPEC-006 → REQ-006"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "LINK-107",
+        "REQ-007",
+        "SPEC-006"
+      ],
+      "operation": "link.add",
+      "revision": 304,
+      "summary": "新增 contains：SPEC-006 → REQ-007"
+    },
+    {
+      "at": "2026-12-20T15:00:12+00:00",
+      "changed_ids": [
+        "AC-020",
+        "LINK-108",
+        "REQ-006"
+      ],
+      "operation": "link.add",
+      "revision": 305,
+      "summary": "新增 contains：REQ-006 → AC-020"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "AC-020",
+        "LINK-109",
+        "TASK-012"
+      ],
+      "operation": "link.add",
+      "revision": 306,
+      "summary": "新增 implements：AC-020 → TASK-012"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "AC-021",
+        "LINK-110",
+        "REQ-007"
+      ],
+      "operation": "link.add",
+      "revision": 307,
+      "summary": "新增 contains：REQ-007 → AC-021"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "AC-021",
+        "LINK-111",
+        "TASK-013"
+      ],
+      "operation": "link.add",
+      "revision": 308,
+      "summary": "新增 implements：AC-021 → TASK-013"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "AC-022",
+        "LINK-112",
+        "REQ-006"
+      ],
+      "operation": "link.add",
+      "revision": 309,
+      "summary": "新增 contains：REQ-006 → AC-022"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "AC-022",
+        "LINK-113",
+        "TASK-014"
+      ],
+      "operation": "link.add",
+      "revision": 310,
+      "summary": "新增 implements：AC-022 → TASK-014"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "AC-023",
+        "LINK-114",
+        "REQ-007"
+      ],
+      "operation": "link.add",
+      "revision": 311,
+      "summary": "新增 contains：REQ-007 → AC-023"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "AC-023",
+        "LINK-115",
+        "TASK-015"
+      ],
+      "operation": "link.add",
+      "revision": 312,
+      "summary": "新增 implements：AC-023 → TASK-015"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "LINK-116",
+        "TASK-003",
+        "TASK-012"
+      ],
+      "operation": "link.add",
+      "revision": 313,
+      "summary": "新增 depends_on：TASK-003 → TASK-012"
+    },
+    {
+      "at": "2026-12-20T15:00:13+00:00",
+      "changed_ids": [
+        "LINK-117",
+        "TASK-012",
+        "TASK-013"
+      ],
+      "operation": "link.add",
+      "revision": 314,
+      "summary": "新增 depends_on：TASK-012 → TASK-013"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "LINK-118",
+        "TASK-005",
+        "TASK-014"
+      ],
+      "operation": "link.add",
+      "revision": 315,
+      "summary": "新增 depends_on：TASK-005 → TASK-014"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "LINK-119",
+        "TASK-012",
+        "TASK-014"
+      ],
+      "operation": "link.add",
+      "revision": 316,
+      "summary": "新增 depends_on：TASK-012 → TASK-014"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "LINK-120",
+        "TASK-013",
+        "TASK-015"
+      ],
+      "operation": "link.add",
+      "revision": 317,
+      "summary": "新增 depends_on：TASK-013 → TASK-015"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "LINK-121",
+        "TASK-014",
+        "TASK-015"
+      ],
+      "operation": "link.add",
+      "revision": 318,
+      "summary": "新增 depends_on：TASK-014 → TASK-015"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "LINK-122",
+        "TASK-011",
+        "TASK-015"
+      ],
+      "operation": "link.add",
+      "revision": 319,
+      "summary": "新增 depends_on：TASK-011 → TASK-015"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "AC-020"
+      ],
+      "operation": "acceptance.status",
+      "revision": 320,
+      "summary": "AC-020：draft → ready"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "AC-021"
+      ],
+      "operation": "acceptance.status",
+      "revision": 321,
+      "summary": "AC-021：draft → ready"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "AC-022"
+      ],
+      "operation": "acceptance.status",
+      "revision": 322,
+      "summary": "AC-022：draft → ready"
+    },
+    {
+      "at": "2026-12-20T15:00:14+00:00",
+      "changed_ids": [
+        "AC-023"
+      ],
+      "operation": "acceptance.status",
+      "revision": 323,
+      "summary": "AC-023：draft → ready"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "REQ-006"
+      ],
+      "operation": "requirement.status",
+      "revision": 324,
+      "summary": "REQ-006：draft → converged"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "REQ-007"
+      ],
+      "operation": "requirement.status",
+      "revision": 325,
+      "summary": "REQ-007：draft → converged"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "SPEC-006"
+      ],
+      "operation": "spec.status",
+      "revision": 326,
+      "summary": "SPEC-006：draft → converged"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "DES-006"
+      ],
+      "operation": "design.add",
+      "revision": 327,
+      "summary": "新增 DES-006 硬體預檢、載入分塊與唯讀 LoRA 增量"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "DES-006",
+        "LINK-123",
+        "SPEC-006"
+      ],
+      "operation": "link.add",
+      "revision": 328,
+      "summary": "新增 designed_by：SPEC-006 → DES-006"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "DES-006",
+        "LINK-124",
+        "TASK-012"
+      ],
+      "operation": "link.add",
+      "revision": 329,
+      "summary": "新增 implements：DES-006 → TASK-012"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "DES-006",
+        "LINK-125",
+        "TASK-013"
+      ],
+      "operation": "link.add",
+      "revision": 330,
+      "summary": "新增 implements：DES-006 → TASK-013"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "DES-006",
+        "LINK-126",
+        "TASK-014"
+      ],
+      "operation": "link.add",
+      "revision": 331,
+      "summary": "新增 implements：DES-006 → TASK-014"
+    },
+    {
+      "at": "2026-12-20T15:00:15+00:00",
+      "changed_ids": [
+        "DES-006",
+        "LINK-127",
+        "TASK-015"
+      ],
+      "operation": "link.add",
+      "revision": 332,
+      "summary": "新增 implements：DES-006 → TASK-015"
+    },
+    {
+      "at": "2026-12-20T15:00:16+00:00",
+      "changed_ids": [
+        "DES-006"
+      ],
+      "operation": "design.status",
+      "revision": 333,
+      "summary": "DES-006：draft → in_review"
+    },
+    {
+      "at": "2026-12-20T15:00:31+00:00",
+      "changed_ids": [
+        "REV-006"
+      ],
+      "operation": "review.add",
+      "revision": 334,
+      "summary": "新增 REV-006 SM120 啟動與 LoRA 設計自審"
+    },
+    {
+      "at": "2026-12-20T15:00:31+00:00",
+      "changed_ids": [
+        "DES-006",
+        "LINK-128",
+        "REV-006"
+      ],
+      "operation": "link.add",
+      "revision": 335,
+      "summary": "新增 reviews：DES-006 → REV-006"
+    },
+    {
+      "at": "2026-12-20T15:00:31+00:00",
+      "changed_ids": [
+        "REV-006"
+      ],
+      "operation": "review.status",
+      "revision": 336,
+      "summary": "REV-006：changes_required → converged"
+    },
+    {
+      "at": "2026-12-20T15:00:31+00:00",
+      "changed_ids": [
+        "DES-006"
+      ],
+      "operation": "design.status",
+      "revision": 337,
+      "summary": "DES-006：in_review → converged"
+    },
+    {
+      "at": "2026-12-20T15:00:31+00:00",
+      "changed_ids": [
+        "TASK-012"
+      ],
+      "operation": "task.status",
+      "revision": 338,
+      "summary": "TASK-012：planned → ready"
+    },
+    {
+      "at": "2026-12-20T15:00:31+00:00",
+      "changed_ids": [
+        "TASK-012"
+      ],
+      "operation": "task.status",
+      "revision": 339,
+      "summary": "TASK-012：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T15:00:32+00:00",
+      "changed_ids": [
+        "ACT-010",
+        "TASK-012"
+      ],
+      "operation": "activity.start",
+      "revision": 340,
+      "summary": "啟動 ACT-010：TASK-012 implementation"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "ACT-010",
+        "TASK-012"
+      ],
+      "operation": "activity.stop",
+      "revision": 341,
+      "summary": "停止 ACT-010（completed）"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "TASK-012"
+      ],
+      "operation": "task.status",
+      "revision": 342,
+      "summary": "TASK-012：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "EVD-017"
+      ],
+      "operation": "evidence.add",
+      "revision": 343,
+      "summary": "新增 EVD-017 LoRA 讀取、疊加及停用回歸"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "EVD-017",
+        "LINK-129",
+        "TASK-012"
+      ],
+      "operation": "link.add",
+      "revision": 344,
+      "summary": "新增 produced_by：TASK-012 → EVD-017"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "AC-020",
+        "EVD-017",
+        "LINK-130"
+      ],
+      "operation": "link.add",
+      "revision": 345,
+      "summary": "新增 validates：AC-020 → EVD-017"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "EVD-017"
+      ],
+      "operation": "evidence.status",
+      "revision": 346,
+      "summary": "EVD-017：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "AC-020"
+      ],
+      "operation": "acceptance.status",
+      "revision": 347,
+      "summary": "AC-020：ready → passed"
+    },
+    {
+      "at": "2026-12-20T15:03:22+00:00",
+      "changed_ids": [
+        "TASK-012"
+      ],
+      "operation": "task.status",
+      "revision": 348,
+      "summary": "TASK-012：implemented → verified"
+    },
+    {
+      "at": "2026-12-20T15:03:23+00:00",
+      "changed_ids": [
+        "TASK-013"
+      ],
+      "operation": "task.status",
+      "revision": 349,
+      "summary": "TASK-013：planned → ready"
+    },
+    {
+      "at": "2026-12-20T15:03:23+00:00",
+      "changed_ids": [
+        "TASK-013"
+      ],
+      "operation": "task.status",
+      "revision": 350,
+      "summary": "TASK-013：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T15:03:23+00:00",
+      "changed_ids": [
+        "ACT-011",
+        "TASK-013"
+      ],
+      "operation": "activity.start",
+      "revision": 351,
+      "summary": "啟動 ACT-011：TASK-013 implementation"
+    },
+    {
+      "at": "2026-12-20T15:08:55+00:00",
+      "changed_ids": [
+        "ACT-011",
+        "TASK-013"
+      ],
+      "operation": "activity.stop",
+      "revision": 352,
+      "summary": "停止 ACT-011（completed）"
+    },
+    {
+      "at": "2026-12-20T15:08:55+00:00",
+      "changed_ids": [
+        "TASK-013"
+      ],
+      "operation": "task.status",
+      "revision": 353,
+      "summary": "TASK-013：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T15:08:55+00:00",
+      "changed_ids": [
+        "EVD-018"
+      ],
+      "operation": "evidence.add",
+      "revision": 354,
+      "summary": "新增 EVD-018 SM120 啟動預算、短測及設定重用"
+    },
+    {
+      "at": "2026-12-20T15:08:55+00:00",
+      "changed_ids": [
+        "EVD-018",
+        "LINK-131",
+        "TASK-013"
+      ],
+      "operation": "link.add",
+      "revision": 355,
+      "summary": "新增 produced_by：TASK-013 → EVD-018"
+    },
+    {
+      "at": "2026-12-20T15:08:55+00:00",
+      "changed_ids": [
+        "AC-021",
+        "EVD-018",
+        "LINK-132"
+      ],
+      "operation": "link.add",
+      "revision": 356,
+      "summary": "新增 validates：AC-021 → EVD-018"
+    },
+    {
+      "at": "2026-12-20T15:08:55+00:00",
+      "changed_ids": [
+        "EVD-018"
+      ],
+      "operation": "evidence.status",
+      "revision": 357,
+      "summary": "EVD-018：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T15:08:56+00:00",
+      "changed_ids": [
+        "AC-021"
+      ],
+      "operation": "acceptance.status",
+      "revision": 358,
+      "summary": "AC-021：ready → passed"
+    },
+    {
+      "at": "2026-12-20T15:08:56+00:00",
+      "changed_ids": [
+        "TASK-013"
+      ],
+      "operation": "task.status",
+      "revision": 359,
+      "summary": "TASK-013：implemented → verified"
     }
   ],
   "links": [
@@ -4315,6 +5076,249 @@
       "to": "EVD-016",
       "type": "produced_by",
       "updated_revision": 289
+    },
+    {
+      "created_revision": 303,
+      "from": "SPEC-006",
+      "id": "LINK-106",
+      "label": "",
+      "to": "REQ-006",
+      "type": "contains",
+      "updated_revision": 303
+    },
+    {
+      "created_revision": 304,
+      "from": "SPEC-006",
+      "id": "LINK-107",
+      "label": "",
+      "to": "REQ-007",
+      "type": "contains",
+      "updated_revision": 304
+    },
+    {
+      "created_revision": 305,
+      "from": "REQ-006",
+      "id": "LINK-108",
+      "label": "",
+      "to": "AC-020",
+      "type": "contains",
+      "updated_revision": 305
+    },
+    {
+      "created_revision": 306,
+      "from": "AC-020",
+      "id": "LINK-109",
+      "label": "",
+      "to": "TASK-012",
+      "type": "implements",
+      "updated_revision": 306
+    },
+    {
+      "created_revision": 307,
+      "from": "REQ-007",
+      "id": "LINK-110",
+      "label": "",
+      "to": "AC-021",
+      "type": "contains",
+      "updated_revision": 307
+    },
+    {
+      "created_revision": 308,
+      "from": "AC-021",
+      "id": "LINK-111",
+      "label": "",
+      "to": "TASK-013",
+      "type": "implements",
+      "updated_revision": 308
+    },
+    {
+      "created_revision": 309,
+      "from": "REQ-006",
+      "id": "LINK-112",
+      "label": "",
+      "to": "AC-022",
+      "type": "contains",
+      "updated_revision": 309
+    },
+    {
+      "created_revision": 310,
+      "from": "AC-022",
+      "id": "LINK-113",
+      "label": "",
+      "to": "TASK-014",
+      "type": "implements",
+      "updated_revision": 310
+    },
+    {
+      "created_revision": 311,
+      "from": "REQ-007",
+      "id": "LINK-114",
+      "label": "",
+      "to": "AC-023",
+      "type": "contains",
+      "updated_revision": 311
+    },
+    {
+      "created_revision": 312,
+      "from": "AC-023",
+      "id": "LINK-115",
+      "label": "",
+      "to": "TASK-015",
+      "type": "implements",
+      "updated_revision": 312
+    },
+    {
+      "created_revision": 313,
+      "from": "TASK-003",
+      "id": "LINK-116",
+      "label": "",
+      "to": "TASK-012",
+      "type": "depends_on",
+      "updated_revision": 313
+    },
+    {
+      "created_revision": 314,
+      "from": "TASK-012",
+      "id": "LINK-117",
+      "label": "",
+      "to": "TASK-013",
+      "type": "depends_on",
+      "updated_revision": 314
+    },
+    {
+      "created_revision": 315,
+      "from": "TASK-005",
+      "id": "LINK-118",
+      "label": "",
+      "to": "TASK-014",
+      "type": "depends_on",
+      "updated_revision": 315
+    },
+    {
+      "created_revision": 316,
+      "from": "TASK-012",
+      "id": "LINK-119",
+      "label": "",
+      "to": "TASK-014",
+      "type": "depends_on",
+      "updated_revision": 316
+    },
+    {
+      "created_revision": 317,
+      "from": "TASK-013",
+      "id": "LINK-120",
+      "label": "",
+      "to": "TASK-015",
+      "type": "depends_on",
+      "updated_revision": 317
+    },
+    {
+      "created_revision": 318,
+      "from": "TASK-014",
+      "id": "LINK-121",
+      "label": "",
+      "to": "TASK-015",
+      "type": "depends_on",
+      "updated_revision": 318
+    },
+    {
+      "created_revision": 319,
+      "from": "TASK-011",
+      "id": "LINK-122",
+      "label": "",
+      "to": "TASK-015",
+      "type": "depends_on",
+      "updated_revision": 319
+    },
+    {
+      "created_revision": 328,
+      "from": "SPEC-006",
+      "id": "LINK-123",
+      "label": "",
+      "to": "DES-006",
+      "type": "designed_by",
+      "updated_revision": 328
+    },
+    {
+      "created_revision": 329,
+      "from": "DES-006",
+      "id": "LINK-124",
+      "label": "",
+      "to": "TASK-012",
+      "type": "implements",
+      "updated_revision": 329
+    },
+    {
+      "created_revision": 330,
+      "from": "DES-006",
+      "id": "LINK-125",
+      "label": "",
+      "to": "TASK-013",
+      "type": "implements",
+      "updated_revision": 330
+    },
+    {
+      "created_revision": 331,
+      "from": "DES-006",
+      "id": "LINK-126",
+      "label": "",
+      "to": "TASK-014",
+      "type": "implements",
+      "updated_revision": 331
+    },
+    {
+      "created_revision": 332,
+      "from": "DES-006",
+      "id": "LINK-127",
+      "label": "",
+      "to": "TASK-015",
+      "type": "implements",
+      "updated_revision": 332
+    },
+    {
+      "created_revision": 335,
+      "from": "DES-006",
+      "id": "LINK-128",
+      "label": "",
+      "to": "REV-006",
+      "type": "reviews",
+      "updated_revision": 335
+    },
+    {
+      "created_revision": 344,
+      "from": "TASK-012",
+      "id": "LINK-129",
+      "label": "",
+      "to": "EVD-017",
+      "type": "produced_by",
+      "updated_revision": 344
+    },
+    {
+      "created_revision": 345,
+      "from": "AC-020",
+      "id": "LINK-130",
+      "label": "",
+      "to": "EVD-017",
+      "type": "validates",
+      "updated_revision": 345
+    },
+    {
+      "created_revision": 355,
+      "from": "TASK-013",
+      "id": "LINK-131",
+      "label": "",
+      "to": "EVD-018",
+      "type": "produced_by",
+      "updated_revision": 355
+    },
+    {
+      "created_revision": 356,
+      "from": "AC-021",
+      "id": "LINK-132",
+      "label": "",
+      "to": "EVD-018",
+      "type": "validates",
+      "updated_revision": 356
     }
   ],
   "phase": "implementation_validation",
@@ -4370,6 +5374,22 @@
       "status": "converged",
       "title": "先完成文字生成，再實作 Dynamic Vision 與圖文推論及驗證",
       "updated_revision": 208
+    },
+    {
+      "created_revision": 293,
+      "id": "REQ-006",
+      "required": true,
+      "status": "converged",
+      "title": "相容的 LoRA 增量權重載入與推論",
+      "updated_revision": 324
+    },
+    {
+      "created_revision": 294,
+      "id": "REQ-007",
+      "required": true,
+      "status": "converged",
+      "title": "可重播的硬體自動配置與安全容量限制",
+      "updated_revision": 325
     }
   ],
   "reviews": [
@@ -4422,9 +5442,19 @@
       "summary": "檢查換圖重用、取消與卸載、六路競用及 MTP 拒絕。要求前處理與分區均在文字後，事件完成才釋放，承諾的 KV 不可借用，長度包含圖文和輸出。無待決設計缺口。",
       "title": "圖文資料流與容量風險自審",
       "updated_revision": 230
+    },
+    {
+      "basis_revision": 333,
+      "created_revision": 334,
+      "id": "REV-006",
+      "reviewer": "實作者自審",
+      "status": "converged",
+      "summary": "限定首層查詢投影和單一 adapter，拒絕變體與來源不符，與原模型分開存放。硬體短測僅控制上傳分塊，非流暢度保證。快取只寫專用目錄，重用前重算預算；前綴與整模驗收分離。",
+      "title": "SM120 啟動與 LoRA 設計自審",
+      "updated_revision": 336
     }
   ],
-  "revision": 291,
+  "revision": 359,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -4529,6 +5559,23 @@
       "status": "converged",
       "title": "T-37 · Nano 95B 文字生成與 Vision 後續開發",
       "updated_revision": 209
+    },
+    {
+      "created_revision": 292,
+      "goal": "按硬體實測選擇合適的執行設定，安全載入並停用相容 LoRA",
+      "id": "SPEC-006",
+      "out_of_scope": [
+        "訓練、合併回原始權重、多 adapter 同時疊加、自動調整系統時脈"
+      ],
+      "preserved_behaviors": [
+        "原始官方權重、既有模式、手動選擇、先文字後 Vision"
+      ],
+      "scope": [
+        "先驗文字前綴的載入選擇及 LoRA，再以整模驗證延遲和輸出"
+      ],
+      "status": "converged",
+      "title": "T-37 · 啟動自動設定與單一 LoRA",
+      "updated_revision": 326
     }
   ],
   "tasks": [
@@ -4685,8 +5732,64 @@
       "validation_intent": [
         "驗六路各 262144 個位置，雙向掃描併發與上下文，實占與預留分列，品質和延遲同時達標"
       ]
+    },
+    {
+      "created_revision": 299,
+      "expected_outcome": "固定官方基座及首層 wq，從設定和 safetensors 載入一組 A/B，以獨立 CUDA 分支疊加",
+      "id": "TASK-012",
+      "impact": [
+        "SM120、文字路徑、配置及測試文件"
+      ],
+      "status": "verified",
+      "title": "單一 LoRA 載入與前向",
+      "updated_revision": 348,
+      "validation_intent": [
+        "相容性及損壞負例、合成 adapter 在官方權重的逐值對照、停用回歸與重置"
+      ]
+    },
+    {
+      "created_revision": 300,
+      "expected_outcome": "在已可執行的文字前綴路徑預算權重、LoRA 及工作區，短測選取有界載入分塊",
+      "id": "TASK-013",
+      "impact": [
+        "SM120、文字路徑、配置及測試文件"
+      ],
+      "status": "verified",
+      "title": "啟動硬體偵測與短測選擇",
+      "updated_revision": 359,
+      "validation_intent": [
+        "SM120 實測，手動優先、重用、失效、超額拒絕及各模式輸出一致"
+      ]
+    },
+    {
+      "created_revision": 301,
+      "expected_outcome": "擴充目標投影並接入真實單 adapter 生成，按 adapter 隔離狀態",
+      "id": "TASK-014",
+      "impact": [
+        "SM120、文字路徑、配置及測試文件"
+      ],
+      "status": "planned",
+      "title": "整模 LoRA 驗收",
+      "updated_revision": 301,
+      "validation_intent": [
+        "核對訓練來源、基座及格式，對照 logits、生成、停用、錯誤復原與跨請求隔離"
+      ]
+    },
+    {
+      "created_revision": 302,
+      "expected_outcome": "依硬體及請求條件實測選擇上下文、併發及工作區配置，整合 Vision 與 LoRA 容量",
+      "id": "TASK-015",
+      "impact": [
+        "SM120、文字路徑、配置及測試文件"
+      ],
+      "status": "planned",
+      "title": "整模自動設定與流暢度驗收",
+      "updated_revision": 302,
+      "validation_intent": [
+        "固定品質與上下文，分列冷暖、TTFT、p95/p99 出字間隔、最大停頓、可持續容量與回退"
+      ]
     }
   ],
-  "updated_at": "2026-12-20T14:51:59+00:00",
+  "updated_at": "2026-12-20T15:08:56+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
