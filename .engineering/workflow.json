@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T19:04:46+00:00",
-    "checked_revision": 478,
+    "checked_at": "2026-12-20T19:19:29+00:00",
+    "checked_revision": 481,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "四鎖basalt-dg9if1jm build/test0/0、report SHA256 607f9fac0ff3520dd009457f487bc1851d2d7cd1855fa0baaa46ffd76c633258，五類證據完整scratch removed。本機CTest4/4、AST及diff通過。傳檔digest與缺cache indices兩失敗保留。未重跑完整前綴／十六模式；checkpoint卷積、resolved config及GDP recurrence待驗。",
+      "method": "四鎖basalt-t2vln786 build/test0/0、report SHA256 59cfa390ff9adcb5c67083256d40b123451bbd34be40b2a4a0a1942396a8c545，五類證據完整scratch removed。本機CTest4/4、AST及diff通過。初輪漏cast及中間統計history缺陷保留；最終修正重跑。相同ptx-0147 binary未重編，未重跑完整前綴／十六模式；resolved config與GDP recurrence待驗。",
       "status": "failed",
-      "summary": "SM120官方convolution 24組49344值固定門檻通過、cache/reset精確及40反例；合成算子非模型驗收。原累積4430/9216失敗保留，PR25草稿。",
+      "summary": "checkpoint官方convolution八組2568192值依wrapper/cache dtype參考通過、cache/reset精確及120歷史反例。FP32仍有逐位差異；漏當前輸入cache cast反例7096/2112超界。原累積4430/9216失敗保留，PR25草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 477
+      "updated_revision": 480
     }
   ],
   "findings": [],
@@ -5493,6 +5493,35 @@
       "operation": "activity.update",
       "revision": 478,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T19:16:31+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 479,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T19:19:29+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 480,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T19:19:29+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 481,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7052,7 +7081,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 478,
+  "revision": 481,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7064,9 +7093,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "官方convolution在SM120執行24組49344值、40反例、cache/reset通過；接續checkpoint taps/projection/history實值與native對照，再GDP recurrence。原完整前綴失敗保留，PR25草稿。",
-        "updated_at": "2026-12-20T19:04:46+00:00",
-        "updated_revision": 478
+        "summary": "官方checkpoint卷積八組2568192值通過；核實wrapper將當前輸入轉cache dtype，漏cast反例7096/2112。接固定官方GDP recurrence最小狀態對照；原累積失敗及PR25草稿保留。",
+        "updated_at": "2026-12-20T19:19:29+00:00",
+        "updated_revision": 481
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7388,6 +7417,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T19:04:46+00:00",
+  "updated_at": "2026-12-20T19:19:29+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

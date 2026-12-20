@@ -1,5 +1,24 @@
 # 第 12 組 attention 與 FP8 邊界調查
 
+## Checkpoint convolution 的同輸入對照
+
+本段計畫及設計自審：新增 `tests/gdp_checkpoint_convolve.py`，重用已核實的官方 convolution digest、既存 PyTorch runtime 與原四鎖入口。固定第一 mixer 的 checkpoint taps 和三組 token，先擷取 native projection 及 convolution probe，再把相同輸入交給官方算子；分別量測 FP32／BF16 input、cache 與 SiLU 開關八組。獨立 FP64 taps 累加參考考慮各自的輸入及 history 儲存邊界，僅 FP32 基線要求原 `2e-4` 混合門檻通過；BF16 變體保留超界數，不能作模型驗收。cache shift、out-of-place 輸入、reset 逐位及清空歷史反例必須通過。若 FP32 仍與 native 不同，否定「同為 FP32 儲存即保證算術逐位相同」；若 BF16 超界，不把改 dtype 當成修復。這沿用 Basalt 算子／狀態分離、TensorFold reset 與 Hyperflare 有界載入方法；擷取輸入僅定位算子，不能取代完整前綴獨立 oracle。原 CUDA、門檻、AC-013 failed 及 PR #25 草稿維持，未測 resolved model config 或 GDP recurrence。
+
+重播：`OPENBLAS_NUM_THREADS=4 python -B tests/gdp_checkpoint_convolve.py /path/to/pinned/causal_conv1d.py /path/to/kestrel-prefix "$CHECKPOINT"`。
+
+2026-12-21 RTX PRO 5000、既存 PyTorch 2.15.0+cu132，原四鎖隔離 `basalt-t2vln786` build/test=0/0：八組各 321,024 值，共 2,568,192 值符合考慮 wrapper cast 的獨立參考，最大絕對差 0.0001220703125。cache shift 精確、native stdout 不變、官方與 native reset 逐位重播、120 個清空歷史反例及來源 digest 拒絕通過。沿用已保存 `ptx-0147` binary，未重編 native；Triton 在此次隔離環境編譯官方 kernel。
+
+| input／cache | SiLU 關：與 native 超界數 | SiLU 開：與 native 超界數 |
+| --- | ---: | ---: |
+| FP32／FP32 | 0 | 0 |
+| FP32／BF16 | 19,979 | 6,313 |
+| BF16／FP32 | 30,118 | 12,180 |
+| BF16／BF16 | 30,118 | 12,180 |
+
+FP32 同輸入官方與 native 雖未超界，仍分別有 85,887／115,259 個值逐位不同，最大差 4.76837158e-7／2.38418579e-7；因此同為 FP32 不足以保證逐位一致。官方 wrapper 的 `x = x.to(conv_state.dtype)` 會在算子前改變當前 token：FP32 input／BF16 cache 若獨立參考漏此 cast，SiLU 關／開分別有 7,096／2,112 值超界；補入已讀取的來源契約後兩者均為零。這是新取得的可執行精度邊界，不能從 cache 名稱推定只影響歷史，也不能據此決定 Kestrel 生產 dtype。完整 resolved config 及 GDP recurrence 仍待驗。
+
+初輪 `basalt-4vtyjttj` 保留漏 wrapper cast 的參考反例。中間 `basalt-4scrn_wn` 的主要 dtype-aware 比較通過，但漏 cast 的統計誤用更新後 history，該欄不作證據；修正為更新前 history 後重跑取得上述最終數字。三輪五類證據完整、scratch removed，最終 report SHA-256 `59cfa390ff9adcb5c67083256d40b123451bbd34be40b2a4a0a1942396a8c545`。本機 CTest 4/4、Python AST、diff 檢查通過。測後無測試程序，顯存 17 MiB、33°C、300 W，Basalt inactive/disabled/Restart=no。完整前綴仍沿用相同 binary 的 4,430/9,216 超界失敗收據，本輪未重跑完整前綴或十六模式，AC-013 維持 failed。下一段固定官方 GDP recurrent 來源與依賴，沿用本次已核實的卷積輸入／輸出邊界，建立最小狀態遞迴對照，再決定共同 forward 修正。
+
 ## 既存 PyTorch runtime 與官方 Householder 展開
 
 本段計畫與設計自審：前輪僅查系統 Python 及 NumPy venv，不能推定整機缺少 PyTorch。本輪有界查找既存環境，選 `/home/msz/muse-1219/bf/bin/python`，原四鎖與隔離入口不變。新增 `tests/gdp_layout.py`，先檢查固定官方 GDP 全檔 digest，再僅擷取 `_expand_householder_updates`，以真實 CPU／SM120 tensor 執行。獨立 Python 索引 oracle 驗 token→Householder→head 排列、只有首步衰減及末步 query、dtype、strided 輸入、重播及輸入不變；同長錯序、query 提早及每步衰減反例須可辨。固定 24 heads、128 維、1/7 tokens、1/3 updates、FP32/BF16 與連續／非連續輸入。不載入模型、不執行投影或遞迴，通過僅能建立後續最小官方算子對照的 runtime 與資料排列基線。
