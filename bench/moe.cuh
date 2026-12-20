@@ -11,17 +11,18 @@ __global__ void add_routed(float* shared, const float* routed) {
 }
 
 // Original row-major packed payload, low nibble first, one exponent per 32.
+template<class Acc = float>
 __global__ void expert_project(const uint8_t* packed, const uint8_t* scales,
                                const float* x, int cols, float* y) {
     int row = blockIdx.x;
-    float a = 0;
+    Acc a = 0;
     for (int c = threadIdx.x; c < cols; c += 128) {
         int i = row * cols + c;
         unsigned bits = (packed[i / 2] >> (4 * (i % 2))) & 15;
         __half v = __nv_cvt_fp4_to_halfraw(bits, __NV_E2M1);
         auto e = scales[i / 32];
         float w = e == 255 ? nanf("") : ldexpf(__half2float(v), int(e) - 127);
-        a += w * x[c];
+        a += Acc(w) * x[c];
     }
     float dot = sum(a);
     if (!threadIdx.x) y[row] = dot;
@@ -33,16 +34,20 @@ __global__ void expert_activation(float* x) {
     x[i] = z * z;
 }
 
+template<class Acc>
 __global__ void expert_combine(const float* rows, const Routing* pick,
                                Weight norm, float* merged, float* normalized) {
-    float ss = 0;
+    Acc ss = 0;
     for (int i = threadIdx.x; i < latent; i += 128) {
-        float v = 0;
-        for (int j = 0; j < selected; ++j) v += pick->weights[j] * rows[j * latent + i];
+        Acc v = 0;
+        for (int j = 0; j < selected; ++j) v += Acc(pick->weights[j]) * rows[j * latent + i];
         merged[i] = v;
-        ss += v * v;
+        Acc stored = merged[i];
+        ss += stored * stored;
     }
-    float scale = rsqrtf(sum(ss) / latent + 1e-6f);
+    Acc scale;
+    if constexpr (std::is_same_v<Acc, double>) scale = 1. / sqrt(sum(ss) / latent + 1e-6);
+    else scale = rsqrtf(sum(ss) / latent + 1e-6f);
     for (int i = threadIdx.x; i < latent; i += 128)
         normalized[i] = merged[i] * scale * bf(norm, i);
 }

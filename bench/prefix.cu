@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -86,9 +87,10 @@ struct Router {
         check(cudaMemcpy(bias.ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
     }
 
+    template<class Acc = float>
     void trace(const float* residual, float* x, bool report = true) {
-        read_mix<<<1, 128>>>(residual, reader, norm, x);
-        project<<<experts, 128>>>(gate, x, width, logits.data());
+        read_mix<Acc><<<1, 128>>>(residual, reader, norm, x);
+        project<Acc><<<experts, 128>>>(gate, x, width, logits.data());
         check(cudaGetLastError());
         float row[experts];
         check(cudaMemcpy(row, logits.ptr, sizeof(row), cudaMemcpyDeviceToHost));
@@ -131,6 +133,7 @@ struct Experts {
         if (reporting) std::cout.write(reinterpret_cast<const char*>(row.data()), count * sizeof(float));
     }
 
+    template<class Acc>
     void matrix(const std::string& name, int rows, int cols, const float* x, float* y) {
         auto load = [&](const std::string& n, int c) {
             const auto& t = source.at(n);
@@ -143,15 +146,16 @@ struct Experts {
         };
         auto packed = load(name, cols / 2);
         auto scale = load(name + "_scale", cols / 32);
-        expert_project<<<rows, 128>>>(reinterpret_cast<const uint8_t*>(packed->ptr),
+        expert_project<Acc><<<rows, 128>>>(reinterpret_cast<const uint8_t*>(packed->ptr),
                                      reinterpret_cast<const uint8_t*>(scale->ptr), x, cols, y);
         check(cudaGetLastError());
         // The matrix is local to this call; finish its consumer before release.
         check(cudaDeviceSynchronize());
     }
 
+    template<class Acc = float>
     void trace(Router& router, const float* x) {
-        project<<<latent, 128>>>(down, x, width, input.data());
+        project<Acc><<<latent, 128>>>(down, x, width, input.data());
         trace(input.data(), latent);
         Routing pick{};
         check(cudaMemcpy(&pick, router.result.ptr, sizeof(pick), cudaMemcpyDeviceToHost));
@@ -159,24 +163,27 @@ struct Experts {
             if (pick.ids[j] < 0 || pick.ids[j] >= experts)
                 throw std::runtime_error("invalid expert ID");
             const auto p = prefix + "experts." + std::to_string(pick.ids[j]) + ".";
-            matrix(p + "w1.weight", expert_hidden, latent, input.data(), hidden_rows.data());
+            matrix<Acc>(p + "w1.weight", expert_hidden, latent, input.data(), hidden_rows.data());
             trace(hidden_rows.data(), expert_hidden);
             expert_activation<<<expert_hidden / 128, 128>>>(hidden_rows.data());
             trace(hidden_rows.data(), expert_hidden);
-            matrix(p + "w2.weight", latent, expert_hidden, hidden_rows.data(), outputs.data() + j * latent);
+            matrix<Acc>(p + "w2.weight", latent, expert_hidden, hidden_rows.data(), outputs.data() + j * latent);
             trace(outputs.data() + j * latent, latent);
         }
-        expert_combine<<<1, 128>>>(outputs.data(), reinterpret_cast<Routing*>(router.result.ptr),
-                                   norm, merged.data(), normalized.data());
+        expert_combine<Acc><<<1, 128>>>(outputs.data(), reinterpret_cast<Routing*>(router.result.ptr),
+                                        norm, merged.data(), normalized.data());
         trace(merged.data(), latent);
         trace(normalized.data(), latent);
-        project<<<width, 128>>>(up, normalized.data(), latent, result.data());
+        project<Acc><<<width, 128>>>(up, normalized.data(), latent, result.data());
         check(cudaGetLastError());
         trace(result.data(), width);
     }
 };
 
 struct Layer {
+    enum class Kind { dense, delta, attention };
+    Kind kind;
+    int attention_slot;
     Weight read, norm, write, retain;
     Weight wq{}, wk{}, wv{}, gate{}, decay{}, beta{}, qconv{}, kconv{}, vconv{};
     Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
@@ -185,6 +192,8 @@ struct Layer {
     Layer(Weights& weights, int layer, bool fp8 = false, bool dense_fp8 = false) {
         const auto p = "layers." + std::to_string(layer) + ".";
         bool dense = layer == 1 || layer == 3;
+        kind = dense ? Kind::dense : (layer == 5 || layer == 12) ? Kind::attention : Kind::delta;
+        attention_slot = layer == 12 ? 1 : 0;
         const auto type = p + (dense ? "ffn" : "attention");
         const auto port = type + "_connection.";
         read = weights.load(port + "reader.read_logit", {streams});
@@ -201,7 +210,7 @@ struct Layer {
             return;
         }
         const auto a = p + "attention.";
-        if (layer == 5) {
+        if (kind == Kind::attention) {
             wq = weights.load(a + "wq.weight", {query_width, width});
             wk = weights.load(a + "wk.weight", {head_dim, width});
             wv = weights.load(a + "wv.weight", {head_dim, width});
@@ -274,18 +283,46 @@ void verify_metadata(const std::filesystem::path& root) {
 }
 
 struct Session {
+    struct KV {
+        Floats keys, values;
+        int position = 0;
+        int capacity;
+        explicit KV(int size) : keys(size * head_dim), values(size * head_dim), capacity(size) {}
+    };
     std::unique_ptr<Adapter> adapter;
     static constexpr int state_size = out * key + channels * 3;
     Floats cache, residual{streams * width}, input{width}, update{width};
     Floats scratch{channels}, gates{out}, ab{heads * (1 + steps)}, mixed{out};
-    Floats keys, values;
-    int position = 0;
+    std::vector<std::unique_ptr<KV>> attention_cache;
 
     bool wide;
+    std::ofstream mixer_trace;
+    std::ofstream conv_trace;
+    std::unique_ptr<Floats> conv_probe;
     int delta_slots;
-    explicit Session(int capacity, bool wide, int slots = 3)
-        : cache(slots * state_size), keys(capacity * head_dim), values(capacity * head_dim),
-          wide(wide), delta_slots(slots) {}
+    explicit Session(int capacity, bool wide, int slots = 3, int attentions = 1)
+        : cache(slots * state_size), wide(wide), delta_slots(slots) {
+        for (int i = 0; i < attentions; ++i) attention_cache.push_back(std::make_unique<KV>(capacity));
+        if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
+            mixer_trace.open(path, std::ios::binary | std::ios::out);
+            if (!mixer_trace) throw std::runtime_error("cannot open mixer trace");
+        }
+        if (const char* path = std::getenv("KESTREL_CONV_TRACE")) {
+            conv_trace.open(path, std::ios::binary | std::ios::out);
+            if (!conv_trace) throw std::runtime_error("cannot open convolve trace");
+            conv_probe = std::make_unique<Floats>(4 * channels);
+        }
+    }
+
+    // Opt-in first-mixer diagnostics. Synchronous copies preserve the normal
+    // stdout protocol and observe storage boundaries without changing kernels.
+    void observe(const float* data, size_t count, int slot) {
+        if (slot != 0 || !mixer_trace.is_open()) return;
+        std::vector<float> host(count);
+        check(cudaMemcpy(host.data(), data, count * sizeof(float), cudaMemcpyDeviceToHost));
+        mixer_trace.write(reinterpret_cast<const char*>(host.data()), count * sizeof(float));
+        if (!mixer_trace) throw std::runtime_error("cannot write mixer trace");
+    }
 
     // Avoid magnifying upstream reduction error at an E4M3 midpoint in the shared oracle.
     void linear(int rows, Weight w, const float* x, int cols, float* y) {
@@ -296,7 +333,7 @@ struct Session {
     void reset() {
         // Previous KV entries become unreachable. Each position is overwritten
         // before the inclusive attention read. DeltaProduct has no such cursor.
-        position = 0;
+        for (auto& kv : attention_cache) kv->position = 0;
         check(cudaMemset(cache.ptr, 0, delta_slots * state_size * sizeof(float)));
     }
 
@@ -305,6 +342,7 @@ struct Session {
         float* state = cache.data() + slot * state_size;
         float* history = state + out * key;
         float* qkv = scratch.data();
+        observe(input.data(), width, slot);
         linear(qdim, w.wq, input.data(), width, qkv);
         if (slot == 0 && adapter) adapter->apply(input.data(), qkv);
         linear(kdim, w.wk, input.data(), width, qkv + qdim);
@@ -312,16 +350,44 @@ struct Session {
         linear(out, w.gate, input.data(), width, gates.data());
         linear(heads, w.decay, input.data(), width, ab.data());
         linear(heads * steps, w.beta, input.data(), width, ab.data() + heads);
+        observe(qkv, channels, slot);
+        observe(gates.data(), out, slot);
+        observe(ab.data(), heads * (1 + steps), slot);
+        if (slot == 0 && conv_probe) {
+            convolve_probe<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true,
+                                               conv_probe->data(), channels);
+            convolve_probe<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim,
+                                               kdim, true, conv_probe->data() + qdim, channels);
+            convolve_probe<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
+                history + 3 * (qdim + kdim), vdim, false, conv_probe->data() + qdim + kdim, channels);
+            std::vector<float> host(4 * channels);
+            check(cudaMemcpy(host.data(), conv_probe->data(), host.size() * sizeof(float), cudaMemcpyDeviceToHost));
+            conv_trace.write(reinterpret_cast<const char*>(host.data()), host.size() * sizeof(float));
+            if (!conv_trace) throw std::runtime_error("cannot write convolve trace");
+        }
         convolve<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true);
         convolve<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim, kdim, true);
         convolve<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
                                       history + 3 * (qdim + kdim), vdim, false);
+        observe(qkv, channels, slot);
+        observe(state, out * key, slot);
         delta<<<out, 128>>>(qkv, ab.data(), w.log_a, w.bias, state, mixed.data());
+        observe(state, out * key, slot);
+        observe(mixed.data(), out, slot);
         gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm);
+        observe(mixed.data(), out, slot);
         linear(width, w.wo, mixed.data(), out, update.data());
+        observe(update.data(), width, slot);
     }
 
     void attention(const Layer& w) {
+        if (w.attention_slot < 0 || size_t(w.attention_slot) >= attention_cache.size())
+            throw std::runtime_error("invalid attention slot");
+        auto& kv = *attention_cache[w.attention_slot];
+        auto& keys = kv.keys;
+        auto& values = kv.values;
+        auto& position = kv.position;
+        if (position >= kv.capacity) throw std::runtime_error("attention capacity exceeded");
         float* q = scratch.data();
         float* context = q + query_width;
         if (w.qscale) {
@@ -348,9 +414,9 @@ struct Session {
     void step(const Layer& w, int index) {
         if (wide) read_mix<double><<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
         else read_mix<<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
-        if (index == 5) {
+        if (w.kind == Layer::Kind::attention) {
             attention(w);
-        } else if (w.up) {
+        } else if (w.kind == Layer::Kind::dense) {
             if (w.qscale) {
                 dynamic_round<<<(width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), width / 32);
                 scaled_project<double><<<hidden, 128>>>(w.up, w.qscale->data(), input.data(), width, scratch.data());
@@ -423,6 +489,7 @@ struct Shared {
         write = w.load(p + "ffn_connection.writer.write_logit", {streams});
         retain = w.load(p + "ffn_connection.writer.discount.retention_logit", {streams});
     }
+    template<class Acc>
     static void apply(Weight w, Floats* scale, float* input, int cols, int rows, float* output) {
         if (!scale) {
             project<<<rows, 128>>>(w, input, cols, output);
@@ -430,14 +497,15 @@ struct Shared {
         }
         // Each thread owns its entire group, so the scratch input can be reused in place.
         dynamic_round<<<(cols / 32 + 127) / 128, 128>>>(input, nullptr, input, cols / 32);
-        scaled_project<><<<rows, 128>>>(w, scale->data(), input, cols, output);
+        scaled_project<Acc><<<rows, 128>>>(w, scale->data(), input, cols, output);
     }
+    template<class Acc>
     void step(Session& s, Experts& routed) {
         if (up_scale) read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
         else read_mix<<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
-        apply(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
+        apply<Acc>(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
         expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
-        apply(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
+        apply<Acc>(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
         if (down_scale) {
             float row[width];
             check(cudaMemcpy(row, s.update.ptr, sizeof(row), cudaMemcpyDeviceToHost));
@@ -446,7 +514,7 @@ struct Shared {
             std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
         }
         add_routed<<<width / 128, 128>>>(s.update.data(), routed.result.data());
-        write_mix<<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
+        write_mix<Acc><<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
         check(cudaGetLastError());
     }
 };
@@ -462,7 +530,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool delta11 = argc > 1 && std::string_view(argv[1]) == "--delta11";
+    const bool attention12 = argc > 1 && std::string_view(argv[1]) == "--attention12";
+    const bool delta11 = attention12 || (argc > 1 && std::string_view(argv[1]) == "--delta11");
     const bool block9 = delta11 || (argc > 1 && std::string_view(argv[1]) == "--block9");
     const bool delta9 = block9 || (argc > 1 && std::string_view(argv[1]) == "--delta9");
     const bool block7 = delta9 || (argc > 1 && std::string_view(argv[1]) == "--block7");
@@ -521,9 +590,10 @@ int main(int argc, char** argv) try {
     auto next_delta = delta7 ? std::make_unique<Layer>(weights, 7) : nullptr;
     auto third_delta = delta9 ? std::make_unique<Layer>(weights, 9) : nullptr;
     auto fourth_delta = delta11 ? std::make_unique<Layer>(weights, 11) : nullptr;
+    auto next_attention = attention12 ? std::make_unique<Layer>(weights, 12, true) : nullptr;
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta11 ? 6 : delta9 ? 5 : delta7 ? 4 : 3);
+    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta11 ? 6 : delta9 ? 5 : delta7 ? 4 : 3, attention12 ? 2 : 1);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -544,6 +614,20 @@ int main(int argc, char** argv) try {
     if (third_moe) third_moe->reporting = false;
     if (next_moe) next_moe->reporting = false;
     if (with_block) moe->reporting = false;
+    // Match the wide prefix's projection accumulators at the MoE boundaries.
+    auto run_routed = [&](Router& r, Experts& e) {
+        if (attention12) {
+            r.trace<double>(s.residual.data(), s.input.data(), false);
+            e.trace<double>(r, s.input.data());
+        } else {
+            r.trace(s.residual.data(), s.input.data(), false);
+            e.trace(r, s.input.data());
+        }
+    };
+    auto run_shared = [&](Shared& ffn, Experts& e) {
+        if (attention12) ffn.step<double>(s, e);
+        else ffn.step<float>(s, e);
+    };
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     for (int token : tokens) {
@@ -556,38 +640,39 @@ int main(int argc, char** argv) try {
         if (!router || with_block) s.trace();
         for (int i = 0; i < depth; ++i) {
             if (with_block && i == 5) {
-                router->trace(s.residual.data(), s.input.data(), false);
-                moe->trace(*router, s.input.data());
+                run_routed(*router, *moe);
             }
             s.step(layers[i], i);
             if (!router || with_block) s.trace();
         }
         if (with_block) {
-            shared->step(s, *moe);
+            run_shared(*shared, *moe);
             s.trace();
             if (next_delta) {
                 if (next_router) {
-                    next_router->trace(s.residual.data(), s.input.data(), false);
-                    next_moe->trace(*next_router, s.input.data());
+                    run_routed(*next_router, *next_moe);
                 }
                 s.step(*next_delta, 7); // fourth independent DeltaProduct state
                 s.trace();
                 if (next_shared) {
-                    next_shared->step(s, *next_moe);
+                    run_shared(*next_shared, *next_moe);
                     s.trace();
                     if (third_delta) {
                         if (third_router) {
-                            third_router->trace(s.residual.data(), s.input.data(), false);
-                            third_moe->trace(*third_router, s.input.data());
+                            run_routed(*third_router, *third_moe);
                         }
                         s.step(*third_delta, 9); // source 9 maps to DeltaProduct slot 4
                         s.trace();
                         if (third_shared) {
-                            third_shared->step(s, *third_moe);
+                            run_shared(*third_shared, *third_moe);
                             s.trace();
                             if (fourth_delta) {
                                 s.step(*fourth_delta, 11); // slot 5; no FFN follows this mixer
                                 s.trace();
+                                if (next_attention) {
+                                    s.step(*next_attention, 12);
+                                    s.trace();
+                                }
                             }
                         }
                     }
