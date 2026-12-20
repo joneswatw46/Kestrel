@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:39:29+00:00",
-    "checked_revision": 279,
+    "checked_at": "2026-12-20T14:48:36+00:00",
+    "checked_revision": 287,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -473,6 +473,30 @@
       "summary": "12位置884736值通過FP64，完整寫回最大差1.69109e-6；重置逐位一致，提前shared讀取與漏routed各12/12可區分。官方FP8及整模未驗。",
       "title": "TASK-005 部分驗證 · 第 5 層 attention 與雙 MoE 殘差整合",
       "updated_revision": 278
+    },
+    {
+      "artifact": "docs/fp8.md",
+      "basis_revision": 279,
+      "created_revision": 280,
+      "digest": "9bee4338c3050940887a22d79321a11f98932b51eab5768a1b2fc8704f026c91",
+      "id": "EVD-014",
+      "method": "RTX5000隔離入口tests/fp8_weights.py，使用官方現有qscale，未寫模型副本。",
+      "status": "passed",
+      "summary": "CPU查表參考通過254有限值、252同距點及5非法尺度；官方shared各約1184萬值經原尺度E4M3捨入改變。僅CPU表示驗證，CUDA和動態activation未驗。",
+      "title": "TASK-005 FP8 前置 oracle 與 BF16 反例",
+      "updated_revision": 282
+    },
+    {
+      "artifact": "docs/fp8.md",
+      "basis_revision": 283,
+      "created_revision": 284,
+      "digest": "f600365079f6ef4a9f7c1ae908c020e60749a4997c7729c0b1aca05092a10248",
+      "id": "EVD-015",
+      "method": "RTX5000原四鎖隔離入口，tests/fp8_cuda.py，CUDA13.2 SM120。",
+      "status": "passed",
+      "summary": "shared w1/w2各12582912值與獨立CPU查表逐位相同，第二次程序重播一致；768位置兩組尺度、6非法輸入與CTest5/5通過。未接動態activation、投影或GEMM，TASK-005仍進行中。",
+      "title": "TASK-005 SM120 FP8權重逐值對照",
+      "updated_revision": 286
     }
   ],
   "findings": [],
@@ -3215,6 +3239,84 @@
       "operation": "activity.update",
       "revision": 279,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:42:11+00:00",
+      "changed_ids": [
+        "EVD-014"
+      ],
+      "operation": "evidence.add",
+      "revision": 280,
+      "summary": "新增 EVD-014 TASK-005 FP8 前置 oracle 與 BF16 反例"
+    },
+    {
+      "at": "2026-12-20T14:42:11+00:00",
+      "changed_ids": [
+        "EVD-014",
+        "LINK-103",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 281,
+      "summary": "新增 produced_by：TASK-005 → EVD-014"
+    },
+    {
+      "at": "2026-12-20T14:42:11+00:00",
+      "changed_ids": [
+        "EVD-014"
+      ],
+      "operation": "evidence.status",
+      "revision": 282,
+      "summary": "EVD-014：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:42:11+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 283,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:48:36+00:00",
+      "changed_ids": [
+        "EVD-015"
+      ],
+      "operation": "evidence.add",
+      "revision": 284,
+      "summary": "新增 EVD-015 TASK-005 SM120 FP8權重逐值對照"
+    },
+    {
+      "at": "2026-12-20T14:48:36+00:00",
+      "changed_ids": [
+        "EVD-015",
+        "LINK-104",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 285,
+      "summary": "新增 produced_by：TASK-005 → EVD-015"
+    },
+    {
+      "at": "2026-12-20T14:48:36+00:00",
+      "changed_ids": [
+        "EVD-015"
+      ],
+      "operation": "evidence.status",
+      "revision": 286,
+      "summary": "EVD-015：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:48:36+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 287,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -4135,6 +4237,24 @@
       "to": "EVD-013",
       "type": "produced_by",
       "updated_revision": 277
+    },
+    {
+      "created_revision": 281,
+      "from": "TASK-005",
+      "id": "LINK-103",
+      "label": "",
+      "to": "EVD-014",
+      "type": "produced_by",
+      "updated_revision": 281
+    },
+    {
+      "created_revision": 285,
+      "from": "TASK-005",
+      "id": "LINK-104",
+      "label": "",
+      "to": "EVD-015",
+      "type": "produced_by",
+      "updated_revision": 285
     }
   ],
   "phase": "implementation_validation",
@@ -4244,7 +4364,7 @@
       "updated_revision": 230
     }
   ],
-  "revision": 279,
+  "revision": 287,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -4256,9 +4376,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "第 5 層雙分支殘差整合通過；下一段驗官方 block-scaled FP8 權重與 activation 算術，再推進後續層",
-        "updated_at": "2026-12-20T14:39:29+00:00",
-        "updated_revision": 279
+        "summary": "CUDA來源FP8權重捨入逐值與重播通過；接續動態activation尺度契約與邊界驗證，再接回投影",
+        "updated_at": "2026-12-20T14:48:36+00:00",
+        "updated_revision": 287
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -4507,6 +4627,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T14:39:29+00:00",
+  "updated_at": "2026-12-20T14:48:36+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

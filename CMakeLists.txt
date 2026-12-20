@@ -16,6 +16,10 @@ option(KESTREL_SM120 "Build the full checkpoint benchmark and SM120 verification
 if(KESTREL_SM120)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+  add_executable(kestrel-fp8 bench/fp8.cu)
+  target_link_libraries(kestrel-fp8 PRIVATE CUDA::cudart)
+  set_target_properties(kestrel-fp8 PROPERTIES CUDA_ARCHITECTURES 120-real
+                        CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
   add_executable(kestrel-prefix bench/prefix.cu)
   target_link_libraries(kestrel-prefix PRIVATE kestrel CUDA::cudart)
   set_target_properties(kestrel-prefix PROPERTIES CUDA_ARCHITECTURES 120-real
