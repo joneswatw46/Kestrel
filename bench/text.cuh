@@ -1,5 +1,6 @@
 #pragma once
 #include <cuda_runtime.h>
+#include <math_constants.h>
 #include <cstdint>
 
 // Single-token reference kernels for the fixed 8b1fcd46 text geometry.
@@ -9,6 +10,8 @@ constexpr int width = 3072, heads = 24, steps = 3, key = 128, value = 64;
 constexpr int qdim = heads * key, kdim = steps * qdim, out = heads * value;
 constexpr int vdim = steps * out, channels = qdim + kdim + vdim;
 constexpr int hidden = 12288, streams = 3, vocab = 262144;
+constexpr int query_heads = 16, head_dim = 256, query_width = query_heads * head_dim;
+constexpr int top_k = 2048;
 
 __device__ float bf(Weight w, int i) { return __uint_as_float(unsigned(w[i]) << 16); }
 __device__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
@@ -113,5 +116,33 @@ __global__ void gate_norm(float* y, const float* gate, Weight norm) {
     float z = threadIdx.x < value ? y[i] * gate[i] * sigmoid(gate[i]) : 0.f;
     float scale = rsqrtf(sum(z * z) / value + 1e-6f);
     if (threadIdx.x < value) y[i] = z * scale * bf(norm, i);
+}
+// Before top-k pruning starts, all keys in [0, count) participate.
+// Each block computes one query head against the same KV head.
+__global__ void attend(const float* query, const float* keys, const float* values,
+                       int count, float* result) {
+    __shared__ float scores[top_k];
+    const int h = blockIdx.x;
+    const int i = threadIdx.x;
+    const float* q = query + h * head_dim;
+    float maximum = -CUDART_INF_F;
+    for (int t = 0; t < count; ++t) {
+        const float* k = keys + t * head_dim;
+        float dot = sum(q[i] * k[i] + q[i + 128] * k[i + 128]);
+        float score = dot * rsqrtf(float(head_dim));
+        if (i == 0) scores[t] = score;
+        maximum = fmaxf(maximum, score);
+    }
+    __syncthreads();
+    float total = 0.f, lo = 0.f, hi = 0.f;
+    for (int t = 0; t < count; ++t) {
+        float weight = expf(scores[t] - maximum);
+        const float* v = values + t * head_dim;
+        lo += weight * v[i];
+        hi += weight * v[i + 128];
+        total += weight;
+    }
+    result[h * head_dim + i] = lo / total;
+    result[h * head_dim + i + 128] = hi / total;
 }
 } // namespace text

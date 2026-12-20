@@ -1,8 +1,8 @@
 """Offline CPU reference for the SM120 text prefix. Use only the verified official snapshot."""
+import argparse
 import json
 from pathlib import Path
 import subprocess
-import sys
 
 import numpy as np
 
@@ -17,7 +17,7 @@ def tensors(root):
             if t.get("dtype") != "BF16":
                 continue
             if name != "tok_embeddings.weight" and not name.startswith(
-                    tuple(f"layers.{i}." for i in range(5))):
+                    tuple(f"layers.{i}." for i in range(5)) + ("layers.5.attention",)):
                 continue
             view = np.memmap(path, "<u2", "r", 8 + size + t["data_offsets"][0],
                              tuple(t["shape"]))
@@ -72,17 +72,32 @@ def mixer(weights, x, cache):
                                     * weights["o_norm.weight"])
 
 
-def reference(w, tokens):
+def attention(weights, x, keys, values):
+    def projection(name):
+        return weights["layers.5.attention.w" + name + ".weight"] @ x
+
+    keys.append(projection("k"))
+    values.append(projection("v"))
+    scores = projection("q").reshape(16, 256) @ np.stack(keys).T / np.sqrt(256)
+    p = np.exp(scores - scores.max(axis=1, keepdims=True))
+    context = (p / p.sum(axis=1, keepdims=True)) @ np.stack(values)
+    return weights["layers.5.attention.wo.weight"] @ context.ravel()
+
+
+def reference(w, tokens, depth):
     caches = [{} for _ in range(5)]
+    keys, values = [], []
     for token in tokens:
         residual = np.tile(unpack(w["tok_embeddings.weight"][token]), (3, 1))
         yield residual.copy()
-        for layer in range(5):
-            p = f"layers.{layer}." + ("attention" if layer % 2 == 0 else "ffn")
+        for layer in range(depth):
+            p = f"layers.{layer}." + ("ffn" if layer in (1, 3) else "attention")
             port = p + "_connection."
             gates = sigmoid(w[port + "reader.read_logit"])
             x = rms(gates @ residual) * w[p + "_norm.weight"]
-            if layer % 2 == 0:
+            if layer == 5:
+                y = attention(w, x, keys, values)
+            elif layer % 2 == 0:
                 block = {k[len(p)+1:]: v for k, v in w.items() if k.startswith(p + ".")}
                 y = mixer(block, x, caches[layer])
             else:
@@ -95,9 +110,30 @@ def reference(w, tokens):
             yield residual
 
 
-def main(exe, checkpoint):
+def boundary(exe, checkpoint):
+    ids = [str((i * 137 + 42) % 262144) for i in range(2048)]
+    size = 7 * 3 * 3072 * 4
+    command = [exe, "--attention", checkpoint] + ids + ["reset"] + ids[:2]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+        first = proc.stdout.read(2 * size)
+        for i in range(2, len(ids)):
+            if len(proc.stdout.read(size)) != size:
+                raise ValueError(f"missing attention trace at {i}")
+        replay = proc.stdout.read()
+        if proc.wait() or len(first) != 2 * size or first != replay:
+            raise ValueError("2048 position reset failed")
+    print("PASS 2048 positions and two-row replay")
+
+
+def main(exe, checkpoint, with_attention):
+    depth = 6 if with_attention else 5
+    command = [exe] + (["--attention"] if with_attention else []) + [checkpoint]
+    if with_attention:
+        bad = subprocess.run(command + ["1"] * 2049, capture_output=True)
+        if bad.returncode != 1 or bad.stdout or b"at most 2048" not in bad.stderr:
+            raise RuntimeError("missing short-context guard")
     for args in [[], ["-1"], ["262144"], ["1a"], ["reset", "1"], ["1", "reset"]]:
-        bad = subprocess.run([exe, checkpoint, *args], capture_output=True)
+        bad = subprocess.run(command + args, capture_output=True)
         if bad.returncode != 1 or bad.stdout or not any(
                 e in bad.stderr for e in (b"usage:", b"invalid token", b"empty sequence")):
             raise RuntimeError(f"unexpected rejection result for {args}")
@@ -105,8 +141,8 @@ def main(exe, checkpoint):
     ids = list(map(str, tokens))
     # The extra pair is a control. Its second token has the same ID but
     # different history than position 1 of the original sequence.
-    raw = subprocess.check_output([exe, checkpoint, *ids, "reset", "0", "42", "reset", *ids])
-    trace = np.frombuffer(raw, "<f4").reshape(2 * len(ids) + 2, 6, 3, 3072)
+    raw = subprocess.check_output(command + ids + ["reset", "0", "42", "reset"] + ids)
+    trace = np.frombuffer(raw, "<f4").reshape(2 * len(ids) + 2, depth + 1, 3, 3072)
     values = np.stack([trace[:len(ids)], trace[-len(ids):]])
     np.testing.assert_array_equal(values[0].view("<u4"), values[1].view("<u4"))
     control = trace[len(ids):len(ids)+2]
@@ -114,17 +150,17 @@ def main(exe, checkpoint):
     if not np.isfinite(values).all():
         raise ValueError("nonfinite device output")
     w = tensors(Path(checkpoint))
-    alternate = np.stack(list(reference(w, [0, 42]))).reshape(control.shape)
+    alternate = np.stack(list(reference(w, [0, 42], depth))).reshape(control.shape)
     np.testing.assert_allclose(control, alternate, atol=2e-4, rtol=2e-4)
     difference = np.abs(control[1, 1] - values[0, 1, 1])
     if np.allclose(control[1, 1], values[0, 1, 1], atol=2e-4, rtol=2e-4):
         raise ValueError("equal-length prefix collision")
     print(f"history-control max_abs={difference.max():.9g} alternate={alternate.size}")
-    expected = np.stack(list(reference(w, tokens))).reshape(values[0].shape)
+    expected = np.stack(list(reference(w, tokens, depth))).reshape(values[0].shape)
     if not np.isfinite(expected).all():
         raise ValueError("nonfinite reference output")
     np.testing.assert_array_equal(values[0, :, 0], expected[:, 0])
-    for layer in range(1, 6):
+    for layer in range(1, depth + 1):
         actual, target = values[0, :, layer], expected[:, layer]
         error = np.abs(actual - target)
         print(f"layer={layer-1} max_abs={error.max():.9g} rms={np.sqrt((error**2).mean()):.9g}")
@@ -136,4 +172,14 @@ def main(exe, checkpoint):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe")
+    parser.add_argument("checkpoint")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--attention", action="store_true")
+    modes.add_argument("--boundary", action="store_true")
+    options = parser.parse_args()
+    if options.boundary:
+        boundary(options.exe, options.checkpoint)
+    else:
+        main(options.exe, options.checkpoint, options.attention)

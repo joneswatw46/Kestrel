@@ -40,7 +40,7 @@ struct Layer {
 
     Layer(Weights& weights, int layer) {
         const auto p = "layers." + std::to_string(layer) + ".";
-        bool dense = layer % 2 != 0;
+        bool dense = layer == 1 || layer == 3;
         const auto type = p + (dense ? "ffn" : "attention");
         const auto port = type + "_connection.";
         read = weights.load(port + "reader.read_logit", {streams});
@@ -53,6 +53,13 @@ struct Layer {
             return;
         }
         const auto a = p + "attention.";
+        if (layer == 5) {
+            wq = weights.load(a + "wq.weight", {query_width, width});
+            wk = weights.load(a + "wk.weight", {head_dim, width});
+            wv = weights.load(a + "wv.weight", {head_dim, width});
+            wo = weights.load(a + "wo.weight", {width, query_width});
+            return;
+        }
         wq = weights.load(a + "wq.weight", {qdim, width});
         wk = weights.load(a + "wk.weight", {kdim, width});
         wv = weights.load(a + "wv.weight", {vdim, width});
@@ -73,8 +80,16 @@ struct Session {
     static constexpr int state_size = out * key + channels * 3;
     Floats cache{3 * state_size}, residual{streams * width}, input{width}, update{width};
     Floats scratch{channels}, gates{out}, ab{heads * (1 + steps)}, mixed{out};
+    Floats keys, values;
+    int position = 0;
+
+    explicit Session(int capacity)
+        : keys(capacity * head_dim), values(capacity * head_dim) {}
 
     void reset() {
+        // Previous KV entries become unreachable. Each position is overwritten
+        // before the inclusive attention read. DeltaProduct has no such cursor.
+        position = 0;
         check(cudaMemset(cache.ptr, 0, 3 * state_size * sizeof(float)));
     }
 
@@ -97,9 +112,22 @@ struct Session {
         project<<<width, 128>>>(w.wo, mixed.data(), out, update.data());
     }
 
+    void attention(const Layer& w) {
+        float* q = scratch.data();
+        float* context = q + query_width;
+        project<<<query_width, 128>>>(w.wq, input.data(), width, q);
+        project<<<head_dim, 128>>>(w.wk, input.data(), width, keys.data() + position * head_dim);
+        project<<<head_dim, 128>>>(w.wv, input.data(), width, values.data() + position * head_dim);
+        ++position;
+        attend<<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
+        project<<<width, 128>>>(w.wo, context, query_width, update.data());
+    }
+
     void step(const Layer& w, int index) {
         read_mix<<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
-        if (w.up) {
+        if (index == 5) {
+            attention(w);
+        } else if (w.up) {
             project<<<hidden, 128>>>(w.up, input.data(), width, scratch.data());
             activation<<<hidden / 128, 128>>>(scratch.data());
             project<<<width, 128>>>(w.down, scratch.data(), hidden, update.data());
@@ -130,25 +158,36 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc < 3) throw std::invalid_argument("usage: kestrel-prefix CHECKPOINT ID [ID|reset ...]");
+    const bool with_attention = argc > 1 && std::string_view(argv[1]) == "--attention";
+    const int root = with_attention ? 2 : 1;
+    if (argc <= root + 1)
+        throw std::invalid_argument("usage: kestrel-prefix [--attention] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
-    for (int i = 2; i < argc; ++i) {
+    int length = 0, capacity = 1;
+    for (int i = root + 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "reset") {
             if (tokens.empty() || tokens.back() < 0 || i == argc - 1)
                 throw std::invalid_argument("empty sequence");
             tokens.push_back(-1);
-        } else tokens.push_back(parse(arg));
+            length = 0;
+        } else {
+            tokens.push_back(parse(arg));
+            if (with_attention && ++length > top_k)
+                throw std::invalid_argument("attention requires at most 2048 tokens per sequence");
+            if (length > capacity) capacity = length;
+        }
     }
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
-    kestrel::Checkpoint cp(argv[1]);
+    kestrel::Checkpoint cp(argv[root]);
     Weights weights{cp, {}};
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
-    for (int i = 0; i < 5; ++i) layers.emplace_back(weights, i);
-    Session s;
+    const int depth = with_attention ? 6 : 5;
+    for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i);
+    Session s(capacity);
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     for (int token : tokens) {
@@ -159,7 +198,7 @@ int main(int argc, char** argv) try {
         embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
         check(cudaGetLastError());
         s.trace();
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < depth; ++i) {
             s.step(layers[i], i);
             s.trace();
         }
