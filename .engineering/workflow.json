@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:12:06+00:00",
-    "checked_revision": 259,
+    "checked_at": "2026-12-20T14:15:45+00:00",
+    "checked_revision": 264,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -425,6 +425,18 @@
       "summary": "官方 BF16 參考路徑兩序列 497664 值與獨立 FP64 對照，主序列最大絕對差 1.816e-6 以下，重置逐位相同。CTest 5/5、兩階段 EMFILE、六個 CLI 負例通過。尚缺整模生成，AC-013 維持待驗。",
       "title": "TASK-005 部分驗證 · CUDA 文字前五個子層與故障回歸",
       "updated_revision": 258
+    },
+    {
+      "artifact": "docs/text-prefix.md",
+      "basis_revision": 260,
+      "created_revision": 261,
+      "digest": "de683230182a89a704a4789ffb493fddce83d2e054c0495831ad22f21d58d0a7",
+      "id": "EVD-010",
+      "method": "RTX5000 執行 tests/prefix.py 原模式、--attention 和 --boundary，參考使用 NumPy FP64。",
+      "status": "passed",
+      "summary": "可選模式 580608 值通過，主序列 attention 最大絕對差 1.48e-6。2048 位置與重置重播、2049 超限拒絕、原模式回歸通過。未驗長文選取及完整生成。",
+      "title": "TASK-005 部分驗證 · 第 5 層短上下文因果 attention",
+      "updated_revision": 263
     }
   ],
   "findings": [],
@@ -2971,6 +2983,55 @@
       "operation": "activity.update",
       "revision": 259,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:13:26+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 260,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:15:45+00:00",
+      "changed_ids": [
+        "EVD-010"
+      ],
+      "operation": "evidence.add",
+      "revision": 261,
+      "summary": "新增 EVD-010 TASK-005 部分驗證 · 第 5 層短上下文因果 attention"
+    },
+    {
+      "at": "2026-12-20T14:15:45+00:00",
+      "changed_ids": [
+        "EVD-010",
+        "LINK-099",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 262,
+      "summary": "新增 produced_by：TASK-005 → EVD-010"
+    },
+    {
+      "at": "2026-12-20T14:15:45+00:00",
+      "changed_ids": [
+        "EVD-010"
+      ],
+      "operation": "evidence.status",
+      "revision": 263,
+      "summary": "EVD-010：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:15:45+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 264,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -3855,6 +3916,15 @@
       "to": "EVD-009",
       "type": "produced_by",
       "updated_revision": 257
+    },
+    {
+      "created_revision": 262,
+      "from": "TASK-005",
+      "id": "LINK-099",
+      "label": "",
+      "to": "EVD-010",
+      "type": "produced_by",
+      "updated_revision": 262
     }
   ],
   "phase": "implementation_validation",
@@ -3964,7 +4034,7 @@
       "updated_revision": 230
     }
   ],
-  "revision": 259,
+  "revision": 264,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -3976,9 +4046,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "前五層 BF16 參考通過，接續第 5 層短上下文 attention 與 MoE",
-        "updated_at": "2026-12-20T14:12:06+00:00",
-        "updated_revision": 259
+        "summary": "第 5 層短序列 attention 通過，接續首個 MoE 路由與專家更新",
+        "updated_at": "2026-12-20T14:15:45+00:00",
+        "updated_revision": 264
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -4227,6 +4297,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T14:12:06+00:00",
+  "updated_at": "2026-12-20T14:15:45+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

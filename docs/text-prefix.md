@@ -1,6 +1,6 @@
-# 官方 Nano 95B 文字前五個子層
+# 官方 Nano 95B 文字前五個子層及短上下文 attention
 
-這是 TASK-005 的逐層檢查工具。它讀取[全量實驗](sm120.md)同一版官方權重的子集，以 token ID 驅動單路 SM120 計算。它輸出中間值，尚未涵蓋 tokenizer、後續 attention 與 MoE、最終 logits 或生成。
+這是 TASK-005 的逐層檢查工具。它讀取[全量實驗](sm120.md)同一版官方權重的子集，以 token ID 驅動單路 SM120 計算。它輸出中間值，尚未涵蓋 tokenizer、長上下文稀疏選取、MoE、最終 logits 或生成。
 
 ## 1. 實作及設計自審
 
@@ -37,7 +37,20 @@ RTX PRO 5000 72GB、300 W、CUDA 13.2、Release、NumPy 2.5.3。輸入 1、42、
 
 整卡獨立顯存每 100 ms 取樣，從 17 MiB 到取樣最高 2,234 MiB，退出後 17 MiB。只載入前五層與完整 embedding，未量 allocator 預留、主機峰值或可用 KV，不能外推整模容量。實測執行檔 SHA-256 為 `5700ed0328f5d4f5e7c2098164f6359231a1b10084e0e3b8c46869595f3f6d74`。
 
-## 4. 可移交的反例
+## 4. 可選第 5 層短上下文 attention
+
+在執行檔的 CHECKPOINT 前加入 `--attention`，每個 token 會多輸出一列第 5 層 attention 寫回後的三路殘差。此時尚未套用 MoE。16 個 query heads 各 256 維，共用一個 KV head。按序寫入本位置，再以穩定 softmax 讀取從起點到本位置的因果前綴。reset 歸零游標，舊頁必須先覆寫才可讀取。每個位置的 FP32 KV payload 共 2,048 bytes，依本次最長序列配置。此數字只涵蓋單一 attention 子層的 K 和 V。
+
+此模式用 BF16 原始投影與 FP32 KV。當可見位置數不超過設定的 top-k 2,048 時，可直接讀取全部可見位置。超出時在載入前拒絕，未驗證 FP8 KV、索引器排名或長文稀疏路徑。
+
+```sh
+OPENBLAS_NUM_THREADS=4 python3 -B tests/prefix.py build/gpu/kestrel-prefix "$CHECKPOINT" --attention
+python3 -B tests/prefix.py build/gpu/kestrel-prefix "$CHECKPOINT" --boundary
+```
+
+同卡同權重實測，原模式仍通過。加上 attention 的主序列與對照序列共 580,608 個值通過，主序列第 5 層最大絕對差 1.47965e-6。2,048 個位置的實機測試驗完整輸出長度、有限值及重置後頭兩列逐位相同，未做全長 CPU 逐項比對。2,049 個位置遭拒絕。此版執行檔 SHA-256 為 `c7ee56680f3055a2e7e7b4c418b876989c3cacd9ec83e0bd06e00e663c2a3eac`。
+
+## 5. 可移交的反例
 
 - [Basalt 的三路殘差與狀態](https://github.com/jesdga95/basalt/blob/a4cfc94f798402d9895a55a68fdd3fafcc6ec429/docs/models/mistral5.md)提供運算順序參照。Kestrel 兩組等長輸入 [1,42] 與 [0,42] 的末位置 embedding 相同，第一層最大絕對差達 0.00358741。用長度與末 token 判定前綴相等會出錯。
 - TensorFold `3672034a76` 建構失敗清理的測法可用在索引與選讀兩階段。借用 [Hyperflare 開檔耗盡案例](https://github.com/NVIDIA/hyperflare-inference/commit/9710cadc3e351c947bfcaa06b69e1a068d91a7f1)，先驗檔案上限 8、16、32 都可列出 60,861 項。第一次用 shell 佔檔號，失敗發生在重導向，程式仍列完全部項目。改在測試程序內設軟上限 0，建構和選讀都得到 EMFILE。恢復後同一程序新舊物件讀回同一份 wq 位元。這不涵蓋系統級 ENFILE。
