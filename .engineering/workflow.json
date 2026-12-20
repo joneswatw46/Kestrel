@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T16:24:33+00:00",
-    "checked_revision": 416,
+    "checked_at": "2026-12-20T16:27:15+00:00",
+    "checked_revision": 421,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -729,6 +729,16 @@
       "summary": "第7組最後殘差110592與shared36864值通過，最大差9.78709614e-7/1.60560012e-6，reset逐位，三反例各12/12；完整TASK005和AC013仍未驗收。",
       "title": "第7組MoE共同CUDA分段通過，完整文字待驗",
       "updated_revision": 413
+    },
+    {
+      "artifact": "docs/hybrid-map.md",
+      "created_revision": 418,
+      "id": "EVD-031",
+      "method": "basalt-vet6159y build/test0，tests/hybrid_map.py；metadata-only",
+      "status": "not_run",
+      "summary": "72階段40mixer32Delta槽44來源組，58436張量形狀及dtype條件，四反例拒絕。未讀payload、未執行後續GPU層，AC013和TASK005完整驗收未跑。",
+      "title": "全hybrid來源映射前置通過，完整forward待驗",
+      "updated_revision": 418
     }
   ],
   "findings": [],
@@ -4820,6 +4830,57 @@
       "operation": "activity.update",
       "revision": 416,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:26:06+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 417,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:27:15+00:00",
+      "changed_ids": [
+        "EVD-031"
+      ],
+      "operation": "evidence.add",
+      "revision": 418,
+      "summary": "新增 EVD-031 全hybrid來源映射前置通過，完整forward待驗"
+    },
+    {
+      "at": "2026-12-20T16:27:15+00:00",
+      "changed_ids": [
+        "EVD-031",
+        "LINK-147",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 419,
+      "summary": "新增 produced_by：TASK-005 → EVD-031"
+    },
+    {
+      "at": "2026-12-20T16:27:15+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-031",
+        "LINK-148"
+      ],
+      "operation": "link.add",
+      "revision": 420,
+      "summary": "新增 validates：AC-013 → EVD-031"
+    },
+    {
+      "at": "2026-12-20T16:27:15+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 421,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6136,6 +6197,24 @@
       "to": "EVD-030",
       "type": "validates",
       "updated_revision": 415
+    },
+    {
+      "created_revision": 419,
+      "from": "TASK-005",
+      "id": "LINK-147",
+      "label": "",
+      "to": "EVD-031",
+      "type": "produced_by",
+      "updated_revision": 419
+    },
+    {
+      "created_revision": 420,
+      "from": "AC-013",
+      "id": "LINK-148",
+      "label": "",
+      "to": "EVD-031",
+      "type": "validates",
+      "updated_revision": 420
     }
   ],
   "phase": "implementation_validation",
@@ -6271,7 +6350,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 416,
+  "revision": 421,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6282,10 +6361,10 @@
         "node_id": "TASK-005",
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "running",
-        "summary": "第7組完整MoE分段與十一模式逐位回歸通過，準備合併；接續完整hybrid來源映射，TASK005待驗。",
-        "updated_at": "2026-12-20T16:24:33+00:00",
-        "updated_revision": 416
+        "state": "waiting",
+        "summary": "PR19/20已合併；完整hybrid metadata與四反例通過。下一段由本worktree接第9組(slot4)、11組(slot5)與12組獨立KV；本輪已無遠端測試。",
+        "updated_at": "2026-12-20T16:27:15+00:00",
+        "updated_revision": 421
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -6607,6 +6686,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T16:24:33+00:00",
+  "updated_at": "2026-12-20T16:27:15+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
