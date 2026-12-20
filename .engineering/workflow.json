@@ -212,11 +212,6 @@
     "blockers": [
       {
         "code": "task",
-        "id": "TASK-007",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
         "id": "TASK-008",
         "message": "Task 尚未 verified"
       },
@@ -244,11 +239,6 @@
         "code": "task",
         "id": "TASK-015",
         "message": "Task 尚未 verified"
-      },
-      {
-        "code": "acceptance",
-        "id": "AC-015",
-        "message": "最新 Evidence 為 not_run"
       },
       {
         "code": "acceptance",
@@ -281,8 +271,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:38:03+00:00",
-    "checked_revision": 600,
+    "checked_at": "2026-12-20T23:42:39+00:00",
+    "checked_revision": 610,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -949,6 +939,16 @@
       "summary": "即時比對漏掉覆寫。三輪各 276 份完整回讀，並發只上傳一次，最後取消等事件。五次拒絕及三次釋放均回到 75,922,341,888 bytes，保留區不變。待驗現有文字槽。",
       "title": "TASK-007 原生整組載入、雙流共用與取消",
       "updated_revision": 597
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 605,
+      "id": "EVD-055",
+      "method": "tests/vision_weights.cpp 和 tests/vision_text.py 對照 8b1fcd46。basalt-bux45d5z、basalt-3a5rltlx 0/0，核對七份 SHA-256、兩份配方及五類證據，原 96 位置與重置一致。無圖零定位沿用 EVD-047。",
+      "status": "passed",
+      "summary": "三輪雙流單份、暖用、事件排空及五種失敗重試。A/B/A 在前三個 ID 後拒絕、取消、重載各三次，九次恢復到 65,554,022,400 bytes。文字含 KV、Delta 的 24 位置和 12 個 ID 全符。MTP 保留容量，未執行。",
+      "title": "AC-015 SM120 動態視覺與既有文字槽存續",
+      "updated_revision": 608
     }
   ],
   "findings": [],
@@ -6874,6 +6874,104 @@
       "operation": "activity.update",
       "revision": 600,
       "summary": "更新 ACT-015"
+    },
+    {
+      "at": "2026-12-20T23:38:48+00:00",
+      "changed_ids": [
+        "ACT-015",
+        "TASK-007"
+      ],
+      "operation": "activity.update",
+      "revision": 601,
+      "summary": "更新 ACT-015"
+    },
+    {
+      "at": "2026-12-20T23:40:08+00:00",
+      "changed_ids": [
+        "ACT-015",
+        "TASK-007"
+      ],
+      "operation": "activity.stop",
+      "revision": 602,
+      "summary": "停止 ACT-015（completed）：整組載入與同程序文字交錯測試已建置，下一段核對實機驗收。"
+    },
+    {
+      "at": "2026-12-20T23:40:09+00:00",
+      "changed_ids": [
+        "TASK-007"
+      ],
+      "operation": "task.status",
+      "revision": 603,
+      "summary": "TASK-007：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T23:40:09+00:00",
+      "changed_ids": [
+        "ACT-016",
+        "TASK-007"
+      ],
+      "operation": "activity.start",
+      "revision": 604,
+      "summary": "啟動 ACT-016：TASK-007 validation"
+    },
+    {
+      "at": "2026-12-20T23:42:37+00:00",
+      "changed_ids": [
+        "EVD-055"
+      ],
+      "operation": "evidence.add",
+      "revision": 605,
+      "summary": "新增 EVD-055 AC-015 SM120 動態視覺與既有文字槽存續"
+    },
+    {
+      "at": "2026-12-20T23:42:37+00:00",
+      "changed_ids": [
+        "EVD-055",
+        "LINK-195",
+        "TASK-007"
+      ],
+      "operation": "link.add",
+      "revision": 606,
+      "summary": "新增 produced_by：TASK-007 → EVD-055"
+    },
+    {
+      "at": "2026-12-20T23:42:38+00:00",
+      "changed_ids": [
+        "AC-015",
+        "EVD-055",
+        "LINK-196"
+      ],
+      "operation": "link.add",
+      "revision": 607,
+      "summary": "新增 validates：AC-015 → EVD-055"
+    },
+    {
+      "at": "2026-12-20T23:42:38+00:00",
+      "changed_ids": [
+        "EVD-055"
+      ],
+      "operation": "evidence.status",
+      "revision": 608,
+      "summary": "EVD-055：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T23:42:38+00:00",
+      "changed_ids": [
+        "ACT-016",
+        "TASK-007"
+      ],
+      "operation": "activity.stop",
+      "revision": 609,
+      "summary": "停止 ACT-016（completed）：AC-015 已通過按需載入、事件、配額拒絕與生成存續。"
+    },
+    {
+      "at": "2026-12-20T23:42:39+00:00",
+      "changed_ids": [
+        "TASK-007"
+      ],
+      "operation": "task.status",
+      "revision": 610,
+      "summary": "TASK-007：implemented → verified"
     }
   ],
   "links": [
@@ -8622,6 +8720,24 @@
       "to": "EVD-054",
       "type": "validates",
       "updated_revision": 599
+    },
+    {
+      "created_revision": 606,
+      "from": "TASK-007",
+      "id": "LINK-195",
+      "label": "",
+      "to": "EVD-055",
+      "type": "produced_by",
+      "updated_revision": 606
+    },
+    {
+      "created_revision": 607,
+      "from": "AC-015",
+      "id": "LINK-196",
+      "label": "",
+      "to": "EVD-055",
+      "type": "validates",
+      "updated_revision": 607
     }
   ],
   "phase": "implementation_validation",
@@ -8757,24 +8873,11 @@
       "updated_revision": 336
     }
   ],
-  "revision": 600,
+  "revision": 610,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [
-      {
-        "actor": "",
-        "created_revision": 591,
-        "id": "ACT-015",
-        "node_id": "TASK-007",
-        "stage": "implementation",
-        "started_at": "2026-12-20T23:28:01+00:00",
-        "state": "running",
-        "summary": "原生視覺載入與雙流取消已過，準備在同程序文字生成間驗預算拒絕、取消及重載。",
-        "updated_at": "2026-12-20T23:38:03+00:00",
-        "updated_revision": 600
-      }
-    ],
-    "primary_activity_id": "ACT-015"
+    "activities": [],
+    "primary_activity_id": null
   },
   "schema_version": 1,
   "specs": [
@@ -8973,9 +9076,9 @@
       "impact": [
         "原生載入器、裝置配置、排程"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "Dynamic Vision 與共用預算",
-      "updated_revision": 590,
+      "updated_revision": 610,
       "validation_intent": [
         "冷暖、競爭、取消、失敗重試與卸載前後對帳，保護既有文字、KV、MTP 配額"
       ]
@@ -9093,6 +9196,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:38:03+00:00",
+  "updated_at": "2026-12-20T23:42:39+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

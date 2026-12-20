@@ -163,6 +163,26 @@ build/gpu/kestrel-vision-test "$CHECKPOINT"
 
 2026-12-21，RTX PRO 5000 72GB，300 W，CUDA 13.2，`basalt-bux45d5z` 0/0。每輪兩名使用者同時開始，再加入一次暖用，每輪只上傳 276 個 BF16 張量，整組 3,339,231,232 bytes 全符，實扣 3,340,763,136 bytes。三輪皆於最後一名取消時排空。五次拒絕與三輪釋放後均回到 75,922,341,888 bytes，64 MiB 保留區未變。Linux CTest 9/9，原圖文處理測例及原 96 文字位置、重置逐位回歸通過。本輪保留區為合成資料，未驗生成途中的文字狀態。88 份輸入、配方及五類證據相符，報告 SHA-256 為 `ea94558d5c3c41a7d16d696bd961ad7115ab6797466d2f672f70ad8ee1dbdbb1`。
 
+### TASK-007 同程序文字狀態存續
+
+沿用前節環境，另需文字基線的 Python 與 NumPy。測試目標 `kestrel-vision-text-test` 在 `--step` 收到 `next` 後、消費下一個文字 ID 前插入操作。一般 `kestrel-prefix` 不編入此入口。無圖零視覺定位沿用[無圖文字基線](text-baseline.md)的獨立正對照及兩輪追蹤。
+
+```sh
+python -B tests/vision_text.py build/gpu/kestrel-prefix build/gpu/kestrel-vision-text-test "$CHECKPOINT"
+```
+
+保留同一程序已建立的文字模型、KV 與 DeltaProduct 狀態。A 為原法國首都提示，B 為 `1 17 42`，依序跑 A、B、A，各生成四個 ID。每次先在獨立程序以一般 `--logits` 取得三段完整歷史的基準。將原提示及前三個生成 ID 納入，各段為 9、6、9 個位置，全都來自原 96 位置。比對所有追蹤值、末端向量、全詞表 logits 和 12 個 ID。
+
+| 已生成 ID 數 | 同程序視覺操作 | 返回文字前的檢查 |
+| --- | --- | --- |
+| 1 | 受保護餘額多要求 1 byte | 配置前拒絕，未進入消費者 |
+| 2 | 載入後提交 64 bytes 裝置複製並取消 | 事件排空後比對原始來源 |
+| 3 | 再次載入並正常消費 | 輸出正確，釋放後可用量與進入前相等 |
+
+這是可重播的配額不足測試，沒有耗盡整卡。以單塊實測額度 3,340,763,136 bytes 為上限，其餘可用量全部保留，含至少 1,878,470,656 bytes 的 MTP 權重空間。尚未載入 MTP 或執行草稿生成。交錯點在 token 邊界，不測文字與視覺核心同時運算。
+
+2026-12-21，`basalt-3a5rltlx` 0/0。三次拒絕均未扣額，三次取消與三次正常消費各實扣 3,340,763,136 bytes，餘 62,213,259,264 bytes。九次均恢復至 65,554,022,400 bytes。24 個位置逐位相符，12 個 ID 正確。原雙流、故障重試、96 文字位置及重置、圖文前處理和 Linux CTest 9/9 通過。90 份輸入、配方和五類證據已核對，報告 SHA-256 為 `0d46dee6a23e6224be2cab3c464b8a25d6cf1cc26e71f11a2b0cc1105e8ce5b9`。AC-015 驗收限上述載入與消費測試，沒有執行 Encoder、投影或六路混載。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。
