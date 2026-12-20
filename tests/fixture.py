@@ -151,5 +151,9 @@ if __name__ == "__main__":
             read(Path(directory))
     elif SUITE == "failures":
         failures()
+    elif SUITE == "fd":
+        with tempfile.TemporaryDirectory() as directory:
+            write(Path(directory))
+            subprocess.run([EXE, directory, B], check=True)
     else:
         raise ValueError(SUITE)

@@ -16,6 +16,10 @@ option(KESTREL_SM120 "Build the full checkpoint benchmark and SM120 verification
 if(KESTREL_SM120)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+  add_executable(kestrel-prefix bench/prefix.cu)
+  target_link_libraries(kestrel-prefix PRIVATE kestrel CUDA::cudart)
+  set_target_properties(kestrel-prefix PROPERTIES CUDA_ARCHITECTURES 120-real
+                        CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
   add_executable(kestrel-sm120 bench/full.cpp bench/plan.cpp bench/decode.cu)
   target_link_libraries(kestrel-sm120 PRIVATE kestrel OpenSSL::Crypto CUDA::cudart)
@@ -31,6 +35,12 @@ if(KESTREL_LOAD_BENCH)
 endif()
 if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+  if(UNIX)
+    add_executable(kestrel-fd-test tests/fd.cpp)
+    target_link_libraries(kestrel-fd-test PRIVATE kestrel)
+    add_test(NAME checkpoint-fd COMMAND Python3::Interpreter
+             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixture.py $<TARGET_FILE:kestrel-fd-test> fd)
+  endif()
   foreach(suite IN ITEMS read failures)
     add_test(NAME checkpoint-${suite}
              COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixture.py

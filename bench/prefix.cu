@@ -1,0 +1,171 @@
+#include "checkpoint.hpp"
+#include "device.hpp"
+#include "text.cuh"
+
+#include <charconv>
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <string_view>
+
+namespace {
+using namespace text;
+using device::check;
+using device::Buffer;
+
+struct Floats : Buffer {
+    explicit Floats(size_t n) : Buffer(n * sizeof(float)) {}
+    float* data() { return reinterpret_cast<float*>(ptr); }
+};
+
+struct Weights {
+    const kestrel::Checkpoint& source;
+    std::vector<std::unique_ptr<Buffer>> storage;
+
+    Weight load(const std::string& name, std::vector<uint64_t> shape) {
+        const auto& t = source.at(name);
+        if (t.dtype != "BF16" || t.shape != shape)
+            throw std::runtime_error("unexpected BF16 layout: " + name);
+        auto host = source.read(name);
+        auto& w = storage.emplace_back(std::make_unique<Buffer>(host.size()));
+        check(cudaMemcpy(w->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+        return reinterpret_cast<Weight>(w->ptr);
+    }
+};
+
+struct Layer {
+    Weight read, norm, write, retain;
+    Weight wq{}, wk{}, wv{}, gate{}, decay{}, beta{}, qconv{}, kconv{}, vconv{};
+    Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
+
+    Layer(Weights& weights, int layer) {
+        const auto p = "layers." + std::to_string(layer) + ".";
+        bool dense = layer % 2 != 0;
+        const auto type = p + (dense ? "ffn" : "attention");
+        const auto port = type + "_connection.";
+        read = weights.load(port + "reader.read_logit", {streams});
+        norm = weights.load(type + "_norm.weight", {width});
+        write = weights.load(port + "writer.write_logit", {streams});
+        retain = weights.load(port + "writer.discount.retention_logit", {streams});
+        if (dense) {
+            up = weights.load(p + "ffn.ffn.w1.weight", {hidden, width});
+            down = weights.load(p + "ffn.ffn.w2.weight", {width, hidden});
+            return;
+        }
+        const auto a = p + "attention.";
+        wq = weights.load(a + "wq.weight", {qdim, width});
+        wk = weights.load(a + "wk.weight", {kdim, width});
+        wv = weights.load(a + "wv.weight", {vdim, width});
+        gate = weights.load(a + "wo_gate.weight", {out, width});
+        decay = weights.load(a + "w_decay.weight", {heads, width});
+        beta = weights.load(a + "w_beta.weight", {heads * steps, width});
+        qconv = weights.load(a + "q_conv1d.weight", {qdim, 4});
+        kconv = weights.load(a + "k_conv1d.weight", {kdim, 4});
+        vconv = weights.load(a + "v_conv1d.weight", {vdim, 4});
+        log_a = weights.load(a + "decay.A_log", {heads});
+        bias = weights.load(a + "decay.dt_bias", {heads});
+        out_norm = weights.load(a + "o_norm.weight", {out});
+        wo = weights.load(a + "wo.weight", {width, out});
+    }
+};
+
+struct Session {
+    static constexpr int state_size = out * key + channels * 3;
+    Floats cache{3 * state_size}, residual{streams * width}, input{width}, update{width};
+    Floats scratch{channels}, gates{out}, ab{heads * (1 + steps)}, mixed{out};
+
+    void reset() {
+        check(cudaMemset(cache.ptr, 0, 3 * state_size * sizeof(float)));
+    }
+
+    void mixer(const Layer& w, int slot) {
+        float* state = cache.data() + slot * state_size;
+        float* history = state + out * key;
+        float* qkv = scratch.data();
+        project<<<qdim, 128>>>(w.wq, input.data(), width, qkv);
+        project<<<kdim, 128>>>(w.wk, input.data(), width, qkv + qdim);
+        project<<<vdim, 128>>>(w.wv, input.data(), width, qkv + qdim + kdim);
+        project<<<out, 128>>>(w.gate, input.data(), width, gates.data());
+        project<<<heads, 128>>>(w.decay, input.data(), width, ab.data());
+        project<<<heads * steps, 128>>>(w.beta, input.data(), width, ab.data() + heads);
+        convolve<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true);
+        convolve<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim, kdim, true);
+        convolve<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
+                                      history + 3 * (qdim + kdim), vdim, false);
+        delta<<<out, 128>>>(qkv, ab.data(), w.log_a, w.bias, state, mixed.data());
+        gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm);
+        project<<<width, 128>>>(w.wo, mixed.data(), out, update.data());
+    }
+
+    void step(const Layer& w, int index) {
+        read_mix<<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
+        if (w.up) {
+            project<<<hidden, 128>>>(w.up, input.data(), width, scratch.data());
+            activation<<<hidden / 128, 128>>>(scratch.data());
+            project<<<width, 128>>>(w.down, scratch.data(), hidden, update.data());
+        } else {
+            mixer(w, index / 2);
+        }
+        write_mix<<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
+        check(cudaGetLastError());
+    }
+
+    void trace() {
+        float row[streams * width];
+        check(cudaMemcpy(row, residual.ptr, sizeof(row), cudaMemcpyDeviceToHost));
+        for (float x : row)
+            if (!std::isfinite(x)) throw std::runtime_error("nonfinite residual");
+        std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
+    }
+};
+
+int parse(std::string_view s) {
+    int id = 0;
+    auto end = s.data() + s.size();
+    auto [p, ec] = std::from_chars(s.data(), end, id);
+    if (ec != std::errc{} || p != end || id < 0 || id >= vocab)
+        throw std::invalid_argument("invalid token");
+    return id;
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (argc < 3) throw std::invalid_argument("usage: kestrel-prefix CHECKPOINT ID [ID|reset ...]");
+    std::vector<int> tokens;
+    for (int i = 2; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if (arg == "reset") {
+            if (tokens.empty() || tokens.back() < 0 || i == argc - 1)
+                throw std::invalid_argument("empty sequence");
+            tokens.push_back(-1);
+        } else tokens.push_back(parse(arg));
+    }
+    cudaDeviceProp prop{};
+    check(cudaGetDeviceProperties(&prop, 0));
+    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    kestrel::Checkpoint cp(argv[1]);
+    Weights weights{cp, {}};
+    auto table = weights.load("tok_embeddings.weight", {vocab, width});
+    std::vector<Layer> layers;
+    for (int i = 0; i < 5; ++i) layers.emplace_back(weights, i);
+    Session s;
+    s.reset();
+    std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+    for (int token : tokens) {
+        if (token == -1) {
+            s.reset();
+            continue;
+        }
+        embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
+        check(cudaGetLastError());
+        s.trace();
+        for (int i = 0; i < 5; ++i) {
+            s.step(layers[i], i);
+            s.trace();
+        }
+    }
+    std::cout.flush();
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}
