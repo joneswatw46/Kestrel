@@ -24,7 +24,8 @@ Basalt 歷史基線見 DGX-t32 的 `reports/t32-system-baseline-20261220.md`。�
 
 | 缺口 | 目前證據 | 下一項驗證 |
 | --- | --- | --- |
-| 第一批 · SM120 NemoChonk 原生載入與容量 | Nano 95B 官方 revision 已固定，來源使用混合編碼。 | 逐組驗 packed bytes、scale、原始精度與模型狀態，再跑最小文字上下文。記憶體預算包含權重、KV、DeltaProduct state、workspace、staging 與峰值。測量 host offload 的冷、熱傳輸成本。Vision 和長上下文獨立驗證。 |
+| 第一批 · SM120 NemoChonk 原生載入與容量 | [官方全量載入](sm120.md)包含視覺和 MTP 權重。 | 先驗文字生成及模型狀態，分列 host staging、卡外傳輸與裝置尖峰。 |
+| 第一批 · [Vision](vision.md) 與長上下文 | [Basalt 0.10.0 Edge](https://github.com/joneswatw46/basalt-rtx5000-recipe/tree/1f25cbb728695d09d494bb9f5856be525d8a5e4d) 提供多圖工具功能對照。 | 官方權重與參考 pack 有別。Kestrel 須獨立驗收圖文品質、按需回收、文字回歸及六路混載，不能沿用對方的可用 KV 或速度。 |
 | 第一批 · SM121 DeepSeek EXL3 TP2 | TensorFold 1.4.3 封存提供既有 1214 EXL3 2.9 bpw 候選、固定 revision 與歷史驗收，當前下載可取得性及模型授權仍待核對。 | 比對 packed layout、尺度、碼本與分片，再對齊固定 token 的 attention、router、Engram、logits。獨立驗證網路啟動、rank 錯誤退出與長上下文。 |
 | 第二批 · 完整 BF16 與 NVFP4 覆蓋 | [SM120 NVFP4→BF16 CUTLASS 範例](https://github.com/NVIDIA/cutlass/blob/main/examples/79_blackwell_geforce_gemm/79a_blackwell_geforce_nvfp4_bf16_gemm.cu) 提供算子起點。 | 分別選定現成權重，驗證各格式的完整模型載入、算子及端到端結果，並回歸第一批的混合精度路徑。 |
 | 品質、效能與穩定性 | 有上游功能案例與異質歷史報告，Kestrel 尚未有實機數據。 | 先驗逐層分歧與失敗回收，再收集同權重、同工作集的三組引擎證據。若結果受 batch 影響，固定拓撲只改 batch，再固定 batch 只改 rank 或傳輸，定位第一個出現差異的張量。 |

@@ -14,6 +14,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 建議以 C++20 開發主機端核心、CUDA C++ 開發 GPU 核心，CMake 管理建置，Python 用於參考實作、離線檢查和測試。C ABI 留給需要跨語言接入的使用者。
 
 - [架構與技術選型](docs/architecture.md)
+- [P0 Vision 圖文資料流與顯存預算](docs/vision.md)
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)
 
@@ -34,3 +35,5 @@ CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原
 ## RTX PRO 5000 全量載入
 
 [SM120 實機驗證](docs/sm120.md)涵蓋官方四片來源的完整權重上傳、裝置回讀及 MXFP4 專家解碼。可選的 `KESTREL_SM120` 預設關閉。模型 forward、KV 與首次生成仍待實作及驗證。
+
+Vision 列入 P0 第一批 Nano 95B。先驗收文字生成，再接入原生 CUDA Vision Encoder、圖文投影和按需載入與釋放。單圖、多圖、多輪、連續多圖工具呼叫 24/24、文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。
