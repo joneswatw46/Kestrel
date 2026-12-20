@@ -56,7 +56,7 @@ struct Router {
         check(cudaMemcpy(bias.ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
     }
 
-    void trace(const float* residual, float* x) {
+    void trace(const float* residual, float* x, bool report = true) {
         read_mix<<<1, 128>>>(residual, reader, norm, x);
         project<<<experts, 128>>>(gate, x, width, logits.data());
         check(cudaGetLastError());
@@ -70,13 +70,16 @@ struct Router {
         check(cudaMemcpy(&pick, result.ptr, sizeof(pick), cudaMemcpyDeviceToHost));
         for (float v : pick.weights)
             if (!std::isfinite(v)) throw std::runtime_error("invalid routing weight");
-        std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
-        std::cout.write(reinterpret_cast<const char*>(pick.ids), sizeof(pick.ids));
-        std::cout.write(reinterpret_cast<const char*>(pick.weights), sizeof(pick.weights));
+        if (report) {
+            std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
+            std::cout.write(reinterpret_cast<const char*>(pick.ids), sizeof(pick.ids));
+            std::cout.write(reinterpret_cast<const char*>(pick.weights), sizeof(pick.weights));
+        }
     }
 };
 
 struct Experts {
+    bool reporting = true;
     const kestrel::Checkpoint& source;
     Weight down, norm, up;
     Floats input{latent}, hidden_rows{expert_hidden}, outputs{selected * latent};
@@ -93,7 +96,7 @@ struct Experts {
         check(cudaMemcpy(row.data(), data, count * sizeof(float), cudaMemcpyDeviceToHost));
         for (float v : row)
             if (!std::isfinite(v)) throw std::runtime_error("nonfinite expert trace");
-        std::cout.write(reinterpret_cast<const char*>(row.data()), count * sizeof(float));
+        if (reporting) std::cout.write(reinterpret_cast<const char*>(row.data()), count * sizeof(float));
     }
 
     void matrix(const std::string& name, int rows, int cols, const float* x, float* y) {
@@ -255,6 +258,27 @@ struct Session {
     }
 };
 
+struct Shared {
+    Weight read, norm, up, down, write, retain;
+    explicit Shared(Weights& w) {
+        read = w.load("layers.5.ffn_connection.reader.read_logit", {streams});
+        norm = w.load("layers.5.ffn_norm.weight", {width});
+        up = w.load("layers.5.shared_experts.w1.weight", {expert_hidden, width});
+        down = w.load("layers.5.shared_experts.w2.weight", {width, expert_hidden});
+        write = w.load("layers.5.ffn_connection.writer.write_logit", {streams});
+        retain = w.load("layers.5.ffn_connection.writer.discount.retention_logit", {streams});
+    }
+    void step(Session& s, Experts& routed) {
+        read_mix<<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
+        project<<<expert_hidden, 128>>>(up, s.input.data(), width, s.scratch.data());
+        expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
+        project<<<width, 128>>>(down, s.scratch.data(), expert_hidden, s.update.data());
+        add_routed<<<width / 128, 128>>>(s.update.data(), routed.result.data());
+        write_mix<<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
+        check(cudaGetLastError());
+    }
+};
+
 int parse(std::string_view s) {
     int id = 0;
     auto end = s.data() + s.size();
@@ -269,9 +293,10 @@ int main(int argc, char** argv) try {
     const bool with_attention = argc > 1 && std::string_view(argv[1]) == "--attention";
     const bool with_route = argc > 1 && std::string_view(argv[1]) == "--route";
     const bool with_experts = argc > 1 && std::string_view(argv[1]) == "--experts";
-    const int root = with_attention || with_route || with_experts ? 2 : 1;
+    const bool with_block = argc > 1 && std::string_view(argv[1]) == "--block";
+    const int root = with_attention || with_route || with_experts || with_block ? 2 : 1;
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts|--block] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -283,7 +308,7 @@ int main(int argc, char** argv) try {
             length = 0;
         } else {
             tokens.push_back(parse(arg));
-            if (with_attention && ++length > top_k)
+            if ((with_attention || with_block) && ++length > top_k)
                 throw std::invalid_argument("attention requires at most 2048 tokens per sequence");
             if (length > capacity) capacity = length;
         }
@@ -295,11 +320,13 @@ int main(int argc, char** argv) try {
     Weights weights{cp, {}};
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
-    const int depth = with_attention ? 6 : 5;
+    const int depth = with_attention || with_block ? 6 : 5;
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i);
     Session s(capacity);
-    auto router = with_route || with_experts ? std::make_unique<Router>(weights) : nullptr;
-    auto moe = with_experts ? std::make_unique<Experts>(weights) : nullptr;
+    auto router = with_route || with_experts || with_block ? std::make_unique<Router>(weights) : nullptr;
+    auto moe = with_experts || with_block ? std::make_unique<Experts>(weights) : nullptr;
+    auto shared = with_block ? std::make_unique<Shared>(weights) : nullptr;
+    if (with_block) moe->reporting = false;
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     for (int token : tokens) {
@@ -309,13 +336,22 @@ int main(int argc, char** argv) try {
         }
         embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
         check(cudaGetLastError());
-        if (!router) s.trace();
+        if (!router || with_block) s.trace();
         for (int i = 0; i < depth; ++i) {
+            if (with_block && i == 5) {
+                router->trace(s.residual.data(), s.input.data(), false);
+                moe->trace(*router, s.input.data());
+            }
             s.step(layers[i], i);
-            if (!router) s.trace();
+            if (!router || with_block) s.trace();
         }
-        if (router) router->trace(s.residual.data(), s.input.data());
-        if (moe) moe->trace(*router, s.input.data());
+        if (with_block) {
+            shared->step(s, *moe);
+            s.trace();
+        } else {
+            if (router) router->trace(s.residual.data(), s.input.data());
+            if (moe) moe->trace(*router, s.input.data());
+        }
     }
     std::cout.flush();
 } catch (const std::exception& e) {

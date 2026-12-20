@@ -5,6 +5,11 @@
 namespace text {
 constexpr int latent = 768, expert_hidden = 4096;
 
+__global__ void add_routed(float* shared, const float* routed) {
+    int i = blockIdx.x * 128 + threadIdx.x;
+    shared[i] += routed[i];
+}
+
 // Original row-major packed payload, low nibble first, one exponent per 32.
 __global__ void expert_project(const uint8_t* packed, const uint8_t* scales,
                                const float* x, int cols, float* y) {

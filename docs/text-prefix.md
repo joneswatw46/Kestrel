@@ -62,7 +62,7 @@ OPENBLAS_NUM_THREADS=4 python3 -B tests/prefix.py build/gpu/kestrel-prefix "$CHE
 
 ## 6. 所選 routed 專家
 
-`--experts` 使用同一個 shortcut 輸入執行 768 維投影、所選十個 MXFP4 專家、加權正規化及 3072 維投影。[設計、重播與實測](moe-routed.md)另列；共享專家與殘差整合尚待驗證。
+`--experts` 使用同一個 shortcut 輸入執行 768 維投影、所選十個 MXFP4 專家、加權正規化及 3072 維投影。[設計、重播與實測](moe-routed.md)另列；`--block` 接續驗證[共享專家與殘差整合](moe-block.md)的 BF16／FP32 參考路徑。
 
 ## 7. 可移交的反例
 
