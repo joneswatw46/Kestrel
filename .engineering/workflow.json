@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T20:16:30+00:00",
-    "checked_revision": 495,
+    "checked_at": "2026-12-20T20:23:17+00:00",
+    "checked_revision": 500,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -799,6 +799,16 @@
       "summary": "官方 SM120 短前綴 26 位置逐層及 reset 通過。MoE 以寬累加並存 FP32，保留原卷積與 GDP、原門檻。來源 12 attention 最大絕對差 1.153579e-6。完整 AC-013 生成、取消、logits、記憶體仍未執行。",
       "title": "來源 12 attention 兩組 FP8 中點反例修正與未見序列驗證",
       "updated_revision": 492
+    },
+    {
+      "artifact": "docs/block12.md",
+      "created_revision": 497,
+      "id": "EVD-038",
+      "method": "四鎖隔離 basalt-7u60gs52 build/test=0/0，tests/prefix_replay.py --block12、block.py --attention12、attention12_cuda.py。16 種舊模式與前 45 列逐位相同，Linux CTest 6/6、本機 4/4。另於 basalt-bd55qnmj 核對後續映射。",
+      "status": "not_run",
+      "summary": "官方 SM120 前 14 階段六段 26 位置逐層、重置通過。來源 12 shared 與三路殘差最大絕對差各 7.033538e-6、1.093162e-6，三種反例各辨出 26/26。完整生成、取消、logits 與記憶體尚未驗證。",
+      "title": "第 13 階段 MoE 與來源 12 前後殘差實測",
+      "updated_revision": 497
     }
   ],
   "findings": [],
@@ -5670,6 +5680,57 @@
       "operation": "activity.update",
       "revision": 495,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:19:46+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 496,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:23:16+00:00",
+      "changed_ids": [
+        "EVD-038"
+      ],
+      "operation": "evidence.add",
+      "revision": 497,
+      "summary": "新增 EVD-038 第 13 階段 MoE 與來源 12 前後殘差實測"
+    },
+    {
+      "at": "2026-12-20T20:23:17+00:00",
+      "changed_ids": [
+        "EVD-038",
+        "LINK-161",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 498,
+      "summary": "新增 produced_by：TASK-005 → EVD-038"
+    },
+    {
+      "at": "2026-12-20T20:23:17+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-038",
+        "LINK-162"
+      ],
+      "operation": "link.add",
+      "revision": 499,
+      "summary": "新增 validates：AC-013 → EVD-038"
+    },
+    {
+      "at": "2026-12-20T20:23:17+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 500,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7112,6 +7173,24 @@
       "to": "EVD-037",
       "type": "validates",
       "updated_revision": 494
+    },
+    {
+      "created_revision": 498,
+      "from": "TASK-005",
+      "id": "LINK-161",
+      "label": "",
+      "to": "EVD-038",
+      "type": "produced_by",
+      "updated_revision": 498
+    },
+    {
+      "created_revision": 499,
+      "from": "AC-013",
+      "id": "LINK-162",
+      "label": "",
+      "to": "EVD-038",
+      "type": "validates",
+      "updated_revision": 499
     }
   ],
   "phase": "implementation_validation",
@@ -7247,7 +7326,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 495,
+  "revision": 500,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7259,9 +7338,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "來源 12 attention 短前綴 26 位置及十五模式回歸通過，核對 PR #25 後接 stage 13 的來源 12 MoE。完整生成待驗。",
-        "updated_at": "2026-12-20T20:16:30+00:00",
-        "updated_revision": 495
+        "summary": "來源 12 MoE 已通過逐層比對。下一段依實際 mixer 計數配置狀態槽，從來源 14 的槽 6 接續。",
+        "updated_at": "2026-12-20T20:23:17+00:00",
+        "updated_revision": 500
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7583,6 +7662,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T20:16:30+00:00",
+  "updated_at": "2026-12-20T20:23:17+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
