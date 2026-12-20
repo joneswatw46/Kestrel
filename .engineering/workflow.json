@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T21:17:07+00:00",
-    "checked_revision": 526,
+    "checked_at": "2026-12-20T21:31:38+00:00",
+    "checked_revision": 530,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -849,6 +849,16 @@
       "summary": "原有 38 位置與新增 9 位置的 72 階段、重置及全詞表通過，第一名 47/47，四步續寫重啟一致。兩次完整首 ID 3546.010、3463.876 ms，整卡 100 ms 取樣最高 10316 MiB。只驗固定詞段與子程序終止，同程序取消、完整 tokenizer 及模板待驗，AC-013 尚未完成。",
       "title": "固定 Tekken v15 詞段的首答、子程序取消與重啟",
       "updated_revision": 522
+    },
+    {
+      "artifact": "docs/text-cancel.md",
+      "created_revision": 527,
+      "id": "EVD-043",
+      "method": "四鎖 basalt-lfm73wg1 為 0/0，62 份輸入摘要相符。text_cancel.py、text_logits.py、text_recovery.py，另核八截斷點及二十舊模式。首輪 basalt-r626mukb 摘要腳本選到目錄，未進生成即退出，已保留。",
+      "status": "not_run",
+      "summary": "實作 a0b1cc0。首個及第三個 ID 後取消，35 位置逐位等於空狀態程序。原 47 加新 6 位置逐層、重置、第一名 53/53 均通過，13,893,632 個 logits 最大絕對差 9.49318e-7。僅驗 ID 邊界，完整分詞、模板和失敗復原未驗，AC-013 仍未完成。",
+      "title": "SM120 同一程序取消單筆請求、狀態隔離與重播",
+      "updated_revision": 527
     }
   ],
   "findings": [],
@@ -6033,6 +6043,47 @@
       "operation": "activity.update",
       "revision": 526,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T21:31:29+00:00",
+      "changed_ids": [
+        "EVD-043"
+      ],
+      "operation": "evidence.add",
+      "revision": 527,
+      "summary": "新增 EVD-043 SM120 同一程序取消單筆請求、狀態隔離與重播"
+    },
+    {
+      "at": "2026-12-20T21:31:37+00:00",
+      "changed_ids": [
+        "EVD-043",
+        "LINK-171",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 528,
+      "summary": "新增 produced_by：TASK-005 → EVD-043"
+    },
+    {
+      "at": "2026-12-20T21:31:37+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-043",
+        "LINK-172"
+      ],
+      "operation": "link.add",
+      "revision": 529,
+      "summary": "新增 validates：AC-013 → EVD-043"
+    },
+    {
+      "at": "2026-12-20T21:31:38+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 530,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7565,6 +7616,24 @@
       "to": "EVD-042",
       "type": "validates",
       "updated_revision": 524
+    },
+    {
+      "created_revision": 528,
+      "from": "TASK-005",
+      "id": "LINK-171",
+      "label": "",
+      "to": "EVD-043",
+      "type": "produced_by",
+      "updated_revision": 528
+    },
+    {
+      "created_revision": 529,
+      "from": "AC-013",
+      "id": "LINK-172",
+      "label": "",
+      "to": "EVD-043",
+      "type": "validates",
+      "updated_revision": 529
     }
   ],
   "phase": "implementation_validation",
@@ -7700,7 +7769,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 526,
+  "revision": 530,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7712,9 +7781,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "接續 #29，實作 SM120 單程序逐 token 取消。以 A 取消、B 完成、A 重播及獨立逐層對照區分輸出錯序與狀態污染。保留原門檻及重啟回歸。",
-        "updated_at": "2026-12-20T21:17:07+00:00",
-        "updated_revision": 526
+        "summary": "TASK-005 同程序首個及第三個 ID 後取消，35 位置逐位比對及 53 位置 CPU 全前綴通過。接續核對 PR #30，驗證限制新開檔時取消與後續讀取的差異。",
+        "updated_at": "2026-12-20T21:31:38+00:00",
+        "updated_revision": 530
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -8036,6 +8105,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T21:17:07+00:00",
+  "updated_at": "2026-12-20T21:31:38+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
