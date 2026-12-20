@@ -271,8 +271,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:57:55+00:00",
-    "checked_revision": 627,
+    "checked_at": "2026-12-20T23:59:16+00:00",
+    "checked_revision": 632,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -979,6 +979,16 @@
       "summary": "第 0 層 norm、Q/K/V 及旋轉後 Q/K 共 151,781,376 個值與固定參考逐位一致，換軸和頻率切分反例有效。尚未執行 attention 加權與後續各層。",
       "title": "TASK-008 第 0 層 QKV 與二維 RoPE",
       "updated_revision": 624
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 629,
+      "id": "EVD-059",
+      "method": "basalt-t8vmb3d3 0/0，13 份輸入與五類證據核對，tests/vision_attention.py。",
+      "status": "not_run",
+      "summary": "兩張 60 patch 圖錯用因果最後一列零差、首列各差 2048／2045，跨圖混入首尾皆可辨。僅 CPU 參考。",
+      "title": "TASK-008 第 0 層遮罩反例",
+      "updated_revision": 629
     }
   ],
   "findings": [],
@@ -7173,6 +7183,57 @@
       "operation": "activity.update",
       "revision": 627,
       "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-20T23:58:23+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 628,
+      "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-20T23:59:15+00:00",
+      "changed_ids": [
+        "EVD-059"
+      ],
+      "operation": "evidence.add",
+      "revision": 629,
+      "summary": "新增 EVD-059 TASK-008 第 0 層遮罩反例"
+    },
+    {
+      "at": "2026-12-20T23:59:15+00:00",
+      "changed_ids": [
+        "EVD-059",
+        "LINK-203",
+        "TASK-008"
+      ],
+      "operation": "link.add",
+      "revision": 630,
+      "summary": "新增 produced_by：TASK-008 → EVD-059"
+    },
+    {
+      "at": "2026-12-20T23:59:16+00:00",
+      "changed_ids": [
+        "AC-016",
+        "EVD-059",
+        "LINK-204"
+      ],
+      "operation": "link.add",
+      "revision": 631,
+      "summary": "新增 validates：AC-016 → EVD-059"
+    },
+    {
+      "at": "2026-12-20T23:59:16+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 632,
+      "summary": "更新 ACT-017"
     }
   ],
   "links": [
@@ -8993,6 +9054,24 @@
       "to": "EVD-058",
       "type": "validates",
       "updated_revision": 626
+    },
+    {
+      "created_revision": 630,
+      "from": "TASK-008",
+      "id": "LINK-203",
+      "label": "",
+      "to": "EVD-059",
+      "type": "produced_by",
+      "updated_revision": 630
+    },
+    {
+      "created_revision": 631,
+      "from": "AC-016",
+      "id": "LINK-204",
+      "label": "",
+      "to": "EVD-059",
+      "type": "validates",
+      "updated_revision": 631
     }
   ],
   "phase": "implementation_validation",
@@ -9128,7 +9207,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 627,
+  "revision": 632,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -9139,10 +9218,10 @@
         "node_id": "TASK-008",
         "stage": "implementation",
         "started_at": "2026-12-20T23:43:13+00:00",
-        "state": "running",
-        "summary": "第 0 層六組輸出通過，接續同圖雙向注意力與跨圖隔離反例。",
-        "updated_at": "2026-12-20T23:57:55+00:00",
-        "updated_revision": 627
+        "state": "waiting",
+        "summary": "等待 08:00 台北排程。接續第 0 層 CUDA 分圖雙向 attention，核對首尾及每列、跨圖隔離和 WO 殘差。",
+        "updated_at": "2026-12-20T23:59:16+00:00",
+        "updated_revision": 632
       }
     ],
     "primary_activity_id": "ACT-017"
@@ -9464,6 +9543,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:57:55+00:00",
+  "updated_at": "2026-12-20T23:59:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
