@@ -30,7 +30,8 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [第 12 組 MoE](docs/block12.md)接到第 13 階段，核對 attention 前路由、寫回後的 shared 與合併殘差。六段共 26 個位置逐層比對與重置通過。
 - [混合層完整前綴](docs/hybrid-forward.md)在 SM120 以舊 RMSNorm 基準驗證 72 階段，原六段與新增兩段共 30 位置逐層及重置通過。
 - [文字 logits 與固定長度生成](docs/text-logits.md)採用官方文字 RMSNorm 設定，38 個位置的 72 階段、全詞表 logits、top-1、greedy 回饋與重置通過。
-- [純文字首答與重啟](docs/text-recovery.md)以固定 Tekken 詞段核對續寫，新增 9 個位置及中斷程序後的再生成通過。完整 tokenizer、對話模板和同程序請求取消待驗。
+- [純文字首答與重啟](docs/text-recovery.md)以固定 Tekken 詞段核對續寫，新增 9 個位置及中斷程序後的再生成通過。
+- [同程序取消與重播](docs/text-cancel.md)在首個及第三個 ID 後取消，驗證下一筆與重播原提示的狀態隔離。完整 tokenizer 與對話模板待驗。
 - [P0 Vision 圖文資料流與顯存預算](docs/vision.md)
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)
@@ -51,7 +52,7 @@ CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原
 
 ## RTX PRO 5000 全量載入
 
-[SM120 實機驗證](docs/sm120.md)涵蓋官方四片來源的完整權重上傳、裝置回讀及 MXFP4 專家解碼。可選的 `KESTREL_SM120` 預設關閉。模型 forward、KV 與首次生成仍待實作及驗證。
+[SM120 實機驗證](docs/sm120.md)涵蓋官方四片來源的完整權重上傳、裝置回讀及 MXFP4 專家解碼。可選的 `KESTREL_SM120` 預設關閉。文字驗證工具按需讀取所選專家，尚未將全權重駐留與首次生成合併量測。
 
 [文字逐層驗證](docs/text-prefix.md)可透過固定 token 在 SM120 上核對前五個子層的 embedding、三路殘差、DeltaProduct 和 dense FFN，並分別驗證第 5 層的短上下文 attention、MoE 路由及[所選 MXFP4 專家運算](docs/moe-routed.md)。[第 5 層整合](docs/moe-block.md)另驗共享專家及兩分支殘差寫回的 BF16／FP32 參考路徑；全模型、官方 FP8 算術及端到端生成仍待驗證。
 

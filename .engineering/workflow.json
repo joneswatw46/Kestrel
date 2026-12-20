@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T21:13:08+00:00",
-    "checked_revision": 525,
+    "checked_at": "2026-12-20T21:17:07+00:00",
+    "checked_revision": 526,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -6023,6 +6023,16 @@
       "operation": "activity.update",
       "revision": 525,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T21:17:07+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 526,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7690,7 +7700,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 525,
+  "revision": 526,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7701,10 +7711,10 @@
         "node_id": "TASK-005",
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "waiting",
-        "summary": "TASK-005 固定詞段首次續寫與中斷後重啟通過。新舊 47 位置完整前綴、全詞表及逐位重置通過。等待下輪驗證同一程序取消一筆再接下一筆，並補 tokenizer 和模板。",
-        "updated_at": "2026-12-20T21:13:08+00:00",
-        "updated_revision": 525
+        "state": "running",
+        "summary": "接續 #29，實作 SM120 單程序逐 token 取消。以 A 取消、B 完成、A 重播及獨立逐層對照區分輸出錯序與狀態污染。保留原門檻及重啟回歸。",
+        "updated_at": "2026-12-20T21:17:07+00:00",
+        "updated_revision": 526
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -8026,6 +8036,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T21:13:08+00:00",
+  "updated_at": "2026-12-20T21:17:07+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
