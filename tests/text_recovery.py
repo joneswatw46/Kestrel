@@ -52,9 +52,12 @@ def drain():
 
 
 def trial(exe, root, prompt, count, cancel):
+    return measure([exe, '--greedy', str(count), root, *map(str, prompt)], count, cancel)
+
+
+def measure(command, count, cancel):
     drain()
     ids, times = [], []
-    command = [exe, '--greedy', str(count), root, *map(str, prompt)]
     with tempfile.TemporaryFile() as log:
         monitor = subprocess.Popen(['nvidia-smi', '--query-gpu=memory.used',
                                     '--format=csv,noheader,nounits', '-lms', '100'], stdout=log)

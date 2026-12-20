@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T22:42:50+00:00",
-    "checked_revision": 547,
+    "checked_at": "2026-12-20T22:45:28+00:00",
+    "checked_revision": 550,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -6286,6 +6286,35 @@
       "operation": "activity.update",
       "revision": 547,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T22:45:27+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.stop",
+      "revision": 548,
+      "summary": "停止 ACT-009（completed）：官方單輪基線及純文字冷暖測試已實作，進入驗證。"
+    },
+    {
+      "at": "2026-12-20T22:45:28+00:00",
+      "changed_ids": [
+        "TASK-005"
+      ],
+      "operation": "task.status",
+      "revision": 549,
+      "summary": "TASK-005：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T22:45:28+00:00",
+      "changed_ids": [
+        "ACT-012",
+        "TASK-005"
+      ],
+      "operation": "activity.start",
+      "revision": 550,
+      "summary": "啟動 ACT-012：TASK-005 validation"
     }
   ],
   "links": [
@@ -8025,24 +8054,24 @@
       "updated_revision": 336
     }
   ],
-  "revision": 547,
+  "revision": 550,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
       {
         "actor": "",
-        "created_revision": 255,
-        "id": "ACT-009",
+        "created_revision": 550,
+        "id": "ACT-012",
         "node_id": "TASK-005",
-        "stage": "implementation",
-        "started_at": "2026-12-20T14:01:54+00:00",
+        "stage": "validation",
+        "started_at": "2026-12-20T22:45:28+00:00",
         "state": "running",
-        "summary": "TASK-005 單輪 UTF-8 對話與 96 位置均過原門檻。接續使用同一執行檔區分無圖請求的實際張量讀取和索引查閱，核對冷暖首 ID、RAM 與 VRAM。",
-        "updated_at": "2026-12-20T22:42:50+00:00",
-        "updated_revision": 547
+        "summary": "TASK-005 核對冷暖首答、276 項視覺定位正對照、取消後 B 與 A 的逐位軌跡和重啟。",
+        "updated_at": "2026-12-20T22:45:28+00:00",
+        "updated_revision": 550
       }
     ],
-    "primary_activity_id": "ACT-009"
+    "primary_activity_id": "ACT-012"
   },
   "schema_version": 1,
   "specs": [
@@ -8213,9 +8242,9 @@
       "impact": [
         "tokenizer、文字 forward、KV 及 DeltaProduct"
       ],
-      "status": "in_progress",
+      "status": "implemented",
       "title": "文字生成基線",
-      "updated_revision": 254,
+      "updated_revision": 549,
       "validation_intent": [
         "固定 token 對照逐層與 logits、首答、取消、重置和記憶體收據，無圖不啟動 Vision"
       ]
@@ -8361,6 +8390,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T22:42:50+00:00",
+  "updated_at": "2026-12-20T22:45:28+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
