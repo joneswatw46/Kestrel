@@ -271,8 +271,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:48:07+00:00",
-    "checked_revision": 617,
+    "checked_at": "2026-12-20T23:53:05+00:00",
+    "checked_revision": 622,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -959,6 +959,16 @@
       "summary": "八圖 12,352 個 patch、25,296,896 值，最大絕對差 2.13244e-7。長方圖同位元組不同尺寸結果不同，換序重播相同。僅 FP32 輸入佈局，待 BF16 捨入、ln_pre、位置和各層。",
       "title": "TASK-008 CUDA patch 卷積佈局",
       "updated_revision": 614
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 619,
+      "id": "EVD-057",
+      "method": "basalt-p9a2uu3i 0/0。獨立原始 BF16 與 CPU 計算，94 份輸入、五類證據、Linux 9/9、原 96 位置重置通過。",
+      "status": "not_run",
+      "summary": "八圖 BF16 卷積和前置 RMSNorm 各 25,296,896 值逐位相同。只在輸出捨入差 6,920,700 值，ε 改 1e-6 差 214,442。待位置及 Transformer。",
+      "title": "TASK-008 BF16 投影與 ln_pre",
+      "updated_revision": 619
     }
   ],
   "findings": [],
@@ -7051,6 +7061,57 @@
       "operation": "activity.update",
       "revision": 617,
       "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-20T23:48:43+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 618,
+      "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-20T23:53:04+00:00",
+      "changed_ids": [
+        "EVD-057"
+      ],
+      "operation": "evidence.add",
+      "revision": 619,
+      "summary": "新增 EVD-057 TASK-008 BF16 投影與 ln_pre"
+    },
+    {
+      "at": "2026-12-20T23:53:04+00:00",
+      "changed_ids": [
+        "EVD-057",
+        "LINK-199",
+        "TASK-008"
+      ],
+      "operation": "link.add",
+      "revision": 620,
+      "summary": "新增 produced_by：TASK-008 → EVD-057"
+    },
+    {
+      "at": "2026-12-20T23:53:04+00:00",
+      "changed_ids": [
+        "AC-016",
+        "EVD-057",
+        "LINK-200"
+      ],
+      "operation": "link.add",
+      "revision": 621,
+      "summary": "新增 validates：AC-016 → EVD-057"
+    },
+    {
+      "at": "2026-12-20T23:53:05+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 622,
+      "summary": "更新 ACT-017"
     }
   ],
   "links": [
@@ -8835,6 +8896,24 @@
       "to": "EVD-056",
       "type": "validates",
       "updated_revision": 616
+    },
+    {
+      "created_revision": 620,
+      "from": "TASK-008",
+      "id": "LINK-199",
+      "label": "",
+      "to": "EVD-057",
+      "type": "produced_by",
+      "updated_revision": 620
+    },
+    {
+      "created_revision": 621,
+      "from": "AC-016",
+      "id": "LINK-200",
+      "label": "",
+      "to": "EVD-057",
+      "type": "validates",
+      "updated_revision": 621
     }
   ],
   "phase": "implementation_validation",
@@ -8970,7 +9049,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 617,
+  "revision": 622,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -8982,9 +9061,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T23:43:13+00:00",
         "state": "running",
-        "summary": "高精度 patch 佈局已過。接續 BF16 投影捨入與 ln_pre 的獨立對照。",
-        "updated_at": "2026-12-20T23:48:07+00:00",
-        "updated_revision": 617
+        "summary": "投影及前置正規化雙階段逐位一致。接續第 0 層 QKV 與逐圖二維旋轉。",
+        "updated_at": "2026-12-20T23:53:05+00:00",
+        "updated_revision": 622
       }
     ],
     "primary_activity_id": "ACT-017"
@@ -9306,6 +9385,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:48:07+00:00",
+  "updated_at": "2026-12-20T23:53:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
