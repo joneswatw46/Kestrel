@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T22:02:32+00:00",
-    "checked_revision": 541,
+    "checked_at": "2026-12-20T22:16:15+00:00",
+    "checked_revision": 542,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -6215,6 +6215,16 @@
       "operation": "activity.update",
       "revision": 541,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T22:16:15+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 542,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7936,7 +7946,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 541,
+  "revision": 542,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7947,10 +7957,10 @@
         "node_id": "TASK-005",
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "waiting",
-        "summary": "TASK-005 同程序取消、開檔額度不足時單筆失敗和 resume 復原驗證通過。下一段待接 Tekken v15 分詞和對話模板，以詞表順位與最長詞段反例驗證，完整前綴保持原門檻。",
-        "updated_at": "2026-12-20T22:02:32+00:00",
-        "updated_revision": 541
+        "state": "running",
+        "summary": "TASK-005 在 e5f69e1 上驗證 Tekken v15 與官方文字模板。以 aab 順位分歧、各段邊界與新增生成序列逐層比對，保留全部既有門檻。",
+        "updated_at": "2026-12-20T22:16:15+00:00",
+        "updated_revision": 542
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -8272,6 +8282,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T22:02:32+00:00",
+  "updated_at": "2026-12-20T22:16:15+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
