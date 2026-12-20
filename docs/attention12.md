@@ -14,7 +14,7 @@ PR #24 之後先核對來源 12 的四份投影、尺度與 connection，建立�
 
 2026-12-21 原四鎖隔離 `basalt-a339uuun`，CUDA 13.2 Release 建置通過並確認 `sm_120.cubin`；完整 CPU 前綴比較在第 4 個 token（position 3）失敗。固定 `atol=rtol=2e-4` 下有 4,430/9,216 值超標，最大絕對差 0.00465905。沒有放寬門檻或合併候選；此 run 缺完整報告，原始 test.log 與 scratch 保留。
 
-分離實驗 `basalt-qrwtwu_r` 沿用同一已建置二進位，`tests/attention12_cuda.py` 以裝置來源 11 殘差為輸入，獨立重算來源 12 的 CPU attention。12 位置、110,592 值符合原門檻，最大絕對差 4.01598097e-7；reset 逐位一致，漏權重捨入、漏 activation 捨入、清空歷史分別 12/12、12/12、9/12 可辨。這證明擷取輸入下的局部運算，不能取代完整 CPU 前綴等價。十四種既有模式在九位置及 reset 下逐位不變，Linux CTest 6/6、本機 4/4 通過。完整前綴仍失敗，build/test=0/1；五類證據完整，入口已清理 scratch，report SHA-256 `3c7949ecfe77e572fb4a396a2155f0f09e2369972012021df5b5310f4fb8f0f2`。
+分離實驗 `basalt-qrwtwu_r` 沿用同一已建置二進位，`tests/attention12_cuda.py` 以裝置來源 11 殘差為輸入，獨立重算來源 12 的 CPU attention。12 位置、110,592 值符合原門檻，最大絕對差 4.01598097e-7；reset 逐位一致，漏權重捨入、漏 activation 捨入、清空歷史分別 12/12、12/12、9/12 可辨。這證明擷取輸入下的局部運算，不能取代完整 CPU 前綴等價。十五種既有模式在九位置及 reset 下逐位不變，Linux CTest 6/6、本機 4/4 通過。完整前綴仍失敗，build/test=0/1；五類證據完整，入口已清理 scratch，report SHA-256 `3c7949ecfe77e572fb4a396a2155f0f09e2369972012021df5b5310f4fb8f0f2`。
 
 定位實驗 `basalt-ejxwktql` 保留失敗斷言：前四個 token 的來源 11 殘差最大差分別為 1.09141526e-6、5.79905402e-7、8.73171498e-7、7.58636657e-7；用同一 CPU reader 比較兩份殘差，動態 FP8 捨入後不同的輸入值數為 0、0、0、2。這直接支持上游微差跨過 FP8 邊界的解釋；上游第一個差異算子及完整精度契約仍待定位，不能據局部通過宣稱累積等價。
 
