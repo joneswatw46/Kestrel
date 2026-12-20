@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:51:59+00:00",
-    "checked_revision": 291,
+    "checked_at": "2026-12-20T14:53:49+00:00",
+    "checked_revision": 295,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -509,6 +509,18 @@
       "summary": "4817組154144值的尺度/還原與CPU搜尋參考逐位一致，重播一致，兩錯誤對照可識別；原FP8權重與CTest5/5回歸。極小尺度僅按Basalt參考契約，官方GEMM等價未驗。",
       "title": "TASK-005 動態FP8逐組參考算術",
       "updated_revision": 290
+    },
+    {
+      "artifact": "docs/shared-fp8.md",
+      "basis_revision": 291,
+      "created_revision": 292,
+      "digest": "77b98fceac58affd7fe9ddabdcdbc7b5ad7c7c453feb0880408f120226dc4d58",
+      "id": "EVD-017",
+      "method": "RTX5000原隔離入口，tests/shared_fp8.py，原2e-4混合誤差門檻識別反例。",
+      "status": "passed",
+      "summary": "12位置中漏權重捨入、漏activation捨入、提前reader三種錯誤各12/12超界；最大差0.40827/0.33843/15.04489。僅CPU組合參考，CUDAshared整合與重置未驗。",
+      "title": "TASK-005 Shared FP8組合CPU參考與反例",
+      "updated_revision": 294
     }
   ],
   "findings": [],
@@ -3368,6 +3380,45 @@
       "operation": "activity.update",
       "revision": 291,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:53:49+00:00",
+      "changed_ids": [
+        "EVD-017"
+      ],
+      "operation": "evidence.add",
+      "revision": 292,
+      "summary": "新增 EVD-017 TASK-005 Shared FP8組合CPU參考與反例"
+    },
+    {
+      "at": "2026-12-20T14:53:49+00:00",
+      "changed_ids": [
+        "EVD-017",
+        "LINK-106",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 293,
+      "summary": "新增 produced_by：TASK-005 → EVD-017"
+    },
+    {
+      "at": "2026-12-20T14:53:49+00:00",
+      "changed_ids": [
+        "EVD-017"
+      ],
+      "operation": "evidence.status",
+      "revision": 294,
+      "summary": "EVD-017：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:53:49+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 295,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -4315,6 +4366,15 @@
       "to": "EVD-016",
       "type": "produced_by",
       "updated_revision": 289
+    },
+    {
+      "created_revision": 293,
+      "from": "TASK-005",
+      "id": "LINK-106",
+      "label": "",
+      "to": "EVD-017",
+      "type": "produced_by",
+      "updated_revision": 293
     }
   ],
   "phase": "implementation_validation",
@@ -4424,7 +4484,7 @@
       "updated_revision": 230
     }
   ],
-  "revision": 291,
+  "revision": 295,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -4436,9 +4496,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "權重與動態activation逐值參考通過；接續shared兩投影組合與漏捨入反例，再驗CUDA整合",
-        "updated_at": "2026-12-20T14:51:59+00:00",
-        "updated_revision": 291
+        "summary": "Shared FP8 CPU組合參考及三種12/12反例已實測；下一步可選CUDAshared模式、合併殘差與重置回歸，原BF16模式保留",
+        "updated_at": "2026-12-20T14:53:49+00:00",
+        "updated_revision": 295
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -4687,6 +4747,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T14:51:59+00:00",
+  "updated_at": "2026-12-20T14:53:49+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
