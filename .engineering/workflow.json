@@ -281,8 +281,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:29:16+00:00",
-    "checked_revision": 595,
+    "checked_at": "2026-12-20T23:38:03+00:00",
+    "checked_revision": 600,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -939,6 +939,16 @@
       "summary": "載荷 3,339,231,232 bytes 單塊實扣 3,340,763,136 bytes。第 138 個張量後例外，兩次重試各 276 個相符，64 MiB 保留區不變。未驗正式載入、並發、事件及文字存續。",
       "title": "TASK-007 單塊顯存及載入中斷後重試原型",
       "updated_revision": 592
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 597,
+      "id": "EVD-054",
+      "method": "basalt-bux45d5z 0/0。核對七份 SHA-256、88 份輸入、五類證據。Linux CTest 9/9，96 文字位置和重置逐位相同。",
+      "status": "not_run",
+      "summary": "即時比對漏掉覆寫。三輪各 276 份完整回讀，並發只上傳一次，最後取消等事件。五次拒絕及三次釋放均回到 75,922,341,888 bytes，保留區不變。待驗現有文字槽。",
+      "title": "TASK-007 原生整組載入、雙流共用與取消",
+      "updated_revision": 597
     }
   ],
   "findings": [],
@@ -6813,6 +6823,57 @@
       "operation": "activity.update",
       "revision": 595,
       "summary": "更新 ACT-015"
+    },
+    {
+      "at": "2026-12-20T23:31:52+00:00",
+      "changed_ids": [
+        "ACT-015",
+        "TASK-007"
+      ],
+      "operation": "activity.update",
+      "revision": 596,
+      "summary": "更新 ACT-015"
+    },
+    {
+      "at": "2026-12-20T23:38:02+00:00",
+      "changed_ids": [
+        "EVD-054"
+      ],
+      "operation": "evidence.add",
+      "revision": 597,
+      "summary": "新增 EVD-054 TASK-007 原生整組載入、雙流共用與取消"
+    },
+    {
+      "at": "2026-12-20T23:38:02+00:00",
+      "changed_ids": [
+        "EVD-054",
+        "LINK-193",
+        "TASK-007"
+      ],
+      "operation": "link.add",
+      "revision": 598,
+      "summary": "新增 produced_by：TASK-007 → EVD-054"
+    },
+    {
+      "at": "2026-12-20T23:38:03+00:00",
+      "changed_ids": [
+        "AC-015",
+        "EVD-054",
+        "LINK-194"
+      ],
+      "operation": "link.add",
+      "revision": 599,
+      "summary": "新增 validates：AC-015 → EVD-054"
+    },
+    {
+      "at": "2026-12-20T23:38:03+00:00",
+      "changed_ids": [
+        "ACT-015",
+        "TASK-007"
+      ],
+      "operation": "activity.update",
+      "revision": 600,
+      "summary": "更新 ACT-015"
     }
   ],
   "links": [
@@ -8543,6 +8604,24 @@
       "to": "EVD-053",
       "type": "validates",
       "updated_revision": 594
+    },
+    {
+      "created_revision": 598,
+      "from": "TASK-007",
+      "id": "LINK-193",
+      "label": "",
+      "to": "EVD-054",
+      "type": "produced_by",
+      "updated_revision": 598
+    },
+    {
+      "created_revision": 599,
+      "from": "AC-015",
+      "id": "LINK-194",
+      "label": "",
+      "to": "EVD-054",
+      "type": "validates",
+      "updated_revision": 599
     }
   ],
   "phase": "implementation_validation",
@@ -8678,7 +8757,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 595,
+  "revision": 600,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -8689,10 +8768,10 @@
         "node_id": "TASK-007",
         "stage": "implementation",
         "started_at": "2026-12-20T23:28:01+00:00",
-        "state": "waiting",
-        "summary": "單塊及中斷重載原型通過，下一段整合 Checkpoint，驗全組寫完再逐張量回讀、事件排空與重試。",
-        "updated_at": "2026-12-20T23:29:16+00:00",
-        "updated_revision": 595
+        "state": "running",
+        "summary": "原生視覺載入與雙流取消已過，準備在同程序文字生成間驗預算拒絕、取消及重載。",
+        "updated_at": "2026-12-20T23:38:03+00:00",
+        "updated_revision": 600
       }
     ],
     "primary_activity_id": "ACT-015"
@@ -9014,6 +9093,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:29:16+00:00",
+  "updated_at": "2026-12-20T23:38:03+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
