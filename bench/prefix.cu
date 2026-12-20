@@ -462,7 +462,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool block9 = argc > 1 && std::string_view(argv[1]) == "--block9";
+    const bool delta11 = argc > 1 && std::string_view(argv[1]) == "--delta11";
+    const bool block9 = delta11 || (argc > 1 && std::string_view(argv[1]) == "--block9");
     const bool delta9 = block9 || (argc > 1 && std::string_view(argv[1]) == "--delta9");
     const bool block7 = delta9 || (argc > 1 && std::string_view(argv[1]) == "--block7");
     const bool delta7 = block7 || (argc > 1 && std::string_view(argv[1]) == "--delta7");
@@ -519,9 +520,10 @@ int main(int argc, char** argv) try {
     // The next mixer starts at checkpoint layers.7; no layers.6 exists.
     auto next_delta = delta7 ? std::make_unique<Layer>(weights, 7) : nullptr;
     auto third_delta = delta9 ? std::make_unique<Layer>(weights, 9) : nullptr;
+    auto fourth_delta = delta11 ? std::make_unique<Layer>(weights, 11) : nullptr;
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta9 ? 5 : delta7 ? 4 : 3);
+    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta11 ? 6 : delta9 ? 5 : delta7 ? 4 : 3);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -583,6 +585,10 @@ int main(int argc, char** argv) try {
                         if (third_shared) {
                             third_shared->step(s, *third_moe);
                             s.trace();
+                            if (fourth_delta) {
+                                s.step(*fourth_delta, 11); // slot 5; no FFN follows this mixer
+                                s.trace();
+                            }
                         }
                     }
                 }
