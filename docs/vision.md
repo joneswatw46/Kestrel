@@ -183,6 +183,21 @@ python -B tests/vision_text.py build/gpu/kestrel-prefix build/gpu/kestrel-vision
 
 2026-12-21，`basalt-3a5rltlx` 0/0。三次拒絕均未扣額，三次取消與三次正常消費各實扣 3,340,763,136 bytes，餘 62,213,259,264 bytes。九次均恢復至 65,554,022,400 bytes。24 個位置逐位相符，12 個 ID 正確。原雙流、故障重試、96 文字位置及重置、圖文前處理和 Linux CTest 9/9 通過。90 份輸入、配方和五類證據已核對，報告 SHA-256 為 `0d46dee6a23e6224be2cab3c464b8a25d6cf1cc26e71f11a2b0cc1105e8ce5b9`。AC-015 驗收限上述載入與消費測試，沒有執行 Encoder、投影或六路混載。
 
+### TASK-008 首個 CUDA 算子
+
+固定 [Mistral 預覽版 16916ca8 的卷積與正規化設定](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1181-L1189)、[逐圖展開順序](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1700-L1735)和[線性投影入口](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1279-L1285)。官方 BF16 張量 `vision_encoder.patch_conv.weight` 的形狀為 [2048, 3, 14, 14]。卷積無偏置，步長 14，先沿寬度移動。沿用前節的建置與七份檔案核對。
+
+```sh
+cuobjdump --list-elf build/gpu/kestrel-patch-test
+python -B tests/vision_patch.py build/gpu/kestrel-patch-test build/gpu/kestrel-pixels-test "$CHECKPOINT"
+```
+
+首輪隔離張量佈局。GPU 從 CHW 直接索引，讀原 BF16 濾波器，以 FP64 歸約、FP32 輸出。CPU 用獨立程式取得同一批正規化像素，從第三片 header 讀取權重，透過 reshape 和軸交換形成 588 欄矩陣，以 FP64 相乘。前處理另與固定官方處理器核對。這條路徑保留 FP32 輸入，官方則在投影前轉為權重精度，兩者的捨入誤差要另驗。
+
+固定合成 RGB 摘要。1×1、28×28 單點紅色、123×57、57×123、1540×1540，接著倒序重播兩張長方圖及最小圖。同一份配置逐圖執行，重用輸入輸出空間，重播必須逐位相同。兩張長方圖有相同的原始位元組和 patch 數，尺寸不同，輸出應不同。紅點可分辨 RGB 顛倒和行列轉置。逐值要求有限且絕對差 ≤ 2e-4 + 2e-4 × |參考值|，相對差分母下限 1e-8。失敗列出影像尺寸、第一個超界 patch 與通道。
+
+2026-12-21，`basalt-86gmym6f` 0/0，RTX PRO 5000 72GB、300 W、CUDA 13.2，`cuobjdump` 確認 sm_120.cubin。8 圖共 12,352 個 patch，25,296,896 個值的最大絕對差 2.13243794e-7，最大相對差 5.95664398e-8，無非有限值。兩種錯誤排列都可分辨，另拒絕四個非法輸入。原載入與取消、A/B/A 文字存續、96 位置及重置、圖文前處理與 Linux CTest 9/9 通過。94 份輸入、配方及五類證據已核對，報告 SHA-256 為 `b9764c386e83111cfda23e432abf9fbbed8bc85576abf27f1dc4c137052ca864`。本輪未執行前置正規化、位置編碼、Transformer 或圖文生成。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。

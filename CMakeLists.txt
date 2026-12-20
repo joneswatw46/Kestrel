@@ -62,6 +62,12 @@ if(KESTREL_SM120)
     add_executable(kestrel-vision-test tests/vision_weights.cpp bench/vision_weights.cpp)
     target_include_directories(kestrel-vision-test PRIVATE bench)
     target_link_libraries(kestrel-vision-test PRIVATE kestrel CUDA::cudart Threads::Threads)
+    add_executable(kestrel-patch-test bench/vision_patch.cu bench/vision_weights.cpp
+                   tests/vision_patch.cpp)
+    target_include_directories(kestrel-patch-test PRIVATE bench)
+    target_link_libraries(kestrel-patch-test PRIVATE kestrel CUDA::cudart Threads::Threads)
+    set_target_properties(kestrel-patch-test PROPERTIES CUDA_ARCHITECTURES 120-real
+                          CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
     add_executable(kestrel-vision-text-test bench/prefix.cu bench/plan.cpp bench/startup.cpp
                    bench/vision_weights.cpp tests/vision_text.cpp)
     target_compile_definitions(kestrel-vision-text-test PRIVATE KESTREL_TEST_VISION)

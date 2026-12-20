@@ -271,8 +271,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:42:39+00:00",
-    "checked_revision": 610,
+    "checked_at": "2026-12-20T23:48:07+00:00",
+    "checked_revision": 617,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -949,6 +949,16 @@
       "summary": "三輪雙流單份、暖用、事件排空及五種失敗重試。A/B/A 在前三個 ID 後拒絕、取消、重載各三次，九次恢復到 65,554,022,400 bytes。文字含 KV、Delta 的 24 位置和 12 個 ID 全符。MTP 保留容量，未執行。",
       "title": "AC-015 SM120 動態視覺與既有文字槽存續",
       "updated_revision": 608
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 614,
+      "id": "EVD-056",
+      "method": "basalt-86gmym6f 0/0。sm_120.cubin，獨立 Python FP64，94 份輸入、配方與五類證據，Linux 9/9 和 96 位置重置通過。",
+      "status": "not_run",
+      "summary": "八圖 12,352 個 patch、25,296,896 值，最大絕對差 2.13244e-7。長方圖同位元組不同尺寸結果不同，換序重播相同。僅 FP32 輸入佈局，待 BF16 捨入、ln_pre、位置和各層。",
+      "title": "TASK-008 CUDA patch 卷積佈局",
+      "updated_revision": 614
     }
   ],
   "findings": [],
@@ -6972,6 +6982,75 @@
       "operation": "task.status",
       "revision": 610,
       "summary": "TASK-007：implemented → verified"
+    },
+    {
+      "at": "2026-12-20T23:43:12+00:00",
+      "changed_ids": [
+        "TASK-008"
+      ],
+      "operation": "task.status",
+      "revision": 611,
+      "summary": "TASK-008：planned → ready"
+    },
+    {
+      "at": "2026-12-20T23:43:13+00:00",
+      "changed_ids": [
+        "TASK-008"
+      ],
+      "operation": "task.status",
+      "revision": 612,
+      "summary": "TASK-008：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T23:43:13+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.start",
+      "revision": 613,
+      "summary": "啟動 ACT-017：TASK-008 implementation"
+    },
+    {
+      "at": "2026-12-20T23:48:06+00:00",
+      "changed_ids": [
+        "EVD-056"
+      ],
+      "operation": "evidence.add",
+      "revision": 614,
+      "summary": "新增 EVD-056 TASK-008 CUDA patch 卷積佈局"
+    },
+    {
+      "at": "2026-12-20T23:48:06+00:00",
+      "changed_ids": [
+        "EVD-056",
+        "LINK-197",
+        "TASK-008"
+      ],
+      "operation": "link.add",
+      "revision": 615,
+      "summary": "新增 produced_by：TASK-008 → EVD-056"
+    },
+    {
+      "at": "2026-12-20T23:48:07+00:00",
+      "changed_ids": [
+        "AC-016",
+        "EVD-056",
+        "LINK-198"
+      ],
+      "operation": "link.add",
+      "revision": 616,
+      "summary": "新增 validates：AC-016 → EVD-056"
+    },
+    {
+      "at": "2026-12-20T23:48:07+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 617,
+      "summary": "更新 ACT-017"
     }
   ],
   "links": [
@@ -8738,6 +8817,24 @@
       "to": "EVD-055",
       "type": "validates",
       "updated_revision": 607
+    },
+    {
+      "created_revision": 615,
+      "from": "TASK-008",
+      "id": "LINK-197",
+      "label": "",
+      "to": "EVD-056",
+      "type": "produced_by",
+      "updated_revision": 615
+    },
+    {
+      "created_revision": 616,
+      "from": "AC-016",
+      "id": "LINK-198",
+      "label": "",
+      "to": "EVD-056",
+      "type": "validates",
+      "updated_revision": 616
     }
   ],
   "phase": "implementation_validation",
@@ -8873,11 +8970,24 @@
       "updated_revision": 336
     }
   ],
-  "revision": 610,
+  "revision": 617,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [],
-    "primary_activity_id": null
+    "activities": [
+      {
+        "actor": "",
+        "created_revision": 613,
+        "id": "ACT-017",
+        "node_id": "TASK-008",
+        "stage": "implementation",
+        "started_at": "2026-12-20T23:43:13+00:00",
+        "state": "running",
+        "summary": "高精度 patch 佈局已過。接續 BF16 投影捨入與 ln_pre 的獨立對照。",
+        "updated_at": "2026-12-20T23:48:07+00:00",
+        "updated_revision": 617
+      }
+    ],
+    "primary_activity_id": "ACT-017"
   },
   "schema_version": 1,
   "specs": [
@@ -9090,9 +9200,9 @@
       "impact": [
         "CUDA patch、位置、attention 和 FFN"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "原生 CUDA Vision Encoder",
-      "updated_revision": 160,
+      "updated_revision": 612,
       "validation_intent": [
         "比對固定參考逐層誤差、圖間隔離、邊界尺寸與實際 CUDA dispatch"
       ]
@@ -9196,6 +9306,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:42:39+00:00",
+  "updated_at": "2026-12-20T23:48:07+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
