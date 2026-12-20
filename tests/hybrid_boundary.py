@@ -9,7 +9,7 @@ from experts import load
 from hybrid_forward import native
 from moe7_ref import MoE7
 from prefix import rms, sigmoid, tensors, unpack
-from prefix_replay import make_replay
+from prefix_replay import make_replay, STAGES
 from shared_fp8 import activation
 
 
@@ -40,7 +40,63 @@ def shared16_boundary(moe, state, captured, actual):
                   unequal_fp32=int(np.count_nonzero(out.astype(np.float32) != actual)))), flush=True)
 
 
-def replay(exe, root):
+def first_token(root, trace, origin, delta, moe):
+    """Keep token 42 independent. Only token 0's source-16 shared changes."""
+    prefix = make_replay(root, tensors(root))
+    block12 = MoE7(root, 12)
+    m = moe[16]
+    gates = sigmoid(unpack(load(m.data, 'layers.16.ffn_connection.reader.read_logit')))
+    norm = unpack(load(m.data, 'layers.16.ffn_norm.weight'))
+    def reader(s):
+        return (rms(gates @ s) * norm).astype(np.float32)
+
+    def inputs(s, cache14, cache16):
+        a = step(delta[14], s, cache14)
+        _, b = moe[14].step(s, a)
+        return b, step(delta[16], b, cache16)
+
+    def hidden(x):
+        z = m.quant[0] @ activation(x)
+        return activation((np.maximum(16 * np.tanh(z/16), 0)**2).astype(np.float32))
+
+    # Hold all other inputs to the two-token suffix at their CPU values.
+    cache14, cache16 = {}, {}
+    before, after = inputs(origin[0], cache14, cache16)
+    initial, base = m.step(before, after)
+    target = reader(trace[0, 56:59].astype(np.float64))
+    target_hidden = hidden(target)
+    second = m.step(*inputs(origin[1], cache14, cache16))[1]
+    def measure(label, state):
+        _, raw = inputs(state, {}, {})
+        x = reader(raw)
+        codes = hidden(x)
+        diff = np.flatnonzero(activation(x) != activation(target)).tolist()
+        hdiff = np.flatnonzero(codes != target_hidden).tolist()
+        shared = m.quant[1] @ codes
+        cache = {}
+        step(delta[18], base + m.write[:, None] * (shared - initial), cache)
+        final = step(delta[18], second, cache)
+        ref = moe[18].shared(final, moe[18].quant)
+        assert np.isfinite(ref).all()
+        count = int(np.count_nonzero(np.abs(trace[1, 66] - ref) > 2e-4 + 2e-4*np.abs(ref)))
+        print('CUT', json.dumps(dict(through=label, x2491=float(x[2491]), reader=diff,
+                                     hidden=hdiff, exceeded=count)), flush=True)
+        return diff, hdiff, count
+
+    for cut, (kind, source, _) in enumerate(STAGES):
+        pair = []
+        prefix([0], trace[:1, :45], cut=cut, diagnostic_out=pair)
+        _, end = block12.step(*pair[0])
+        result = measure(f'{kind}{source}', end)
+        if cut == 0:
+            np.testing.assert_array_equal(end, origin[0])
+            assert result == ([2491], [3745], 2717)
+    _, end = block12.step(trace[0, 39:42].astype(np.float64), trace[0, 42:45].astype(np.float64))
+    measure('attention12', end)
+    assert measure('moe12', trace[0, 46:49].astype(np.float64)) == ([], [], 0)
+
+
+def replay(exe, root, prefix_cuts=False):
     seq = [0, 42]
     _, trace = native(exe, root, 19, [seq])
     origin = []
@@ -48,6 +104,8 @@ def replay(exe, root):
     stages = {13: 46, 14: 49, 15: 53, 16: 56, 17: 60, 18: 63}
     delta = {i: layer_weights(root, i) for i in (14, 16, 18)}
     moe = {i: MoE7(root, i) for i in (14, 16, 18)}
+    if prefix_cuts:
+        first_token(root, trace, origin, delta, moe)
     m = moe[18]
     gates = sigmoid(unpack(load(m.data, 'layers.18.ffn_connection.reader.read_logit')))
     norm = unpack(load(m.data, 'layers.18.ffn_norm.weight'))
@@ -114,5 +172,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('exe')
     parser.add_argument('checkpoint', type=Path)
+    parser.add_argument('--prefix-cuts', action='store_true')
     args = parser.parse_args()
-    replay(args.exe, args.checkpoint)
+    replay(args.exe, args.checkpoint, args.prefix_cuts)

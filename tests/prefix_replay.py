@@ -61,10 +61,11 @@ def make_replay(root, w, block12=False):
     def reader(state):
         return (rms(att12.reader @ state) * att12.norm).astype(np.float32)
 
-    def run(tokens, trace, cut=0, first=None, check=False, reference_out=None):
+    def run(tokens, trace, cut=0, first=None, check=False, reference_out=None, diagnostic_out=None):
         assert len(tokens) == len(trace) and np.isfinite(trace).all()
         assert not check or (cut == 0 and first is None), 'no interventions in validation'
         assert reference_out is None or (block12 and check)
+        assert diagnostic_out is None or not check
         if block12:
             assert check and trace.shape == (len(tokens), 49, 3072)
             moe12.controls = [0, 0, 0]
@@ -108,6 +109,8 @@ def make_replay(root, w, block12=False):
             changed = np.flatnonzero(activation(x) != activation(reader(native[pos, -1])))
             expected = att12.step(residual, keys12, values12)
             assert np.isfinite(expected).all()
+            if diagnostic_out is not None:
+                diagnostic_out.append((residual, expected))
             diff = np.abs(trace[pos, 42:45] - expected)
             rows.append(dict(position=pos, changes=changed.tolist(),
                 inputs=x[[558, 716]].tolist(),

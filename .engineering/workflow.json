@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T20:31:50+00:00",
-    "checked_revision": 506,
+    "checked_at": "2026-12-20T20:38:23+00:00",
+    "checked_revision": 508,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -814,11 +814,11 @@
       "artifact": "docs/hybrid-forward.md",
       "created_revision": 502,
       "id": "EVD-039",
-      "method": "basalt-5xughw38 build/test=0/1，tests/hybrid_forward.py 22。basalt-r631jvv9、basalt-qkdwyyvz、basalt-rl8nejfl 以原執行檔重播定位，tests/hybrid_boundary.py。17 模式逐位相同，Linux CTest 6/6、本機 4/4。",
+      "method": "四鎖 basalt-5xughw38 build/test=0/1，hybrid_forward.py 22。basalt-r631jvv9、basalt-qkdwyyvz、basalt-rl8nejfl 保留失敗版，hybrid_boundary.py。分段重播修正歷史後 basalt-albmn6n1 為 0/0。僅加寬卷積 basalt-d6wx8iy8 為 0/1，已撤回。17 模式逐位相同，Linux CTest 6/6、本機 4/4。",
       "status": "failed",
-      "summary": "SM120 72 階段短序列執行及重置逐位一致，六段 26 位置只驗到 stage 18。stage 19 在 0 42 第二個 token 的 shared 有 2717/3072 超界，替換第一個 token 來源 16 shared 即可重現。未達讀出與完整生成驗收。",
+      "summary": "72 階段短序列可執行並逐位重置。六段 26 位置逐層比對至 stage 18。stage 19 的 0 42 第二個 token 仍有 2717/3072 項超界。第一個 token 切到來源 7 時首次重現來源 16 捨入。只加寬卷積未改善，另增來源 9 的 113 項超界，已撤回。整模 logits 和生成尚未驗證。",
       "title": "混合層通用前綴與來源 16 到 18 跨 token 捨入反例",
-      "updated_revision": 503
+      "updated_revision": 507
     }
   ],
   "findings": [],
@@ -5801,6 +5801,25 @@
       "operation": "activity.update",
       "revision": 506,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:38:23+00:00",
+      "changed_ids": [
+        "EVD-039"
+      ],
+      "operation": "evidence.update",
+      "revision": 507,
+      "summary": "更新 EVD-039"
+    },
+    {
+      "at": "2026-12-20T20:38:23+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 508,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7414,7 +7433,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 506,
+  "revision": 508,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7425,10 +7444,10 @@
         "node_id": "TASK-005",
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "running",
-        "summary": "stage 19 反例已定位到第一個 token 來源 16 reader 座標 2491，經隱藏層 3745 和狀態改變下一 token。保留失敗驗收，沿第一個 token 追查來源。",
-        "updated_at": "2026-12-20T20:31:50+00:00",
-        "updated_revision": 506
+        "state": "waiting",
+        "summary": "草稿 PR #27 未合併。第 19 階段 2717 項超界，僅加寬卷積退步已撤回。待下輪固定來源 7 入口，分離投影、狀態和寫回誤差，續驗完整前綴。",
+        "updated_at": "2026-12-20T20:38:23+00:00",
+        "updated_revision": 508
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7750,6 +7769,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T20:31:50+00:00",
+  "updated_at": "2026-12-20T20:38:23+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
