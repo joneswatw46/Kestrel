@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T15:14:59+00:00",
-    "checked_revision": 368,
+    "checked_at": "2026-12-20T15:35:44+00:00",
+    "checked_revision": 373,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -623,6 +623,17 @@
       "summary": "辨識上游誤差跨 E4M3 中點的兩個反例。提高驗證路徑上游累加及殘差讀寫精度後，12 位置 shared 及殘差合併最大絕對誤差各 1.885e-6 與 8.126e-7 以內，重置及原五模式逐位一致。",
       "title": "第 5 層 shared CUDA FP8 及殘差寫回對照",
       "updated_revision": 367
+    },
+    {
+      "artifact": "docs/fp8-projection.md",
+      "basis_revision": 369,
+      "created_revision": 370,
+      "id": "EVD-021",
+      "method": "RTX PRO5000 隔離收據 basalt-v0rqhgdh build/test 0，tests/fp8_projection.py、原weight/dynamic/shared回歸與CTest6/6。首輪配方傳參失敗 basalt-v4swfmsf 保留。",
+      "status": "passed",
+      "summary": "四矩陣23040輸出通過固定2e-4混合門檻，最大絕對差3.609e-6；重播逐位一致，漏權重／activation捨入與尺度倒序各8/8可辨，13非法輸入拒絕。僅算子，完整attention與生成未驗。",
+      "title": "第5層 attention 四投影 FP8 裝置算術",
+      "updated_revision": 372
     }
   ],
   "findings": [],
@@ -4240,6 +4251,55 @@
       "operation": "activity.update",
       "revision": 368,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:32:05+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 369,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:35:29+00:00",
+      "changed_ids": [
+        "EVD-021"
+      ],
+      "operation": "evidence.add",
+      "revision": 370,
+      "summary": "新增 EVD-021 第5層 attention 四投影 FP8 裝置算術"
+    },
+    {
+      "at": "2026-12-20T15:35:44+00:00",
+      "changed_ids": [
+        "EVD-021",
+        "LINK-135",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 371,
+      "summary": "新增 produced_by：TASK-005 → EVD-021"
+    },
+    {
+      "at": "2026-12-20T15:35:44+00:00",
+      "changed_ids": [
+        "EVD-021"
+      ],
+      "operation": "evidence.status",
+      "revision": 372,
+      "summary": "EVD-021：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T15:35:44+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 373,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -5448,6 +5508,15 @@
       "to": "EVD-020",
       "type": "produced_by",
       "updated_revision": 366
+    },
+    {
+      "created_revision": 371,
+      "from": "TASK-005",
+      "id": "LINK-135",
+      "label": "",
+      "to": "EVD-021",
+      "type": "produced_by",
+      "updated_revision": 371
     }
   ],
   "phase": "implementation_validation",
@@ -5583,7 +5652,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 368,
+  "revision": 373,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -5595,9 +5664,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "第5層 shared FP8 驗證通過。接續檢查其他投影尺度、捨入敏感度與後續層。完整文字生成與整模 LoRA 待驗。",
-        "updated_at": "2026-12-20T15:14:59+00:00",
-        "updated_revision": 368
+        "summary": "四個 attention FP8 投影裝置驗證及回歸通過。下一段將四投影接回短因果 attention，驗證狀態與重置；完整生成仍待驗。",
+        "updated_at": "2026-12-20T15:35:44+00:00",
+        "updated_revision": 373
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -5919,6 +5988,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T15:14:59+00:00",
+  "updated_at": "2026-12-20T15:35:44+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
