@@ -228,6 +228,16 @@ python -B tests/vision_patch.py build/gpu/kestrel-patch-test build/gpu/kestrel-p
 
 2026-12-21，RTX PRO 5000 72GB、300 W、CUDA 13.2，`basalt-uok5u1qd` 0/0。8 圖共 12,352 個 patch，六組 151,781,376 個值逐位吻合，無非有限值，最大絕對與相對差為零。旋轉後 Q 和 K 共 50,593,792 個值，錯換列欄會改變 46,612,184 個值，將頻率連續切半會改變 46,393,251 個值。Linux CTest 9/9、前述視覺、動態載入、文字存續及原 96 位置和重置均通過，核對 94 份輸入、配方和五類證據。報告 SHA-256 為 `3379562bc89e188290cc3eb4d64563afd4efff9fd713535f2f39e01e8b08e49c`。尚未執行注意力加權、輸出投影或 FFN。
 
+### TASK-008 雙向 attention 的判別測例
+
+沿用上列兩張 60 patch 的橫直圖及第 0 層 QKV 參考，依[固定版 head 縮放](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/layers/attention/mm_encoder_attention.py#L365)，在 CPU 上用 FP64 計算每張圖內的 QK 乘積，除以 √128，逐列扣最大值後做 softmax，乘 V 後捨入 BF16。分別限制成只能看本列及之前的 patch，或混入另一張圖的 K/V。第一列要能分辨兩種錯誤，末列應無法辨識因果限制。結果在輸出投影前比較。
+
+```sh
+python -B tests/vision_attention.py build/gpu/kestrel-pixels-test "$CHECKPOINT"
+```
+
+2026-12-21，RTX5000 主機 CPU 參考 `basalt-t8vmb3d3` 0/0，13 份輸入、配方與五類證據核實。每圖 122,880 值，錯用因果時橫／直圖各差 118,821／119,631 值，首列差 2,048／2,045 值，兩張末列都零差。混入另一張圖時各差 122,007／122,246 值，末列也差 2,041／2,030 值。只查末列會漏掉因果錯誤。報告 SHA-256 為 `f21e0ea022498cc1e52228bf9a0652bdbf6d9f1b12de6c10e487095b7d893435`。本段只加 CPU 對照，尚未驗證 CUDA attention 加權。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。
