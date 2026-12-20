@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(Kestrel LANGUAGES CXX)
 
 find_package(simdjson CONFIG REQUIRED)
-add_library(kestrel src/checkpoint.cpp src/layout.cpp src/image_layout.cpp)
+add_library(kestrel src/checkpoint.cpp src/layout.cpp src/image_layout.cpp src/image_pixels.cpp)
 target_include_directories(kestrel PUBLIC src)
 target_compile_features(kestrel PUBLIC cxx_std_20)
 target_link_libraries(kestrel PRIVATE simdjson::simdjson)
@@ -52,6 +52,10 @@ if(BUILD_TESTING)
   target_link_libraries(kestrel-layout-test PRIVATE kestrel)
   add_test(NAME image-layout COMMAND Python3::Interpreter
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/image_layout.py $<TARGET_FILE:kestrel-layout-test>)
+  add_executable(kestrel-pixels-test tests/image_pixels.cpp)
+  target_link_libraries(kestrel-pixels-test PRIVATE kestrel)
+  add_test(NAME image-pixels COMMAND Python3::Interpreter
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/image_pixels.py $<TARGET_FILE:kestrel-pixels-test>)
   add_test(NAME lora-format COMMAND Python3::Interpreter
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/lora.py $<TARGET_FILE:kestrel-inspect>)
   if(UNIX)

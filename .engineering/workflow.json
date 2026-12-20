@@ -291,8 +291,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T22:56:21+00:00",
-    "checked_revision": 564,
+    "checked_at": "2026-12-20T23:06:31+00:00",
+    "checked_revision": 569,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -899,6 +899,16 @@
       "summary": "3080×57 高度 28.5 先取偶數 28，直接上對齊會多 55 格。C++ 23 組尺寸、7,319 個 ID、相鄰兩圖兩圖序均吻合，四個非正尺寸拒絕。未實作像素解碼與正規化、完整圖文佔位和錯誤復原，AC-014 仍待驗。",
       "title": "TASK-006 單圖網格與相鄰圖序，保留 96 位置文字基準",
       "updated_revision": 560
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 566,
+      "id": "EVD-049",
+      "method": "tests/image_pixels.py 固定 mistral-common 1.13.1 及預設 IPP，絕對差上限 1e-5。basalt-gj40lndx 探針受限 0/1，basalt-6h22qvam、basalt-_sl60xzc 均 0/0。76 份輸入、本機 CTest 6/6、Linux 8/8、SM120 原 96 位置完整輸出與重置逐位回歸。",
+      "status": "not_run",
+      "summary": "1×1309 與 4×1309 同目標卻要求不同取樣座標精度。白底合成、縮放、CHW 及控制符共 70 張、55,568,352 值最大差 5.84125519e-6。未驗壓縮檔解碼及圖文佔位失配，AC-014 未整體執行。",
+      "title": "TASK-006 原生 RGB、RGBA 像素與窄圖座標精度反例",
+      "updated_revision": 566
     }
   ],
   "findings": [],
@@ -6463,6 +6473,57 @@
       "operation": "activity.update",
       "revision": 564,
       "summary": "更新 ACT-013"
+    },
+    {
+      "at": "2026-12-20T23:01:20+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.update",
+      "revision": 565,
+      "summary": "更新 ACT-013"
+    },
+    {
+      "at": "2026-12-20T23:06:31+00:00",
+      "changed_ids": [
+        "EVD-049"
+      ],
+      "operation": "evidence.add",
+      "revision": 566,
+      "summary": "新增 EVD-049 TASK-006 原生 RGB、RGBA 像素與窄圖座標精度反例"
+    },
+    {
+      "at": "2026-12-20T23:06:31+00:00",
+      "changed_ids": [
+        "EVD-049",
+        "LINK-183",
+        "TASK-006"
+      ],
+      "operation": "link.add",
+      "revision": 567,
+      "summary": "新增 produced_by：TASK-006 → EVD-049"
+    },
+    {
+      "at": "2026-12-20T23:06:31+00:00",
+      "changed_ids": [
+        "AC-014",
+        "EVD-049",
+        "LINK-184"
+      ],
+      "operation": "link.add",
+      "revision": 568,
+      "summary": "新增 validates：AC-014 → EVD-049"
+    },
+    {
+      "at": "2026-12-20T23:06:31+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.update",
+      "revision": 569,
+      "summary": "更新 ACT-013"
     }
   ],
   "links": [
@@ -8103,6 +8164,24 @@
       "to": "EVD-048",
       "type": "validates",
       "updated_revision": 562
+    },
+    {
+      "created_revision": 567,
+      "from": "TASK-006",
+      "id": "LINK-183",
+      "label": "",
+      "to": "EVD-049",
+      "type": "produced_by",
+      "updated_revision": 567
+    },
+    {
+      "created_revision": 568,
+      "from": "AC-014",
+      "id": "LINK-184",
+      "label": "",
+      "to": "EVD-049",
+      "type": "validates",
+      "updated_revision": 568
     }
   ],
   "phase": "implementation_validation",
@@ -8238,7 +8317,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 564,
+  "revision": 569,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -8250,9 +8329,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T22:49:55+00:00",
         "state": "waiting",
-        "summary": "TASK-006 單圖網格、圖序與控制符已核對。官方白底合成及浮點超界反例見 docs/vision.md。待接原生像素路徑、解碼與限制，AC-014 尚未驗收。",
-        "updated_at": "2026-12-20T22:56:21+00:00",
-        "updated_revision": 564
+        "summary": "TASK-006 原生像素對照已通過。待核對單輪圖文混排、同形異圖與佔位不符，以及有界檔案解碼。",
+        "updated_at": "2026-12-20T23:06:31+00:00",
+        "updated_revision": 569
       }
     ],
     "primary_activity_id": "ACT-013"
@@ -8574,6 +8653,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T22:56:21+00:00",
+  "updated_at": "2026-12-20T23:06:31+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

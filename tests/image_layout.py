@@ -32,11 +32,7 @@ def offline(exe):
     return sizes
 
 
-def official(exe, root, sizes):
-    from PIL import Image
-    from mistral_common.protocol.instruct.chunk import ImageChunk, TextChunk
-    from mistral_common.protocol.instruct.messages import UserMessage
-    from mistral_common.protocol.instruct.request import ChatCompletionRequest
+def pinned_processor(root):
     from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 
     for package, pin in [('mistral-common', '1.13.1'), ('tiktoken', '0.12.0'),
@@ -45,7 +41,16 @@ def official(exe, root, sizes):
         assert version(package) == pin, package
     path = root / 'tekken.json'
     assert hashlib.sha256(path.read_bytes()).hexdigest() == '27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c'
-    model = MistralTokenizer.from_file(str(path))
+    return MistralTokenizer.from_file(str(path))
+
+
+def official(exe, root, sizes):
+    from PIL import Image
+    from mistral_common.protocol.instruct.chunk import ImageChunk, TextChunk
+    from mistral_common.protocol.instruct.messages import UserMessage
+    from mistral_common.protocol.instruct.request import ChatCompletionRequest
+
+    model = pinned_processor(root)
     sizes = sizes + [(1, 4000), (57, 3080), (58, 3080), (141, 53), (52, 113),
                      (1541, 1540), (1539, 83), (84, 112), (3079, 57), (3081, 57)]
     rows = layouts(exe, sizes)
