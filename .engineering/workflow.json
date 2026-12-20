@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T16:03:53+00:00",
-    "checked_revision": 393,
+    "checked_at": "2026-12-20T16:07:10+00:00",
+    "checked_revision": 398,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -678,6 +678,17 @@
       "summary": "14位置774144值符合既定2e-4混合界線，最大絕對差6.464e-7，reset逐位一致，三種捨入/短dispatch反例各14/14可辨，6非法輸入拒絕。八舊模式逐位不變，CTest6/6。整模生成未驗。",
       "title": "第1/3層dense FP8 CUDA前綴及重置",
       "updated_revision": 392
+    },
+    {
+      "artifact": "docs/prefix-fp8.md",
+      "basis_revision": 394,
+      "created_revision": 395,
+      "id": "EVD-026",
+      "method": "RTX5000四鎖隔離basalt-0m0l_nlk build/test0，tests/block.py --prefix-fp8，dense_cuda.py及保存舊執行檔逐位回歸",
+      "status": "passed",
+      "summary": "12位置884736值符合2e-4界線，最終寫回max6.914e-7、shared2.569e-6，reset逐位。提前reader/漏routed反例各12/12；dense oracle14位置回歸，8舊模式逐位，CTest6/6。僅到layer5，整模未驗。",
+      "title": "dense前綴與首個MoE block共同FP8資料流",
+      "updated_revision": 397
     }
   ],
   "findings": [],
@@ -4540,6 +4551,55 @@
       "operation": "activity.update",
       "revision": 393,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:05:39+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 394,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:07:10+00:00",
+      "changed_ids": [
+        "EVD-026"
+      ],
+      "operation": "evidence.add",
+      "revision": 395,
+      "summary": "新增 EVD-026 dense前綴與首個MoE block共同FP8資料流"
+    },
+    {
+      "at": "2026-12-20T16:07:10+00:00",
+      "changed_ids": [
+        "EVD-026",
+        "LINK-140",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 396,
+      "summary": "新增 produced_by：TASK-005 → EVD-026"
+    },
+    {
+      "at": "2026-12-20T16:07:10+00:00",
+      "changed_ids": [
+        "EVD-026"
+      ],
+      "operation": "evidence.status",
+      "revision": 397,
+      "summary": "EVD-026：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T16:07:10+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 398,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -5793,6 +5853,15 @@
       "to": "EVD-025",
       "type": "produced_by",
       "updated_revision": 391
+    },
+    {
+      "created_revision": 396,
+      "from": "TASK-005",
+      "id": "LINK-140",
+      "label": "",
+      "to": "EVD-026",
+      "type": "produced_by",
+      "updated_revision": 396
     }
   ],
   "phase": "implementation_validation",
@@ -5928,7 +5997,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 393,
+  "revision": 398,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -5940,9 +6009,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "dense FP8 CUDA與八模式逐位回歸通過，下一段將前五層dense FP8接回第5層block，驗reader時機與整段重置。",
-        "updated_at": "2026-12-20T16:03:53+00:00",
-        "updated_revision": 393
+        "summary": "dense至第5層完整組合通過，下一段解除固定三個Delta狀態槽並逐層延伸；72層尚未驗。",
+        "updated_at": "2026-12-20T16:07:10+00:00",
+        "updated_revision": 398
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -6264,6 +6333,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T16:03:53+00:00",
+  "updated_at": "2026-12-20T16:07:10+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
