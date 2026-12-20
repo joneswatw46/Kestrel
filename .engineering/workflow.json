@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T19:36:31+00:00",
-    "checked_revision": 485,
+    "checked_at": "2026-12-20T19:49:41+00:00",
+    "checked_revision": 488,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "四鎖basalt-rswckepb和basalt-5vyjjqlx build/test0/0、五類證據完整scratch removed；report SHA256 4b4847747065ebd659bbff4974c3a9bb29f543bc3183f7789f1f1492b9a429be / 4e16c7ca1b5483fc90cc6c9fa82d286b2f0d5821106e8a719a9b40dbb62f2b5d。本機CTest4/4、AST和diff通過。FP32 state、fast ops關閉；checkpoint每位置注入native初始狀態，不是官方跨token累積，resolved config未驗；未改native/oracle/門檻，未重跑完整前綴與十六模式。 自審補native有限值斷言後basalt-amkvrgau重跑通過、統計相同；最終report SHA256 5d9a21b91b5247c98537538911c264e30b8100c385d77647b87ae7dc1f712350。",
+      "method": "四鎖basalt-4uth7kmd build/test0/0，report SHA256 b68bb54219e25bb10c0e28ad1d2487b44863bfdf07f6c6494964597f6e0268f9；CPU FP64獨立累積最大差3.86212e-7，native最大差2.38419e-7；reset逐位、cache/sentinel/input通過。清空GDP state CPU反例13/15可辨，positions8/10低於門檻；清空conv history15/15可辨。初輪basalt-7mb0_ulx反例辨識力假設失敗保留，未改驗收門檻。五類證據完整scratch removed，本機CTest4/4、AST/diff通過。只固定native projection/ab，不是完整forward；未改CUDA/oracle，未重跑完整前綴和十六模式。",
       "status": "failed",
-      "summary": "官方FLA GDP recurrence合成8組2531968值通過；checkpoint同輸入19位置3764736值對獨立FP64及native零超界，reset逐位。native仍2284802值逐位不同；完整累積4430/9216失敗保留，PR25草稿。",
+      "summary": "官方convolution→GDP獨立cache/state跨token十九位置4085760值通過，對native零超界但3077727值逐位不同；原完整前綴4430/9216失敗保留，PR25草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 484
+      "updated_revision": 487
     }
   ],
   "findings": [],
@@ -5560,6 +5560,35 @@
       "operation": "activity.update",
       "revision": 485,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T19:46:33+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 486,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T19:49:41+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 487,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T19:49:41+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 488,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7119,7 +7148,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 485,
+  "revision": 488,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7131,9 +7160,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "官方FLA GDP合成及checkpoint同輸入遞迴通過，原累積失敗保留。下一段官方convolution→GDP持有獨立cache/state跨token，禁止以native狀態注入替代累積驗收。PR25草稿。",
-        "updated_at": "2026-12-20T19:36:31+00:00",
-        "updated_revision": 485
+        "summary": "官方convolution→GDP自持狀態4085760值通過；清空state13/15可辨，其餘低於門檻。下一段納入gate norm/output/residual定位首個跨層偏離；原完整前綴失敗保留，PR25草稿。",
+        "updated_at": "2026-12-20T19:49:41+00:00",
+        "updated_revision": 488
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7455,6 +7484,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T19:36:31+00:00",
+  "updated_at": "2026-12-20T19:49:41+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

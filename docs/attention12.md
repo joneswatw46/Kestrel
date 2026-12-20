@@ -1,5 +1,19 @@
 # 第 12 組 attention 與 FP8 邊界調查
 
+## 官方 convolution→GDP 的獨立狀態累積
+
+本段接續同輸入 recurrence，新增 `tests/gdp_cumulative.py`。固定既有官方來源與 binary，從 native 擷取第一 mixer 的 projection 及 ab；官方 convolution cache 與 GDP state 各自從零開始、跨 token 自持，禁止每位置注入 native state。獨立 CPU FP64 參考亦從零跨 token 累積 convolution history、SiLU、normalization 與三次 Householder 更新。FP32 input/cache/state、PDL 關閉、FLA fast ops 關閉，原 atol=rtol=2e-4 不變。三段固定序列十二位置加七 token reset 重播，驗 cache shift 精確、sentinel、輸入不變及 reset 逐位；每個非首 token 的清空 GDP state 錯誤 CPU 模型須可辨。
+
+設計自審：競爭解釋為同輸入的局部通過無法延伸到獨立狀態累積，或首 mixer 的累積仍在門檻內而偏離發生於後續運算。前者由獨立 CPU 累積對照否證，後者須另外追蹤跨層資料流，不能由本段單 mixer 通過推定。native projection/ab 仍是受控輸入，這不是完整獨立 forward；resolved config、BF16 路徑及原完整前綴驗收保留待驗。重用 Basalt 算子／狀態分離、TensorFold 內容與 reset 對照、Hyperflare 有界資源方法；來源與授權沿用前次固定原檔，不移植三引擎程式。只新增診斷與文件，不改 native、完整 oracle、權重或門檻。失敗完整保留，PR #25 未達完整驗收前保持草稿。
+
+首輪 `basalt-7mb0_ulx` build/test=0/1，report SHA-256 `44d7c5929f10ab7d0706f7c50d3372aa52676d33d1ce2d99ce282596124b0324`：清空 GDP 狀態的 CPU 反例在某非首位置低於原門檻，否決「每個非首 token 都具狀態辨識力」的測試設計假設。該輪未完成十九位置，不能計通過。修訂診斷為逐位置量出 GDP 清空的超界數與最大效應，明列無辨識力位置；另以清空 convolution history 作獨立控制，每非首位置須超界。GPU/CPU 正對照、cache、sentinel、reset 及原完整驗收門檻完全保留。此修訂不使原反例成立，只取得其適用範圍。
+
+2026-12-21 最終四鎖隔離 `basalt-4uth7kmd` build/test=0/0：SM120、PyTorch 2.15.0+cu132、300 W，十九位置共 4,085,760 個 convolution/state/delta 值對獨立 CPU FP64 累積參考通過，最大絕對差 `3.8621136866368033e-7`；對 native 零超界、最大差 `2.384185791015625e-7`，仍有 3,077,727 值逐位不同。cache shift 精確、sentinel 與輸入不變、官方獨立狀態 reset 逐位通過。清空 GDP state 的 CPU 反例在十五個非首位置中十三個可辨；position 8／10 的最大效應分別 `1.714343224992872e-6`、`2.1617330533251627e-6`，低於原門檻，明列為無辨識力。清空 convolution history 在十五個位置全部超界。這些反例是 CPU 錯誤模型，不聲稱修改官方 kernel 執行過。
+
+最終 report SHA-256 `b68bb54219e25bb10c0e28ad1d2487b44863bfdf07f6c6494964597f6e0268f9`；兩輪五類證據與 manifest 完整、scratch removed。既存 `ptx-0147` binary 未重編，官方 Triton kernel 在隔離 runtime 實際執行。本機 AST、diff 與 CTest 4/4 通過。測後無相關程序／四鎖持有者，顯存 17 MiB、32°C，Basalt inactive／disabled／Restart=no。
+
+方法回饋：同輸入局部通過之後，必須讓受試算子自持狀態，才能檢驗累積；但清空狀態不保證每個自然輸入都有超界效應，反例須報逐位置辨識力。本段只證明第一 mixer 在受控 projection/ab 下的狀態組合，尚未接入完整獨立 projection／gate norm／output／residual。原完整前綴 position 3 的 4,430/9,216 超界、最大差 0.00465905 仍引用同一 binary 既有收據，未重跑完整前綴／十六模式。下一段將第一 mixer 的 gate norm、output projection 與三路殘差逐段納入獨立累積資料流，定位首個跨層偏離；不得把第一 mixer 局部通過推論為完整前綴正確。TASK-005 未驗收，PR #25 保持草稿，resolved config 仍待驗。
+
 ## Checkpoint convolution 的同輸入對照
 
 本段計畫及設計自審：新增 `tests/gdp_checkpoint_convolve.py`，重用已核實的官方 convolution digest、既存 PyTorch runtime 與原四鎖入口。固定第一 mixer 的 checkpoint taps 和三組 token，先擷取 native projection 及 convolution probe，再把相同輸入交給官方算子；分別量測 FP32／BF16 input、cache 與 SiLU 開關八組。獨立 FP64 taps 累加參考考慮各自的輸入及 history 儲存邊界，僅 FP32 基線要求原 `2e-4` 混合門檻通過；BF16 變體保留超界數，不能作模型驗收。cache shift、out-of-place 輸入、reset 逐位及清空歷史反例必須通過。若 FP32 仍與 native 不同，否定「同為 FP32 儲存即保證算術逐位相同」；若 BF16 超界，不把改 dtype 當成修復。這沿用 Basalt 算子／狀態分離、TensorFold reset 與 Hyperflare 有界載入方法；擷取輸入僅定位算子，不能取代完整前綴獨立 oracle。原 CUDA、門檻、AC-013 failed 及 PR #25 草稿維持，未測 resolved model config 或 GDP recurrence。
