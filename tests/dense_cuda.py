@@ -9,9 +9,9 @@ from fp8_weights import scaled
 from shared_fp8 import activation
 
 
-def make_dense(checkpoint):
+def make_dense(checkpoint, layers=(1, 3)):
     matrices = {}
-    for layer in (1,3):
+    for layer in layers:
         data = index(Path(checkpoint), layer)
         for part in ('w1','w2'):
             name = f'layers.{layer}.ffn.ffn.{part}'

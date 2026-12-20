@@ -162,8 +162,7 @@ void pair_scales(std::map<string, Tensor>& table, const string& pattern) {
 }
 } // namespace
 
-Checkpoint::Checkpoint(fs::path root) : root_(std::move(root)) {
-    const auto pattern = pattern_from(root_);
+Checkpoint::Checkpoint(fs::path root) : root_(std::move(root)), pattern_(pattern_from(root_)) {
     dom::parser parser;
     auto index = metadata(parser, root_ / "consolidated.safetensors.index.json");
     auto expected = index["metadata"]["total_size"].get_uint64().value();
@@ -224,7 +223,7 @@ Checkpoint::Checkpoint(fs::path root) : root_(std::move(root)) {
         require(cursor == size, "unindexed data: " + shard);
     }
     require(tensors_.size() == locations.size() && total == expected, "incomplete index or total_size");
-    pair_scales(tensors_, pattern);
+    pair_scales(tensors_, pattern_);
 }
 
 Lora read_lora(const fs::path& directory) {
