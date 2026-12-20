@@ -3,7 +3,24 @@ import argparse
 from pathlib import Path
 import numpy as np
 from experts import index, load
-from prefix import tensors, reference, unpack
+from prefix import tensors, reference, unpack, mixer, rms, sigmoid
+
+
+def layer_weights(root):
+    source = index(root, 7)
+    assert source and not any('attention' in n and 'qscale_weight' in n for n in source)
+    return {n[len('layers.7.'):]: unpack(load(source, n))
+            for n, entry in source.items() if entry[1] == '<u2' and n.startswith('layers.7.attention')}
+
+
+def step(w, residual, cache):
+    port = 'attention_connection.'
+    x = rms(sigmoid(w[port+'reader.read_logit']) @ residual) * w['attention_norm.weight']
+    block = {n[len('attention.'):]: v for n, v in w.items() if n.startswith('attention.')}
+    y = mixer(block, x, cache)
+    retain = 1 - .1 * sigmoid(-w[port+'writer.discount.retention_logit'])
+    write = 2 * sigmoid(w[port+'writer.write_logit'])
+    return retain[:, None] * residual + write[:, None] * y
 
 
 def audit(checkpoint):

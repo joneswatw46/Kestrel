@@ -8,10 +8,11 @@ from prefix import tensors, reference, rms, sigmoid, unpack
 from experts import index, load, matrix
 
 
-def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False):
+def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=False):
+    dense_prefix = dense_prefix or delta7
     full_fp8 = full_fp8 or dense_prefix
     fp8 = fp8 or full_fp8
-    command = [exe, "--prefix-fp8" if dense_prefix else "--block-fp8" if full_fp8 else "--shared-fp8" if fp8 else "--block", checkpoint]
+    command = [exe, "--delta7" if delta7 else "--prefix-fp8" if dense_prefix else "--block-fp8" if full_fp8 else "--shared-fp8" if fp8 else "--block", checkpoint]
     for args in [[], ["-1"], ["262144"], ["1a"], ["reset", "1"], ["1", "reset"], ["1"]*2049]:
         bad = subprocess.run(command + args, capture_output=True)
         if bad.returncode != 1 or bad.stdout:
@@ -22,12 +23,19 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False):
         if args:
             args.append("reset")
         args.extend(map(str, seq))
-    trace = np.frombuffer(subprocess.check_output(command + args), "<f4").reshape(-1, 24 + int(fp8), 3072)
+    trace = np.frombuffer(subprocess.check_output(command + args), "<f4").reshape(-1, 24 + int(fp8) + 3*int(delta7), 3072)
     if len(trace) != 19 or trace[:7].tobytes() != trace[-7:].tobytes():
         raise ValueError("block reset mismatch")
+    delta_trace = trace[:, -3:] if delta7 else None
+    if delta7:
+        trace = trace[:, :-3]
     rows = np.concatenate((trace[:, :21], trace[:, -3:]), axis=1).reshape(-1, 8, 3, 3072)
     root = Path(checkpoint)
     w, data = tensors(root), index(root)
+    if delta7:
+        from delta7_ref import layer_weights, step
+        dw = layer_weights(root)
+    delta_error, delta_controls = 0., [0, 0]
     attention_impl = None
     dense_impl = None
     if dense_prefix:
@@ -57,6 +65,7 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False):
         return shared_down @ z
     pos, max_error, shared_error, controls = 0, 0., 0., [0, 0]
     for seq in sequences:
+        delta_cache = {}
         states = np.stack(list(reference(w, seq, 6, attention_impl, dense_impl))).reshape(len(seq), 7, 3, 3072)
         for state in states:
             x = rms(read @ state[5]) * pre
@@ -76,6 +85,14 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False):
                                            err_msg=f"shared at position {pos}")
                 shared_error = max(shared_error, float(np.max(np.abs(trace[pos, 21] - sh))))
             expected = retain[:, None] * state[6] + write[:, None] * (sh + routed)
+            if delta7:
+                after = step(dw, expected, delta_cache)
+                np.testing.assert_allclose(delta_trace[pos], after, atol=2e-4, rtol=2e-4,
+                                           err_msg=f"DeltaProduct7 at position {pos}")
+                assert np.isfinite(after).all() and np.isfinite(delta_trace[pos]).all()
+                delta_error = max(delta_error, float(np.max(np.abs(delta_trace[pos] - after))))
+                delta_controls[0] += not np.allclose(after, step(dw, expected, {}), atol=2e-4, rtol=2e-4)
+                delta_controls[1] += not np.allclose(after, expected, atol=2e-4, rtol=2e-4)
             np.testing.assert_allclose(rows[pos, :7], state, atol=2e-4, rtol=2e-4)
             np.testing.assert_allclose(rows[pos, 7], expected, atol=2e-4, rtol=2e-4)
             if not np.isfinite(rows[pos]).all() or not np.isfinite(expected).all():
@@ -91,6 +108,9 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False):
     print(f"PASS block tokens={pos} values={pos*8*3*3072} reset=exact negative=7 controls={controls} max_abs={max_error:.9g}")
     if fp8:
         print(f"PASS shared FP8 values={pos*3072} max_abs={shared_error:.9g}")
+    if delta7:
+        assert all(delta_controls)
+        print(f"PASS DeltaProduct7 values={pos*3*3072} reset=exact controls={delta_controls} max_abs={delta_error:.9g}")
 
 
 if __name__ == "__main__":
@@ -100,5 +120,6 @@ if __name__ == "__main__":
     parser.add_argument("--shared-fp8", action="store_true")
     parser.add_argument("--block-fp8", action="store_true")
     parser.add_argument("--prefix-fp8", action="store_true")
+    parser.add_argument("--delta7", action="store_true")
     options = parser.parse_args()
-    run(options.exe, options.checkpoint, options.shared_fp8, options.block_fp8, options.prefix_fp8)
+    run(options.exe, options.checkpoint, options.shared_fp8, options.block_fp8, options.prefix_fp8, options.delta7)
