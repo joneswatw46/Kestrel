@@ -462,7 +462,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool delta9 = argc > 1 && std::string_view(argv[1]) == "--delta9";
+    const bool block9 = argc > 1 && std::string_view(argv[1]) == "--block9";
+    const bool delta9 = block9 || (argc > 1 && std::string_view(argv[1]) == "--delta9");
     const bool block7 = delta9 || (argc > 1 && std::string_view(argv[1]) == "--block7");
     const bool delta7 = block7 || (argc > 1 && std::string_view(argv[1]) == "--delta7");
     const bool prefix_fp8 = delta7 || (argc > 1 && std::string_view(argv[1]) == "--prefix-fp8");
@@ -477,7 +478,7 @@ int main(int argc, char** argv) try {
     startup::Options options;
     const int root = dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -535,6 +536,10 @@ int main(int argc, char** argv) try {
     auto next_router = block7 ? std::make_unique<Router>(weights, 7) : nullptr;
     auto next_moe = block7 ? std::make_unique<Experts>(weights, 7) : nullptr;
     auto next_shared = block7 ? std::make_unique<Shared>(weights, true, 7) : nullptr;
+    auto third_router = block9 ? std::make_unique<Router>(weights, 9) : nullptr;
+    auto third_moe = block9 ? std::make_unique<Experts>(weights, 9) : nullptr;
+    auto third_shared = block9 ? std::make_unique<Shared>(weights, true, 9) : nullptr;
+    if (third_moe) third_moe->reporting = false;
     if (next_moe) next_moe->reporting = false;
     if (with_block) moe->reporting = false;
     s.reset();
@@ -569,8 +574,16 @@ int main(int argc, char** argv) try {
                     next_shared->step(s, *next_moe);
                     s.trace();
                     if (third_delta) {
+                        if (third_router) {
+                            third_router->trace(s.residual.data(), s.input.data(), false);
+                            third_moe->trace(*third_router, s.input.data());
+                        }
                         s.step(*third_delta, 9); // source 9 maps to DeltaProduct slot 4
                         s.trace();
+                        if (third_shared) {
+                            third_shared->step(s, *third_moe);
+                            s.trace();
+                        }
                     }
                 }
             }
