@@ -53,12 +53,39 @@
       "status": "passed",
       "title": "基線",
       "updated_revision": 89
+    },
+    {
+      "created_revision": 94,
+      "id": "AC-007",
+      "oracle": "四片及 tokenizer SHA 核對。全 60861 項原值完整傳送，裝置回讀逆排對照",
+      "required": true,
+      "status": "passed",
+      "title": "全量來源",
+      "updated_revision": 137
+    },
+    {
+      "created_revision": 95,
+      "id": "AC-008",
+      "oracle": "sm_120 實際編譯與 kernel 啟動，E2M1/E8M0 邊界與真實 w1、w2 CPU 參考逐值相符",
+      "required": true,
+      "status": "passed",
+      "title": "實機數學",
+      "updated_revision": 138
+    },
+    {
+      "created_revision": 96,
+      "id": "AC-009",
+      "oracle": "全量 A/B/C 首建與命中可比、I/O、重排、H2D、峰值及餘量，結束無 Basalt 或 GPU 殘留",
+      "required": true,
+      "status": "passed",
+      "title": "效能與隔離",
+      "updated_revision": 139
     }
   ],
   "completion": {
     "blockers": [],
-    "checked_at": "2026-12-20T10:38:14+00:00",
-    "checked_revision": 91,
+    "checked_at": "2026-12-20T11:11:07+00:00",
+    "checked_revision": 141,
     "ready": true
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -88,6 +115,19 @@
       "tradeoffs": "限可信任靜態本機快照，來源由外層固定雜湊。只快取指定張量計畫，無整模宣稱。",
       "updated_revision": 71,
       "verification": "AC-004 真實 w1、w2、BF16/F32 及獨立尺度座標；AC-005 失效、並行、M1 CTest；AC-006 mincore 核對私有頁面，交錯新程序、首建、冷暖、重建與 RSS"
+    },
+    {
+      "created_revision": 111,
+      "id": "DES-003",
+      "impact": "可選 benchmark、實機腳本與報告，無服務變動。",
+      "reuse": "沿用 M1 解析、M2 的 identity、校驗與原子發布、128x4 尺度排列。使用主機既有 CUDA、四鎖、停服保護與隔離遠端入口。",
+      "risks": "官方及衍生分目錄，先驗 SHA。缺失或損壞退回原始；不足或失敗終止，進程退出釋放裝置。",
+      "solution": "選用 CUDA 13 sm_120 target；A 從完整 Checkpoint 建物理表，B 驗證後重用全表，C 額外快取切頁的純尺度，跨頁唯讀，固定次序分批上傳。計時截止 GPU 全部完成，另做 D2H 逆映射比較與實數解碼。",
+      "status": "converged",
+      "title": "CPU 串流與 GPU 常駐驗證",
+      "tradeoffs": "同一 GPU allocation、有限 staging，暫不重疊 I/O。快取限可信靜態本機來源。全量冷暖用實際 I/O 判讀。",
+      "updated_revision": 118,
+      "verification": "AC-007 固定 SHA 與全部回讀，008 CPU 表格和 CUDA FP4 intrinsic，009 獨立程序、分段及現場狀態"
     }
   ],
   "evidence": [
@@ -126,6 +166,42 @@
       "summary": "預設 2/2、選用 Release 和 ASan/UBSan 各 3/3。跨 shard、損毀、同長度改寫、缺檔、暫存殘留、順序與並行發布通過。M1 官方重播仍通過 60,861 筆與 5,013,504 bytes。",
       "title": "M1 回歸與失效安全",
       "updated_revision": 86
+    },
+    {
+      "artifact": "docs/results/t37-sm120.csv",
+      "basis_revision": 124,
+      "command": "python3 tests/sm120_compare.py build/gpu/kestrel-sm120 official cache1 run.csv",
+      "created_revision": 125,
+      "id": "EVD-004",
+      "method": "實機 SHA-256 清冊、全表逐張量核對、CuTe 逆序對照",
+      "status": "passed",
+      "summary": "8b1fcd46 四片與 params、index、tekken 七檔 SHA-256 全符。每次 60861 張量 63283851710 bytes 上傳及 D2H 逆排逐 byte 正確。九次獨立驗證。",
+      "title": "固定來源與全量裝置回讀",
+      "updated_revision": 128
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "basis_revision": 124,
+      "command": "ctest --test-dir build/gpu --output-on-failure && cuobjdump --list-elf build/gpu/kestrel-sm120",
+      "created_revision": 129,
+      "id": "EVD-005",
+      "method": "CUDA FP4 intrinsic 與獨立 CPU 查表逐 bit 對照、cuobjdump",
+      "status": "passed",
+      "summary": "CUDA 13.0 與 rsqrt 例外規格衝突，隔離使用 13.2.86。sm_120.cubin、Linux CTest 4/4，16384 合成值及 NaN，實際 w1 w2 MTP 每回 9437184 值對照均通過。",
+      "title": "SM120 CUDA 解碼與部署前隔離驗證",
+      "updated_revision": 132
+    },
+    {
+      "artifact": "docs/results/t37-sm120.csv",
+      "basis_revision": 124,
+      "created_revision": 133,
+      "digest": "f7d70b56dd25ca1a6aea34ab492968743802d85d91acbe96761b24042f7fb5c4",
+      "id": "EVD-006",
+      "method": "mincore、新程序、read_bytes、cudaMemGetInfo、nvidia-smi 與 systemctl，CSV SHA-256 同遠端",
+      "status": "passed",
+      "summary": "冷頁 A/B/C 30.364/30.253/31.391 s、暖頁 6.043/5.966/6.407 s，單次觀測。CUDA 餘 11.833 GiB。缺損兩頁重建相符。四把鎖獨佔後釋出，服務 inactive disabled，啟動保護仍在，GPU 17 MiB 無計算程序。",
+      "title": "三路冷暖與隔離收據",
+      "updated_revision": 136
     }
   ],
   "findings": [],
@@ -1014,6 +1090,494 @@
       "operation": "task.status",
       "revision": 91,
       "summary": "TASK-002：implemented → verified"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "SPEC-003"
+      ],
+      "operation": "spec.add",
+      "revision": 92,
+      "summary": "新增 SPEC-003 T-37 RTX PRO 5000 全量載入與 SM120 解碼"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "REQ-003"
+      ],
+      "operation": "requirement.add",
+      "revision": 93,
+      "summary": "新增 REQ-003 獨佔實機核對官方身分，整模三路同佈局 GPU 駐留與 CUDA 真值"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "AC-007"
+      ],
+      "operation": "acceptance.add",
+      "revision": 94,
+      "summary": "新增 AC-007 全量來源"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "AC-008"
+      ],
+      "operation": "acceptance.add",
+      "revision": 95,
+      "summary": "新增 AC-008 實機數學"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "AC-009"
+      ],
+      "operation": "acceptance.add",
+      "revision": 96,
+      "summary": "新增 AC-009 效能與隔離"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "TASK-003"
+      ],
+      "operation": "task.add",
+      "revision": 97,
+      "summary": "新增 TASK-003 可選全量載入與 CUDA 驗收"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "LINK-031",
+        "REQ-003",
+        "SPEC-003"
+      ],
+      "operation": "link.add",
+      "revision": 98,
+      "summary": "新增 contains：SPEC-003 → REQ-003"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "LINK-032",
+        "TASK-002",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 99,
+      "summary": "新增 depends_on：TASK-002 → TASK-003"
+    },
+    {
+      "at": "2026-12-20T10:56:57+00:00",
+      "changed_ids": [
+        "AC-007",
+        "LINK-033",
+        "REQ-003"
+      ],
+      "operation": "link.add",
+      "revision": 100,
+      "summary": "新增 contains：REQ-003 → AC-007"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-007",
+        "LINK-034",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 101,
+      "summary": "新增 implements：AC-007 → TASK-003"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-008",
+        "LINK-035",
+        "REQ-003"
+      ],
+      "operation": "link.add",
+      "revision": 102,
+      "summary": "新增 contains：REQ-003 → AC-008"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-008",
+        "LINK-036",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 103,
+      "summary": "新增 implements：AC-008 → TASK-003"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-009",
+        "LINK-037",
+        "REQ-003"
+      ],
+      "operation": "link.add",
+      "revision": 104,
+      "summary": "新增 contains：REQ-003 → AC-009"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-009",
+        "LINK-038",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 105,
+      "summary": "新增 implements：AC-009 → TASK-003"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-007"
+      ],
+      "operation": "acceptance.status",
+      "revision": 106,
+      "summary": "AC-007：draft → ready"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-008"
+      ],
+      "operation": "acceptance.status",
+      "revision": 107,
+      "summary": "AC-008：draft → ready"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "AC-009"
+      ],
+      "operation": "acceptance.status",
+      "revision": 108,
+      "summary": "AC-009：draft → ready"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "REQ-003"
+      ],
+      "operation": "requirement.status",
+      "revision": 109,
+      "summary": "REQ-003：draft → converged"
+    },
+    {
+      "at": "2026-12-20T10:56:58+00:00",
+      "changed_ids": [
+        "SPEC-003"
+      ],
+      "operation": "spec.status",
+      "revision": 110,
+      "summary": "SPEC-003：draft → converged"
+    },
+    {
+      "at": "2026-12-20T10:57:13+00:00",
+      "changed_ids": [
+        "DES-003"
+      ],
+      "operation": "design.add",
+      "revision": 111,
+      "summary": "新增 DES-003 CPU 串流與 GPU 常駐驗證"
+    },
+    {
+      "at": "2026-12-20T10:57:14+00:00",
+      "changed_ids": [
+        "DES-003",
+        "LINK-039",
+        "SPEC-003"
+      ],
+      "operation": "link.add",
+      "revision": 112,
+      "summary": "新增 designed_by：SPEC-003 → DES-003"
+    },
+    {
+      "at": "2026-12-20T10:57:14+00:00",
+      "changed_ids": [
+        "DES-003",
+        "LINK-040",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 113,
+      "summary": "新增 implements：DES-003 → TASK-003"
+    },
+    {
+      "at": "2026-12-20T10:57:14+00:00",
+      "changed_ids": [
+        "DES-003"
+      ],
+      "operation": "design.status",
+      "revision": 114,
+      "summary": "DES-003：draft → in_review"
+    },
+    {
+      "at": "2026-12-20T10:57:25+00:00",
+      "changed_ids": [
+        "REV-003"
+      ],
+      "operation": "review.add",
+      "revision": 115,
+      "summary": "新增 REV-003 全量範圍與邊界自審"
+    },
+    {
+      "at": "2026-12-20T10:57:26+00:00",
+      "changed_ids": [
+        "DES-003",
+        "LINK-041",
+        "REV-003"
+      ],
+      "operation": "link.add",
+      "revision": 116,
+      "summary": "新增 reviews：DES-003 → REV-003"
+    },
+    {
+      "at": "2026-12-20T10:57:26+00:00",
+      "changed_ids": [
+        "REV-003"
+      ],
+      "operation": "review.status",
+      "revision": 117,
+      "summary": "REV-003：changes_required → converged"
+    },
+    {
+      "at": "2026-12-20T10:57:26+00:00",
+      "changed_ids": [
+        "DES-003"
+      ],
+      "operation": "design.status",
+      "revision": 118,
+      "summary": "DES-003：in_review → converged"
+    },
+    {
+      "at": "2026-12-20T10:57:26+00:00",
+      "changed_ids": [
+        "TASK-003"
+      ],
+      "operation": "task.status",
+      "revision": 119,
+      "summary": "TASK-003：planned → ready"
+    },
+    {
+      "at": "2026-12-20T10:57:26+00:00",
+      "changed_ids": [
+        "TASK-003"
+      ],
+      "operation": "task.status",
+      "revision": 120,
+      "summary": "TASK-003：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T10:57:26+00:00",
+      "changed_ids": [
+        "ACT-005",
+        "TASK-003"
+      ],
+      "operation": "activity.start",
+      "revision": 121,
+      "summary": "啟動 ACT-005：TASK-003 implementation"
+    },
+    {
+      "at": "2026-12-20T11:03:31+00:00",
+      "changed_ids": [
+        "ACT-005",
+        "TASK-003"
+      ],
+      "operation": "activity.stop",
+      "revision": 122,
+      "summary": "停止 ACT-005（completed）"
+    },
+    {
+      "at": "2026-12-20T11:03:31+00:00",
+      "changed_ids": [
+        "TASK-003"
+      ],
+      "operation": "task.status",
+      "revision": 123,
+      "summary": "TASK-003：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T11:03:31+00:00",
+      "changed_ids": [
+        "ACT-006",
+        "TASK-003"
+      ],
+      "operation": "activity.start",
+      "revision": 124,
+      "summary": "啟動 ACT-006：TASK-003 validation"
+    },
+    {
+      "at": "2026-12-20T11:11:05+00:00",
+      "changed_ids": [
+        "EVD-004"
+      ],
+      "operation": "evidence.add",
+      "revision": 125,
+      "summary": "新增 EVD-004 固定來源與全量裝置回讀"
+    },
+    {
+      "at": "2026-12-20T11:11:05+00:00",
+      "changed_ids": [
+        "EVD-004",
+        "LINK-042",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 126,
+      "summary": "新增 produced_by：TASK-003 → EVD-004"
+    },
+    {
+      "at": "2026-12-20T11:11:05+00:00",
+      "changed_ids": [
+        "AC-007",
+        "EVD-004",
+        "LINK-043"
+      ],
+      "operation": "link.add",
+      "revision": 127,
+      "summary": "新增 validates：AC-007 → EVD-004"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "EVD-004"
+      ],
+      "operation": "evidence.status",
+      "revision": 128,
+      "summary": "EVD-004：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "EVD-005"
+      ],
+      "operation": "evidence.add",
+      "revision": 129,
+      "summary": "新增 EVD-005 SM120 CUDA 解碼與部署前隔離驗證"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "EVD-005",
+        "LINK-044",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 130,
+      "summary": "新增 produced_by：TASK-003 → EVD-005"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "AC-008",
+        "EVD-005",
+        "LINK-045"
+      ],
+      "operation": "link.add",
+      "revision": 131,
+      "summary": "新增 validates：AC-008 → EVD-005"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "EVD-005"
+      ],
+      "operation": "evidence.status",
+      "revision": 132,
+      "summary": "EVD-005：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "EVD-006"
+      ],
+      "operation": "evidence.add",
+      "revision": 133,
+      "summary": "新增 EVD-006 三路冷暖與隔離收據"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "EVD-006",
+        "LINK-046",
+        "TASK-003"
+      ],
+      "operation": "link.add",
+      "revision": 134,
+      "summary": "新增 produced_by：TASK-003 → EVD-006"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "AC-009",
+        "EVD-006",
+        "LINK-047"
+      ],
+      "operation": "link.add",
+      "revision": 135,
+      "summary": "新增 validates：AC-009 → EVD-006"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "EVD-006"
+      ],
+      "operation": "evidence.status",
+      "revision": 136,
+      "summary": "EVD-006：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T11:11:06+00:00",
+      "changed_ids": [
+        "AC-007"
+      ],
+      "operation": "acceptance.status",
+      "revision": 137,
+      "summary": "AC-007：ready → passed"
+    },
+    {
+      "at": "2026-12-20T11:11:07+00:00",
+      "changed_ids": [
+        "AC-008"
+      ],
+      "operation": "acceptance.status",
+      "revision": 138,
+      "summary": "AC-008：ready → passed"
+    },
+    {
+      "at": "2026-12-20T11:11:07+00:00",
+      "changed_ids": [
+        "AC-009"
+      ],
+      "operation": "acceptance.status",
+      "revision": 139,
+      "summary": "AC-009：ready → passed"
+    },
+    {
+      "at": "2026-12-20T11:11:07+00:00",
+      "changed_ids": [
+        "ACT-006",
+        "TASK-003"
+      ],
+      "operation": "activity.stop",
+      "revision": 140,
+      "summary": "停止 ACT-006（completed）"
+    },
+    {
+      "at": "2026-12-20T11:11:07+00:00",
+      "changed_ids": [
+        "TASK-003"
+      ],
+      "operation": "task.status",
+      "revision": 141,
+      "summary": "TASK-003：implemented → verified"
     }
   ],
   "links": [
@@ -1286,6 +1850,159 @@
       "to": "EVD-003",
       "type": "validates",
       "updated_revision": 85
+    },
+    {
+      "created_revision": 98,
+      "from": "SPEC-003",
+      "id": "LINK-031",
+      "label": "",
+      "to": "REQ-003",
+      "type": "contains",
+      "updated_revision": 98
+    },
+    {
+      "created_revision": 99,
+      "from": "TASK-002",
+      "id": "LINK-032",
+      "label": "",
+      "to": "TASK-003",
+      "type": "depends_on",
+      "updated_revision": 99
+    },
+    {
+      "created_revision": 100,
+      "from": "REQ-003",
+      "id": "LINK-033",
+      "label": "",
+      "to": "AC-007",
+      "type": "contains",
+      "updated_revision": 100
+    },
+    {
+      "created_revision": 101,
+      "from": "AC-007",
+      "id": "LINK-034",
+      "label": "",
+      "to": "TASK-003",
+      "type": "implements",
+      "updated_revision": 101
+    },
+    {
+      "created_revision": 102,
+      "from": "REQ-003",
+      "id": "LINK-035",
+      "label": "",
+      "to": "AC-008",
+      "type": "contains",
+      "updated_revision": 102
+    },
+    {
+      "created_revision": 103,
+      "from": "AC-008",
+      "id": "LINK-036",
+      "label": "",
+      "to": "TASK-003",
+      "type": "implements",
+      "updated_revision": 103
+    },
+    {
+      "created_revision": 104,
+      "from": "REQ-003",
+      "id": "LINK-037",
+      "label": "",
+      "to": "AC-009",
+      "type": "contains",
+      "updated_revision": 104
+    },
+    {
+      "created_revision": 105,
+      "from": "AC-009",
+      "id": "LINK-038",
+      "label": "",
+      "to": "TASK-003",
+      "type": "implements",
+      "updated_revision": 105
+    },
+    {
+      "created_revision": 112,
+      "from": "SPEC-003",
+      "id": "LINK-039",
+      "label": "",
+      "to": "DES-003",
+      "type": "designed_by",
+      "updated_revision": 112
+    },
+    {
+      "created_revision": 113,
+      "from": "DES-003",
+      "id": "LINK-040",
+      "label": "",
+      "to": "TASK-003",
+      "type": "implements",
+      "updated_revision": 113
+    },
+    {
+      "created_revision": 116,
+      "from": "DES-003",
+      "id": "LINK-041",
+      "label": "",
+      "to": "REV-003",
+      "type": "reviews",
+      "updated_revision": 116
+    },
+    {
+      "created_revision": 126,
+      "from": "TASK-003",
+      "id": "LINK-042",
+      "label": "",
+      "to": "EVD-004",
+      "type": "produced_by",
+      "updated_revision": 126
+    },
+    {
+      "created_revision": 127,
+      "from": "AC-007",
+      "id": "LINK-043",
+      "label": "",
+      "to": "EVD-004",
+      "type": "validates",
+      "updated_revision": 127
+    },
+    {
+      "created_revision": 130,
+      "from": "TASK-003",
+      "id": "LINK-044",
+      "label": "",
+      "to": "EVD-005",
+      "type": "produced_by",
+      "updated_revision": 130
+    },
+    {
+      "created_revision": 131,
+      "from": "AC-008",
+      "id": "LINK-045",
+      "label": "",
+      "to": "EVD-005",
+      "type": "validates",
+      "updated_revision": 131
+    },
+    {
+      "created_revision": 134,
+      "from": "TASK-003",
+      "id": "LINK-046",
+      "label": "",
+      "to": "EVD-006",
+      "type": "produced_by",
+      "updated_revision": 134
+    },
+    {
+      "created_revision": 135,
+      "from": "AC-009",
+      "id": "LINK-047",
+      "label": "",
+      "to": "EVD-006",
+      "type": "validates",
+      "updated_revision": 135
     }
   ],
   "phase": "completion",
@@ -1317,6 +2034,14 @@
       "status": "converged",
       "title": "同一份計畫輸出相同的權重及 CuTe 尺度，分量原始直讀、索引、索引加尺度預排",
       "updated_revision": 62
+    },
+    {
+      "created_revision": 93,
+      "id": "REQ-003",
+      "required": true,
+      "status": "converged",
+      "title": "獨佔實機核對官方身分，整模三路同佈局 GPU 駐留與 CUDA 真值",
+      "updated_revision": 109
     }
   ],
   "reviews": [
@@ -1339,9 +2064,19 @@
       "summary": "核對獨立研究與官方實作，物理序應為 N/128、G/4、32、4、4，非 M1 的 17 byte 交錯。所有組別達成相同輸出才停止載入計時，逐位比對另計。Cold/first/失效互斥並檢查暫存檔頁面，避免全機干擾。固定清單 B/C 適用範圍有限，基準不變更預設行為，無待解阻擋。",
       "title": "T-37 三路設計自審",
       "updated_revision": 70
+    },
+    {
+      "basis_revision": 114,
+      "created_revision": 115,
+      "id": "REV-003",
+      "reviewer": "實作者自審",
+      "status": "converged",
+      "summary": "現有 B/C 僅選讀，不能用來代表整模。採全表及按來源序的小頁避免 2.72 GiB 一次序列化。四 SHA 與逆排回讀雙重對照；T-37 專用測試進程不連 Basalt。顯存餘量不等於 KV，無待決阻斷。",
+      "title": "全量範圍與邊界自審",
+      "updated_revision": 117
     }
   ],
-  "revision": 91,
+  "revision": 141,
   "route": "completion",
   "runtime": {
     "activities": [],
@@ -1382,6 +2117,23 @@
       "status": "converged",
       "title": "T-37 CPU 載入 A/B/C 對照",
       "updated_revision": 63
+    },
+    {
+      "created_revision": 92,
+      "goal": "正式來源 8b1fcd46 直讀至單卡並驗證三路與 MXFP4 數值",
+      "id": "SPEC-003",
+      "out_of_scope": [
+        "生成服務、完整 forward、DGX、變更 Basalt 配方"
+      ],
+      "preserved_behaviors": [
+        "主線 CPU 預設、來源精度、停服隔離、300W"
+      ],
+      "scope": [
+        "Linux SM120、官方全量、原生與兩種快取、裝置解碼、顯存與耗時"
+      ],
+      "status": "converged",
+      "title": "T-37 RTX PRO 5000 全量載入與 SM120 解碼",
+      "updated_revision": 110
     }
   ],
   "tasks": [
@@ -1412,8 +2164,22 @@
       "validation_intent": [
         "實際片段、負例、Release 和 sanitizer、獨立冷暖實測"
       ]
+    },
+    {
+      "created_revision": 97,
+      "expected_outcome": "核實權重→建立完整索引與尺度分頁→SM120 上傳、數學及回讀→對照收據",
+      "id": "TASK-003",
+      "impact": [
+        "bench、CUDA、CMake、測試及文件"
+      ],
+      "status": "verified",
+      "title": "可選全量載入與 CUDA 驗收",
+      "updated_revision": 141,
+      "validation_intent": [
+        "實機完整回讀、CPU oracle、全量冷暖與記憶體、回歸"
+      ]
     }
   ],
-  "updated_at": "2026-12-20T10:38:14+00:00",
+  "updated_at": "2026-12-20T11:11:07+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

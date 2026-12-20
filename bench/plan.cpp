@@ -1,4 +1,5 @@
 #include "plan.hpp"
+#include <algorithm>
 
 #include <cstdio>
 #include <cstdlib>
@@ -94,17 +95,23 @@ Plan select(const fs::path& root, const std::vector<string>& names) {
     return result;
 }
 
-bool restore(const fs::path& file, const string& key, const fs::path& root,
-             size_t count, bool tiled, Plan& plan, uint64_t& bytes) {
+bool read_blob(const fs::path& file, const string& key, string& data, uint64_t& bytes) {
     // Size and data must come from the same open file across atomic replacements.
     std::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() < 128 || in.tellg() > std::streamoff(limit)) return false;
-    string data(static_cast<size_t>(in.tellg()), '\0');
+    data.resize(static_cast<size_t>(in.tellg()));
     in.seekg(0);
     in.read(data.data(), data.size());
     bytes = in.gcount();
     if (!in || data.compare(64, 64, key) || data.compare(0, 64, hash_text(std::string_view(data).substr(64))))
         return false;
+    return true;
+}
+
+bool restore(const fs::path& file, const string& key, const fs::path& root,
+             size_t count, bool tiled, Plan& plan, uint64_t& bytes) {
+    string data;
+    if (!read_blob(file, key, data, bytes)) return false;
     auto end = data.find('\n', 128);
     if (end == string::npos) return false;
     std::istringstream fields(data.substr(128, end - 128));
@@ -138,6 +145,10 @@ size_t publish(const fs::path& file, const string& key, const Plan& plan) {
     }
     string body = fields.str() + '\n';
     body.append(plan.tiled.begin(), plan.tiled.end());
+    return write_blob(file, body);
+}
+
+size_t write_blob(const fs::path& file, const string& body) {
     if (64 + body.size() > limit) throw std::runtime_error("selection cache exceeds 64 MiB");
     string data = hash_text(body) + body;
     string tmp = file.string() + ".tmp.XXXXXX";
@@ -155,5 +166,18 @@ size_t publish(const fs::path& file, const string& key, const Plan& plan) {
         throw std::runtime_error("cannot publish cache");
     }
     return data.size();
+}
+// Physical CuTe order [N/128, G/4, 32, 4, 4], G = logical K/32.
+// Leave the packed E2M1 byte stream untouched.
+Bytes tile(const Bytes& linear, size_t groups) {
+    Bytes result(linear.size());
+    for (size_t i = 0; i < linear.size(); i += 4) {
+        const auto row = i / groups;
+        const auto group = i % groups;
+        const auto out = (row / 128 * (groups / 4) + group / 4) * 512
+                       + (row % 32) * 16 + (row % 128 / 32) * 4;
+        std::copy_n(linear.data() + i, 4, result.data() + out);
+    }
+    return result;
 }
 } // namespace bench

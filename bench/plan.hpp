@@ -23,6 +23,9 @@ struct Plan {
 };
 
 string digest(std::span<const std::uint8_t> data);
+Bytes tile(const Bytes& linear, size_t groups);
+bool read_blob(const fs::path& file, const string& key, string& data, uint64_t& bytes);
+size_t write_blob(const fs::path& file, const string& body);
 string identity(const fs::path& root, const string& mode, const string& revision,
                 const std::vector<string>& names);
 Plan select(const fs::path& root, const std::vector<string>& names);
