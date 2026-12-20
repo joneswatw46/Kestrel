@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T18:19:48+00:00",
-    "checked_revision": 469,
+    "checked_at": "2026-12-20T18:34:02+00:00",
+    "checked_revision": 472,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "basalt-qnrhay72 build/test0/0為敏感性測試成功，非數值驗收：205836 BF16網格獨立檢查、5變體12位置及reset、原6儲存介入通過。首輪0r35dxfh缺torch失敗保留。未改CUDA/oracle/門檻，既存ptx-0147 binary；原16模式及完整前綴引用既有同binary收據。report 0db9e95f52f0ce63fc7e9f7b2a471aaf430594b7128a642e58a90eb7e1ffc523。兩輪五類完整scratch removed。",
+      "method": "四鎖basalt-la7ks0nu build/test0/0為分支核對非數值驗收；checkpoint FP8 block1x32 UE8M0設定已讀，resolved vLLM config不可用。未改CUDA/oracle/門檻；五類證據完整scratch removed。report SHA256 526fa0aa442a3a5718dd26779b23be949b80f918621b3544a93c261c75ffd231；本機CTest4/4。",
       "status": "failed",
-      "summary": "條件式BF16投影介入：QKV/gate/全部投影分別535/121/1180值超原局部門檻，否定補cast修復FP64對照；decaybeta零超界非官方等價。完整前綴沿用相同binary原4430/9216失敗；AC013 failed、PR25草稿。",
+      "summary": "官方16916ca8 AST dispatch 3073呼叫與helper64條件、digest錯配拒絕通過；SM120不走ll_bf16 helper，不能推定融合分支或dtype。系統python3未裝torch/vllm/flashinfer，實際forward未驗；完整前綴沿用4430/9216失敗，PR25草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 468
+      "updated_revision": 471
     }
   ],
   "findings": [],
@@ -5406,6 +5406,35 @@
       "operation": "activity.update",
       "revision": 469,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T18:32:46+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 470,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T18:34:02+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 471,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T18:34:02+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 472,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6965,7 +6994,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 469,
+  "revision": 472,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6977,9 +7006,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "BF16投影介入QKV535/gate121/全1180值超局部門檻；原六組回歸通過。接續固定SM120官方quant_config/hidden/cache dtype及融合分支，取得算子對照；PR25草稿，TASK005未驗。",
-        "updated_at": "2026-12-20T18:19:48+00:00",
-        "updated_revision": 469
+        "summary": "固定官方dispatch3073/helper64及digest拒絕通過；系統python無官方依賴。接續查既存runtime或最小隔離算子參考以取得實際dtype/dispatch；原累積失敗維持，PR25草稿。",
+        "updated_at": "2026-12-20T18:34:02+00:00",
+        "updated_revision": 472
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7301,6 +7330,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T18:19:48+00:00",
+  "updated_at": "2026-12-20T18:34:02+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

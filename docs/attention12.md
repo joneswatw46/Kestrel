@@ -1,5 +1,17 @@
 # 第 12 組 attention 與 FP8 邊界調查
 
+## 固定版官方 dispatch 分支核對
+
+本段計畫及設計自審：接續上一輪 dtype 未定事項，用 `tests/gdp_dispatch.py` 對官方 `16916ca8`、SHA-256 `9ebe8e459f49a91a97efcae263511f48df8dcc3a25cf14b0d84a7f399059f3b9` 的 GDP 原檔先核對 digest，再以 AST 擷取融合選擇方法及 BF16 helper 准入算式執行。只提供合成 metadata／platform 介面，不載入或仿造 GPU 算子。獨立允許集合對照 prefill、decode、spec mismatch、piecewise graph、LoRA、batch invariant、kernel width、Cake 支援及 logits 上限；另涵蓋 SM90、SM100、SM103、SM120、helper 可用性、dtype 與 hidden alignment。來源 digest 不符須拒絕。沿用三引擎的算子與狀態分離驗證觀念，不從單一 selector 通過推定官方運算已通過。
+
+重播：`python3 -B tests/gdp_dispatch.py /path/to/pinned/gdp.py`。分支測試須與遠端實際套件盤點、checkpoint quantization 分開回報：checkpoint 設定不能替代已解析的 vLLM quant_config，合成 metadata 不能替代一次實際 forward 的 dispatch。原 CUDA、FP64 oracle、門檻及原累積失敗保持不變。
+
+2026-12-21 RTX5000 原四鎖隔離 `basalt-la7ks0nu`，build/test=0/0（build 僅複製測試及公開來源，沒有編譯 CUDA）。3,073 次融合選擇呼叫及 64 組 helper 條件通過，digest 錯配反例 exit 1 且命中指定錯誤。可用 decode metadata 仍會被 piecewise graph、LoRA、batch invariant、Cake window 不支援或 logits 大於 128 分別否決；SM120 不走這條 ll_bf16 helper，不能據此推定走融合 prep 或全部投影的儲存 dtype。
+
+同次只讀取官方 `params.json`：動態 block FP8 activation／weight、UE8M0 scales、block 1×32、attention projections 量化；GDP 24 value heads、3 Householder、conv width 4。這些是 checkpoint 欄位，不是已建構的 vLLM config。受管測試使用的系統 `python3` 未安裝 torch、vLLM、FlashInfer；前輪 NumPy venv 也缺 torch。本次未遍歷其他環境，未安裝套件，未執行官方 forward；hidden/cache dtype、Cake 支援與實際 dispatch 仍未確認。下一段需先查既存可用 runtime 或建立隔離的最小算子參考，取得可執行的邊界對照；不得把合成分支測試當數值修復，亦不得宣告整台主機沒有 runtime。
+
+五類證據及 manifest 完整，scratch removed；report SHA-256 `526fa0aa442a3a5718dd26779b23be949b80f918621b3544a93c261c75ffd231`。測後無測試程序／四鎖持有者，顯存 17 MiB、31°C、300 W 上限，Basalt inactive/Restart=no，對應服務 inactive/disabled/Restart=no。本機 CTest 4/4 通過；本輪沒有重跑 CUDA／完整前綴，AC-013 維持 failed、TASK-005 未驗收、PR #25 草稿。
+
 ## 投影 dtype 的條件式對照
 
 2026-12-21 RTX PRO 5000 四鎖隔離 `basalt-qnrhay72`：build/test=0/0，build 階段只準備既存 `ptx-0147` 執行檔，並未重編。獨立 BF16 網格檢查 205,836 筆通過。五組變體各十二位置均完成量測及 reset 逐位重播；只有未介入的 FP64 baseline 要求與既有 mixer 逐位一致及局部原門檻通過。原六組 FP32 儲存介入重跑通過。以下每列為十二位置共 110,592 個殘差值，BF16 變體的超界如實列出，不算通過原生數值驗收。
