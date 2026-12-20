@@ -17,4 +17,14 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)
 
-目前進度為基礎文件與桌面研究。GPU 執行結果將在後續實測產生。
+## CPU 原生載入原型
+
+M1 已驗固定版四份 header 與兩組真實張量。完整權重、GPU 運算及首次生成尚待實測。建置需要 C++20、CMake 3.20+、提供 CMake config 的 simdjson，測試另需 Python 3.9+。
+
+```sh
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release -j 4
+ctest --test-dir build/release --output-on-failure
+```
+
+CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原生載入驗證](docs/native-loader.md)。

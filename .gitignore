@@ -1,0 +1,5 @@
+/build*/
+/.engineering/workflow.lock
+*.safetensors
+*.safetensors.header
+__pycache__/
