@@ -56,9 +56,24 @@ def exact(actual, expected, label, begin):
         raise AssertionError((label, begin + r, c, actual[r, c], expected[r, c]))
 
 
+def rotate(values, rows, cols, contiguous=False):
+    freq = 1. / (10000. ** (np.arange(0, 128, 2, dtype=np.float64) / 128.))
+    vertical, horizontal = np.split(freq, 2) if contiguous else (freq[::2], freq[1::2])
+    phase = np.concatenate([np.outer(rows, vertical), np.outer(cols, horizontal)], axis=1)
+    c = np.cos(phase).astype('<f4')[:, None, :]
+    s = np.sin(phase).astype('<f4')[:, None, :]
+    pairs = values.astype('<f4').reshape(-1, 16, 64, 2)
+    x, y = pairs[..., 0], pairs[..., 1]
+    rotated = np.stack([x * c - y * s, x * s + y * c], axis=-1)
+    return bf16(rotated.reshape(-1, 2048))
+
+
 def audit(exe, pixels, root):
     weights = reference_tensor(root, 'patch_conv', (2048, 3, 14, 14)).reshape(2048, 588)
     scale = reference_tensor(root, 'ln_pre', (2048,))
+    layer = 'transformer.layers.0.'
+    attn_scale = reference_tensor(root, layer + 'attention_norm', (2048,))
+    matrices = [reference_tensor(root, layer + 'attention.w' + k, (2048, 2048)) for k in 'qkv']
     order = [*FIXTURES, (57, 123), (123, 57), (1, 1)]
     request = f'{len(order)}\n'.encode() + b''.join(
         f'{w} {h}\n'.encode() + rgb(w, h) for w, h in order)
@@ -68,6 +83,9 @@ def audit(exe, pixels, root):
     raw = subprocess.check_output([exe, root], input=request)
     staged = subprocess.check_output([exe, '--pre', root], input=request)
     assert len(staged) == 2 * len(raw)
+    qkv = subprocess.check_output([exe, '--qkv', root], input=request)
+    assert len(qkv) == 6 * len(raw)
+    swapped = split = 0
     cursor = total = 0
     worst = relative = 0.
     changed = {'input': 0, 'output': 0, 'output_only': 0, 'epsilon': 0, 'order': 0}
@@ -82,6 +100,8 @@ def audit(exe, pixels, root):
         size = len(tiles) * 2048 * 4
         actual = np.frombuffer(raw, '<f4', len(tiles) * 2048, cursor).reshape(-1, 2048)
         pair = np.frombuffer(staged, '<f4', len(tiles) * 4096, 2 * cursor).reshape(2, -1, 2048)
+        planes = np.frombuffer(qkv, '<f4', len(tiles) * 6 * 2048, 6 * cursor).reshape(6, -1, 2048)
+        rows, cols = np.indices((height // 14, width // 14)).reshape(2, -1)
         cursor += size
         total += len(tiles)
         if (w, h) == (28, 28):
@@ -106,6 +126,18 @@ def audit(exe, pixels, root):
             norm = normalized(projected, scale, 1e-5)
             exact(pair[0, begin:begin+256], projected, (w, h, 'projection'), begin)
             exact(pair[1, begin:begin+256], norm, (w, h, 'ln_pre'), begin)
+            batch = slice(begin, begin + 256)
+            attn = normalized(norm, attn_scale, 1e-5)
+            exact(planes[0, batch], attn, (w, h, 'attention_norm'), begin)
+            r, c = rows[batch], cols[batch]
+            for index, matrix in enumerate(matrices):
+                target = bf16(attn @ matrix.T)
+                exact(planes[1+index, batch], target, (w, h, 'qkv'[index]), begin)
+                if index < 2:
+                    rotated = rotate(target, r, c)
+                    exact(planes[4+index, batch], rotated, (w, h, 'rotated ' + 'qk'[index]), begin)
+                    swapped += np.count_nonzero(rotated != rotate(target, c, r))
+                    split += np.count_nonzero(rotated != rotate(target, r, c, True))
             changed['input'] += np.count_nonzero(input_rounded != ref)
             changed['output'] += np.count_nonzero(projected != input_rounded)
             changed['output_only'] += np.count_nonzero(bf16(ref) != projected)
@@ -113,15 +145,18 @@ def audit(exe, pixels, root):
             changed['order'] += np.count_nonzero(normalized(projected, scale, 1e-5, False) != norm)
             max_shift = max(max_shift, float(np.abs(bf16(ref) - projected).max()))
         if (w, h) in seen:
-            old, old_pair = seen[w, h]
+            old, old_pair, old_planes = seen[w, h]
             assert old.tobytes() == actual.tobytes()
             assert old_pair.tobytes() == pair.tobytes()
-        seen[w, h] = actual, pair
+            assert old_planes.tobytes() == planes.tobytes()
+        seen[w, h] = actual, pair, planes
     assert cursor == len(raw)
     assert seen[123, 57][0].shape == seen[57, 123][0].shape == (60, 2048)
     assert not np.array_equal(seen[123, 57][0], seen[57, 123][0])
     print('rounding', changed, 'output_only_max_abs', max_shift, flush=True)
     assert all(changed.values())
+    assert swapped and split
+    print(f'PASS qkv six_planes={total*2048*6} bitwise swapped={swapped} contiguous={split}')
     print(f'PASS bf16 projected={total*2048} ln_pre={total*2048} bitwise nonfinite=0')
     print(f'PASS patch images={len(order)} patches={total} values={total*2048} '
           f'max_abs={worst:.9g} max_rel={relative:.9g} nonfinite=0 rejected=4 controls=2')

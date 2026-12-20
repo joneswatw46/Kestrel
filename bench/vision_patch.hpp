@@ -13,4 +13,9 @@ void patch_conv(const Views& weights, const float* pixels, int width, int height
 
 // In-place ln_pre on widened BF16 convolution outputs.
 void patch_pre_norm(const Views& weights, float* features, int patches, cudaStream_t stream);
+
+// Six [rows * columns, 2048] planes: norm, Q, K, V, rotated Q and rotated K.
+// Dimensions are in patches. Preserve the original residual in features.
+void first_attention_inputs(const Views& weights, const float* features, int rows, int columns,
+                            float* planes, cudaStream_t stream);
 } // namespace vision

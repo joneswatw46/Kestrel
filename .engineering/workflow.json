@@ -271,8 +271,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:53:05+00:00",
-    "checked_revision": 622,
+    "checked_at": "2026-12-20T23:57:55+00:00",
+    "checked_revision": 627,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -969,6 +969,16 @@
       "summary": "八圖 BF16 卷積和前置 RMSNorm 各 25,296,896 值逐位相同。只在輸出捨入差 6,920,700 值，ε 改 1e-6 差 214,442。待位置及 Transformer。",
       "title": "TASK-008 BF16 投影與 ln_pre",
       "updated_revision": 619
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 624,
+      "id": "EVD-058",
+      "method": "basalt-uok5u1qd 0/0，八圖與換序，94 份輸入、五類證據。Linux 9/9、96 位置及重置通過。",
+      "status": "not_run",
+      "summary": "第 0 層 norm、Q/K/V 及旋轉後 Q/K 共 151,781,376 個值與固定參考逐位一致，換軸和頻率切分反例有效。尚未執行 attention 加權與後續各層。",
+      "title": "TASK-008 第 0 層 QKV 與二維 RoPE",
+      "updated_revision": 624
     }
   ],
   "findings": [],
@@ -7112,6 +7122,57 @@
       "operation": "activity.update",
       "revision": 622,
       "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-20T23:53:40+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 623,
+      "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-20T23:57:54+00:00",
+      "changed_ids": [
+        "EVD-058"
+      ],
+      "operation": "evidence.add",
+      "revision": 624,
+      "summary": "新增 EVD-058 TASK-008 第 0 層 QKV 與二維 RoPE"
+    },
+    {
+      "at": "2026-12-20T23:57:54+00:00",
+      "changed_ids": [
+        "EVD-058",
+        "LINK-201",
+        "TASK-008"
+      ],
+      "operation": "link.add",
+      "revision": 625,
+      "summary": "新增 produced_by：TASK-008 → EVD-058"
+    },
+    {
+      "at": "2026-12-20T23:57:55+00:00",
+      "changed_ids": [
+        "AC-016",
+        "EVD-058",
+        "LINK-202"
+      ],
+      "operation": "link.add",
+      "revision": 626,
+      "summary": "新增 validates：AC-016 → EVD-058"
+    },
+    {
+      "at": "2026-12-20T23:57:55+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 627,
+      "summary": "更新 ACT-017"
     }
   ],
   "links": [
@@ -8914,6 +8975,24 @@
       "to": "EVD-057",
       "type": "validates",
       "updated_revision": 621
+    },
+    {
+      "created_revision": 625,
+      "from": "TASK-008",
+      "id": "LINK-201",
+      "label": "",
+      "to": "EVD-058",
+      "type": "produced_by",
+      "updated_revision": 625
+    },
+    {
+      "created_revision": 626,
+      "from": "AC-016",
+      "id": "LINK-202",
+      "label": "",
+      "to": "EVD-058",
+      "type": "validates",
+      "updated_revision": 626
     }
   ],
   "phase": "implementation_validation",
@@ -9049,7 +9128,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 622,
+  "revision": 627,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -9061,9 +9140,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T23:43:13+00:00",
         "state": "running",
-        "summary": "投影及前置正規化雙階段逐位一致。接續第 0 層 QKV 與逐圖二維旋轉。",
-        "updated_at": "2026-12-20T23:53:05+00:00",
-        "updated_revision": 622
+        "summary": "第 0 層六組輸出通過，接續同圖雙向注意力與跨圖隔離反例。",
+        "updated_at": "2026-12-20T23:57:55+00:00",
+        "updated_revision": 627
       }
     ],
     "primary_activity_id": "ACT-017"
@@ -9385,6 +9464,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:53:05+00:00",
+  "updated_at": "2026-12-20T23:57:55+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
