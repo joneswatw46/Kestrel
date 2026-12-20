@@ -8,8 +8,9 @@ from prefix import tensors, reference, rms, sigmoid, unpack
 from experts import index, load, matrix
 
 
-def run(exe, checkpoint, fp8=False):
-    command = [exe, "--shared-fp8" if fp8 else "--block", checkpoint]
+def run(exe, checkpoint, fp8=False, full_fp8=False):
+    fp8 = fp8 or full_fp8
+    command = [exe, "--block-fp8" if full_fp8 else "--shared-fp8" if fp8 else "--block", checkpoint]
     for args in [[], ["-1"], ["262144"], ["1a"], ["reset", "1"], ["1", "reset"], ["1"]*2049]:
         bad = subprocess.run(command + args, capture_output=True)
         if bad.returncode != 1 or bad.stdout:
@@ -26,6 +27,10 @@ def run(exe, checkpoint, fp8=False):
     rows = np.concatenate((trace[:, :21], trace[:, -3:]), axis=1).reshape(-1, 8, 3, 3072)
     root = Path(checkpoint)
     w, data = tensors(root), index(root)
+    attention_impl = None
+    if full_fp8:
+        from fp8_attention_ref import make_attention
+        attention_impl = make_attention(data)
     def bf(name):
         return unpack(load(data, "layers.5." + name))
     down, up = bf("routed_expert_down_proj.weight"), bf("routed_expert_up_proj.weight")
@@ -47,7 +52,7 @@ def run(exe, checkpoint, fp8=False):
         return shared_down @ z
     pos, max_error, shared_error, controls = 0, 0., 0., [0, 0]
     for seq in sequences:
-        states = np.stack(list(reference(w, seq, 6))).reshape(len(seq), 7, 3, 3072)
+        states = np.stack(list(reference(w, seq, 6, attention_impl))).reshape(len(seq), 7, 3, 3072)
         for state in states:
             x = rms(read @ state[5]) * pre
             scores = sigmoid(w["layers.5.gate.weight"] @ x)
@@ -88,5 +93,6 @@ if __name__ == "__main__":
     parser.add_argument("exe")
     parser.add_argument("checkpoint")
     parser.add_argument("--shared-fp8", action="store_true")
+    parser.add_argument("--block-fp8", action="store_true")
     options = parser.parse_args()
-    run(options.exe, options.checkpoint, options.shared_fp8)
+    run(options.exe, options.checkpoint, options.shared_fp8, options.block_fp8)

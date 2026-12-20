@@ -89,7 +89,7 @@ def attention(weights, x, keys, values):
     return weights["layers.5.attention.wo.weight"] @ context.ravel()
 
 
-def reference(w, tokens, depth):
+def reference(w, tokens, depth, attention_impl=None):
     caches = [{} for _ in range(5)]
     keys, values = [], []
     for token in tokens:
@@ -101,7 +101,7 @@ def reference(w, tokens, depth):
             gates = sigmoid(w[port + "reader.read_logit"])
             x = rms(gates @ residual) * w[p + "_norm.weight"]
             if layer == 5:
-                y = attention(w, x, keys, values)
+                y = (attention_impl or attention)(w, x, keys, values)
             elif layer % 2 == 0:
                 block = {k[len(p)+1:]: v for k, v in w.items() if k.startswith(p + ".")}
                 y = mixer(block, x, caches[layer])
