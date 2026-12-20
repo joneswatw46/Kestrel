@@ -9,14 +9,14 @@ import numpy as np
 from prefix import tensors, reference, rms, sigmoid, unpack
 
 
-def index(root):
+def index(root, layer=5):
     result = {}
     for path in sorted(root.glob("consolidated-*.safetensors")):
         with path.open("rb") as f:
             size = int.from_bytes(f.read(8), "little")
             header = json.loads(f.read(size))
         for name, t in header.items():
-            if name.startswith("layers.5."):
+            if name.startswith(f"layers.{layer}."):
                 dtype = {"BF16": "<u2", "U8": "u1", "F32": "<f4"}[t["dtype"]]
                 result[name] = (path, dtype, 8 + size + t["data_offsets"][0], tuple(t["shape"]))
     return result

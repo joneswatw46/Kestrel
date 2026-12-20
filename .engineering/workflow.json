@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T15:42:58+00:00",
-    "checked_revision": 383,
+    "checked_at": "2026-12-20T15:45:13+00:00",
+    "checked_revision": 388,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -656,6 +656,17 @@
       "summary": "12位置884736值符合固定2e-4混合門檻，最終寫回最大差1.012e-6、shared2.100e-6；reset逐位一致，提前reader與漏routed各12/12可辨，7非法輸入拒絕。七既有模式逐位不變，CTest6/6。前1/3 dense量化與整模未驗。",
       "title": "第5層 attention/routed/shared FP8 block整合",
       "updated_revision": 382
+    },
+    {
+      "artifact": "docs/dense-fp8.md",
+      "basis_revision": 384,
+      "created_revision": 385,
+      "id": "EVD-024",
+      "method": "RTX5000 原四鎖隔離收據 basalt-59rk4z77 build/test0，tests/dense_fp8.py 與 tests/shared_fp8.py",
+      "status": "passed",
+      "summary": "四矩陣各37748736值的來源尺度捨入能辨別BF16 bypass；兩層各2位置，漏weight與activation捨入各2/2。shared CPU三反例仍12/12。僅CPU，CUDA及整模未驗。",
+      "title": "第1/3層dense FFN FP8前置CPU參考",
+      "updated_revision": 387
     }
   ],
   "findings": [],
@@ -4420,6 +4431,55 @@
       "operation": "activity.update",
       "revision": 383,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:44:24+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 384,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T15:45:12+00:00",
+      "changed_ids": [
+        "EVD-024"
+      ],
+      "operation": "evidence.add",
+      "revision": 385,
+      "summary": "新增 EVD-024 第1/3層dense FFN FP8前置CPU參考"
+    },
+    {
+      "at": "2026-12-20T15:45:12+00:00",
+      "changed_ids": [
+        "EVD-024",
+        "LINK-138",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 386,
+      "summary": "新增 produced_by：TASK-005 → EVD-024"
+    },
+    {
+      "at": "2026-12-20T15:45:12+00:00",
+      "changed_ids": [
+        "EVD-024"
+      ],
+      "operation": "evidence.status",
+      "revision": 387,
+      "summary": "EVD-024：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T15:45:13+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 388,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -5655,6 +5715,15 @@
       "to": "EVD-023",
       "type": "produced_by",
       "updated_revision": 381
+    },
+    {
+      "created_revision": 386,
+      "from": "TASK-005",
+      "id": "LINK-138",
+      "label": "",
+      "to": "EVD-024",
+      "type": "produced_by",
+      "updated_revision": 386
     }
   ],
   "phase": "implementation_validation",
@@ -5790,7 +5859,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 383,
+  "revision": 388,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -5801,10 +5870,10 @@
         "node_id": "TASK-005",
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "running",
-        "summary": "第5層 attention+routed+shared FP8 block與七模式回歸通過。下一段第1/3層dense FFN來源尺度及動態activation，之後擴層、logits與生成。",
-        "updated_at": "2026-12-20T15:42:58+00:00",
-        "updated_revision": 383
+        "state": "waiting",
+        "summary": "第1/3層dense CPU來源尺度與組合反例通過，CUDA尚未接入。下一輪從此worktree接續384組dispatch、逐層與reset；目前沒有背景測試程序。",
+        "updated_at": "2026-12-20T15:45:13+00:00",
+        "updated_revision": 388
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -6126,6 +6195,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T15:42:58+00:00",
+  "updated_at": "2026-12-20T15:45:13+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
