@@ -27,7 +27,8 @@ def audit(exe, root, png=False):
     if png:
         cases.extend([('@K',), ('@X',), ('@K', 'aab', '@X', '@D'),
                       ('@S',), ('@N', 'aab', '@W'), ('@W', '@N')])
-    total = images = positions = 0
+    cases.extend([('@R', '@V'), ('@V', '@R'), ('aab', '@R', '你好', '@V', '@R')])
+    total = images = positions = patches = 0
     worst = relative = 0.0
     for parts in cases:
         chunks, sources = [], []
@@ -37,7 +38,8 @@ def audit(exe, root, png=False):
                 chunks.append(TextChunk(text=part))
                 continue
             size = {'@C': (28, 29), '@M': (1540, 1540), '@S': (1, 1),
-                    '@N': (1, 1309), '@W': (3080, 57)}.get(part, (29, 28))
+                    '@N': (1, 1309), '@W': (3080, 57), '@R': (123, 57),
+                    '@V': (57, 123)}.get(part, (29, 28))
             mode = 'RGBA' if part == '@D' else 'RGB'
             pattern = bytes((j * 37 + ord(part[1])) % 256 for j in range(256))
             length = size[0] * size[1] * len(mode)
@@ -73,6 +75,15 @@ def audit(exe, root, png=False):
             assert (int(index), int(start), sha) == (source, begin, digest), parts
             assert list(map(int, slots)) == expected, parts
             assert len(expected) == (ref.shape[1] // 28) * (ref.shape[2] // 28)
+            # Expand the pinned processor's marker grid spatially. Consecutive
+            # groups of four patches would incorrectly cross cell boundaries.
+            grid = np.asarray(expected).reshape(ref.shape[1] // 28, ref.shape[2] // 28)
+            expanded = grid.repeat(2, axis=0).repeat(2, axis=1)
+            actual = np.array(list(map(int, output.readline().split()))).reshape(-1, 3)
+            coordinates = np.column_stack([a.ravel() for a in np.indices(expanded.shape)])
+            assert np.array_equal(actual[:, :2], coordinates), (parts, source)
+            assert np.array_equal(actual[:, 2], expanded.ravel()), (parts, source)
+            patches += len(actual)
             raw = output.read(ref.size * 4)
             got = np.frombuffer(raw, dtype=np.float32).reshape(ref.shape)
             error = np.abs(got - ref)
@@ -85,7 +96,8 @@ def audit(exe, root, png=False):
             positions += len(expected)
         assert not output.read() and 10 not in ids[cursor:]
     print(f'PASS {"PNG" if png else "mixed"} prompts={len(cases)} images={images} ids={total} '
-          f'positions={positions} max_abs={worst:.9g} max_rel={relative:.9g} rejected={6 if png else 17}')
+          f'positions={positions} patches={patches} max_abs={worst:.9g} '
+          f'max_rel={relative:.9g} rejected={6 if png else 22}')
 
 
 if __name__ == '__main__':
