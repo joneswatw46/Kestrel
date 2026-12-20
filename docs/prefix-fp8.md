@@ -8,4 +8,4 @@
 
 2026-12-21 RTX PRO 5000 72GB、300 W、CUDA 13.2 Release、NumPy 2.5.3、OPENBLAS_NUM_THREADS=4，四鎖隔離收據 `basalt-0m0l_nlk` build/test exit 0：12 個位置共 884,736 個值通過，最終寫回最大絕對差 6.91389718e-7，shared 36,864 值最大差 2.56825297e-6，reset 逐位一致。提前 reader 與漏 routed 反例各 12/12 可辨，7 種非法輸入拒絕。dense 14 個位置及三反例回歸通過，原八模式逐位不變，CTest 6/6；scratch 已移除，Basalt 保持停止。
 
-下一段先擴展第一個 block 後的層及狀態槽。官方 params 宣告 72 層，索引中第 0、2、4、6、8 層沒有 qscale_weight，第 7 層只有 shared 的兩個尺度。這是來源 metadata 觀察，不代表這些層的 forward 已驗收；不能把第 5 層 attention 的結構及尺度硬套到所有奇數層。
+下一段先核對 hybrid 執行階段與 checkpoint 分組，再擴展狀態槽。官方 params 宣告 72 層，但索引與四份 header 沒有 `layers.6` 或 `layers.8`；第 7 層含 DeltaProduct 與 MoE 張量，只有 shared 的兩個來源尺度。缺少 qscale 不能當作層存在的證據。不能把第 5 層 attention 的結構及尺度硬套到所有奇數層。錯誤假設與修正見 [下一段參考](delta7.md)。

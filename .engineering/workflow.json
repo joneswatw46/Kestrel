@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T16:07:10+00:00",
-    "checked_revision": 398,
+    "checked_at": "2026-12-20T16:10:34+00:00",
+    "checked_revision": 406,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -689,6 +689,26 @@
       "summary": "12位置884736值符合2e-4界線，最終寫回max6.914e-7、shared2.569e-6，reset逐位。提前reader/漏routed反例各12/12；dense oracle14位置回歸，8舊模式逐位，CTest6/6。僅到layer5，整模未驗。",
       "title": "dense前綴與首個MoE block共同FP8資料流",
       "updated_revision": 397
+    },
+    {
+      "artifact": "docs/delta7.md",
+      "created_revision": 400,
+      "id": "EVD-027",
+      "method": "basalt-aa6pwha3 build0/test1，失敗scratch保留",
+      "status": "failed",
+      "summary": "首次來源存在性assert失敗；已查明index與四header沒有layers.6，不得由缺qscale推論層存在。",
+      "title": "缺失layers.6的錯誤來源假設",
+      "updated_revision": 402
+    },
+    {
+      "artifact": "docs/delta7.md",
+      "created_revision": 403,
+      "id": "EVD-028",
+      "method": "basalt-l38dw_sl build/test0，tests/delta7_ref.py",
+      "status": "passed",
+      "summary": "17張量，7位置129024值有限、重播逐位一致，異前綴與無歷史反例可辨。僅embedding輸入CPU；層映射、CUDA與post-block組合待驗。",
+      "title": "checkpoint第7層DeltaProduct CPU前置參考",
+      "updated_revision": 405
     }
   ],
   "findings": [],
@@ -4600,6 +4620,84 @@
       "operation": "activity.update",
       "revision": 398,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:08:45+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 399,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:10:33+00:00",
+      "changed_ids": [
+        "EVD-027"
+      ],
+      "operation": "evidence.add",
+      "revision": 400,
+      "summary": "新增 EVD-027 缺失layers.6的錯誤來源假設"
+    },
+    {
+      "at": "2026-12-20T16:10:33+00:00",
+      "changed_ids": [
+        "EVD-027",
+        "LINK-141",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 401,
+      "summary": "新增 produced_by：TASK-005 → EVD-027"
+    },
+    {
+      "at": "2026-12-20T16:10:33+00:00",
+      "changed_ids": [
+        "EVD-027"
+      ],
+      "operation": "evidence.status",
+      "revision": 402,
+      "summary": "EVD-027：not_run → failed"
+    },
+    {
+      "at": "2026-12-20T16:10:33+00:00",
+      "changed_ids": [
+        "EVD-028"
+      ],
+      "operation": "evidence.add",
+      "revision": 403,
+      "summary": "新增 EVD-028 checkpoint第7層DeltaProduct CPU前置參考"
+    },
+    {
+      "at": "2026-12-20T16:10:33+00:00",
+      "changed_ids": [
+        "EVD-028",
+        "LINK-142",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 404,
+      "summary": "新增 produced_by：TASK-005 → EVD-028"
+    },
+    {
+      "at": "2026-12-20T16:10:33+00:00",
+      "changed_ids": [
+        "EVD-028"
+      ],
+      "operation": "evidence.status",
+      "revision": 405,
+      "summary": "EVD-028：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T16:10:34+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 406,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -5862,6 +5960,24 @@
       "to": "EVD-026",
       "type": "produced_by",
       "updated_revision": 396
+    },
+    {
+      "created_revision": 401,
+      "from": "TASK-005",
+      "id": "LINK-141",
+      "label": "",
+      "to": "EVD-027",
+      "type": "produced_by",
+      "updated_revision": 401
+    },
+    {
+      "created_revision": 404,
+      "from": "TASK-005",
+      "id": "LINK-142",
+      "label": "",
+      "to": "EVD-028",
+      "type": "produced_by",
+      "updated_revision": 404
     }
   ],
   "phase": "implementation_validation",
@@ -5997,7 +6113,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 398,
+  "revision": 406,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6009,9 +6125,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "dense至第5層完整組合通過，下一段解除固定三個Delta狀態槽並逐層延伸；72層尚未驗。",
-        "updated_at": "2026-12-20T16:07:10+00:00",
-        "updated_revision": 398
+        "summary": "PR17/18已合併，修正缺失layers6假設；checkpoint7 CPU參考通過。下一段先核實hybrid執行映射，再四槽Delta與post-block CUDA，草稿保留。",
+        "updated_at": "2026-12-20T16:10:34+00:00",
+        "updated_revision": 406
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -6333,6 +6449,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T16:07:10+00:00",
+  "updated_at": "2026-12-20T16:10:34+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
