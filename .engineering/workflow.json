@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T21:31:38+00:00",
-    "checked_revision": 530,
+    "checked_at": "2026-12-20T22:02:32+00:00",
+    "checked_revision": 541,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -859,6 +859,26 @@
       "summary": "實作 a0b1cc0。首個及第三個 ID 後取消，35 位置逐位等於空狀態程序。原 47 加新 6 位置逐層、重置、第一名 53/53 均通過，13,893,632 個 logits 最大絕對差 9.49318e-7。僅驗 ID 邊界，完整分詞、模板和失敗復原未驗，AC-013 仍未完成。",
       "title": "SM120 同一程序取消單筆請求、狀態隔離與重播",
       "updated_revision": 527
+    },
+    {
+      "artifact": "docs/text-fd.md",
+      "created_revision": 533,
+      "id": "EVD-044",
+      "method": "對 #30 執行檔執行 basalt-zxpu1p64 五組對照。再以首版復原候選的同一執行檔做 basalt-rsftlxwe 與 basalt-rsafvd3d，兩者均 0/1，後者保留子程序 stderr。",
+      "status": "failed",
+      "summary": "零開檔額度下取消 A 後接 B，首版僅捕捉專家讀取時的 EMFILE。開追蹤時錯誤標記前 EOF，之後未開追蹤亦重現，CUDA 回報 OS call failed or operation not supported on this OS。正常 53 位置回歸無法排除此問題。修正方向為在進入 CUDA 前檢查額度，收到明確復原指令後才清理失敗請求。",
+      "title": "EMFILE 復原反例，描述符耗盡時仍可能發生 CUDA 作業系統錯誤",
+      "updated_revision": 536
+    },
+    {
+      "artifact": "docs/text-fd.md",
+      "created_revision": 538,
+      "id": "EVD-045",
+      "method": "SM120 四鎖 basalt-6cvwav3e 0/0，63 份輸入、七份官方檔案核對。text_fd、text_cancel、text_logits、text_recovery、八截斷點、20 種舊模式，Linux CTest 6/6、本機 4/4。",
+      "status": "not_run",
+      "summary": "730f15d 修正 EVD-044 的兩個失敗點。額度降至零，收到錯誤後由呼叫端恢復額度、明確 resume 再處理 B 及 A。各 21 位置逐位一致，取消反例交替追蹤 8/8。正常 53 位置逐層、重置及全詞表通過，第一名 53/53。未驗證檢查後競爭、顯存耗盡、完整 tokenizer 與模板，AC-013 仍未整體驗收。",
+      "title": "單筆 EMFILE 後同程序復原與原反例八輪回歸",
+      "updated_revision": 538
     }
   ],
   "findings": [],
@@ -6084,6 +6104,117 @@
       "operation": "activity.update",
       "revision": 530,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T21:33:22+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 531,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T21:46:58+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 532,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T21:49:51+00:00",
+      "changed_ids": [
+        "EVD-044"
+      ],
+      "operation": "evidence.add",
+      "revision": 533,
+      "summary": "新增 EVD-044 EMFILE 復原反例，描述符耗盡時仍可能發生 CUDA 作業系統錯誤"
+    },
+    {
+      "at": "2026-12-20T21:49:56+00:00",
+      "changed_ids": [
+        "EVD-044",
+        "LINK-173",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 534,
+      "summary": "新增 produced_by：TASK-005 → EVD-044"
+    },
+    {
+      "at": "2026-12-20T21:49:56+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-044",
+        "LINK-174"
+      ],
+      "operation": "link.add",
+      "revision": 535,
+      "summary": "新增 validates：AC-013 → EVD-044"
+    },
+    {
+      "at": "2026-12-20T21:49:56+00:00",
+      "changed_ids": [
+        "EVD-044"
+      ],
+      "operation": "evidence.status",
+      "revision": 536,
+      "summary": "EVD-044：not_run → failed"
+    },
+    {
+      "at": "2026-12-20T21:50:29+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 537,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T22:02:24+00:00",
+      "changed_ids": [
+        "EVD-045"
+      ],
+      "operation": "evidence.add",
+      "revision": 538,
+      "summary": "新增 EVD-045 單筆 EMFILE 後同程序復原與原反例八輪回歸"
+    },
+    {
+      "at": "2026-12-20T22:02:32+00:00",
+      "changed_ids": [
+        "EVD-045",
+        "LINK-175",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 539,
+      "summary": "新增 produced_by：TASK-005 → EVD-045"
+    },
+    {
+      "at": "2026-12-20T22:02:32+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-045",
+        "LINK-176"
+      ],
+      "operation": "link.add",
+      "revision": 540,
+      "summary": "新增 validates：AC-013 → EVD-045"
+    },
+    {
+      "at": "2026-12-20T22:02:32+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 541,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7634,6 +7765,42 @@
       "to": "EVD-043",
       "type": "validates",
       "updated_revision": 529
+    },
+    {
+      "created_revision": 534,
+      "from": "TASK-005",
+      "id": "LINK-173",
+      "label": "",
+      "to": "EVD-044",
+      "type": "produced_by",
+      "updated_revision": 534
+    },
+    {
+      "created_revision": 535,
+      "from": "AC-013",
+      "id": "LINK-174",
+      "label": "",
+      "to": "EVD-044",
+      "type": "validates",
+      "updated_revision": 535
+    },
+    {
+      "created_revision": 539,
+      "from": "TASK-005",
+      "id": "LINK-175",
+      "label": "",
+      "to": "EVD-045",
+      "type": "produced_by",
+      "updated_revision": 539
+    },
+    {
+      "created_revision": 540,
+      "from": "AC-013",
+      "id": "LINK-176",
+      "label": "",
+      "to": "EVD-045",
+      "type": "validates",
+      "updated_revision": 540
     }
   ],
   "phase": "implementation_validation",
@@ -7769,7 +7936,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 530,
+  "revision": 541,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7780,10 +7947,10 @@
         "node_id": "TASK-005",
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "running",
-        "summary": "TASK-005 同程序首個及第三個 ID 後取消，35 位置逐位比對及 53 位置 CPU 全前綴通過。接續核對 PR #30，驗證限制新開檔時取消與後續讀取的差異。",
-        "updated_at": "2026-12-20T21:31:38+00:00",
-        "updated_revision": 530
+        "state": "waiting",
+        "summary": "TASK-005 同程序取消、開檔額度不足時單筆失敗和 resume 復原驗證通過。下一段待接 Tekken v15 分詞和對話模板，以詞表順位與最長詞段反例驗證，完整前綴保持原門檻。",
+        "updated_at": "2026-12-20T22:02:32+00:00",
+        "updated_revision": 541
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -8105,6 +8272,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T21:31:38+00:00",
+  "updated_at": "2026-12-20T22:02:32+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
