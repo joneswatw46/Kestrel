@@ -16,10 +16,16 @@ static void emit(const kestrel::Bytes& bytes) {
 }
 
 int main(int argc, char** argv) try {
+    if (argc == 3 && std::string_view(argv[2]) == "lora") {
+        auto adapter = kestrel::read_lora(argv[1]);
+        std::cout << "rank=" << adapter.rank << " scale=" << adapter.scale
+                  << " device_bytes=" << adapter.device_bytes() << '\n';
+        return 0;
+    }
     std::string_view mode = argc > 2 ? argv[2] : "";
     if (!(argc == 3 && mode == "list") &&
         !(argc == 4 && (mode == "raw" || mode == "blocks" || mode == "check")))
-        throw std::invalid_argument("usage: kestrel-inspect DIR list | DIR raw|blocks|check NAME");
+        throw std::invalid_argument("usage: kestrel-inspect DIR list | DIR raw|blocks|check NAME | ADAPTER lora");
 
     std::cout.exceptions(std::ios::failbit | std::ios::badbit);
     const auto start = Clock::now();

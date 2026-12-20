@@ -1,6 +1,8 @@
 #include "checkpoint.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cerrno>
 #include <charconv>
 #include <fstream>
@@ -223,6 +225,86 @@ Checkpoint::Checkpoint(fs::path root) : root_(std::move(root)) {
     }
     require(tensors_.size() == locations.size() && total == expected, "incomplete index or total_size");
     pair_scales(tensors_, pattern);
+}
+
+Lora read_lora(const fs::path& directory) {
+    dom::parser config_parser;
+    auto config = metadata(config_parser, directory / "adapter_config.json");
+    constexpr auto model = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+    constexpr auto revision = "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07";
+    require(config["peft_type"].get_string().value() == "LORA" &&
+            config["base_model_name_or_path"].get_string().value() == model &&
+            config["revision"].get_string().value() == revision, "LoRA base or revision mismatch");
+    const uint64_t rank = config["r"].get_uint64().value();
+    require(rank && rank <= 256, "invalid LoRA rank");
+    const double alpha = config["lora_alpha"].get_double().value();
+    const float scale = static_cast<float>(alpha / rank);
+    require(scale > 0 && std::isfinite(scale), "invalid LoRA scale");
+    constexpr auto target = "layers.0.attention.wq";
+    auto targets = config["target_modules"].get_array().value();
+    require(targets.size() == 1 && targets.at(0).get_string().value() == target,
+            "unsupported LoRA target");
+    for (auto fields = config.get_object().value(); auto [name, value] : fields) {
+        if (name == "peft_type" || name == "base_model_name_or_path" || name == "revision" ||
+            name == "r" || name == "lora_alpha" || name == "target_modules" ||
+            name == "inference_mode" || name == "lora_dropout" || name == "task_type" ||
+            name == "init_lora_weights" || name == "peft_version") continue;
+        if (name == "bias" && value.get_string().value() == "none") continue;
+        if (value.is_null() || (value.is_bool() && !value.get_bool().value()) ||
+            (value.is_array() && value.get_array().value().size() == 0) ||
+            (value.is_object() && value.get_object().value().size() == 0)) continue;
+        throw std::runtime_error("unsupported LoRA option: " + string(name));
+    }
+
+    const auto path = directory / "adapter_model.safetensors";
+    auto file = open_file(path);
+    const auto size = fs::file_size(path);
+    unsigned char prefix[8];
+    file.read(reinterpret_cast<char*>(prefix), sizeof(prefix));
+    uint64_t n = 0;
+    for (int i = 7; i >= 0; --i) n = (n << 8) | prefix[i];
+    require(size >= 8 && n <= size - 8 && n <= (1 << 20), "invalid adapter header");
+    dom::parser parser;
+    auto header = parse(parser, file, n);
+    const auto payload = size - 8 - n;
+    std::map<string, Tensor> pair;
+    const string stem = "base_model.model." + string(target) + ".lora_";
+    for (auto fields = header.get_object().value(); auto [name, entry] : fields) {
+        if (name == "__metadata__") {
+            for (auto tags = entry.get_object().value(); auto item : tags)
+                require(item.value.is_string(), "invalid adapter metadata");
+            continue;
+        }
+        require(name == stem + "A.weight" || name == stem + "B.weight", "unknown adapter matrix");
+        pair.emplace(name, describe(entry, "", 8 + n, payload));
+    }
+    require(pair.size() == 2, "missing LoRA A/B pair");
+    auto& a = pair.at(stem + "A.weight");
+    auto& b = pair.at(stem + "B.weight");
+    require(a.shape == std::vector<uint64_t>{rank, 3072} &&
+            b.shape == std::vector<uint64_t>{3072, rank} && a.dtype == b.dtype &&
+            (a.dtype == "F32" || a.dtype == "BF16"), "incompatible LoRA shape or dtype");
+    require(a.size + b.size == payload &&
+            (a.offset + a.size == b.offset || b.offset + b.size == a.offset),
+            "gap or overlap in adapter");
+    auto decode = [&](const Tensor& t) {
+        file.seekg(t.offset);
+        Bytes data(t.size);
+        file.read(reinterpret_cast<char*>(data.data()), t.size);
+        std::vector<float> out;
+        out.reserve(rank * 3072);
+        unsigned stride = t.dtype == "BF16" ? 2 : 4;
+        for (size_t i = 0; i < data.size(); i += stride) {
+            uint32_t bits = 0;
+            for (unsigned j = 0; j < stride; ++j)
+                bits |= uint32_t(data[i + j]) << (8 * (4 - stride + j));
+            float v = std::bit_cast<float>(bits);
+            require(std::isfinite(v), "nonfinite LoRA value");
+            out.push_back(v);
+        }
+        return out;
+    };
+    return {decode(a), decode(b), static_cast<unsigned>(rank), scale};
 }
 
 const Tensor& Checkpoint::at(const string& name) const {

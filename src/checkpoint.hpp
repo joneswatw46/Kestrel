@@ -11,6 +11,18 @@
 namespace kestrel {
 using Bytes = std::vector<std::uint8_t>;
 
+// Single additive adapter for Nano 95B layer 0's query projection.
+struct Lora {
+    std::vector<float> a, b;
+    unsigned rank;
+    float scale;
+    std::uint64_t device_bytes() const {
+        return (a.size() + b.size() + rank) * sizeof(float);
+    }
+};
+
+Lora read_lora(const std::filesystem::path& directory);
+
 struct Tensor {
     std::string shard, dtype;
     std::vector<std::uint64_t> shape;
