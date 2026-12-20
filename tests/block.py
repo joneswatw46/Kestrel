@@ -8,6 +8,31 @@ from prefix import tensors, reference, rms, sigmoid, unpack
 from experts import index, load, matrix
 
 
+def boundary_detail(position, oracle, expected, captured, stages):
+    """Report discontinuities without changing the cumulative acceptance oracle."""
+    import json
+    from shared_fp8 import activation
+    from fp8_activation import reference as dynamic
+    for name, cpu, gpu in stages:
+        stored = cpu.astype(np.float32)
+        different = stored.view(np.uint32) != gpu.astype(np.float32).view(np.uint32)
+        print('STORAGE ' + json.dumps(dict(position=position, stage=name,
+              different_fp32_values=int(different.sum()),
+              max_abs=float(np.max(np.abs(cpu-gpu))))), flush=True)
+    variants = [expected, expected.astype(np.float32).astype(np.float64), captured]
+    inputs = [(rms(oracle.reader @ s) * oracle.norm).astype(np.float32) for s in variants]
+    rounded = [activation(x) for x in inputs]
+    changed = np.flatnonzero(rounded[0] != rounded[2])
+    scales = [dynamic(x.reshape(-1, 32))[0].ravel() for x in inputs]
+    print('BOUNDARY_DETAIL ' + json.dumps(dict(position=position,
+          storage_only_changes=int(np.count_nonzero(rounded[0] != rounded[1])),
+          captured_changes=len(changed))), flush=True)
+    for i in changed:
+        print('COORD ' + json.dumps(dict(position=position, coordinate=int(i), group=int(i//32),
+              input=[float(x[i]) for x in inputs], scale=[float(s[i//32]) for s in scales],
+              rounded=[float(x[i]) for x in rounded])), flush=True)
+
+
 def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=False, block7=False, delta9=False, block9=False, delta11=False, attention12=False):
     delta11 = delta11 or attention12
     block9 = block9 or delta11
@@ -177,6 +202,14 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=F
                                     captured_x = (rms(att12.reader @ captured) * att12.norm).astype(np.float32)
                                     quant_changes = np.count_nonzero(activation(cpu_x) != activation(captured_x))
                                     print(f"BOUNDARY attention12 position={pos} upstream_max_abs={np.max(np.abs(captured-after11)):.9g} rounded_input_changes={quant_changes}", flush=True)
+                                    boundary_detail(pos, att12, after11, captured,
+                                        [(f'prefix{i}', state[i], rows[pos, i]) for i in range(7)] +
+                                        [('block5', expected, rows[pos, 7]),
+                                         ('delta7', after, delta_trace[pos]),
+                                         ('block7', final7, block7_trace[pos]),
+                                         ('delta9', after9, delta9_trace[pos]),
+                                         ('block9', final9, block9_trace[pos]),
+                                         ('delta11', after11, delta11_trace[pos])])
                                     final12 = att12.step(after11, keys12, values12)
                                     np.testing.assert_allclose(attention12_trace[pos], final12, atol=2e-4, rtol=2e-4,
                                                                err_msg=f"attention12 at position {pos}")

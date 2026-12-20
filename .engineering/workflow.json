@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T16:53:39+00:00",
-    "checked_revision": 449,
+    "checked_at": "2026-12-20T17:03:00+00:00",
+    "checked_revision": 452,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "原四鎖入口basalt-qrwtwu_r及basalt-ejxwktql build0/test1，五類證據與manifest完整、scratch removed；定位report_sha256=356e3cd4b9cd276fab6822c50a55911d520afcbbed7eb4d9759c8ef8d218a745",
+      "method": "tests/block.py --attention12新增STORAGE/COORD三路診斷，未改CUDA或原斷言；五類證據完整，scratch removed；report_sha256=8060da39247dd48ca4d1b7264d276c8f3f143de6caf0efb23b493b314d903a5b",
       "status": "failed",
-      "summary": "完整CPU前綴在position3重現4430/9216超標，max_abs=0.00465905；來源11殘差微差7.586e-7使來源12動態FP8有2輸入不同。擷取CUDA輸入的局部110592值通過max_abs=4.016e-7及reset，十五模式逐位、Linux6/6、本機4/4通過；完整AC013仍失敗，PR25不合併。",
+      "summary": "basalt-6uid4xk_ build0/test1重現position3原失敗；座標558/716同尺度跨中點，輸出各差0.0625。只cast最後CPU殘差分歧0，擷取殘差分歧2；最早可見差異於第一mixer寫回4231個FP32值。完整AC013仍failed，PR25維持草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 449
+      "updated_revision": 451
     }
   ],
   "findings": [],
@@ -5213,6 +5213,35 @@
       "operation": "evidence.update",
       "revision": 449,
       "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T17:01:24+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 450,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T17:03:00+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 451,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T17:03:00+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 452,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6772,7 +6801,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 449,
+  "revision": 452,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6784,9 +6813,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "PR25候選保存：來源12局部CUDA通過、完整CPU前綴position3因2個FP8輸入分歧仍失敗；下一段定位兩座標與上游FP32/reduction契約。所有測試已退出，Basalt停止，TASK005未驗收。",
-        "updated_at": "2026-12-20T16:52:41+00:00",
-        "updated_revision": 448
+        "summary": "PR25座標558/716與共同尺度已實測；最後CPU殘差cast反例否定，首mixer寫回即有位元差異。下一段追reader/project/convolve/delta/writer中間邊界；完整AC013仍failed，Basalt停止。",
+        "updated_at": "2026-12-20T17:03:00+00:00",
+        "updated_revision": 452
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7108,6 +7137,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T16:53:39+00:00",
+  "updated_at": "2026-12-20T17:03:00+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

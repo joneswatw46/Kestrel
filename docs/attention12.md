@@ -23,3 +23,16 @@ PR #24 之後先核對來源 12 的四份投影、尺度與 connection，建立�
 重播局部檢查：`OPENBLAS_NUM_THREADS=4 python3 -B tests/attention12_cuda.py build/gpu/kestrel-prefix "$CHECKPOINT"`。完整比較：`OPENBLAS_NUM_THREADS=4 python3 -B tests/block.py build/gpu/kestrel-prefix "$CHECKPOINT" --attention12`，目前預期重現 position 3 失敗。技能回饋：逐層誤差小於門檻不保證下一個 FP8 算子仍連續；保留完整前綴與擷取輸入兩種對照，後者不能替代前者。這是 Kestrel 的獨立反例，不是上游引擎實測。
 
 下一段先記錄兩個捨入分歧的座標與尺度，沿前綴回查 FP32 儲存與 reduction 邊界，修正有證據的精度契約差異後重跑原失敗、鄰近 token 及未見序列。PR #25 保持草稿，不接後續 MoE，TASK-005 尚未驗收。
+
+本輪診斷計畫與自審：保留完整前綴原斷言、CUDA 執行檔與全部門檻，只擴充失敗前的觀測。逐階段比較 CPU 結果轉 FP32 與裝置儲存的位元，另以「CPU 原殘差／只將最後殘差轉 FP32／裝置擷取殘差」三份輸入經同一 reader、動態尺度及獨立查表，比較分歧座標。若第二份已重現分歧，支持最後寫回儲存；只有第三份分歧則需回溯更早算子。這項對照不替換原 oracle，也不把擷取輸入當累積驗收。
+
+2026-12-21 RTX PRO 5000、CUDA 13.2 Release，原四鎖隔離 `basalt-6uid4xk_`，重用候選 SHA-256 `a3206cefebb97bccbf7b03bee6741efea0b86584b761883e4e9ab31951e5f770`。build/test=0/1，原 position 3 的 4,430/9,216 超標與最大差 0.00465905 完整重現；新增診斷正常完成，失敗未轉為通過。report SHA-256 `8060da39247dd48ca4d1b7264d276c8f3f143de6caf0efb23b493b314d903a5b`，五類證據與 manifest 保存，scratch 由入口移除。
+
+| position 3 座標 | 32 值組號 | CPU／裝置 reader 輸入 | 共同尺度 | CPU／裝置捨入輸出 |
+| --- | --- | --- | --- | --- |
+| 558 | 17 | -0.9687501192092896／-0.9687498807907104 | 0.0078125 | -1.0／-0.9375 |
+| 716 | 22 | 0.6562498807907104／0.6562501192092896 | 0.00390625 | 0.625／0.6875 |
+
+兩組尺度相同，分別跨過 -0.96875 與 0.65625 中點。只將 CPU 最後殘差轉 FP32 時，position 0–3 的捨入分歧皆為零；裝置擷取輸入則為 0、0、0、2。這否定「只補最後一次 FP32 cast 就能解決」的假設。position 3 embedding 逐位相同，第一個 mixer 寫回後已有 4,231 個 FP32 值不同，最大絕對差 2.93812034e-8；至來源 11 為 7,803 個值不同、最大差 7.58636657e-7。計數是位元不同的元素數，不是個別 bit 數。此結果只定位到第一個可觀測階段，尚未區分其中 reader、投影儲存、convolve、DeltaProduct reduction 與 writer；不能推定最早 kernel 錯誤。
+
+下一段需在第一個 mixer 的上述邊界增加中間值觀測，以同一擷取輸入和獨立精度參考逐段區分 FP32 狀態／非線性與 reduction 的影響，再決定修正位置；不猜測改成全 FP64、不移動捨入中點、不放寬門檻。Basalt、TensorFold 的狀態分離與 Hyperflare 的有界資源原則仍沿用；本輪新增的 Kestrel 反例是「最後殘差 cast 不足以修復跨層 FP8 分歧」，不是三個上游引擎的實測結論。
