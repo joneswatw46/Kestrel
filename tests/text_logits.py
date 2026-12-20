@@ -32,13 +32,6 @@ def arguments(sequences):
 
 
 def check(exe, root):
-    params = json.loads((root/'params.json').read_text())
-    eps = params['norm_eps']
-    assert eps == 1e-5 and params['dsa']['norm_eps'] == 1e-6
-    assert params['unemb_logits_in_fp32'] and not params['tied_embeddings']
-    assert params['softmax_tanh_gating'] is None
-    plan = stages(params['hybrid_layer_pattern'])
-    assert len(plan) == 72
     for flags, ids in [(['--greedy', '0'], ['1']), (['--greedy', '1a'], ['1']),
                        (['--greedy', '2048'], ['1', '2']), (['--greedy', '2'], ['1', 'reset']),
                        (['--logits'], ['262144']), (['--logits'], ['reset', '1']),
@@ -53,15 +46,30 @@ def check(exe, root):
     ids = [list(map(int, line.split())) for line in generated.splitlines()]
     assert len(ids) == 3 and ids[0] == ids[2]
     assert all(len(row) == count and all(0 <= x < 262144 for x in row) for row in ids)
+    print('PASS invalid=8 greedy_reset=exact', flush=True)
+    check_sequences(exe, root, SEQUENCES, prompts, ids[:2])
+
+
+def check_sequences(exe, root, baseline, prompts, ids):
+    params = json.loads((root/'params.json').read_text())
+    eps = params['norm_eps']
+    assert eps == 1e-5 and params['dsa']['norm_eps'] == 1e-6
+    assert params['unemb_logits_in_fp32'] and not params['tied_embeddings']
+    assert params['softmax_tanh_gating'] is None
+    plan = stages(params['hybrid_layer_pattern'])
+    assert len(plan) == 72
+    assert prompts and len(prompts) == len(ids)
+    count = len(ids[0])
+    assert count and all(len(row) == count for row in ids)
     # Teacher-force the candidate history and verify every choice independently,
     # starting with the final prompt position. Any incorrect first choice fails.
     extended = [prompt + row[:-1] for prompt, row in zip(prompts, ids)]
-    sequences = SEQUENCES + extended
+    sequences = baseline + extended
     positions = sum(map(len, sequences))
     raw = subprocess.check_output([exe, '--logits', root, *arguments(sequences * 2)])
     rows = np.frombuffer(raw, '<f4').reshape(2, positions, 248 * 3072 + 262144)
     assert np.isfinite(rows).all() and rows[0].tobytes() == rows[1].tobytes()
-    print(f'PASS native logits positions={positions} reset=bitwise invalid=8', flush=True)
+    print(f'PASS native logits positions={positions} reset=bitwise', flush=True)
     trace = rows[0, :, :247*3072].reshape(positions, 247, 3072)
     weights = output_weights(root)
     w0 = layer_weights(root, 0)
@@ -85,14 +93,14 @@ def check(exe, root):
     error = compare(actual, expected, 'all logits')
     best = np.argmax(expected.astype(np.float32), axis=1)
     np.testing.assert_array_equal(np.argmax(actual, axis=1), best)
-    start = sum(map(len, SEQUENCES))
+    start = sum(map(len, baseline))
     for i, seq in enumerate(extended):
         end = start + len(seq)
         np.testing.assert_array_equal(ids[i], best[end-count:end])
         start = end
     assert start == positions
     print(f'PASS logits positions={positions} values={actual.size} top1={positions} '
-          f'hidden_max={hidden_error:.9g} logits_max={error:.9g} controls=2 greedy={ids[:2]}')
+          f'hidden_max={hidden_error:.9g} logits_max={error:.9g} controls=2 greedy={ids}')
 
 
 if __name__ == '__main__':
