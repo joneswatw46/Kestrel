@@ -82,3 +82,13 @@ convolve 拆解計畫與自審：用獨立診斷 kernel 在原 convolve 執行�
 隔離 `basalt-we0mwfxb` build/test=0/0，十二位置與 reset、probe 逐位、stdout 開關及所有邊界局部門檻通過。兩個新模型卻都未逐位：FMA 模型 Q/K/V 分別 2,079／6,143／2,979 個不同元素，乘加分離模型為 6,685／20,696／10,447；最大差分別不超過 2.39e-7、4.77e-7。這否決「按來源順序模擬 FMA 就完全解釋 taps 加總」的假設；局部門檻通過不將該假設轉為成立。沒有修改 CUDA 運算或完整 oracle。第二次 native 來源與建置參數相同，路徑不同且執行檔雜湊不同，完整累積失敗與十六模式回歸仍引用第一次收據，不宣稱第二份 binary 重跑過它們。
 
 第二次五類證據完整、scratch removed，report SHA-256 `49fd1100cdb3a557537c08d4b0a8d63b3cb3a87860fc45731bdb6a2f8c828a79`；保存 `/home/msz/Kestrel/artifacts/conv-0135/kestrel-prefix`，SHA-256 `ad6d4692f849072753f0e2372c120916c13c08c8fbc72fbfface64e71434d81a`。現有 CUDA 工具鏈未提供 `cuobjdump` 或 `nvdisasm`，未自行安裝。下一段可在隔離入口以相同來源保留編譯 PTX，核對實際乘加次序，再與官方參考的 dtype／儲存邊界交叉核對；不可直接假定原始 C++ 的算式次序就是編譯結果。
+
+PTX 實驗計畫與自審：固定相同來源、CUDA 13.2 Release 與四鎖，只加入 `--keep --keep-dir` 保存編譯器中間產物。若實際 PTX 改變首兩項的融合邊界，新增該次序的獨立 FP64 單步乘加、FP32 累加模型，要求十二位置與 reset 逐位；保留前次兩個非逐位模型作反例。新模型不得替代完整 FP64 oracle，也不改 kernel、尺度、中點或 2e-4 門檻。重播完整前綴失敗及十六模式回歸，區分解釋局部加總和修復累積等價。官方算子 dtype／儲存契約尚未核實前，不以模型吻合為由修改運算精度。
+
+2026-12-21 四鎖隔離 `basalt-lwq0lwsu` build/test=0/0：保留 CUDA 13.2 Release 的中間 PTX、Linux CTest 6/6 與原十二位置診斷通過。`prefix.ptx` SHA-256 `a538d884bc92f3bf34cb901ba50b463eb0269edcc871dd5f03a5e367b124567e`，位於該 run 的 `evidence/artifacts/ptx/`。原 convolve 及 probe 的 PTX 均先 `mul.f32(history0, tap0)`，再 `fma.rn.f32(current, tap3, accumulator)`，最後依序 FMA history1/tap1、history2/tap2。前次假設先將 current/tap3 乘積轉 FP32，與實際融合邊界不同。此處核對的是 PTX，未取得 SASS，不宣稱完成機器碼反組譯。
+
+新增 `*_ptx_fma_sum` 模型保持前兩個失敗模型，另要求新模型逐位一致。在隔離 `basalt-5z0gjnot` 重用上一 run 保存的二進位 `/home/msz/Kestrel/artifacts/ptx-0147/kestrel-prefix`（SHA-256 `a7e29a13d3d934933b24d5a353c81c81b200a22c8bacca3954eea53c981beb22`），十二位置 Q/K/V 共 202,752 個 taps 加總值全部逐位相同，reset 與 probe/original、stdout 開關一致。前次來源順序 FMA 仍有 2,079／6,143／2,979 個不同，乘加分離仍有 6,685／20,696／10,447 個不同，保留作負面對照。新結果解釋本次輸入的局部加總差異，未證明 SiLU、normalize 或跨層累積等價，更不保證其他工具鏈的融合次序。
+
+同一二進位的十六模式八位置含 reset 與 `mixer-0118` 逐位一致；完整前綴仍在 position 3 有 4,430/9,216 值超界、最大差 0.00465905，所以第二次整體 build/test=0/1（build 階段只準備既存二進位，非重新編譯）。原 2e-4 門檻與 oracle 均保留。第一次 report SHA-256 `fe4d91c20f6f1e94fb5bd4eb358e58e9956e68c1032c91707dfea75aec7de320`；第二次 `eeb9b4407b5d40157bd872a1fd0ef7b067de6a68d0dd21c67bd9ac94819010ea`。兩次五類證據完整、scratch removed。本機 `build/release` CTest 4/4、Python 語法與差異檢查通過；誤用 `build` 目錄曾回報零測試，未計為通過。測後無相關測試程序及四鎖持有者，顯存 17 MiB，Basalt inactive／disabled／Restart=no。
+
+方法回饋：不能用 C++ 來源的乘加次序替代實際融合邊界；須先保留編譯產物，再以擷取輸入和獨立模型驗證。這是 Kestrel 的失敗假設與修正證據，不是 Basalt、TensorFold 或 Hyperflare 的實測。下一段核對官方參考的 dtype／儲存邊界，分離 FP64 oracle 跨算子保留與 native FP32 儲存的影響；僅修正有來源契約支持的差異，重跑原失敗、鄰近與未見序列。TASK-005 未驗收，PR #25 保持草稿，不接後續 MoE。

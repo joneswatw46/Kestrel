@@ -61,6 +61,15 @@ def audit(exe, checkpoint):
                     unfused = (product + unfused).astype(np.float32)
                 report(pos, name+'_native_fma_sum', fused, probes[pos, 0, start:end])
                 report(pos, name+'_native_unfused_sum', unfused, probes[pos, 0, start:end])
+                # CUDA 13.2 Release PTX rounds history[0]*tap[0] first,
+                # then fuses current*tap[3] into that rounded product.
+                # This is distinct from the source-order hypothesis above.
+                ptx = (h[:, 0] * taps[:, 0]).astype(np.float32)
+                for j in (3, 1, 2):
+                    ptx = (h[:, j] * taps[:, j] + ptx.astype(np.float64)).astype(np.float32)
+                report(pos, name+'_ptx_fma_sum', ptx, probes[pos, 0, start:end])
+                assert ptx.tobytes() == probes[pos, 0, start:end].tobytes(), \
+                    f'PTX accumulation model differs: {name} position={pos}'
                 captured_sum = probes[pos, 0, start:end].astype(np.float64)
                 report(pos, name+'_silu', captured_sum * sigmoid(captured_sum),
                        probes[pos, 1, start:end])
