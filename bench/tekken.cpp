@@ -203,7 +203,8 @@ ImagePrompt encode_image_prompt(const fs::path& root, std::span<const Content> c
         const auto layout = kestrel::nano_image_layout(image.width, image.height);
         if (ids.size() >= limits.tokens || layout.tokens.size() >= limits.tokens - ids.size())
             throw std::length_error("image prompt too long");
-        PromptImage entry{i, ids.size(), image.width, image.height, image.channels, digest(image.bytes), {}, {}};
+        PromptImage entry{i, ids.size(), image.width, image.height, image.channels,
+                          digest(image.bytes), {}, {}, {}};
         for (int token : layout.tokens) {
             if (token == 10) entry.positions.push_back(ids.size());
             ids.push_back(token);
@@ -216,6 +217,15 @@ ImagePrompt encode_image_prompt(const fs::path& root, std::span<const Content> c
     for (auto& entry : result.images) {
         const auto& image = std::get<DecodedImage>(chunks[entry.source]);
         entry.pixels = kestrel::nano_image_pixels(image.width, image.height, image.channels, image.bytes);
+        const auto& layout = entry.pixels.layout;
+        const int columns = layout.width / 14, rows = layout.height / 14;
+        entry.patches.reserve(rows * columns);
+        for (int y = 0; y < rows; ++y) {
+            for (int x = 0; x < columns; ++x) {
+                const int cell = (y / 2) * (columns / 2) + x / 2;
+                entry.patches.push_back({y, x, entry.positions.at(cell)});
+            }
+        }
     }
     validate_image_prompt(result, chunks);
     return result;
@@ -242,12 +252,29 @@ void validate_image_prompt(const ImagePrompt& prompt, std::span<const Content> c
             actual.width != layout.width || actual.height != layout.height || actual.tokens != layout.tokens ||
             entry.pixels.chw.size() != 3u * layout.width * layout.height)
             throw std::invalid_argument("image mapping mismatch");
+        const int columns = layout.width / 14;
+        if (entry.patches.size() != std::size_t(columns) * (layout.height / 14))
+            throw std::invalid_argument("image patch count mismatch");
         size_t k = 0;
+        int row = 0, column = 0;
         for (int token : layout.tokens) {
             if (cursor >= ids.size() || ids[cursor] != token)
                 throw std::invalid_argument("image control mismatch");
-            if (token == 10 && (k >= entry.positions.size() || entry.positions[k++] != cursor))
-                throw std::invalid_argument("image position mismatch");
+            if (token == 10) {
+                if (k >= entry.positions.size() || entry.positions[k++] != cursor)
+                    throw std::invalid_argument("image position mismatch");
+                for (int y : {row, row + 1}) {
+                    for (int x : {column, column + 1}) {
+                        const auto& patch = entry.patches.at(y * columns + x);
+                        if (patch.row != y || patch.column != x || patch.token != cursor)
+                            throw std::invalid_argument("image patch position mismatch");
+                    }
+                }
+                column += 2;
+            } else {
+                row += 2;
+                column = 0;
+            }
             ++cursor;
         }
         if (k != entry.positions.size()) throw std::invalid_argument("extra image position");

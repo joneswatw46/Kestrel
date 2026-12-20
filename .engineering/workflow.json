@@ -212,11 +212,6 @@
     "blockers": [
       {
         "code": "task",
-        "id": "TASK-006",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
         "id": "TASK-007",
         "message": "Task 尚未 verified"
       },
@@ -249,11 +244,6 @@
         "code": "task",
         "id": "TASK-015",
         "message": "Task 尚未 verified"
-      },
-      {
-        "code": "acceptance",
-        "id": "AC-014",
-        "message": "最新 Evidence 為 not_run"
       },
       {
         "code": "acceptance",
@@ -291,8 +281,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:23:46+00:00",
-    "checked_revision": 579,
+    "checked_at": "2026-12-20T23:27:29+00:00",
+    "checked_revision": 588,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -929,6 +919,16 @@
       "summary": "131 批含第二圖錯誤 34 例。22 組 35 張 PNG、3,833 ID、3,288 位置，最大像素差 2.295e-6。保留 basalt-k6itsmyz 的多餘列與缺尾碼反例。逐圖 patch 二維位置與佔位映射待驗。",
       "title": "TASK-006 有界 RGB8／RGBA8 PNG 與同程序重試",
       "updated_revision": 576
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 583,
+      "id": "EVD-052",
+      "method": "basalt-m35e7a0j 0/0。tests/image_prompt.py --png 對照固定處理器，核對來源、像素、模板及依官方網格和 ID 獨立展開的 patch。131 批解碼、70 張像素、23 組網格、Tekken、96 位置完整重置通過。85 份輸入及五類證據一致，CTest 本機 7/7、Linux 9/9。",
+      "status": "passed",
+      "summary": "主機端單輪，已解碼及非交錯 RGB8／RGBA8 PNG 分別 19、25 組，12,712 和 13,572 個 patch 全部對齊。圖文像素最大絕對差 3.234e-6，兩路 22、6 個拒絕案例後可重試。未涵蓋 GPU 編碼與投影。",
+      "title": "AC-014 影像前處理與圖文佈局",
+      "updated_revision": 586
     }
   ],
   "findings": [],
@@ -6646,6 +6646,94 @@
       "operation": "activity.update",
       "revision": 579,
       "summary": "更新 ACT-013"
+    },
+    {
+      "at": "2026-12-20T23:25:09+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.stop",
+      "revision": 580,
+      "summary": "停止 ACT-013（completed）：有界 PNG、圖文及逐圖 patch 座標對照已實作，進入 AC-014 驗證。"
+    },
+    {
+      "at": "2026-12-20T23:25:09+00:00",
+      "changed_ids": [
+        "TASK-006"
+      ],
+      "operation": "task.status",
+      "revision": 581,
+      "summary": "TASK-006：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T23:25:09+00:00",
+      "changed_ids": [
+        "ACT-014",
+        "TASK-006"
+      ],
+      "operation": "activity.start",
+      "revision": 582,
+      "summary": "啟動 ACT-014：TASK-006 validation"
+    },
+    {
+      "at": "2026-12-20T23:27:28+00:00",
+      "changed_ids": [
+        "EVD-052"
+      ],
+      "operation": "evidence.add",
+      "revision": 583,
+      "summary": "新增 EVD-052 AC-014 影像前處理與圖文佈局"
+    },
+    {
+      "at": "2026-12-20T23:27:29+00:00",
+      "changed_ids": [
+        "EVD-052",
+        "LINK-189",
+        "TASK-006"
+      ],
+      "operation": "link.add",
+      "revision": 584,
+      "summary": "新增 produced_by：TASK-006 → EVD-052"
+    },
+    {
+      "at": "2026-12-20T23:27:29+00:00",
+      "changed_ids": [
+        "AC-014",
+        "EVD-052",
+        "LINK-190"
+      ],
+      "operation": "link.add",
+      "revision": 585,
+      "summary": "新增 validates：AC-014 → EVD-052"
+    },
+    {
+      "at": "2026-12-20T23:27:29+00:00",
+      "changed_ids": [
+        "EVD-052"
+      ],
+      "operation": "evidence.status",
+      "revision": 586,
+      "summary": "EVD-052：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T23:27:29+00:00",
+      "changed_ids": [
+        "ACT-014",
+        "TASK-006"
+      ],
+      "operation": "activity.stop",
+      "revision": 587,
+      "summary": "停止 ACT-014（completed）：AC-014 已通過固定參考、拒絕與重試、逐圖座標和原文字重置。"
+    },
+    {
+      "at": "2026-12-20T23:27:29+00:00",
+      "changed_ids": [
+        "TASK-006"
+      ],
+      "operation": "task.status",
+      "revision": 588,
+      "summary": "TASK-006：implemented → verified"
     }
   ],
   "links": [
@@ -8340,6 +8428,24 @@
       "to": "EVD-051",
       "type": "validates",
       "updated_revision": 578
+    },
+    {
+      "created_revision": 584,
+      "from": "TASK-006",
+      "id": "LINK-189",
+      "label": "",
+      "to": "EVD-052",
+      "type": "produced_by",
+      "updated_revision": 584
+    },
+    {
+      "created_revision": 585,
+      "from": "AC-014",
+      "id": "LINK-190",
+      "label": "",
+      "to": "EVD-052",
+      "type": "validates",
+      "updated_revision": 585
     }
   ],
   "phase": "implementation_validation",
@@ -8475,24 +8581,11 @@
       "updated_revision": 336
     }
   ],
-  "revision": 579,
+  "revision": 588,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [
-      {
-        "actor": "",
-        "created_revision": 559,
-        "id": "ACT-013",
-        "node_id": "TASK-006",
-        "stage": "implementation",
-        "started_at": "2026-12-20T22:49:55+00:00",
-        "state": "running",
-        "summary": "有界 PNG 及同程序拒絕復原通過，接續核對逐圖 14×14 patch 座標至合併佔位的對應。",
-        "updated_at": "2026-12-20T23:23:46+00:00",
-        "updated_revision": 579
-      }
-    ],
-    "primary_activity_id": "ACT-013"
+    "activities": [],
+    "primary_activity_id": null
   },
   "schema_version": 1,
   "specs": [
@@ -8677,9 +8770,9 @@
       "impact": [
         "C++20 前處理、模板、參考 fixture"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "影像前處理與圖文佈局",
-      "updated_revision": 558,
+      "updated_revision": 588,
       "validation_intent": [
         "與固定處理器核對像素、網格、控制符與圖序，拒絕破圖、超限和佔位不符"
       ]
@@ -8811,6 +8904,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:23:46+00:00",
+  "updated_at": "2026-12-20T23:27:29+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

@@ -44,6 +44,11 @@ void failures(const std::filesystem::path& root, std::vector<Content> chunks, Im
     corrupt([](auto& p) { p.images[0].positions.push_back(0); });
     corrupt([](auto& p) { ++p.images[1].positions[0]; });
     corrupt([](auto& p) { p.images[0].pixels.chw.pop_back(); });
+    corrupt([](auto& p) { p.images[0].patches.pop_back(); });
+    corrupt([](auto& p) { ++p.images[0].patches[0].row; });
+    corrupt([](auto& p) { ++p.images[0].patches[0].column; });
+    corrupt([](auto& p) { p.images[0].patches[2].token = p.images[0].positions[0]; });
+    corrupt([](auto& p) { std::swap(p.images[0].patches, p.images[1].patches); });
     corrupt([](auto& p) { std::swap(p.images[0], p.images[1]); });
     corrupt([](auto& p) { p.images.pop_back(); });
     std::swap(chunks[0], chunks[1]);  // Same dimensions and markers, different source bytes.
@@ -105,9 +110,11 @@ int main(int argc, char** argv) {
             continue;
         }
         const int w = part == "@C" ? 28 : part == "@M" ? 1540 :
-                      part == "@S" || part == "@N" ? 1 : part == "@W" ? 3080 : 29;
+                      part == "@S" || part == "@N" ? 1 : part == "@W" ? 3080 :
+                      part == "@R" ? 123 : part == "@V" ? 57 : 29;
         const int h = part == "@C" ? 29 : part == "@M" ? 1540 :
-                      part == "@S" ? 1 : part == "@N" ? 1309 : part == "@W" ? 57 : 28;
+                      part == "@S" ? 1 : part == "@N" ? 1309 : part == "@V" ? 123 :
+                      part == "@W" || part == "@R" ? 57 : 28;
         const int c = part == "@D" ? 4 : 3;
         auto& bytes = buffers.emplace_back(w * h * c);
         for (std::size_t j = 0; j < bytes.size(); ++j)
@@ -134,6 +141,9 @@ int main(int argc, char** argv) {
     for (const auto& entry : prompt.images) {
         std::cout << entry.source << ' ' << entry.begin << ' ' << entry.sha256;
         for (auto position : entry.positions) std::cout << ' ' << position;
+        std::cout << '\n';
+        for (const auto& patch : entry.patches)
+            std::cout << patch.row << ' ' << patch.column << ' ' << patch.token << ' ';
         std::cout << '\n';
         const auto& chw = entry.pixels.chw;
         std::cout.write(reinterpret_cast<const char*>(chw.data()), chw.size() * sizeof(float));
