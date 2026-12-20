@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T22:23:14+00:00",
-    "checked_revision": 543,
+    "checked_at": "2026-12-20T22:42:50+00:00",
+    "checked_revision": 547,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -879,6 +879,16 @@
       "summary": "730f15d 修正 EVD-044 的兩個失敗點。額度降至零，收到錯誤後由呼叫端恢復額度、明確 resume 再處理 B 及 A。各 21 位置逐位一致，取消反例交替追蹤 8/8。正常 53 位置逐層、重置及全詞表通過，第一名 53/53。未驗證檢查後競爭、顯存耗盡、完整 tokenizer 與模板，AC-013 仍未整體驗收。",
       "title": "單筆 EMFILE 後同程序復原與原反例八輪回歸",
       "updated_revision": 538
+    },
+    {
+      "artifact": "docs/text-chat.md",
+      "created_revision": 544,
+      "id": "EVD-046",
+      "method": "basalt-wiq4kphm、basalt-yc17trr9、basalt-rzwtykl7、basalt-cq5rdkil 均 0/0。84d4a8f 核對 67 份輸入和七檔官方來源。Linux CTest 6/6、本機 4/4，八截斷點、20 舊模式、取消、EMFILE 及重啟通過。",
+      "status": "not_run",
+      "summary": "官方 1.13.1 裁決 aab 為 1097 1419，另一切法生成相同但全詞表皆異。17,576 個三字母與 539 筆兩種模式全對。對話重播 53 位置逐位一致。原 53、切法 8、對話 35，共 96 個位置均過 72 階段與重置，第一名 96/96，25,165,824 個 logits 最大差 9.49317549e-7。AC-013 尚待含分詞的冷暖時間與顯存、純文字未載入視覺張量的獨立證據。",
+      "title": "官方 Tekken v15、預設單輪對話與 SM120 完整前綴",
+      "updated_revision": 544
     }
   ],
   "findings": [],
@@ -6235,6 +6245,47 @@
       "operation": "activity.update",
       "revision": 543,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T22:42:40+00:00",
+      "changed_ids": [
+        "EVD-046"
+      ],
+      "operation": "evidence.add",
+      "revision": 544,
+      "summary": "新增 EVD-046 官方 Tekken v15、預設單輪對話與 SM120 完整前綴"
+    },
+    {
+      "at": "2026-12-20T22:42:40+00:00",
+      "changed_ids": [
+        "EVD-046",
+        "LINK-177",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 545,
+      "summary": "新增 produced_by：TASK-005 → EVD-046"
+    },
+    {
+      "at": "2026-12-20T22:42:40+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-046",
+        "LINK-178"
+      ],
+      "operation": "link.add",
+      "revision": 546,
+      "summary": "新增 validates：AC-013 → EVD-046"
+    },
+    {
+      "at": "2026-12-20T22:42:50+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 547,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7821,6 +7872,24 @@
       "to": "EVD-045",
       "type": "validates",
       "updated_revision": 540
+    },
+    {
+      "created_revision": 545,
+      "from": "TASK-005",
+      "id": "LINK-177",
+      "label": "",
+      "to": "EVD-046",
+      "type": "produced_by",
+      "updated_revision": 545
+    },
+    {
+      "created_revision": 546,
+      "from": "AC-013",
+      "id": "LINK-178",
+      "label": "",
+      "to": "EVD-046",
+      "type": "validates",
+      "updated_revision": 546
     }
   ],
   "phase": "implementation_validation",
@@ -7956,7 +8025,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 543,
+  "revision": 547,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7968,9 +8037,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "TASK-005 已用官方 1.13.1 核對 aab 順位和預設 high 設定。接上 C++ 原生分詞與單輪對話，驗證 17,576 個詞段、混合文字、舊 53＋8 與新 35 位置的 72 階段及重置。",
-        "updated_at": "2026-12-20T22:23:14+00:00",
-        "updated_revision": 543
+        "summary": "TASK-005 單輪 UTF-8 對話與 96 位置均過原門檻。接續使用同一執行檔區分無圖請求的實際張量讀取和索引查閱，核對冷暖首 ID、RAM 與 VRAM。",
+        "updated_at": "2026-12-20T22:42:50+00:00",
+        "updated_revision": 547
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -8292,6 +8361,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T22:23:14+00:00",
+  "updated_at": "2026-12-20T22:42:50+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
