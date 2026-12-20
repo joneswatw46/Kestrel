@@ -50,7 +50,17 @@ python3 -B tests/prefix.py build/gpu/kestrel-prefix "$CHECKPOINT" --boundary
 
 同卡同權重實測，原模式仍通過。加上 attention 的主序列與對照序列共 580,608 個值通過，主序列第 5 層最大絕對差 1.47965e-6。2,048 個位置的實機測試驗完整輸出長度、有限值及重置後頭兩列逐位相同，未做全長 CPU 逐項比對。2,049 個位置遭拒絕。此版執行檔 SHA-256 為 `c7ee56680f3055a2e7e7b4c418b876989c3cacd9ec83e0bd06e00e663c2a3eac`。
 
-## 5. 可移交的反例
+## 5. 第一組 MoE 路由
+
+在 CHECKPOINT 前使用 `--route` 單獨檢查第 5 層的專家選取。依 [Basalt 的模型執行順序](https://github.com/jesdga95/basalt/blob/a4cfc94f798402d9895a55a68fdd3fafcc6ec429/src/models/mistral5/session_forward.cpp)及官方張量，從第 4 層的輸出取 shortcut 殘差，在 attention 寫回前完成路由。每個 token 的二進位輸出依序為 512 個 FP32 logits、10 個 int32 專家 ID、10 個 FP32 權重。sigmoid 分數加 F32 bias 作排名，同分時較小 ID 優先。選定後用未加 bias 的分數歸一化至總和 3.16。此模式不會執行選中的專家或共享專家。
+
+```sh
+OPENBLAS_NUM_THREADS=4 python3 -B tests/prefix.py build/gpu/kestrel-prefix "$CHECKPOINT" --route
+```
+
+同卡固定 7 個 token，CPU FP64 以穩定排序對照 GPU 逐候選計算名次。3,584 個 logits 最大絕對差 9.994e-7，70 個名次全部一致，混合權重最大絕對差 1.473e-7 以內，重置重播逐位相同。兩個單變因負對照都能區分錯誤，改在 attention 寫回後取輸入時 6/7 個位置的有序名單改變，略去排名 bias 時 7/7 改變。這些數字只涵蓋該序列，不代表所有位置的專家集合都改變。
+
+## 6. 可移交的反例
 
 - [Basalt 的三路殘差與狀態](https://github.com/jesdga95/basalt/blob/a4cfc94f798402d9895a55a68fdd3fafcc6ec429/docs/models/mistral5.md)提供運算順序參照。Kestrel 兩組等長輸入 [1,42] 與 [0,42] 的末位置 embedding 相同，第一層最大絕對差達 0.00358741。用長度與末 token 判定前綴相等會出錯。
 - TensorFold `3672034a76` 建構失敗清理的測法可用在索引與選讀兩階段。借用 [Hyperflare 開檔耗盡案例](https://github.com/NVIDIA/hyperflare-inference/commit/9710cadc3e351c947bfcaa06b69e1a068d91a7f1)，先驗檔案上限 8、16、32 都可列出 60,861 項。第一次用 shell 佔檔號，失敗發生在重導向，程式仍列完全部項目。改在測試程序內設軟上限 0，建構和選讀都得到 EMFILE。恢復後同一程序新舊物件讀回同一份 wq 位元。這不涵蓋系統級 ENFILE。

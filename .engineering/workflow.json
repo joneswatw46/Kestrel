@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:15:45+00:00",
-    "checked_revision": 264,
+    "checked_at": "2026-12-20T14:18:16+00:00",
+    "checked_revision": 269,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -437,6 +437,18 @@
       "summary": "可選模式 580608 值通過，主序列 attention 最大絕對差 1.48e-6。2048 位置與重置重播、2049 超限拒絕、原模式回歸通過。未驗長文選取及完整生成。",
       "title": "TASK-005 部分驗證 · 第 5 層短上下文因果 attention",
       "updated_revision": 263
+    },
+    {
+      "artifact": "docs/text-prefix.md",
+      "basis_revision": 265,
+      "created_revision": 266,
+      "digest": "b6fd2c397ee772cf63528410e6802fc415b7e401b3f1727cc2a7264bc6c85881",
+      "id": "EVD-011",
+      "method": "RTX5000 原模式、--attention 與 --route，逐候選排名對照 FP64 穩定排序。",
+      "status": "passed",
+      "summary": "七個位置共 3584 logits、70 個名次及混合權重通過，重置一致。錯用 attention 後殘差與移除 bias 各改變 6/7、7/7 的有序名單。尚未執行專家。",
+      "title": "TASK-005 部分驗證 · 第一組 CUDA MoE 路由",
+      "updated_revision": 268
     }
   ],
   "findings": [],
@@ -3032,6 +3044,55 @@
       "operation": "activity.update",
       "revision": 264,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:16:51+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 265,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:18:16+00:00",
+      "changed_ids": [
+        "EVD-011"
+      ],
+      "operation": "evidence.add",
+      "revision": 266,
+      "summary": "新增 EVD-011 TASK-005 部分驗證 · 第一組 CUDA MoE 路由"
+    },
+    {
+      "at": "2026-12-20T14:18:16+00:00",
+      "changed_ids": [
+        "EVD-011",
+        "LINK-100",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 267,
+      "summary": "新增 produced_by：TASK-005 → EVD-011"
+    },
+    {
+      "at": "2026-12-20T14:18:16+00:00",
+      "changed_ids": [
+        "EVD-011"
+      ],
+      "operation": "evidence.status",
+      "revision": 268,
+      "summary": "EVD-011：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:18:16+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 269,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -3925,6 +3986,15 @@
       "to": "EVD-010",
       "type": "produced_by",
       "updated_revision": 262
+    },
+    {
+      "created_revision": 267,
+      "from": "TASK-005",
+      "id": "LINK-100",
+      "label": "",
+      "to": "EVD-011",
+      "type": "produced_by",
+      "updated_revision": 267
     }
   ],
   "phase": "implementation_validation",
@@ -4034,7 +4104,7 @@
       "updated_revision": 230
     }
   ],
-  "revision": 264,
+  "revision": 269,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -4046,9 +4116,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "第 5 層短序列 attention 通過，接續首個 MoE 路由與專家更新",
-        "updated_at": "2026-12-20T14:15:45+00:00",
-        "updated_revision": 264
+        "summary": "第 5 層專家選取通過，下一段核對 768 維投影、MXFP4 專家運算及共享專家合併",
+        "updated_at": "2026-12-20T14:18:16+00:00",
+        "updated_revision": 269
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -4297,6 +4367,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T14:15:45+00:00",
+  "updated_at": "2026-12-20T14:18:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

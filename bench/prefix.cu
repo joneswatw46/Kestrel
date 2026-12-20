@@ -4,6 +4,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <string_view>
@@ -30,6 +31,47 @@ struct Weights {
         auto& w = storage.emplace_back(std::make_unique<Buffer>(host.size()));
         check(cudaMemcpy(w->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
         return reinterpret_cast<Weight>(w->ptr);
+    }
+};
+
+struct Router {
+    Weight reader, norm, gate;
+    Floats bias{experts}, logits{experts};
+    Buffer result{sizeof(Routing)};
+
+    explicit Router(Weights& w) {
+        reader = w.load("layers.5.shortcut_moe_reader.read_logit", {streams});
+        norm = w.load("layers.5.shortcut_moe_pre_norm.weight", {width});
+        gate = w.load("layers.5.gate.weight", {experts, width});
+        const std::string name = "layers.5.router_biases";
+        const auto& t = w.source.at(name);
+        if (t.dtype != "F32" || t.shape != std::vector<uint64_t>{experts})
+            throw std::runtime_error("unexpected router bias layout");
+        auto host = w.source.read(name);
+        float values[experts];
+        std::memcpy(values, host.data(), sizeof(values));
+        for (float v : values)
+            if (!std::isfinite(v)) throw std::runtime_error("invalid router bias");
+        check(cudaMemcpy(bias.ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+    }
+
+    void trace(const float* residual, float* x) {
+        read_mix<<<1, 128>>>(residual, reader, norm, x);
+        project<<<experts, 128>>>(gate, x, width, logits.data());
+        check(cudaGetLastError());
+        float row[experts];
+        check(cudaMemcpy(row, logits.ptr, sizeof(row), cudaMemcpyDeviceToHost));
+        for (float v : row)
+            if (!std::isfinite(v)) throw std::runtime_error("invalid router logit");
+        route<<<1, experts>>>(logits.data(), bias.data(), reinterpret_cast<Routing*>(result.ptr));
+        check(cudaGetLastError());
+        Routing pick{};
+        check(cudaMemcpy(&pick, result.ptr, sizeof(pick), cudaMemcpyDeviceToHost));
+        for (float v : pick.weights)
+            if (!std::isfinite(v)) throw std::runtime_error("invalid routing weight");
+        std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
+        std::cout.write(reinterpret_cast<const char*>(pick.ids), sizeof(pick.ids));
+        std::cout.write(reinterpret_cast<const char*>(pick.weights), sizeof(pick.weights));
     }
 };
 
@@ -159,9 +201,10 @@ int parse(std::string_view s) {
 
 int main(int argc, char** argv) try {
     const bool with_attention = argc > 1 && std::string_view(argv[1]) == "--attention";
-    const int root = with_attention ? 2 : 1;
+    const bool with_route = argc > 1 && std::string_view(argv[1]) == "--route";
+    const int root = with_attention || with_route ? 2 : 1;
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--attention] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -188,6 +231,7 @@ int main(int argc, char** argv) try {
     const int depth = with_attention ? 6 : 5;
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i);
     Session s(capacity);
+    auto router = with_route ? std::make_unique<Router>(weights) : nullptr;
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     for (int token : tokens) {
@@ -197,11 +241,12 @@ int main(int argc, char** argv) try {
         }
         embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
         check(cudaGetLastError());
-        s.trace();
+        if (!router) s.trace();
         for (int i = 0; i < depth; ++i) {
             s.step(layers[i], i);
-            s.trace();
+            if (!router) s.trace();
         }
+        if (router) router->trace(s.residual.data(), s.input.data());
     }
     std::cout.flush();
 } catch (const std::exception& e) {

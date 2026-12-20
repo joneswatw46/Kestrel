@@ -36,6 +36,6 @@ CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原
 
 [SM120 實機驗證](docs/sm120.md)涵蓋官方四片來源的完整權重上傳、裝置回讀及 MXFP4 專家解碼。可選的 `KESTREL_SM120` 預設關閉。模型 forward、KV 與首次生成仍待實作及驗證。
 
-[文字前五個子層](docs/text-prefix.md)可透過固定 token 在 SM120 上核對 embedding、三路殘差、DeltaProduct 和 dense FFN。這是逐層數值檢查工具，尚未完成端到端生成。
+[文字逐層驗證](docs/text-prefix.md)可透過固定 token 在 SM120 上核對前五個子層的 embedding、三路殘差、DeltaProduct 和 dense FFN，並分別驗證第 5 層的短上下文 attention 及 MoE 路由。專家運算及端到端生成仍待驗證。
 
 Vision 列入 P0 第一批 Nano 95B。先驗收文字生成，再接入原生 CUDA Vision Encoder、圖文投影和按需載入與釋放。單圖、多圖、多輪、連續多圖工具呼叫 24/24、文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。
