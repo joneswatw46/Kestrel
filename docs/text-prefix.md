@@ -60,7 +60,11 @@ OPENBLAS_NUM_THREADS=4 python3 -B tests/prefix.py build/gpu/kestrel-prefix "$CHE
 
 同卡固定 7 個 token，CPU FP64 以穩定排序對照 GPU 逐候選計算名次。3,584 個 logits 最大絕對差 9.994e-7，70 個名次全部一致，混合權重最大絕對差 1.473e-7 以內，重置重播逐位相同。兩個單變因負對照都能區分錯誤，改在 attention 寫回後取輸入時 6/7 個位置的有序名單改變，略去排名 bias 時 7/7 改變。這些數字只涵蓋該序列，不代表所有位置的專家集合都改變。
 
-## 6. 可移交的反例
+## 6. 所選 routed 專家
+
+`--experts` 使用同一個 shortcut 輸入執行 768 維投影、所選十個 MXFP4 專家、加權正規化及 3072 維投影。[設計、重播與實測](moe-routed.md)另列；共享專家與殘差整合尚待驗證。
+
+## 7. 可移交的反例
 
 - [Basalt 的三路殘差與狀態](https://github.com/jesdga95/basalt/blob/a4cfc94f798402d9895a55a68fdd3fafcc6ec429/docs/models/mistral5.md)提供運算順序參照。Kestrel 兩組等長輸入 [1,42] 與 [0,42] 的末位置 embedding 相同，第一層最大絕對差達 0.00358741。用長度與末 token 判定前綴相等會出錯。
 - TensorFold `3672034a76` 建構失敗清理的測法可用在索引與選讀兩階段。借用 [Hyperflare 開檔耗盡案例](https://github.com/NVIDIA/hyperflare-inference/commit/9710cadc3e351c947bfcaa06b69e1a068d91a7f1)，先驗檔案上限 8、16、32 都可列出 60,861 項。第一次用 shell 佔檔號，失敗發生在重導向，程式仍列完全部項目。改在測試程序內設軟上限 0，建構和選讀都得到 EMFILE。恢復後同一程序新舊物件讀回同一份 wq 位元。這不涵蓋系統級 ENFILE。
