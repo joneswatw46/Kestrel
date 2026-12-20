@@ -16,7 +16,7 @@ Basalt 歷史基線見 DGX-t32 的 `reports/t32-system-baseline-20261220.md`。�
 
 ## 2. NemoChonk 來源核對
 
-需求指定 NemoChonk 92B。本次在查閱的公開模型資料及本機 Basalt 配方中，找到可核實的對照來源 `mistralai/NemoChonk-Nano-95B-A7B-Preview`，模型卡列 95.2B 總參數、6.7B 活躍參數。仍缺 92B 的可核對模型 ID、revision 或權重清冊，因此保留 95B 作研究參照。見 [Mistral 模型卡](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)。
+首個原生模型確認為 `mistralai/NemoChonk-Nano-95B-A7B-Preview`，模型卡列 95.2B 總參數、6.7B 活躍參數。以已查閱的官方 revision 作為第一批來源基線。Basalt pack、GGUF 或第三方量化各是獨立衍生產物，速度與品質資料須標明產物及其來源 revision。見 [Mistral 模型卡](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)。
 
 公開 95B 對照來源在 revision `8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07` 含四個 consolidated Safetensors shards、索引、`params.json` 與 `tekken.json`。讀取四個 shard 的 header，確認含 U8、BF16、F32。U8 是儲存型別，須結合尺度和模型配置解讀。該版 `params.json` 同時標示專家 MXFP4 與 block-scaled FP8 E4M3 配置。Basalt 的 pack 過程另有數值轉換，須逐組比對欄位後才可判斷可重用的無損重排。以上只適用於查閱的 95B revision。見 [固定版本檔案清單](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07)。
 
@@ -24,7 +24,16 @@ Basalt 歷史基線見 DGX-t32 的 `reports/t32-system-baseline-20261220.md`。�
 
 | 缺口 | 目前證據 | 下一項驗證 |
 | --- | --- | --- |
-| 第一批 · SM120 NemoChonk 原生載入與容量 | 92B 來源待核實，95B 對照證明需逐組核對原生混合精度。 | 固定 92B 來源後，逐組驗 packed bytes、scale、原始精度與模型狀態，再跑最小文字上下文。記憶體預算包含權重、KV、DeltaProduct state、workspace、staging 與峰值。測量 host offload 的冷、熱傳輸成本。Vision 和長上下文獨立驗證。 |
+| 第一批 · SM120 NemoChonk 原生載入與容量 | Nano 95B 官方 revision 已固定，來源使用混合編碼。 | 逐組驗 packed bytes、scale、原始精度與模型狀態，再跑最小文字上下文。記憶體預算包含權重、KV、DeltaProduct state、workspace、staging 與峰值。測量 host offload 的冷、熱傳輸成本。Vision 和長上下文獨立驗證。 |
 | 第一批 · SM121 DeepSeek EXL3 TP2 | TensorFold 1.4.3 封存提供既有 1214 EXL3 2.9 bpw 候選、固定 revision 與歷史驗收，當前下載可取得性及模型授權仍待核對。 | 比對 packed layout、尺度、碼本與分片，再對齊固定 token 的 attention、router、Engram、logits。獨立驗證網路啟動、rank 錯誤退出與長上下文。 |
 | 第二批 · 完整 BF16 與 NVFP4 覆蓋 | [SM120 NVFP4→BF16 CUTLASS 範例](https://github.com/NVIDIA/cutlass/blob/main/examples/79_blackwell_geforce_gemm/79a_blackwell_geforce_nvfp4_bf16_gemm.cu) 提供算子起點。 | 分別選定現成權重，驗證各格式的完整模型載入、算子及端到端結果，並回歸第一批的混合精度路徑。 |
 | 品質、效能與穩定性 | 有上游功能案例與異質歷史報告，Kestrel 尚未有實機數據。 | 先驗逐層分歧與失敗回收，再收集同權重、同工作集的三組引擎證據。若結果受 batch 影響，固定拓撲只改 batch，再固定 batch 只改 rank 或傳輸，定位第一個出現差異的張量。 |
+
+## 4. 既有引擎實際省下哪些準備
+
+| 觀察 | 對 Kestrel 的意義 |
+| --- | --- |
+| Basalt 的 `tools/convert/checkpoint_mistral5.py` 與 `src/models/mistral5/pack.cpp` 分別提供來源轉換與讀取內部 pack 的參照。模型文件記載原生 MXFP4 experts 可保持位元內容重排，但部分 BF16 投影另轉 MXFP8。`src/models/mistral5/prompt.cpp` 也把 host experts 提前分層搬入 GPU staging。 | 離線排列與執行時傳輸是不同變因。保留來源算術再比較重排效益，另外以相同資料排列測 staging，才能定位收益。 |
+| Hyperflare `docs/model-preparation.md` 與 `heliopause/src/export/weight_reuse.rs` 顯示 runtime core 將權重、初始狀態、編譯 GPU 產物及 graph 分開，並依 TP size 產生。相容重匯出可重用已準備的 payload、略過讀數值權重並用 hardlink，載入、準備與 graph capture 仍會執行。 | 先驗按 rank 預分片能省多少掃描、讀取和複製。完整 graph 封裝會增加建置成本與相容性綁定，等分段數據顯示有需要再評估。 |
+
+目前查閱的收據沒有同權重、同設備、同編碼的原生直讀和 pack 冷暖啟動對照。程式碼能說明省略的工序，實際改善仍待量測。
