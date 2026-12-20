@@ -17,7 +17,8 @@
 1. **權重與模型描述**。讀設定、權重索引、tokenizer、模板與版本清單，解析每個 tensor 的格式、尺度、形狀、軸序和分片。完整檢查後才分配 GPU 資源。轉換產物帶輸入 revision、工具與輸出雜湊。
 2. **模型與運算**。模型各自描述 forward。格式解碼、GEMM、attention 和 sampling 共用可驗證的介面。第一條可判讀路徑使用 BF16 參考、小 fixture、固定 token，然後接入實際格式的通用及特化路徑。明確記錄每個算子的權重、activation、累加精度及回退路徑，模型 pack 遇到未支援格式時回傳錯誤。
 3. **執行與狀態**。先完成單請求 prefill、decode 及重置，再加入多槽、KV/模型狀態預算與取消。SM120 需要分開量測 GPU 駐留、host RAM、傳輸和工作區。優先維持單卡可測。
-4. **TP2**。模型提供各 tensor 與狀態的 replication 或 sharding 規則。以一 rank 一 GPU 驗證兩台 SM121 的 NCCL 初始化、rank 佈局、collective 順序、逾時與雙 rank 清理。先比對簡化 fixture 的單卡與 TP2 結果，再接 DeepSeek。見 [NCCL Communicators](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html)。
+4. **Vision（P0 第一批，SM120）**。先建立可回歸的文字生成基線，再由 C++ 前處理產生逐圖網格與序列位置，原生 CUDA Vision Encoder 和投影提供對應的 embedding。圖文共用文字 prefill、KV Cache、MTP 與排程。Dynamic Vision 的載入、暫存與釋放都受同一份顯存預算約束。見[資料契約與生命週期](vision.md)及[驗收計畫](validation-plan.md)。
+5. **TP2**。模型提供各 tensor 與狀態的 replication 或 sharding 規則。以一 rank 一 GPU 驗證兩台 SM121 的 NCCL 初始化、rank 佈局、collective 順序、逾時與雙 rank 清理。先比對簡化 fixture 的單卡與 TP2 結果，再接 DeepSeek。見 [NCCL Communicators](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html)。
 
 第一批讓 NemoChonk Nano 95B 直接讀取 Mistral 官方 checkpoint。載入器依參數、索引與 tensor header 解析各組編碼，保留 packed values、scale 與未量化 tensor 的數值。來源含 block-scaled FP8 的部分採用該模型所需的原生運算或驗證過的解碼運算。大型 EXL3 模型另以固定版本的既有 checkpoint 驗證載入與 TP2。BF16 參考及必要混合精度隨第一批交付，完整 BF16、NVFP4 權重支援列第二批。
 
