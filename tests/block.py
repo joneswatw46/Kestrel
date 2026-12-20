@@ -8,8 +8,8 @@ from prefix import tensors, reference, rms, sigmoid, unpack
 from experts import index, load, matrix
 
 
-def run(exe, checkpoint):
-    command = [exe, "--block", checkpoint]
+def run(exe, checkpoint, fp8=False):
+    command = [exe, "--shared-fp8" if fp8 else "--block", checkpoint]
     for args in [[], ["-1"], ["262144"], ["1a"], ["reset", "1"], ["1", "reset"], ["1"]*2049]:
         bad = subprocess.run(command + args, capture_output=True)
         if bad.returncode != 1 or bad.stdout:
@@ -20,25 +20,32 @@ def run(exe, checkpoint):
         if args:
             args.append("reset")
         args.extend(map(str, seq))
-    rows = np.frombuffer(subprocess.check_output(command + args), "<f4").reshape(-1, 8, 3, 3072)
-    if len(rows) != 19 or rows[:7].tobytes() != rows[-7:].tobytes():
+    trace = np.frombuffer(subprocess.check_output(command + args), "<f4").reshape(-1, 24 + int(fp8), 3072)
+    if len(trace) != 19 or trace[:7].tobytes() != trace[-7:].tobytes():
         raise ValueError("block reset mismatch")
+    rows = np.concatenate((trace[:, :21], trace[:, -3:]), axis=1).reshape(-1, 8, 3, 3072)
     root = Path(checkpoint)
     w, data = tensors(root), index(root)
     def bf(name):
         return unpack(load(data, "layers.5." + name))
     down, up = bf("routed_expert_down_proj.weight"), bf("routed_expert_up_proj.weight")
     norm = bf("routed_expert_norm.weight")
-    shared_up, shared_down = bf("shared_experts.w1.weight"), bf("shared_experts.w2.weight")
+    if fp8:
+        from shared_fp8 import projections
+        project, _, quant = projections(data)
+    else:
+        shared_up, shared_down = bf("shared_experts.w1.weight"), bf("shared_experts.w2.weight")
     sh_read, sh_norm = sigmoid(bf("ffn_connection.reader.read_logit")), bf("ffn_norm.weight")
     retain = 1 - .1 * sigmoid(-bf("ffn_connection.writer.discount.retention_logit"))
     write = 2 * sigmoid(bf("ffn_connection.writer.write_logit"))
     read, pre = sigmoid(w["layers.5.shortcut_moe_reader.read_logit"]), w["layers.5.shortcut_moe_pre_norm.weight"]
     def shared(state):
+        if fp8:
+            return project(state, quant)
         x = rms(sh_read @ state) * sh_norm
         z = np.maximum(16 * np.tanh((shared_up @ x) / 16), 0)**2
         return shared_down @ z
-    pos, max_error, controls = 0, 0., [0, 0]
+    pos, max_error, shared_error, controls = 0, 0., 0., [0, 0]
     for seq in sequences:
         states = np.stack(list(reference(w, seq, 6))).reshape(len(seq), 7, 3, 3072)
         for state in states:
@@ -54,6 +61,10 @@ def run(exe, checkpoint):
                 out.append(matrix(data, p+"w2.weight") @ z)
             routed = up @ (rms(weights @ np.stack(out)) * norm)
             sh = shared(state[6])
+            if fp8:
+                np.testing.assert_allclose(trace[pos, 21], sh, atol=2e-4, rtol=2e-4,
+                                           err_msg=f"shared at position {pos}")
+                shared_error = max(shared_error, float(np.max(np.abs(trace[pos, 21] - sh))))
             expected = retain[:, None] * state[6] + write[:, None] * (sh + routed)
             np.testing.assert_allclose(rows[pos, :7], state, atol=2e-4, rtol=2e-4)
             np.testing.assert_allclose(rows[pos, 7], expected, atol=2e-4, rtol=2e-4)
@@ -68,11 +79,14 @@ def run(exe, checkpoint):
     if not all(controls):
         raise ValueError("insensitive block controls")
     print(f"PASS block tokens={pos} values={pos*8*3*3072} reset=exact negative=7 controls={controls} max_abs={max_error:.9g}")
+    if fp8:
+        print(f"PASS shared FP8 values={pos*3072} max_abs={shared_error:.9g}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("exe")
     parser.add_argument("checkpoint")
+    parser.add_argument("--shared-fp8", action="store_true")
     options = parser.parse_args()
-    run(options.exe, options.checkpoint)
+    run(options.exe, options.checkpoint, options.shared_fp8)

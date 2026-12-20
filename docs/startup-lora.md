@@ -2,7 +2,7 @@
 
 ## 1. 可以重播的原型
 
-目前只支援 Linux 獨立顯存 SM120，使用官方 NemoChonk Nano 95B 固定版本，輸出 token 經第 0 至 4 層的 FP32 軌跡。原有命令和精度不變。新選項限一般前綴模式，不能與 `--attention`、`--route`、`--experts` 或 `--block` 組合。
+目前只支援 Linux 獨立顯存 SM120，使用官方 NemoChonk Nano 95B 固定版本，輸出 token 經第 0 至 4 層的 FP32 軌跡。原有命令和精度不變。新選項限一般前綴模式，不能與 `--attention`、`--route`、`--experts`、`--block` 或 `--shared-fp8` 組合。
 
 依 [SM120 建置及七檔 SHA-256 檢查](sm120.md)準備可信任、不可變的本機快照，另需 NumPy 作參考。新選項再核對 params 和索引摘要，無法取代完整來源驗證。以私有目錄儲存設定檔，stdout 是二進位輸出，診斷走 stderr。
 
