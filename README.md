@@ -28,3 +28,5 @@ ctest --test-dir build/release --output-on-failure
 ```
 
 CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原生載入驗證](docs/native-loader.md)。
+
+[T-37 CPU 載入對照](docs/load-comparison.md)比較原生直讀、指定張量的索引快取與 MXFP4 尺度預排。選讀快取縮短了本機片段載入，尺度預排未見穩定增益。實驗工具預設關閉，`kestrel-inspect` 仍從原檔讀取。

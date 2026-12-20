@@ -46,7 +46,7 @@ def sample(args, cache_name, digest, remote=None, byte_range=None):
     return data
 
 
-def verify(args, root):
+def prepare(args, root, ranges=RANGES):
     params = sample(args, "params.json", "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297")
     index = sample(args, INDEX, "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c")
     (root / "params.json").write_bytes(params)
@@ -72,11 +72,16 @@ def verify(args, root):
             out.write(header)
             out.truncate(size)
             if i == 1:
-                for a, b, sha in RANGES:
+                for a, b, sha in ranges:
                     data = sample(args, f"{a}-{b}.bin", sha, shard, f"{a}-{b}")
                     out.seek(a)
                     out.write(data)
                     samples[a] = data
+    return locations, expected, samples
+
+
+def verify(args, root):
+    locations, expected, samples = prepare(args, root)
 
     def run(*command):
         return subprocess.check_output([args.exe, root, *command])

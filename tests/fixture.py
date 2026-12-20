@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 
-EXE, SUITE = sys.argv[1:]
 W = "layers.0.experts.7.w2.weight"
 S = W + "_scale"
 P = "layers.1.attention.wq.weight"
@@ -124,10 +123,7 @@ def read(root):
     run(root, "raw", "missing", error="unknown tensor")
 
 
-if SUITE == "read":
-    with tempfile.TemporaryDirectory() as directory:
-        read(Path(directory))
-elif SUITE == "failures":
+def failures():
     cases = {
         "config": "unsupported quantization", "missing scale": "missing scale",
         "missing qscale": "missing scale", "orphan": "orphan scale",
@@ -146,5 +142,14 @@ elif SUITE == "failures":
             write(root, fault)
             run(root, "list", error=expected)
     print(len(cases), "malformed inputs rejected")
-else:
-    raise ValueError(SUITE)
+
+
+if __name__ == "__main__":
+    EXE, SUITE = sys.argv[1:]
+    if SUITE == "read":
+        with tempfile.TemporaryDirectory() as directory:
+            read(Path(directory))
+    elif SUITE == "failures":
+        failures()
+    else:
+        raise ValueError(SUITE)

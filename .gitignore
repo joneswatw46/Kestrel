@@ -3,3 +3,5 @@
 *.safetensors
 *.safetensors.header
 __pycache__/
+*.kplan
+*.kplan.tmp.*
