@@ -41,3 +41,20 @@ python -B tests/text_cancel.py build/gpu/kestrel-prefix "$CHECKPOINT"
 python -B tests/text_logits.py build/gpu/kestrel-prefix "$CHECKPOINT"
 python -B tests/text_recovery.py build/gpu/kestrel-prefix "$CHECKPOINT"
 ```
+
+## 2026-12-21 復原結果
+
+修正版在 A 的首個生成 ID 後限制子程序開檔。下列兩組各跑有、無逐步追蹤兩種模式。恢復額度後才傳送 `resume`，兩組均在同一程序依序取得 B 的 `1323 1266 1468 1080` 及 A 的 `13125 1046 3339 1460`。
+
+| 首個 ID 後的動作 | 恢復前收到的標記 | 跳過的工作 | 恢復後比對 |
+| --- | --- | --- | --- |
+| next | error EMFILE | A 的剩餘生成 | 21 位置逐位相同 |
+| cancel | cancelled、error EMFILE | 第一筆 B 的 prefill | 21 位置逐位相同 |
+
+另對第二組交替開關追蹤共八輪。八輪輸出與終止標記全過，四份追蹤各 86,016,000 bytes，與三段獨立程序輸出的串接結果逐位相同。最後一筆單獨取消正常退出，沒有後續提示的 EMFILE 及拿 `next` 代替 `resume` 均以錯誤退出。
+
+本次將開檔軟上限降至 0，修正版可在進入 GPU 前檢出。未模擬額度檢查通過後才發生的競爭，也未驗收全系統 ENFILE、GPU 顯存不足或每次 CUDA 失敗後的復原。若裝置本身已經回報錯誤，程序仍會退出。
+
+原 53 位置逐層、重置與 13,893,632 個 logits 通過，第一名 53/53，最大絕對差 9.49317549e-7。取消重播 35 位置、SIGTERM 後重啟九位置、八個截斷點和 20 種舊模式回歸通過。合成 FP8 極值在 NumPy 乘法與轉型仍有兩則溢位警告，位元比對通過。Linux CTest 6/6、本機 4/4。63 份輸入與官方七份檔案均核對摘要。
+
+四鎖收據 `basalt-6cvwav3e` 為 0/0，執行檔 SHA-256 為 `7e5b80839ad24e995f7917ba17a76d57c29e087910051598bf980be5d6290543`，報告 SHA-256 為 `fab59a80b444897de1f0c6072940ca57a1efbae887ad6a7b710f49448c316fca`。原反例及兩次失敗的報告均保留，四次 scratch 皆由遠端入口清理。
