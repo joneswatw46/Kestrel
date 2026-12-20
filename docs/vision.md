@@ -1,6 +1,6 @@
 # P0 第一批 · Nano 95B Vision 架構
 
-本設計適用於 RTX PRO 5000 單卡及[固定版官方 checkpoint](native-loader.md)。[單路短文字基線](text-baseline.md)已通過 TASK-005。TASK-006 已核對單圖尺寸、控制符、相鄰圖序與解碼後的像素。壓縮圖解碼、圖文推論及[後續驗收](validation-plan.md)仍待完成。
+本設計適用於 RTX PRO 5000 單卡及[固定版官方 checkpoint](native-loader.md)。[單路短文字基線](text-baseline.md)已通過 TASK-005。TASK-006 已核對單圖尺寸、控制符、相鄰圖序、PNG 解碼與像素。圖文推論及[後續驗收](validation-plan.md)仍待完成。
 
 ## 1. 圖片如何進入文字模型
 
@@ -97,7 +97,23 @@
 - RGB 加入相同顏色的 tRNS 透明鍵後保留原色。索引色加 tRNS 透明值 0 與 RGBA 的 alpha 0 都得到白色。對所有格式強制展開透明鍵會與這個固定版本的 RGB 路徑分歧。
 - 截斷 IDAT 及破壞檔頭均失敗，之後原圖可重播。刪除 IEND 或只改壞 IDAT 的 CRC，處理器卻仍產生原色結果。原生解碼入口須另外核對完整性，不能直接以能否取得像素作為破圖判定。
 
-以上只驗證固定參考的行為，Kestrel 尚未接收壓縮圖。
+再固定標頭、CRC 與 IEND，改變解壓長度和尾碼。`basalt-k6itsmyz` 0/0，29×28 RGB 每列含一個過濾標記，預期共 2,464 bytes。官方拒絕少一個位元組與錯誤尾碼，卻接受多一個位元組、多一列和缺尾碼。分段 IDAT 和最後的原圖重送皆成功。
+
+### 有界 PNG 解碼與圖文模板
+
+開啟 `-DKESTREL_PNG=ON` 需要 zlib 開發檔。預設關閉。CPU 版可執行 `ctest --test-dir build/release -R image-png --output-on-failure`。另在上述 Tekken 建置開啟此選項，比對解碼前、後兩個入口。
+
+```sh
+"$ORACLE_PYTHON" -B tests/image_prompt.py build/gpu/kestrel-prompt-test "$CHECKPOINT" --png
+```
+
+`decode_png_batch` 接收不可變的位元組檢視，逐筆扣整批檔案長度、解碼後長度和目標 CHW 長度，連同張數在任何像素配置前檢查。預算由呼叫端指定，另需計入輸入本身、每圖表頭、zlib 狀態和分詞暫存。`bench::encode_png_prompt` 將解碼結果交給原來的佔位及 token 預算檢查，通過後才正規化。任一圖片出錯便整筆拋出例外，不發布部分結果。SHA-256 仍取解碼後、合成白底前的位元組。
+
+支援非交錯 RGB8 與 RGBA8，不接受 PLTE、索引色、灰階、16 位元、動畫或其他檔案格式。依固定參考保留 RGB 透明鍵的原色及 eXIf 原方向。其他輔助資料只驗外框和 CRC，不解壓或解釋其內容。[PNG 濾波](https://www.w3.org/TR/png-3/#9Filters)在輸出緩衝區逐列還原。IDAT 可切在任意位元組，但必須連續。用 [zlib inflate](https://zlib.net/manual.html) 驗證唯一串流結束與精確輸出長度，最後一列後用一個位元組偵測額外輸出。拒絕尾隨壓縮資料、缺尾碼和缺 IEND。
+
+借用 Basalt 移植案例中固定模板、逐段核對的做法，搭配 TensorFold 的部分初始化失敗後重試，以及 Hyperflare 區分資源錯誤與輸入錯誤的經驗。第一張圖的壓縮串流損壞且第二張宣告極大尺寸時，應先回報整批超限。若先解壓第一張會回報輸入錯誤。另一組保留第二張破損，核對同程序重送合法雙圖時的完整像素。
+
+2026-12-21，`basalt-elwm6tx8` 0/0。離線 131 批，含 50 例逐位元組拆分 IDAT、34 例第二圖損壞，四項解碼預算恰好與少一單位。固定參考的 PNG 路徑共 22 組、35 張、3,833 個 ID、3,288 個影像位置。來源摘要、控制符、位置吻合，像素最大絕對差 2.29477882e-6，最大相對差 0.00618919265（分母下限 1e-8）。以絕對差 1e-5 判定。六種失敗後可重試。原 16 組圖文、70 張像素、23 組網格與 96 文字位置完整重置逐位回歸均通過。沒有新增送入文字模型的序列。本機預設 CTest 6/6、啟用 PNG 7/7，Linux 9/9。85 份輸入與五類證據吻合。報告 SHA-256 為 `02ccef8bb620d5bb512fca8b3e62abb705d2130ec072764f29318d6f6ab5e008`。
 
 ## 2. 共用 prefill、KV Cache 與 MTP
 

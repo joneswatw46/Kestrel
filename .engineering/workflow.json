@@ -291,8 +291,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:12:49+00:00",
-    "checked_revision": 574,
+    "checked_at": "2026-12-20T23:23:46+00:00",
+    "checked_revision": 579,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -919,6 +919,16 @@
       "summary": "16 組、25 張圖、3,422 ID 及 3,073 位置吻合，逐圖像素差至多 2.29477882e-6，17 個錯誤拒絕後可重試。官方參考接受缺 IEND 及錯誤 IDAT CRC，不能代替完整性檢查。有界壓縮檔解碼及超限復原待實作，AC-014 未整體執行。",
       "title": "TASK-006 單輪圖文展開、佔位失配拒絕及壓縮檔反例",
       "updated_revision": 571
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 576,
+      "id": "EVD-051",
+      "method": "basalt-elwm6tx8 0/0，85 份輸入與五類證據相符。CTest 本機預設 6/6、PNG 7/7、Linux 9/9。tests/image_prompt.py --png 與固定處理器對照，舊 96 位置及重置逐位一致。",
+      "status": "not_run",
+      "summary": "131 批含第二圖錯誤 34 例。22 組 35 張 PNG、3,833 ID、3,288 位置，最大像素差 2.295e-6。保留 basalt-k6itsmyz 的多餘列與缺尾碼反例。逐圖 patch 二維位置與佔位映射待驗。",
+      "title": "TASK-006 有界 RGB8／RGBA8 PNG 與同程序重試",
+      "updated_revision": 576
     }
   ],
   "findings": [],
@@ -6585,6 +6595,57 @@
       "operation": "activity.update",
       "revision": 574,
       "summary": "更新 ACT-013"
+    },
+    {
+      "at": "2026-12-20T23:16:43+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.update",
+      "revision": 575,
+      "summary": "更新 ACT-013"
+    },
+    {
+      "at": "2026-12-20T23:23:46+00:00",
+      "changed_ids": [
+        "EVD-051"
+      ],
+      "operation": "evidence.add",
+      "revision": 576,
+      "summary": "新增 EVD-051 TASK-006 有界 RGB8／RGBA8 PNG 與同程序重試"
+    },
+    {
+      "at": "2026-12-20T23:23:46+00:00",
+      "changed_ids": [
+        "EVD-051",
+        "LINK-187",
+        "TASK-006"
+      ],
+      "operation": "link.add",
+      "revision": 577,
+      "summary": "新增 produced_by：TASK-006 → EVD-051"
+    },
+    {
+      "at": "2026-12-20T23:23:46+00:00",
+      "changed_ids": [
+        "AC-014",
+        "EVD-051",
+        "LINK-188"
+      ],
+      "operation": "link.add",
+      "revision": 578,
+      "summary": "新增 validates：AC-014 → EVD-051"
+    },
+    {
+      "at": "2026-12-20T23:23:46+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.update",
+      "revision": 579,
+      "summary": "更新 ACT-013"
     }
   ],
   "links": [
@@ -8261,6 +8322,24 @@
       "to": "EVD-050",
       "type": "validates",
       "updated_revision": 573
+    },
+    {
+      "created_revision": 577,
+      "from": "TASK-006",
+      "id": "LINK-187",
+      "label": "",
+      "to": "EVD-051",
+      "type": "produced_by",
+      "updated_revision": 577
+    },
+    {
+      "created_revision": 578,
+      "from": "AC-014",
+      "id": "LINK-188",
+      "label": "",
+      "to": "EVD-051",
+      "type": "validates",
+      "updated_revision": 578
     }
   ],
   "phase": "implementation_validation",
@@ -8396,7 +8475,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 574,
+  "revision": 579,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -8407,10 +8486,10 @@
         "node_id": "TASK-006",
         "stage": "implementation",
         "started_at": "2026-12-20T22:49:55+00:00",
-        "state": "waiting",
-        "summary": "TASK-006 已核對單輪圖文佔位及逐圖來源，下一步為有界解碼、壞檔與超限後重試，保留 PNG 完整性和透明鍵反例。",
-        "updated_at": "2026-12-20T23:12:49+00:00",
-        "updated_revision": 574
+        "state": "running",
+        "summary": "有界 PNG 及同程序拒絕復原通過，接續核對逐圖 14×14 patch 座標至合併佔位的對應。",
+        "updated_at": "2026-12-20T23:23:46+00:00",
+        "updated_revision": 579
       }
     ],
     "primary_activity_id": "ACT-013"
@@ -8732,6 +8811,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:12:49+00:00",
+  "updated_at": "2026-12-20T23:23:46+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
