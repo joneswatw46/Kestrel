@@ -258,7 +258,7 @@
       {
         "code": "acceptance",
         "id": "AC-013",
-        "message": "最新 Evidence 為 failed"
+        "message": "最新 Evidence 為 not_run"
       },
       {
         "code": "acceptance",
@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T19:49:41+00:00",
-    "checked_revision": 488,
+    "checked_at": "2026-12-20T20:16:30+00:00",
+    "checked_revision": 495,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -789,6 +789,16 @@
       "summary": "官方convolution→GDP獨立cache/state跨token十九位置4085760值通過，對native零超界但3077727值逐位不同；原完整前綴4430/9216失敗保留，PR25草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
       "updated_revision": 487
+    },
+    {
+      "artifact": "docs/attention12.md",
+      "created_revision": 492,
+      "id": "EVD-037",
+      "method": "原四鎖 basalt-l8qetow7、basalt-kn33w8yl build/test=0/0，tests/block.py --attention12、prefix_replay.py、gdp_writer.py、gdp_cumulative.py。既有十五模式逐位相同、Linux CTest 6/6、本機 4/4。保留前一版 4430/9216 與新增 3009/3072 失敗證據、修正後各自通過。",
+      "status": "not_run",
+      "summary": "官方 SM120 短前綴 26 位置逐層及 reset 通過。MoE 以寬累加並存 FP32，保留原卷積與 GDP、原門檻。來源 12 attention 最大絕對差 1.153579e-6。完整 AC-013 生成、取消、logits、記憶體仍未執行。",
+      "title": "來源 12 attention 兩組 FP8 中點反例修正與未見序列驗證",
+      "updated_revision": 492
     }
   ],
   "findings": [],
@@ -5589,6 +5599,77 @@
       "operation": "activity.update",
       "revision": 488,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:02:19+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 489,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:07:17+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 490,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:12:35+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 491,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:16:29+00:00",
+      "changed_ids": [
+        "EVD-037"
+      ],
+      "operation": "evidence.add",
+      "revision": 492,
+      "summary": "新增 EVD-037 來源 12 attention 兩組 FP8 中點反例修正與未見序列驗證"
+    },
+    {
+      "at": "2026-12-20T20:16:30+00:00",
+      "changed_ids": [
+        "EVD-037",
+        "LINK-159",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 493,
+      "summary": "新增 produced_by：TASK-005 → EVD-037"
+    },
+    {
+      "at": "2026-12-20T20:16:30+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-037",
+        "LINK-160"
+      ],
+      "operation": "link.add",
+      "revision": 494,
+      "summary": "新增 validates：AC-013 → EVD-037"
+    },
+    {
+      "at": "2026-12-20T20:16:30+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 495,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7013,6 +7094,24 @@
       "to": "EVD-036",
       "type": "validates",
       "updated_revision": 446
+    },
+    {
+      "created_revision": 493,
+      "from": "TASK-005",
+      "id": "LINK-159",
+      "label": "",
+      "to": "EVD-037",
+      "type": "produced_by",
+      "updated_revision": 493
+    },
+    {
+      "created_revision": 494,
+      "from": "AC-013",
+      "id": "LINK-160",
+      "label": "",
+      "to": "EVD-037",
+      "type": "validates",
+      "updated_revision": 494
     }
   ],
   "phase": "implementation_validation",
@@ -7148,7 +7247,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 488,
+  "revision": 495,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7157,12 +7256,12 @@
         "created_revision": 255,
         "id": "ACT-009",
         "node_id": "TASK-005",
-        "stage": "rework",
+        "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "waiting",
-        "summary": "官方convolution→GDP自持狀態4085760值通過；清空state13/15可辨，其餘低於門檻。下一段納入gate norm/output/residual定位首個跨層偏離；原完整前綴失敗保留，PR25草稿。",
-        "updated_at": "2026-12-20T19:49:41+00:00",
-        "updated_revision": 488
+        "state": "running",
+        "summary": "來源 12 attention 短前綴 26 位置及十五模式回歸通過，核對 PR #25 後接 stage 13 的來源 12 MoE。完整生成待驗。",
+        "updated_at": "2026-12-20T20:16:30+00:00",
+        "updated_revision": 495
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7484,6 +7583,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T19:49:41+00:00",
+  "updated_at": "2026-12-20T20:16:30+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

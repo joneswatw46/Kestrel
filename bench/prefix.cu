@@ -87,9 +87,10 @@ struct Router {
         check(cudaMemcpy(bias.ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
     }
 
+    template<class Acc = float>
     void trace(const float* residual, float* x, bool report = true) {
-        read_mix<<<1, 128>>>(residual, reader, norm, x);
-        project<<<experts, 128>>>(gate, x, width, logits.data());
+        read_mix<Acc><<<1, 128>>>(residual, reader, norm, x);
+        project<Acc><<<experts, 128>>>(gate, x, width, logits.data());
         check(cudaGetLastError());
         float row[experts];
         check(cudaMemcpy(row, logits.ptr, sizeof(row), cudaMemcpyDeviceToHost));
@@ -132,6 +133,7 @@ struct Experts {
         if (reporting) std::cout.write(reinterpret_cast<const char*>(row.data()), count * sizeof(float));
     }
 
+    template<class Acc>
     void matrix(const std::string& name, int rows, int cols, const float* x, float* y) {
         auto load = [&](const std::string& n, int c) {
             const auto& t = source.at(n);
@@ -144,15 +146,16 @@ struct Experts {
         };
         auto packed = load(name, cols / 2);
         auto scale = load(name + "_scale", cols / 32);
-        expert_project<<<rows, 128>>>(reinterpret_cast<const uint8_t*>(packed->ptr),
+        expert_project<Acc><<<rows, 128>>>(reinterpret_cast<const uint8_t*>(packed->ptr),
                                      reinterpret_cast<const uint8_t*>(scale->ptr), x, cols, y);
         check(cudaGetLastError());
         // The matrix is local to this call; finish its consumer before release.
         check(cudaDeviceSynchronize());
     }
 
+    template<class Acc = float>
     void trace(Router& router, const float* x) {
-        project<<<latent, 128>>>(down, x, width, input.data());
+        project<Acc><<<latent, 128>>>(down, x, width, input.data());
         trace(input.data(), latent);
         Routing pick{};
         check(cudaMemcpy(&pick, router.result.ptr, sizeof(pick), cudaMemcpyDeviceToHost));
@@ -160,18 +163,18 @@ struct Experts {
             if (pick.ids[j] < 0 || pick.ids[j] >= experts)
                 throw std::runtime_error("invalid expert ID");
             const auto p = prefix + "experts." + std::to_string(pick.ids[j]) + ".";
-            matrix(p + "w1.weight", expert_hidden, latent, input.data(), hidden_rows.data());
+            matrix<Acc>(p + "w1.weight", expert_hidden, latent, input.data(), hidden_rows.data());
             trace(hidden_rows.data(), expert_hidden);
             expert_activation<<<expert_hidden / 128, 128>>>(hidden_rows.data());
             trace(hidden_rows.data(), expert_hidden);
-            matrix(p + "w2.weight", latent, expert_hidden, hidden_rows.data(), outputs.data() + j * latent);
+            matrix<Acc>(p + "w2.weight", latent, expert_hidden, hidden_rows.data(), outputs.data() + j * latent);
             trace(outputs.data() + j * latent, latent);
         }
-        expert_combine<<<1, 128>>>(outputs.data(), reinterpret_cast<Routing*>(router.result.ptr),
-                                   norm, merged.data(), normalized.data());
+        expert_combine<Acc><<<1, 128>>>(outputs.data(), reinterpret_cast<Routing*>(router.result.ptr),
+                                        norm, merged.data(), normalized.data());
         trace(merged.data(), latent);
         trace(normalized.data(), latent);
-        project<<<width, 128>>>(up, normalized.data(), latent, result.data());
+        project<Acc><<<width, 128>>>(up, normalized.data(), latent, result.data());
         check(cudaGetLastError());
         trace(result.data(), width);
     }
@@ -486,6 +489,7 @@ struct Shared {
         write = w.load(p + "ffn_connection.writer.write_logit", {streams});
         retain = w.load(p + "ffn_connection.writer.discount.retention_logit", {streams});
     }
+    template<class Acc>
     static void apply(Weight w, Floats* scale, float* input, int cols, int rows, float* output) {
         if (!scale) {
             project<<<rows, 128>>>(w, input, cols, output);
@@ -493,14 +497,15 @@ struct Shared {
         }
         // Each thread owns its entire group, so the scratch input can be reused in place.
         dynamic_round<<<(cols / 32 + 127) / 128, 128>>>(input, nullptr, input, cols / 32);
-        scaled_project<><<<rows, 128>>>(w, scale->data(), input, cols, output);
+        scaled_project<Acc><<<rows, 128>>>(w, scale->data(), input, cols, output);
     }
+    template<class Acc>
     void step(Session& s, Experts& routed) {
         if (up_scale) read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
         else read_mix<<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
-        apply(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
+        apply<Acc>(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
         expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
-        apply(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
+        apply<Acc>(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
         if (down_scale) {
             float row[width];
             check(cudaMemcpy(row, s.update.ptr, sizeof(row), cudaMemcpyDeviceToHost));
@@ -509,7 +514,7 @@ struct Shared {
             std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
         }
         add_routed<<<width / 128, 128>>>(s.update.data(), routed.result.data());
-        write_mix<<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
+        write_mix<Acc><<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
         check(cudaGetLastError());
     }
 };
@@ -609,6 +614,20 @@ int main(int argc, char** argv) try {
     if (third_moe) third_moe->reporting = false;
     if (next_moe) next_moe->reporting = false;
     if (with_block) moe->reporting = false;
+    // Match the wide prefix's projection accumulators at the MoE boundaries.
+    auto run_routed = [&](Router& r, Experts& e) {
+        if (attention12) {
+            r.trace<double>(s.residual.data(), s.input.data(), false);
+            e.trace<double>(r, s.input.data());
+        } else {
+            r.trace(s.residual.data(), s.input.data(), false);
+            e.trace(r, s.input.data());
+        }
+    };
+    auto run_shared = [&](Shared& ffn, Experts& e) {
+        if (attention12) ffn.step<double>(s, e);
+        else ffn.step<float>(s, e);
+    };
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     for (int token : tokens) {
@@ -621,34 +640,31 @@ int main(int argc, char** argv) try {
         if (!router || with_block) s.trace();
         for (int i = 0; i < depth; ++i) {
             if (with_block && i == 5) {
-                router->trace(s.residual.data(), s.input.data(), false);
-                moe->trace(*router, s.input.data());
+                run_routed(*router, *moe);
             }
             s.step(layers[i], i);
             if (!router || with_block) s.trace();
         }
         if (with_block) {
-            shared->step(s, *moe);
+            run_shared(*shared, *moe);
             s.trace();
             if (next_delta) {
                 if (next_router) {
-                    next_router->trace(s.residual.data(), s.input.data(), false);
-                    next_moe->trace(*next_router, s.input.data());
+                    run_routed(*next_router, *next_moe);
                 }
                 s.step(*next_delta, 7); // fourth independent DeltaProduct state
                 s.trace();
                 if (next_shared) {
-                    next_shared->step(s, *next_moe);
+                    run_shared(*next_shared, *next_moe);
                     s.trace();
                     if (third_delta) {
                         if (third_router) {
-                            third_router->trace(s.residual.data(), s.input.data(), false);
-                            third_moe->trace(*third_router, s.input.data());
+                            run_routed(*third_router, *third_moe);
                         }
                         s.step(*third_delta, 9); // source 9 maps to DeltaProduct slot 4
                         s.trace();
                         if (third_shared) {
-                            third_shared->step(s, *third_moe);
+                            run_shared(*third_shared, *third_moe);
                             s.trace();
                             if (fourth_delta) {
                                 s.step(*fourth_delta, 11); // slot 5; no FFN follows this mixer

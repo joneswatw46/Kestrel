@@ -1,5 +1,53 @@
 # 第 12 組 attention 與 FP8 邊界調查
 
+## SM120 候選結果
+
+2026-12-21，`--attention12` 已通過原本第 4 個 token 的完整前綴對照與後來在來源 9 出現的反例。此 CLI 自官方 checkpoint 直讀，為來源 5 和 12 分配獨立的短因果 KV，並於 reset 重置兩組游標與六個 DeltaProduct 槽。每個 token 輸出 45 列、每列 3,072 個 FP32 值，最後三列為來源 12 attention 寫回。尚未接入同組 MoE、後續層、logits 或整模生成。以下各次失敗是修正前的紀錄。
+
+1. 原始算術和只提高三組 MoE 殘差寫回精度均失敗。加入投影寬累加後通過舊題，新增序列仍失敗。加寬 GDP 使舊題再度失敗，撤回該實驗。採用的數值驗證路徑保留原 FP32 卷積、GDP、gate norm、top-k 比較和中間儲存，將 MoE shortcut reader、投影、專家加權合併、RMS 累加與殘差寫回統一採 FP64 計算，沿用原量化值與尺度。尚未單獨證明每個改動都是必要條件。
+2. RTX PRO 5000 72 GB、300 W、CUDA 13.2 Release、SM120，原四鎖 `basalt-l8qetow7` build/test=0/0。原三段 12 位置在來源 12 共 110,592 值，最大絕對差 8.58041046e-7。四種負例各可辨 12、12、9、9 次，七組不合法輸入遭拒。追加兩段 10 位置最大差 1.15357836e-6。逐層、shared、reset 與原 15 模式各 10 位置逐位回歸通過。Linux CTest 6/6、本機 4/4。報告 SHA-256 `8f10b15cd0de7f2f391355193a39e61137c22adee90f4b329015ce9519ec2e1c`，執行檔 `4ba9323752788448e8a181344fbe7ad4b8a822deea583e3db6c1d70fc4b4acde`。
+3. 驗收從 embedding 起算，容許值仍為 `atol=rtol=2e-4`。重播命令見下。另以擷取輸入驗第 12 組本身，最大差 4.74785276e-7。局部及分段替換只作定位。不同實作在中點附近即使通過逐層誤差檢查，仍可能選到相鄰的 FP8 值。修正後必須同時驗原失敗、鄰近與新序列，並保存捨入座標與跨層結果。上述精度僅供短前綴驗證，未證明官方 backend、整模精度或效能。
+
+```sh
+export OPENBLAS_NUM_THREADS=4
+python -B tests/block.py build/gpu/kestrel-prefix "$CHECKPOINT" --attention12
+python -B tests/prefix_replay.py build/gpu/kestrel-prefix "$CHECKPOINT"
+python -B tests/attention12_cuda.py build/gpu/kestrel-prefix "$CHECKPOINT"
+```
+
+同一執行檔在 `basalt-kn33w8yl` build/test=0/0，再以未參與定位的序列 `4096 2047 65535 2047` 執行 `prefix_replay.make_replay` 的 `check=True` 路徑，重置逐位一致，來源 12 最大差 9.50230153e-7。合計 26 個位置，不含 reset 重播。原官方 GDP 累積與延伸 writer 對照亦通過，錯誤 digest 拒絕。報告 SHA-256 `0d067e6bb97a0827ccf11eeba5a53474d08605f7fea18f60dd792b7f3557c4fc`。本段八次隔離執行都留存五類證據、manifest 和清理收據，scratch 已移除。最後無運算程序或四鎖持有者，17 MiB、40°C，Basalt inactive/disabled/Restart=no。下一段為 stage 13，使用來源 12 的 MoE，保留 attention 前的 routed shortcut 和寫回後的 shared reader。
+
+## 從 embedding 到來源 12 的分段重播
+
+本段沿用 TASK-005、DES-005、原始 CUDA 執行檔與獨立完整前綴判定。前一實驗仍依賴擷取的投影，這次從官方 embedding 獨立計算 reader、QKV、gate 與 decay/beta，由已固定的官方 convolution、GDP 各自持有歷史，再計算每頭 gate norm、output 與三路殘差。矩陣使用 CPU FP64 累加及 FP32 儲存，狀態由原 FP32 Triton 路徑更新，這是用來定位的混合實驗，尚未核實整模 backend。保留既有三段與 reset，另測新序列。核對各邊界與原生擷取，分別用漏 gate 和漏殘差作反例，非有限值、reset 不一致或第一 mixer 超過原 2e-4 混合門檻都須失敗。
+
+設計自審採用第二個獨立對照。針對原失敗前四個 token，固定後段 CPU 參考，依序改用某一階段以前的原生殘差，完整重播之後的歷史和同層 MoE shortcut。若只替換第一個 mixer 已能重現兩個 FP8 差異，支持早期殘差在此測例足以改變捨入。若不能，逐段記錄兩處座標各自的轉變，檢查結果是否單調，不將任何單次符合當成根因。零替換必須重現原失敗，最後一段應等於擷取輸入對照。此法借用 Basalt 的算子與狀態分離、TensorFold 的完整內容比對、Hyperflare 的有界讀取。所有替換只用於診斷，不能取代原驗收。
+
+四鎖隔離 `basalt-r16ovp5g` build/test=0/0，沿用 `ptx-0147`（SHA-256 `a7e29a13d3d934933b24d5a353c81c81b200a22c8bacca3954eea53c981beb22`），報告 `9bd0318bf6f96b3a4339ccff4eb3c5841fc125d92092b308b95dce84fad3172e`。十九位置既有 GDP 累積報告與前次 JSON 完全相同。新測另加 `91 17 91 4095`，共 23 位置含七位置重播。九個邊界共 5,372,064 值對原生皆符合原門檻，reader、QKV、gate、decay/beta 投影逐位一致。gate norm、output、writer 最大絕對差分別為 2.861023e-6、7.152558e-7、4.470349e-8。writer 的 211,968 值中有 87,685 值逐位不同，下一個 dense reader 做 FP8 捨入後零差異。漏 gate 和漏殘差的 CPU 反例在 20/23、12/23 位置可辨。reset、cache、sentinel、輸入與擷取開關檢查通過。錯誤 GDP digest 如預期拒絕。五類證據與 manifest 齊備，scratch removed。
+
+在原四鎖配方中重播 `OPENBLAS_NUM_THREADS=4 FLA_USE_FAST_OPS=0 python -B tests/gdp_writer.py gdp.py fused_recurrent.py op.py causal_conv1d.py /path/to/ptx-0147/kestrel-prefix "$CHECKPOINT" --replay`。選項 `--replay` 是針對上述失敗版本的定位測試，會核對既知反例。表中每次替換前四個 token 的整段原生歷史，再以相同的獨立 CPU 後段計算來源 12。前 3 個位置都沒有超界。
+
+| 第 4 個 token 的計算起點 | 與原生 FP8 捨入不同的座標 | 來源 12 超界值／9,216 |
+| --- | --- | ---: |
+| 官方 embedding 起算、混合實驗第一 mixer 或原生至第一 mixer | 558、716 | 4,430 |
+| 原生至 dense1、delta2、dense3、delta4、attention5、moe5 任一處 | 558、716 | 4,430 |
+| 原生至 delta7、moe7 或 delta9 | 558 | 3,915 |
+| 原生至 moe9 或 delta11 | 無 | 0 |
+
+這排除「只將第一 mixer 換成原生值即足以重現兩次捨入」的假設。716 在 moe5 後重播恰落在 0.65625，delta7 後為 0.6562500596046448。558 在 delta9 後為 −0.9687500596046448，moe9 後為 −0.9687499403953552。此為前段和各自後段的共同效果，沒有證明 delta7 或 moe9 單獨有錯。定位測試通過仍重現原驗收失敗。
+
+下一個原生實驗採用既有 wide 數值驗證模式的讀寫契約。原 `Session::step` 使用寬累加 reader／writer，但 `Shared::step` 合併兩分支後一律以 FP32 計算 writer。先只對候選 `--attention12` 的三個 MoE 使用既有寬 writer，維持 FP32 儲存與原尺度捨入。若仍超界，排除只統一寫回就足夠。比較完整原序列與舊執行檔，保留獨立 oracle、門檻、負例及既有十五模式，另核對未見序列。這是 SM120 數值驗證路徑，不能推論正式 backend 精度或效能。
+
+原生 writer 單項介入 `basalt-vzm1zgjh` build/test=0/1，報告 `a9fe5325f4275bdf7753918144151fb71b80bc9fe80da187af5a1f73cc16b5b9`。Linux CTest 6/6，十五種舊模式十位置含重置逐位相同，來源 12 擷取輸入的局部參考通過。第 4 個 token 兩座標仍分歧，4,430 值超界，最大差 0.00465899。改變寫回不足以解決。下一輪固定 writer 變體，將 MoE 投影的 dot 累加套用 dense 已驗的寬累加後存 FP32，分別比較原模式、僅 writer 與共同介入。保持輸入權重格式、top-k、activation 及狀態不變，若仍失敗則不得當成修正採用。
+
+四鎖隔離 `basalt-9o_s_1u3` build/test=0/0，CUDA 13.2 Release、SM120、300 W。僅 `--attention12` 對 router gate、routed BF16 down/up、MXFP4 選中專家、shared FP8 的矩陣投影採 FP64 累加，寫回沿用上一輪寬 writer。輸出仍存 FP32，未改原權重、top-k 規則、activation、GDP state、CPU oracle 或門檻。原 12 位置來源 12 的 110,592 值通過，最大絕對差 1.14648382e-6；四類反例 12/12、12/12、9/12、9/12 可辨。獨立 KV、reset、七種無效輸入、十五模式逐位回歸及 Linux CTest 6/6 通過。第 4 個 token 兩個 FP8 差異消失，但上游最大誤差升至 9.83996407e-7，無法用這一組判斷普遍改善。執行檔 SHA-256 `558cbae794482492b39c7ee7e6b8390f39b60f1f90c3f6f9a21e45a92b7e9551`，報告 `61d450eeff1d323caa95db34c4cfee5861d02d31f15086c36e464a1d4021c4c7`。
+
+追加 `python -B tests/prefix_replay.py /path/to/kestrel-prefix "$CHECKPOINT"` 僅由官方 embedding 獨立計算，逐段核對三路殘差、三組 shared 及來源 12，另驗原生重播。四鎖 `basalt-khz3fsqr` build/test=0/1，報告 `d5c3b25c6c869c83850f7a02032eace0162dc83de92e42f3fbf0dabf04ae1665`。第一組 91、17、91、4095 通過。第二組 8123、1001、0、42、17777、1 的 shared 有 3,009/3,072 個值超界，最大差 0.09380658。舊版中點反例重播和新舊版第一 mixer 局部對照均通過。這個新反例否決「原始 12 位置通過就可推論新版跨層精度已穩定」。下一步在相同序列、相同原門檻比較兩個版本，記錄首個 shared 分歧的來源組、位置及動態 FP8 捨入。如果將原生殘差交給獨立 shared 並未消除超界，回查 shared 內部投影與 activation 的儲存邊界。
+
+新舊版同題 `basalt-s80fl19h` build/test=0/1，報告 `bdb9c2e6da6fc251a93d44ea82b55a5635b5d11e22e798321b925ad5e1b21f81`。兩者都在第 4 個 token（42）來源 9 shared 的 reader 座標 2828 跨過 0.78125，獨立 CPU 為 0.7812499403953552、原生殘差重算為 0.7812500596046448。兩版同樣有 3,009 值超界，同輸入 shared 重算則零超界。可排除只更改 shared 內部投影即能避免這個分歧。接著沿用前述 GDP 與 gate norm 局部微差證據，只對新模式的 DeltaProduct 更新、query dot 和 gate norm 使用寬累加，保留 FP32 跨 token 狀態、卷積、投影儲存與原 activation 捨入，原題及新增兩組必須同時通過。若再失敗，保留並回查最早的差異來源。
+
+寬 GDP 介入 `basalt-6s0xrx8f` build/test=0/1，報告 `205d08eb0ff3c82ac27a7d2011f160c540d04044338e37b034ff51fea029db7e`。原題座標 558 再次跨界，4,416/9,216 值超界，最大差 0.00453152。第一組新增序列也在位置 1 來源 5 shared 失敗，2,879/3,072 值超界。十五模式逐位回歸仍通過。撤回該介入，保持原先 FP32 的卷積、GDP、gate norm，改檢查 MoE 兩端與矩陣投影之間仍採 FP32 的 shortcut reader、選中專家加權和及其 RMS 累加。用同一模板參數傳遞驗證模式的累加型別，保留排名、權重、暫存、公開輸出及所有舊模式。若兩組失敗案例不能同時通過，不以其中一組的改善代替另一組。
+
 ## 官方 convolution→GDP 的獨立狀態累積
 
 本段接續同輸入 recurrence，新增 `tests/gdp_cumulative.py`。固定既有官方來源與 binary，從 native 擷取第一 mixer 的 projection 及 ab；官方 convolution cache 與 GDP state 各自從零開始、跨 token 自持，禁止每位置注入 native state。獨立 CPU FP64 參考亦從零跨 token 累積 convolution history、SiLU、normalization 與三次 Householder 更新。FP32 input/cache/state、PDL 關閉、FLA fast ops 關閉，原 atol=rtol=2e-4 不變。三段固定序列十二位置加七 token reset 重播，驗 cache shift 精確、sentinel、輸入不變及 reset 逐位；每個非首 token 的清空 GDP state 錯誤 CPU 模型須可辨。
