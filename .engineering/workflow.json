@@ -291,8 +291,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T22:55:16+00:00",
-    "checked_revision": 563,
+    "checked_at": "2026-12-20T22:56:21+00:00",
+    "checked_revision": 564,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -6453,6 +6453,16 @@
       "operation": "activity.update",
       "revision": 563,
       "summary": "更新 ACT-013"
+    },
+    {
+      "at": "2026-12-20T22:56:21+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.update",
+      "revision": 564,
+      "summary": "更新 ACT-013"
     }
   ],
   "links": [
@@ -8228,7 +8238,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 563,
+  "revision": 564,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -8239,10 +8249,10 @@
         "node_id": "TASK-006",
         "stage": "implementation",
         "started_at": "2026-12-20T22:49:55+00:00",
-        "state": "running",
-        "summary": "TASK-006 的 23 組尺寸與 7,319 個控制符均對齊，合併前核對逐位回歸。接續測試透明背景和三次插值是否產生超界或小數像素。",
-        "updated_at": "2026-12-20T22:55:16+00:00",
-        "updated_revision": 563
+        "state": "waiting",
+        "summary": "TASK-006 單圖網格、圖序與控制符已核對。官方白底合成及浮點超界反例見 docs/vision.md。待接原生像素路徑、解碼與限制，AC-014 尚未驗收。",
+        "updated_at": "2026-12-20T22:56:21+00:00",
+        "updated_revision": 564
       }
     ],
     "primary_activity_id": "ACT-013"
@@ -8564,6 +8574,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T22:55:16+00:00",
+  "updated_at": "2026-12-20T22:56:21+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
