@@ -258,7 +258,7 @@
       {
         "code": "acceptance",
         "id": "AC-013",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 failed"
       },
       {
         "code": "acceptance",
@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T16:41:45+00:00",
-    "checked_revision": 441,
+    "checked_at": "2026-12-20T16:52:41+00:00",
+    "checked_revision": 448,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -779,6 +779,16 @@
       "summary": "basalt-pgelfq82 build/test0；七位置64512值有限及reset逐位，漏權重/activation各7/7，清KV6/7，同長跨層KV污染可辨。合成三路殘差，無CUDA或共同forward，完整AC013未跑。",
       "title": "來源12短因果CPU前置及跨層KV反例，CUDA待驗",
       "updated_revision": 438
+    },
+    {
+      "artifact": "docs/attention12.md",
+      "created_revision": 443,
+      "id": "EVD-036",
+      "method": "原四鎖入口basalt-qrwtwu_r及basalt-ejxwktql build0/test1，五類證據與manifest完整、scratch removed；定位report_sha256=356e3cd4b9cd276fab6822c50a55911d520afcbbed7eb4d9759c8ef8d218a745",
+      "status": "failed",
+      "summary": "完整CPU前綴在position3重現4430/9216超標，max_abs=0.00465905；來源11殘差微差7.586e-7使來源12動態FP8有2輸入不同。擷取CUDA輸入的局部110592值通過max_abs=4.016e-7及reset，十四模式逐位、Linux6/6、本機4/4通過；完整AC013仍失敗，PR25不合併。",
+      "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
+      "updated_revision": 447
     }
   ],
   "findings": [],
@@ -5125,6 +5135,75 @@
       "operation": "activity.update",
       "revision": 441,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:47:12+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 442,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T16:50:07+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.add",
+      "revision": 443,
+      "summary": "新增 EVD-036 來源12共同CUDA前綴首次失敗，保持固定門檻"
+    },
+    {
+      "at": "2026-12-20T16:50:07+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.status",
+      "revision": 444,
+      "summary": "EVD-036：not_run → failed"
+    },
+    {
+      "at": "2026-12-20T16:50:29+00:00",
+      "changed_ids": [
+        "EVD-036",
+        "LINK-157",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 445,
+      "summary": "新增 produced_by：TASK-005 → EVD-036"
+    },
+    {
+      "at": "2026-12-20T16:50:29+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-036",
+        "LINK-158"
+      ],
+      "operation": "link.add",
+      "revision": 446,
+      "summary": "新增 validates：AC-013 → EVD-036"
+    },
+    {
+      "at": "2026-12-20T16:52:41+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 447,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T16:52:41+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 448,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6531,6 +6610,24 @@
       "to": "EVD-035",
       "type": "validates",
       "updated_revision": 440
+    },
+    {
+      "created_revision": 445,
+      "from": "TASK-005",
+      "id": "LINK-157",
+      "label": "",
+      "to": "EVD-036",
+      "type": "produced_by",
+      "updated_revision": 445
+    },
+    {
+      "created_revision": 446,
+      "from": "AC-013",
+      "id": "LINK-158",
+      "label": "",
+      "to": "EVD-036",
+      "type": "validates",
+      "updated_revision": 446
     }
   ],
   "phase": "implementation_validation",
@@ -6666,7 +6763,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 441,
+  "revision": 448,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6675,12 +6772,12 @@
         "created_revision": 255,
         "id": "ACT-009",
         "node_id": "TASK-005",
-        "stage": "implementation",
+        "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "PR21-24已合併；來源12 CPU前置與跨層KV反例通過。由本worktree接Layer類型與獨立KV、完整前綴CUDA；無遠端測試在跑，TASK005待驗。",
-        "updated_at": "2026-12-20T16:41:45+00:00",
-        "updated_revision": 441
+        "summary": "PR25候選保存：來源12局部CUDA通過、完整CPU前綴position3因2個FP8輸入分歧仍失敗；下一段定位兩座標與上游FP32/reduction契約。所有測試已退出，Basalt停止，TASK005未驗收。",
+        "updated_at": "2026-12-20T16:52:41+00:00",
+        "updated_revision": 448
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7002,6 +7099,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T16:41:45+00:00",
+  "updated_at": "2026-12-20T16:52:41+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

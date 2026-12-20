@@ -8,7 +8,8 @@ from prefix import tensors, reference, rms, sigmoid, unpack
 from experts import index, load, matrix
 
 
-def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=False, block7=False, delta9=False, block9=False, delta11=False):
+def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=False, block7=False, delta9=False, block9=False, delta11=False, attention12=False):
+    delta11 = delta11 or attention12
     block9 = block9 or delta11
     delta9 = delta9 or block9
     block7 = block7 or delta9
@@ -16,7 +17,7 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=F
     dense_prefix = dense_prefix or delta7
     full_fp8 = full_fp8 or dense_prefix
     fp8 = fp8 or full_fp8
-    command = [exe, "--delta11" if delta11 else "--block9" if block9 else "--delta9" if delta9 else "--block7" if block7 else "--delta7" if delta7 else "--prefix-fp8" if dense_prefix else "--block-fp8" if full_fp8 else "--shared-fp8" if fp8 else "--block", checkpoint]
+    command = [exe, "--attention12" if attention12 else "--delta11" if delta11 else "--block9" if block9 else "--delta9" if delta9 else "--block7" if block7 else "--delta7" if delta7 else "--prefix-fp8" if dense_prefix else "--block-fp8" if full_fp8 else "--shared-fp8" if fp8 else "--block", checkpoint]
     for args in [[], ["-1"], ["262144"], ["1a"], ["reset", "1"], ["1", "reset"], ["1"]*2049]:
         bad = subprocess.run(command + args, capture_output=True)
         if bad.returncode != 1 or bad.stdout:
@@ -27,9 +28,12 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=F
         if args:
             args.append("reset")
         args.extend(map(str, seq))
-    trace = np.frombuffer(subprocess.check_output(command + args), "<f4").reshape(-1, 24 + int(fp8) + 3*int(delta7) + 4*int(block7) + 3*int(delta9) + 4*int(block9) + 3*int(delta11), 3072)
+    trace = np.frombuffer(subprocess.check_output(command + args), "<f4").reshape(-1, 24 + int(fp8) + 3*int(delta7) + 4*int(block7) + 3*int(delta9) + 4*int(block9) + 3*int(delta11) + 3*int(attention12), 3072)
     if len(trace) != 19 or trace[:7].tobytes() != trace[-7:].tobytes():
         raise ValueError("block reset mismatch")
+    if attention12:
+        attention12_trace = trace[:, -3:]
+        trace = trace[:, :-3]
     if delta11:
         delta11_trace = trace[:, -3:]
         trace = trace[:, :-3]
@@ -47,6 +51,10 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=F
         trace = trace[:, :-3]
     rows = np.concatenate((trace[:, :21], trace[:, -3:]), axis=1).reshape(-1, 8, 3, 3072)
     root = Path(checkpoint)
+    if attention12:
+        from attention12_ref import Attention12
+        att12, att5 = Attention12(root), Attention12(root, 5)
+    attention12_error, attention12_controls = 0., [0, 0, 0, 0]
     w, data = tensors(root), index(root)
     if block7:
         from moe7_ref import MoE7
@@ -94,11 +102,15 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=F
         return shared_down @ z
     pos, max_error, shared_error, controls = 0, 0., 0., [0, 0]
     for seq in sequences:
+        keys12, values12, keys5, values5 = [], [], [], []
+        raw12, round12 = ([], []), ([], [])
         delta_cache = {}
         delta9_cache = {}
         delta11_cache = {}
         states = np.stack(list(reference(w, seq, 6, attention_impl, dense_impl))).reshape(len(seq), 7, 3, 3072)
         for state in states:
+            if attention12:
+                att5.step(state[5], keys5, values5)
             x = rms(read @ state[5]) * pre
             scores = sigmoid(w["layers.5.gate.weight"] @ x)
             ids = np.argsort(-(scores + w["layers.5.router_biases"]), kind="stable")[:10]
@@ -158,6 +170,24 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=F
                                 delta11_error = max(delta11_error, float(np.max(np.abs(delta11_trace[pos] - after11))))
                                 delta11_controls[0] += not np.allclose(after11, step(dw11, final9, {}), atol=2e-4, rtol=2e-4)
                                 delta11_controls[1] += not np.allclose(after11, final9, atol=2e-4, rtol=2e-4)
+                                if attention12:
+                                    from shared_fp8 import activation
+                                    captured = delta11_trace[pos].astype(np.float64)
+                                    cpu_x = (rms(att12.reader @ after11) * att12.norm).astype(np.float32)
+                                    captured_x = (rms(att12.reader @ captured) * att12.norm).astype(np.float32)
+                                    quant_changes = np.count_nonzero(activation(cpu_x) != activation(captured_x))
+                                    print(f"BOUNDARY attention12 position={pos} upstream_max_abs={np.max(np.abs(captured-after11)):.9g} rounded_input_changes={quant_changes}", flush=True)
+                                    final12 = att12.step(after11, keys12, values12)
+                                    np.testing.assert_allclose(attention12_trace[pos], final12, atol=2e-4, rtol=2e-4,
+                                                               err_msg=f"attention12 at position {pos}")
+                                    assert np.isfinite(final12).all() and np.isfinite(attention12_trace[pos]).all()
+                                    attention12_error = max(attention12_error, float(np.max(np.abs(attention12_trace[pos] - final12))))
+                                    wrong = [att12.step(after11, *raw12, raw=True),
+                                             att12.step(after11, *round12, rounding=False),
+                                             att12.step(after11, [], []),
+                                             att12.step(after11, keys5[:-1].copy(), values5[:-1].copy())]
+                                    for j, result in enumerate(wrong):
+                                        attention12_controls[j] += not np.allclose(final12, result, atol=2e-4, rtol=2e-4)
             np.testing.assert_allclose(rows[pos, :7], state, atol=2e-4, rtol=2e-4)
             np.testing.assert_allclose(rows[pos, 7], expected, atol=2e-4, rtol=2e-4)
             if not np.isfinite(rows[pos]).all() or not np.isfinite(expected).all():
@@ -188,6 +218,9 @@ def run(exe, checkpoint, fp8=False, full_fp8=False, dense_prefix=False, delta7=F
     if delta11:
         assert delta11_controls == [9, 12], delta11_controls
         print(f"PASS DeltaProduct11 values={pos*3*3072} reset=exact controls={delta11_controls} max_abs={delta11_error:.9g}")
+    if attention12:
+        assert all(attention12_controls), attention12_controls
+        print(f"PASS attention12 values={pos*3*3072} reset=exact controls={attention12_controls} max_abs={attention12_error:.9g}")
 
 
 if __name__ == "__main__":
@@ -202,5 +235,6 @@ if __name__ == "__main__":
     parser.add_argument("--delta9", action="store_true")
     parser.add_argument("--block9", action="store_true")
     parser.add_argument("--delta11", action="store_true")
+    parser.add_argument("--attention12", action="store_true")
     options = parser.parse_args()
-    run(options.exe, options.checkpoint, options.shared_fp8, options.block_fp8, options.prefix_fp8, options.delta7, options.block7, options.delta9, options.block9, options.delta11)
+    run(options.exe, options.checkpoint, options.shared_fp8, options.block_fp8, options.prefix_fp8, options.delta7, options.block7, options.delta9, options.block9, options.delta11, options.attention12)

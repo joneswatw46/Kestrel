@@ -177,6 +177,9 @@ struct Experts {
 };
 
 struct Layer {
+    enum class Kind { dense, delta, attention };
+    Kind kind;
+    int attention_slot;
     Weight read, norm, write, retain;
     Weight wq{}, wk{}, wv{}, gate{}, decay{}, beta{}, qconv{}, kconv{}, vconv{};
     Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
@@ -185,6 +188,8 @@ struct Layer {
     Layer(Weights& weights, int layer, bool fp8 = false, bool dense_fp8 = false) {
         const auto p = "layers." + std::to_string(layer) + ".";
         bool dense = layer == 1 || layer == 3;
+        kind = dense ? Kind::dense : (layer == 5 || layer == 12) ? Kind::attention : Kind::delta;
+        attention_slot = layer == 12 ? 1 : 0;
         const auto type = p + (dense ? "ffn" : "attention");
         const auto port = type + "_connection.";
         read = weights.load(port + "reader.read_logit", {streams});
@@ -201,7 +206,7 @@ struct Layer {
             return;
         }
         const auto a = p + "attention.";
-        if (layer == 5) {
+        if (kind == Kind::attention) {
             wq = weights.load(a + "wq.weight", {query_width, width});
             wk = weights.load(a + "wk.weight", {head_dim, width});
             wv = weights.load(a + "wv.weight", {head_dim, width});
@@ -274,18 +279,24 @@ void verify_metadata(const std::filesystem::path& root) {
 }
 
 struct Session {
+    struct KV {
+        Floats keys, values;
+        int position = 0;
+        int capacity;
+        explicit KV(int size) : keys(size * head_dim), values(size * head_dim), capacity(size) {}
+    };
     std::unique_ptr<Adapter> adapter;
     static constexpr int state_size = out * key + channels * 3;
     Floats cache, residual{streams * width}, input{width}, update{width};
     Floats scratch{channels}, gates{out}, ab{heads * (1 + steps)}, mixed{out};
-    Floats keys, values;
-    int position = 0;
+    std::vector<std::unique_ptr<KV>> attention_cache;
 
     bool wide;
     int delta_slots;
-    explicit Session(int capacity, bool wide, int slots = 3)
-        : cache(slots * state_size), keys(capacity * head_dim), values(capacity * head_dim),
-          wide(wide), delta_slots(slots) {}
+    explicit Session(int capacity, bool wide, int slots = 3, int attentions = 1)
+        : cache(slots * state_size), wide(wide), delta_slots(slots) {
+        for (int i = 0; i < attentions; ++i) attention_cache.push_back(std::make_unique<KV>(capacity));
+    }
 
     // Avoid magnifying upstream reduction error at an E4M3 midpoint in the shared oracle.
     void linear(int rows, Weight w, const float* x, int cols, float* y) {
@@ -296,7 +307,7 @@ struct Session {
     void reset() {
         // Previous KV entries become unreachable. Each position is overwritten
         // before the inclusive attention read. DeltaProduct has no such cursor.
-        position = 0;
+        for (auto& kv : attention_cache) kv->position = 0;
         check(cudaMemset(cache.ptr, 0, delta_slots * state_size * sizeof(float)));
     }
 
@@ -322,6 +333,13 @@ struct Session {
     }
 
     void attention(const Layer& w) {
+        if (w.attention_slot < 0 || size_t(w.attention_slot) >= attention_cache.size())
+            throw std::runtime_error("invalid attention slot");
+        auto& kv = *attention_cache[w.attention_slot];
+        auto& keys = kv.keys;
+        auto& values = kv.values;
+        auto& position = kv.position;
+        if (position >= kv.capacity) throw std::runtime_error("attention capacity exceeded");
         float* q = scratch.data();
         float* context = q + query_width;
         if (w.qscale) {
@@ -348,9 +366,9 @@ struct Session {
     void step(const Layer& w, int index) {
         if (wide) read_mix<double><<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
         else read_mix<<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
-        if (index == 5) {
+        if (w.kind == Layer::Kind::attention) {
             attention(w);
-        } else if (w.up) {
+        } else if (w.kind == Layer::Kind::dense) {
             if (w.qscale) {
                 dynamic_round<<<(width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), width / 32);
                 scaled_project<double><<<hidden, 128>>>(w.up, w.qscale->data(), input.data(), width, scratch.data());
@@ -462,7 +480,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool delta11 = argc > 1 && std::string_view(argv[1]) == "--delta11";
+    const bool attention12 = argc > 1 && std::string_view(argv[1]) == "--attention12";
+    const bool delta11 = attention12 || (argc > 1 && std::string_view(argv[1]) == "--delta11");
     const bool block9 = delta11 || (argc > 1 && std::string_view(argv[1]) == "--block9");
     const bool delta9 = block9 || (argc > 1 && std::string_view(argv[1]) == "--delta9");
     const bool block7 = delta9 || (argc > 1 && std::string_view(argv[1]) == "--block7");
@@ -521,9 +540,10 @@ int main(int argc, char** argv) try {
     auto next_delta = delta7 ? std::make_unique<Layer>(weights, 7) : nullptr;
     auto third_delta = delta9 ? std::make_unique<Layer>(weights, 9) : nullptr;
     auto fourth_delta = delta11 ? std::make_unique<Layer>(weights, 11) : nullptr;
+    auto next_attention = attention12 ? std::make_unique<Layer>(weights, 12, true) : nullptr;
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta11 ? 6 : delta9 ? 5 : delta7 ? 4 : 3);
+    Session s(capacity, fp8 || attention_fp8 || dense_fp8, delta11 ? 6 : delta9 ? 5 : delta7 ? 4 : 3, attention12 ? 2 : 1);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -588,6 +608,10 @@ int main(int argc, char** argv) try {
                             if (fourth_delta) {
                                 s.step(*fourth_delta, 11); // slot 5; no FFN follows this mixer
                                 s.trace();
+                                if (next_attention) {
+                                    s.step(*next_attention, 12);
+                                    s.trace();
+                                }
                             }
                         }
                     }
