@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T17:49:57+00:00",
-    "checked_revision": 463,
+    "checked_at": "2026-12-20T18:06:36+00:00",
+    "checked_revision": 466,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "tests/convolve_boundary.py相同擷取輸入的獨立FP64單步乘加與FP32儲存模型，保留來源順序FMA/非融合反例；原tests/block.py --attention12斷言失敗。Linux CTest6/6、本機build/release4/4。兩次五類證據完整scratch removed，report_sha256=fe4d91c20f6f1e94fb5bd4eb358e58e9956e68c1032c91707dfea75aec7de320、eeb9b4407b5d40157bd872a1fd0ef7b067de6a68d0dd21c67bd9ac94819010ea；詳見artifact。",
+      "method": "tests/mixer_storage.py；basalt-juc9dj66 build/test0/1：16模式逐位與局部通過，原累積失敗；basalt-qp32mpy9 build/test0/0重驗最終bytes斷言。本機現行CTest4/4、Linux既存舊建置四項4/4（非現行六項）。首輪ekau47ok傳檔錯誤mixer_exit2，未算模型證據。三輪五類完整scratch removed；report SHA見artifact，無CUDA/oracle/門檻變更。",
       "status": "failed",
-      "summary": "basalt-lwq0lwsu保留Release PTX：首兩項融合與來源順序假設不同。basalt-5z0gjnot新PTX次序模型十二位置202752加總值逐位、reset、probe及stdout一致，16模式回歸通過；完整前綴position3仍4430/9216超界max0.00465905，AC013 failed、PR25草稿。未改CUDA/oracle或門檻，下一段核對官方dtype與儲存契約。",
+      "summary": "固定官方16916ca8：convolve FP32、state預設FP32，與跨算子FP64 oracle契約不同。新增獨立六種儲存介入，十二位置663552值局部通過、全FP64 baseline及reset逐位一致，但全邊界仍41455儲存值不同，否定只補cast可重現native。完整前綴仍4430/9216超界max0.00465905，AC013 failed、PR25草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 462
+      "updated_revision": 465
     }
   ],
   "findings": [],
@@ -5348,6 +5348,35 @@
       "operation": "activity.update",
       "revision": 463,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T18:01:30+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 464,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T18:06:36+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 465,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T18:06:36+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 466,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6907,7 +6936,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 463,
+  "revision": 466,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6919,9 +6948,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "PTX次序模型十二位置202752加總值逐位；16模式/reset通過，完整前綴仍4430/9216超界max0.00465905。PR25草稿，下一段核對官方dtype/儲存契約及FP64跨算子影響。",
-        "updated_at": "2026-12-20T17:49:57+00:00",
-        "updated_revision": 463
+        "summary": "六種儲存介入局部通過，仍無法逐位重現native；官方FP32 state/conv已核對。完整前綴4430/9216超界，PR25草稿，接續官方投影/cache dtype與原生算術契約。",
+        "updated_at": "2026-12-20T18:06:36+00:00",
+        "updated_revision": 466
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7243,6 +7272,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T17:49:57+00:00",
+  "updated_at": "2026-12-20T18:06:36+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

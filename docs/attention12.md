@@ -1,5 +1,32 @@
 # 第 12 組 attention 與 FP8 邊界調查
 
+## 儲存邊界實驗（接續 PTX 對照）
+
+官方模型卡指向 Mistral 的參考實作。本輪固定該庫 `16916ca8d880553d3fa46e40715654c1b6d2f2c3`（與權重 revision 是不同基線），核對 Apache-2.0 根授權與檔案 SPDX 標頭，僅借用精度契約與驗證思路，沒有移植程式碼。`nvidia/gdp_decode_prep.py` 的 convolve 乘加使用 FP32；`nvidia/gdp.py` 的 cache dtype 選擇把 recurrent state 的 auto 設為 FP32，convolve state 則依 cache dtype。這不能證明 Kestrel 目前 FP32 投影與官方 BF16 投影等價，也不能把官方某一後端的融合次序當作所有後端的契約。
+
+來源：[官方參考庫 GDP](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/gdp.py)、[decode prep](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/gdp_decode_prep.py)。現有 `prefix.mixer` 跨算子保留 FP64，所以局部誤差不能單獨判定哪邊符合官方執行精度。
+
+本段計畫及設計自審：新增 `tests/mixer_storage.py`，以獨立 embedding 與 CPU reader 輸入，逐項插入 projection、convolve、state、output 的 FP32 儲存，另保留全 FP64 與全部儲存邊界兩組。state 在 decay 與每次 Householder update 後儲存；projection 歷史各自獨立。每個變體沿完整三組序列演進，不使用裝置中間值；全 FP64 結果必須與既有 `prefix.mixer` 逐位一致，所有變體及裝置 reset 逐位一致，局部維持原 2e-4 混合門檻。若單一邊界未消除位元差異，即否定該邊界足以解釋全部差異；即使全部儲存仍有差異，也不能歸因為儲存本身，因為 reduction、FMA 與非線性仍用 FP64。這是儲存敏感性實驗，不替換官方參考或完整前綴驗收，不修改 CUDA、既有 oracle 或門檻。沿用 Basalt 算子／狀態分離方法，同時保留 TensorFold reset 與 Hyperflare 有界載入回歸；不新增權重產物。
+
+重播：`OPENBLAS_NUM_THREADS=4 python3 -B tests/mixer_storage.py build/gpu/kestrel-prefix "$CHECKPOINT"`。原 `tests/block.py --attention12` 失敗斷言必須另跑並如實保存。
+
+2026-12-21 RTX PRO 5000、CUDA 13.2 既存 Release 執行檔（沿用 PTX 實驗的保存版本），四鎖隔離 `basalt-juc9dj66`：六變體各十二位置、合計 663,552 個第一個 mixer 殘差值符合既有局部門檻，獨立全 FP64 實作與既有 mixer 相同，reset 通過；十六模式逐位回歸通過。完整前綴仍是 position 3 的 4,430/9,216 超界、最大差 0.00465905，run build/test=0/1。report SHA-256 `0a4ce4e29e3b455f2d864c579dc84a02048510b6e7ecb85e6ae5650de95b2e27`。
+
+| 單獨介入的 FP32 儲存邊界 | 十二位置轉 FP32 後與裝置不同的元素數 | 最大絕對差 |
+| --- | ---: | ---: |
+| 無（原 FP64） | 42,331 | 4.250e-8 |
+| projection | 42,343 | 4.665e-8 |
+| convolve | 42,586 | 4.157e-8 |
+| recurrent state | 42,415 | 4.074e-8 |
+| output | 40,289 | 4.481e-8 |
+| 全部，另含 delta 與 gate norm | 41,455 | 5.071e-8 |
+
+將 baseline 與 reset 斷言收緊為比較原始 bytes 後，`basalt-qp32mpy9` 重播全部六變體得到同樣數值、逐位 baseline 與 reset 通過，build/test=0/0。此成功只涵蓋儲存實驗；不覆蓋前一個 run 的累積失敗。測試 SHA-256 `fa8e608db7c92c6120513cbfe26111ddf49c80540486f852cb8cfa18fd687456`，report SHA-256 `93a3fccc877db6cde3e8b52a949662d0fba5254d9d6d0979174139493fdd1e69`。本機目前 worktree CTest 4/4；遠端既存 `t37-20261220/build/gpu` 的四項 CTest 4/4，該舊建置未含後加的 lora-format、checkpoint-fd，因此不聲稱本輪 Linux 現行六項重建通過。本輪沒有修改 C++／CUDA，重用二進位不代表重新建置。
+
+首輪 `basalt-ekau47ok` 因本機 rsync 相對路徑錯誤未送入新增測試，mixer_exit=2；其十六模式回歸及累積失敗仍有獨立收據，但不算儲存實驗結果。修正為絕對路徑並驗證後才取得上述兩輪結果。三輪五類證據完整、scratch removed；測後無測試程序與四鎖持有者，Basalt inactive/disabled/Restart=no、顯存 17 MiB。
+
+反例回饋：單純在 FP64 算式間補 FP32 儲存，甚至一次補齊全部所列邊界，仍不能重現 native 浮點算術。位元差異數較少不代表跨層 FP8 捨入會比較正確，不能據此選 output cast 作修復。下一段應依固定官方實作核對投影／cache 的實際 dtype 與 convolve、state reduction 的原生算術契約，建立獨立參考後決定最小修正；完整 FP64 前綴失敗須保留，不能將這些局部敏感性結果當成官方精度等價。PR #25 維持草稿、TASK-005 未驗收。
+
 PR #24 之後先核對來源 12 的四份投影、尺度與 connection，建立可重用的短因果 CPU oracle。使用明確的合成三路殘差，固定 atol=rtol=2e-4，七個位置驗有限輸出、reset 逐位、漏權重捨入、漏 activation 捨入、清空 KV 與混入第 5 組 KV 的反例。這些輸入不是共同 forward 的第 11 組輸出，不宣稱整層或 CUDA 驗收。
 
 計畫及設計自審：接續 CUDA 時，Layer 應以顯式 mixer 類型選投影形狀，Session 為每個 attention 分別保存 keys、values 和 position。reset 必須把所有 cursor 歸零，第 5 組原路徑逐位不變。不能只把 `index == 5` 改成同時接受 12，否則兩層將共用 KV。第 11 組沒有 FFN，後面直接進第 12 組，該組自己的 routed shortcut 仍在 mixer 前讀。先驗第 12 組 mixer，再接同組 MoE；長文 sparse indexer、logits 與生成仍待驗。
