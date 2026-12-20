@@ -291,8 +291,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T22:49:17+00:00",
-    "checked_revision": 556,
+    "checked_at": "2026-12-20T22:55:16+00:00",
+    "checked_revision": 563,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -889,6 +889,16 @@
       "summary": "固定官方 Tekken v15 預設模板與 greedy。96 位置的 72 階段、全詞表第一名和重置通過，25,165,824 個 logits 最大差 9.49317549e-7。法國首都提示首答及重啟一致。取消對話後重播 52 位置逐位一致，兩種 EMFILE 皆可復原。含分詞首 ID 冷 12.979、12.980 秒，暖 5.588、5.562 秒。整卡取樣最高 10,316 MiB。兩輪均未定位至 276 個視覺張量，正對照命中。限單路短文字驗證模式。",
       "title": "AC-013 固定版官方單路文字、無圖載入、首答及狀態復原",
       "updated_revision": 554
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 560,
+      "id": "EVD-048",
+      "method": "basalt-_zs1_dcn、basalt-s47vzs1c 均 0/0。tests/image_layout.py 及固定 mistral-common 1.13.1，官方來源詞表摘要一致。Linux CTest 7/7、本機 5/5，72 份輸入及原 96 位置完整列與重置摘要核對。",
+      "status": "not_run",
+      "summary": "3080×57 高度 28.5 先取偶數 28，直接上對齊會多 55 格。C++ 23 組尺寸、7,319 個 ID、相鄰兩圖兩圖序均吻合，四個非正尺寸拒絕。未實作像素解碼與正規化、完整圖文佔位和錯誤復原，AC-014 仍待驗。",
+      "title": "TASK-006 單圖網格與相鄰圖序，保留 96 位置文字基準",
+      "updated_revision": 560
     }
   ],
   "findings": [],
@@ -6374,6 +6384,75 @@
       "operation": "task.status",
       "revision": 556,
       "summary": "TASK-005：implemented → verified"
+    },
+    {
+      "at": "2026-12-20T22:49:54+00:00",
+      "changed_ids": [
+        "TASK-006"
+      ],
+      "operation": "task.status",
+      "revision": 557,
+      "summary": "TASK-006：planned → ready"
+    },
+    {
+      "at": "2026-12-20T22:49:55+00:00",
+      "changed_ids": [
+        "TASK-006"
+      ],
+      "operation": "task.status",
+      "revision": 558,
+      "summary": "TASK-006：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T22:49:55+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.start",
+      "revision": 559,
+      "summary": "啟動 ACT-013：TASK-006 implementation"
+    },
+    {
+      "at": "2026-12-20T22:54:58+00:00",
+      "changed_ids": [
+        "EVD-048"
+      ],
+      "operation": "evidence.add",
+      "revision": 560,
+      "summary": "新增 EVD-048 TASK-006 單圖網格與相鄰圖序，保留 96 位置文字基準"
+    },
+    {
+      "at": "2026-12-20T22:54:59+00:00",
+      "changed_ids": [
+        "EVD-048",
+        "LINK-181",
+        "TASK-006"
+      ],
+      "operation": "link.add",
+      "revision": 561,
+      "summary": "新增 produced_by：TASK-006 → EVD-048"
+    },
+    {
+      "at": "2026-12-20T22:54:59+00:00",
+      "changed_ids": [
+        "AC-014",
+        "EVD-048",
+        "LINK-182"
+      ],
+      "operation": "link.add",
+      "revision": 562,
+      "summary": "新增 validates：AC-014 → EVD-048"
+    },
+    {
+      "at": "2026-12-20T22:55:16+00:00",
+      "changed_ids": [
+        "ACT-013",
+        "TASK-006"
+      ],
+      "operation": "activity.update",
+      "revision": 563,
+      "summary": "更新 ACT-013"
     }
   ],
   "links": [
@@ -7996,6 +8075,24 @@
       "to": "EVD-047",
       "type": "validates",
       "updated_revision": 553
+    },
+    {
+      "created_revision": 561,
+      "from": "TASK-006",
+      "id": "LINK-181",
+      "label": "",
+      "to": "EVD-048",
+      "type": "produced_by",
+      "updated_revision": 561
+    },
+    {
+      "created_revision": 562,
+      "from": "AC-014",
+      "id": "LINK-182",
+      "label": "",
+      "to": "EVD-048",
+      "type": "validates",
+      "updated_revision": 562
     }
   ],
   "phase": "implementation_validation",
@@ -8131,11 +8228,24 @@
       "updated_revision": 336
     }
   ],
-  "revision": 556,
+  "revision": 563,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [],
-    "primary_activity_id": null
+    "activities": [
+      {
+        "actor": "",
+        "created_revision": 559,
+        "id": "ACT-013",
+        "node_id": "TASK-006",
+        "stage": "implementation",
+        "started_at": "2026-12-20T22:49:55+00:00",
+        "state": "running",
+        "summary": "TASK-006 的 23 組尺寸與 7,319 個控制符均對齊，合併前核對逐位回歸。接續測試透明背景和三次插值是否產生超界或小數像素。",
+        "updated_at": "2026-12-20T22:55:16+00:00",
+        "updated_revision": 563
+      }
+    ],
+    "primary_activity_id": "ACT-013"
   },
   "schema_version": 1,
   "specs": [
@@ -8320,9 +8430,9 @@
       "impact": [
         "C++20 前處理、模板、參考 fixture"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "影像前處理與圖文佈局",
-      "updated_revision": 158,
+      "updated_revision": 558,
       "validation_intent": [
         "與固定處理器核對像素、網格、控制符與圖序，拒絕破圖、超限和佔位不符"
       ]
@@ -8454,6 +8564,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T22:49:17+00:00",
+  "updated_at": "2026-12-20T22:55:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
