@@ -9,21 +9,7 @@ from fp8_weights import scaled
 from shared_fp8 import activation
 
 
-def audit(binary, checkpoint):
-    command = [binary, '--dense-fp8', checkpoint]
-    for args in ([], ['-1'], ['262144'], ['1a'], ['reset','1'], ['1','reset']):
-        p = subprocess.run(command + args, capture_output=True, timeout=15)
-        assert p.returncode == 1 and not p.stdout
-    seqs = [[1,42,42,1001,262143,0,17], [0,42], [137,8191,65537], [1,42]]
-    args = []
-    for seq in seqs + seqs[:1]:
-        if args:
-            args.append('reset')
-        args.extend(map(str, seq))
-    rows = np.frombuffer(subprocess.check_output(command + args), '<f4').reshape(-1,6,3,3072)
-    assert len(rows) == sum(map(len, seqs)) + 7
-    assert rows[:7].tobytes() == rows[-7:].tobytes()
-    w = tensors(Path(checkpoint))
+def make_dense(checkpoint):
     matrices = {}
     for layer in (1,3):
         data = index(Path(checkpoint), layer)
@@ -44,6 +30,25 @@ def audit(binary, checkpoint):
             else:
                 h = activation(h)
         return (matrices[layer,'w2'][int(quant)] @ h).astype(np.float32).astype(np.float64)
+    return dense
+
+
+def audit(binary, checkpoint):
+    command = [binary, '--dense-fp8', checkpoint]
+    for args in ([], ['-1'], ['262144'], ['1a'], ['reset','1'], ['1','reset']):
+        p = subprocess.run(command + args, capture_output=True, timeout=15)
+        assert p.returncode == 1 and not p.stdout
+    seqs = [[1,42,42,1001,262143,0,17], [0,42], [137,8191,65537], [1,42]]
+    args = []
+    for seq in seqs + seqs[:1]:
+        if args:
+            args.append('reset')
+        args.extend(map(str, seq))
+    rows = np.frombuffer(subprocess.check_output(command + args), '<f4').reshape(-1,6,3,3072)
+    assert len(rows) == sum(map(len, seqs)) + 7
+    assert rows[:7].tobytes() == rows[-7:].tobytes()
+    w = tensors(Path(checkpoint))
+    dense = make_dense(checkpoint)
 
     position, maximum, controls = 0, 0., np.zeros(3,dtype=int)
     for seq in seqs:

@@ -455,8 +455,9 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool dense_fp8 = argc > 1 && std::string_view(argv[1]) == "--dense-fp8";
-    const bool block_fp8 = argc > 1 && std::string_view(argv[1]) == "--block-fp8";
+    const bool prefix_fp8 = argc > 1 && std::string_view(argv[1]) == "--prefix-fp8";
+    const bool dense_fp8 = prefix_fp8 || (argc > 1 && std::string_view(argv[1]) == "--dense-fp8");
+    const bool block_fp8 = prefix_fp8 || (argc > 1 && std::string_view(argv[1]) == "--block-fp8");
     const bool attention_fp8 = block_fp8 || (argc > 1 && std::string_view(argv[1]) == "--attention-fp8");
     const bool with_attention = attention_fp8 || (argc > 1 && std::string_view(argv[1]) == "--attention");
     const bool with_route = argc > 1 && std::string_view(argv[1]) == "--route";
@@ -466,7 +467,7 @@ int main(int argc, char** argv) try {
     startup::Options options;
     const int root = dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
