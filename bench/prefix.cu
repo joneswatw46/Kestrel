@@ -530,7 +530,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool attention12 = argc > 1 && std::string_view(argv[1]) == "--attention12";
+    const bool block12 = argc > 1 && std::string_view(argv[1]) == "--block12";
+    const bool attention12 = block12 || (argc > 1 && std::string_view(argv[1]) == "--attention12");
     const bool delta11 = attention12 || (argc > 1 && std::string_view(argv[1]) == "--delta11");
     const bool block9 = delta11 || (argc > 1 && std::string_view(argv[1]) == "--block9");
     const bool delta9 = block9 || (argc > 1 && std::string_view(argv[1]) == "--delta9");
@@ -548,7 +549,7 @@ int main(int argc, char** argv) try {
     startup::Options options;
     const int root = dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -611,6 +612,10 @@ int main(int argc, char** argv) try {
     auto third_router = block9 ? std::make_unique<Router>(weights, 9) : nullptr;
     auto third_moe = block9 ? std::make_unique<Experts>(weights, 9) : nullptr;
     auto third_shared = block9 ? std::make_unique<Shared>(weights, true, 9) : nullptr;
+    auto router12 = block12 ? std::make_unique<Router>(weights, 12) : nullptr;
+    auto moe12 = block12 ? std::make_unique<Experts>(weights, 12) : nullptr;
+    auto shared12 = block12 ? std::make_unique<Shared>(weights, true, 12) : nullptr;
+    if (moe12) moe12->reporting = false;
     if (third_moe) third_moe->reporting = false;
     if (next_moe) next_moe->reporting = false;
     if (with_block) moe->reporting = false;
@@ -670,8 +675,14 @@ int main(int argc, char** argv) try {
                                 s.step(*fourth_delta, 11); // slot 5; no FFN follows this mixer
                                 s.trace();
                                 if (next_attention) {
+                                    // Stage 13 routes on the shortcut before attention 12.
+                                    if (router12) run_routed(*router12, *moe12);
                                     s.step(*next_attention, 12);
                                     s.trace();
+                                    if (shared12) {
+                                        run_shared(*shared12, *moe12);
+                                        s.trace();
+                                    }
                                 }
                             }
                         }

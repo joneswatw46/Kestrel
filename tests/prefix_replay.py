@@ -49,13 +49,14 @@ def shared_failure(moe, pos, reference, captured, actual):
                                                     2e-4 + 2e-4*np.abs(local))))), flush=True)
 
 
-def make_replay(root, w):
+def make_replay(root, w, block12=False):
     dense = make_dense(root)
     delta = {i: {k[len(f'layers.{i}.'):]: v for k, v in w.items()
                  if k.startswith(f'layers.{i}.attention')} for i in (0, 2, 4)}
     delta.update({i: layer_weights(root, i) for i in (7, 9, 11)})
     moe = {i: MoE7(root, i) for i in (5, 7, 9)}
     att5, att12 = Attention12(root, 5), Attention12(root)
+    moe12 = MoE7(root, 12) if block12 else None
 
     def reader(state):
         return (rms(att12.reader @ state) * att12.norm).astype(np.float32)
@@ -63,6 +64,10 @@ def make_replay(root, w):
     def run(tokens, trace, cut=0, first=None, check=False):
         assert len(tokens) == len(trace) and np.isfinite(trace).all()
         assert not check or (cut == 0 and first is None), 'no interventions in validation'
+        if block12:
+            assert check and trace.shape == (len(tokens), 49, 3072)
+            moe12.controls = [0, 0, 0]
+            shared_error = block_error = 0.
         native = np.stack([trace[:, i:i+3] for _, _, i in STAGES], axis=1).astype(np.float64)
         keys, values, keys12, values12 = [], [], [], []
         caches = {i: {} for i in delta}
@@ -107,12 +112,30 @@ def make_replay(root, w):
                 inputs=x[[558, 716]].tolist(),
                 exceeded=int(np.count_nonzero(diff > 2e-4 + 2e-4*np.abs(expected))),
                 max_abs=float(diff.max())))
+            if block12:
+                np.testing.assert_allclose(trace[pos, 42:45], expected, atol=2e-4, rtol=2e-4,
+                                           err_msg=f'attention12 position={pos}')
+                shared, final = moe12.step(residual, expected)
+                assert np.isfinite(shared).all() and np.isfinite(final).all()
+                actual = trace[pos, 45]
+                if not np.allclose(actual, shared, atol=2e-4, rtol=2e-4):
+                    shared_failure(moe12, pos, expected, trace[pos, 42:45].astype(np.float64), actual)
+                np.testing.assert_allclose(actual, shared, atol=2e-4, rtol=2e-4,
+                                           err_msg=f'shared12 position={pos}')
+                np.testing.assert_allclose(trace[pos, 46:49], final, atol=2e-4, rtol=2e-4,
+                                           err_msg=f'block12 position={pos}')
+                shared_error = max(shared_error, float(np.max(np.abs(actual - shared))))
+                block_error = max(block_error, float(np.max(np.abs(trace[pos, 46:49] - final))))
         kind, layer, _ = STAGES[cut]
         label = kind if cut == 0 else f'{kind}{layer}'
         print('REPLAY', json.dumps(dict(through=label if first is None else 'hybrid0',
                                         rows=rows)), flush=True)
         if check:
             assert all(not r['exceeded'] for r in rows), 'attention12 cumulative mismatch'
+        if block12:
+            assert all(moe12.controls), moe12.controls
+            print(f'PASS block12 tokens={len(tokens)} controls={moe12.controls} '
+                  f'max_abs={block_error:.9g} shared_max_abs={shared_error:.9g}', flush=True)
         return rows
     return run
 
@@ -132,12 +155,20 @@ def replay(root, w, trace, hybrid):
     print('REPLAY diagnostics complete; original cumulative failure reproduced', flush=True)
 
 
-def validate(root, exe):
-    run = make_replay(root, tensors(root))
-    for tokens in ([91, 17, 91, 4095], [8123, 1001, 0, 42, 17777, 1]):
+def validate(root, exe, block12=False):
+    command = [exe, '--block12' if block12 else '--attention12', str(root)]
+    sequences = [[91, 17, 91, 4095], [8123, 1001, 0, 42, 17777, 1]]
+    if block12:
+        for args in [[], ['-1'], ['262144'], ['1a'], ['reset', '1'], ['1', 'reset'], ['1']*2049]:
+            bad = subprocess.run(command + args, capture_output=True)
+            assert bad.returncode == 1 and not bad.stdout, args[:3]
+        sequences = [[1, 42, 42, 1001, 262143, 0, 17], [0, 42], [137, 8191, 65537],
+                     *sequences, [4096, 2047, 65535, 2047]]
+    run = make_replay(root, tensors(root), block12)
+    for tokens in sequences:
         ids = list(map(str, tokens))
-        raw = subprocess.check_output([exe, '--attention12', str(root), *ids, 'reset', *ids])
-        trace = np.frombuffer(raw, '<f4').reshape(2, len(tokens), 45, 3072)
+        raw = subprocess.check_output([*command, *ids, 'reset', *ids])
+        trace = np.frombuffer(raw, '<f4').reshape(2, len(tokens), 49 if block12 else 45, 3072)
         assert trace[0].tobytes() == trace[1].tobytes(), 'holdout reset'
         run(tokens, trace[0], check=True)
         print('PASS independent prefix', tokens, 'reset=bitwise', flush=True)
@@ -147,5 +178,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('exe')
     parser.add_argument('checkpoint', type=Path)
+    parser.add_argument('--block12', action='store_true')
     args = parser.parse_args()
-    validate(args.checkpoint, args.exe)
+    validate(args.checkpoint, args.exe, args.block12)
