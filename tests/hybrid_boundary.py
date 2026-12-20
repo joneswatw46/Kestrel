@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 
 import numpy as np
+from attention12_ref import Attention12
 from delta7_ref import layer_weights, step
 from experts import load
 from hybrid_forward import native
 from moe7_ref import MoE7
-from prefix import rms, sigmoid, tensors, unpack
+from prefix import rms, sigmoid, tensors, unit, unpack
 from prefix_replay import make_replay, STAGES
 from shared_fp8 import activation
 
@@ -38,6 +39,63 @@ def shared16_boundary(moe, state, captured, actual):
                   changed=diff.tolist(), values=hidden[diff].tolist(),
                   max_abs=float(np.max(np.abs(out-actual))),
                   unequal_fp32=int(np.count_nonzero(out.astype(np.float32) != actual)))), flush=True)
+
+
+def source7_storage(w, residual, boundary):
+    """Round one storage site on the first token. No previous taps or decay."""
+    def store(label, value):
+        return value.astype(np.float32).astype(np.float64) if label == boundary else value
+
+    port = 'attention_connection.'
+    x = rms(sigmoid(w[port+'reader.read_logit']) @ residual) * w['attention_norm.weight']
+    x = store('reader', x)
+
+    def project(name):
+        return w['attention.w'+name+'.weight'] @ x
+
+    def causal(name, shape):
+        z = store('qkv', project(name)) * w['attention.'+name+'_conv1d.weight'][:, -1]
+        z = (z * sigmoid(z)).reshape(shape)
+        return store('conv', z if name == 'v' else unit(z))
+
+    q = causal('q', (24, 128))
+    k = causal('k', (24, 3, 128))
+    v = causal('v', (24, 3, 64))
+    beta = sigmoid(store('beta', project('_beta'))).reshape(24, 3)
+    state = np.zeros((24, 128, 64))
+    for j in range(3):
+        error = v[:, j] - np.einsum('hi,hij->hj', k[:, j], state)
+        state += np.einsum('h,hi,hj->hij', beta[:, j], k[:, j], error)
+        state = store('state', state)
+    y = store('output', np.einsum('hi,hij->hj', q, state) / np.sqrt(128))
+    gate = store('gate', project('o_gate')).reshape(24, 64)
+    mixed = store('norm', rms(y * gate * sigmoid(gate)).ravel() * w['attention.o_norm.weight'])
+    update = store('wo', w['attention.wo.weight'] @ mixed)
+    retain = 1 - .1 * sigmoid(-w[port+'writer.discount.retention_logit'])
+    write = 2 * sigmoid(w[port+'writer.write_logit'])
+    return store('writer', retain[:, None] * residual + write[:, None] * update)
+
+
+def source7_cuts(root, trace, block12, measure):
+    before, captured = trace[0, 22:25].astype(np.float64), trace[0, 25:28].astype(np.float64)
+    weights = {i: layer_weights(root, i) for i in (7, 9, 11)}
+    m7, m9, attention = MoE7(root, 7), MoE7(root, 9), Attention12(root)
+
+    def finish(after):
+        _, s = m7.step(before, after)
+        _, s = m9.step(s, step(weights[9], s, {}))
+        s = step(weights[11], s, {})
+        return block12.step(s, attention.step(s, [], []))[1]
+
+    for label in ('none', 'reader', 'qkv', 'conv', 'beta', 'state', 'output', 'gate',
+                  'norm', 'wo', 'writer'):
+        after = source7_storage(weights[7], before, label)
+        if label == 'none':
+            np.testing.assert_array_equal(after, step(weights[7], before, {}))
+        result = measure('source7.' + label, finish(after))
+        if label == 'none':
+            assert result == ([2491], [3745], 2717)
+    assert measure('source7.captured', finish(captured)) == ([], [], 0)
 
 
 def first_token(root, trace, origin, delta, moe):
@@ -94,6 +152,7 @@ def first_token(root, trace, origin, delta, moe):
     _, end = block12.step(trace[0, 39:42].astype(np.float64), trace[0, 42:45].astype(np.float64))
     measure('attention12', end)
     assert measure('moe12', trace[0, 46:49].astype(np.float64)) == ([], [], 0)
+    source7_cuts(root, trace, block12, measure)
 
 
 def replay(exe, root, prefix_cuts=False):

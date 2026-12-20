@@ -9,11 +9,13 @@ __device__ float e4m3(float value) {
 }
 
 // One independent group per thread; verification implementation, not a GEMM.
-__global__ void dynamic_round(const float* x, float* scale, float* y, unsigned groups) {
+// The FP8 conversion and scale selection always consume FP32 values.
+template<class T>
+__global__ void dynamic_round(const T* x, float* scale, T* y, unsigned groups) {
     unsigned g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= groups) return;
     float amax = 0;
-    for (unsigned j = 0; j < 32; ++j) amax = fmaxf(amax, fabsf(x[g * 32 + j]));
+    for (unsigned j = 0; j < 32; ++j) amax = fmaxf(amax, fabsf(float(x[g * 32 + j])));
     float ratio = __fdiv_rn(amax, 448.f), s = 0;
     if (ratio != 0) {
         int e;
@@ -23,7 +25,8 @@ __global__ void dynamic_round(const float* x, float* scale, float* y, unsigned g
     if (scale) scale[g] = s;
     for (unsigned j = 0; j < 32; ++j) {
         unsigned i = g * 32 + j;
-        float normalized = s == 0 ? x[i] * 0.f : __fdiv_rn(x[i], s);
+        float value = float(x[i]);
+        float normalized = s == 0 ? value * 0.f : __fdiv_rn(value, s);
         y[i] = e4m3(normalized) * s;
     }
 }

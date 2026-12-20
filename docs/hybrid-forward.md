@@ -49,3 +49,38 @@ TASK-005 接續 [第 13 階段](block12.md)。依 DES-005 驗證固定 token 單
 `basalt-d6wx8iy8` build/test=0/1，報告 `c3bafd924ef5f60f9c89c48bb4bd3003505b565c3708df109b3dc574d888e0a9`，實驗執行檔 `368425f7588fda022273bde039d0084874944902871fda390c482885d30e2618`。只讓 `--through-stage` 的 Q、K、V 各四個卷積 tap、SiLU 與 Q/K 單位化採 FP64，結果與歷史存 FP32。原 17 模式逐位相同，Linux CTest 6/6。六段原生輸出重置逐位相同，但比對在第四段 `91 17 91 4095` 的第一個 token 提早失敗。來源 9 shared reader 座標 1097 跨界，113/3,072 個值超界，最大差 0.00048949。獨立重播 `0 42` 的來源 18 仍有 2,717 項超界，最大差 0.0156777。兩個案例用原生輸入重算各自的 shared 都是 0 超界。撤回此改動，保留失敗證據。撤回後 56 份來源和測試摘要與 `basalt-albmn6n1` 相同。各輪 scratch 已清理，最後四鎖已釋放，無 GPU 工作程序，Basalt 仍停止。
 
 下一輪沿用草稿分支和原始失敗版本。先固定第一個 token 的來源 7 入口殘差，用相同 CPU 後段分別只替換 reader 輸出、QKV 投影、GDP 狀態或 writer 的儲存精度。在 `0 42`、`91 17 91 4095` 與原有來源 9、12 反例同時追蹤捨入。這能區別先前輸入累積和單一算子誤差，避免重複僅加寬卷積或 GDP 的實驗。驗收仍由 embedding 開始。
+
+## 來源 7 單點儲存實驗
+
+固定 `3ab91f9` 對應的失敗執行檔與 token 0 的來源 5 MoE 原生輸出。沿用 `--prefix-cuts`，每輪單獨把來源 7 的一處存成 FP32 再交回 FP64 後段。第一個 token 的歷史為零，卷積只剩最後一項，GDP 原狀態乘衰減仍為零。先要求不加捨入的運算逐位等於原參考，再檢查兩端能重現 2,717 與 0。逐次更新後捨入 GDP 狀態只模擬儲存誤差，未模擬每個乘加或 CUDA 歸約次序。
+
+若單一儲存點足以改變來源 16 讀值，應可同時看到座標 2491、3745 和下一位置超界數改變。若均未改變，就要驗證多處誤差累積及算術精度。沿用 Basalt 的退步重播、TensorFold 的有序內容對照和 Hyperflare 的分段計量。原始向量僅在測試程序中使用。任何修正仍須從 embedding 重算全部舊序列及新增序列，核對完整狀態重置和舊模式。
+
+四鎖收據 `basalt-8ddma1mq` 為 0/0，報告 SHA-256 `d936612bc64f467b06682fed2b6bada8275c948264f3ca99925d840d9c9132b0`，沿用原始失敗版。十種單點儲存（reader、QKV、卷積輸出、beta、GDP 更新、GDP 輸出、gate、norm、wo、writer）在來源 16 的 2491 座標介於 0.00103762734 和 0.00103765063，均與原生捨入不同，下一位置仍差 2,717 項。完整原生來源 7 輸出得到 0.00103759591，差 0 項。這排除了任一受測儲存點單獨足以重現原生捨入的解釋。未證明某項乘加或歸約是唯一原因。
+
+## 整段儲存精度對照設計
+
+第 12 階段與第 19 階段已有局部加寬造成舊題退步的紀錄。為檢驗累積誤差，僅在新 `--through-stage` 驗證路徑將殘差、DeltaProduct 暫存與狀態、routed 分支及 shared 投影結果保留為 FP64。共用原生 CUDA 核心、權重、尺度和槽位，保留 FP8 的 FP32 輸入、dense 和 attention 投影的 FP32 邊界、FP32 輸出協定及 17 個既有模式。相同 CUDA 路徑可避開按層或按 token 調整算法的風險。此選擇會增加狀態容量和 FP64 計算量，只作數值基線。
+
+驗證由各序列的官方 embedding 起算，每一層比較全部殘差和 shared，完整重置逐位相同。保留原六段並增加不同歷史與相同尾端的未見序列。逐步檢查到第 71 階段、截斷一致性、舊 CLI 逐位回歸、失敗版反例。若仍有超界，回到第一處不同檢查尺度、算術或控制流。擷取任何中間結果均不能替代累積驗收。
+
+### 基準的限制
+
+此處保留舊參考的 RMSNorm ε = 1e-6 以檢查原失敗。官方 [params.json](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07/params.json) 的文字 `norm_eps` 是 1e-5，`dsa.norm_eps` 是 1e-6。已核對本機檔案摘要與 [官方設定轉換](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/transformers_utils/configs/mistral.py#L228)，兩者分別對應 `rms_norm_eps` 及 `indexer_norm_eps`。文字層的 reader、GDP gate、MoE shortcut 與 latent RMSNorm 以及末端讀出須另外使用文字 ε 驗證。Q/K 的 L2 單位化是另一道運算，不能一併替換。舊 CPU 和 GPU 兩邊都可能使用相同的錯誤參數，故此對照僅衡量舊算術定義下的前綴誤差。
+
+重播以 [SM120 隔離條件](sm120.md)建置，舊版診斷須指定 `basalt-5xughw38` 保留的失敗執行檔。新增的兩段各自使用相異的首 token 和相同的末 token 42。
+
+```sh
+export OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4
+python -B tests/hybrid_boundary.py "$FAILING_PREFIX" "$CHECKPOINT" --prefix-cuts
+python -B tests/hybrid_map.py "$CHECKPOINT"
+python -B tests/hybrid_forward.py build/gpu/kestrel-prefix "$CHECKPOINT" 71
+```
+
+### 2026-12-21 實測
+
+RTX PRO 5000 72 GB、300 W、CUDA 13.2 Release。四鎖 `basalt-2tiu1ilr` build/test=0/0，報告 SHA-256 `866f66a3b127dd6dc78676a7a295085f246911b846781160cd13124b30a89dcc`，執行檔 `e54e9bc06d4c81a754152ba39850d5ac0d34e21a1acc206dbdca25ded635e146`。56 份來源及測試摘要一致。兩次實驗均確認五類證據、manifest 和 scratch 清理收據。Linux CTest 6/6，本機 4/4。
+
+- 八段 30 位置逐層通過，原六段及新增兩段都從 embedding 獨立起算。第 19 階段 shared 最大絕對差 4.56348062e-7，原有 2,717 項超界降為零。第 14 至 71 階段殘差及 shared 最大絕對差分別為 6.06508897e-5（第 54 階段）、2.1904707e-5（第 58 階段）。第 71 階段最大絕對差 1.49861252e-5。
+- 247 列重置後逐位一致，八個截斷點逐位符合相同模式的完整結果。17 個舊 CLI 模式各十位置對 `basalt-7u60gs52` 逐位一致。新模式與舊 `--block12` 的前 49 列因中間精度不同而有差，最大絕對差 1.9073486e-6。新模式各列均另以原逐項容許值對獨立 CPU 參考驗證。
+- 這組對照排除了既有失敗必須靠放寬門檻才能消除的假設。它沒有隔離出每個 FP64 儲存點的必要性，也沒有量測吞吐量。

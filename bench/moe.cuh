@@ -5,15 +5,16 @@
 namespace text {
 constexpr int latent = 768, expert_hidden = 4096;
 
-__global__ void add_routed(float* shared, const float* routed) {
+template<class T>
+__global__ void add_routed(T* shared, const T* routed) {
     int i = blockIdx.x * 128 + threadIdx.x;
     shared[i] += routed[i];
 }
 
 // Original row-major packed payload, low nibble first, one exponent per 32.
-template<class Acc = float>
+template<class Acc, class T>
 __global__ void expert_project(const uint8_t* packed, const uint8_t* scales,
-                               const float* x, int cols, float* y) {
+                               const T* x, int cols, T* y) {
     int row = blockIdx.x;
     Acc a = 0;
     for (int c = threadIdx.x; c < cols; c += 128) {
@@ -24,19 +25,20 @@ __global__ void expert_project(const uint8_t* packed, const uint8_t* scales,
         float w = e == 255 ? nanf("") : ldexpf(__half2float(v), int(e) - 127);
         a += Acc(w) * x[c];
     }
-    float dot = sum(a);
+    Acc dot = sum(a);
     if (!threadIdx.x) y[row] = dot;
 }
 
-__global__ void expert_activation(float* x) {
+template<class T>
+__global__ void expert_activation(T* x) {
     int i = blockIdx.x * 128 + threadIdx.x;
-    float z = fmaxf(16.f * tanhf(x[i] / 16.f), 0.f);
+    T z = fmax(16 * tanh(x[i] / 16), T(0));
     x[i] = z * z;
 }
 
-template<class Acc>
-__global__ void expert_combine(const float* rows, const Routing* pick,
-                               Weight norm, float* merged, float* normalized) {
+template<class Acc, class T>
+__global__ void expert_combine(const T* rows, const Routing<T>* pick,
+                               Weight norm, T* merged, T* normalized) {
     Acc ss = 0;
     for (int i = threadIdx.x; i < latent; i += 128) {
         Acc v = 0;

@@ -15,7 +15,8 @@ from prefix import tensors, unpack
 from prefix_replay import dense_step, make_replay, shared_failure
 
 SEQUENCES = [[1, 42, 42, 1001, 262143, 0, 17], [0, 42], [137, 8191, 65537],
-             [91, 17, 91, 4095], [8123, 1001, 0, 42, 17777, 1], [4096, 2047, 65535, 2047]]
+             [91, 17, 91, 4095], [8123, 1001, 0, 42, 17777, 1], [4096, 2047, 65535, 2047],
+             [259, 42], [262142, 42]]
 
 
 def native(exe, root, last, sequences):

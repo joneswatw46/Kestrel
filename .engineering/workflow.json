@@ -258,7 +258,7 @@
       {
         "code": "acceptance",
         "id": "AC-013",
-        "message": "最新 Evidence 為 failed"
+        "message": "最新 Evidence 為 not_run"
       },
       {
         "code": "acceptance",
@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T20:38:23+00:00",
-    "checked_revision": 508,
+    "checked_at": "2026-12-20T20:56:15+00:00",
+    "checked_revision": 514,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -819,6 +819,16 @@
       "summary": "72 階段短序列可執行並逐位重置。六段 26 位置逐層比對至 stage 18。stage 19 的 0 42 第二個 token 仍有 2717/3072 項超界。第一個 token 切到來源 7 時首次重現來源 16 捨入。只加寬卷積未改善，另增來源 9 的 113 項超界，已撤回。整模 logits 和生成尚未驗證。",
       "title": "混合層通用前綴與來源 16 到 18 跨 token 捨入反例",
       "updated_revision": 507
+    },
+    {
+      "artifact": "docs/hybrid-forward.md",
+      "created_revision": 511,
+      "id": "EVD-040",
+      "method": "四鎖 basalt-8ddma1mq、basalt-2tiu1ilr 均 0/0。hybrid_boundary.py --prefix-cuts、hybrid_forward.py 71、17 舊模式逐位相同及八個截斷點。Linux CTest 6/6、本機 4/4。",
+      "status": "not_run",
+      "summary": "來源 7 的十種單點儲存均未重現原生捨入。整段中間值保留 FP64 後，原六段與新增兩段共 30 位置逐層及重置通過，第 19 階段 2717 項超界歸零。此為舊 RMSNorm 1e-6 基準，官方文字 RMSNorm 1e-5、logits、生成、取消及記憶體未驗收。",
+      "title": "SM120 混合層 72 階段完整短前綴與舊版反例",
+      "updated_revision": 511
     }
   ],
   "findings": [],
@@ -5820,6 +5830,67 @@
       "operation": "activity.update",
       "revision": 508,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:46:58+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 509,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:54:10+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 510,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:56:07+00:00",
+      "changed_ids": [
+        "EVD-040"
+      ],
+      "operation": "evidence.add",
+      "revision": 511,
+      "summary": "新增 EVD-040 SM120 混合層 72 階段完整短前綴與舊版反例"
+    },
+    {
+      "at": "2026-12-20T20:56:07+00:00",
+      "changed_ids": [
+        "EVD-040",
+        "LINK-165",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 512,
+      "summary": "新增 produced_by：TASK-005 → EVD-040"
+    },
+    {
+      "at": "2026-12-20T20:56:07+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-040",
+        "LINK-166"
+      ],
+      "operation": "link.add",
+      "revision": 513,
+      "summary": "新增 validates：AC-013 → EVD-040"
+    },
+    {
+      "at": "2026-12-20T20:56:15+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 514,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -7298,6 +7369,24 @@
       "to": "EVD-039",
       "type": "validates",
       "updated_revision": 505
+    },
+    {
+      "created_revision": 512,
+      "from": "TASK-005",
+      "id": "LINK-165",
+      "label": "",
+      "to": "EVD-040",
+      "type": "produced_by",
+      "updated_revision": 512
+    },
+    {
+      "created_revision": 513,
+      "from": "AC-013",
+      "id": "LINK-166",
+      "label": "",
+      "to": "EVD-040",
+      "type": "validates",
+      "updated_revision": 513
     }
   ],
   "phase": "implementation_validation",
@@ -7433,7 +7522,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 508,
+  "revision": 514,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7444,10 +7533,10 @@
         "node_id": "TASK-005",
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
-        "state": "waiting",
-        "summary": "草稿 PR #27 未合併。第 19 階段 2717 項超界，僅加寬卷積退步已撤回。待下輪固定來源 7 入口，分離投影、狀態和寫回誤差，續驗完整前綴。",
-        "updated_at": "2026-12-20T20:38:23+00:00",
-        "updated_revision": 508
+        "state": "running",
+        "summary": "72 階段原六段及新增兩段、17 模式、重置通過。核對 PR #27 後續以官方 RMSNorm 1e-5 驗證文字讀出與 logits。",
+        "updated_at": "2026-12-20T20:56:15+00:00",
+        "updated_revision": 514
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7769,6 +7858,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T20:38:23+00:00",
+  "updated_at": "2026-12-20T20:56:15+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
