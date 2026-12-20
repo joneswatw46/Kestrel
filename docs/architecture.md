@@ -19,4 +19,6 @@
 3. **執行與狀態**。先完成單請求 prefill、decode 及重置，再加入多槽、KV/模型狀態預算與取消。SM120 需要分開量測 GPU 駐留、host RAM、傳輸和工作區。優先維持單卡可測。
 4. **TP2**。模型提供各 tensor 與狀態的 replication 或 sharding 規則。以一 rank 一 GPU 驗證兩台 SM121 的 NCCL 初始化、rank 佈局、collective 順序、逾時與雙 rank 清理。先比對簡化 fixture 的單卡與 TP2 結果，再接 DeepSeek。見 [NCCL Communicators](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html)。
 
+第一批讓 NemoChonk 直接讀取確認後的來源 checkpoint。載入器依參數、索引與 tensor header 解析各組編碼，保留 packed values、scale 與未量化 tensor 的數值。來源若含 block-scaled FP8，僅實作該模型所需的路徑，可用原生運算或驗證過的解碼運算。大型 EXL3 模型另以固定版本的既有 checkpoint 驗證載入與 TP2。BF16 參考及必要混合精度隨第一批交付，完整 BF16、NVFP4 權重支援列第二批。
+
 SM120 與 SM121 初期各自保留建置驗證。CUDA 目標有 baseline、family-specific（`f`）與 architecture-specific（`a`）層級。共享 family target 前先驗證工具鏈與實際指令，逐環境檢查 fatbin 和執行時 dispatch。見 [NVIDIA Blackwell Compatibility Guide](https://docs.nvidia.com/cuda/blackwell-compatibility-guide/) 與 [Compute Capabilities](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/compute-capabilities.html)。

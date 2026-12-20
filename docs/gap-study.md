@@ -14,11 +14,17 @@ Basalt 歷史基線見 DGX-t32 的 `reports/t32-system-baseline-20261220.md`。�
 
 所有引用為設計與測試方法的參考，本輪只提交自行撰寫的文件。日後挑選原始碼時逐檔記錄來源 commit、授權及通知要求。模型與 tokenizer 的條款另按實際 revision 核對。
 
-## 2. P0 缺口
+## 2. NemoChonk 來源核對
+
+需求指定 NemoChonk 92B。本次在查閱的公開模型資料及本機 Basalt 配方中，找到可核實的對照來源 `mistralai/NemoChonk-Nano-95B-A7B-Preview`，模型卡列 95.2B 總參數、6.7B 活躍參數。仍缺 92B 的可核對模型 ID、revision 或權重清冊，因此保留 95B 作研究參照。見 [Mistral 模型卡](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)。
+
+公開 95B 對照來源在 revision `8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07` 含四個 consolidated Safetensors shards、索引、`params.json` 與 `tekken.json`。讀取四個 shard 的 header，確認含 U8、BF16、F32。U8 是儲存型別，須結合尺度和模型配置解讀。該版 `params.json` 同時標示專家 MXFP4 與 block-scaled FP8 E4M3 配置。Basalt 的 pack 過程另有數值轉換，須逐組比對欄位後才可判斷可重用的無損重排。以上只適用於查閱的 95B revision。見 [固定版本檔案清單](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07)。
+
+## 3. P0 缺口
 
 | 缺口 | 目前證據 | 下一項驗證 |
 | --- | --- | --- |
-| SM120 NemoChonk 權重與容量 | [官方權重卡](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) 標示 MXFP4。Basalt 歷史配置的 pack 與 KV 運算策略超出 Kestrel 的參考配置。 | 列出原始 tensor 逐組 dtype。先用 MXFP4 experts、BF16 投影與最小文字上下文，加總 weights、KV、DeltaProduct state、workspace、staging 與峰值。測量 host offload 的冷、熱傳輸成本。Vision 和長上下文獨立驗證。 |
-| SM121 DeepSeek EXL3 TP2 | TensorFold 1.4.3 封存提供既有 1214 EXL3 2.9 bpw 候選、固定 revision 與歷史驗收，當前下載可取得性及模型授權仍待核對。 | 比對 packed layout、尺度、碼本與分片，再對齊固定 token 的 attention、router、Engram、logits。獨立驗證網路啟動、rank 錯誤退出與長上下文。 |
-| NVFP4 與 BF16 覆蓋 | [SM120 NVFP4→BF16 CUTLASS 範例](https://github.com/NVIDIA/cutlass/blob/main/examples/79_blackwell_geforce_gemm/79a_blackwell_geforce_nvfp4_bf16_gemm.cu) 提供算子起點。 | 先用小 fixture 對齊 BF16 參考，分開檢查各格式的 scale、tail block 與輸出，然後驗證兩種 SM 的 kernel 選派。適合端到端的現成 NVFP4 權重仍待選定。 |
+| 第一批 · SM120 NemoChonk 原生載入與容量 | 92B 來源待核實，95B 對照證明需逐組核對原生混合精度。 | 固定 92B 來源後，逐組驗 packed bytes、scale、原始精度與模型狀態，再跑最小文字上下文。記憶體預算包含權重、KV、DeltaProduct state、workspace、staging 與峰值。測量 host offload 的冷、熱傳輸成本。Vision 和長上下文獨立驗證。 |
+| 第一批 · SM121 DeepSeek EXL3 TP2 | TensorFold 1.4.3 封存提供既有 1214 EXL3 2.9 bpw 候選、固定 revision 與歷史驗收，當前下載可取得性及模型授權仍待核對。 | 比對 packed layout、尺度、碼本與分片，再對齊固定 token 的 attention、router、Engram、logits。獨立驗證網路啟動、rank 錯誤退出與長上下文。 |
+| 第二批 · 完整 BF16 與 NVFP4 覆蓋 | [SM120 NVFP4→BF16 CUTLASS 範例](https://github.com/NVIDIA/cutlass/blob/main/examples/79_blackwell_geforce_gemm/79a_blackwell_geforce_nvfp4_bf16_gemm.cu) 提供算子起點。 | 分別選定現成權重，驗證各格式的完整模型載入、算子及端到端結果，並回歸第一批的混合精度路徑。 |
 | 品質、效能與穩定性 | 有上游功能案例與異質歷史報告，Kestrel 尚未有實機數據。 | 先驗逐層分歧與失敗回收，再收集同權重、同工作集的三組引擎證據。若結果受 batch 影響，固定拓撲只改 batch，再固定 batch 只改 rank 或傳輸，定位第一個出現差異的張量。 |
