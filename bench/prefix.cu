@@ -25,10 +25,30 @@ struct Floats : Buffer {
     float* data() { return reinterpret_cast<float*>(ptr); }
 };
 
+template<class T = float>
+__global__ void scaled_project(Weight w, const float* scale, const float* x, int cols, float* y);
+
 struct Weights {
     const kestrel::Checkpoint& source;
     std::vector<std::unique_ptr<Buffer>> storage;
     startup::Upload* upload;
+
+    std::unique_ptr<Floats> scales(const std::string& name, size_t count) {
+        const auto& tensor = source.at(name);
+        auto raw = source.read(tensor.scale);
+        if (raw.size() != count * sizeof(float))
+            throw std::runtime_error("invalid attention FP8 scale count");
+        for (size_t i = 0; i < raw.size(); i += sizeof(float)) {
+            float s;
+            std::memcpy(&s, raw.data() + i, sizeof(s));
+            int e;
+            if (!std::isfinite(s) || std::frexp(s, &e) != .5f)
+                throw std::runtime_error("invalid attention FP8 scale value");
+        }
+        auto result = std::make_unique<Floats>(count);
+        check(cudaMemcpy(result->ptr, raw.data(), raw.size(), cudaMemcpyHostToDevice));
+        return result;
+    }
 
     Weight load(const std::string& name, std::vector<uint64_t> shape) {
         const auto& t = source.at(name);
@@ -157,8 +177,9 @@ struct Layer {
     Weight read, norm, write, retain;
     Weight wq{}, wk{}, wv{}, gate{}, decay{}, beta{}, qconv{}, kconv{}, vconv{};
     Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
+    std::unique_ptr<Floats> qscale, kscale, vscale, oscale;
 
-    Layer(Weights& weights, int layer) {
+    Layer(Weights& weights, int layer, bool fp8 = false) {
         const auto p = "layers." + std::to_string(layer) + ".";
         bool dense = layer == 1 || layer == 3;
         const auto type = p + (dense ? "ffn" : "attention");
@@ -178,6 +199,12 @@ struct Layer {
             wk = weights.load(a + "wk.weight", {head_dim, width});
             wv = weights.load(a + "wv.weight", {head_dim, width});
             wo = weights.load(a + "wo.weight", {width, query_width});
+            if (fp8) {
+                qscale = weights.scales(a + "wq.weight", query_width * width / 32);
+                kscale = weights.scales(a + "wk.weight", head_dim * width / 32);
+                vscale = weights.scales(a + "wv.weight", head_dim * width / 32);
+                oscale = weights.scales(a + "wo.weight", width * query_width / 32);
+            }
             return;
         }
         wq = weights.load(a + "wq.weight", {qdim, width});
@@ -287,12 +314,25 @@ struct Session {
     void attention(const Layer& w) {
         float* q = scratch.data();
         float* context = q + query_width;
-        linear(query_width, w.wq, input.data(), width, q);
-        linear(head_dim, w.wk, input.data(), width, keys.data() + position * head_dim);
-        linear(head_dim, w.wv, input.data(), width, values.data() + position * head_dim);
+        if (w.qscale) {
+            dynamic_round<<<1, 128>>>(input.data(), nullptr, input.data(), width / 32);
+            scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale->data(), input.data(), width, q);
+            scaled_project<double><<<head_dim, 128>>>(w.wk, w.kscale->data(), input.data(), width, keys.data() + position * head_dim);
+            scaled_project<double><<<head_dim, 128>>>(w.wv, w.vscale->data(), input.data(), width, values.data() + position * head_dim);
+        } else {
+            linear(query_width, w.wq, input.data(), width, q);
+            linear(head_dim, w.wk, input.data(), width, keys.data() + position * head_dim);
+            linear(head_dim, w.wv, input.data(), width, values.data() + position * head_dim);
+        }
         ++position;
-        attend<<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
-        linear(width, w.wo, context, query_width, update.data());
+        if (w.qscale) {
+            attend<double><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
+            dynamic_round<<<1, 128>>>(context, nullptr, context, query_width / 32);
+            scaled_project<double><<<width, 128>>>(w.wo, w.oscale->data(), context, query_width, update.data());
+        } else {
+            attend<><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
+            linear(width, w.wo, context, query_width, update.data());
+        }
     }
 
     void step(const Layer& w, int index) {
@@ -322,15 +362,16 @@ struct Session {
 };
 
 // Reference GEMV. Round each BF16 weight using its source scale, accumulate in FP32.
+template<class T>
 __global__ void scaled_project(Weight w, const float* scale, const float* x, int cols, float* y) {
     int row = blockIdx.x;
-    float dot = 0;
+    T dot = 0;
     for (int i = threadIdx.x; i < cols; i += 128) {
         int at = row * cols + i;
         float s = scale[at / 32];
-        dot += (e4m3(bf(w, at) / s) * s) * x[i];
+        dot += T(e4m3(bf(w, at) / s) * s) * T(x[i]);
     }
-    float result = sum(dot);
+    T result = sum(dot);
     if (threadIdx.x == 0) y[row] = result;
 }
 
@@ -372,7 +413,7 @@ struct Shared {
         }
         // Each thread owns its entire group, so the scratch input can be reused in place.
         dynamic_round<<<(cols / 32 + 127) / 128, 128>>>(input, nullptr, input, cols / 32);
-        scaled_project<<<rows, 128>>>(w, scale->data(), input, cols, output);
+        scaled_project<><<<rows, 128>>>(w, scale->data(), input, cols, output);
     }
     void step(Session& s, Experts& routed) {
         if (up_scale) read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
@@ -404,7 +445,8 @@ int parse(std::string_view s) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool with_attention = argc > 1 && std::string_view(argv[1]) == "--attention";
+    const bool attention_fp8 = argc > 1 && std::string_view(argv[1]) == "--attention-fp8";
+    const bool with_attention = attention_fp8 || (argc > 1 && std::string_view(argv[1]) == "--attention");
     const bool with_route = argc > 1 && std::string_view(argv[1]) == "--route";
     const bool with_experts = argc > 1 && std::string_view(argv[1]) == "--experts";
     const bool fp8 = argc > 1 && std::string_view(argv[1]) == "--shared-fp8";
@@ -412,7 +454,7 @@ int main(int argc, char** argv) try {
     startup::Options options;
     const int root = with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts|--block|--shared-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--attention|--attention-fp8|--route|--experts|--block|--shared-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -448,10 +490,10 @@ int main(int argc, char** argv) try {
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
-    for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i);
+    for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i, attention_fp8);
     upload.reset();
     weights.upload = nullptr;
-    Session s(capacity, fp8);
+    Session s(capacity, fp8 || attention_fp8);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
