@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -315,13 +316,13 @@ struct Session {
 
     bool wide;
     const double eps;
-    const bool emit_trace;
+    std::ostream* const trace_out;
     std::ofstream mixer_trace;
     std::ofstream conv_trace;
     std::unique_ptr<Floats> conv_probe;
     int delta_slots;
-    Session(int capacity, bool wide, int slots, int attentions, double eps, bool emit_trace)
-        : cache(slots * state_size), wide(wide), eps(eps), emit_trace(emit_trace), delta_slots(slots) {
+    Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out)
+        : cache(slots * state_size), wide(wide), eps(eps), trace_out(trace_out), delta_slots(slots) {
         for (int i = 0; i < attentions; ++i) attention_cache.push_back(std::make_unique<KV>(capacity));
         if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
             mixer_trace.open(path, std::ios::binary | std::ios::out);
@@ -354,6 +355,20 @@ struct Session {
         // before the inclusive attention read. DeltaProduct has no such cursor.
         for (auto& kv : attention_cache) kv->position = 0;
         check(cudaMemset(cache.ptr, 0, delta_slots * state_size * sizeof(T)));
+    }
+
+    void finish_request(bool cancelled) {
+        if (cancelled) {
+            for (auto& kv : attention_cache) {
+                const size_t bytes = kv->capacity * head_dim * sizeof(T);
+                check(cudaMemset(kv->keys.ptr, 0, bytes));
+                check(cudaMemset(kv->values.ptr, 0, bytes));
+            }
+        }
+        reset();
+        // The cancellation acknowledgement must follow all device writes.
+        check(cudaDeviceSynchronize());
+        if (trace_out) trace_out->flush();
     }
 
     void mixer(const Layer& w, int slot) {
@@ -456,11 +471,11 @@ struct Session {
     }
 
     void trace() {
-        if (!emit_trace) return;
+        if (!trace_out) return;
         auto row = trace_values(residual.data(), streams * width);
         for (float x : row)
             if (!std::isfinite(x)) throw std::runtime_error("nonfinite residual");
-        std::cout.write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
+        trace_out->write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
     }
 };
 
@@ -528,11 +543,11 @@ struct Shared {
         apply<Acc>(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
         expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
         apply<Acc>(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
-        if (down_scale && s.emit_trace) {
+        if (down_scale && s.trace_out) {
             auto row = trace_values(s.update.data(), width);
             for (float x : row)
                 if (!std::isfinite(x)) throw std::runtime_error("nonfinite shared output");
-            std::cout.write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
+            s.trace_out->write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
         }
         add_routed<<<width / 128, 128>>>(s.update.data(), routed.result.data());
         write_mix<Acc><<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
@@ -577,10 +592,10 @@ struct Readout {
         auto logits = trace_values(scores.data(), vocab);
         for (float v : logits)
             if (!std::isfinite(v)) throw std::runtime_error("nonfinite logit");
-        if (s.emit_trace) {
+        if (s.trace_out) {
             auto hidden_row = trace_values(s.input.data(), width);
-            std::cout.write(reinterpret_cast<const char*>(hidden_row.data()), width * sizeof(float));
-            std::cout.write(reinterpret_cast<const char*>(logits.data()), vocab * sizeof(float));
+            s.trace_out->write(reinterpret_cast<const char*>(hidden_row.data()), width * sizeof(float));
+            s.trace_out->write(reinterpret_cast<const char*>(logits.data()), vocab * sizeof(float));
         }
         return int(std::max_element(logits.begin(), logits.end()) - logits.begin());
     }
@@ -601,7 +616,8 @@ template<class T>
 void run(int argc, char** argv) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool through = mode == "--through-stage";
-    const bool greedy = mode == "--greedy";
+    const bool stepped = mode == "--step";
+    const bool greedy = stepped || mode == "--greedy";
     const bool text_output = greedy || mode == "--logits";
     const bool block12 = text_output || through || (argc > 1 && std::string_view(argv[1]) == "--block12");
     const bool attention12 = block12 || (argc > 1 && std::string_view(argv[1]) == "--attention12");
@@ -622,7 +638,7 @@ void run(int argc, char** argv) {
     startup::Options options;
     const int root = through || greedy ? 3 : dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     const int count = greedy ? parse(argv[2]) : 0;
     if (greedy && (count < 1 || count > top_k))
         throw std::invalid_argument("invalid generation length");
@@ -685,8 +701,17 @@ void run(int argc, char** argv) {
     const int slots = std::count(pattern.begin(), end, 'M');
     const int kv_slots = std::count(pattern.begin(), end, '*');
     // The pinned params.json uses 1e-5 for text RMSNorm. Preserve legacy probes.
+    std::ofstream step_trace;
+    std::ostream* trace_out = greedy ? nullptr : &std::cout;
+    if (stepped) {
+        if (const char* path = std::getenv("KESTREL_STEP_TRACE")) {
+            step_trace.exceptions(std::ios::badbit | std::ios::failbit);
+            step_trace.open(path, std::ios::binary);
+            trace_out = &step_trace;
+        }
+    }
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, std::max(1, kv_slots),
-                 text_output ? 1e-5 : 1e-6, !greedy);
+                 text_output ? 1e-5 : 1e-6, trace_out);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -745,7 +770,7 @@ void run(int argc, char** argv) {
     };
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i] == -1) {
-            s.reset();
+            if (!stepped) s.reset(); // --step resets before acknowledging each request.
             continue;
         }
         advance(tokens[i]);
@@ -753,11 +778,29 @@ void run(int argc, char** argv) {
         if (!greedy) {
             readout->next(s);
         } else if (i + 1 == tokens.size() || tokens[i+1] == -1) {
+            bool cancelled = false;
             for (int n = 0; n < count; ++n) {
                 int id = readout->next(s);
-                std::cout << id << (n + 1 == count ? '\n' : ' ') << std::flush;
-                if (n + 1 < count) advance(id);
+                std::cout << id << (stepped || n + 1 == count ? '\n' : ' ') << std::flush;
+                if (n + 1 == count) break;
+                if (stepped) {
+                    std::string action;
+                    if (!std::getline(std::cin, action) || std::cin.eof() ||
+                        (action != "next" && action != "cancel"))
+                        throw std::invalid_argument("expected next or cancel followed by newline");
+                    if (action == "cancel") {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                advance(id);
             }
+            if (stepped) {
+                s.finish_request(cancelled);
+                std::cout << (cancelled ? "cancelled\n" : "done\n") << std::flush;
+            }
+        } else if (s.trace_out) {
+            readout->next(s); // Match --logits on every prefill position too.
         }
     }
     std::cout.flush();
@@ -765,7 +808,7 @@ void run(int argc, char** argv) {
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy") run<double>(argc, argv);
+    if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
