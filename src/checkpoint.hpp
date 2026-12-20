@@ -1,0 +1,36 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace kestrel {
+using Bytes = std::vector<std::uint8_t>;
+
+struct Tensor {
+    std::string shard, dtype;
+    std::vector<std::uint64_t> shape;
+    std::uint64_t offset, size;  // absolute file offset and byte count
+    std::string scale;           // empty for unscaled tensors and scales
+};
+
+class Checkpoint {
+public:
+    explicit Checkpoint(std::filesystem::path root);
+    const auto& tensors() const { return tensors_; }
+    const Tensor& at(const std::string& name) const;
+    Bytes read(const std::string& name) const;
+
+private:
+    std::filesystem::path root_;
+    std::map<std::string, Tensor> tensors_;
+};
+
+// One block stores 32 original nibbles followed by its UE8M0 byte.
+Bytes interleave(std::span<const std::uint8_t> packed, std::span<const std::uint8_t> scales);
+std::pair<Bytes, Bytes> separate(std::span<const std::uint8_t> blocks);
+} // namespace kestrel

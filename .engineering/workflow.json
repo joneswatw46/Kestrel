@@ -1,0 +1,703 @@
+{
+  "acceptance_criteria": [
+    {
+      "created_revision": 4,
+      "id": "AC-001",
+      "oracle": "固定版四 header 與索引逐項一致，缺檔、壞範圍、未知格式及錯配明確失敗",
+      "required": true,
+      "status": "passed",
+      "title": "索引",
+      "updated_revision": 40
+    },
+    {
+      "created_revision": 5,
+      "id": "AC-002",
+      "oracle": "真實選樣及跨 shard fixture 對照 Python 位元，MXFP4 block 往返和 BF16/F32 保真",
+      "required": true,
+      "status": "passed",
+      "title": "讀取與配對",
+      "updated_revision": 41
+    },
+    {
+      "created_revision": 6,
+      "id": "AC-003",
+      "oracle": "Release 分次輸出索引、讀取、重排時間與位元組，說明條件與後續 P0 相依",
+      "required": true,
+      "status": "passed",
+      "title": "基線與規劃",
+      "updated_revision": 42
+    }
+  ],
+  "completion": {
+    "blockers": [],
+    "checked_at": "2026-12-20T10:20:38+00:00",
+    "checked_revision": 44,
+    "ready": true
+  },
+  "created_at": "2026-12-20T10:12:30+00:00",
+  "designs": [
+    {
+      "created_revision": 20,
+      "id": "DES-001",
+      "impact": "新 CPU library、CLI、測試及文件，無現有服務變更。",
+      "reuse": "沿用 T-36 固定 revision、CMake/CTest 與本機 simdjson，Python 標準庫獨立驗位元。",
+      "risks": "拒絕路徑越界、重名、尺寸溢位、未知設定、錯配與短讀，非零結束。只信任靜態快照，不自稱能驗證來源真偽。",
+      "solution": "C++20 / simdjson 檢查 params、weight_map 和完整 shard 分區，建立具絕對偏移的唯讀張量表。CLI 列表、原始串流及 MXFP4 block 串流，計時模式僅讀指定 weight 與同名尺度。每列 16 bytes 對 1 UE8M0，可逆交錯。BF16 保留 F32 qscale，不轉 FP8。",
+      "status": "converged",
+      "title": "CPU 索引與選取讀取",
+      "tradeoffs": "按需讀完整選定 tensor，不建快取。以 4 份真實 header 與局部資料測索引，未覆蓋其餘 payload。",
+      "updated_revision": 27,
+      "verification": "AC-001 官方 header 全表對照與負例，AC-002 合成及真實值和尺度與 Python 對照並往返，AC-003 Release 新程序重測與文件"
+    }
+  ],
+  "evidence": [
+    {
+      "artifact": "docs/native-loader.md",
+      "basis_revision": 33,
+      "command": "ctest --test-dir build/release && ctest --test-dir build/asan && python3 tests/official.py build/release/kestrel-inspect build/sample --fetch",
+      "created_revision": 34,
+      "id": "EVD-001",
+      "method": "合成跨 shard CTest、官方 SHA-256 固定片段與 Python 獨立比對、分段計時",
+      "status": "passed",
+      "summary": "Apple M4，Release 與 ASan/UBSan 各 2/2，22 個破損案例。固定版 60,861 筆對照，兩組含尺度合計 5,013,504 bytes 相等，MXFP4 逆排及獨立 17 位置對照通過。各五次新程序，建索引中位 72.257/70.741 ms。完整權重與 GPU 留待 M2，里程碑見 docs/validation-plan.md。",
+      "title": "CPU M1 Release、sanitizer 與官方範圍重播",
+      "updated_revision": 39
+    }
+  ],
+  "findings": [],
+  "history": [
+    {
+      "at": "2026-12-20T10:12:30+00:00",
+      "changed_ids": [],
+      "operation": "init",
+      "revision": 1,
+      "summary": "初始化 Kestrel 工程流程"
+    },
+    {
+      "at": "2026-12-20T10:14:23+00:00",
+      "changed_ids": [
+        "SPEC-001"
+      ],
+      "operation": "spec.add",
+      "revision": 2,
+      "summary": "新增 SPEC-001 P0 M1 NemoChonk Nano 95B CPU 原生載入"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "REQ-001"
+      ],
+      "operation": "requirement.add",
+      "revision": 3,
+      "summary": "新增 REQ-001 依 params、官方索引與各 shard header 安全定位並按需讀取，驗證配對與分段計時"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-001"
+      ],
+      "operation": "acceptance.add",
+      "revision": 4,
+      "summary": "新增 AC-001 索引"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-002"
+      ],
+      "operation": "acceptance.add",
+      "revision": 5,
+      "summary": "新增 AC-002 讀取與配對"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-003"
+      ],
+      "operation": "acceptance.add",
+      "revision": 6,
+      "summary": "新增 AC-003 基線與規劃"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "TASK-001"
+      ],
+      "operation": "task.add",
+      "revision": 7,
+      "summary": "新增 TASK-001 CMake CPU 載入器、CLI 與測試"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "LINK-001",
+        "REQ-001",
+        "SPEC-001"
+      ],
+      "operation": "link.add",
+      "revision": 8,
+      "summary": "新增 contains：SPEC-001 → REQ-001"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-001",
+        "LINK-002",
+        "REQ-001"
+      ],
+      "operation": "link.add",
+      "revision": 9,
+      "summary": "新增 contains：REQ-001 → AC-001"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-001",
+        "LINK-003",
+        "TASK-001"
+      ],
+      "operation": "link.add",
+      "revision": 10,
+      "summary": "新增 implements：AC-001 → TASK-001"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-002",
+        "LINK-004",
+        "REQ-001"
+      ],
+      "operation": "link.add",
+      "revision": 11,
+      "summary": "新增 contains：REQ-001 → AC-002"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-002",
+        "LINK-005",
+        "TASK-001"
+      ],
+      "operation": "link.add",
+      "revision": 12,
+      "summary": "新增 implements：AC-002 → TASK-001"
+    },
+    {
+      "at": "2026-12-20T10:14:24+00:00",
+      "changed_ids": [
+        "AC-003",
+        "LINK-006",
+        "REQ-001"
+      ],
+      "operation": "link.add",
+      "revision": 13,
+      "summary": "新增 contains：REQ-001 → AC-003"
+    },
+    {
+      "at": "2026-12-20T10:14:25+00:00",
+      "changed_ids": [
+        "AC-003",
+        "LINK-007",
+        "TASK-001"
+      ],
+      "operation": "link.add",
+      "revision": 14,
+      "summary": "新增 implements：AC-003 → TASK-001"
+    },
+    {
+      "at": "2026-12-20T10:14:32+00:00",
+      "changed_ids": [
+        "AC-001"
+      ],
+      "operation": "acceptance.status",
+      "revision": 15,
+      "summary": "AC-001：draft → ready"
+    },
+    {
+      "at": "2026-12-20T10:14:33+00:00",
+      "changed_ids": [
+        "AC-002"
+      ],
+      "operation": "acceptance.status",
+      "revision": 16,
+      "summary": "AC-002：draft → ready"
+    },
+    {
+      "at": "2026-12-20T10:14:33+00:00",
+      "changed_ids": [
+        "AC-003"
+      ],
+      "operation": "acceptance.status",
+      "revision": 17,
+      "summary": "AC-003：draft → ready"
+    },
+    {
+      "at": "2026-12-20T10:14:33+00:00",
+      "changed_ids": [
+        "REQ-001"
+      ],
+      "operation": "requirement.status",
+      "revision": 18,
+      "summary": "REQ-001：draft → converged"
+    },
+    {
+      "at": "2026-12-20T10:14:33+00:00",
+      "changed_ids": [
+        "SPEC-001"
+      ],
+      "operation": "spec.status",
+      "revision": 19,
+      "summary": "SPEC-001：draft → converged"
+    },
+    {
+      "at": "2026-12-20T10:14:52+00:00",
+      "changed_ids": [
+        "DES-001"
+      ],
+      "operation": "design.add",
+      "revision": 20,
+      "summary": "新增 DES-001 CPU 索引與選取讀取"
+    },
+    {
+      "at": "2026-12-20T10:14:52+00:00",
+      "changed_ids": [
+        "DES-001",
+        "LINK-008",
+        "SPEC-001"
+      ],
+      "operation": "link.add",
+      "revision": 21,
+      "summary": "新增 designed_by：SPEC-001 → DES-001"
+    },
+    {
+      "at": "2026-12-20T10:14:52+00:00",
+      "changed_ids": [
+        "DES-001",
+        "LINK-009",
+        "TASK-001"
+      ],
+      "operation": "link.add",
+      "revision": 22,
+      "summary": "新增 implements：DES-001 → TASK-001"
+    },
+    {
+      "at": "2026-12-20T10:14:52+00:00",
+      "changed_ids": [
+        "DES-001"
+      ],
+      "operation": "design.status",
+      "revision": 23,
+      "summary": "DES-001：draft → in_review"
+    },
+    {
+      "at": "2026-12-20T10:15:07+00:00",
+      "changed_ids": [
+        "REV-001"
+      ],
+      "operation": "review.add",
+      "revision": 24,
+      "summary": "新增 REV-001 M1 設計自審"
+    },
+    {
+      "at": "2026-12-20T10:15:07+00:00",
+      "changed_ids": [
+        "DES-001",
+        "LINK-010",
+        "REV-001"
+      ],
+      "operation": "link.add",
+      "revision": 25,
+      "summary": "新增 reviews：DES-001 → REV-001"
+    },
+    {
+      "at": "2026-12-20T10:15:07+00:00",
+      "changed_ids": [
+        "REV-001"
+      ],
+      "operation": "review.status",
+      "revision": 26,
+      "summary": "REV-001：changes_required → converged"
+    },
+    {
+      "at": "2026-12-20T10:15:07+00:00",
+      "changed_ids": [
+        "DES-001"
+      ],
+      "operation": "design.status",
+      "revision": 27,
+      "summary": "DES-001：in_review → converged"
+    },
+    {
+      "at": "2026-12-20T10:15:07+00:00",
+      "changed_ids": [
+        "TASK-001"
+      ],
+      "operation": "task.status",
+      "revision": 28,
+      "summary": "TASK-001：planned → ready"
+    },
+    {
+      "at": "2026-12-20T10:15:07+00:00",
+      "changed_ids": [
+        "TASK-001"
+      ],
+      "operation": "task.status",
+      "revision": 29,
+      "summary": "TASK-001：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T10:15:07+00:00",
+      "changed_ids": [
+        "ACT-001",
+        "TASK-001"
+      ],
+      "operation": "activity.start",
+      "revision": 30,
+      "summary": "啟動 ACT-001：TASK-001 implementation"
+    },
+    {
+      "at": "2026-12-20T10:20:24+00:00",
+      "changed_ids": [
+        "ACT-001",
+        "TASK-001"
+      ],
+      "operation": "activity.stop",
+      "revision": 31,
+      "summary": "停止 ACT-001（completed）"
+    },
+    {
+      "at": "2026-12-20T10:20:24+00:00",
+      "changed_ids": [
+        "TASK-001"
+      ],
+      "operation": "task.status",
+      "revision": 32,
+      "summary": "TASK-001：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-20T10:20:24+00:00",
+      "changed_ids": [
+        "ACT-002",
+        "TASK-001"
+      ],
+      "operation": "activity.start",
+      "revision": 33,
+      "summary": "啟動 ACT-002：TASK-001 validation"
+    },
+    {
+      "at": "2026-12-20T10:20:37+00:00",
+      "changed_ids": [
+        "EVD-001"
+      ],
+      "operation": "evidence.add",
+      "revision": 34,
+      "summary": "新增 EVD-001 CPU M1 Release、sanitizer 與官方範圍重播"
+    },
+    {
+      "at": "2026-12-20T10:20:37+00:00",
+      "changed_ids": [
+        "EVD-001",
+        "LINK-011",
+        "TASK-001"
+      ],
+      "operation": "link.add",
+      "revision": 35,
+      "summary": "新增 produced_by：TASK-001 → EVD-001"
+    },
+    {
+      "at": "2026-12-20T10:20:37+00:00",
+      "changed_ids": [
+        "AC-001",
+        "EVD-001",
+        "LINK-012"
+      ],
+      "operation": "link.add",
+      "revision": 36,
+      "summary": "新增 validates：AC-001 → EVD-001"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "AC-002",
+        "EVD-001",
+        "LINK-013"
+      ],
+      "operation": "link.add",
+      "revision": 37,
+      "summary": "新增 validates：AC-002 → EVD-001"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "AC-003",
+        "EVD-001",
+        "LINK-014"
+      ],
+      "operation": "link.add",
+      "revision": 38,
+      "summary": "新增 validates：AC-003 → EVD-001"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "EVD-001"
+      ],
+      "operation": "evidence.status",
+      "revision": 39,
+      "summary": "EVD-001：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "AC-001"
+      ],
+      "operation": "acceptance.status",
+      "revision": 40,
+      "summary": "AC-001：ready → passed"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "AC-002"
+      ],
+      "operation": "acceptance.status",
+      "revision": 41,
+      "summary": "AC-002：ready → passed"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "AC-003"
+      ],
+      "operation": "acceptance.status",
+      "revision": 42,
+      "summary": "AC-003：ready → passed"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "ACT-002",
+        "TASK-001"
+      ],
+      "operation": "activity.stop",
+      "revision": 43,
+      "summary": "停止 ACT-002（completed）"
+    },
+    {
+      "at": "2026-12-20T10:20:38+00:00",
+      "changed_ids": [
+        "TASK-001"
+      ],
+      "operation": "task.status",
+      "revision": 44,
+      "summary": "TASK-001：implemented → verified"
+    }
+  ],
+  "links": [
+    {
+      "created_revision": 8,
+      "from": "SPEC-001",
+      "id": "LINK-001",
+      "label": "",
+      "to": "REQ-001",
+      "type": "contains",
+      "updated_revision": 8
+    },
+    {
+      "created_revision": 9,
+      "from": "REQ-001",
+      "id": "LINK-002",
+      "label": "",
+      "to": "AC-001",
+      "type": "contains",
+      "updated_revision": 9
+    },
+    {
+      "created_revision": 10,
+      "from": "AC-001",
+      "id": "LINK-003",
+      "label": "",
+      "to": "TASK-001",
+      "type": "implements",
+      "updated_revision": 10
+    },
+    {
+      "created_revision": 11,
+      "from": "REQ-001",
+      "id": "LINK-004",
+      "label": "",
+      "to": "AC-002",
+      "type": "contains",
+      "updated_revision": 11
+    },
+    {
+      "created_revision": 12,
+      "from": "AC-002",
+      "id": "LINK-005",
+      "label": "",
+      "to": "TASK-001",
+      "type": "implements",
+      "updated_revision": 12
+    },
+    {
+      "created_revision": 13,
+      "from": "REQ-001",
+      "id": "LINK-006",
+      "label": "",
+      "to": "AC-003",
+      "type": "contains",
+      "updated_revision": 13
+    },
+    {
+      "created_revision": 14,
+      "from": "AC-003",
+      "id": "LINK-007",
+      "label": "",
+      "to": "TASK-001",
+      "type": "implements",
+      "updated_revision": 14
+    },
+    {
+      "created_revision": 21,
+      "from": "SPEC-001",
+      "id": "LINK-008",
+      "label": "",
+      "to": "DES-001",
+      "type": "designed_by",
+      "updated_revision": 21
+    },
+    {
+      "created_revision": 22,
+      "from": "DES-001",
+      "id": "LINK-009",
+      "label": "",
+      "to": "TASK-001",
+      "type": "implements",
+      "updated_revision": 22
+    },
+    {
+      "created_revision": 25,
+      "from": "DES-001",
+      "id": "LINK-010",
+      "label": "",
+      "to": "REV-001",
+      "type": "reviews",
+      "updated_revision": 25
+    },
+    {
+      "created_revision": 35,
+      "from": "TASK-001",
+      "id": "LINK-011",
+      "label": "",
+      "to": "EVD-001",
+      "type": "produced_by",
+      "updated_revision": 35
+    },
+    {
+      "created_revision": 36,
+      "from": "AC-001",
+      "id": "LINK-012",
+      "label": "",
+      "to": "EVD-001",
+      "type": "validates",
+      "updated_revision": 36
+    },
+    {
+      "created_revision": 37,
+      "from": "AC-002",
+      "id": "LINK-013",
+      "label": "",
+      "to": "EVD-001",
+      "type": "validates",
+      "updated_revision": 37
+    },
+    {
+      "created_revision": 38,
+      "from": "AC-003",
+      "id": "LINK-014",
+      "label": "",
+      "to": "EVD-001",
+      "type": "validates",
+      "updated_revision": 38
+    }
+  ],
+  "phase": "completion",
+  "project": {
+    "final_gate": {
+      "artifact": "",
+      "name": "",
+      "required": false,
+      "status": "not_required",
+      "summary": "",
+      "updated_revision": 1
+    },
+    "name": "Kestrel",
+    "root": "."
+  },
+  "requirements": [
+    {
+      "created_revision": 3,
+      "id": "REQ-001",
+      "required": true,
+      "status": "converged",
+      "title": "依 params、官方索引與各 shard header 安全定位並按需讀取，驗證配對與分段計時",
+      "updated_revision": 18
+    }
+  ],
+  "reviews": [
+    {
+      "basis_revision": 23,
+      "created_revision": 24,
+      "id": "REV-001",
+      "reviewer": "實作者自審",
+      "status": "converged",
+      "summary": "逐項核對固定版四 header。U8 僅 routed expert 且以 16:1 對應；BF16 不能由 dtype 推斷縮放，按 hybrid_layer_pattern、投影角色與同名 qscale 驗證，拒絕孤兒。索引雙向覆蓋與獨立 Python block oracle 防止互逆函式共同錯位。局部實讀和完整實讀分報，未發現待決阻斷。",
+      "title": "M1 設計自審",
+      "updated_revision": 26
+    }
+  ],
+  "revision": 44,
+  "route": "completion",
+  "runtime": {
+    "activities": [],
+    "primary_activity_id": null
+  },
+  "schema_version": 1,
+  "specs": [
+    {
+      "created_revision": 2,
+      "goal": "可重現固定版索引、原始張量及 scale 位元驗證",
+      "id": "SPEC-001",
+      "out_of_scope": [
+        "完整 63 GB 實讀、GPU、生成、重量化、衍生 pack"
+      ],
+      "preserved_behaviors": [
+        "來源唯讀、BF16 與 packed 精度不變、無權重提交"
+      ],
+      "scope": [
+        "T-36 基線 8b1fcd46、CPU C++20、局部真實讀取與混合 fixture、P0 里程碑"
+      ],
+      "status": "converged",
+      "title": "P0 M1 NemoChonk Nano 95B CPU 原生載入",
+      "updated_revision": 19
+    }
+  ],
+  "tasks": [
+    {
+      "created_revision": 7,
+      "expected_outcome": "索引→配對→指定張量讀取→可逆佈局與基線，無 GPU 依賴",
+      "id": "TASK-001",
+      "impact": [
+        "C++ 核心、CTest、README、docs"
+      ],
+      "status": "verified",
+      "title": "CMake CPU 載入器、CLI 與測試",
+      "updated_revision": 44,
+      "validation_intent": [
+        "負向 fixture、Python 比對、官方選樣、重複計時"
+      ]
+    }
+  ],
+  "updated_at": "2026-12-20T10:20:38+00:00",
+  "workflow_id": "WF-5DDE9CC4ECF6"
+}
