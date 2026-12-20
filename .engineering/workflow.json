@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T20:56:15+00:00",
-    "checked_revision": 514,
+    "checked_at": "2026-12-20T21:05:30+00:00",
+    "checked_revision": 519,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -829,6 +829,16 @@
       "summary": "來源 7 的十種單點儲存均未重現原生捨入。整段中間值保留 FP64 後，原六段與新增兩段共 30 位置逐層及重置通過，第 19 階段 2717 項超界歸零。此為舊 RMSNorm 1e-6 基準，官方文字 RMSNorm 1e-5、logits、生成、取消及記憶體未驗收。",
       "title": "SM120 混合層 72 階段完整短前綴與舊版反例",
       "updated_revision": 511
+    },
+    {
+      "artifact": "docs/text-logits.md",
+      "created_revision": 517,
+      "id": "EVD-041",
+      "method": "四鎖 basalt-qqnhh_y7 build/test=0/0，text_logits.py、fp8_activation.py、attention12_cuda.py、八個截斷點及十八模式逐位回歸，Linux CTest 6/6、本機 4/4。",
+      "status": "not_run",
+      "summary": "38 位置從 embedding 驗到 72 階段及 9961472 個 logits，最大 logit 差 9.493176e-7，top-1 38/38，兩組各三步回饋與重置通過。錯誤 epsilon 和誤綁權重可辨。尚未完成 tokenizer、模板、取消、首答和記憶體驗收。",
+      "title": "官方文字 RMSNorm、全詞表 logits 與固定 token greedy",
+      "updated_revision": 517
     }
   ],
   "findings": [],
@@ -5891,6 +5901,57 @@
       "operation": "activity.update",
       "revision": 514,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T20:57:28+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 515,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T21:04:10+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 516,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T21:05:30+00:00",
+      "changed_ids": [
+        "EVD-041"
+      ],
+      "operation": "evidence.add",
+      "revision": 517,
+      "summary": "新增 EVD-041 官方文字 RMSNorm、全詞表 logits 與固定 token greedy"
+    },
+    {
+      "at": "2026-12-20T21:05:30+00:00",
+      "changed_ids": [
+        "EVD-041",
+        "LINK-167",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 518,
+      "summary": "新增 produced_by：TASK-005 → EVD-041"
+    },
+    {
+      "at": "2026-12-20T21:05:30+00:00",
+      "changed_ids": [
+        "AC-013",
+        "EVD-041",
+        "LINK-168"
+      ],
+      "operation": "link.add",
+      "revision": 519,
+      "summary": "新增 validates：AC-013 → EVD-041"
     }
   ],
   "links": [
@@ -7387,6 +7448,24 @@
       "to": "EVD-040",
       "type": "validates",
       "updated_revision": 513
+    },
+    {
+      "created_revision": 518,
+      "from": "TASK-005",
+      "id": "LINK-167",
+      "label": "",
+      "to": "EVD-041",
+      "type": "produced_by",
+      "updated_revision": 518
+    },
+    {
+      "created_revision": 519,
+      "from": "AC-013",
+      "id": "LINK-168",
+      "label": "",
+      "to": "EVD-041",
+      "type": "validates",
+      "updated_revision": 519
     }
   ],
   "phase": "implementation_validation",
@@ -7522,7 +7601,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 514,
+  "revision": 519,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -7531,12 +7610,12 @@
         "created_revision": 255,
         "id": "ACT-009",
         "node_id": "TASK-005",
-        "stage": "rework",
+        "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "72 階段原六段及新增兩段、17 模式、重置通過。核對 PR #27 後續以官方 RMSNorm 1e-5 驗證文字讀出與 logits。",
-        "updated_at": "2026-12-20T20:56:15+00:00",
-        "updated_revision": 514
+        "summary": "官方文字 ε 1e-5 下八段固定及兩段生成歷史共 38 位置全層、末端 9961472 logits、top-1 和 greedy 逐步核對通過。核對舊模式及最終收據。",
+        "updated_at": "2026-12-20T21:04:10+00:00",
+        "updated_revision": 516
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7858,6 +7937,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T20:56:15+00:00",
+  "updated_at": "2026-12-20T21:05:30+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

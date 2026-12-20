@@ -46,7 +46,7 @@ __global__ void embed(Weight table, int token, T* residual) {
 }
 
 template<class Acc = float, class T>
-__global__ void read_mix(const T* residual, Weight gates, Weight norm, T* x) {
+__global__ void read_mix(const T* residual, Weight gates, Weight norm, T* x, double eps) {
     Acc* mixed;
     if constexpr (std::is_same_v<Acc, double>) {
         __shared__ double extended[width];
@@ -68,8 +68,8 @@ __global__ void read_mix(const T* residual, Weight gates, Weight norm, T* x) {
         ss += v * v;
     }
     Acc scale;
-    if constexpr (std::is_same_v<Acc, double>) scale = 1. / sqrt(sum(ss) / width + 1e-6);
-    else scale = rsqrtf(sum(ss) / width + 1e-6f);
+    if constexpr (std::is_same_v<Acc, double>) scale = 1. / sqrt(sum(ss) / width + eps);
+    else scale = rsqrtf(sum(ss) / width + float(eps));
     for (int i = threadIdx.x; i < width; i += 128) x[i] = mixed[i] * (scale * bf(norm, i));
 }
 
@@ -166,10 +166,13 @@ __global__ void delta(const T* qkv, const T* ab, Weight log_a, Weight bias,
 }
 
 template<class T>
-__global__ void gate_norm(T* y, const T* gate, Weight norm) {
+__global__ void gate_norm(T* y, const T* gate, Weight norm, double eps) {
     int i = blockIdx.x * value + threadIdx.x;
     T z = threadIdx.x < value ? y[i] * gate[i] * sigmoid(gate[i]) : 0.f;
-    T scale = inv_norm(sum(z * z) / value);
+    T variance = sum(z * z) / value;
+    T scale;
+    if constexpr (std::is_same_v<T, double>) scale = 1. / sqrt(variance + eps);
+    else scale = rsqrtf(variance + float(eps));
     if (threadIdx.x < value) y[i] = z * scale * bf(norm, i);
 }
 // Before top-k pruning starts, all keys in [0, count) participate.

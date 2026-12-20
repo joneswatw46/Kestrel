@@ -42,11 +42,11 @@ def unit(x):
     return x / np.sqrt((x*x).sum(axis=-1, keepdims=True) + 1e-6)
 
 
-def rms(x):
-    return x / np.sqrt((x*x).mean(axis=-1, keepdims=True) + 1e-6)
+def rms(x, eps=1e-6):
+    return x / np.sqrt((x*x).mean(axis=-1, keepdims=True) + eps)
 
 
-def mixer(weights, x, cache):
+def mixer(weights, x, cache, eps=1e-6):
     def proj(name):
         return weights["w" + name + ".weight"] @ x
 
@@ -73,7 +73,7 @@ def mixer(weights, x, cache):
         s += np.einsum("h,hi,hj->hij", b[:, j], key, error)
     y = np.einsum("hi,hij->hj", q, s) / np.sqrt(128)
     gate = proj("o_gate").reshape(24, 64)
-    return weights["wo.weight"] @ (rms(y * gate * sigmoid(gate)).ravel()
+    return weights["wo.weight"] @ (rms(y * gate * sigmoid(gate), eps).ravel()
                                     * weights["o_norm.weight"])
 
 

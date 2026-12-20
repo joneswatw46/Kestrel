@@ -9,7 +9,8 @@ from shared_fp8 import activation
 
 
 class Attention12:
-    def __init__(self, root, layer=12):
+    def __init__(self, root, layer=12, eps=1e-6):
+        self.eps = eps
         data = index(Path(root), layer)
         prefix = f'layers.{layer}.attention'
         def bf(name):
@@ -28,7 +29,7 @@ class Attention12:
 
     def step(self, state, keys, values, raw=False, rounding=True):
         weights = self.raw if raw else self.quant
-        x = (rms(self.reader @ state) * self.norm).astype(np.float32).astype(np.float64)
+        x = (rms(self.reader @ state, self.eps) * self.norm).astype(np.float32).astype(np.float64)
         if rounding:
             x = activation(x)
         q, k, v = [(weights[p] @ x).astype(np.float32).astype(np.float64) for p in ('q','k','v')]

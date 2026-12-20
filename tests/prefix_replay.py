@@ -25,10 +25,10 @@ STAGES = (('embed', 0, 0), ('delta', 0, 3), ('dense', 1, 6), ('delta', 2, 9),
           ('delta', 11, 39))
 
 
-def dense_step(w, dense, layer, state):
+def dense_step(w, dense, layer, state, eps=1e-6):
     p = f'layers.{layer}.ffn'
     read = sigmoid(w[p + '_connection.reader.read_logit'])
-    x = rms(read @ state) * w[p + '_norm.weight']
+    x = rms(read @ state, eps) * w[p + '_norm.weight']
     retain = 1 - .1 * sigmoid(-w[p + '_connection.writer.discount.retention_logit'])
     write = 2 * sigmoid(w[p + '_connection.writer.write_logit'])
     return retain[:, None] * state + write[:, None] * dense(w, x, layer)
@@ -39,7 +39,7 @@ def shared_failure(moe, pos, reference, captured, actual):
     p = f'layers.{moe.layer}.'
     gates = sigmoid(unpack(load(moe.data, p + 'ffn_connection.reader.read_logit')))
     norm = unpack(load(moe.data, p + 'ffn_norm.weight'))
-    inputs = [(rms(gates @ state) * norm).astype(np.float32) for state in (reference, captured)]
+    inputs = [(rms(gates @ state, moe.eps) * norm).astype(np.float32) for state in (reference, captured)]
     changed = np.flatnonzero(activation(inputs[0]) != activation(inputs[1]))
     local = moe.shared(captured, moe.quant)
     assert np.isfinite(local).all()
@@ -49,17 +49,17 @@ def shared_failure(moe, pos, reference, captured, actual):
                                                     2e-4 + 2e-4*np.abs(local))))), flush=True)
 
 
-def make_replay(root, w, block12=False):
+def make_replay(root, w, block12=False, eps=1e-6):
     dense = make_dense(root)
     delta = {i: {k[len(f'layers.{i}.'):]: v for k, v in w.items()
                  if k.startswith(f'layers.{i}.attention')} for i in (0, 2, 4)}
     delta.update({i: layer_weights(root, i) for i in (7, 9, 11)})
-    moe = {i: MoE7(root, i) for i in (5, 7, 9)}
-    att5, att12 = Attention12(root, 5), Attention12(root)
-    moe12 = MoE7(root, 12) if block12 else None
+    moe = {i: MoE7(root, i, eps) for i in (5, 7, 9)}
+    att5, att12 = Attention12(root, 5, eps), Attention12(root, 12, eps)
+    moe12 = MoE7(root, 12, eps) if block12 else None
 
     def reader(state):
-        return (rms(att12.reader @ state) * att12.norm).astype(np.float32)
+        return (rms(att12.reader @ state, eps) * att12.norm).astype(np.float32)
 
     def run(tokens, trace, cut=0, first=None, check=False, reference_out=None, diagnostic_out=None):
         assert len(tokens) == len(trace) and np.isfinite(trace).all()
@@ -86,9 +86,9 @@ def make_replay(root, w, block12=False):
                 elif stage == 1 and first is not None:
                     residual = first[pos].astype(np.float64)
                 elif kind == 'delta':
-                    residual = step(delta[i], residual, caches[i])
+                    residual = step(delta[i], residual, caches[i], eps)
                 elif kind == 'dense':
-                    residual = dense_step(w, dense, i, residual)
+                    residual = dense_step(w, dense, i, residual, eps)
                 elif kind == 'attention':
                     residual = att5.step(residual, keys, values)
                 else:

@@ -6,7 +6,8 @@ from shared_fp8 import projections
 
 
 class MoE7:
-    def __init__(self, root, layer=7):
+    def __init__(self, root, layer=7, eps=1e-6):
+        self.eps = eps
         self.layer = layer
         self.data = index(root, layer)
         def bf(name):
@@ -19,11 +20,11 @@ class MoE7:
         self.norm = bf('routed_expert_norm.weight')
         self.retain = 1 - .1 * sigmoid(-bf('ffn_connection.writer.discount.retention_logit'))
         self.write = 2 * sigmoid(bf('ffn_connection.writer.write_logit'))
-        self.shared, _, self.quant = projections(self.data, layer)
+        self.shared, _, self.quant = projections(self.data, layer, eps)
         self.controls = [0, 0, 0]
 
     def route(self, state):
-        x = rms(self.read @ state) * self.pre
+        x = rms(self.read @ state, self.eps) * self.pre
         scores = sigmoid(self.gate @ x)
         ids = np.argsort(-(scores + self.bias), kind='stable')[:10]
         return x, ids, scores[ids] * 3.16 / scores[ids].sum()
@@ -36,7 +37,7 @@ class MoE7:
             p = f'layers.{self.layer}.experts.{expert}.'
             z = np.maximum(16 * np.tanh((matrix(self.data, p+'w1.weight') @ latent) / 16), 0)**2
             out.append(matrix(self.data, p+'w2.weight') @ z)
-        routed = self.up @ (rms(weights @ np.stack(out)) * self.norm)
+        routed = self.up @ (rms(weights @ np.stack(out), self.eps) * self.norm)
         shared = self.shared(after, self.quant)
         expected = self.retain[:, None] * after + self.write[:, None] * (shared + routed)
         early = self.retain[:, None] * after + self.write[:, None] * (self.shared(before, self.quant) + routed)

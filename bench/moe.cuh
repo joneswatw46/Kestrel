@@ -38,7 +38,7 @@ __global__ void expert_activation(T* x) {
 
 template<class Acc, class T>
 __global__ void expert_combine(const T* rows, const Routing<T>* pick,
-                               Weight norm, T* merged, T* normalized) {
+                               Weight norm, T* merged, T* normalized, double eps) {
     Acc ss = 0;
     for (int i = threadIdx.x; i < latent; i += 128) {
         Acc v = 0;
@@ -48,8 +48,8 @@ __global__ void expert_combine(const T* rows, const Routing<T>* pick,
         ss += stored * stored;
     }
     Acc scale;
-    if constexpr (std::is_same_v<Acc, double>) scale = 1. / sqrt(sum(ss) / latent + 1e-6);
-    else scale = rsqrtf(sum(ss) / latent + 1e-6f);
+    if constexpr (std::is_same_v<Acc, double>) scale = 1. / sqrt(sum(ss) / latent + eps);
+    else scale = rsqrtf(sum(ss) / latent + float(eps));
     for (int i = threadIdx.x; i < latent; i += 128)
         normalized[i] = merged[i] * scale * bf(norm, i);
 }
