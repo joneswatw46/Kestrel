@@ -12,6 +12,7 @@ constexpr int vdim = steps * out, channels = qdim + kdim + vdim;
 constexpr int hidden = 12288, streams = 3, vocab = 262144;
 constexpr int query_heads = 16, head_dim = 256, query_width = query_heads * head_dim;
 constexpr int top_k = 2048;
+constexpr int experts = 512, selected = 10;
 
 __device__ float bf(Weight w, int i) { return __uint_as_float(unsigned(w[i]) << 16); }
 __device__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
@@ -144,5 +145,33 @@ __global__ void attend(const float* query, const float* keys, const float* value
     }
     result[h * head_dim + i] = lo / total;
     result[h * head_dim + i + 128] = hi / total;
+}
+struct Routing {
+    int ids[selected];
+    float weights[selected];
+};
+
+// A fixed-order reference selection. Each candidate counts strictly better
+// scores, breaking ties by expert index. Bias affects rank only.
+__global__ void route(const float* logits, const float* bias, Routing* choice) {
+    __shared__ float ranks[experts];
+    __shared__ float scores[selected];
+    int e = threadIdx.x;
+    float score = sigmoid(logits[e]);
+    ranks[e] = score + bias[e];
+    __syncthreads();
+    int rank = 0;
+    for (int i = 0; i < experts && rank < selected; ++i)
+        rank += ranks[i] > ranks[e] || (ranks[i] == ranks[e] && i < e);
+    if (rank < selected) {
+        choice->ids[rank] = e;
+        scores[rank] = score;
+    }
+    __syncthreads();
+    if (e < selected) {
+        float total = 0.f;
+        for (int j = 0; j < selected; ++j) total += scores[j];
+        choice->weights[e] = 3.16f * scores[e] / total;
+    }
 }
 } // namespace text

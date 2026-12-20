@@ -14,10 +14,15 @@ def tensors(root):
             size = int.from_bytes(f.read(8), "little")
             header = json.loads(f.read(size))
         for name, t in header.items():
+            if name == "layers.5.router_biases":
+                result[name] = np.memmap(path, "<f4", "r", 8 + size + t["data_offsets"][0],
+                                         tuple(t["shape"])).astype(np.float64)
+                continue
             if t.get("dtype") != "BF16":
                 continue
             if name != "tok_embeddings.weight" and not name.startswith(
-                    tuple(f"layers.{i}." for i in range(5)) + ("layers.5.attention",)):
+                    tuple(f"layers.{i}." for i in range(5)) +
+                    ("layers.5.attention", "layers.5.shortcut_moe_", "layers.5.gate.")):
                 continue
             view = np.memmap(path, "<u2", "r", 8 + size + t["data_offsets"][0],
                              tuple(t["shape"]))
@@ -110,6 +115,46 @@ def reference(w, tokens, depth):
             yield residual
 
 
+def routing(exe, checkpoint):
+    tokens = [1, 42, 42, 1001, 262143, 0, 17]
+    ids = list(map(str, tokens))
+    raw = subprocess.check_output([exe, "--route", checkpoint, *ids, "reset", *ids])
+    record = np.dtype([("logits", "<f4", 512), ("ids", "<i4", 10), ("weights", "<f4", 10)])
+    rows = np.frombuffer(raw, record).reshape(2, len(tokens))
+    if rows[0].tobytes() != rows[1].tobytes():
+        raise ValueError("routing reset mismatch")
+    w = tensors(Path(checkpoint))
+    layers = np.stack(list(reference(w, tokens, 6))).reshape(len(tokens), 7, 3, 3072)
+    read = sigmoid(w["layers.5.shortcut_moe_reader.read_logit"])
+    norm = w["layers.5.shortcut_moe_pre_norm.weight"]
+    bias = w["layers.5.router_biases"]
+    gate = w["layers.5.gate.weight"]
+
+    def logits(state):
+        return (rms(read @ state) * norm) @ gate.T
+
+    def select(scores):
+        return np.argsort(-scores, axis=1, kind="stable")[:, :10]
+
+    expected = logits(layers[:, 5])
+    score = sigmoid(expected)
+    chosen = select(score + bias)
+    weights = np.take_along_axis(score, chosen, axis=1)
+    weights *= 3.16 / weights.sum(axis=1, keepdims=True)
+    np.testing.assert_allclose(rows[0]["logits"], expected, atol=2e-4, rtol=2e-4)
+    np.testing.assert_array_equal(rows[0]["ids"], chosen)
+    np.testing.assert_allclose(rows[0]["weights"], weights, atol=2e-5, rtol=2e-5)
+    np.testing.assert_allclose(rows[0]["weights"].sum(axis=1), 3.16, atol=1e-6)
+    late = select(sigmoid(logits(layers[:, 6])) + bias)
+    changed = np.count_nonzero(np.any(chosen != late, axis=1))
+    unbiased = np.count_nonzero(np.any(chosen != select(score), axis=1))
+    if not changed or not unbiased:
+        raise ValueError("routing controls did not distinguish input or bias")
+    print(f"PASS route top10={chosen.size} late_changes={changed} bias_changes={unbiased}",
+          f"max_logit_error={np.max(np.abs(rows[0]['logits'] - expected)):.9g}",
+          f"max_weight_error={np.max(np.abs(rows[0]['weights'] - weights)):.9g}")
+
+
 def boundary(exe, checkpoint):
     ids = [str((i * 137 + 42) % 262144) for i in range(2048)]
     size = 7 * 3 * 3072 * 4
@@ -178,8 +223,11 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--attention", action="store_true")
     modes.add_argument("--boundary", action="store_true")
+    modes.add_argument("--route", action="store_true")
     options = parser.parse_args()
-    if options.boundary:
+    if options.route:
+        routing(options.exe, options.checkpoint)
+    elif options.boundary:
         boundary(options.exe, options.checkpoint)
     else:
         main(options.exe, options.checkpoint, options.attention)
