@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:18:16+00:00",
-    "checked_revision": 269,
+    "checked_at": "2026-12-20T14:36:02+00:00",
+    "checked_revision": 274,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -449,6 +449,18 @@
       "summary": "七個位置共 3584 logits、70 個名次及混合權重通過，重置一致。錯用 attention 後殘差與移除 bias 各改變 6/7、7/7 的有序名單。尚未執行專家。",
       "title": "TASK-005 部分驗證 · 第一組 CUDA MoE 路由",
       "updated_revision": 268
+    },
+    {
+      "artifact": "docs/moe-routed.md",
+      "basis_revision": 270,
+      "created_revision": 271,
+      "digest": "d31c28602fd3cc15007ffb5dee11baf85bfe91568e41770471c773fad351e3c2",
+      "id": "EVD-012",
+      "method": "RTX5000 隔離入口，原三模式回歸、CTest5/5、tests/experts.py，保留首輪 EMFILE 反例。",
+      "status": "passed",
+      "summary": "12 位置、120 次所選專家逐階段 FP64 通過，重置位元一致，三組負對照各 12/12；EMFILE 修復後 FD64 重播通過。共享專家及整模未驗。",
+      "title": "TASK-005 部分驗證 · 原生 MXFP4 routed 專家",
+      "updated_revision": 273
     }
   ],
   "findings": [],
@@ -3093,6 +3105,55 @@
       "operation": "activity.update",
       "revision": 269,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:31:46+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 270,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:36:02+00:00",
+      "changed_ids": [
+        "EVD-012"
+      ],
+      "operation": "evidence.add",
+      "revision": 271,
+      "summary": "新增 EVD-012 TASK-005 部分驗證 · 原生 MXFP4 routed 專家"
+    },
+    {
+      "at": "2026-12-20T14:36:02+00:00",
+      "changed_ids": [
+        "EVD-012",
+        "LINK-101",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 272,
+      "summary": "新增 produced_by：TASK-005 → EVD-012"
+    },
+    {
+      "at": "2026-12-20T14:36:02+00:00",
+      "changed_ids": [
+        "EVD-012"
+      ],
+      "operation": "evidence.status",
+      "revision": 273,
+      "summary": "EVD-012：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:36:02+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 274,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -3995,6 +4056,15 @@
       "to": "EVD-011",
       "type": "produced_by",
       "updated_revision": 267
+    },
+    {
+      "created_revision": 272,
+      "from": "TASK-005",
+      "id": "LINK-101",
+      "label": "",
+      "to": "EVD-012",
+      "type": "produced_by",
+      "updated_revision": 272
     }
   ],
   "phase": "implementation_validation",
@@ -4104,7 +4174,7 @@
       "updated_revision": 230
     }
   ],
-  "revision": 269,
+  "revision": 274,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -4116,9 +4186,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "第 5 層專家選取通過，下一段核對 768 維投影、MXFP4 專家運算及共享專家合併",
-        "updated_at": "2026-12-20T14:18:16+00:00",
-        "updated_revision": 269
+        "summary": "所選 routed MXFP4 專家通過；接續共享專家、attention 後 FFN reader 與三路殘差整合",
+        "updated_at": "2026-12-20T14:36:02+00:00",
+        "updated_revision": 274
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -4367,6 +4437,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T14:18:16+00:00",
+  "updated_at": "2026-12-20T14:36:02+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

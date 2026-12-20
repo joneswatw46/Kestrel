@@ -1,6 +1,7 @@
 #include "checkpoint.hpp"
 #include "device.hpp"
 #include "text.cuh"
+#include "moe.cuh"
 
 #include <charconv>
 #include <cmath>
@@ -72,6 +73,71 @@ struct Router {
         std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
         std::cout.write(reinterpret_cast<const char*>(pick.ids), sizeof(pick.ids));
         std::cout.write(reinterpret_cast<const char*>(pick.weights), sizeof(pick.weights));
+    }
+};
+
+struct Experts {
+    const kestrel::Checkpoint& source;
+    Weight down, norm, up;
+    Floats input{latent}, hidden_rows{expert_hidden}, outputs{selected * latent};
+    Floats merged{latent}, normalized{latent}, result{width};
+
+    explicit Experts(Weights& w) : source(w.source) {
+        down = w.load("layers.5.routed_expert_down_proj.weight", {latent, width});
+        norm = w.load("layers.5.routed_expert_norm.weight", {latent});
+        up = w.load("layers.5.routed_expert_up_proj.weight", {width, latent});
+    }
+
+    void trace(const float* data, int count) {
+        std::vector<float> row(count);
+        check(cudaMemcpy(row.data(), data, count * sizeof(float), cudaMemcpyDeviceToHost));
+        for (float v : row)
+            if (!std::isfinite(v)) throw std::runtime_error("nonfinite expert trace");
+        std::cout.write(reinterpret_cast<const char*>(row.data()), count * sizeof(float));
+    }
+
+    void matrix(const std::string& name, int rows, int cols, const float* x, float* y) {
+        auto load = [&](const std::string& n, int c) {
+            const auto& t = source.at(n);
+            if (t.dtype != "U8" || t.shape != std::vector<uint64_t>{uint64_t(rows), uint64_t(c)})
+                throw std::runtime_error("unexpected MXFP4 layout: " + n);
+            auto host = source.read(n);
+            auto b = std::make_unique<Buffer>(host.size());
+            check(cudaMemcpy(b->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+            return b;
+        };
+        auto packed = load(name, cols / 2);
+        auto scale = load(name + "_scale", cols / 32);
+        expert_project<<<rows, 128>>>(reinterpret_cast<const uint8_t*>(packed->ptr),
+                                     reinterpret_cast<const uint8_t*>(scale->ptr), x, cols, y);
+        check(cudaGetLastError());
+        // The matrix is local to this call; finish its consumer before release.
+        check(cudaDeviceSynchronize());
+    }
+
+    void trace(Router& router, const float* x) {
+        project<<<latent, 128>>>(down, x, width, input.data());
+        trace(input.data(), latent);
+        Routing pick{};
+        check(cudaMemcpy(&pick, router.result.ptr, sizeof(pick), cudaMemcpyDeviceToHost));
+        for (int j = 0; j < selected; ++j) {
+            if (pick.ids[j] < 0 || pick.ids[j] >= experts)
+                throw std::runtime_error("invalid expert ID");
+            const auto p = "layers.5.experts." + std::to_string(pick.ids[j]) + ".";
+            matrix(p + "w1.weight", expert_hidden, latent, input.data(), hidden_rows.data());
+            trace(hidden_rows.data(), expert_hidden);
+            expert_activation<<<expert_hidden / 128, 128>>>(hidden_rows.data());
+            trace(hidden_rows.data(), expert_hidden);
+            matrix(p + "w2.weight", latent, expert_hidden, hidden_rows.data(), outputs.data() + j * latent);
+            trace(outputs.data() + j * latent, latent);
+        }
+        expert_combine<<<1, 128>>>(outputs.data(), reinterpret_cast<Routing*>(router.result.ptr),
+                                   norm, merged.data(), normalized.data());
+        trace(merged.data(), latent);
+        trace(normalized.data(), latent);
+        project<<<width, 128>>>(up, normalized.data(), latent, result.data());
+        check(cudaGetLastError());
+        trace(result.data(), width);
     }
 };
 
@@ -202,9 +268,10 @@ int parse(std::string_view s) {
 int main(int argc, char** argv) try {
     const bool with_attention = argc > 1 && std::string_view(argv[1]) == "--attention";
     const bool with_route = argc > 1 && std::string_view(argv[1]) == "--route";
-    const int root = with_attention || with_route ? 2 : 1;
+    const bool with_experts = argc > 1 && std::string_view(argv[1]) == "--experts";
+    const int root = with_attention || with_route || with_experts ? 2 : 1;
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--attention|--route|--experts] CHECKPOINT ID [ID|reset ...]");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
@@ -231,7 +298,8 @@ int main(int argc, char** argv) try {
     const int depth = with_attention ? 6 : 5;
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i);
     Session s(capacity);
-    auto router = with_route ? std::make_unique<Router>(weights) : nullptr;
+    auto router = with_route || with_experts ? std::make_unique<Router>(weights) : nullptr;
+    auto moe = with_experts ? std::make_unique<Experts>(weights) : nullptr;
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     for (int token : tokens) {
@@ -247,6 +315,7 @@ int main(int argc, char** argv) try {
             if (!router) s.trace();
         }
         if (router) router->trace(s.residual.data(), s.input.data());
+        if (moe) moe->trace(*router, s.input.data());
     }
     std::cout.flush();
 } catch (const std::exception& e) {
