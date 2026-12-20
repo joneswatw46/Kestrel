@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:36:02+00:00",
-    "checked_revision": 274,
+    "checked_at": "2026-12-20T14:39:29+00:00",
+    "checked_revision": 279,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -461,6 +461,18 @@
       "summary": "12 位置、120 次所選專家逐階段 FP64 通過，重置位元一致，三組負對照各 12/12；EMFILE 修復後 FD64 重播通過。共享專家及整模未驗。",
       "title": "TASK-005 部分驗證 · 原生 MXFP4 routed 專家",
       "updated_revision": 273
+    },
+    {
+      "artifact": "docs/moe-block.md",
+      "basis_revision": 275,
+      "created_revision": 276,
+      "digest": "fc240aa1f9ac43f81fb2c5a8eb99cf15f0c83968c00736650f3f4e66aa8d0ed6",
+      "id": "EVD-013",
+      "method": "RTX5000原隔離入口，tests/block.py，原四模式回歸與CTest5/5。",
+      "status": "passed",
+      "summary": "12位置884736值通過FP64，完整寫回最大差1.69109e-6；重置逐位一致，提前shared讀取與漏routed各12/12可區分。官方FP8及整模未驗。",
+      "title": "TASK-005 部分驗證 · 第 5 層 attention 與雙 MoE 殘差整合",
+      "updated_revision": 278
     }
   ],
   "findings": [],
@@ -3154,6 +3166,55 @@
       "operation": "activity.update",
       "revision": 274,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:36:59+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 275,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:39:28+00:00",
+      "changed_ids": [
+        "EVD-013"
+      ],
+      "operation": "evidence.add",
+      "revision": 276,
+      "summary": "新增 EVD-013 TASK-005 部分驗證 · 第 5 層 attention 與雙 MoE 殘差整合"
+    },
+    {
+      "at": "2026-12-20T14:39:28+00:00",
+      "changed_ids": [
+        "EVD-013",
+        "LINK-102",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 277,
+      "summary": "新增 produced_by：TASK-005 → EVD-013"
+    },
+    {
+      "at": "2026-12-20T14:39:28+00:00",
+      "changed_ids": [
+        "EVD-013"
+      ],
+      "operation": "evidence.status",
+      "revision": 278,
+      "summary": "EVD-013：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:39:29+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 279,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -4065,6 +4126,15 @@
       "to": "EVD-012",
       "type": "produced_by",
       "updated_revision": 272
+    },
+    {
+      "created_revision": 277,
+      "from": "TASK-005",
+      "id": "LINK-102",
+      "label": "",
+      "to": "EVD-013",
+      "type": "produced_by",
+      "updated_revision": 277
     }
   ],
   "phase": "implementation_validation",
@@ -4174,7 +4244,7 @@
       "updated_revision": 230
     }
   ],
-  "revision": 274,
+  "revision": 279,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -4186,9 +4256,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "所選 routed MXFP4 專家通過；接續共享專家、attention 後 FFN reader 與三路殘差整合",
-        "updated_at": "2026-12-20T14:36:02+00:00",
-        "updated_revision": 274
+        "summary": "第 5 層雙分支殘差整合通過；下一段驗官方 block-scaled FP8 權重與 activation 算術，再推進後續層",
+        "updated_at": "2026-12-20T14:39:29+00:00",
+        "updated_revision": 279
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -4437,6 +4507,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T14:36:02+00:00",
+  "updated_at": "2026-12-20T14:39:29+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
