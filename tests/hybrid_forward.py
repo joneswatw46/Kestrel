@@ -47,7 +47,7 @@ def compare(actual, expected, name):
     return float(np.max(np.abs(actual - expected)))
 
 
-def suffix(root, plan, trace, states, starts):
+def suffix(root, plan, trace, states, starts, eps=1e-6):
     offset = 49
     shortcut = None
     for stage, kind, layer, slot in plan[14:]:
@@ -55,11 +55,11 @@ def suffix(root, plan, trace, states, starts):
             weights = layer_weights(root, layer)
             shortcut = states
         elif kind == '*':
-            attention = Attention12(root, layer)
+            attention = Attention12(root, layer, eps)
             shortcut = states
         elif kind == 'E':
             assert shortcut is not None and plan[stage-1][2] == layer
-            moe = MoE7(root, layer)
+            moe = MoE7(root, layer, eps)
         else:
             assert kind == '-'
             data = index(root, layer)
@@ -74,9 +74,9 @@ def suffix(root, plan, trace, states, starts):
                 cache, keys, values = {}, [], []
             name = f'stage={stage} source={layer} kind={kind} position={pos}'
             if kind == 'M':
-                result = step(weights, state, cache)
+                result = step(weights, state, cache, eps)
                 if pos not in starts:
-                    fresh += not np.allclose(result, step(weights, state, {}), atol=2e-4, rtol=2e-4)
+                    fresh += not np.allclose(result, step(weights, state, {}, eps), atol=2e-4, rtol=2e-4)
             elif kind == '*':
                 result = attention.step(state, keys, values)
                 if pos not in starts:
@@ -88,7 +88,7 @@ def suffix(root, plan, trace, states, starts):
                     shared_failure(moe, pos, state, trace[pos, offset-3:offset].astype(np.float64), actual)
                 shared_error = max(shared_error, compare(actual, shared, 'shared ' + name))
             else:
-                result = dense_step(conn, dense, layer, state)
+                result = dense_step(conn, dense, layer, state, eps)
             row = offset + int(kind == 'E')
             error = max(error, compare(trace[pos, row:row+3], result, name))
             outputs.append(result)
@@ -102,18 +102,23 @@ def suffix(root, plan, trace, states, starts):
         states = outputs
         offset += 3 + int(kind == 'E')
     assert offset == trace.shape[1]
+    return states
 
 
-def validate(exe, root, last):
-    plan, trace = native(exe, root, last, SEQUENCES)
-    run = make_replay(root, tensors(root), block12=True)
+def compare_prefix(root, plan, trace, sequences, eps):
+    run = make_replay(root, tensors(root), block12=True, eps=eps)
     states, starts = [], set()
-    for seq in SEQUENCES:
+    for seq in sequences:
         begin = len(states)
         starts.add(begin)
         run(seq, trace[begin:begin+len(seq), :49], check=True, reference_out=states)
     assert len(states) == len(trace)
-    suffix(root, plan, trace, states, starts)
+    return suffix(root, plan, trace, states, starts, eps)
+
+
+def validate(exe, root, last):
+    plan, trace = native(exe, root, last, SEQUENCES)
+    compare_prefix(root, plan, trace, SEQUENCES, 1e-6)
 
 
 if __name__ == '__main__':

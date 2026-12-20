@@ -102,8 +102,8 @@ struct Router {
     }
 
     template<class Acc = float>
-    void trace(const T* residual, T* x, bool report = true) {
-        read_mix<Acc><<<1, 128>>>(residual, reader, norm, x);
+    void trace(const T* residual, T* x, double eps, bool report = true) {
+        read_mix<Acc><<<1, 128>>>(residual, reader, norm, x, eps);
         project<Acc><<<experts, 128>>>(gate, x, width, logits.data());
         check(cudaGetLastError());
         T row[experts];
@@ -168,7 +168,7 @@ struct Experts {
     }
 
     template<class Acc = float>
-    void trace(Router<T>& router, const T* x) {
+    void trace(Router<T>& router, const T* x, double eps) {
         project<Acc><<<latent, 128>>>(down, x, width, input.data());
         trace(input.data(), latent);
         Routing<T> pick{};
@@ -185,7 +185,7 @@ struct Experts {
             trace(outputs.data() + j * latent, latent);
         }
         expert_combine<Acc><<<1, 128>>>(outputs.data(), reinterpret_cast<Routing<T>*>(router.result.ptr),
-                                        norm, merged.data(), normalized.data());
+                                        norm, merged.data(), normalized.data(), eps);
         trace(merged.data(), latent);
         trace(normalized.data(), latent);
         project<Acc><<<width, 128>>>(up, normalized.data(), latent, result.data());
@@ -314,12 +314,14 @@ struct Session {
     std::vector<std::unique_ptr<KV>> attention_cache;
 
     bool wide;
+    const double eps;
+    const bool emit_trace;
     std::ofstream mixer_trace;
     std::ofstream conv_trace;
     std::unique_ptr<Floats> conv_probe;
     int delta_slots;
-    explicit Session(int capacity, bool wide, int slots = 3, int attentions = 1)
-        : cache(slots * state_size), wide(wide), delta_slots(slots) {
+    Session(int capacity, bool wide, int slots, int attentions, double eps, bool emit_trace)
+        : cache(slots * state_size), wide(wide), eps(eps), emit_trace(emit_trace), delta_slots(slots) {
         for (int i = 0; i < attentions; ++i) attention_cache.push_back(std::make_unique<KV>(capacity));
         if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
             mixer_trace.open(path, std::ios::binary | std::ios::out);
@@ -393,7 +395,7 @@ struct Session {
         delta<<<out, 128>>>(qkv, ab.data(), w.log_a, w.bias, state, mixed.data());
         observe(state, out * key, slot);
         observe(mixed.data(), out, slot);
-        gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm);
+        gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm, eps);
         observe(mixed.data(), out, slot);
         linear(width, w.wo, mixed.data(), out, update.data());
         observe(update.data(), width, slot);
@@ -431,8 +433,8 @@ struct Session {
     }
 
     void step(const Layer& w) {
-        if (wide) read_mix<double><<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
-        else read_mix<T><<<1, 128>>>(residual.data(), w.read, w.norm, input.data());
+        if (wide) read_mix<double><<<1, 128>>>(residual.data(), w.read, w.norm, input.data(), eps);
+        else read_mix<T><<<1, 128>>>(residual.data(), w.read, w.norm, input.data(), eps);
         if (w.kind == Layer::Kind::attention) {
             attention(w);
         } else if (w.kind == Layer::Kind::dense) {
@@ -454,6 +456,7 @@ struct Session {
     }
 
     void trace() {
+        if (!emit_trace) return;
         auto row = trace_values(residual.data(), streams * width);
         for (float x : row)
             if (!std::isfinite(x)) throw std::runtime_error("nonfinite residual");
@@ -520,12 +523,12 @@ struct Shared {
     }
     template<class Acc, class T>
     void step(Session<T>& s, Experts<T>& routed) {
-        if (up_scale) read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
-        else read_mix<T><<<1, 128>>>(s.residual.data(), read, norm, s.input.data());
+        if (up_scale) read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
+        else read_mix<T><<<1, 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
         apply<Acc>(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
         expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
         apply<Acc>(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
-        if (down_scale) {
+        if (down_scale && s.emit_trace) {
             auto row = trace_values(s.update.data(), width);
             for (float x : row)
                 if (!std::isfinite(x)) throw std::runtime_error("nonfinite shared output");
@@ -557,6 +560,32 @@ struct Stage {
     }
 };
 
+template<class T>
+struct Readout {
+    Weight read, norm, output;
+    Values<T> scores{vocab};
+
+    explicit Readout(Weights& w)
+        : read(w.load("wide_residual_readout.read_logit", {streams})),
+          norm(w.load("norm.weight", {width})),
+          output(w.load("output.weight", {vocab, width})) {}
+
+    int next(Session<T>& s) {
+        read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
+        project<double><<<vocab, 128>>>(output, s.input.data(), width, scores.data());
+        check(cudaGetLastError());
+        auto logits = trace_values(scores.data(), vocab);
+        for (float v : logits)
+            if (!std::isfinite(v)) throw std::runtime_error("nonfinite logit");
+        if (s.emit_trace) {
+            auto hidden_row = trace_values(s.input.data(), width);
+            std::cout.write(reinterpret_cast<const char*>(hidden_row.data()), width * sizeof(float));
+            std::cout.write(reinterpret_cast<const char*>(logits.data()), vocab * sizeof(float));
+        }
+        return int(std::max_element(logits.begin(), logits.end()) - logits.begin());
+    }
+};
+
 int parse(std::string_view s) {
     int id = 0;
     auto end = s.data() + s.size();
@@ -570,8 +599,11 @@ int parse(std::string_view s) {
 // Existing modes keep their FP32 buffers and their original accumulator choices.
 template<class T>
 void run(int argc, char** argv) {
-    constexpr bool through = std::is_same_v<T, double>;
-    const bool block12 = through || (argc > 1 && std::string_view(argv[1]) == "--block12");
+    const std::string_view mode = argc > 1 ? argv[1] : "";
+    const bool through = mode == "--through-stage";
+    const bool greedy = mode == "--greedy";
+    const bool text_output = greedy || mode == "--logits";
+    const bool block12 = text_output || through || (argc > 1 && std::string_view(argv[1]) == "--block12");
     const bool attention12 = block12 || (argc > 1 && std::string_view(argv[1]) == "--attention12");
     const bool delta11 = attention12 || (argc > 1 && std::string_view(argv[1]) == "--delta11");
     const bool block9 = delta11 || (argc > 1 && std::string_view(argv[1]) == "--block9");
@@ -588,10 +620,13 @@ void run(int argc, char** argv) {
     const bool fp8 = block_fp8 || (argc > 1 && std::string_view(argv[1]) == "--shared-fp8");
     const bool with_block = fp8 || (argc > 1 && std::string_view(argv[1]) == "--block");
     startup::Options options;
-    const int root = through ? 3 : dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
+    const int root = through || greedy ? 3 : dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
-    const int last = through ? parse(argv[2]) : block12 ? 13 : attention12 ? 12 : delta11 ? 11 :
+        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+    const int count = greedy ? parse(argv[2]) : 0;
+    if (greedy && (count < 1 || count > top_k))
+        throw std::invalid_argument("invalid generation length");
+    const int last = text_output ? 71 : through ? parse(argv[2]) : block12 ? 13 : attention12 ? 12 : delta11 ? 11 :
                      block9 ? 10 : delta9 ? 9 : block7 ? 8 : delta7 ? 7 : with_block ? 6 :
                      with_attention ? 5 : 4;
     if (through && (last < 14 || last >= 72))
@@ -612,8 +647,13 @@ void run(int argc, char** argv) {
             if (length > capacity) capacity = length;
         }
     }
+    // The final prediction is returned without consuming another KV slot.
+    if (greedy) {
+        capacity += count - 1;
+        if (capacity > top_k) throw std::invalid_argument("generation exceeds attention capacity");
+    }
     std::optional<kestrel::Lora> lora;
-    if (through || options.enabled) verify_metadata(argv[root]);
+    if (through || text_output || options.enabled) verify_metadata(argv[root]);
     if (options.enabled && !options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
@@ -626,6 +666,7 @@ void run(int argc, char** argv) {
         upload = startup::configure(options, argv[root], cp, prop, lora, work);
     }
     Weights weights{cp, {}, upload ? &*upload : nullptr};
+    auto readout = text_output ? std::make_unique<Readout<T>>(weights) : nullptr;
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
@@ -643,7 +684,9 @@ void run(int argc, char** argv) {
     const auto end = pattern.begin() + last + 1;
     const int slots = std::count(pattern.begin(), end, 'M');
     const int kv_slots = std::count(pattern.begin(), end, '*');
-    Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, std::max(1, kv_slots));
+    // The pinned params.json uses 1e-5 for text RMSNorm. Preserve legacy probes.
+    Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, std::max(1, kv_slots),
+                 text_output ? 1e-5 : 1e-6, !greedy);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -659,11 +702,11 @@ void run(int argc, char** argv) {
     // Match the wide prefix's projection accumulators at the MoE boundaries.
     auto run_routed = [&](Router<T>& r, Experts<T>& e) {
         if (attention12) {
-            r.template trace<double>(s.residual.data(), s.input.data(), false);
-            e.template trace<double>(r, s.input.data());
+            r.template trace<double>(s.residual.data(), s.input.data(), s.eps, false);
+            e.template trace<double>(r, s.input.data(), s.eps);
         } else {
-            r.template trace<T>(s.residual.data(), s.input.data(), false);
-            e.template trace<T>(r, s.input.data());
+            r.template trace<T>(s.residual.data(), s.input.data(), s.eps, false);
+            e.template trace<T>(r, s.input.data(), s.eps);
         }
     };
     auto run_shared = [&](Shared& ffn, Experts<T>& e) {
@@ -672,11 +715,7 @@ void run(int argc, char** argv) {
     };
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    for (int token : tokens) {
-        if (token == -1) {
-            s.reset();
-            continue;
-        }
+    auto advance = [&](int token) {
         embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
         check(cudaGetLastError());
         if (!router || with_block) s.trace();
@@ -700,15 +739,33 @@ void run(int argc, char** argv) {
                 }
             }
         } else {
-            if (router) router->template trace<T>(s.residual.data(), s.input.data());
-            if (moe) moe->template trace<T>(*router, s.input.data());
+            if (router) router->template trace<T>(s.residual.data(), s.input.data(), s.eps);
+            if (moe) moe->template trace<T>(*router, s.input.data(), s.eps);
+        }
+    };
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i] == -1) {
+            s.reset();
+            continue;
+        }
+        advance(tokens[i]);
+        if (!readout) continue;
+        if (!greedy) {
+            readout->next(s);
+        } else if (i + 1 == tokens.size() || tokens[i+1] == -1) {
+            for (int n = 0; n < count; ++n) {
+                int id = readout->next(s);
+                std::cout << id << (n + 1 == count ? '\n' : ' ') << std::flush;
+                if (n + 1 < count) advance(id);
+            }
         }
     }
     std::cout.flush();
 }
 
 int main(int argc, char** argv) try {
-    if (argc > 1 && std::string_view(argv[1]) == "--through-stage") run<double>(argc, argv);
+    const std::string_view mode = argc > 1 ? argv[1] : "";
+    if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy") run<double>(argc, argv);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

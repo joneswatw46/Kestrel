@@ -28,7 +28,8 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [第 11 組 DeltaProduct](docs/delta11.md)獨立第六槽，不附加不存在的 FFN。
 - [第 12 組 attention](docs/attention12.md)使用獨立 KV，修正 MoE 累加誤差在 FP8 中點放大的問題。SM120 短前綴共 26 個位置及重置通過，整模生成待驗。
 - [第 12 組 MoE](docs/block12.md)接到第 13 階段，核對 attention 前路由、寫回後的 shared 與合併殘差。六段共 26 個位置逐層比對與重置通過。
-- [混合層完整前綴](docs/hybrid-forward.md)在 SM120 以舊 RMSNorm 基準驗證 72 階段，原六段與新增兩段共 30 位置逐層及重置通過。官方文字 RMSNorm 設定與最終 logits 需另驗。
+- [混合層完整前綴](docs/hybrid-forward.md)在 SM120 以舊 RMSNorm 基準驗證 72 階段，原六段與新增兩段共 30 位置逐層及重置通過。
+- [文字 logits 與固定長度生成](docs/text-logits.md)採用官方文字 RMSNorm 設定，38 個位置的 72 階段、全詞表 logits、top-1、greedy 回饋與重置通過。尚待驗證 tokenizer、對話模板與取消。
 - [P0 Vision 圖文資料流與顯存預算](docs/vision.md)
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)

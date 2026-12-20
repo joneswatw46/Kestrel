@@ -15,7 +15,7 @@ def activation(x):
     return dynamic(x.astype(np.float32).reshape(-1, 32))[1].reshape(x.shape).astype(np.float64)
 
 
-def projections(data, layer=5):
+def projections(data, layer=5, eps=1e-6):
     def bf(name):
         return unpack(load(data, f'layers.{layer}.' + name))
     raw = [bf(f'shared_experts.{p}.weight') for p in ('w1', 'w2')]
@@ -24,7 +24,7 @@ def projections(data, layer=5):
     reader = sigmoid(bf('ffn_connection.reader.read_logit'))
     norm = bf('ffn_norm.weight')
     def shared(state, weights, rounding=True):
-        x = (rms(reader @ state) * norm).astype(np.float32).astype(np.float64)
+        x = (rms(reader @ state, eps) * norm).astype(np.float32).astype(np.float64)
         z = weights[0] @ (activation(x) if rounding else x)
         z = (np.maximum(16 * np.tanh(z / 16), 0)**2).astype(np.float32).astype(np.float64)
         return weights[1] @ (activation(z) if rounding else z)
