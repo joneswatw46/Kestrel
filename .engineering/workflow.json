@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T13:18:42+00:00",
-    "checked_revision": 252,
+    "checked_at": "2026-12-20T14:12:06+00:00",
+    "checked_revision": 259,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -413,6 +413,18 @@
       "summary": "核對 Edge 配方 1f25cbb 與三組八步判定，七列前置與 DAG 一致。新開發任務各有對應待驗 AC。五份文件的 22 個本機連結可解析，原工程節點與連結未變。",
       "title": "任務相依及待驗矩陣檢查",
       "updated_revision": 247
+    },
+    {
+      "artifact": "docs/text-prefix.md",
+      "basis_revision": 255,
+      "created_revision": 256,
+      "digest": "fe6c75964af55f5ba9ef2bb69060fad7039f69c1069971c060f6e7d60e1656d2",
+      "id": "EVD-009",
+      "method": "tests/prefix.py 與 tests/fd.cpp，RTX5000 SM120。docs/text-prefix.md 保存重播步驟、取樣峰值與失敗對照。",
+      "status": "passed",
+      "summary": "官方 BF16 參考路徑兩序列 497664 值與獨立 FP64 對照，主序列最大絕對差 1.816e-6 以下，重置逐位相同。CTest 5/5、兩階段 EMFILE、六個 CLI 負例通過。尚缺整模生成，AC-013 維持待驗。",
+      "title": "TASK-005 部分驗證 · CUDA 文字前五個子層與故障回歸",
+      "updated_revision": 258
     }
   ],
   "findings": [],
@@ -2892,6 +2904,73 @@
       "operation": "task.status",
       "revision": 252,
       "summary": "TASK-004：implemented → verified"
+    },
+    {
+      "at": "2026-12-20T14:01:54+00:00",
+      "changed_ids": [
+        "TASK-005"
+      ],
+      "operation": "task.status",
+      "revision": 253,
+      "summary": "TASK-005：planned → ready"
+    },
+    {
+      "at": "2026-12-20T14:01:54+00:00",
+      "changed_ids": [
+        "TASK-005"
+      ],
+      "operation": "task.status",
+      "revision": 254,
+      "summary": "TASK-005：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T14:01:54+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.start",
+      "revision": 255,
+      "summary": "啟動 ACT-009：TASK-005 implementation"
+    },
+    {
+      "at": "2026-12-20T14:12:05+00:00",
+      "changed_ids": [
+        "EVD-009"
+      ],
+      "operation": "evidence.add",
+      "revision": 256,
+      "summary": "新增 EVD-009 TASK-005 部分驗證 · CUDA 文字前五個子層與故障回歸"
+    },
+    {
+      "at": "2026-12-20T14:12:05+00:00",
+      "changed_ids": [
+        "EVD-009",
+        "LINK-098",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 257,
+      "summary": "新增 produced_by：TASK-005 → EVD-009"
+    },
+    {
+      "at": "2026-12-20T14:12:06+00:00",
+      "changed_ids": [
+        "EVD-009"
+      ],
+      "operation": "evidence.status",
+      "revision": 258,
+      "summary": "EVD-009：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:12:06+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 259,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -3767,6 +3846,15 @@
       "to": "EVD-008",
       "type": "validates",
       "updated_revision": 245
+    },
+    {
+      "created_revision": 257,
+      "from": "TASK-005",
+      "id": "LINK-098",
+      "label": "",
+      "to": "EVD-009",
+      "type": "produced_by",
+      "updated_revision": 257
     }
   ],
   "phase": "implementation_validation",
@@ -3876,11 +3964,24 @@
       "updated_revision": 230
     }
   ],
-  "revision": 252,
+  "revision": 259,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [],
-    "primary_activity_id": null
+    "activities": [
+      {
+        "actor": "",
+        "created_revision": 255,
+        "id": "ACT-009",
+        "node_id": "TASK-005",
+        "stage": "implementation",
+        "started_at": "2026-12-20T14:01:54+00:00",
+        "state": "running",
+        "summary": "前五層 BF16 參考通過，接續第 5 層短上下文 attention 與 MoE",
+        "updated_at": "2026-12-20T14:12:06+00:00",
+        "updated_revision": 259
+      }
+    ],
+    "primary_activity_id": "ACT-009"
   },
   "schema_version": 1,
   "specs": [
@@ -4034,9 +4135,9 @@
       "impact": [
         "tokenizer、文字 forward、KV 及 DeltaProduct"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "文字生成基線",
-      "updated_revision": 157,
+      "updated_revision": 254,
       "validation_intent": [
         "固定 token 對照逐層與 logits、首答、取消、重置和記憶體收據，無圖不啟動 Vision"
       ]
@@ -4126,6 +4227,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T13:18:42+00:00",
+  "updated_at": "2026-12-20T14:12:06+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

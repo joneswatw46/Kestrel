@@ -1,6 +1,7 @@
 #include "checkpoint.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <fstream>
 #include <limits>
@@ -8,6 +9,7 @@
 #include <simdjson.h>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 
 namespace kestrel {
 namespace {
@@ -24,6 +26,11 @@ void require(bool ok, const string& message) {
 std::ifstream open_file(const fs::path& path) {
     require(fs::is_regular_file(path), "missing file: " + path.string());
     std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        const int error = errno;
+        if (error == EMFILE || error == ENFILE)
+            throw std::system_error(error, std::generic_category(), "descriptor limit: " + path.string());
+    }
     file.exceptions(std::ios::failbit | std::ios::badbit);
     return file;
 }
