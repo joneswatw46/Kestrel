@@ -281,8 +281,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:27:29+00:00",
-    "checked_revision": 588,
+    "checked_at": "2026-12-20T23:29:16+00:00",
+    "checked_revision": 595,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -929,6 +929,16 @@
       "summary": "主機端單輪，已解碼及非交錯 RGB8／RGBA8 PNG 分別 19、25 組，12,712 和 13,572 個 patch 全部對齊。圖文像素最大絕對差 3.234e-6，兩路 22、6 個拒絕案例後可重試。未涵蓋 GPU 編碼與投影。",
       "title": "AC-014 影像前處理與圖文佈局",
       "updated_revision": 586
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 592,
+      "id": "EVD-053",
+      "method": "basalt-jsuvoyam、basalt-i_7f9ea7 均 0/0，核對五類證據與原型摘要。輪替三種配置各三次，原檔逐張量回讀。",
+      "status": "not_run",
+      "summary": "載荷 3,339,231,232 bytes 單塊實扣 3,340,763,136 bytes。第 138 個張量後例外，兩次重試各 276 個相符，64 MiB 保留區不變。未驗正式載入、並發、事件及文字存續。",
+      "title": "TASK-007 單塊顯存及載入中斷後重試原型",
+      "updated_revision": 592
     }
   ],
   "findings": [],
@@ -6734,6 +6744,75 @@
       "operation": "task.status",
       "revision": 588,
       "summary": "TASK-006：implemented → verified"
+    },
+    {
+      "at": "2026-12-20T23:28:01+00:00",
+      "changed_ids": [
+        "TASK-007"
+      ],
+      "operation": "task.status",
+      "revision": 589,
+      "summary": "TASK-007：planned → ready"
+    },
+    {
+      "at": "2026-12-20T23:28:01+00:00",
+      "changed_ids": [
+        "TASK-007"
+      ],
+      "operation": "task.status",
+      "revision": 590,
+      "summary": "TASK-007：ready → in_progress"
+    },
+    {
+      "at": "2026-12-20T23:28:01+00:00",
+      "changed_ids": [
+        "ACT-015",
+        "TASK-007"
+      ],
+      "operation": "activity.start",
+      "revision": 591,
+      "summary": "啟動 ACT-015：TASK-007 implementation"
+    },
+    {
+      "at": "2026-12-20T23:29:15+00:00",
+      "changed_ids": [
+        "EVD-053"
+      ],
+      "operation": "evidence.add",
+      "revision": 592,
+      "summary": "新增 EVD-053 TASK-007 單塊顯存及載入中斷後重試原型"
+    },
+    {
+      "at": "2026-12-20T23:29:15+00:00",
+      "changed_ids": [
+        "EVD-053",
+        "LINK-191",
+        "TASK-007"
+      ],
+      "operation": "link.add",
+      "revision": 593,
+      "summary": "新增 produced_by：TASK-007 → EVD-053"
+    },
+    {
+      "at": "2026-12-20T23:29:16+00:00",
+      "changed_ids": [
+        "AC-015",
+        "EVD-053",
+        "LINK-192"
+      ],
+      "operation": "link.add",
+      "revision": 594,
+      "summary": "新增 validates：AC-015 → EVD-053"
+    },
+    {
+      "at": "2026-12-20T23:29:16+00:00",
+      "changed_ids": [
+        "ACT-015",
+        "TASK-007"
+      ],
+      "operation": "activity.update",
+      "revision": 595,
+      "summary": "更新 ACT-015"
     }
   ],
   "links": [
@@ -8446,6 +8525,24 @@
       "to": "EVD-052",
       "type": "validates",
       "updated_revision": 585
+    },
+    {
+      "created_revision": 593,
+      "from": "TASK-007",
+      "id": "LINK-191",
+      "label": "",
+      "to": "EVD-053",
+      "type": "produced_by",
+      "updated_revision": 593
+    },
+    {
+      "created_revision": 594,
+      "from": "AC-015",
+      "id": "LINK-192",
+      "label": "",
+      "to": "EVD-053",
+      "type": "validates",
+      "updated_revision": 594
     }
   ],
   "phase": "implementation_validation",
@@ -8581,11 +8678,24 @@
       "updated_revision": 336
     }
   ],
-  "revision": 588,
+  "revision": 595,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [],
-    "primary_activity_id": null
+    "activities": [
+      {
+        "actor": "",
+        "created_revision": 591,
+        "id": "ACT-015",
+        "node_id": "TASK-007",
+        "stage": "implementation",
+        "started_at": "2026-12-20T23:28:01+00:00",
+        "state": "waiting",
+        "summary": "單塊及中斷重載原型通過，下一段整合 Checkpoint，驗全組寫完再逐張量回讀、事件排空與重試。",
+        "updated_at": "2026-12-20T23:29:16+00:00",
+        "updated_revision": 595
+      }
+    ],
+    "primary_activity_id": "ACT-015"
   },
   "schema_version": 1,
   "specs": [
@@ -8784,9 +8894,9 @@
       "impact": [
         "原生載入器、裝置配置、排程"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "Dynamic Vision 與共用預算",
-      "updated_revision": 159,
+      "updated_revision": 590,
       "validation_intent": [
         "冷暖、競爭、取消、失敗重試與卸載前後對帳，保護既有文字、KV、MTP 配額"
       ]
@@ -8904,6 +9014,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:27:29+00:00",
+  "updated_at": "2026-12-20T23:29:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
