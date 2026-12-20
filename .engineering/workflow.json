@@ -301,8 +301,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T18:06:36+00:00",
-    "checked_revision": 466,
+    "checked_at": "2026-12-20T18:19:48+00:00",
+    "checked_revision": 469,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -784,11 +784,11 @@
       "artifact": "docs/attention12.md",
       "created_revision": 443,
       "id": "EVD-036",
-      "method": "tests/mixer_storage.py；basalt-juc9dj66 build/test0/1：16模式逐位與局部通過，原累積失敗；basalt-qp32mpy9 build/test0/0重驗最終bytes斷言。本機現行CTest4/4、Linux既存舊建置四項4/4（非現行六項）。首輪ekau47ok傳檔錯誤mixer_exit2，未算模型證據。三輪五類完整scratch removed；report SHA見artifact，無CUDA/oracle/門檻變更。",
+      "method": "basalt-qnrhay72 build/test0/0為敏感性測試成功，非數值驗收：205836 BF16網格獨立檢查、5變體12位置及reset、原6儲存介入通過。首輪0r35dxfh缺torch失敗保留。未改CUDA/oracle/門檻，既存ptx-0147 binary；原16模式及完整前綴引用既有同binary收據。report 0db9e95f52f0ce63fc7e9f7b2a471aaf430594b7128a642e58a90eb7e1ffc523。兩輪五類完整scratch removed。",
       "status": "failed",
-      "summary": "固定官方16916ca8：convolve FP32、state預設FP32，與跨算子FP64 oracle契約不同。新增獨立六種儲存介入，十二位置663552值局部通過、全FP64 baseline及reset逐位一致，但全邊界仍41455儲存值不同，否定只補cast可重現native。完整前綴仍4430/9216超界max0.00465905，AC013 failed、PR25草稿。",
+      "summary": "條件式BF16投影介入：QKV/gate/全部投影分別535/121/1180值超原局部門檻，否定補cast修復FP64對照；decaybeta零超界非官方等價。完整前綴沿用相同binary原4430/9216失敗；AC013 failed、PR25草稿。",
       "title": "來源12共同CUDA前綴首次失敗，保持固定門檻",
-      "updated_revision": 465
+      "updated_revision": 468
     }
   ],
   "findings": [],
@@ -5377,6 +5377,35 @@
       "operation": "activity.update",
       "revision": 466,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T18:16:26+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 467,
+      "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T18:19:48+00:00",
+      "changed_ids": [
+        "EVD-036"
+      ],
+      "operation": "evidence.update",
+      "revision": 468,
+      "summary": "更新 EVD-036"
+    },
+    {
+      "at": "2026-12-20T18:19:48+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 469,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -6936,7 +6965,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 466,
+  "revision": 469,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -6948,9 +6977,9 @@
         "stage": "rework",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "waiting",
-        "summary": "六種儲存介入局部通過，仍無法逐位重現native；官方FP32 state/conv已核對。完整前綴4430/9216超界，PR25草稿，接續官方投影/cache dtype與原生算術契約。",
-        "updated_at": "2026-12-20T18:06:36+00:00",
-        "updated_revision": 466
+        "summary": "BF16投影介入QKV535/gate121/全1180值超局部門檻；原六組回歸通過。接續固定SM120官方quant_config/hidden/cache dtype及融合分支，取得算子對照；PR25草稿，TASK005未驗。",
+        "updated_at": "2026-12-20T18:19:48+00:00",
+        "updated_revision": 469
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -7272,6 +7301,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T18:06:36+00:00",
+  "updated_at": "2026-12-20T18:19:48+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

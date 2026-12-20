@@ -1,5 +1,27 @@
 # 第 12 組 attention 與 FP8 邊界調查
 
+## 投影 dtype 的條件式對照
+
+2026-12-21 RTX PRO 5000 四鎖隔離 `basalt-qnrhay72`：build/test=0/0，build 階段只準備既存 `ptx-0147` 執行檔，並未重編。獨立 BF16 網格檢查 205,836 筆通過。五組變體各十二位置均完成量測及 reset 逐位重播；只有未介入的 FP64 baseline 要求與既有 mixer 逐位一致及局部原門檻通過。原六組 FP32 儲存介入重跑通過。以下每列為十二位置共 110,592 個殘差值，BF16 變體的超界如實列出，不算通過原生數值驗收。
+
+| 只改投影輸出儲存 | 超出原 2e-4 混合門檻值數 | 最大絕對差 |
+| --- | ---: | ---: |
+| FP64 baseline | 0 | 4.24963e-8 |
+| QKV BF16 | 535 | 0.000495186 |
+| gate BF16 | 121 | 0.000416722 |
+| decay/beta BF16 | 0 | 0.0000575260 |
+| 六個投影均 BF16 | 1,180 | 0.000573750 |
+
+QKV／gate 單一介入已增大局部差異，否定「補該 cast 就足以符合現有 FP64 對照」；decay/beta 未超界也不代表其符合官方執行契約。此為 Basalt 算子／狀態分離方法的另一個 Kestrel 反例：先核實實際 backend 的配置及融合分支，不能從權重 dtype 或跨模型經驗推定中間 dtype。TensorFold reset 契約持續覆蓋，Hyperflare 有界讀檔沿用本機 CTest 回歸；未聲稱三個上游跑過本測試。
+
+首輪 `basalt-0r35dxfh` build/test=0/1：所選 NumPy 測試環境沒有 PyTorch，新實驗在 import 時退出；舊六組儲存實驗通過。沒有安裝依賴，改用獨立網格最近距離驗證後重跑。首輪 report SHA-256 `785d9cef07f9cb55548d2094f20d69eaa2c2dc64d1b5d0b0af746fddad97d755`，最終 `0db9e95f52f0ce63fc7e9f7b2a471aaf430594b7128a642e58a90eb7e1ffc523`。兩輪五類證據及 manifest 完整、scratch removed。原完整前綴失敗與十六模式逐位回歸引用相同 binary 的先前收據，未宣稱本輪重跑。原 CUDA、FP64 oracle 及門檻未改，TASK-005 未驗收、PR #25 保持草稿。
+
+重播：`OPENBLAS_NUM_THREADS=4 python3 -B tests/mixer_projection_dtype.py build/gpu/kestrel-prefix "$CHECKPOINT"`，只依賴現有 NumPy。下一段先固定 SM120 官方路徑的 quant_config、hidden_states dtype、convolve cache dtype 及融合 decode 選擇，取得可執行的算子對照，才能決定生產算術修正。
+
+本段計畫與自審：固定官方參考 `16916ca8` 的 `gdp.py`，`wqkv_gate` 接受 quant_config，`w_decay_beta` 不量化；小批次 BF16 helper 明確限制 SM90／SM100 family，不能直接套到 SM120。融合 decode prep 把 decay/beta 投影與非線性合併，非融合路徑另有 BF16 輸出 helper。因此「BF16 checkpoint 等於所有中間值 BF16」與「所有投影一律 FP32」都尚不是已核實的整體契約。convolve FP32 加總與 recurrent FP32 預設不代表 projection 或 conv history 必然 FP32。來源仍採上文固定庫及 Apache-2.0，僅重用驗證思路。
+
+新增 `tests/mixer_projection_dtype.py`，獨立 embedding／reader 輸入，逐組只將 QKV、gate、decay/beta 以及全部投影輸出做 BF16 RNE 儲存；其餘算術保留 FP64。BF16 轉換對所有不溢位的有限中點兩側、正負零與固定隨機值，以完整有限 BF16 網格的 FP64 最近距離及偶數索引獨立驗證。原 `mixer_storage.step` 僅加可選投影 hook，預設算術不變，重跑既有六種介入以檢查相容。三組序列及 reset；FP64 baseline 逐位相等並保持原局部門檻，BF16 變體只量測原門檻超界數，不能將敏感性實驗的退出零當作數值驗收。若 BF16 單邊界使差異增大，否定「補該 cast 就能修復目前 FP64 對照」的假設，不能推定官方 backend 有誤。原完整前綴失敗沿用不變 binary 的收據，不改 CUDA、oracle 或門檻。下一個可執行修正須先固定 SM120 實際 backend 與輸入／輸出 dtype；不從來源註解推定量化配置。
+
 ## 儲存邊界實驗（接續 PTX 對照）
 
 官方模型卡指向 Mistral 的參考實作。本輪固定該庫 `16916ca8d880553d3fa46e40715654c1b6d2f2c3`（與權重 revision 是不同基線），核對 Apache-2.0 根授權與檔案 SPDX 標頭，僅借用精度契約與驗證思路，沒有移植程式碼。`nvidia/gdp_decode_prep.py` 的 convolve 乘加使用 FP32；`nvidia/gdp.py` 的 cache dtype 選擇把 recurrent state 的 auto 設為 FP32，convolve state 則依 cache dtype。這不能證明 Kestrel 目前 FP32 投影與官方 BF16 投影等價，也不能把官方某一後端的融合次序當作所有後端的契約。

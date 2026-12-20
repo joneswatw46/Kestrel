@@ -13,12 +13,13 @@ import numpy as np
 from prefix import tensors, unpack, sigmoid, rms, unit, mixer
 
 
-def step(w, x, cache, boundaries):
+def step(w, x, cache, boundaries, projection_store=None):
     def store(name, value):
         return value.astype(np.float32).astype(np.float64) if name in boundaries else value
 
     def proj(name):
-        return store('projection', w['w' + name + '.weight'] @ x)
+        value = store('projection', w['w' + name + '.weight'] @ x)
+        return projection_store(name, value) if projection_store else value
 
     def causal(name):
         row = proj(name)
