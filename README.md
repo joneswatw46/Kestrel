@@ -35,7 +35,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [生成期間開檔額度不足](docs/text-fd.md)記錄 EMFILE 反例與 `--step` 的 `resume` 控制方式，區分單筆失敗和整個程序退出。
 - [Tekken v15 分詞與單輪對話](docs/text-chat.md)以官方 tokenizer 核對 UTF-8 切分、合併順位和預設設定，從文字輸入接到 SM120 固定長度生成。
 - [無圖文字基線](docs/text-baseline.md)量測含分詞及模板的冷暖首個 ID、主機記憶體與顯存，另核對視覺張量定位和對話取消後的完整重播。
-- [P0 Vision 圖文資料流與顯存預算](docs/vision.md)已核對單張尺寸、控制符與解碼後 RGB、RGBA 的縮放及正規化。尚未接入圖文推論。
+- [P0 Vision 圖文資料流與顯存預算](docs/vision.md)已核對單張尺寸、解碼後 RGB／RGBA 像素、單輪圖文模板和逐圖佔位。尚未接入圖文推論。
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)
 

@@ -1,4 +1,5 @@
 #include "tekken.hpp"
+#include "image_prompt.hpp"
 #include "plan.hpp"
 
 #define PCRE2_CODE_UNIT_WIDTH 8
@@ -129,16 +130,29 @@ public:
         }
     }
 };
-} // namespace
 
-std::vector<std::vector<int>> encode_prompts(const fs::path& root, std::span<char*> prompts, bool chat) {
-    Tekken encoder(root / "tekken.json");
+std::vector<int> prefix_tokens(const Tekken& encoder, bool chat) {
     std::vector<int> prefix{1};
     if (chat) {
         prefix.push_back(36);
         encoder.append(R"({"reasoning_effort": "high"})", prefix);
         prefix.insert(prefix.end(), {37, 3});
     }
+    return prefix;
+}
+
+kestrel::ImageLayout checked_layout(const DecodedImage& image) {
+    const auto [w, h, channels, bytes] = image;
+    if (w <= 0 || h <= 0 || (channels != 3 && channels != 4) ||
+        uint64_t(w) * h * channels != bytes.size())
+        throw std::invalid_argument("invalid decoded image");
+    return kestrel::nano_image_layout(w, h);
+}
+} // namespace
+
+std::vector<std::vector<int>> encode_prompts(const fs::path& root, std::span<char*> prompts, bool chat) {
+    Tekken encoder(root / "tekken.json");
+    const auto prefix = prefix_tokens(encoder, chat);
     std::vector<std::vector<int>> rows;
     for (auto input : prompts) {
         auto& row = rows.emplace_back(prefix);
@@ -146,5 +160,100 @@ std::vector<std::vector<int>> encode_prompts(const fs::path& root, std::span<cha
         if (chat) row.push_back(4);
     }
     return rows;
+}
+
+ImagePrompt encode_image_prompt(const fs::path& root, std::span<const Content> chunks,
+                                ImageLimits limits) {
+    ImagePrompt result;
+    size_t count = 0;
+    bool ends_with_image = false;
+    for (const auto& chunk : chunks) {
+        if (const auto* image = std::get_if<DecodedImage>(&chunk)) {
+            const auto layout = checked_layout(*image);
+            const size_t bytes = 3 * layout.width * layout.height * sizeof(float);
+            if (++count > limits.images || image->bytes.size() > limits.source_bytes ||
+                bytes > limits.chw_bytes)
+                throw std::length_error("image budget exceeded");
+            limits.source_bytes -= image->bytes.size();
+            limits.chw_bytes -= bytes;
+            ends_with_image = true;
+        } else if (!std::get<string_view>(chunk).empty()) {
+            ends_with_image = false;
+        }
+    }
+    if (!count) throw std::invalid_argument("missing image");
+
+    const Tekken encoder(root / "tekken.json");
+    auto& ids = result.tokens;
+    ids = prefix_tokens(encoder, true);
+    string pending;
+    auto flush = [&] {
+        if (!pending.empty()) encoder.append(pending, ids);
+        pending.clear();
+    };
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        if (const auto* text = std::get_if<string_view>(&chunks[i])) {
+            pending.append(*text);
+            continue;
+        }
+        // v15 coalesces adjacent text, then moves a single trailing picture
+        // ahead of its caption. Interleaved or multiple images stay in place.
+        if (!(count == 1 && ends_with_image)) flush();
+        const auto& image = std::get<DecodedImage>(chunks[i]);
+        const auto layout = kestrel::nano_image_layout(image.width, image.height);
+        if (ids.size() >= limits.tokens || layout.tokens.size() >= limits.tokens - ids.size())
+            throw std::length_error("image prompt too long");
+        PromptImage entry{i, ids.size(), image.width, image.height, image.channels, digest(image.bytes), {}, {}};
+        for (int token : layout.tokens) {
+            if (token == 10) entry.positions.push_back(ids.size());
+            ids.push_back(token);
+        }
+        result.images.push_back(std::move(entry));
+    }
+    flush();
+    ids.push_back(4);
+    if (ids.size() > limits.tokens) throw std::length_error("image prompt too long");
+    for (auto& entry : result.images) {
+        const auto& image = std::get<DecodedImage>(chunks[entry.source]);
+        entry.pixels = kestrel::nano_image_pixels(image.width, image.height, image.channels, image.bytes);
+    }
+    validate_image_prompt(result, chunks);
+    return result;
+}
+
+void validate_image_prompt(const ImagePrompt& prompt, std::span<const Content> chunks) {
+    size_t n = 0, cursor = 0;
+    const auto& ids = prompt.tokens;
+    auto skip_text = [&] {
+        while (cursor < ids.size() && ids[cursor] != 10 && ids[cursor] != 12 && ids[cursor] != 13)
+            ++cursor;
+    };
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const auto* source = std::get_if<DecodedImage>(&chunks[i]);
+        if (!source) continue;
+        skip_text();
+        if (n >= prompt.images.size()) throw std::invalid_argument("missing image mapping");
+        const auto& entry = prompt.images[n++];
+        const auto layout = checked_layout(*source);
+        const auto& actual = entry.pixels.layout;
+        if (entry.source != i || entry.begin != cursor || entry.width != source->width ||
+            entry.height != source->height || entry.channels != source->channels ||
+            entry.sha256 != digest(source->bytes) ||
+            actual.width != layout.width || actual.height != layout.height || actual.tokens != layout.tokens ||
+            entry.pixels.chw.size() != 3u * layout.width * layout.height)
+            throw std::invalid_argument("image mapping mismatch");
+        size_t k = 0;
+        for (int token : layout.tokens) {
+            if (cursor >= ids.size() || ids[cursor] != token)
+                throw std::invalid_argument("image control mismatch");
+            if (token == 10 && (k >= entry.positions.size() || entry.positions[k++] != cursor))
+                throw std::invalid_argument("image position mismatch");
+            ++cursor;
+        }
+        if (k != entry.positions.size()) throw std::invalid_argument("extra image position");
+    }
+    skip_text();
+    if (!n || n != prompt.images.size() || cursor != ids.size())
+        throw std::invalid_argument("unexpected image or marker");
 }
 } // namespace bench
