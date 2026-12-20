@@ -5,6 +5,9 @@
 #include "plan.hpp"
 #include "startup.hpp"
 #include "round.cuh"
+#ifdef KESTREL_TEKKEN
+#include "tekken.hpp"
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -616,11 +619,11 @@ int parse(std::string_view s) {
 
 // Existing modes keep their FP32 buffers and their original accumulator choices.
 template<class T>
-void run(int argc, char** argv) {
+void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool through = mode == "--through-stage";
     const bool stepped = mode == "--step";
-    const bool greedy = stepped || mode == "--greedy";
+    const bool greedy = stepped || mode == "--greedy" || !prompts.empty();
     const bool text_output = greedy || mode == "--logits";
     const bool block12 = text_output || through || (argc > 1 && std::string_view(argv[1]) == "--block12");
     const bool attention12 = block12 || (argc > 1 && std::string_view(argv[1]) == "--attention12");
@@ -653,6 +656,14 @@ void run(int argc, char** argv) {
     std::vector<int> tokens;
     int length = 0, capacity = 1;
     for (int i = root + 1; i < argc; ++i) {
+        if (!prompts.empty()) {
+            const auto& row = prompts.at(i - root - 1);
+            if (row.size() > top_k) throw std::invalid_argument("chat exceeds attention capacity");
+            if (!tokens.empty()) tokens.push_back(-1);
+            tokens.insert(tokens.end(), row.begin(), row.end());
+            capacity = std::max(capacity, static_cast<int>(row.size()));
+            continue;
+        }
         std::string_view arg(argv[i]);
         if (arg == "reset") {
             if (tokens.empty() || tokens.back() < 0 || i == argc - 1)
@@ -706,7 +717,7 @@ void run(int argc, char** argv) {
     // The pinned params.json uses 1e-5 for text RMSNorm. Preserve legacy probes.
     std::ofstream step_trace;
     std::ostream* trace_out = greedy ? nullptr : &std::cout;
-    if (stepped) {
+    if (stepped || !prompts.empty()) {
         if (const char* path = std::getenv("KESTREL_STEP_TRACE")) {
             step_trace.exceptions(std::ios::badbit | std::ios::failbit);
             step_trace.open(path, std::ios::binary);
@@ -846,6 +857,24 @@ void run(int argc, char** argv) {
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+#ifdef KESTREL_TEKKEN
+    if (mode == "--chat" || mode == "--encode" || mode == "--encode-chat") {
+        const int root = mode == "--chat" ? 3 : 2;
+        if (argc <= root + 1)
+            throw std::invalid_argument("usage: kestrel-prefix [--chat N|--encode|--encode-chat] CHECKPOINT TEXT [TEXT ...]");
+        auto prompts = bench::encode_prompts(argv[root], std::span(argv, argc).subspan(root + 1),
+                                             mode != "--encode");
+        if (mode == "--chat") {
+            run<double>(argc, argv, prompts);
+            return 0;
+        }
+        for (const auto& row : prompts) {
+            for (size_t i = 0; i < row.size(); ++i) std::cout << (i ? " " : "") << row[i];
+            std::cout << '\n';
+        }
+        return 0;
+    }
+#endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
