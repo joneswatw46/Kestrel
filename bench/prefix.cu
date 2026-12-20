@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -292,10 +293,25 @@ struct Session {
     std::vector<std::unique_ptr<KV>> attention_cache;
 
     bool wide;
+    std::ofstream mixer_trace;
     int delta_slots;
     explicit Session(int capacity, bool wide, int slots = 3, int attentions = 1)
         : cache(slots * state_size), wide(wide), delta_slots(slots) {
         for (int i = 0; i < attentions; ++i) attention_cache.push_back(std::make_unique<KV>(capacity));
+        if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
+            mixer_trace.open(path, std::ios::binary | std::ios::out);
+            if (!mixer_trace) throw std::runtime_error("cannot open mixer trace");
+        }
+    }
+
+    // Opt-in first-mixer diagnostics. Synchronous copies preserve the normal
+    // stdout protocol and observe storage boundaries without changing kernels.
+    void observe(const float* data, size_t count, int slot) {
+        if (slot != 0 || !mixer_trace.is_open()) return;
+        std::vector<float> host(count);
+        check(cudaMemcpy(host.data(), data, count * sizeof(float), cudaMemcpyDeviceToHost));
+        mixer_trace.write(reinterpret_cast<const char*>(host.data()), count * sizeof(float));
+        if (!mixer_trace) throw std::runtime_error("cannot write mixer trace");
     }
 
     // Avoid magnifying upstream reduction error at an E4M3 midpoint in the shared oracle.
@@ -316,6 +332,7 @@ struct Session {
         float* state = cache.data() + slot * state_size;
         float* history = state + out * key;
         float* qkv = scratch.data();
+        observe(input.data(), width, slot);
         linear(qdim, w.wq, input.data(), width, qkv);
         if (slot == 0 && adapter) adapter->apply(input.data(), qkv);
         linear(kdim, w.wk, input.data(), width, qkv + qdim);
@@ -323,13 +340,22 @@ struct Session {
         linear(out, w.gate, input.data(), width, gates.data());
         linear(heads, w.decay, input.data(), width, ab.data());
         linear(heads * steps, w.beta, input.data(), width, ab.data() + heads);
+        observe(qkv, channels, slot);
+        observe(gates.data(), out, slot);
+        observe(ab.data(), heads * (1 + steps), slot);
         convolve<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true);
         convolve<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim, kdim, true);
         convolve<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
                                       history + 3 * (qdim + kdim), vdim, false);
+        observe(qkv, channels, slot);
+        observe(state, out * key, slot);
         delta<<<out, 128>>>(qkv, ab.data(), w.log_a, w.bias, state, mixed.data());
+        observe(state, out * key, slot);
+        observe(mixed.data(), out, slot);
         gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm);
+        observe(mixed.data(), out, slot);
         linear(width, w.wo, mixed.data(), out, update.data());
+        observe(update.data(), width, slot);
     }
 
     void attention(const Layer& w) {

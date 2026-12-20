@@ -36,3 +36,28 @@ PR #24 之後先核對來源 12 的四份投影、尺度與 connection，建立�
 兩組尺度相同，分別跨過 -0.96875 與 0.65625 中點。只將 CPU 最後殘差轉 FP32 時，position 0–3 的捨入分歧皆為零；裝置擷取輸入則為 0、0、0、2。這否定「只補最後一次 FP32 cast 就能解決」的假設。position 3 embedding 逐位相同，第一個 mixer 寫回後已有 4,231 個 FP32 值不同，最大絕對差 2.93812034e-8；至來源 11 為 7,803 個值不同、最大差 7.58636657e-7。計數是位元不同的元素數，不是個別 bit 數。此結果只定位到第一個可觀測階段，尚未區分其中 reader、投影儲存、convolve、DeltaProduct reduction 與 writer；不能推定最早 kernel 錯誤。
 
 下一段需在第一個 mixer 的上述邊界增加中間值觀測，以同一擷取輸入和獨立精度參考逐段區分 FP32 狀態／非線性與 reduction 的影響，再決定修正位置；不猜測改成全 FP64、不移動捨入中點、不放寬門檻。Basalt、TensorFold 的狀態分離與 Hyperflare 的有界資源原則仍沿用；本輪新增的 Kestrel 反例是「最後殘差 cast 不足以修復跨層 FP8 分歧」，不是三個上游引擎的實測結論。
+
+第一個 mixer 觀測設計與自審：以 `KESTREL_MIXER_TRACE` 明確指定診斷檔案，只觀察第零狀態槽的 reader、QKV 投影、gate、decay/beta、convolve、DeltaProduct 前後 state、query reduction、gate norm 與 output，保持 stdout 與原 kernel 算術。每次同步回讀只保留單個有界 buffer；診斷可能改變耗時，因此不作效能證據。`tests/mixer_boundary.py` 使用相同裝置輸入、FP64 獨立計算各運算，分開核對 state update 與 query reduction，以否定「第一差異只在 writer」或「全由上游輸入傳遞」的解釋。state 參考使用擷取的前狀態，不把這項局部診斷當累積等價；原完整前綴斷言仍重跑並保留失敗。原序列、相鄰前綴、未見序列及 reset 均覆蓋，不改 CUDA 算術及門檻。
+
+2026-12-21 RTX5000 四鎖隔離 `basalt-ww4mqko3`：CUDA 13.2 Release 建置及 Linux CTest 6/6 通過。新增診斷的 12 位置與 reset 通過，原完整前綴 position 3 仍為 4,430/9,216 超標、最大差 0.00465905，因此整個 run 為 build/test=0/1。五類證據完整、scratch removed；report SHA-256 `656cf869ce929a2aeed941147fe0723b4131ea602ef59a6f5b0b7afc64d257cd`。
+
+| 相同輸入下的第一個 mixer 邊界 | 12 位置 FP32 儲存值不同總數 | 最大絕對差（未 cast 的 FP64 參考） |
+| --- | ---: | ---: |
+| reader | 0 | 2.28051534e-7 |
+| QKV projection | 0 | 1.41950309e-6 |
+| gate projection | 0 | 4.74326763e-7 |
+| decay/beta projection | 0 | 7.81655515e-7 |
+| convolve＋SiLU＋Q/K normalize | 118,191 | 1.19194403e-7 |
+| DeltaProduct state update | 1,359,100 | 8.65508224e-8 |
+| query reduction（擷取更新後 state） | 11,644 | 8.87099309e-9 |
+| gate norm | 10,662 | 1.72815760e-6 |
+| output projection | 0 | 2.37201604e-7 |
+| writer | 0 | 1.06568273e-8 |
+
+所有相同輸入局部比較符合原 `atol=rtol=2e-4`。零計數表示 FP64 計算轉 FP32 後逐位一致，並非與未 cast 的 FP64 零誤差。convolve 的歷史使用擷取的 raw projection；state update 使用擷取的更新前 state，query reduction 另使用擷取的更新後 state，避免把狀態誤差誤判為 reduction。這否定只有 writer 才產生微差的解釋，並在顯式 FP32 儲存的相同輸入實驗中把最早差異縮到 convolve 複合算子。但完整 oracle 保留 FP64 跨算子資料，因此仍不能從此表推定跨層 FP8 中點分歧全由 convolve 造成，也不能據此改寫 oracle 或宣稱 kernel 錯誤。
+
+接續驗證應先拆出 convolve 的加總、SiLU、Q/K normalize 與 FP32 儲存，並分離完整 oracle 跨邊界保留 FP64 的影響；每次只改一個有證據的精度邊界，再重跑原失敗、鄰近及未見序列。局部參考通過和累積失敗必須並存。這是對 Basalt 算子／狀態分離方法的 Kestrel 反例回饋，未聲稱三個上游引擎執行過本測試。
+
+重播：`OPENBLAS_NUM_THREADS=4 python3 -B tests/mixer_boundary.py build/gpu/kestrel-prefix "$CHECKPOINT"`。診斷檔為 little-endian FP32，欄位順序與固定大小由測試的 `FIELDS` 定義；只適用本版固定 geometry，不作正式輸出介面。
+
+回歸隔離 `basalt-4l11w1eo` build/test=0/0：16 種模式（含未驗收的 attention12）在八位置與 reset 下，與新增觀測前的候選逐位一致；另驗 trace 開／關 stdout 相同及診斷檔大小。這證明行為保留，不代表 attention12 數值等價。Linux CTest 6/6、本機 4/4、Python 語法與差異檢查通過。report SHA-256 `5ebe3816aaaa84abd58216b48fb1d8ecf1a75b75eb5d6f43cfe238cf3898daf5`；保存執行檔 `/home/msz/Kestrel/artifacts/mixer-0118/kestrel-prefix`，SHA-256 `a97c85ce4f09bdc6bf8f34be3441fd9153a0c6708c66b077fb5cdd54122729e3`。兩次入口 scratch 均清理；測後無相關程序或鎖持有者，顯存 17 MiB，Basalt inactive／disabled／Restart=no。PR #25 保持草稿，TASK-005 及完整文字生成仍未驗收。
