@@ -245,8 +245,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T14:48:36+00:00",
-    "checked_revision": 287,
+    "checked_at": "2026-12-20T14:51:59+00:00",
+    "checked_revision": 291,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -497,6 +497,18 @@
       "summary": "shared w1/w2各12582912值與獨立CPU查表逐位相同，第二次程序重播一致；768位置兩組尺度、6非法輸入與CTest5/5通過。未接動態activation、投影或GEMM，TASK-005仍進行中。",
       "title": "TASK-005 SM120 FP8權重逐值對照",
       "updated_revision": 286
+    },
+    {
+      "artifact": "docs/fp8-activation.md",
+      "basis_revision": 287,
+      "created_revision": 288,
+      "digest": "efb7ae02127e1fb61948c727e06de381c8552c146e06410d583c20198ace793a",
+      "id": "EVD-016",
+      "method": "RTX5000四鎖隔離，fp8_activation.py，初輪負對照underflow warning改FP64重驗，未放寬門檻。",
+      "status": "passed",
+      "summary": "4817組154144值的尺度/還原與CPU搜尋參考逐位一致，重播一致，兩錯誤對照可識別；原FP8權重與CTest5/5回歸。極小尺度僅按Basalt參考契約，官方GEMM等價未驗。",
+      "title": "TASK-005 動態FP8逐組參考算術",
+      "updated_revision": 290
     }
   ],
   "findings": [],
@@ -3317,6 +3329,45 @@
       "operation": "activity.update",
       "revision": 287,
       "summary": "更新 ACT-009"
+    },
+    {
+      "at": "2026-12-20T14:51:59+00:00",
+      "changed_ids": [
+        "EVD-016"
+      ],
+      "operation": "evidence.add",
+      "revision": 288,
+      "summary": "新增 EVD-016 TASK-005 動態FP8逐組參考算術"
+    },
+    {
+      "at": "2026-12-20T14:51:59+00:00",
+      "changed_ids": [
+        "EVD-016",
+        "LINK-105",
+        "TASK-005"
+      ],
+      "operation": "link.add",
+      "revision": 289,
+      "summary": "新增 produced_by：TASK-005 → EVD-016"
+    },
+    {
+      "at": "2026-12-20T14:51:59+00:00",
+      "changed_ids": [
+        "EVD-016"
+      ],
+      "operation": "evidence.status",
+      "revision": 290,
+      "summary": "EVD-016：not_run → passed"
+    },
+    {
+      "at": "2026-12-20T14:51:59+00:00",
+      "changed_ids": [
+        "ACT-009",
+        "TASK-005"
+      ],
+      "operation": "activity.update",
+      "revision": 291,
+      "summary": "更新 ACT-009"
     }
   ],
   "links": [
@@ -4255,6 +4306,15 @@
       "to": "EVD-015",
       "type": "produced_by",
       "updated_revision": 285
+    },
+    {
+      "created_revision": 289,
+      "from": "TASK-005",
+      "id": "LINK-105",
+      "label": "",
+      "to": "EVD-016",
+      "type": "produced_by",
+      "updated_revision": 289
     }
   ],
   "phase": "implementation_validation",
@@ -4364,7 +4424,7 @@
       "updated_revision": 230
     }
   ],
-  "revision": 287,
+  "revision": 291,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -4376,9 +4436,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T14:01:54+00:00",
         "state": "running",
-        "summary": "CUDA來源FP8權重捨入逐值與重播通過；接續動態activation尺度契約與邊界驗證，再接回投影",
-        "updated_at": "2026-12-20T14:48:36+00:00",
-        "updated_revision": 287
+        "summary": "權重與動態activation逐值參考通過；接續shared兩投影組合與漏捨入反例，再驗CUDA整合",
+        "updated_at": "2026-12-20T14:51:59+00:00",
+        "updated_revision": 291
       }
     ],
     "primary_activity_id": "ACT-009"
@@ -4627,6 +4687,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T14:48:36+00:00",
+  "updated_at": "2026-12-20T14:51:59+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
