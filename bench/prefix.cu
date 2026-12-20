@@ -7,6 +7,7 @@
 #include "round.cuh"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -17,6 +18,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <unistd.h>
 
 namespace {
 using namespace text;
@@ -768,12 +771,47 @@ void run(int argc, char** argv) {
             if (moe) moe->template trace<T>(*router, s.input.data(), s.eps);
         }
     };
+    // Only the stepped caller can acknowledge a failed request before the next
+    // prompt. Other modes and the last request keep their fatal error contract.
+    auto advance_request = [&](int token, size_t& i) {
+        const auto start = step_trace.is_open() ? step_trace.tellp() : std::streampos(0);
+        try {
+            // The driver may itself need a descriptor before the first expert
+            // read. Detect exhaustion without launching work or opening a shard.
+            if (stepped) {
+                const int fd = ::dup(STDOUT_FILENO);
+                if (fd < 0) {
+                    const int code = errno;
+                    throw std::system_error(code, std::generic_category(), "descriptor limit: step");
+                }
+                if (::close(fd) < 0)
+                    throw std::runtime_error("cannot release step descriptor");
+            }
+            advance(token);
+            return true;
+        } catch (const std::system_error& error) {
+            if (!stepped || error.code() != std::errc::too_many_files_open) throw;
+            const auto end = std::find(tokens.begin() + i, tokens.end(), -1);
+            if (end == tokens.end()) throw;
+            std::cout << "error EMFILE\n" << std::flush;
+            std::string action;
+            if (!std::getline(std::cin, action) || std::cin.eof() || action != "resume")
+                throw std::invalid_argument("expected resume after EMFILE");
+            // Do not issue recovery CUDA calls under descriptor pressure.
+            s.finish_request(true);
+            // An interrupted position has no logits. The first complete
+            // position of the next prompt overwrites its partial trace.
+            if (step_trace.is_open()) step_trace.seekp(start);
+            i = static_cast<size_t>(end - tokens.begin());
+            return false;
+        }
+    };
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i] == -1) {
             if (!stepped) s.reset(); // --step resets before acknowledging each request.
             continue;
         }
-        advance(tokens[i]);
+        if (!advance_request(tokens[i], i)) continue;
         if (!readout) continue;
         if (!greedy) {
             readout->next(s);
@@ -793,9 +831,9 @@ void run(int argc, char** argv) {
                         break;
                     }
                 }
-                advance(id);
+                if (!advance_request(id, i)) break;
             }
-            if (stepped) {
+            if (stepped && tokens[i] != -1) {
                 s.finish_request(cancelled);
                 std::cout << (cancelled ? "cancelled\n" : "done\n") << std::flush;
             }
