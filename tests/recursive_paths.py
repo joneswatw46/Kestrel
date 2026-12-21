@@ -68,7 +68,7 @@ def commit_stamps(row):
     return [int(pair.split(':')[1]) for pair in row['commits'].removesuffix(',').split(',')]
 
 
-def decode_costs(row):
+def decode_costs(row, *, live=True):
     """Check the non-overlapping totals even when per-round tracing is off."""
     def ns(name):
         value = row[name + '_ns']
@@ -78,9 +78,39 @@ def decode_costs(row):
     elapsed, decision = ns('decode'), ns('decision')
     # Only the CPU branch runs safe_depth and controller.observe.
     assert row['policy'] == 'cpu' or decision == 0, (row['policy'], decision)
-    draft, verify = (0, 0) if row['policy'] == 'off' else (ns('draft'), ns('verify'))
+    draft, verify = (0, 0) if row['policy'] == 'off' or not live else (ns('draft'), ns('verify'))
     assert decision + draft + verify <= elapsed, (decision, draft, verify, elapsed)
     return draft, verify, decision, elapsed
+
+
+def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing):
+    """Pair each completed interruption sweep with its own final retry."""
+    depths = [0] * (anchor + 1) + [depth] + [0] * trailing
+    expected = dict(policy=f'at={anchor}', calls=str(len(depths)), proposed=str(depth),
+                    accepted=str(keep), depths=''.join(f'{n},' for n in depths))
+    timing = {'decode_ns', 'decision_ns'}
+    if live:
+        # Only the discard, final retry and stops *after* staging completed
+        # a batch. Depth one takes the ordinary single-row path.
+        batches = 2 + writes - depth if depth > 1 else 0
+        expected.update(batch_calls=str(batches), batch_rows=str(batches * depth))
+        timing.update(('draft_ns', 'verify_ns'))
+    lines = [line for line in stderr.splitlines(keepends=True)
+             if line.lstrip().startswith(('discarded=', 'policy='))]
+    assert len(lines) == 4, lines
+    for request in range(2):
+        marker, report = lines[2 * request:2 * request + 2]
+        assert marker == f'discarded=1 interrupted={writes} request={request}\n', marker
+        assert report.startswith('policy=') and report.endswith('\n'), report
+        row = {}
+        for field in report.split():
+            key, sep, value = field.partition('=')
+            assert sep and value and key not in row, (request, field)
+            row[key] = value
+        assert {k: v for k, v in row.items() if k not in timing} == dict(
+            expected, request=str(request)), (request, row)
+        assert timing <= row.keys(), (request, row)
+        decode_costs(row, live=live)
 
 
 def check_costs(row, rounds, previous_stamp=None):

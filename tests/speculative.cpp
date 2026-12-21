@@ -5,6 +5,7 @@
 #include <array>
 #include <iostream>
 #include <sstream>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -496,6 +497,51 @@ void eos_costs() {
             model.require_ready();
             check(consumed == 3 && cache == Ids{1,2,3} && model.prediction == 4,
                   "wrong EOS state after live trial");
+        }
+    }
+}
+
+// Emit the actual anchored diagnostics for two requests without loading Nano.
+// The oracle supplies committed IDs only, never predictions on rejected rows.
+void interrupted_pairs() {
+    using namespace std::chrono_literals;
+    std::size_t length, anchor, depth;
+    bool live;
+    while (std::cin >> std::ws && !std::cin.eof()) {
+        check(bool(std::cin >> length >> anchor >> depth >> live) && length > 1 &&
+              anchor < length - 1 && depth >= 1 && depth <= 3, "bad interruption case");
+        Ids ids(length), draft(depth);
+        for (int& id : ids) std::cin >> id;
+        for (int& id : draft) std::cin >> id;
+        check(bool(std::cin), "short interruption case");
+        const auto policy = "at=" + std::to_string(anchor);
+        for (std::size_t request : {0, 1}) {
+            Ids cache, saved;
+            int consumed = 0;
+            bench::ReplayTarget model{ids.front(), 262144, [&](int id) {
+                StreamClock::current += 10ns;
+                cache.push_back(id);
+                return cache.size() < length && std::equal(cache.begin(), cache.end(), ids.begin())
+                    ? ids[cache.size()] : -1;
+            }, [&] { saved = cache; }, [&] { cache = saved; }};
+            model.request = request;
+            kestrel::DraftSource source;
+            if (live) {
+                model.batch = [&](auto tokens, auto emit) {
+                    for (int token : tokens) emit(model.consume(token));
+                };
+                source = [&](auto n) {
+                    check(n == depth && cache.size() == anchor + 1, "retry position");
+                    StreamClock::current += request ? 101ns : 100ns;
+                    return draft;
+                };
+            }
+            kestrel::CpuController controller;
+            bench::replay_policy<StreamClock>(model, controller, draft, policy, depth,
+                length + (ids.back() == 2), 2, consumed, anchor, source);
+            model.require_ready();
+            check(consumed == int(length - 1) && model.prediction == ids.back() &&
+                  cache == Ids(ids.begin(), ids.end() - 1), "interrupted continuation");
         }
     }
 }
@@ -1049,6 +1095,10 @@ void nano_windows(std::span<const int> draft, std::span<const int> target) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--interrupted-pairs") {
+        interrupted_pairs();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--eos-costs") {
         eos_costs();
         return 0;

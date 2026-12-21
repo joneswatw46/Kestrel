@@ -9,6 +9,8 @@ import tempfile
 
 import numpy as np
 
+from recursive_paths import check_interrupted
+
 
 def check_trace(clean, actual, start, depth, writes, replay):
     """Reconstruct physical rows for a discard, each interruption and the retry.
@@ -119,7 +121,7 @@ def audit(exe, pixels, root, tmp):
         # stays bounded by the baseline and one pair of reset histories.
         with tempfile.TemporaryDirectory(dir=tmp) as directory:
             path, score = Path(directory)/'steps', Path(directory)/'scores'
-            env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='1')
+            env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='indexed')
             if scores is not None:
                 env['KESTREL_DRAFT_TRACE'] = str(score)
             cmd = [exe, '--image-policy', '373', root, policy, str(cap), source, *parts,
@@ -128,22 +130,8 @@ def audit(exe, pixels, root, tmp):
             result = subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
             drain()
             assert result.stdout == (' '.join(map(str, ids)) + '\n') * 2
-            lines = result.stderr.splitlines()
-            assert lines.count(f'discarded=1 interrupted={writes}') == 2
-            reports = [dict(field.split('=', 1) for field in line.split())
-                       for line in lines if line.startswith('policy=')]
-            assert len(reports) == 2
-            for row in reports:
-                assert row['policy'] == policy and int(row['accepted']) == keep
-                assert int(row['proposed']) == len(draft)
-                depths = list(map(int, row['depths'].rstrip(',').split(',')))
-                assert depths == [0]*(anchor+1) + [len(draft)] + [0]*int(name == 'first-reject')
-                if scores is not None:
-                    # Only fully returned batches count. The discard and
-                    # retry complete, as do stops in the correction step.
-                    batches = 2 + writes - len(draft) if len(draft) > 1 else 0
-                    assert int(row['batch_calls']) == batches
-                    assert int(row['batch_rows']) == batches * len(draft)
+            check_interrupted(result.stderr, anchor, len(draft), keep, writes,
+                              live=scores is not None, trailing=int(name == 'first-reject'))
             if scores is not None:
                 # Each discarded, interrupted and final trial proposes afresh.
                 assert score.read_bytes() == scores.tobytes() * (2 * (writes+2))

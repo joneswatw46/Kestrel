@@ -46,6 +46,14 @@ struct ReplayTarget {
     }
     struct Interrupted {};
     std::size_t interrupt_after = 0;
+    // Identical prompts on either side of reset produce identical counters.
+    // Only the indexed diagnostic adds the request ordinal to both records.
+    std::size_t request = 0;
+    void print_trial_request() const {
+        const auto* mode = std::getenv("KESTREL_INTERRUPT_TRIALS");
+        if (mode && std::string_view(mode) == "indexed")
+            std::cerr << " request=" << request;
+    }
     void wrote() {
         if (interrupt_after && !--interrupt_after) throw Interrupted{};
     }
@@ -207,7 +215,9 @@ inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& s
             throw;
         }
     }
-    std::cerr << "discarded=1 interrupted=" << writes << '\n';
+    std::cerr << "discarded=1 interrupted=" << writes;
+    target.print_trial_request();
+    std::cerr << '\n';
 }
 
 template<class Clock = std::chrono::steady_clock>
@@ -333,6 +343,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                         << " verify_ns=" << verification.count()
                         << " batch_calls=" << target.batch_calls
                         << " batch_rows=" << target.batch_rows;
+    if (anchor) target.print_trial_request();
     if (finish_group) {
         std::cerr << " commits=";
         for (const auto& [end, stamp] : commits)

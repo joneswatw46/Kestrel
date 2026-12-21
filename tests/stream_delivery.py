@@ -7,7 +7,7 @@ import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_pairs)
-from recursive_paths import GREEDY, WINDOWS, decode_costs
+from recursive_paths import GREEDY, WINDOWS, check_interrupted, decode_costs
 
 
 def timing():
@@ -218,6 +218,63 @@ def eos_costs(exe):
         assert not list(lines)
 
 
+def interrupted_pairs(exe):
+    # Synthetic ordinary prefix and EVD-087 terminal IDs. The rejected
+    # recursive branch can itself stop early at a proposed EOS.
+    ids = [34] * 369 + [4360, 1063, 2]
+    cases = [(ids, 368, [4360, 1063, 1073], False, 2, 5, 0),
+             (ids, 368, [4360, 1063], False, 2, 2, 0),
+             (ids, 369, [1063, 2], True, 2, 3, 0)]
+    for draft in ([2], [1732, 2], [1732, 8, 6]):
+        cases.append((ids, 368, draft, True, 0, len(draft) + 1, 1))
+    # EVD-107 anchors 18/21/22/23, both recorded and immediate sources.
+    for anchor, keep, writes, trailing in ((0, 3, 4, 6), (3, 2, 6, 4),
+                                          (4, 1, 5, 4), (5, 0, 4, 4)):
+        for live in (False, True):
+            cases.append((GREEDY, anchor, WINDOWS[anchor], live, keep, writes, trailing))
+    panel = ''.join(' '.join(map(str, [len(seq), anchor, len(draft), int(live), *seq, *draft]))
+                    + '\n' for seq, anchor, draft, live, *_ in cases)
+    result = subprocess.run([exe, '--interrupted-pairs'], input=panel, text=True, check=True,
+                            capture_output=True, env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
+    assert result.stdout == ''.join((' '.join(map(str, seq)) + '\n') * 2 for seq, *_ in cases)
+    log = iter(result.stderr.splitlines(keepends=True))
+    rejected = 0
+    for _, anchor, draft, live, keep, writes, trailing in cases:
+        def validate(lines):
+            check_interrupted(''.join(lines), anchor, len(draft), keep, writes, live, trailing)
+
+        a, b, c, d = (next(log) for _ in range(4))
+        validate([a, b, c, d])
+        bad = [[a, c, b, d], [a, d, c, b], [c, b, a, d], [a, b, a, b],
+               [a, b, c, d[:-1]], [a, b, c, d, a]]
+        for i in (1, 3):
+            lines = [a, b, c, d]
+            row = lines[i]
+            changes = [row.replace('calls=', 'calls=9', 1),
+                       row.replace('accepted=', 'accepted=99 accepted='),
+                       row.replace('decision_ns=0', 'decision_ns=1')]
+            if live:
+                metrics = dict(field.split('=', 1) for field in row.split())
+                limit = int(metrics['draft_ns']) + int(metrics['verify_ns'])
+                changes.extend([row.replace('batch_rows=', 'batch_rows=9'),
+                                row.replace('batch_calls=', 'batch_calls=9'),
+                                row.replace('decode_ns=' + metrics['decode_ns'], f'decode_ns={limit-1}')])
+            else:
+                changes.append(row.replace('calls=', 'batch_rows=0 calls='))
+            for changed in changes:
+                assert changed != row
+                bad.append(lines[:i] + [changed] + lines[i+1:])
+        for broken in bad:
+            try:
+                validate(broken)
+            except AssertionError:
+                rejected += 1
+            else:
+                raise AssertionError(('accepted invalid interruption report', broken))
+    assert not list(log)
+    print('PASS indexed interruption pairs', len(cases), 'rejected', rejected)
+
+
 def offline(exe):
     inputs = [GREEDY, *WINDOWS, [100] * 4, [94] * 4]
     panel = ''.join(' '.join(map(str, row)) + '\n' for row in inputs)
@@ -278,4 +335,5 @@ if __name__ == '__main__':
     paired_panel()
     group_delivery()
     eos_costs(sys.argv[1])
+    interrupted_pairs(sys.argv[1])
     offline(sys.argv[1])

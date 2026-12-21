@@ -1401,6 +1401,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                         restore_branch(consumed);
                         if (draft) draft->rewind(consumed);
                     }};
+                target.request = request;
                 if (live && !anchor && std::getenv("KESTREL_ROUND_TIMING")) {
                     // Finish recording the prompt seed before timing the first row.
                     target.synchronize = [] { check(cudaDeviceSynchronize()); };

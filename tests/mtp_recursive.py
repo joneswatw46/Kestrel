@@ -15,6 +15,7 @@ from mtp_input import audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
+from recursive_paths import check_interrupted
 from shared_fp8 import activation
 from text_logits import output_weights
 from vision_answer import run, verify
@@ -281,15 +282,17 @@ def drafts(exe, root, clean, *, return_scores=False):
     return windows['output'].argmax(axis=2).tolist()
 
 
-def interrupted(args, parts, path, ids, start, keep, reference):
+def interrupted(args, parts, path, ids, start, keep, reference, *, anchor, live):
     """Compare every aborted write to the independently checked normal trace."""
     writes = 3 + (keep if keep < 3 else 0) + 1
-    env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='1')
+    env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='indexed')
     result = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
                             capture_output=True, env=env)
     assert [list(map(int, line.split())) for line in result.stdout.splitlines()] == [ids] * 2
-    assert result.stderr.count(f'discarded=1 interrupted={writes}\n') == 2
-    assert result.stderr.count(f'proposed=3 accepted={keep} ') == 2
+    # The last ID is returned unconsumed. This branch writes the prefix
+    # through the seed, then the accepted proposals and one ordinary ID.
+    trailing = len(ids) - 1 - (anchor + 1) - (keep + 1)
+    check_interrupted(result.stderr, anchor, 3, keep, writes, live=live, trailing=trailing)
     expected = reference.view('<u4')
     size = len(expected) + 3 + sum(range(1, writes+1))
     rows = np.memmap(path, '<u4', 'r').reshape(2, size, expected.shape[1])
@@ -379,7 +382,8 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
                       'reset=bitwise', digest(expected), flush=True)
         print('PASS target anchor', p, 'accepted', keep, 'discarded', 3-keep,
               'committed=bitwise', len(seq), 'reset=bitwise', flush=True)
-        interrupted(args, parts, tmp / f'interrupted-{p}', ids, start, keep, rows[0])
+        interrupted(args, parts, tmp / f'interrupted-{p}', ids, start, keep, rows[0],
+                    anchor=index, live=live_scores is not None)
     return runs
 
 
