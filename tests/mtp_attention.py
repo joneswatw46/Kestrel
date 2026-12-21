@@ -39,8 +39,9 @@ def reference(read, samples, length):
         return scaled(raw, s).astype(np.float64)
 
     q, k, v = [(x @ matrix(name).T).astype('<f4') for name in 'qkv']
-    context = np.vstack([attend(q[s], k[s], v[s])
-                         for s in (slice(length), slice(length, 2 * length))])
+    assert len(q) % length == 0
+    context = np.vstack([attend(q[i:i+length], k[i:i+length], v[i:i+length])
+                         for i in range(0, len(q), length)])
     out = (activation(context) @ matrix('o').T).astype('<f4')
     if length == 5:
         wrong = [(x @ matrix(a, b).T).astype('<f4') for a, b in ('kv', 'vk')]
