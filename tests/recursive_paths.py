@@ -93,8 +93,8 @@ def check_retry_scores(src, rows, writes):
     assert not src.read(1), 'extra draft bytes'
 
 
-def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing):
-    """Pair each completed interruption sweep with its own final retry."""
+def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, cancelled_writes=None):
+    """Pair each completed sweep with its retry, except a cancelled first answer."""
     depths = [0] * (anchor + 1) + [depth] + [0] * trailing
     expected = dict(policy=f'at={anchor}', calls=str(len(depths)), proposed=str(depth),
                     accepted=str(keep), depths=''.join(f'{n},' for n in depths))
@@ -107,9 +107,16 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing):
         timing.update(('draft_ns', 'verify_ns'))
     lines = [line for line in stderr.splitlines(keepends=True)
              if line.lstrip().startswith(('discarded=', 'policy='))]
-    assert len(lines) == 4, lines
-    for request in range(2):
-        marker, report = lines[2 * request:2 * request + 2]
+    requests = range(2)
+    if cancelled_writes is not None:
+        assert len(lines) == 3, lines
+        marker = lines.pop(0)
+        assert marker == f'discarded=1 interrupted={cancelled_writes} request=0\n', marker
+        requests = (1,)
+    else:
+        assert len(lines) == 4, lines
+    for request in requests:
+        marker, report = lines.pop(0), lines.pop(0)
         assert marker == f'discarded=1 interrupted={writes} request={request}\n', marker
         assert report.startswith('policy=') and report.endswith('\n'), report
         row = {}
@@ -121,6 +128,41 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing):
             expected, request=str(request)), (request, row)
         assert timing <= row.keys(), (request, row)
         decode_costs(row, live=live)
+
+
+def check_switched(result, ids, target, draft, first, second):
+    """Compare two different live seeds to their respective normal traces.
+
+    Request zero ends at the last rollback. Only request one may publish.
+    Each reference row is a byte buffer, from a file mapping or a host fixture.
+    """
+    assert result.stdout == ' '.join(map(str, ids)) + '\n', result.stdout
+    assert first[0] != second[0]
+    stops = []
+    for request, (anchor, keep, start, rows, scores) in enumerate((first, second)):
+        assert len(scores) == 3 and 0 <= keep <= 3
+        writes = 4 + (keep if keep < 3 else 0)
+        stops.append(writes)
+        assert len(rows) >= start + writes
+        # Prefill and ordinary inputs, discarded trial, interrupted prefixes,
+        # then (only after reset) a full retry and the ordinary continuation.
+        segments = [rows[:start], rows[start:start+3]]
+        segments.extend(rows[start:start+n] for n in range(1, writes+1))
+        if request:
+            segments.append(rows[start:])
+        for segment, block in enumerate(segments):
+            for i, row in enumerate(block):
+                expected = bytes(row)
+                assert target.read(len(expected)) == expected, ('target', request, segment, i)
+        for attempt in range(1 + writes + request):
+            for step, row in enumerate(scores):
+                expected = bytes(row)
+                assert draft.read(len(expected)) == expected, ('draft', request, attempt, step)
+    assert not target.read(1), 'extra target bytes'
+    assert not draft.read(1), 'extra draft bytes'
+    anchor, keep = second[:2]
+    check_interrupted(result.stderr, anchor, 3, keep, stops[1], True,
+                      len(ids) - anchor - keep - 3, cancelled_writes=stops[0])
 
 
 def check_costs(row, rounds, previous_stamp=None):

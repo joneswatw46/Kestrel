@@ -503,7 +503,7 @@ void eos_costs() {
 
 // Emit the actual anchored diagnostics for two requests without loading Nano.
 // The oracle supplies committed IDs only, never predictions on rejected rows.
-void interrupted_pairs() {
+void interrupted_pairs(bool switching) {
     using namespace std::chrono_literals;
     std::size_t length, anchor, depth;
     bool live;
@@ -514,12 +514,20 @@ void interrupted_pairs() {
         for (int& id : ids) std::cin >> id;
         for (int& id : draft) std::cin >> id;
         check(bool(std::cin), "short interruption case");
-        const auto policy = "at=" + std::to_string(anchor);
+        Ids cache, saved;
         for (std::size_t request : {0, 1}) {
-            Ids cache, saved;
+            if (switching && request) {
+                check(bool(std::cin >> anchor) && anchor < length - 1, "bad retry anchor");
+                for (int& id : draft) std::cin >> id;
+                check(bool(std::cin), "short retry draft");
+            }
+            const auto policy = "at=" + std::to_string(anchor);
+            cache.clear();
+            Ids writes, proposed;
             int consumed = 0;
             bench::ReplayTarget model{ids.front(), 262144, [&](int id) {
                 StreamClock::current += 10ns;
+                if (switching) writes.push_back(id);
                 cache.push_back(id);
                 return cache.size() < length && std::equal(cache.begin(), cache.end(), ids.begin())
                     ? ids[cache.size()] : -1;
@@ -533,15 +541,25 @@ void interrupted_pairs() {
                 source = [&](auto n) {
                     check(n == depth && cache.size() == anchor + 1, "retry position");
                     StreamClock::current += request ? 101ns : 100ns;
+                    if (switching) proposed.insert(proposed.end(), draft.begin(), draft.end());
                     return draft;
                 };
             }
             kestrel::CpuController controller;
+            const bool cancel = switching && request == 0;
             bench::replay_policy<StreamClock>(model, controller, draft, policy, depth,
-                length + (ids.back() == 2), 2, consumed, anchor, source);
+                length + (ids.back() == 2), 2, consumed, anchor, source, {}, cancel);
             model.require_ready();
-            check(consumed == int(length - 1) && model.prediction == ids.back() &&
-                  cache == Ids(ids.begin(), ids.end() - 1), "interrupted continuation");
+            const auto end = cancel ? anchor + 1 : length - 1;
+            check(consumed == int(end) && model.prediction == ids[end] &&
+                  cache == Ids(ids.begin(), ids.begin() + end), "interrupted continuation");
+            if (switching) {
+                std::cerr << "writes";
+                for (int id : writes) std::cerr << ' ' << id;
+                std::cerr << "\ndrafts";
+                for (int id : proposed) std::cerr << ' ' << id;
+                std::cerr << '\n';
+            }
         }
     }
 }
@@ -1095,8 +1113,9 @@ void nano_windows(std::span<const int> draft, std::span<const int> target) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc == 2 && std::string_view(argv[1]) == "--interrupted-pairs") {
-        interrupted_pairs();
+    if (argc == 2 && (std::string_view(argv[1]) == "--interrupted-pairs" ||
+                      std::string_view(argv[1]) == "--switch-pairs")) {
+        interrupted_pairs(std::string_view(argv[1]) == "--switch-pairs");
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--eos-costs") {

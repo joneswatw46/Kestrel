@@ -185,13 +185,13 @@ struct PolicyTarget {
 
 // Diagnostic only. Exercise every completed write in the same anchored
 // trial, including the replay and correction, before the real commit.
-inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& source,
+inline bool interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& source,
                              std::size_t depth, std::size_t remaining, int eos) {
     PolicyTarget policy{target, eos};
     const auto limit = std::min(depth, remaining);
-    if (!limit) return;
+    if (!limit) return false;
     auto draft = source(limit);
-    if (draft.empty()) return;
+    if (draft.empty()) return false;
     if (draft.size() > limit) throw std::invalid_argument("draft exceeds requested length");
     const auto terminal = std::find(draft.begin(), draft.end(), eos);
     if (terminal != draft.end()) draft.erase(terminal + 1, draft.end());
@@ -218,6 +218,7 @@ inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& s
     std::cerr << "discarded=1 interrupted=" << writes;
     target.print_trial_request();
     std::cerr << '\n';
+    return true;
 }
 
 template<class Clock = std::chrono::steady_clock>
@@ -227,9 +228,13 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                           std::size_t count, int eos, int& consumed,
                           std::optional<std::size_t> anchor = std::nullopt,
                           const kestrel::DraftSource& live = {},
-                          const std::function<void()>& finish_group = {}) {
+                          const std::function<void()>& finish_group = {},
+                          bool cancel_after_trials = false) {
     using Ns = std::chrono::nanoseconds;
     target.require_ready();
+    if (cancel_after_trials && (!anchor || !live || finish_group || target.request ||
+                               !std::getenv("KESTREL_INTERRUPT_TRIALS")))
+        throw std::invalid_argument("expected unstreamed first live trial");
     PolicyTarget model{target, eos};
     // Keep the exact controller inputs. Commit timestamps include flushing
     // and synchronization, so they cannot reconstruct these intervals.
@@ -290,8 +295,15 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         // The timed interval also covers discarded and interrupted trials.
         // Subtract every live proposal in it from verification exactly once.
         const auto previous_draft = drafting;
-        if (anchor && depth && std::getenv("KESTREL_INTERRUPT_TRIALS"))
-            interrupt_trials(target, source, depth, remaining, eos);
+        if (anchor && depth && std::getenv("KESTREL_INTERRUPT_TRIALS")) {
+            const bool interrupted = interrupt_trials(target, source, depth, remaining, eos);
+            // A cross-seed diagnostic resets directly from the last rollback.
+            // Do not repair the cache by finishing this answer or expose its prefix.
+            if (cancel_after_trials) {
+                if (!interrupted) throw std::runtime_error("missing interruption draft");
+                return;
+            }
+        }
         const auto round = kestrel::decode_round(model, source, remaining, depth, eos);
         const auto verified = Clock::now();
         if (round.proposed)
@@ -315,6 +327,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         if (finish_group && answer.size() + 1 < count && target.prediction != eos)
             publish(false);
     }
+    if (cancel_after_trials) throw std::runtime_error("interruption anchor not reached");
     if (answer.empty() || answer.back() != eos) answer.push_back(target.prediction);
     const auto elapsed = std::chrono::duration_cast<Ns>(Clock::now() - start);
     if (finish_group) publish(true);

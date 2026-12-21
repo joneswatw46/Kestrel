@@ -1099,7 +1099,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         throw std::invalid_argument("invalid generation length");
     // The first prediction seeds MTP. The last one has no following input.
     std::vector<int> proposals;
-    std::optional<size_t> anchor;
+    std::optional<size_t> anchor, retry_anchor;
     if (trial && !live) {
         std::string_view spec(argv[policy ? 6 : 4]);
         for (;;) {
@@ -1113,8 +1113,17 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
     }
     if (policy && std::string_view(argv[4]).starts_with("at=")) {
-        anchor = parse(std::string_view(argv[4]).substr(3));
+        const auto offsets = std::string_view(argv[4]).substr(3);
+        const auto comma = offsets.find(',');
+        anchor = parse(offsets.substr(0, comma));
         const auto requested = size_t(parse(argv[5]));
+        if (comma != offsets.npos) {
+            const auto* trials = std::getenv("KESTREL_INTERRUPT_TRIALS");
+            retry_anchor = parse(offsets.substr(comma + 1));
+            if (!live || prompts.size() != 2 || !trials || std::string_view(trials) != "indexed" ||
+                *retry_anchor == *anchor || *retry_anchor + requested + 2 > size_t(count))
+                throw std::invalid_argument("expected two distinct indexed live windows");
+        }
         if (*anchor + requested + 2 > size_t(count) || (!live && proposals.size() != requested))
             throw std::invalid_argument("invalid anchored window");
     }
@@ -1435,8 +1444,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     // record() may still have a store_seed kernel in flight.
                     finish_group = [] { check(cudaDeviceSynchronize()); };
                 }
-                bench::replay_policy(target, controller, proposals, argv[4], parse(argv[5]), count,
-                                     bench::image_eos, consumed, anchor, source, finish_group);
+                const auto current = retry_anchor && request ? retry_anchor : anchor;
+                const std::string label = retry_anchor ? "at=" + std::to_string(*current) : argv[4];
+                bench::replay_policy(target, controller, proposals, label, parse(argv[5]), count,
+                                     bench::image_eos, consumed, current, source, finish_group,
+                                     retry_anchor && !request);
                 continue;
             }
 #endif

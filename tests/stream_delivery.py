@@ -1,13 +1,16 @@
 """Check the SM120 receiver against two real host replay reports, without a GPU."""
 import io
+from itertools import permutations
 import json
 import os
+import struct
 import subprocess
 import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_pairs)
-from recursive_paths import GREEDY, WINDOWS, check_interrupted, check_retry_scores, decode_costs
+from recursive_paths import (GREEDY, WINDOWS, check_interrupted, check_retry_scores,
+                             check_switched, decode_costs)
 
 
 def timing():
@@ -300,6 +303,72 @@ def interrupted_pairs(exe):
     print('PASS indexed interruption pairs', len(cases), 'rejected', rejected)
 
 
+def switched_pairs(exe):
+    def encode(ids):
+        return [struct.pack('<I', token) for token in ids]
+
+    def reference(anchor, keep):
+        start = anchor + 1
+        rows = GREEDY[:-1].copy()
+        if keep < 3:
+            rows[start:start] = WINDOWS[anchor]
+        return anchor, keep, start, encode(rows), encode(WINDOWS[anchor])
+
+    cases = [reference(a, k) for a, k in [(0, 3), (3, 2), (4, 1), (5, 0)]]
+    total = identical = faults = target_rows = draft_rows = 0
+    for first, second in permutations(cases, 2):
+        a, b = first[0], second[0]
+        for seed in (b, a):  # A stale draft can be fully corrected by the target.
+            panel = [len(GREEDY), a, 3, 1, *GREEDY, *WINDOWS[a], b, *WINDOWS[seed]]
+            result = subprocess.run([exe, '--switch-pairs'], input=' '.join(map(str, panel))+'\n',
+                                    text=True, check=True, capture_output=True,
+                                    env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
+            assert result.stdout == ' '.join(map(str, GREEDY)) + '\n'
+            lines = result.stderr.splitlines()
+            report, = [line for line in lines if line.startswith('policy=')]
+
+            def trace(label):
+                parts = [line.split()[1:] for line in lines if line.startswith(label+' ')]
+                assert len(parts) == 2
+                return b''.join(encode(int(token) for part in parts for token in part))
+
+            rows, scores = trace('writes'), trace('drafts')
+
+            def validate(target, draft):
+                check_switched(normal, GREEDY, io.BytesIO(target), io.BytesIO(draft), first, second)
+
+            if seed == b:
+                normal = result
+                validate(rows, scores)
+                good_rows, good_scores, good_report = rows, scores, report
+                target_rows += len(rows) // 4
+                draft_rows += len(scores) // 4
+                total += 1
+                bad = [(rows[:-1], scores), (rows+b'x', scores),
+                       (rows, scores[:-1]), (rows, scores+b'x')]
+                for trace_index, data in enumerate((rows, scores)):
+                    for pos in range(0, len(data), 4):
+                        changed = bytearray(data)
+                        changed[pos] ^= 1
+                        bad.append((rows, changed) if trace_index else (changed, scores))
+            else:
+                identical += report == good_report
+                assert (report == good_report) == (b == 5)
+                # Isolate each trace. A mismatch in the first stream must
+                # not mask an unchecked second stream.
+                bad = [(rows, good_scores), (good_rows, scores)]
+            for target, draft in bad:
+                try:
+                    validate(target, draft)
+                except AssertionError:
+                    faults += 1
+                else:
+                    raise AssertionError(('accepted wrong switched trace', a, b, seed))
+    assert (total, identical, target_rows, draft_rows, faults) == (12, 3, 615, 450, 1137)
+    print('PASS switched retries', total, 'identical stale reports', identical,
+          'target rows', target_rows, 'draft rows', draft_rows, 'faults', faults)
+
+
 def offline(exe):
     inputs = [GREEDY, *WINDOWS, [100] * 4, [94] * 4]
     panel = ''.join(' '.join(map(str, row)) + '\n' for row in inputs)
@@ -361,4 +430,5 @@ if __name__ == '__main__':
     group_delivery()
     eos_costs(sys.argv[1])
     interrupted_pairs(sys.argv[1])
+    switched_pairs(sys.argv[1])
     offline(sys.argv[1])

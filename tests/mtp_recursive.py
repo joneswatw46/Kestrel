@@ -1,5 +1,6 @@
 """Exercise Nano's own three-step feedback and replay each branch on the target."""
 import argparse
+from itertools import permutations
 import os
 from pathlib import Path
 import struct
@@ -15,7 +16,7 @@ from mtp_input import audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
-from recursive_paths import check_interrupted, check_retry_scores
+from recursive_paths import check_interrupted, check_retry_scores, check_switched
 from shared_fp8 import activation
 from text_logits import output_weights
 from vision_answer import run, verify
@@ -315,9 +316,26 @@ def interrupted(args, parts, path, ids, start, keep, reference, *, anchor, score
           'rows', size, 'retry=bitwise reset=bitwise', flush=True)
 
 
+def switched(command, parts, tmp, ids, references):
+    """Reset before the interrupted request can finish, then change its seed."""
+    for first, second in permutations(references, 2):
+        offsets = f'at={first[0]},{second[0]}'
+        with tempfile.TemporaryDirectory(dir=tmp) as directory:
+            target = Path(directory) / 'target'
+            draft = Path(directory) / 'draft'
+            env = dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed',
+                       KESTREL_STEP_TRACE=str(target), KESTREL_DRAFT_TRACE=str(draft))
+            result = subprocess.run([*command, offsets, '3', 'live', *parts, 'reset', *parts],
+                                    check=True, text=True, capture_output=True, env=env)
+            with target.open('rb') as rows, draft.open('rb') as scores:
+                check_switched(result, ids, rows, scores, first, second)
+            print('PASS interrupted switch', offsets, 'target and draft bitwise', flush=True)
+
+
 def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
     seq, ids, trace = clean
     runs = [(clean, 'A')]
+    references = []
     command = [exe, '--image-policy', str(len(ids)), root]
     for offset, depth in [('at=', '3'), ('at=8', '3'), ('at=1', '2')]:
         bad = subprocess.run([*command, offset, depth, '1000,1001,1002', *parts],
@@ -392,6 +410,11 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
               'committed=bitwise', len(seq), 'reset=bitwise', flush=True)
         interrupted(args, parts, tmp / f'interrupted-{p}', ids, start, keep, rows[0],
                     anchor=index, scores=None if live_scores is None else live_scores[j])
+        if live_scores is not None:
+            references.append((index, keep, start, rows[0], live_scores[j]))
+    if live_scores is not None:
+        assert [r[1] for r in references] == [3, 2, 1, 0]
+        switched(command, parts, tmp, ids, references)
     return runs
 
 
