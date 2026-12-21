@@ -277,9 +277,11 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
             const auto prefix = ids.subspan(pos, n);
             return std::vector<int>(prefix.begin(), prefix.end());
         };
+        // The timed interval also covers discarded and interrupted trials.
+        // Subtract every live proposal in it from verification exactly once.
+        const auto previous_draft = drafting;
         if (anchor && depth && std::getenv("KESTREL_INTERRUPT_TRIALS"))
             interrupt_trials(target, source, depth, remaining, eos);
-        const auto previous_draft = drafting;
         const auto round = kestrel::decode_round(model, source, remaining, depth, eos);
         const auto verified = Clock::now();
         if (round.proposed)

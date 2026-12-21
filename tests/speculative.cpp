@@ -466,6 +466,40 @@ void cpu_stream() {
     }
 }
 
+// Match the four branches of mtp_eos.py with a deterministic live callback.
+// Each target write takes 10 ns, including the write that triggers a stop.
+void eos_costs() {
+    using namespace std::chrono_literals;
+    for (const Ids& draft : {Ids{2,3,9}, Ids{2,3}, Ids{9,3,1}, Ids{3,4}}) {
+        const std::size_t anchor = draft.front() == 3 ? 1 : 0;
+        for (bool stream : {false, true}) {
+            StreamClock::current = {};
+            Ids cache, saved;
+            int consumed = 0;
+            bench::ReplayTarget model{1, 32, [&](int id) {
+                StreamClock::current += 10ns;
+                cache.push_back(id);
+                return int(cache.size()) + 1;
+            }, [&] { saved = cache; }, [&] { cache = saved; }};
+            model.batch = [&](auto ids, auto emit) {
+                for (int id : ids) emit(model.consume(id));
+            };
+            kestrel::CpuController controller;
+            std::function<void()> publish;
+            if (stream) publish = [] {};
+            bench::replay_policy<StreamClock>(model, controller, {}, anchor ? "at=1" : "at=0",
+                draft.size(), 8, 4, consumed, anchor, [&](auto n) {
+                    check(n == draft.size() && cache.size() == anchor + 1, "wrong retry seed");
+                    StreamClock::current += 100ns;
+                    return draft;
+                }, publish);
+            model.require_ready();
+            check(consumed == 3 && cache == Ids{1,2,3} && model.prediction == 4,
+                  "wrong EOS state after live trial");
+        }
+    }
+}
+
 void replay_eos() {
     // After the seed, predict 2, 3 and EOS. Exercise accepted, corrected
     // and bonus EOS with room left in the request.
@@ -1015,6 +1049,10 @@ void nano_windows(std::span<const int> draft, std::span<const int> target) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--eos-costs") {
+        eos_costs();
+        return 0;
+    }
     if (argc == 2 && (std::string_view(argv[1]) == "--recursive-paths" ||
                       std::string_view(argv[1]) == "--recursive-cpu")) {
         recursive_paths(std::string_view(argv[1]) == "--recursive-cpu");

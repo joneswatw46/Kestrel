@@ -192,6 +192,32 @@ def group_delivery():
     assert merged['delivery_lag_ns']['p100'] == 7
 
 
+def eos_costs(exe):
+    # Correction EOS, bonus EOS, first rejection and accepted EOS.
+    # The accepted EOS is staged, then only the ordinary prefix is replayed.
+    for interrupt in (False, True):
+        env = os.environ.copy()
+        env.pop('KESTREL_INTERRUPT_TRIALS', None)
+        if interrupt:
+            env['KESTREL_INTERRUPT_TRIALS'] = '1'
+        result = subprocess.run([exe, '--eos-costs'], capture_output=True, check=True, env=env)
+        assert result.stdout == b'1 2 3 4\n' * 8
+        lines = iter(result.stderr.decode().splitlines())
+        for depth, writes, ordinary in ((3, 5, 1), (2, 2, 1), (3, 4, 2), (2, 3, 2)):
+            for stream in (False, True):
+                calls, rows = 1, writes
+                if interrupt:
+                    assert next(lines) == f'discarded=1 interrupted={writes}'
+                    # A discarded batch, then every interrupted prefix.
+                    calls += 1 + writes
+                    rows += depth + sum(range(1, writes + 1))
+                row = dict(field.split('=', 1) for field in next(lines).split())
+                assert ('commits' in row) == stream
+                expected = (100 * calls, 10 * rows, 0, 100 * calls + 10 * (rows + ordinary))
+                assert decode_costs(row) == expected, (row, expected)
+        assert not list(lines)
+
+
 def offline(exe):
     inputs = [GREEDY, *WINDOWS, [100] * 4, [94] * 4]
     panel = ''.join(' '.join(map(str, row)) + '\n' for row in inputs)
@@ -251,4 +277,5 @@ if __name__ == '__main__':
     timing()
     paired_panel()
     group_delivery()
+    eos_costs(sys.argv[1])
     offline(sys.argv[1])
