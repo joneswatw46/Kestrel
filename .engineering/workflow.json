@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T00:57:25+00:00",
-    "checked_revision": 662,
+    "checked_at": "2026-12-21T00:58:57+00:00",
+    "checked_revision": 666,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1019,6 +1019,16 @@
       "summary": "橫直直橫 60 向量，六組 1,658,880 值逐位全符。直接串四個 patch 或改用 erf 均可辨。舊 13 次 30 層及文字 96 位置、重置全符。尚未驗收圖文 prefill。",
       "title": "TASK-009 分圖合併與 3072 維投影",
       "updated_revision": 659
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 663,
+      "id": "EVD-064",
+      "method": "basalt-91y682d5 0/0，tests/vision_slots.py，16 份輸入、配方與五類證據核實。",
+      "status": "not_run",
+      "summary": "CPU 連寫會覆蓋 2 或 3 個換列符。雙圖換序錯配 30 列全異。待接完整模板與圖文 prefill。",
+      "title": "TASK-009 等長雙圖與換列符反例",
+      "updated_revision": 663
     }
   ],
   "findings": [],
@@ -7563,6 +7573,47 @@
       "operation": "activity.update",
       "revision": 662,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T00:58:56+00:00",
+      "changed_ids": [
+        "EVD-064"
+      ],
+      "operation": "evidence.add",
+      "revision": 663,
+      "summary": "新增 EVD-064 TASK-009 等長雙圖與換列符反例"
+    },
+    {
+      "at": "2026-12-21T00:58:57+00:00",
+      "changed_ids": [
+        "EVD-064",
+        "LINK-213",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 664,
+      "summary": "新增 produced_by：TASK-009 → EVD-064"
+    },
+    {
+      "at": "2026-12-21T00:58:57+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-064",
+        "LINK-214"
+      ],
+      "operation": "link.add",
+      "revision": 665,
+      "summary": "新增 validates：AC-017 → EVD-064"
+    },
+    {
+      "at": "2026-12-21T00:58:57+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 666,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -9473,6 +9524,24 @@
       "to": "EVD-063",
       "type": "validates",
       "updated_revision": 661
+    },
+    {
+      "created_revision": 664,
+      "from": "TASK-009",
+      "id": "LINK-213",
+      "label": "",
+      "to": "EVD-064",
+      "type": "produced_by",
+      "updated_revision": 664
+    },
+    {
+      "created_revision": 665,
+      "from": "AC-017",
+      "id": "LINK-214",
+      "label": "",
+      "to": "EVD-064",
+      "type": "validates",
+      "updated_revision": 665
     }
   ],
   "phase": "implementation_validation",
@@ -9608,7 +9677,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 662,
+  "revision": 666,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -9619,10 +9688,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "CUDA 3072 維投影與完整回歸已過。核對合併後實驗 ID 10 對齊與控制符覆蓋反例。",
-        "updated_at": "2026-12-21T00:57:25+00:00",
-        "updated_revision": 662
+        "state": "waiting",
+        "summary": "等待 09:00 台北排程。以 ImagePrompt.positions 將 3072 維向量送入文字三路殘差，只替換 ID 10，驗 12／13、雙圖換序、逐層 logits 及重置。",
+        "updated_at": "2026-12-21T00:58:57+00:00",
+        "updated_revision": 666
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -9944,6 +10013,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T00:57:25+00:00",
+  "updated_at": "2026-12-21T00:58:57+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
