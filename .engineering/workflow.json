@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T20:41:07+00:00",
-    "checked_revision": 1192,
+    "checked_at": "2026-12-21T20:56:52+00:00",
+    "checked_revision": 1203,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1890,6 +1890,26 @@
       "summary": "中止時補正、追加、首拒、接受 EOS 分別多計 600、300、500、400 ns，修改後均為零。未中止 8 例計時正確，16 答與末端狀態一致。雙建置各 16/16，固定與 CPU 各 2,992 組長答。原實機首敗 EVD-114 仍在，T-48 須重建實測完整前綴、390 列長答、重置、中止、配對及容量，維持一般解碼。",
       "title": "T-37 EOS 中止試算草稿與驗證計時拆分，待實機確認",
       "updated_revision": 1191
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1195,
+      "id": "EVD-128",
+      "method": "a91c184。主機 1df2a2a 比較 indexed，四種 EOS 分支。另以 C++ 產生 14 對長短答、228 個報告反例。T37-0445-ya_9_xcz，474fca17、382095e0、b74a8ba1。",
+      "status": "unknown",
+      "summary": "重置前後報告互換、失序、重複及各答成本錯誤等原漏 64/88，新版 0/88，正常 4/4，C++ 反例全拒。只驗主機診斷。EVD-114 failed 保留，待集中重建、原深度、完整前綴與重置、同版成本及容量。",
+      "title": "T-37 兩答的中止報告、批次和耗時逐答驗證，待 SM120",
+      "updated_revision": 1198
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1199,
+      "id": "EVD-129",
+      "method": "4a18f79。抽取 interrupted 函式配合 C++ 主機報告、合成資料。在四個起點逐列改非首選分數，再測錯長。T37-0445-ya_9_xcz，c38217af、1da9bab8、ff3f585b、9433b9de。",
+      "status": "unknown",
+      "summary": "兩輪各攔下單位元 162/162、錯長 8/8，原先全放行。正常 4/4。另測 262144 寬合成陣列 5 組、40 次首尾變動。雙建置各 16/16、長答兩組各 2992。真實草稿和模型狀態仍須由 T-48 驗證，未取得裝置加速或啟用依據。",
+      "title": "T-37 短答每次中止與重試的完整草稿分數，待實機核對",
+      "updated_revision": 1202
     }
   ],
   "findings": [],
@@ -13740,6 +13760,116 @@
       "operation": "activity.update",
       "revision": 1192,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T20:47:10+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1193,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T20:49:56+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1194,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T20:56:37+00:00",
+      "changed_ids": [
+        "EVD-128"
+      ],
+      "operation": "evidence.add",
+      "revision": 1195,
+      "summary": "新增 EVD-128 T-37 兩答的中止報告、批次和耗時逐答驗證，待 SM120"
+    },
+    {
+      "at": "2026-12-21T20:56:38+00:00",
+      "changed_ids": [
+        "EVD-128",
+        "LINK-410",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1196,
+      "summary": "新增 produced_by：TASK-017 → EVD-128"
+    },
+    {
+      "at": "2026-12-21T20:56:38+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-128",
+        "LINK-411"
+      ],
+      "operation": "link.add",
+      "revision": 1197,
+      "summary": "新增 validates：AC-025 → EVD-128"
+    },
+    {
+      "at": "2026-12-21T20:56:38+00:00",
+      "changed_ids": [
+        "EVD-128"
+      ],
+      "operation": "evidence.status",
+      "revision": 1198,
+      "summary": "EVD-128：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T20:56:39+00:00",
+      "changed_ids": [
+        "EVD-129"
+      ],
+      "operation": "evidence.add",
+      "revision": 1199,
+      "summary": "新增 EVD-129 T-37 短答每次中止與重試的完整草稿分數，待實機核對"
+    },
+    {
+      "at": "2026-12-21T20:56:39+00:00",
+      "changed_ids": [
+        "EVD-129",
+        "LINK-412",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1200,
+      "summary": "新增 produced_by：TASK-017 → EVD-129"
+    },
+    {
+      "at": "2026-12-21T20:56:39+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-129",
+        "LINK-413"
+      ],
+      "operation": "link.add",
+      "revision": 1201,
+      "summary": "新增 validates：AC-025 → EVD-129"
+    },
+    {
+      "at": "2026-12-21T20:56:39+00:00",
+      "changed_ids": [
+        "EVD-129"
+      ],
+      "operation": "evidence.status",
+      "revision": 1202,
+      "summary": "EVD-129：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T20:56:52+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1203,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -17423,6 +17553,42 @@
       "to": "EVD-127",
       "type": "validates",
       "updated_revision": 1190
+    },
+    {
+      "created_revision": 1196,
+      "from": "TASK-017",
+      "id": "LINK-410",
+      "label": "",
+      "to": "EVD-128",
+      "type": "produced_by",
+      "updated_revision": 1196
+    },
+    {
+      "created_revision": 1197,
+      "from": "AC-025",
+      "id": "LINK-411",
+      "label": "",
+      "to": "EVD-128",
+      "type": "validates",
+      "updated_revision": 1197
+    },
+    {
+      "created_revision": 1200,
+      "from": "TASK-017",
+      "id": "LINK-412",
+      "label": "",
+      "to": "EVD-129",
+      "type": "produced_by",
+      "updated_revision": 1200
+    },
+    {
+      "created_revision": 1201,
+      "from": "AC-025",
+      "id": "LINK-413",
+      "label": "",
+      "to": "EVD-129",
+      "type": "validates",
+      "updated_revision": 1201
     }
   ],
   "phase": "implementation_validation",
@@ -17662,7 +17828,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1192,
+  "revision": 1203,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -17674,9 +17840,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "TASK-017 597089e 配對重播、f8b58fc EOS 中止計時已驗主機。EVD-126、127 unknown，EVD-114 保留。先查 T-48 有無重建及實測，否則接 mtp_eos.py 驗兩答的中止紀錄、各答批次及分項成本能否獨立辨識錯配。不降低原深度、完整前綴或回復門檻。",
-        "updated_at": "2026-12-21T20:41:07+00:00",
-        "updated_revision": 1192
+        "summary": "T-37 a91c184、4a18f79，EVD-128、129 主機通過，SM120 仍 unknown。T-48 需重建同版執行檔及測試。下一輪先查是否已重建；未有實測則接四起點 3/2/1/0 中止後改換下一個起點重試，驗前答殘留是否影響不同分支的草稿前綴與回復。保留 EVD-114 及原全部門檻。",
+        "updated_at": "2026-12-21T20:56:52+00:00",
+        "updated_revision": 1203
       },
       {
         "actor": "T-47",
@@ -18219,6 +18385,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T20:41:07+00:00",
+  "updated_at": "2026-12-21T20:56:52+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
