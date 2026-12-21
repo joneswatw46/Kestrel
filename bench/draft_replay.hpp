@@ -183,7 +183,8 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                           std::string_view policy, std::size_t cap,
                           std::size_t count, int eos, int& consumed,
                           std::optional<std::size_t> anchor = std::nullopt,
-                          const kestrel::DraftSource& live = {}) {
+                          const kestrel::DraftSource& live = {},
+                          const std::function<void()>& finish_group = {}) {
     using Clock = std::chrono::steady_clock;
     using Ns = std::chrono::nanoseconds;
     target.require_ready();
@@ -194,6 +195,21 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
     std::size_t proposed = 0, accepted = 0;
     std::vector<std::size_t> depths;
     std::vector<std::size_t> keeps;
+    // Only a successful commit can publish IDs. A failed later round leaves
+    // a prefix without a newline, never a second copy or a complete answer.
+    std::vector<std::pair<std::size_t, Ns>> commits;
+    std::size_t sent = 0;
+    auto publish = [&](bool last) {
+        if (finish_group) {
+            finish_group();
+            commits.emplace_back(answer.size(), std::chrono::duration_cast<Ns>(
+                Clock::now().time_since_epoch()));
+        }
+        for (; sent < answer.size(); ++sent)
+            std::cout << answer[sent] << (last && sent + 1 == answer.size() ? '\n' : ' ');
+        std::cout.flush();
+        if (!std::cout) throw std::runtime_error("policy output failed");
+    };
     // The first target prediction seeds MTP. The last ID, as in --image-answer,
     // is returned without consuming another KV row.
     while (answer.size() + 1 < count && target.prediction != eos) {
@@ -238,9 +254,14 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         consumed += int(round.tokens.size());
         answer.insert(answer.end(), round.tokens.begin(), round.tokens.end());
         if (answer.back() == eos) break;
+        // A terminal prediction needs no more work. Include it in this
+        // round's final flush, even when it is an unconsumed EOS.
+        if (finish_group && answer.size() + 1 < count && target.prediction != eos)
+            publish(false);
     }
     if (answer.empty() || answer.back() != eos) answer.push_back(target.prediction);
     const auto elapsed = std::chrono::duration_cast<Ns>(Clock::now() - start);
+    if (finish_group) publish(true);
     std::cerr << "policy=" << policy << " decode_ns=" << elapsed.count()
               << " decision_ns=" << decisions.count() << " calls=" << depths.size()
               << " proposed=" << proposed << " accepted=" << accepted << " depths=";
@@ -260,10 +281,12 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                         << " verify_ns=" << verification.count()
                         << " batch_calls=" << target.batch_calls
                         << " batch_rows=" << target.batch_rows;
+    if (finish_group) {
+        std::cerr << " commits=";
+        for (const auto& [end, stamp] : commits)
+            std::cerr << end << ':' << stamp.count() << ',';
+    }
     std::cerr << '\n';
-    for (std::size_t i = 0; i < answer.size(); ++i)
-        std::cout << answer[i] << (i + 1 == answer.size() ? '\n' : ' ');
-    // A pipe may otherwise hold this answer until the next request's diagnostics.
-    std::cout.flush();
+    if (!finish_group) publish(true);
 }
 } // namespace bench

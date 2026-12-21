@@ -288,8 +288,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T15:04:16+00:00",
-    "checked_revision": 984,
+    "checked_at": "2026-12-21T15:30:54+00:00",
+    "checked_revision": 993,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1532,6 +1532,26 @@
       "summary": "EVD-108 的反例修正後，三輪連跑首行中位由關閉 15.649、固定 19.440、CPU 16.069 秒降到 9.176、11.117、9.384 秒。兩行間隔 6.611、8.467、6.775 秒，總時長未降。策略整行送出，不代表串流或可見正文首字。",
       "title": "TASK-017 每筆成功即送出，已核對策略整行與一般逐 ID 到達（AC-025 長序列和容量仍待驗）",
       "updated_revision": 981
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 987,
+      "id": "EVD-110",
+      "method": "4c2198a、a584393，tests/speculative.cpp 與 tests/commit_stream.py，ASan／UBSan 96ebb836，369 個舊視窗 2a9f0fe1。basalt-ksd8bkja，執行檔 6889b083、追蹤收據 e8665be7，官方七檔、119 個輸入、CTest 10/10。無新序列，沿用 EVD-107 的 197、115、38 位置完整前綴。",
+      "status": "not_run",
+      "summary": "主機 8 組含首拒尾中、EOS 與末筆，5 處中止和 2 處同步失敗未洩漏試算。實機普通、關閉、固定、CPU 同圖各 2 筆，共 96 ID。含拒絕分支和重置各 30、30、39、31 列，與 EVD-109 逐位相符。固定 6 組、CPU 10 組、關閉 11 組。未測實機正文和 EOS。",
+      "title": "TASK-017 同一提示的逐輪輸出、拒絕、末筆及重置（AC-025 仍待長序列和容量）",
+      "updated_revision": 987
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 990,
+      "id": "EVD-111",
+      "method": "a584393，basalt-ksd8bkja，tests/commit_stream.py 與 docs/results/t37-commit-stream.csv（274803b0）。同圖、同版輪替，各策略整行和逐輪各三次，119 輸入、18 項證據和隔離交接核實，建置及測試回傳 0。報告 SHA-256 c6130ac7ea9fb2ea639120ee9e58c076a91d7ee6859a114c5553fe630ef6098e。僅量思考段，未驗正文、容量及實機 EOS。",
+      "status": "not_run",
+      "summary": "兩筆重置 18 程序共 432 ID 全同。162 組送達分界全符，同步後到接收末 ID 的 p95 為 34.625 μs。逐輪關閉、固定、CPU 首 ID 7.311、7.328、7.364 秒，組間 p95 192、994、399 ms。兩筆中位 15.883、19.680、16.467 秒，未達啟用條件。維持一般解碼。",
+      "title": "TASK-017 逐輪與整行九對接收端對照，AC-025 全量驗收仍待實測",
+      "updated_revision": 990
     }
   ],
   "findings": [],
@@ -11307,6 +11327,98 @@
       "operation": "activity.update",
       "revision": 984,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T15:17:26+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 985,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T15:20:30+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 986,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T15:27:26+00:00",
+      "changed_ids": [
+        "EVD-110"
+      ],
+      "operation": "evidence.add",
+      "revision": 987,
+      "summary": "新增 EVD-110 TASK-017 同一提示的逐輪輸出、拒絕、末筆及重置（AC-025 仍待長序列和容量）"
+    },
+    {
+      "at": "2026-12-21T15:27:26+00:00",
+      "changed_ids": [
+        "EVD-110",
+        "LINK-325",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 988,
+      "summary": "新增 produced_by：TASK-017 → EVD-110"
+    },
+    {
+      "at": "2026-12-21T15:27:26+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-110",
+        "LINK-326"
+      ],
+      "operation": "link.add",
+      "revision": 989,
+      "summary": "新增 validates：AC-025 → EVD-110"
+    },
+    {
+      "at": "2026-12-21T15:30:53+00:00",
+      "changed_ids": [
+        "EVD-111"
+      ],
+      "operation": "evidence.add",
+      "revision": 990,
+      "summary": "新增 EVD-111 TASK-017 逐輪與整行九對接收端對照，AC-025 全量驗收仍待實測"
+    },
+    {
+      "at": "2026-12-21T15:30:53+00:00",
+      "changed_ids": [
+        "EVD-111",
+        "LINK-327",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 991,
+      "summary": "新增 produced_by：TASK-017 → EVD-111"
+    },
+    {
+      "at": "2026-12-21T15:30:53+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-111",
+        "LINK-328"
+      ],
+      "operation": "link.add",
+      "revision": 992,
+      "summary": "新增 validates：AC-025 → EVD-111"
+    },
+    {
+      "at": "2026-12-21T15:30:53+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 993,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -14225,6 +14337,42 @@
       "to": "EVD-109",
       "type": "validates",
       "updated_revision": 983
+    },
+    {
+      "created_revision": 988,
+      "from": "TASK-017",
+      "id": "LINK-325",
+      "label": "",
+      "to": "EVD-110",
+      "type": "produced_by",
+      "updated_revision": 988
+    },
+    {
+      "created_revision": 989,
+      "from": "AC-025",
+      "id": "LINK-326",
+      "label": "",
+      "to": "EVD-110",
+      "type": "validates",
+      "updated_revision": 989
+    },
+    {
+      "created_revision": 991,
+      "from": "TASK-017",
+      "id": "LINK-327",
+      "label": "",
+      "to": "EVD-111",
+      "type": "produced_by",
+      "updated_revision": 991
+    },
+    {
+      "created_revision": 992,
+      "from": "AC-025",
+      "id": "LINK-328",
+      "label": "",
+      "to": "EVD-111",
+      "type": "validates",
+      "updated_revision": 992
     }
   ],
   "phase": "implementation_validation",
@@ -14396,7 +14544,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 984,
+  "revision": 993,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -14408,9 +14556,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "TASK-017 已驗整行送達，保留一般解碼。接續比對逐輪提交與管線接收，拒絕、取消、EOS 不得外洩。長序列、容量及採樣仍待驗，新序列須完整過前綴。",
-        "updated_at": "2026-12-21T15:04:16+00:00",
-        "updated_revision": 984
+        "summary": "TASK-017 短序列三策略逐輪輸出與九對實測完成，維持一般解碼。依 SM120 優先順序續驗正文和 EOS 末列、取消及重置，新序列維持完整前綴門檻。",
+        "updated_at": "2026-12-21T15:30:53+00:00",
+        "updated_revision": 993
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14809,6 +14957,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T15:04:16+00:00",
+  "updated_at": "2026-12-21T15:30:53+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

@@ -319,6 +319,62 @@ void answer_boundary() {
     }
 }
 
+void commit_stream() {
+    struct Capture : std::stringbuf {
+        std::vector<std::string> groups;
+        int sync() override {
+            if (str().size() != 0 && (groups.empty() || str() != groups.back()))
+                groups.push_back(str());
+            return 0;
+        }
+    };
+    struct Redirect {
+        std::streambuf* old;
+        ~Redirect() { std::cout.rdbuf(old); }
+    };
+    // The target predicts position+1 even on the rejected branch. A match
+    // after the first mismatch must not extend the published prefix.
+    using Groups = std::vector<std::string>;
+    auto run = [](Ids draft, int count, int eos, Groups expected,
+                  int interrupt = 0, int fail_sync = 0) {
+        Capture buffer;
+        Redirect redirect{std::cout.rdbuf(&buffer)};
+        int position = 0, saved = 0, consumed = 0, syncs = 0;
+        bench::ReplayTarget target{1, 32, [&](int) { return ++position + 1; },
+            [&] { saved = position; }, [&] { position = saved; }};
+        target.interrupt_after = interrupt;
+        kestrel::CpuController controller;
+        bool cancelled = false;
+        try {
+            bench::replay_policy(target, controller, draft, "fixed", 3, count, eos,
+                consumed, std::nullopt, {}, [&] {
+                    check(!target.active && position == consumed, "uncommitted group");
+                    check(buffer.groups.size() == std::size_t(syncs), "late flush");
+                    if (++syncs == fail_sync) throw bench::ReplayTarget::Interrupted{};
+                });
+        } catch (const bench::ReplayTarget::Interrupted&) {
+            cancelled = true;
+        }
+        check(cancelled == bool(interrupt || fail_sync), "stream interruption");
+        check(buffer.groups == expected && buffer.str() == (expected.empty() ? "" : expected.back()),
+              "wrong group or leaked suffix");
+        check(position == consumed && !target.active, "stream rollback");
+        if (interrupt) check(position == 1 && target.prediction == 2, "cancelled trial retained");
+    };
+    run({}, 1, -1, {"1\n"});
+    run({}, 7, 1, {"1\n"});
+    run({}, 7, 2, {"1 2\n"});
+    run({2,3,4}, 6, -1, {"1 ", "1 2 3 4 5 6\n"});
+    run({2,3,4}, 7, 3, {"1 ", "1 2 3\n"});
+    run({2,9,4}, 7, 3, {"1 ", "1 2 3\n"});
+    run({9,3,4}, 6, -1, {"1 ", "1 2 ", "1 2 3 4 5 6\n"});
+    run({2,9,4}, 6, -1, {"1 ", "1 2 3 ", "1 2 3 4 5 6\n"});
+    for (int stop = 1; stop <= 5; ++stop) run({2,9,4}, 6, -1, {"1 "}, stop);
+    run({}, 3, -1, {}, 0, 1);
+    run({}, 3, -1, {"1 "}, 0, 2);
+    std::cout << "stream groups=8 interrupted=5 sync failures=2\n";
+}
+
 void timing_boundaries() {
     for (int keep = 0; keep <= 3; ++keep) {
         for (int remaining : {3, 4}) {
@@ -430,6 +486,7 @@ int main(int argc, char** argv) try {
     batch_boundaries();
     timing_boundaries();
     answer_boundary();
+    commit_stream();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

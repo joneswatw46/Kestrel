@@ -1430,8 +1430,13 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     return draft->propose(n);
                 };
                 kestrel::CpuController controller;
+                std::function<void()> finish_group;
+                if (live && !anchor && std::getenv("KESTREL_COMMIT_STREAM")) {
+                    // record() may still have a store_seed kernel in flight.
+                    finish_group = [] { check(cudaDeviceSynchronize()); };
+                }
                 bench::replay_policy(target, controller, proposals, argv[4], parse(argv[5]), count,
-                                     bench::image_eos, consumed, anchor, source);
+                                     bench::image_eos, consumed, anchor, source, finish_group);
                 continue;
             }
 #endif
