@@ -14,7 +14,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 建議以 C++20 開發主機端核心、CUDA C++ 開發 GPU 核心，CMake 管理建置，Python 用於參考實作、離線檢查和測試。C ABI 留給需要跨語言接入的使用者。
 
 - [架構與技術選型](docs/architecture.md)
-- [跨模型推測解碼](docs/speculative.md)選用單路、可變長的線性批次。共用 greedy 流程已用 Nano 單步紀錄及只有 KV 的替身驗證。CPU 控制器以已錄提議在 RTX5000 實測，耗時仍高於一般解碼，僅供診斷。原生遞迴草稿與端到端收益待測，預設維持一般解碼。
+- [跨模型推測解碼](docs/speculative.md)選用單路、可變長的線性批次。共用 greedy 流程已用 Nano 單步紀錄及只有 KV 的替身驗證。原生三步草稿及主模型逐列試算已驗全接受、部分接受、全拒絕和回復。CPU 控制器以已錄提議在 RTX5000 實測，耗時仍高於一般解碼。即時整合、GPU 批次及端到端收益待測，預設維持一般解碼。
 - [啟動自動設定與單一 LoRA](docs/startup-lora.md)已在 SM120 的前五層驗證分塊短測、設定重用和合成 adapter 運算。整模流暢度與真實 LoRA 生成待驗。
 - [共享專家 FP8 數值驗證](docs/shared-cuda.md)涵蓋第 5 層兩個投影、動態尺度和殘差合併，另保留原 BF16 路徑。
 - [Attention FP8 投影驗證](docs/fp8-projection.md)以獨立查表和 FP64 累加核對第 5 層四個投影。
@@ -37,7 +37,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [Tekken v15 分詞與單輪對話](docs/text-chat.md)以官方 tokenizer 核對 UTF-8 切分、合併順位和預設設定，從文字輸入接到 SM120 固定長度生成。
 - [無圖文字基線](docs/text-baseline.md)量測含分詞及模板的冷暖首個 ID、主機記憶體與顯存，另核對視覺張量定位和對話取消後的完整重播。
 - [P0 Vision 圖文資料流與顯存預算](docs/vision.md)已核對有界 RGB8／RGBA8 PNG 解碼、像素、單輪圖文模板、逐圖 patch 座標和佔位。[單輪圖文 prefill](docs/vision.md#task-009-單輪圖文-prefill) 可在 SM120 以 `--image-chat` 產生固定長度的 ID。
-- [動態視覺權重](docs/vision.md#3-dynamic-vision)已在 SM120 載入與消費測試中核對整組回讀、兩路共用、取消排空和文字生成中的預算拒絕與重載。MTP 尚未執行。
+- [動態視覺權重](docs/vision.md#3-dynamic-vision)已在 SM120 載入與消費測試中核對整組回讀、兩路共用、取消排空和文字生成中的預算拒絕與重載。此組動態載入測試未啟用 MTP。
 - [原生多輪圖文重播](docs/vision.md#task-009-指定回覆的原生多輪重播)以 `--image-history` 接收指定的歷史回覆。六組三輪歷史共 200 位置已核對 72 階段、全詞表與重置。
 - [實際首答與跨輪狀態回復](docs/vision.md#task-009-生成結束與跨輪狀態回復)在 SM120 生成至 EOS，取正文回填並追加第二張圖。兩輪共 439 位置通過完整數值比對，回復 KV 游標與 DeltaProduct 狀態後和獨立重播逐位相同。尚未驗收回答語意或 MTP。
 - [現有引擎證據與專案缺口](docs/gap-study.md)

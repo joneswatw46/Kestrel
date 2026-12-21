@@ -298,8 +298,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T08:59:24+00:00",
-    "checked_revision": 873,
+    "checked_at": "2026-12-21T09:42:59+00:00",
+    "checked_revision": 879,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1362,6 +1362,16 @@
       "summary": "單張圖加文字，錄製提議，三組各三次，12 個 ID、30 列已提交狀態逐位一致。停用、固定 3、CPU 端到端中位 9.042、10.141、9.273 秒，1.327、1.183、1.294 tok/s。CPU 選深及回饋平均 476 ns。窗口最高 13,564 MiB。獨立回歸 115/115 和 38/38 第一名相符。保持停用，真實遞迴與容量另驗 AC-025。",
       "title": "CPU 選深、普通步與固定深度三路圖文實測",
       "updated_revision": 871
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 876,
+      "id": "EVD-092",
+      "method": "SM120 basalt-g3yr25_o 0/0，tests/mtp_recursive.py 與原回歸，CTest 10/10。117 項輸入、24 份證據與隔離交接核對。報告 SHA-256 3e783bf27cc2771f51de27a7bb5a64150d62a140cb8eb36440a3c5716d3d2c5a。",
+      "status": "not_run",
+      "summary": "d30e939，三步 CPU 獨立重算 3,145,728 logits，第一名 12/12，三組候選不同於單步串接。依序接受 3、2、1、0，各 30 列提交及重置逐位。111 位置含三條試算分支全 72 階段、29,097,984 logits 最大差 9.31555917e-7，第一名全符。原 115、38 位置與 A/B/A、短草稿、專家和無圖拒絕通過。仍待跨槽取消，未測線上收益。",
+      "title": "TASK-009 四錨點原生三步遞迴與全拒到全收的完整分支重播",
+      "updated_revision": 876
     }
   ],
   "findings": [],
@@ -10025,6 +10035,67 @@
       "operation": "task.status",
       "revision": 873,
       "summary": "TASK-018：implemented → verified"
+    },
+    {
+      "at": "2026-12-21T09:16:49+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 874,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T09:24:45+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 875,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T09:42:59+00:00",
+      "changed_ids": [
+        "EVD-092"
+      ],
+      "operation": "evidence.add",
+      "revision": 876,
+      "summary": "新增 EVD-092 TASK-009 四錨點原生三步遞迴與全拒到全收的完整分支重播"
+    },
+    {
+      "at": "2026-12-21T09:42:59+00:00",
+      "changed_ids": [
+        "EVD-092",
+        "LINK-289",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 877,
+      "summary": "新增 produced_by：TASK-009 → EVD-092"
+    },
+    {
+      "at": "2026-12-21T09:42:59+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-092",
+        "LINK-290"
+      ],
+      "operation": "link.add",
+      "revision": 878,
+      "summary": "新增 validates：AC-017 → EVD-092"
+    },
+    {
+      "at": "2026-12-21T09:42:59+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 879,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -12619,6 +12690,24 @@
       "to": "EVD-091",
       "type": "validates",
       "updated_revision": 870
+    },
+    {
+      "created_revision": 877,
+      "from": "TASK-009",
+      "id": "LINK-289",
+      "label": "",
+      "to": "EVD-092",
+      "type": "produced_by",
+      "updated_revision": 877
+    },
+    {
+      "created_revision": 878,
+      "from": "AC-017",
+      "id": "LINK-290",
+      "label": "",
+      "to": "EVD-092",
+      "type": "validates",
+      "updated_revision": 878
     }
   ],
   "phase": "implementation_validation",
@@ -12790,7 +12879,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 873,
+  "revision": 879,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -12802,9 +12891,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "waiting",
-        "summary": "CPU 三路對照完成，保留一般解碼。下一輪用 Nano 四個錨點驗實際遞迴草稿及回復。",
-        "updated_at": "2026-12-21T08:59:23+00:00",
-        "updated_revision": 866
+        "summary": "四錨點三步及回退全前綴通過。接續換圖保留 14/15 列的反例，然後驗跨槽取消、隔離與重播。",
+        "updated_at": "2026-12-21T09:42:59+00:00",
+        "updated_revision": 879
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -13203,6 +13292,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T08:59:24+00:00",
+  "updated_at": "2026-12-21T09:42:59+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
