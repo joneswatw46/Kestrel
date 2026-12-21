@@ -992,10 +992,11 @@ int main(int argc, char** argv) try {
         run<double>(argc, argv, prompts, cuts);
         return 0;
     }
-    if (mode == "--image-chat") {
+    if (mode == "--image-chat" || mode == "--image-history") {
         if (argc < 5)
-            throw std::invalid_argument("usage: kestrel-prefix --image-chat N CHECKPOINT png:PATH [text:TEXT|png:PATH|reset ...]");
-        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(4), top_k));
+            throw std::invalid_argument("usage: kestrel-prefix --image-chat|--image-history N CHECKPOINT png:PATH [text:TEXT|png:PATH|reset ...] (reply:TEXT in history only)");
+        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(4),
+                                                      top_k, mode == "--image-history"));
         return 0;
     }
 #endif

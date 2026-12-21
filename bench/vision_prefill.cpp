@@ -8,7 +8,7 @@
 
 namespace bench {
 std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
-                                        std::span<char*> parts, std::size_t token_limit) {
+                                        std::span<char*> parts, std::size_t token_limit, bool history) {
     // Bound the entire command, including prompts on both sides of a reset.
     constexpr std::size_t mib = 1U << 20;
     ImageLimits remaining{8, 64 * mib, 64 * mib, token_limit};
@@ -31,6 +31,8 @@ std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
             finish();
         } else if (arg.starts_with("text:")) {
             chunks.emplace_back(arg.substr(5));
+        } else if (history && arg.starts_with("reply:")) {
+            chunks.emplace_back(AssistantReply{arg.substr(6)});
         } else if (arg.starts_with("png:")) {
             if (files.size() >= remaining.images) throw std::length_error("image count exceeded");
             std::filesystem::path path(arg.substr(4));
@@ -43,7 +45,8 @@ std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
             encoded -= size;
             chunks.emplace_back(kestrel::PngBytes(file));
         } else {
-            throw std::invalid_argument("expected text:TEXT, png:PATH or reset");
+            throw std::invalid_argument(history ? "expected text:TEXT, png:PATH, reply:TEXT or reset"
+                                                : "expected text:TEXT, png:PATH or reset");
         }
     }
     finish();

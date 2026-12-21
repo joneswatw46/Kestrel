@@ -165,9 +165,19 @@ std::vector<std::vector<int>> encode_prompts(const fs::path& root, std::span<cha
 ImagePrompt encode_image_prompt(const fs::path& root, std::span<const Content> chunks,
                                 ImageLimits limits) {
     ImagePrompt result;
-    size_t count = 0;
-    bool ends_with_image = false;
-    for (const auto& chunk : chunks) {
+    // The trailing-image rule applies independently to each user message.
+    std::vector<bool> before_caption(chunks.size());
+    size_t count = 0, in_turn = 0, last_image = string_view::npos;
+    bool has_content = false;
+    auto finish_turn = [&] {
+        if (!has_content) throw std::invalid_argument("missing user message");
+        if (in_turn == 1 && last_image != string_view::npos) before_caption[last_image] = true;
+        in_turn = 0;
+        last_image = string_view::npos;
+        has_content = false;
+    };
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const auto& chunk = chunks[i];
         if (const auto* image = std::get_if<DecodedImage>(&chunk)) {
             const auto layout = checked_layout(*image);
             const size_t bytes = 3 * layout.width * layout.height * sizeof(float);
@@ -176,12 +186,19 @@ ImagePrompt encode_image_prompt(const fs::path& root, std::span<const Content> c
                 throw std::length_error("image budget exceeded");
             limits.source_bytes -= image->bytes.size();
             limits.chw_bytes -= bytes;
-            ends_with_image = true;
+            ++in_turn;
+            last_image = i;
+            has_content = true;
+        } else if (const auto* reply = std::get_if<AssistantReply>(&chunk)) {
+            if (reply->text.empty()) throw std::invalid_argument("empty assistant reply");
+            finish_turn();
         } else if (!std::get<string_view>(chunk).empty()) {
-            ends_with_image = false;
+            has_content = true;
+            last_image = string_view::npos;
         }
     }
     if (!count) throw std::invalid_argument("missing image");
+    finish_turn();
 
     const Tekken encoder(root / "tekken.json");
     auto& ids = result.tokens;
@@ -196,9 +213,15 @@ ImagePrompt encode_image_prompt(const fs::path& root, std::span<const Content> c
             pending.append(*text);
             continue;
         }
-        // v15 coalesces adjacent text, then moves a single trailing picture
-        // ahead of its caption. Interleaved or multiple images stay in place.
-        if (!(count == 1 && ends_with_image)) flush();
+        if (const auto* reply = std::get_if<AssistantReply>(&chunks[i])) {
+            flush();
+            ids.push_back(4);  // End user message.
+            encoder.append(reply->text, ids);
+            ids.insert(ids.end(), {2, 3});  // EOS and next user, without BOS or settings.
+            if (ids.size() >= limits.tokens) throw std::length_error("image prompt too long");
+            continue;
+        }
+        if (!before_caption[i]) flush();
         const auto& image = std::get<DecodedImage>(chunks[i]);
         const auto layout = kestrel::nano_image_layout(image.width, image.height);
         if (ids.size() >= limits.tokens || layout.tokens.size() >= limits.tokens - ids.size())

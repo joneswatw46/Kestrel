@@ -12,7 +12,9 @@ struct DecodedImage {
     int width, height, channels;
     std::span<const std::uint8_t> bytes;
 };
-using Content = std::variant<std::string_view, DecodedImage>;
+// A supplied assistant message separates two user turns.
+struct AssistantReply { std::string_view text; };
+using Content = std::variant<std::string_view, DecodedImage, AssistantReply>;
 
 struct ImageLimits {
     std::size_t images, source_bytes, chw_bytes, tokens;  // Per request, including all images.
@@ -37,7 +39,7 @@ struct ImagePrompt {
     std::vector<PromptImage> images;
 };
 
-// Pinned v15, one user message with at least one image. No device submission.
+// Pinned v15, at least one image in the history. No device submission.
 ImagePrompt encode_image_prompt(const std::filesystem::path& root, std::span<const Content> chunks,
                                 ImageLimits limits);
 void validate_image_prompt(const ImagePrompt& prompt, std::span<const Content> chunks);

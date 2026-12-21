@@ -7,7 +7,8 @@
 
 namespace bench {
 std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
-                                        std::span<char*> parts, std::size_t token_limit);
+                                        std::span<char*> parts, std::size_t token_limit,
+                                        bool history = false);
 
 // A prompt owns its projection rows after the encoder workspace is released.
 class ImageRows {

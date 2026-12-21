@@ -11,17 +11,18 @@ from mistral_common.protocol.instruct.request import ChatCompletionRequest
 
 from image_layout import pinned_processor
 
+COLORS = {'A': (20, 100, 199), 'B': (199, 100, 20)}
+
 
 def audit(root):
     model = pinned_processor(root)
     tokenizer = model.instruct_tokenizer.tokenizer
     settings = [1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37]
-    colors = {'A': (20, 100, 199), 'B': (199, 100, 20)}
 
     def user(key, text):
         if not key:
             return UserMessage(content=text)
-        picture = Image.new('RGB', (28, 28), colors[key])
+        picture = Image.new('RGB', (28, 28), COLORS[key])
         return UserMessage(content=[TextChunk(text=text), ImageChunk(image=picture)])
 
     def encode(messages):
@@ -30,10 +31,12 @@ def audit(root):
                        for x in result.images)
         return list(result.tokens), images
 
-    pins = {key: encode([user(key, 'aab')]) for key in colors}
+    pins = {key: encode([user(key, 'aab')]) for key in COLORS}
     first = settings + [3, 10, 13, 1097, 1419, 4]
     assert all(ids == first and len(images) == 1 for ids, images in pins.values())
     assert pins['A'][1] != pins['B'][1]
+
+    histories = {}
 
     def history(old, new):
         messages = [user(old, 'aab')]
@@ -58,9 +61,10 @@ def audit(root):
             assert actual != ids + response + [tokenizer.eos_id] + standalone
             assert actual != ids + response + suffix
             ids, images = actual, pixels
+        histories[old, new] = ids
         return ids, images
 
-    for key in colors:
+    for key in COLORS:
         history(key, None)
     baseline, images = history('A', 'B')
     slots = [i for i, token in enumerate(baseline) if token == 10]
@@ -72,6 +76,7 @@ def audit(root):
         assert first_change == changed
         print('same_ids', len(ids), 'images', old, new, 'first_changed_image_at', slots[changed])
     print('PASS v15 histories=6 continuations=12 changed_images=3')
+    return histories
 
 
 if __name__ == '__main__':
