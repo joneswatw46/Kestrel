@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T02:32:30+00:00",
-    "checked_revision": 705,
+    "checked_at": "2026-12-21T03:05:03+00:00",
+    "checked_revision": 713,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1089,6 +1089,16 @@
       "summary": "單圖和雙圖原 40、112 位置全 72 階段、全詞表及重置通過。分塊重播 80、224 位置，含取消 70、160 位置逐位相同。兩組各 9 種非法切點拒絕。AC-017 部分證據，跨槽、跨輪及 MTP 仍待實測。",
       "title": "TASK-009 圖內分塊續算、取消與重播",
       "updated_revision": 702
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 710,
+      "id": "EVD-071",
+      "method": "RTX5000 basalt-b56lrabl 0/0。tests/vision_prefill.py --chunks --pair，含 --single。72 階段、全詞表、重置，文字 38、24、96 位置及 CTest 9/9。101 份輸入、五類證據與交接已核實。",
+      "status": "not_run",
+      "summary": "兩份獨立 Session 共用權重，雙圖 A/B、B/A 交換與取消 224+176 位置，同 ID 單圖 80+71 位置，全部逐位吻合。兩種槽位均取消 B 讓 A 完成。同步交錯尚未驗跨輪與 MTP。",
+      "title": "TASK-009 雙槽交錯、換位與單槽取消隔離",
+      "updated_revision": 710
     }
   ],
   "findings": [],
@@ -8068,6 +8078,87 @@
       "operation": "activity.update",
       "revision": 705,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T02:33:44+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 706,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T02:44:13+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 707,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T02:51:51+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 708,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T02:58:14+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 709,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:05:02+00:00",
+      "changed_ids": [
+        "EVD-071"
+      ],
+      "operation": "evidence.add",
+      "revision": 710,
+      "summary": "新增 EVD-071 TASK-009 雙槽交錯、換位與單槽取消隔離"
+    },
+    {
+      "at": "2026-12-21T03:05:02+00:00",
+      "changed_ids": [
+        "EVD-071",
+        "LINK-227",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 711,
+      "summary": "新增 produced_by：TASK-009 → EVD-071"
+    },
+    {
+      "at": "2026-12-21T03:05:02+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-071",
+        "LINK-228"
+      ],
+      "operation": "link.add",
+      "revision": 712,
+      "summary": "新增 validates：AC-017 → EVD-071"
+    },
+    {
+      "at": "2026-12-21T03:05:03+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 713,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -10104,6 +10195,24 @@
       "to": "EVD-070",
       "type": "validates",
       "updated_revision": 704
+    },
+    {
+      "created_revision": 711,
+      "from": "TASK-009",
+      "id": "LINK-227",
+      "label": "",
+      "to": "EVD-071",
+      "type": "produced_by",
+      "updated_revision": 711
+    },
+    {
+      "created_revision": 712,
+      "from": "AC-017",
+      "id": "LINK-228",
+      "label": "",
+      "to": "EVD-071",
+      "type": "validates",
+      "updated_revision": 712
     }
   ],
   "phase": "implementation_validation",
@@ -10239,7 +10348,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 705,
+  "revision": 713,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -10251,9 +10360,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "running",
-        "summary": "TASK-009 分塊續算、取消及原文字實測已核對，basalt-mxyvq2h2，EVD-070 部分證據。整合後驗雙槽交錯與單槽取消的隔離性。",
-        "updated_at": "2026-12-21T02:32:30+00:00",
-        "updated_revision": 705
+        "summary": "TASK-009 雙槽交錯與取消 551 位置逐位通過，EVD-071 部分證據。整合後依固定 Tekken v15 核對多輪圖文前綴的接續位置。",
+        "updated_at": "2026-12-21T03:05:03+00:00",
+        "updated_revision": 713
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -10575,6 +10684,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T02:32:30+00:00",
+  "updated_at": "2026-12-21T03:05:03+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

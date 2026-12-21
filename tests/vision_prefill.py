@@ -96,7 +96,62 @@ def check_chunks(exe, root, tmp, command, ids, rows, single):
     run([cuts[1], length, length, length], False)
 
 
-def audit(exe, pixels, root, tmp, single=False, test_chunks=False):
+def check_pair(exe, root, tmp, command, ids, rows, single):
+    cuts = (14, 15, 16) if single else (15, 31, 33)
+    length = len(rows) // 2
+    split = command.index('reset')
+    prompts = [command[:split], command[split+1:]]
+    base = [exe, '--image-pair', '2', root, ','.join(map(str, cuts))]
+    bad = subprocess.run([*base, *prompts[0]], input=b'', capture_output=True)
+    assert bad.returncode == 1 and not bad.stdout and b'even number' in bad.stderr
+    trace = tmp / 'pair'
+    # A/B then B/A. The token streams in the single-image case are identical.
+    # Keep both histories live through the first image before cancelling either.
+    order = (0, 1, 1, 0)
+    args = list(base)
+    for j, key in enumerate(order):
+        if j:
+            args.append('reset')
+        args.extend(prompts[key])
+
+    def run(stops):
+        actions, replies, indices = [], [], []
+        for pair in (0, 2):
+            start = 0
+            for end in (*cuts, length):
+                for lane in (0, 1):
+                    stop = stops[pair + lane]
+                    if end > stop:
+                        continue
+                    key = order[pair + lane]
+                    offset = key * length
+                    indices.extend(range(offset + start, offset + end))
+                    prefix = f'slot {lane} '
+                    if end == length:
+                        replies.append(prefix + ' '.join(map(str, ids[key])))
+                    else:
+                        replies.append(prefix + f'prefilled {end}')
+                        actions.append('cancel' if end == stop else 'next')
+                        if end == stop:
+                            replies.append(prefix + 'cancelled')
+                start = end
+        assert len(indices) == sum(stops)
+        drain()
+        got = subprocess.run(args, input='\n'.join(actions) + '\n', text=True,
+                             env=dict(os.environ, KESTREL_STEP_TRACE=str(trace)),
+                             stdout=subprocess.PIPE, check=True, timeout=480)
+        drain()
+        assert got.stdout.splitlines() == replies, got.stdout
+        actual = np.memmap(trace, '<u4', 'r').reshape(len(indices), rows.shape[1])
+        for step, index in enumerate(indices):
+            assert np.array_equal(actual[step], rows[index].view('<u4')), (step, index)
+        print('PASS pair', cuts, 'positions', len(indices), 'stops', stops, flush=True)
+
+    run([length] * 4)
+    run([length, cuts[1], cuts[-1], length])
+
+
+def audit(exe, pixels, root, tmp, single=False, test_chunks=False, pair=False):
     processor = pinned_processor(root)
     encoded = SINGLE if single else ENCODED
     paths = {}
@@ -188,6 +243,8 @@ def audit(exe, pixels, root, tmp, single=False, test_chunks=False):
     print('PASS image chat greedy', ids[:2], 'stages=72 reset=bitwise')
     if test_chunks:
         check_chunks(exe, root, tmp, command, ids, rows[0], single)
+    if pair:
+        check_pair(exe, root, tmp, command, ids, rows[0], single)
 
 
 if __name__ == '__main__':
@@ -197,6 +254,7 @@ if __name__ == '__main__':
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--single', action='store_true')
     parser.add_argument('--chunks', action='store_true')
+    parser.add_argument('--pair', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        audit(args.exe, args.pixels, args.checkpoint, Path(tmp), args.single, args.chunks)
+        audit(args.exe, args.pixels, args.checkpoint, Path(tmp), args.single, args.chunks, args.pair)
