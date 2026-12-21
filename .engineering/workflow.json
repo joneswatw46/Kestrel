@@ -397,7 +397,7 @@
       {
         "code": "acceptance",
         "id": "AC-025",
-        "message": "最新 Evidence 為 failed"
+        "message": "最新 Evidence 為 unknown"
       },
       {
         "code": "acceptance",
@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T17:40:59+00:00",
-    "checked_revision": 1116,
+    "checked_at": "2026-12-21T17:55:06+00:00",
+    "checked_revision": 1122,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1760,6 +1760,16 @@
       "summary": "五模式長答 10/10 相同。CPU 深度首敗後重測 18/18，初次差異無逐輪證據。94c36b2 兩次誤用精度修正前摘要。102236160 分數相對歷史 CPU 參考上限 <5.970e-6，390 列第一名相同，不能替代路由、重置、四種 EOS 中止與配對實測。保留一般解碼。",
       "title": "T-48 長答版本對照及串流首敗，現版獨立重算待驗",
       "updated_revision": 1115
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1118,
+      "id": "EVD-115",
+      "method": "ac903d3，主機 Release 和 ASan/UBSan 各 CTest 13/13、長答 2992 組。tests/cpu_rounds.py 受控時鐘與獨立重算，bfd36a7d。雙答子程序替身 43330e6b。沿用 EVD-087 前段錄製提議。",
+      "status": "unknown",
+      "summary": "首步 100／101／106 ns，第二輪 200 ns，第三輪深度 0／1／2。8 答各 12 ID、11 列，72 輪重算一致，48 例故障全拒絕。雙答注入 2 組正常、7 組拒絕，固定深度與逐位門檻不變。EVD-114 的 hp9mnhqr 原始成本缺失，不能歸因。SM120 重建、390 列與中止、實際串流及配對待測。",
+      "title": "T-37 逐輪選深及故障注入，集中診斷尚待實機",
+      "updated_revision": 1121
     }
   ],
   "findings": [],
@@ -12850,6 +12860,66 @@
       "operation": "activity.update",
       "revision": 1116,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T17:47:12+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1117,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T17:54:45+00:00",
+      "changed_ids": [
+        "EVD-115"
+      ],
+      "operation": "evidence.add",
+      "revision": 1118,
+      "summary": "新增 EVD-115 T-37 逐輪選深及故障注入，集中診斷尚待實機"
+    },
+    {
+      "at": "2026-12-21T17:54:45+00:00",
+      "changed_ids": [
+        "EVD-115",
+        "LINK-384",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1119,
+      "summary": "新增 produced_by：TASK-017 → EVD-115"
+    },
+    {
+      "at": "2026-12-21T17:54:46+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-115",
+        "LINK-385"
+      ],
+      "operation": "link.add",
+      "revision": 1120,
+      "summary": "新增 validates：AC-025 → EVD-115"
+    },
+    {
+      "at": "2026-12-21T17:54:47+00:00",
+      "changed_ids": [
+        "EVD-115"
+      ],
+      "operation": "evidence.status",
+      "revision": 1121,
+      "summary": "EVD-115：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T17:55:06+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1122,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -16299,6 +16369,24 @@
       "to": "EVD-114",
       "type": "validates",
       "updated_revision": 1114
+    },
+    {
+      "created_revision": 1119,
+      "from": "TASK-017",
+      "id": "LINK-384",
+      "label": "",
+      "to": "EVD-115",
+      "type": "produced_by",
+      "updated_revision": 1119
+    },
+    {
+      "created_revision": 1120,
+      "from": "AC-025",
+      "id": "LINK-385",
+      "label": "",
+      "to": "EVD-115",
+      "type": "validates",
+      "updated_revision": 1120
     }
   ],
   "phase": "implementation_validation",
@@ -16538,7 +16626,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1116,
+  "revision": 1122,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -16550,9 +16638,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 6f9426a 已驗離線。T-48 沿原集中入口複測 390 列現版草稿、重置、EOS 中止與串流深度，待實機回執。無合併或啟用結論。",
-        "updated_at": "2026-12-21T17:40:59+00:00",
-        "updated_revision": 1116
+        "summary": "T-37 ac903d3 離線 72 輪決策及兩答反例已核。EVD-114 失敗保留，EVD-115 實機待驗，T-48 統排 390 列、四種中止及串流，--cpu-trace 需診斷版重建。",
+        "updated_at": "2026-12-21T17:55:06+00:00",
+        "updated_revision": 1122
       },
       {
         "actor": "T-47",
@@ -17095,6 +17183,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T17:40:59+00:00",
+  "updated_at": "2026-12-21T17:55:06+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
