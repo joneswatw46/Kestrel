@@ -1,0 +1,232 @@
+#include "speculative.hpp"
+
+#include <array>
+#include <iostream>
+#include <string_view>
+#include <utility>
+
+namespace {
+using kestrel::decode_round;
+using Ids = std::vector<int>;
+
+void check(bool ok, const char* reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+// A stateful KV-only stand-in. No draft head, recurrent state or Nano IDs.
+// The next prediction depends on the entire cache, including its position.
+struct KV {
+    Ids keys{4, 8};
+    Ids values{7, 3};
+    bool operator==(const KV&) const = default;
+    int next() const {
+        int id = 1;
+        for (std::size_t i = 0; i < keys.size(); ++i)
+            id = (id * 7 + keys[i] + values[i]) % 31;
+        return id;
+    }
+    void append(int id) {
+        keys.push_back(id);
+        values.push_back((id + static_cast<int>(values.size())) % 31);
+    }
+};
+
+struct Target {
+    KV cache;
+    int batches = 0, steps = 0;
+    bool sampling = false, malformed = false, fail_commit = false;
+    int vocab_size() const { return 31; }
+    bool can_verify_greedy() const { return !sampling; }
+    int ordinary() {
+        ++steps;
+        const int id = sampling ? (cache.next() + 1) % 31 : cache.next();
+        cache.append(id);
+        return id;
+    }
+    struct Trial {
+        Target& owner;
+        KV branch;
+        Ids scores;
+        const Ids& predictions() const { return scores; }
+        void commit(std::size_t keep, std::optional<int> extra) {
+            branch.keys.resize(owner.cache.keys.size() + keep);
+            branch.values.resize(owner.cache.values.size() + keep);
+            if (extra) branch.append(*extra);
+            if (owner.fail_commit) throw std::runtime_error("cancelled");
+            owner.cache = std::move(branch);
+        }
+    };
+    Trial stage(std::span<const int> tokens) {
+        ++batches;
+        Trial trial{*this, cache, {cache.next()}};
+        for (int token : tokens) {
+            trial.branch.append(token);
+            trial.scores.push_back(trial.branch.next());
+        }
+        if (malformed) trial.scores.pop_back();
+        return trial;
+    }
+};
+
+Ids sequential(Target& model, std::size_t n) {
+    Ids result;
+    while (result.size() < n) result.push_back(model.ordinary());
+    return result;
+}
+
+void equivalence() {
+    int cases = 0;
+    for (std::size_t length : {1, 2, 3, 5, 8}) {
+        for (std::size_t keep = 0; keep <= length; ++keep) {
+            for (std::size_t budget : {length, length + 1}) {
+                Target target, baseline, source;
+                auto input = sequential(source, length);
+                if (keep < length) input[keep] = (input[keep] + 1) % 31;
+                const auto r = decode_round(target, [&](std::size_t n) {
+                    check(n == length, "unbounded proposal");
+                    return input;
+                }, budget, length);
+                check(r.accepted == keep && r.proposed == length, "wrong prefix");
+                check(r.tokens == sequential(baseline, std::min(keep + 1, budget)), "greedy IDs");
+                check(target.batches == 1 && !target.steps, "expected one batch");
+                check(target.cache == baseline.cache, "rejected KV leaked");
+                check(sequential(target, 6) == sequential(baseline, 6), "continuation");
+                ++cases;
+            }
+        }
+    }
+    std::cout << "KV equivalence cases=" << cases << '\n';
+}
+
+void boundaries() {
+    Target target, baseline;
+    auto forbidden = [](std::size_t) -> Ids { throw std::runtime_error("unexpected draft"); };
+    check(decode_round(target, forbidden, 0, 4).tokens.empty(), "zero budget");
+    check(decode_round(target, {}, 9, 4).tokens == sequential(baseline, 1), "no source");
+    check(decode_round(target, forbidden, 2, 0).tokens == sequential(baseline, 1), "disabled");
+    check(decode_round(target, [](auto){ return Ids{}; }, 9, 3).tokens ==
+          sequential(baseline, 1), "declined");
+    target.sampling = baseline.sampling = true;
+    check(decode_round(target, forbidden, 9, 3).tokens == sequential(baseline, 1), "sampling");
+    check(!target.batches && target.steps == 4 && target.cache == baseline.cache, "bypass");
+
+    for (bool match : {false, true}) {
+        Target model, ref;
+        const int eos = ref.ordinary();
+        auto r = decode_round(model, [&](auto) {
+            return Ids{match ? eos : (eos + 1) % 31, 9, 3};
+        }, 4, 3, eos);
+        check(r.tokens == Ids{eos} && r.accepted == std::size_t(match) &&
+              model.cache == ref.cache, "EOS correction or accepted EOS");
+    }
+    Target short_run, ref;
+    auto r = decode_round(short_run, [&](auto limit) {
+        check(limit == 1, "remaining");
+        return Ids{ref.ordinary()};
+    }, 1, 8);
+    check(r.accepted == 1 && r.tokens.size() == 1 && short_run.cache == ref.cache, "bonus overflow");
+}
+
+void failures() {
+    for (int i = 0; i < 5; ++i) {
+        Target m, ref;
+        m.malformed = i == 3;
+        m.fail_commit = i == 4;
+        bool caught = false;
+        try {
+            decode_round(m, [&](auto) {
+                if (i == 0) return Ids{1, 2, 3};
+                return Ids{i == 1 ? -1 : i == 2 ? 31 : 7};
+            }, 2, 2);
+        } catch (const std::invalid_argument&) {
+            caught = i < 4;
+        } catch (const std::runtime_error&) {
+            caught = i == 4;
+        }
+        check(caught && m.cache == ref.cache && m.batches == (i >= 3), "failure isolation");
+        check(sequential(m, 6) == sequential(ref, 6), "resume after failure");
+    }
+}
+
+// A recorded row can verify the next ID up to the first mismatch. No
+// measured target state exists for the suffix of a wrong proposal here.
+struct NanoReplay {
+    std::span<const int> rows;
+    std::size_t committed = 0;
+    int vocab_size() const { return 262144; }
+    bool can_verify_greedy() const { return true; }
+    int ordinary() { throw std::runtime_error("unexpected replay fallback"); }
+    struct Trial {
+        NanoReplay& model;
+        std::array<int, 4> ids;
+        const auto& predictions() const { return ids; }
+        void commit(std::size_t keep, std::optional<int> extra) {
+            check(keep <= model.rows.size(), "replay commit outside window");
+            if (extra) check(keep < model.rows.size() && *extra == model.rows[keep], "correction");
+            model.committed = keep + extra.has_value();
+        }
+    };
+    Trial stage(std::span<const int> input) {
+        check(input.size() == rows.size(), "replay length");
+        // The three-token budget excludes a bonus. Poison that unused row.
+        return {*this, {rows[0], rows[1], rows[2], -1}};
+    }
+};
+
+// EVD-087/088 use independently recorded single-step proposals at the
+// correct history. Only rows through the first mismatch are causally valid.
+void nano_windows(std::span<const int> draft, std::span<const int> target) {
+    check(draft.size() >= 8 && target.size() == draft.size() + 1, "bad panel");
+    std::array<int, 4> histogram{};
+    int overcount = 0, late = 0;
+    for (std::size_t i = 0; i + 3 <= draft.size(); ++i) {
+        const auto proposals = draft.subspan(i, 3);
+        const auto expected = target.subspan(i + 1, 3);
+        NanoReplay model{expected};
+        const auto round = decode_round(model, [&](auto) {
+            return Ids(proposals.begin(), proposals.end());
+        }, 3, 3, 2);
+        const auto keep = round.accepted;
+        check(round.tokens.size() == std::min(keep + 1, proposals.size()) &&
+              round.tokens.size() == model.committed &&
+              std::equal(round.tokens.begin(), round.tokens.end(), expected.begin()),
+              "wrong Nano committed prefix");
+        ++histogram.at(keep);
+        int hits = 0;
+        for (int j = 0; j < 3; ++j) hits += proposals[j] == expected[j];
+        if (hits > int(keep)) ++overcount;
+        late += hits - int(keep);
+        if (i == 0 || (i >= 3 && i <= 5))
+            check(keep == (i == 0 ? 3 : 5 - i), "anchor 18/21/22/23");
+    }
+    if (draft.size() == 371)
+        check(histogram == std::array<int, 4>{107, 75, 49, 138} &&
+              overcount == 150 && late == 199, "EVD-087 histogram");
+    std::cout << "Nano recorded windows=" << draft.size()-2 << " prefix[0..3]=";
+    for (auto n : histogram) std::cout << n << ' ';
+    std::cout << "overcount=" << overcount << " late=" << late << '\n';
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--replay") {
+        Ids draft(371), target(372);
+        for (auto& v : draft) std::cin >> v;
+        for (auto& v : target) std::cin >> v;
+        check(bool(std::cin), "incomplete panel");
+        std::cin >> std::ws;
+        check(std::cin.eof(), "extra panel data");
+        nano_windows(draft, target);
+        return 0;
+    }
+    check(argc == 1, "unexpected arguments");
+    nano_windows(Ids{1073, 2731, 14852, 1376, 3236, 1418, 1063, 1418, 1097, 1419, 4784},
+                 Ids{34, 1073, 2731, 14852, 1376, 3236, 6040, 3515, 1418, 1097, 1419, 4784});
+    equivalence();
+    boundaries();
+    failures();
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

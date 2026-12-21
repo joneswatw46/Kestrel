@@ -206,6 +206,24 @@
       "status": "ready",
       "title": "整模自動設定與流暢度驗收",
       "updated_revision": 323
+    },
+    {
+      "created_revision": 803,
+      "id": "AC-024",
+      "oracle": "以 EVD-087/088 的已錄 Nano 提議和不含 MTP 的 KV 替身驗逐步等價、不同長度、首拒後命中無效、回退續算、EOS、空草稿與採樣旁路",
+      "required": true,
+      "status": "passed",
+      "title": "跨模型 greedy 前綴與回退契約",
+      "updated_revision": 837
+    },
+    {
+      "created_revision": 804,
+      "id": "AC-025",
+      "oracle": "單路 SM120 真實遞迴草稿與多 token 目標批次，通過完整前綴、狀態回復、取消和文字回歸後，配對量測延遲、吞吐、峰值與容量。記錄啟用或維持關閉的證據",
+      "required": true,
+      "status": "ready",
+      "title": "原生 MTP 端到端啟用判定",
+      "updated_revision": 816
     }
   ],
   "completion": {
@@ -236,6 +254,11 @@
         "message": "Task 尚未 verified"
       },
       {
+        "code": "task",
+        "id": "TASK-017",
+        "message": "Task 尚未 verified"
+      },
+      {
         "code": "acceptance",
         "id": "AC-017",
         "message": "最新 Evidence 為 not_run"
@@ -259,10 +282,15 @@
         "code": "acceptance",
         "id": "AC-023",
         "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-025",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T08:17:03+00:00",
-    "checked_revision": 799,
+    "checked_at": "2026-12-21T08:36:35+00:00",
+    "checked_revision": 838,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -344,6 +372,19 @@
       "tradeoffs": "分塊短測只決定載入策略，整模流暢度與真實 adapter 必須另外驗收",
       "updated_revision": 337,
       "verification": "固定官方基座與合成 A/B，數值與回歸測試，冷暖、手動、超額與反例，整模驗收保持待驗"
+    },
+    {
+      "created_revision": 819,
+      "id": "DES-007",
+      "impact": "C++20 主機共用層與測試。後續 SM120 的 KV、DeltaProduct、卷積及草稿快取分別管理。",
+      "reuse": "TASK-005 一般解碼與 TASK-009 的 EVD-087/088 原生 MTP、主幹回復及完整前綴對照。",
+      "risks": "拒絕後誤算命中、越界或污染已提交狀態。以前綴截斷、長度檢核、分支失敗丟棄與模型原子提交處理。",
+      "solution": "草稿源依已提交前綴提供候選，目標單次試算 K 個輸入，傳回對齊的 K+1 個 greedy 預測。共用層只接受截至首拒的連續前綴並補正或追加一個，受 EOS 和餘額限制。模型自行提交、回退及取消。",
+      "status": "converged",
+      "title": "單路可變長推測解碼與模型狀態交易",
+      "tradeoffs": "先用線性批次和獨立暫存驗正確性，樹狀須另證收益。採樣和無草稿走原解碼。",
+      "updated_revision": 827,
+      "verification": "AC-024 用封存提議、KV 替身及逐步基準，AC-025 配對實測、分支逐層驗證與原文字圖文回歸；未證明收益預設關閉。"
     }
   ],
   "evidence": [
@@ -1269,6 +1310,16 @@
       "summary": "實測十次單步提議，連拒 1418、1063，回復 25、26 列後 30 提交列及重置逐位。含 26、27 列錯誤分支及 32 列回填，共 115 位置全 72 階段、30146560 logits 最大差 9.45340588e-7、第一名一致。回填 43 列逐位，文字 38/24、短草稿、專家、無圖與 CTest 9/9 通過。非即時連續三步，跨槽等仍待驗。",
       "title": "TASK-009 主幹連續兩次試算拒絕及完整錯誤分支對照",
       "updated_revision": 796
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 833,
+      "id": "EVD-089",
+      "method": "Mac Release PNG CTest 8/8、ASan/UBSan 與 --replay，核對 EVD-087/088 原始報告雜湊，輸入 SHA256 f5e64124617cecc610667e8a6e3d03421892aecba7a4642cce2ca71e364520fc。",
+      "status": "passed",
+      "summary": "48 種拒絕點與餘額的輸出、KV 和續算逐步一致，普通解碼與採樣旁路、EOS 及失敗原狀通過。Nano 369 個已錄視窗接受 0–3 個各 107/75/49/138，攔下 150 個高估反例。原生遞迴與收益另驗 AC-025。",
+      "title": "共用接受與狀態回復的 KV 替身和 Nano 重播",
+      "updated_revision": 836
     }
   ],
   "findings": [],
@@ -9205,6 +9256,390 @@
       "operation": "activity.update",
       "revision": 799,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T08:27:58+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 800,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T08:28:37+00:00",
+      "changed_ids": [
+        "SPEC-007"
+      ],
+      "operation": "spec.add",
+      "revision": 801,
+      "summary": "新增 SPEC-007 T-37 跨模型單路推測解碼"
+    },
+    {
+      "at": "2026-12-21T08:28:37+00:00",
+      "changed_ids": [
+        "REQ-008"
+      ],
+      "operation": "requirement.add",
+      "revision": 802,
+      "summary": "新增 REQ-008 分離提議、目標批次、共用接受與模型狀態，無草稿時走原路"
+    },
+    {
+      "at": "2026-12-21T08:28:38+00:00",
+      "changed_ids": [
+        "AC-024"
+      ],
+      "operation": "acceptance.add",
+      "revision": 803,
+      "summary": "新增 AC-024 跨模型 greedy 前綴與回退契約"
+    },
+    {
+      "at": "2026-12-21T08:28:38+00:00",
+      "changed_ids": [
+        "AC-025"
+      ],
+      "operation": "acceptance.add",
+      "revision": 804,
+      "summary": "新增 AC-025 原生 MTP 端到端啟用判定"
+    },
+    {
+      "at": "2026-12-21T08:28:38+00:00",
+      "changed_ids": [
+        "TASK-016"
+      ],
+      "operation": "task.add",
+      "revision": 805,
+      "summary": "新增 TASK-016 可攜 greedy 批次與狀態契約"
+    },
+    {
+      "at": "2026-12-21T08:28:38+00:00",
+      "changed_ids": [
+        "TASK-017"
+      ],
+      "operation": "task.add",
+      "revision": 806,
+      "summary": "新增 TASK-017 原生 Nano 遞迴草稿和批次實測"
+    },
+    {
+      "at": "2026-12-21T08:28:38+00:00",
+      "changed_ids": [
+        "LINK-263",
+        "REQ-008",
+        "SPEC-007"
+      ],
+      "operation": "link.add",
+      "revision": 807,
+      "summary": "新增 contains：SPEC-007 → REQ-008"
+    },
+    {
+      "at": "2026-12-21T08:28:39+00:00",
+      "changed_ids": [
+        "AC-024",
+        "LINK-264",
+        "REQ-008"
+      ],
+      "operation": "link.add",
+      "revision": 808,
+      "summary": "新增 contains：REQ-008 → AC-024"
+    },
+    {
+      "at": "2026-12-21T08:28:39+00:00",
+      "changed_ids": [
+        "AC-025",
+        "LINK-265",
+        "REQ-008"
+      ],
+      "operation": "link.add",
+      "revision": 809,
+      "summary": "新增 contains：REQ-008 → AC-025"
+    },
+    {
+      "at": "2026-12-21T08:28:39+00:00",
+      "changed_ids": [
+        "AC-024",
+        "LINK-266",
+        "TASK-016"
+      ],
+      "operation": "link.add",
+      "revision": 810,
+      "summary": "新增 implements：AC-024 → TASK-016"
+    },
+    {
+      "at": "2026-12-21T08:28:39+00:00",
+      "changed_ids": [
+        "AC-025",
+        "LINK-267",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 811,
+      "summary": "新增 implements：AC-025 → TASK-017"
+    },
+    {
+      "at": "2026-12-21T08:28:39+00:00",
+      "changed_ids": [
+        "LINK-268",
+        "TASK-005",
+        "TASK-016"
+      ],
+      "operation": "link.add",
+      "revision": 812,
+      "summary": "新增 depends_on：TASK-005 → TASK-016"
+    },
+    {
+      "at": "2026-12-21T08:28:40+00:00",
+      "changed_ids": [
+        "LINK-269",
+        "TASK-016",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 813,
+      "summary": "新增 depends_on：TASK-016 → TASK-017"
+    },
+    {
+      "at": "2026-12-21T08:28:40+00:00",
+      "changed_ids": [
+        "LINK-270",
+        "TASK-009",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 814,
+      "summary": "新增 depends_on：TASK-009 → TASK-017"
+    },
+    {
+      "at": "2026-12-21T08:28:40+00:00",
+      "changed_ids": [
+        "AC-024"
+      ],
+      "operation": "acceptance.status",
+      "revision": 815,
+      "summary": "AC-024：draft → ready"
+    },
+    {
+      "at": "2026-12-21T08:28:40+00:00",
+      "changed_ids": [
+        "AC-025"
+      ],
+      "operation": "acceptance.status",
+      "revision": 816,
+      "summary": "AC-025：draft → ready"
+    },
+    {
+      "at": "2026-12-21T08:28:40+00:00",
+      "changed_ids": [
+        "REQ-008"
+      ],
+      "operation": "requirement.status",
+      "revision": 817,
+      "summary": "REQ-008：draft → converged"
+    },
+    {
+      "at": "2026-12-21T08:28:40+00:00",
+      "changed_ids": [
+        "SPEC-007"
+      ],
+      "operation": "spec.status",
+      "revision": 818,
+      "summary": "SPEC-007：draft → converged"
+    },
+    {
+      "at": "2026-12-21T08:29:24+00:00",
+      "changed_ids": [
+        "DES-007"
+      ],
+      "operation": "design.add",
+      "revision": 819,
+      "summary": "新增 DES-007 單路可變長推測解碼與模型狀態交易"
+    },
+    {
+      "at": "2026-12-21T08:29:24+00:00",
+      "changed_ids": [
+        "DES-007",
+        "LINK-271",
+        "SPEC-007"
+      ],
+      "operation": "link.add",
+      "revision": 820,
+      "summary": "新增 designed_by：SPEC-007 → DES-007"
+    },
+    {
+      "at": "2026-12-21T08:29:24+00:00",
+      "changed_ids": [
+        "DES-007",
+        "LINK-272",
+        "TASK-016"
+      ],
+      "operation": "link.add",
+      "revision": 821,
+      "summary": "新增 implements：DES-007 → TASK-016"
+    },
+    {
+      "at": "2026-12-21T08:29:25+00:00",
+      "changed_ids": [
+        "DES-007",
+        "LINK-273",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 822,
+      "summary": "新增 implements：DES-007 → TASK-017"
+    },
+    {
+      "at": "2026-12-21T08:29:25+00:00",
+      "changed_ids": [
+        "DES-007"
+      ],
+      "operation": "design.status",
+      "revision": 823,
+      "summary": "DES-007：draft → in_review"
+    },
+    {
+      "at": "2026-12-21T08:29:38+00:00",
+      "changed_ids": [
+        "REV-007"
+      ],
+      "operation": "review.add",
+      "revision": 824,
+      "summary": "新增 REV-007 跨模型拒絕、位置對齊、預算與旁路自審"
+    },
+    {
+      "at": "2026-12-21T08:29:38+00:00",
+      "changed_ids": [
+        "DES-007",
+        "LINK-274",
+        "REV-007"
+      ],
+      "operation": "link.add",
+      "revision": 825,
+      "summary": "新增 reviews：DES-007 → REV-007"
+    },
+    {
+      "at": "2026-12-21T08:29:38+00:00",
+      "changed_ids": [
+        "REV-007"
+      ],
+      "operation": "review.status",
+      "revision": 826,
+      "summary": "REV-007：changes_required → converged"
+    },
+    {
+      "at": "2026-12-21T08:29:38+00:00",
+      "changed_ids": [
+        "DES-007"
+      ],
+      "operation": "design.status",
+      "revision": 827,
+      "summary": "DES-007：in_review → converged"
+    },
+    {
+      "at": "2026-12-21T08:29:38+00:00",
+      "changed_ids": [
+        "TASK-016"
+      ],
+      "operation": "task.status",
+      "revision": 828,
+      "summary": "TASK-016：planned → ready"
+    },
+    {
+      "at": "2026-12-21T08:29:39+00:00",
+      "changed_ids": [
+        "TASK-016"
+      ],
+      "operation": "task.status",
+      "revision": 829,
+      "summary": "TASK-016：ready → in_progress"
+    },
+    {
+      "at": "2026-12-21T08:29:39+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009",
+        "TASK-016"
+      ],
+      "operation": "activity.update",
+      "revision": 830,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T08:36:24+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009",
+        "TASK-016"
+      ],
+      "operation": "activity.update",
+      "revision": 831,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T08:36:24+00:00",
+      "changed_ids": [
+        "TASK-016"
+      ],
+      "operation": "task.status",
+      "revision": 832,
+      "summary": "TASK-016：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-21T08:36:34+00:00",
+      "changed_ids": [
+        "EVD-089"
+      ],
+      "operation": "evidence.add",
+      "revision": 833,
+      "summary": "新增 EVD-089 共用接受與狀態回復的 KV 替身和 Nano 重播"
+    },
+    {
+      "at": "2026-12-21T08:36:34+00:00",
+      "changed_ids": [
+        "EVD-089",
+        "LINK-275",
+        "TASK-016"
+      ],
+      "operation": "link.add",
+      "revision": 834,
+      "summary": "新增 produced_by：TASK-016 → EVD-089"
+    },
+    {
+      "at": "2026-12-21T08:36:34+00:00",
+      "changed_ids": [
+        "AC-024",
+        "EVD-089",
+        "LINK-276"
+      ],
+      "operation": "link.add",
+      "revision": 835,
+      "summary": "新增 validates：AC-024 → EVD-089"
+    },
+    {
+      "at": "2026-12-21T08:36:34+00:00",
+      "changed_ids": [
+        "EVD-089"
+      ],
+      "operation": "evidence.status",
+      "revision": 836,
+      "summary": "EVD-089：not_run → passed"
+    },
+    {
+      "at": "2026-12-21T08:36:35+00:00",
+      "changed_ids": [
+        "AC-024"
+      ],
+      "operation": "acceptance.status",
+      "revision": 837,
+      "summary": "AC-024：ready → passed"
+    },
+    {
+      "at": "2026-12-21T08:36:35+00:00",
+      "changed_ids": [
+        "TASK-016"
+      ],
+      "operation": "task.status",
+      "revision": 838,
+      "summary": "TASK-016：implemented → verified"
     }
   ],
   "links": [
@@ -11565,6 +12000,132 @@
       "to": "EVD-088",
       "type": "validates",
       "updated_revision": 798
+    },
+    {
+      "created_revision": 807,
+      "from": "SPEC-007",
+      "id": "LINK-263",
+      "label": "",
+      "to": "REQ-008",
+      "type": "contains",
+      "updated_revision": 807
+    },
+    {
+      "created_revision": 808,
+      "from": "REQ-008",
+      "id": "LINK-264",
+      "label": "",
+      "to": "AC-024",
+      "type": "contains",
+      "updated_revision": 808
+    },
+    {
+      "created_revision": 809,
+      "from": "REQ-008",
+      "id": "LINK-265",
+      "label": "",
+      "to": "AC-025",
+      "type": "contains",
+      "updated_revision": 809
+    },
+    {
+      "created_revision": 810,
+      "from": "AC-024",
+      "id": "LINK-266",
+      "label": "",
+      "to": "TASK-016",
+      "type": "implements",
+      "updated_revision": 810
+    },
+    {
+      "created_revision": 811,
+      "from": "AC-025",
+      "id": "LINK-267",
+      "label": "",
+      "to": "TASK-017",
+      "type": "implements",
+      "updated_revision": 811
+    },
+    {
+      "created_revision": 812,
+      "from": "TASK-005",
+      "id": "LINK-268",
+      "label": "",
+      "to": "TASK-016",
+      "type": "depends_on",
+      "updated_revision": 812
+    },
+    {
+      "created_revision": 813,
+      "from": "TASK-016",
+      "id": "LINK-269",
+      "label": "",
+      "to": "TASK-017",
+      "type": "depends_on",
+      "updated_revision": 813
+    },
+    {
+      "created_revision": 814,
+      "from": "TASK-009",
+      "id": "LINK-270",
+      "label": "",
+      "to": "TASK-017",
+      "type": "depends_on",
+      "updated_revision": 814
+    },
+    {
+      "created_revision": 820,
+      "from": "SPEC-007",
+      "id": "LINK-271",
+      "label": "",
+      "to": "DES-007",
+      "type": "designed_by",
+      "updated_revision": 820
+    },
+    {
+      "created_revision": 821,
+      "from": "DES-007",
+      "id": "LINK-272",
+      "label": "",
+      "to": "TASK-016",
+      "type": "implements",
+      "updated_revision": 821
+    },
+    {
+      "created_revision": 822,
+      "from": "DES-007",
+      "id": "LINK-273",
+      "label": "",
+      "to": "TASK-017",
+      "type": "implements",
+      "updated_revision": 822
+    },
+    {
+      "created_revision": 825,
+      "from": "DES-007",
+      "id": "LINK-274",
+      "label": "",
+      "to": "REV-007",
+      "type": "reviews",
+      "updated_revision": 825
+    },
+    {
+      "created_revision": 834,
+      "from": "TASK-016",
+      "id": "LINK-275",
+      "label": "",
+      "to": "EVD-089",
+      "type": "produced_by",
+      "updated_revision": 834
+    },
+    {
+      "created_revision": 835,
+      "from": "AC-024",
+      "id": "LINK-276",
+      "label": "",
+      "to": "EVD-089",
+      "type": "validates",
+      "updated_revision": 835
     }
   ],
   "phase": "implementation_validation",
@@ -11636,6 +12197,14 @@
       "status": "converged",
       "title": "可重播的硬體自動配置與安全容量限制",
       "updated_revision": 325
+    },
+    {
+      "created_revision": 802,
+      "id": "REQ-008",
+      "required": true,
+      "status": "converged",
+      "title": "分離提議、目標批次、共用接受與模型狀態，無草稿時走原路",
+      "updated_revision": 817
     }
   ],
   "reviews": [
@@ -11698,9 +12267,19 @@
       "summary": "限定首層查詢投影和單一 adapter，拒絕變體與來源不符，與原模型分開存放。硬體短測僅控制上傳分塊，非流暢度保證。快取只寫專用目錄，重用前重算預算；前綴與整模驗收分離。",
       "title": "SM120 啟動與 LoRA 設計自審",
       "updated_revision": 336
+    },
+    {
+      "basis_revision": 823,
+      "created_revision": 824,
+      "id": "REV-007",
+      "reviewer": "實作者自審",
+      "status": "converged",
+      "summary": "核對 EVD-087/088 和 369 視窗，150 個錯算反例要求首拒即止。目標對齊起點是前綴的下一 token，成功批次只追加餘額內的 bonus。限制 EOS 與失敗提交，採樣禁止套用 argmax，無 MTP 的驗證不引入模型依賴。先 AC-024，再合併 TASK-009 與 TASK-016 成果實測 AC-025，未有收益前不啟用。無未解必要修正。",
+      "title": "跨模型拒絕、位置對齊、預算與旁路自審",
+      "updated_revision": 826
     }
   ],
-  "revision": 799,
+  "revision": 838,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11712,9 +12291,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "waiting",
-        "summary": "TASK-009 已驗主幹連續拒絕回復，下一步以 18、21、22、23 四錨點區分餵入主幹與遞迴三步草稿，逐步驗全詞表與第一個拒絕邊界。",
-        "updated_at": "2026-12-21T08:17:03+00:00",
-        "updated_revision": 799
+        "summary": "保留 #68 後的遞迴草稿試驗，待共用流程與 CPU 控制器驗證。",
+        "updated_at": "2026-12-21T08:36:24+00:00",
+        "updated_revision": 831
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11822,6 +12401,24 @@
       "status": "converged",
       "title": "T-37 · 啟動自動設定與單一 LoRA",
       "updated_revision": 326
+    },
+    {
+      "created_revision": 801,
+      "goal": "共享可變長批次的 greedy 接受與恢復，依實測決定開啟",
+      "id": "SPEC-007",
+      "out_of_scope": [
+        "新模型移植、樹狀驗證、投機採樣上線"
+      ],
+      "preserved_behaviors": [
+        "原文字圖文基線、狀態隔離、逐層門檻與取消"
+      ],
+      "scope": [
+        "官方 Nano MTP 與無 MTP 的 KV 替身",
+        "推測停用和不支援採樣時保持一般解碼"
+      ],
+      "status": "converged",
+      "title": "T-37 跨模型單路推測解碼",
+      "updated_revision": 818
     }
   ],
   "tasks": [
@@ -12034,8 +12631,36 @@
       "validation_intent": [
         "固定品質與上下文，分列冷暖、TTFT、p95/p99 出字間隔、最大停頓、可持續容量與回退"
       ]
+    },
+    {
+      "created_revision": 805,
+      "expected_outcome": "C++20 共用路徑、Nano 已錄對照、KV 替身及回歸",
+      "id": "TASK-016",
+      "impact": [
+        "src、tests、CMake、設計與驗收文件"
+      ],
+      "status": "verified",
+      "title": "可攜 greedy 批次與狀態契約",
+      "updated_revision": 838,
+      "validation_intent": [
+        "AC-024 主機測試，與普通逐步解碼比對輸出及後續狀態"
+      ]
+    },
+    {
+      "created_revision": 806,
+      "expected_outcome": "用真實草稿及主幹獨立量測，按模型硬體配對結果決定啟用",
+      "id": "TASK-017",
+      "impact": [
+        "SM120、KV 與混合狀態、啟動設定"
+      ],
+      "status": "planned",
+      "title": "原生 Nano 遞迴草稿和批次實測",
+      "updated_revision": 806,
+      "validation_intent": [
+        "保留 TASK-009 全前綴及原測，AC-025 使用獨立分支、取消、重置與相同條件效能驗證"
+      ]
     }
   ],
-  "updated_at": "2026-12-21T08:17:03+00:00",
+  "updated_at": "2026-12-21T08:36:35+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
