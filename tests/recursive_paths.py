@@ -616,6 +616,9 @@ def adaptive_cooldown(exe):
         fresh = '0 2000 100 40 40 40 40'
         data = [*header, fresh]
         trials = list(product((80, 100, 120), range(5)))
+        # After three 100 ns updates the stale mean is 100 + (seed-100)*27/64.
+        # Straddle 80 and 112 ns, where the two reset probes change decisions.
+        trials.extend((seed, 3) for seed in (52, 53, 128, 129))
         output = answer = ' '.join(map(str, target)) + '\n'
         for seed, plain in trials:
             stop = pos + 1 + plain
