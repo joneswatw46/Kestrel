@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T06:22:35+00:00",
-    "checked_revision": 755,
+    "checked_at": "2026-12-21T06:25:33+00:00",
+    "checked_revision": 760,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1179,6 +1179,16 @@
       "summary": "同樣的 33 ID 與輸出 34 1073，換圖後首差 14/23/14，末端 logits 最大差達 2.4309096。捨棄 0、1、3、4 列共 1152 位置逐位相符。182 個獨立參考位置的 72 階段、47710208 logits 最大差 9.77831711e-7，top-1、重置全符。無圖拒絕 6/6、文字 24 位置、CTest 9/9 通過。僅驗單槽依序回復，跨槽多輪與 MTP 尚未驗收。",
       "title": "TASK-009 同長換圖及短分支捨棄後的完整重播",
       "updated_revision": 752
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 757,
+      "id": "EVD-080",
+      "method": "RTX5000 主機 CPU basalt-rw675jq6 0/0，tests/mtp_map.py、tests/hybrid_map.py。22 份輸入、官方七檔、16 份實機證據及交接核實。報告 SHA-256 82992a30f434b16c43d1a6d84e4b8cd173b7fdab4492a4d0e9738960a4bd84ec。",
+      "status": "not_run",
+      "summary": "MTP 深度 3、權重一層，草稿 fp8_kv_cache 關閉。2081 份張量、1032 組配對，原生抽讀 10 份 46804992 bytes 與原始檔逐位一致。錯層數、主幹 KV、同形錯接、轉置及漏尺度 5 個反例全拒絕。主幹 58436 項 4 個反例及 CTest 6/6 通過。未執行草稿，整體 AC-017 仍待驗。",
+      "title": "TASK-009 MTP 層數、獨立 KV 格式及原生權重對照",
+      "updated_revision": 757
     }
   ],
   "findings": [],
@@ -8666,6 +8676,57 @@
       "operation": "activity.update",
       "revision": 755,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:23:24+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 756,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:25:32+00:00",
+      "changed_ids": [
+        "EVD-080"
+      ],
+      "operation": "evidence.add",
+      "revision": 757,
+      "summary": "新增 EVD-080 TASK-009 MTP 層數、獨立 KV 格式及原生權重對照"
+    },
+    {
+      "at": "2026-12-21T06:25:33+00:00",
+      "changed_ids": [
+        "EVD-080",
+        "LINK-245",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 758,
+      "summary": "新增 produced_by：TASK-009 → EVD-080"
+    },
+    {
+      "at": "2026-12-21T06:25:33+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-080",
+        "LINK-246"
+      ],
+      "operation": "link.add",
+      "revision": 759,
+      "summary": "新增 validates：AC-017 → EVD-080"
+    },
+    {
+      "at": "2026-12-21T06:25:33+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 760,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -10864,6 +10925,24 @@
       "to": "EVD-079",
       "type": "validates",
       "updated_revision": 754
+    },
+    {
+      "created_revision": 758,
+      "from": "TASK-009",
+      "id": "LINK-245",
+      "label": "",
+      "to": "EVD-080",
+      "type": "produced_by",
+      "updated_revision": 758
+    },
+    {
+      "created_revision": 759,
+      "from": "AC-017",
+      "id": "LINK-246",
+      "label": "",
+      "to": "EVD-080",
+      "type": "validates",
+      "updated_revision": 759
     }
   ],
   "phase": "implementation_validation",
@@ -10999,7 +11078,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 755,
+  "revision": 760,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11011,9 +11090,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "running",
-        "summary": "TASK-009 EVD-079 已核對短分支跨輪回復、換圖及無圖建置拒絕。接續固定版 MTP 層數、深度、KV 精度與投影來源驗證。",
-        "updated_at": "2026-12-21T06:22:35+00:00",
-        "updated_revision": 755
+        "summary": "TASK-009 EVD-080 原生讀取完成。接續 MTP 融合輸入的逐列對照，區分下一詞與當前詞、最終正規化前後及錯接的兩組同形權重。",
+        "updated_at": "2026-12-21T06:25:33+00:00",
+        "updated_revision": 760
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11335,6 +11414,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T06:22:35+00:00",
+  "updated_at": "2026-12-21T06:25:33+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
