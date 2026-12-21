@@ -4,7 +4,8 @@ import os
 import subprocess
 import sys
 
-from commit_stream import ANSWER, POLICIES, check_delivery, check_intervals, check_pairs, pair_timings
+from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
+                           group_metrics, pair_timings, percentiles_ns)
 from recursive_paths import GREEDY, WINDOWS, decode_costs
 
 
@@ -70,6 +71,12 @@ def paired_panel():
         for name in ('first_ns', 'ordinary_ns', 'line_ns'):
             assert sample[name] == 250 and sample['reset_' + name] is None
         assert sample['tok_s'] == 80_000_000
+        if sample['stream']:
+            assert sample['groups'] == 6 * len(POLICIES[sample['policy']][2])
+            assert sample['unresolved'] == sample['intervals'] == sample['groups'] - 6
+            assert sample['group_gap_ns'] is None
+        else:
+            assert 'group_gap_ns' not in sample
 
     # Read up to the first digit of 1073, split the line at reset,
     # and receive the two delimiters in the second answer separately.
@@ -121,6 +128,21 @@ def paired_panel():
                 reject(rows)
             else:
                 check_pairs(rows)
+
+
+def group_delivery():
+    # The long reset gap and the intra-group reads must not enter the sample.
+    commits = [(1, 8), (5, 11), (12, 18), (13, 1000), (17, 1009), (24, 1018)]
+    received = [10] + [12] * 3 + [15] + [20] * 7 + [1001] + [1010] * 4 + [1020] * 7
+    stats = group_metrics([(received, commits)])
+    assert stats['intervals'] == 4 and stats['unresolved'] == 0
+    assert stats['group_gap_ns'] == dict(p50=5, p95=10, p99=10, p100=10)
+    assert stats['delivery_lag_ns'] == dict(p50=2, p95=4, p99=4, p100=4)
+    assert percentiles_ns(range(101)) == dict(p50=50, p95=95, p99=99, p100=100)
+    received[:5] = [15] * 5
+    merged = group_metrics([(received, commits)])
+    assert merged['unresolved'] == 1 and merged['group_gap_ns'] is None
+    assert merged['delivery_lag_ns']['p100'] == 7
 
 
 def offline(exe):
@@ -181,4 +203,5 @@ if __name__ == '__main__':
         raise RuntimeError('assertions are required')
     timing()
     paired_panel()
+    group_delivery()
     offline(sys.argv[1])

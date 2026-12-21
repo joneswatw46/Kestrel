@@ -139,10 +139,34 @@ def delivery_metrics(received, elapsed_ns):
     return metrics
 
 
+def percentiles_ns(samples):
+    """Nearest ranks, including the maximum, in integer nanoseconds."""
+    ordered = sorted(samples)
+    return {f'p{p}': ordered[(len(ordered) * p - 1) // 100] for p in (50, 95, 99, 100)}
+
+
+def group_metrics(groups):
+    """Compare complete groups within each answer, excluding the reset."""
+    lags, gaps = [], []
+    for received, commits in groups:
+        previous = None
+        for end, stamp in commits:
+            arrival = received[end - 1]
+            lags.append(arrival - stamp)
+            if previous is not None:
+                gaps.append(arrival - previous)
+            previous = arrival if end % len(GREEDY) else None
+    unresolved = gaps.count(0)
+    return dict(groups=len(lags), delivery_lag_ns=percentiles_ns(lags),
+                intervals=len(gaps), unresolved=unresolved,
+                group_gap_ns=None if unresolved else percentiles_ns(gaps))
+
+
 def check_pairs(records):
     """Require the full interleaved panel before comparing paired costs."""
     assert len(records) == 18, len(records)
     samples = {}
+    streamed = {}
     previous_end = 0
     for index, row in enumerate(records):
         rotation, slot = divmod(index, 6)
@@ -165,6 +189,8 @@ def check_pairs(records):
         received = check_events(policy, stream, elapsed, row['events'], row['commits'],
                                 row['decode_ns'])
         samples.setdefault((policy, stream), []).append(delivery_metrics(received, elapsed))
+        if stream:
+            streamed.setdefault(policy, []).append((received, row['commits']))
 
     # Never silently select only the runs with resolvable delivery gaps.
     summaries = []
@@ -174,6 +200,8 @@ def check_pairs(records):
         for key in group[0]:
             values = [sample[key] for sample in group]
             summary[key] = median(values) if None not in values else None
+        if stream:
+            summary.update(group_metrics(streamed[policy]))
         summaries.append(summary)
     return summaries
 
