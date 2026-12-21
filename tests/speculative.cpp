@@ -115,6 +115,16 @@ void controller() {
     check(!kestrel::safe_depth(Oversized{}, 2), "untrusted policy cap");
 }
 
+// Offer exactly the same committed prediction as stage(), without an MTP head.
+struct PeekKV : Target {
+    std::size_t staged = 0;
+    bool can_reject_first(int id) const { return id != cache.next(); }
+    Trial stage(std::span<const int> tokens) {
+        staged += tokens.size();
+        return Target::stage(tokens);
+    }
+};
+
 void equivalence() {
     int cases = 0;
     for (std::size_t length : {1, 2, 3, 5, 8}) {
@@ -131,7 +141,14 @@ void equivalence() {
                 check(r.tokens == sequential(baseline, std::min(keep + 1, budget)), "greedy IDs");
                 check(target.batches == 1 && !target.steps, "expected one batch");
                 check(target.cache == baseline.cache, "rejected KV leaked");
-                check(sequential(target, 6) == sequential(baseline, 6), "continuation");
+                PeekKV peek;
+                const auto fast = decode_round(peek, [&](auto) { return input; }, budget, length);
+                check(fast.proposed == r.proposed && fast.accepted == r.accepted &&
+                      fast.tokens == r.tokens && peek.cache == baseline.cache &&
+                      peek.staged == (keep ? length : 0), "KV first rejection");
+                const auto continuation = sequential(baseline, 6);
+                check(sequential(target, 6) == continuation, "continuation");
+                check(sequential(peek, 6) == continuation, "KV first rejection continuation");
                 ++cases;
             }
         }
@@ -186,6 +203,50 @@ void failures() {
         }
         check(caught && m.cache == ref.cache && m.batches == (i >= 3), "failure isolation");
         check(sequential(m, 6) == sequential(ref, 6), "resume after failure");
+    }
+}
+
+void first_rejection_boundaries() {
+    struct Stale : PeekKV {
+        bool can_reject_first(int) const { return true; }
+    } stale;
+    const KV clean;
+    try {
+        decode_round(stale, [&](auto) { return Ids{clean.next()}; }, 1, 1);
+        check(false, "accepted contradictory rejection");
+    } catch (const std::logic_error&) {}
+    check(stale.cache == clean, "stale rejection committed");
+
+    // Validate the entire in-budget draft before using the first mismatch.
+    PeekKV kv;
+    const int wrong = (clean.next() + 1) % kv.vocab_size();
+    try {
+        decode_round(kv, [&](auto) { return Ids{wrong, -1}; }, 2, 2);
+        check(false, "ignored invalid suffix");
+    } catch (const std::invalid_argument&) {}
+    check(!kv.batches && kv.cache == clean, "staged invalid suffix");
+    kv.malformed = true;
+    try {
+        decode_round(kv, [&](auto) { return Ids{wrong}; }, 1, 1);
+        check(false, "accepted missing boundary ID");
+    } catch (const std::invalid_argument&) {}
+    check(kv.batches == 1 && kv.cache == clean, "committed malformed trial");
+
+    for (const bool terminal : {false, true}) {
+        Ids writes;
+        const int prediction = terminal ? 2 : 7;
+        bench::ReplayTarget target{prediction, 31, [&](int id) {
+            writes.push_back(id);
+            return 9;
+        }, [] {}, [&] { writes.clear(); }};
+        bench::PolicyTarget policy{target, 2, true};
+        const auto round = decode_round(policy, [&](auto) {
+            return terminal ? Ids{7, 8} : Ids{2, 8};
+        }, 2, 2, 2);
+        check(round.tokens == Ids{prediction} && !round.accepted &&
+              round.proposed == (terminal ? 2u : 1u) && !target.active &&
+              writes == (terminal ? Ids{} : Ids{7}) && target.prediction == (terminal ? 2 : 9),
+              "EOS first rejection");
     }
 }
 
@@ -728,18 +789,23 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
 // In prefix.cu the target advances a whole batch before the draft records
 // the first row. Interrupt each emit, replay and extra write, then retry
 // immediately on the same target. Only the canonical prefix has known logits.
-void recorded_interruptions(const Ids& draft, const Ids& ids) {
+void recorded_interruptions(const Ids& draft, const Ids& ids, bool reject_first_miss = false) {
     check(ids.size() >= 4 && ids.size() == draft.size() + 1 && ids.back() == 2,
           "invalid interruption panel");
     std::size_t windows = 0, stops = 0, split = 0, before_first = 0;
+    std::size_t skipped = 0, saved_rows = 0;
     auto exercise = [&](std::size_t pos, const Ids& proposal, std::size_t remaining) {
         const auto depth = proposal.size();
         std::size_t keep = 0;
         while (keep < depth && proposal[keep] == ids.at(pos + keep)) ++keep;
         const auto count = std::min({remaining, keep + 1, ids.size() - pos});
         const auto committed = std::min(count, ids.size() - pos - 1);
-        const bool rewind = keep < depth || pos + keep == ids.size();
-        const auto writes = committed + (rewind ? depth : 0);
+        const bool skip = reject_first_miss && !keep;
+        const auto staged = skip ? 0 : depth;
+        const bool rewind = keep < staged || pos + keep == ids.size();
+        const auto writes = committed + (rewind ? staged : 0);
+        skipped += skip;
+        saved_rows += depth - staged;
         const Ids prefix(ids.begin(), ids.begin() + pos);
         const Ids answer(ids.begin() + pos, ids.begin() + pos + count);
         ++windows;
@@ -783,7 +849,8 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
                     emit(predictions[i]);
                 }
             };
-            bench::PolicyTarget policy{model, 2};
+            bench::PolicyTarget policy{model, 2, reject_first_miss};
+            model.synchronize = [] {};
             auto step = [&] {
                 return decode_round(policy, [&](auto) { return proposal; }, remaining, depth, 2);
             };
@@ -801,16 +868,24 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
             check(!model.interrupt_after && !wrong && model.prediction == ids[pos] &&
                   target == prefix && history == prefix, "dirty interrupted history");
             std::vector<Sizes> expected;
-            const bool replaying = rewind && stop > depth;
-            if (replaying) expected.emplace_back(depth, depth);
-            const auto rows = replaying ? stop - depth : stop;
-            expected.emplace_back(stop < depth ? depth : rows, rows);
+            const bool replaying = rewind && stop > staged;
+            if (replaying) expected.emplace_back(staged, staged);
+            const auto rows = replaying ? stop - staged : stop;
+            // With no staged rows the first projection is the correction.
+            // It has already advanced the target before recording history.
+            const auto first_write = skip ? 1 : staged;
+            expected.emplace_back(stop < first_write ? first_write : rows, rows);
             check(rollbacks == expected, "wrong interrupted cursors");
             stops += stop > 0;
-            split += stop > 0 && stop < depth;
+            split += stop > 0 && stop < staged;
 
+            const auto previous = model.stage_rows.count;
             const auto retry = step();
-            if (rewind) expected.emplace_back(depth, depth);
+            check(model.stage_rows.count - previous == staged, "wrong retry stage width");
+            if (skip)
+                check(model.correction.count == 1 + (stop != 0) && !model.bonus.count &&
+                      !model.batch_calls && !model.plain.count, "wrong first rejection accounting");
+            if (rewind) expected.emplace_back(staged, staged);
             check(rollbacks == expected && retry.tokens == answer && retry.accepted == keep &&
                   retry.proposed == depth && target.size() == pos + committed &&
                   target == history && model.prediction == ids.at(target.size()),
@@ -836,6 +911,16 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
     exercise(tail, {ids[tail], ids[tail + 1], 1073}, 4);
     exercise(tail, {ids[tail], ids[tail + 1]}, 4);
     check(before_first == windows, "missing projection failures");
+    if (reject_first_miss) {
+        check(skipped && saved_rows, "no first rejections");
+        if (ids.size() == 372)
+            check(windows == 2220 && skipped == 642 && saved_rows == 1284 &&
+                  stops == 5282 && split == 1577, "first rejection interruption coverage");
+        std::cout << "recorded first rejection windows=" << windows << " stops=" << stops
+                  << " split=" << split << " before_first=" << before_first
+                  << " skipped=" << skipped << " saved_rows=" << saved_rows << " continuation=ok\n";
+        return;
+    }
     if (ids.size() == 372)
         check(windows == 2220 && stops == 6566 && split == 2219, "recorded interruption coverage");
     std::cout << "recorded retry windows=" << windows << " stops=" << stops
@@ -1308,6 +1393,7 @@ int main(int argc, char** argv) try {
         recorded_boundaries(draft, target, adaptive);
         if (!adaptive) {
             recorded_interruptions(draft, target);
+            recorded_interruptions(draft, target, true);
             recorded_stream_failures(draft, target);
         }
         std::cout << "recorded budgets=1..373,1024 "
@@ -1321,6 +1407,7 @@ int main(int argc, char** argv) try {
     controller();
     boundaries();
     failures();
+    first_rejection_boundaries();
     replay_failures();
     batch_boundaries();
     timing_boundaries();
@@ -1329,6 +1416,7 @@ int main(int argc, char** argv) try {
     cpu_stream();
     replay_eos();
     recorded_interruptions({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
+    recorded_interruptions({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
     recorded_stream_failures({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
     recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2}, false);
     // At depth two the last trial accepts both 35 and EOS, then replays 35.

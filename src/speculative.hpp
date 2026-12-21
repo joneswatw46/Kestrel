@@ -56,9 +56,18 @@ DecodeRound decode_round(Target& target, const DraftSource& source,
     if (!std::all_of(draft.begin(), draft.end(), valid))
         throw std::invalid_argument("draft token outside target vocabulary");
 
-    auto trial = target.stage(std::span<const int>(draft));
+    // A target that already knows the next greedy ID can reject the
+    // entire draft without evaluating it. Still open a transaction for
+    // the correction. A zero-input trial must return its boundary ID.
+    std::span<const int> inputs(draft);
+    if constexpr (requires { target.can_reject_first(draft.front()); }) {
+        if (target.can_reject_first(draft.front())) inputs = {};
+    }
+    auto trial = target.stage(inputs);
     const auto& predictions = trial.predictions();
-    const auto keep = greedy_prefix(draft, predictions);
+    const auto keep = greedy_prefix(inputs, predictions);
+    if (inputs.empty() && predictions[0] == draft.front())
+        throw std::logic_error("first rejection contradicts committed prediction");
     // Keep the entire input alive until the trial has finished consuming it.
     DecodeRound result{{draft.begin(), draft.begin() + keep}, draft.size(), keep};
     std::optional<int> next;

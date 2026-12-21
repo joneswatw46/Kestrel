@@ -184,7 +184,9 @@ struct ReplayTarget {
                 }
                 int next = output[keep];
                 if (extra) {
-                    auto& phase = keep < input.size() ? target.correction : target.bonus;
+                    // A zero-row trial only commits a first-token correction.
+                    const bool correcting = input.empty() || keep < input.size();
+                    auto& phase = correcting ? target.correction : target.bonus;
                     target.measure(phase, 1, [&] { next = target.consume(*extra); });
                     target.wrote();
                 }
@@ -206,6 +208,10 @@ struct ReplayTarget {
 struct PolicyTarget {
     ReplayTarget& target;
     int eos;
+    bool reject_first_miss = false;
+    bool can_reject_first(int id) const {
+        return reject_first_miss && id != target.prediction;
+    }
     int vocab_size() const { return target.vocab_size(); }
     bool can_verify_greedy() const { return target.can_verify_greedy(); }
     int ordinary() { return target.ordinary(); }
