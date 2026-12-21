@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T19:26:07+00:00",
-    "checked_revision": 1159,
+    "checked_at": "2026-12-21T19:41:45+00:00",
+    "checked_revision": 1165,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1830,6 +1830,16 @@
       "summary": "主機長答 946 試算中止、785 同步失敗、5913 位元組拒寫及 785 刷新失敗，8429 次換題和重試正確。五類注入均檢出。24 次斷管均無完成報告，12 次 SIGPIPE 無錯誤文字。Release 與 ASan／UBSan 各 15/15，固定與 CPU 各 2992 組。保留 EVD-114 failed，SM120 390 列、四種中止、重置串流與效能容量待驗，一般解碼不變。",
       "title": "T-37 長答中止、同步後輸出失敗與斷管，裝置待驗",
       "updated_revision": 1158
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1161,
+      "id": "EVD-122",
+      "method": "595f9f0、57c41cc。CTest speculative-stream_delivery、主機程序替身與 c6130ac7 封存配對。T37-0330-v7tabna0，c1ab32e5、8aeac5e2、8f74578d、4fb038ce、9ab89f5b、b6be870f、60497708。",
+      "status": "unknown",
+      "summary": "主機兩輪各 114 個故障全拒，正常 14 例。無逐輪追蹤的簡版測速漏檢 72→0，封存 36 答上限複核相符，舊報告缺草稿與驗證分項。合成追蹤 100 對，36 對補查起點 23，原深度僅過 1 對。Release、ASan／UBSan 各 16/16、長答各兩組 2992 筆。保留 EVD-114 failed，SM120 390 列、四種中止、重置串流與配對效能容量待驗，維持一般解碼。",
+      "title": "T-37 兩答接收與未開逐輪追蹤的配對計時，裝置待驗",
+      "updated_revision": 1164
     }
   ],
   "findings": [],
@@ -13350,6 +13360,66 @@
       "operation": "activity.update",
       "revision": 1159,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T19:31:52+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1160,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T19:40:59+00:00",
+      "changed_ids": [
+        "EVD-122"
+      ],
+      "operation": "evidence.add",
+      "revision": 1161,
+      "summary": "新增 EVD-122 T-37 兩答接收與未開逐輪追蹤的配對計時，裝置待驗"
+    },
+    {
+      "at": "2026-12-21T19:41:05+00:00",
+      "changed_ids": [
+        "EVD-122",
+        "LINK-398",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1162,
+      "summary": "新增 produced_by：TASK-017 → EVD-122"
+    },
+    {
+      "at": "2026-12-21T19:41:06+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-122",
+        "LINK-399"
+      ],
+      "operation": "link.add",
+      "revision": 1163,
+      "summary": "新增 validates：AC-025 → EVD-122"
+    },
+    {
+      "at": "2026-12-21T19:41:06+00:00",
+      "changed_ids": [
+        "EVD-122"
+      ],
+      "operation": "evidence.status",
+      "revision": 1164,
+      "summary": "EVD-122：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T19:41:45+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1165,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -16925,6 +16995,24 @@
       "to": "EVD-121",
       "type": "validates",
       "updated_revision": 1157
+    },
+    {
+      "created_revision": 1162,
+      "from": "TASK-017",
+      "id": "LINK-398",
+      "label": "",
+      "to": "EVD-122",
+      "type": "produced_by",
+      "updated_revision": 1162
+    },
+    {
+      "created_revision": 1163,
+      "from": "AC-025",
+      "id": "LINK-399",
+      "label": "",
+      "to": "EVD-122",
+      "type": "validates",
+      "updated_revision": 1163
     }
   ],
   "phase": "implementation_validation",
@@ -17164,7 +17252,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1159,
+  "revision": 1165,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -17176,9 +17264,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 02ac64a 主機串流失敗、斷管及重試已驗，EVD-121 unknown。保留 EVD-114。SM120 僅 T-48 統排。若無新排測，核對 tests/commit_stream.py 對部分輸出、錯誤退出及重置第二答的拒絕和診斷，保留完整前綴和原深度門檻。",
-        "updated_at": "2026-12-21T19:26:07+00:00",
-        "updated_revision": 1159
+        "summary": "T-37 57c41cc 主機雙答接收與配對計時檢查通過，EVD-122 unknown，EVD-114 保留。SM120 僅 T-48 統排。若無新結果，沿 tests/commit_stream.py 核對 PAIR 封存能否獨立重算草稿及驗證分項，保留原格式、深度及完整前綴門檻。",
+        "updated_at": "2026-12-21T19:41:45+00:00",
+        "updated_revision": 1165
       },
       {
         "actor": "T-47",
@@ -17721,6 +17809,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T19:26:07+00:00",
+  "updated_at": "2026-12-21T19:41:45+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
