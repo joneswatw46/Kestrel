@@ -167,6 +167,7 @@ def check_pairs(records):
     assert len(records) == 18, len(records)
     samples = {}
     streamed = {}
+    decisions = {False: [], True: []}
     previous_end = 0
     for index, row in enumerate(records):
         rotation, slot = divmod(index, 6)
@@ -186,6 +187,10 @@ def check_pairs(records):
             assert all(type(n) is int and n >= 0 for n in values), (index, field)
         for i in range(2):
             assert sum(row[key][i] for key in fields[1:]) <= row['decode_ns'][i], (index, i)
+        if policy == 'cpu':
+            decisions[stream].extend(row['decision_ns'])
+        else:
+            assert row['decision_ns'] == [0, 0], (index, row['decision_ns'])
         received = check_events(policy, stream, elapsed, row['events'], row['commits'],
                                 row['decode_ns'])
         samples.setdefault((policy, stream), []).append(delivery_metrics(received, elapsed))
@@ -202,6 +207,13 @@ def check_pairs(records):
             summary[key] = median(values) if None not in values else None
         if stream:
             summary.update(group_metrics(streamed[policy]))
+        if policy == 'cpu':
+            # run() verifies the exact depth sequence for both answers.
+            # Every round, even at depth zero, calls the controller once.
+            count = len(decisions[stream]) * len(POLICIES[policy][0])
+            total = sum(decisions[stream])
+            summary.update(cpu_decisions=count, decision_total_ns=total,
+                           decision_mean_ns=total / count)
         summaries.append(summary)
     return summaries
 

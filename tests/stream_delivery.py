@@ -40,6 +40,7 @@ def timing():
                 assert all(type(values[i]) is int and values[i] == int(report[key])
                            for key, values in saved.items())
     for row in (dict(off, decode_ns='-1'), dict(off, decode_ns='1_00'),
+                dict(off, decision_ns='1'), dict(cpu, policy='fixed', decision_ns='1'),
                 dict(off, decision_ns='101'), dict(off, policy='fixed'),
                 dict(cpu, draft_ns='-1'), dict(cpu, verify_ns='41')):
         try:
@@ -64,6 +65,8 @@ def paired_panel():
                            events=[[250, 2 * len(ANSWER), 24]], commits=commits if stream else [])
                 if policy != 'off':
                     row.update(draft_ns=[10, 50], verify_ns=[80, 50])
+                if policy == 'cpu':
+                    row.update(verify_ns=[70, 40], decision_ns=[rotation, 5 if stream else 9])
                 records.append(row)
     together = check_pairs(records)
     assert len(together) == 6
@@ -71,6 +74,12 @@ def paired_panel():
         for name in ('first_ns', 'ordinary_ns', 'line_ns'):
             assert sample[name] == 250 and sample['reset_' + name] is None
         assert sample['tok_s'] == 80_000_000
+        if sample['policy'] == 'cpu':
+            total = 21 if sample['stream'] else 33
+            assert sample['cpu_decisions'] == 60 and sample['decision_total_ns'] == total
+            assert sample['decision_mean_ns'] == total / 60
+        else:
+            assert 'cpu_decisions' not in sample
         if sample['stream']:
             assert sample['groups'] == 6 * len(POLICIES[sample['policy']][2])
             assert sample['unresolved'] == sample['intervals'] == sample['groups'] - 6
@@ -115,6 +124,11 @@ def paired_panel():
     reject([records[0], dict(records[1], start_ns=299), *records[2:]])
     reject([*records[:2], dict(records[2], verify_ns=[80, 51]), *records[3:]])
     reject([*records[:2], dict(records[2], draft_ns=[10]), *records[3:]])
+    for index in (0, 1, 2, 3):
+        # Leave headroom so the ordinary total-cost bound cannot catch it.
+        for decision in ([1, 0], [0, 1]):
+            bad = dict(records[index], decision_ns=decision, decode_ns=[91, 101])
+            reject([*records[:index], bad, *records[index + 1:]])
 
     # Split the first digit from its delimiter on either side of reset.
     for base in (0, 12):

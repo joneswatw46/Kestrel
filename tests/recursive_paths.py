@@ -76,6 +76,8 @@ def decode_costs(row):
         return int(value)
 
     elapsed, decision = ns('decode'), ns('decision')
+    # Only the CPU branch runs safe_depth and controller.observe.
+    assert row['policy'] == 'cpu' or decision == 0, (row['policy'], decision)
     draft, verify = (0, 0) if row['policy'] == 'off' else (ns('draft'), ns('verify'))
     assert decision + draft + verify <= elapsed, (decision, draft, verify, elapsed)
     return draft, verify, decision, elapsed
