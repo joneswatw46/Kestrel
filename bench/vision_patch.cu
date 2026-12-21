@@ -7,13 +7,18 @@ namespace {
 constexpr int side = 14, plane = side * side, inputs = 3 * plane, channels = 2048;
 constexpr int hidden = 6144;
 
-text::Weight layer_weight(const Views& weights, const char* suffix, std::size_t count) {
-    auto name = std::string("vision_encoder.transformer.layers.0.") + suffix + ".weight";
-    auto view = weights.at(name);
-    if (!view.data || view.bytes != count * sizeof(std::uint16_t))
-        throw std::invalid_argument("invalid vision weight: " + name);
-    return reinterpret_cast<text::Weight>(view.data);
-}
+struct Layer {
+    const Views& weights;
+    int index;
+
+    text::Weight operator()(const char* suffix, std::size_t count) const {
+        auto name = "vision_encoder.transformer.layers." + std::to_string(index) + "." + suffix + ".weight";
+        auto view = weights.at(name);
+        if (!view.data || view.bytes != count * sizeof(std::uint16_t))
+            throw std::invalid_argument("invalid vision weight: " + name);
+        return reinterpret_cast<text::Weight>(view.data);
+    }
+};
 
 __device__ float rounded(float value) {
     return __bfloat162float(__float2bfloat16_rn(value));
@@ -164,15 +169,16 @@ void patch_pre_norm(const Views& weights, float* features, int patches, cudaStre
     device::check(cudaGetLastError());
 }
 
-void first_attention_inputs(const Views& weights, const float* features, int rows, int columns,
-                            float* planes, cudaStream_t stream) {
+namespace {
+void attention_inputs(Layer layer, const float* features, int rows, int columns,
+                      float* planes, cudaStream_t stream) {
     if (!features || !planes || rows < 1 || rows > 110 || columns < 1 || columns > 110)
         throw std::invalid_argument("invalid Nano attention input");
     const int patches = rows * columns, stride = patches * channels;
-    auto scale = layer_weight(weights, "attention_norm", channels);
-    const text::Weight matrices[] = {layer_weight(weights, "attention.wq", channels * channels),
-                                     layer_weight(weights, "attention.wk", channels * channels),
-                                     layer_weight(weights, "attention.wv", channels * channels)};
+    auto scale = layer("attention_norm", channels);
+    const text::Weight matrices[] = {layer("attention.wq", channels * channels),
+                                     layer("attention.wk", channels * channels),
+                                     layer("attention.wv", channels * channels)};
     device::check(cudaMemcpyAsync(planes, features, stride * sizeof(float),
                                   cudaMemcpyDeviceToDevice, stream));
     pre_norm_kernel<<<patches, 128, 0, stream>>>(scale, planes);
@@ -189,11 +195,10 @@ void first_attention_inputs(const Views& weights, const float* features, int row
     }
 }
 
-void first_attention_output(const Views& weights, float* features, int patches,
-                            float* planes, cudaStream_t stream) {
+void attention_output(Layer layer, float* features, int patches, float* planes, cudaStream_t stream) {
     if (!features || !planes || patches < 1 || patches > 110 * 110)
         throw std::invalid_argument("invalid Nano attention output arguments");
-    auto wo = layer_weight(weights, "attention.wo", channels * channels);
+    auto wo = layer("attention.wo", channels * channels);
     const int stride = patches * channels;
     float* context = planes;
     float* projected = planes + stride;
@@ -206,14 +211,13 @@ void first_attention_output(const Views& weights, float* features, int patches,
     device::check(cudaGetLastError());
 }
 
-void first_ffn(const Views& weights, float* features, int patches,
-               float* planes, cudaStream_t stream) {
+void ffn(Layer layer, float* features, int patches, float* planes, cudaStream_t stream) {
     if (!features || !planes || patches < 1 || patches > 110 * 110)
         throw std::invalid_argument("invalid Nano FFN input");
-    auto scale = layer_weight(weights, "ffn_norm", channels);
-    auto gate = layer_weight(weights, "feed_forward.w1", hidden * channels);
-    auto up = layer_weight(weights, "feed_forward.w3", hidden * channels);
-    auto down = layer_weight(weights, "feed_forward.w2", channels * hidden);
+    auto scale = layer("ffn_norm", channels);
+    auto gate = layer("feed_forward.w1", hidden * channels);
+    auto up = layer("feed_forward.w3", hidden * channels);
+    auto down = layer("feed_forward.w2", channels * hidden);
     const int stride = patches * channels;
     float* product = planes + stride;
     float* projected = product + patches * hidden;
@@ -227,5 +231,31 @@ void first_ffn(const Views& weights, float* features, int patches,
     device::check(cudaGetLastError());
     residual_kernel<<<stride / 128, 128, 0, stream>>>(features, projected);
     device::check(cudaGetLastError());
+}
+} // namespace
+
+void first_attention_inputs(const Views& weights, const float* features, int rows, int columns,
+                            float* planes, cudaStream_t stream) {
+    attention_inputs({weights, 0}, features, rows, columns, planes, stream);
+}
+
+void first_attention_output(const Views& weights, float* features, int patches,
+                            float* planes, cudaStream_t stream) {
+    attention_output({weights, 0}, features, patches, planes, stream);
+}
+
+void first_ffn(const Views& weights, float* features, int patches,
+               float* planes, cudaStream_t stream) {
+    ffn({weights, 0}, features, patches, planes, stream);
+}
+
+void encoder_layer(const Views& weights, int layer, float* features, int rows, int columns,
+                   float* planes, cudaStream_t stream) {
+    if (layer < 0 || layer >= encoder_depth)
+        throw std::invalid_argument("invalid Nano vision layer");
+    const Layer current{weights, layer};
+    attention_inputs(current, features, rows, columns, planes, stream);
+    attention_output(current, features, rows * columns, planes, stream);
+    ffn(current, features, rows * columns, planes, stream);
 }
 } // namespace vision
