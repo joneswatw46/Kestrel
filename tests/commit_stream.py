@@ -29,11 +29,12 @@ POLICIES = {
     'fixed': ([0, 3, 3, 3, 3, 1], 6, [1, 5, 7, 8, 10, 12]),
     'cpu': ([0, 1, 0, 0, 0, 0, 1, 0, 0, 0], 1, [1, *range(3, 11), 12]),
 }
+ANSWER = (' '.join(map(str, GREEDY)) + '\n').encode()
 
 
 def check_delivery(policy, stream, rc, output, stderr):
     """Require two complete answers and unambiguous, LF-terminated reports."""
-    line = (' '.join(map(str, GREEDY)) + '\n').encode()
+    line = ANSWER
     expected = line * 2
     if rc or output != expected:
         # Count only the matching, delimited prefix. A final digit at EOF
@@ -66,14 +67,18 @@ def check_delivery(policy, stream, rc, output, stderr):
     return rows
 
 
-def pair_timings(policy, rows):
-    """Preserve validated counters in request order, including the reset."""
-    fields = ['decode_ns', 'decision_ns']
+def timing_fields(policy):
     # The ordinary paths have no live draft. Absence is distinct from
     # a measured zero and the old reports cannot supply missing counters.
+    fields = ('decode_ns', 'decision_ns')
     if policy in ('fixed', 'cpu'):
-        fields.extend(('draft_ns', 'verify_ns'))
-    return {key: [int(row[key]) for row in rows] for key in fields}
+        fields += ('draft_ns', 'verify_ns')
+    return fields
+
+
+def pair_timings(policy, rows):
+    """Preserve validated counters in request order, including the reset."""
+    return {key: [int(row[key]) for row in rows] for key in timing_fields(policy)}
 
 
 def check_intervals(decode_ns, received, commits):
@@ -88,6 +93,58 @@ def check_intervals(decode_ns, received, commits):
         bounds = [received[0], received[len(GREEDY)] - decode_ns[0]]
     for i, cost in enumerate(decode_ns):
         assert 0 <= cost <= bounds[i], dict(request=i, decode_ns=cost, bound_ns=bounds[i])
+
+
+def check_events(policy, stream, elapsed, events, commits, decode_ns):
+    """Replay pipe reads against the exact two answers, including split IDs."""
+    expected = ANSWER * 2
+    stamps = []
+    for stamp, size, count in events:
+        assert all(type(v) is int for v in (stamp, size, count))
+        assert (stamps[-1] if stamps else 0) <= stamp <= elapsed and size > 0
+        chunk = expected[len(stamps):len(stamps) + size]
+        assert len(chunk) == size and chunk.count(b' ') + chunk.count(b'\n') == count
+        stamps.extend([stamp] * size)
+    assert len(stamps) == len(expected)
+    # A delimiter completes an ID. Its first digit is already observable
+    # even when the reader receives that delimiter in a later read.
+    first = [stamps[0]] + [stamps[i + 1] for i, b in enumerate(expected[:-1]) if b in b' \n']
+    if stream:
+        ends = [base + n for base in (0, len(GREEDY)) for n in POLICIES[policy][2]]
+        assert [end for end, _ in commits] == ends
+        begin = previous = 0
+        for end, stamp in commits:
+            assert type(end) is int and type(stamp) is int
+            assert previous < stamp <= first[begin], (begin, stamp, first[begin])
+            begin, previous = end, stamp
+    else:
+        assert not commits
+    check_intervals(decode_ns, first, commits)
+
+
+def check_pairs(records):
+    """Require the full interleaved panel before comparing paired costs."""
+    assert len(records) == 18, len(records)
+    previous_end = 0
+    for index, row in enumerate(records):
+        rotation, slot = divmod(index, 6)
+        policy = ('off', 'fixed', 'cpu')[(rotation + slot // 2) % 3]
+        stream = bool((rotation + slot // 2 + slot % 2) % 2)
+        assert type(row['rotation']) is int and row['rotation'] == rotation + 1, index
+        assert row['policy'] == policy and row['stream'] is stream, index
+        start, elapsed = row['start_ns'], row['elapsed_ns']
+        assert type(start) is int and type(elapsed) is int and start >= previous_end and elapsed > 0
+        previous_end = start + elapsed
+        fields = timing_fields(policy)
+        if policy == 'off':
+            assert 'draft_ns' not in row and 'verify_ns' not in row
+        for field in fields:
+            values = row.get(field)
+            assert isinstance(values, list) and len(values) == 2, (index, field)
+            assert all(type(n) is int and n >= 0 for n in values), (index, field)
+        for i in range(2):
+            assert sum(row[key][i] for key in fields[1:]) <= row['decode_ns'][i], (index, i)
+        check_events(policy, stream, elapsed, row['events'], row['commits'], row['decode_ns'])
 
 
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):
@@ -132,7 +189,7 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
     if policy != 'answer':
         args = [exe, '--image-policy', '12', checkpoint, policy, '3', 'live']
     drain()
-    events, received = [], []
+    events = []
     output = b''
     with tempfile.TemporaryFile() as err:
         start = monotonic_ns()
@@ -144,7 +201,6 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
                 # until its space/newline arrives. Keep coalesced reads intact.
                 count = data.count(b' ') + data.count(b'\n')
                 events.append([stamp, len(data), count])
-                received.extend([stamp] * count)
                 output += data
             rc = child.wait()
             elapsed = monotonic_ns() - start
@@ -183,7 +239,7 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         print('CPU_TRACE_CHECKED rows', sizes, flush=True)
     commits = []
     for i, (row, observed) in enumerate(zip(rows, paths)):
-        depths, accepted, ends = POLICIES[policy]
+        depths, accepted, _ = POLICIES[policy]
         # Adaptive decisions depend on elapsed time. Preserve both reports
         # on failure, including which side of the reset diverged.
         assert observed == depths, dict(request=i, stream=stream, expected=depths,
@@ -193,18 +249,10 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
             # On this Linux build steady_clock and CLOCK_MONOTONIC share an
             # epoch. Reject samples that don't satisfy the causal bounds.
             pairs = [tuple(map(int, p.split(':'))) for p in row['commits'].rstrip(',').split(',')]
-            assert [end for end, _ in pairs] == ends, pairs
-            last = commits[-1][1] if commits else 0
-            begin = 12 * i
-            for end, stamp in pairs:
-                offset = stamp - start
-                assert last < offset <= received[begin] <= elapsed, (pairs, received)
-                begin = 12 * i + end
-                commits.append([begin, offset])
-                last = offset
+            commits.extend([len(GREEDY) * i + end, stamp - start] for end, stamp in pairs)
     timings = pair_timings(policy, rows)
     if rows:
-        check_intervals(timings['decode_ns'], received, commits)
+        check_events(policy, stream, elapsed, events, commits, timings['decode_ns'])
     if trace:
         rows_per_answer, expected = TRACES['answer' if policy == 'off' else policy]
         size = rows_per_answer * ROW_BYTES
@@ -231,12 +279,16 @@ def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
     for policy in ['answer', *policies]:
         run(exe, checkpoint, prompt, policy, policy != 'answer', tmp / 'trace',
             cpu_trace=cpu_trace and policy == 'cpu', reference=reference)
+    records = []
     for shift in range(3):
         for j, policy in enumerate(policies[shift:] + policies[:shift]):
             first = bool((shift + j) % 2)
             for stream in (first, not first):
                 row = run(exe, checkpoint, prompt, policy, stream)
-                print('PAIR', json.dumps(dict(rotation=shift + 1, **row)), flush=True)
+                record = json.dumps(dict(rotation=shift + 1, **row))
+                print('PAIR', record, flush=True)
+                records.append(json.loads(record))
+    check_pairs(records)
 
 
 if __name__ == '__main__':

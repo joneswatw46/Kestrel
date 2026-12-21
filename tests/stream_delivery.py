@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 
-from commit_stream import check_delivery, check_intervals, pair_timings
+from commit_stream import ANSWER, POLICIES, check_delivery, check_intervals, check_pairs, pair_timings
 from recursive_paths import GREEDY, WINDOWS, decode_costs
 
 
@@ -48,6 +48,52 @@ def timing():
         raise AssertionError(('missed cost', row))
 
 
+def paired_panel():
+    # A single read can contain both answers, with no observable reset gap.
+    records = []
+    for rotation, order in enumerate(('off fixed cpu', 'fixed cpu off', 'cpu off fixed'), 1):
+        first_modes = (True, False, True) if rotation == 2 else (False, True, False)
+        for policy, first in zip(order.split(), first_modes):
+            for stream in (first, not first):
+                ends = POLICIES[policy][2]
+                commits = [[base + end, 10 * (base + end)] for base in (0, 12) for end in ends]
+                row = dict(rotation=rotation, policy=policy, stream=stream,
+                           start_ns=300 * len(records), elapsed_ns=300,
+                           decode_ns=[90, 100], decision_ns=[0, 0],
+                           events=[[250, 2 * len(ANSWER), 24]], commits=commits if stream else [])
+                if policy != 'off':
+                    row.update(draft_ns=[10, 50], verify_ns=[80, 50])
+                records.append(row)
+    check_pairs(records)
+
+    def reject(rows):
+        try:
+            check_pairs(rows)
+        except AssertionError:
+            return
+        raise AssertionError('accepted corrupt paired panel')
+
+    reject(records[:-1])
+    reject(records[:1] + records)
+    reject(records[1::-1] + records[2:])
+    reject([records[0], dict(records[1], start_ns=299), *records[2:]])
+    reject([*records[:2], dict(records[2], verify_ns=[80, 51]), *records[3:]])
+    reject([*records[:2], dict(records[2], draft_ns=[10]), *records[3:]])
+
+    # Split the first digit from its delimiter on either side of reset.
+    for base in (0, 12):
+        size = len(ANSWER) if base else 0
+        prefix = [[120, size, base]] if base else []
+        for delta in (0, -1):
+            events = prefix + [[10 * (base + 1) + delta, 1, 0],
+                               [250, 2 * len(ANSWER) - size - 1, 24 - base]]
+            rows = [records[0], dict(records[1], events=events), *records[2:]]
+            if delta:
+                reject(rows)
+            else:
+                check_pairs(rows)
+
+
 def offline(exe):
     inputs = [GREEDY, *WINDOWS, [100] * 4, [94] * 4]
     panel = ''.join(' '.join(map(str, row)) + '\n' for row in inputs)
@@ -57,8 +103,8 @@ def offline(exe):
     rows = check_delivery('cpu', True, result.returncode, output, log)
     assert len(rows) == 2 and all('cpu_rounds' in row for row in rows)
     saved = json.loads(json.dumps(pair_timings('cpu', rows)))
+    fields = ('draft_ns', 'verify_ns', 'decision_ns', 'decode_ns')
     for i, row in enumerate(rows):
-        fields = ('draft_ns', 'verify_ns', 'decision_ns', 'decode_ns')
         assert tuple(saved[key][i] for key in fields) == decode_costs(row)
     assert check_delivery('answer', False, 0, output, b'') == []
 
@@ -105,4 +151,5 @@ if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('assertions are required')
     timing()
+    paired_panel()
     offline(sys.argv[1])
