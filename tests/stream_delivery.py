@@ -166,6 +166,21 @@ def paired_panel():
             bad = dict(records[index], decision_ns=decision, decode_ns=[91, 101])
             reject([*records[:index], bad, *records[index + 1:]])
 
+    # All three policies end at IDs 10 and 12. Delay just the penultimate
+    # group of answer two to make the two lower bounds distinct. Keep
+    # components below even the invalid duration to isolate this check.
+    for index, row in enumerate(records):
+        if not row['stream']:
+            continue
+        commits = [[end, stamp + (10 if end == 22 else 0)] for end, stamp in row['commits']]
+        exact = dict(row, commits=commits)
+        if row['policy'] != 'off':
+            exact.update(draft_ns=[10, 10], verify_ns=[60, 60])
+        check_pairs([*records[:index], exact, *records[index + 1:]])
+        for costs in ([89, 100], [90, 99]):
+            bad = dict(exact, decode_ns=costs)
+            reject([*records[:index], bad, *records[index + 1:]])
+
     # Split the first digit from its delimiter on either side of reset.
     for base in (0, 12):
         size = len(ANSWER) if base else 0

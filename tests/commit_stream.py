@@ -83,17 +83,26 @@ def pair_timings(policy, rows):
 
 
 def check_intervals(decode_ns, received, commits):
-    """Bound decoding by the final publish, never by the gap between reads."""
+    """Bound each decode by its own publications, never by gaps between reads."""
+    minimum = [0, 0]
     if commits:
         ends = [stamp for end, stamp in commits if end % len(GREEDY) == 0]
         assert len(ends) == 2, commits
         bounds = [ends[0], ends[1] - ends[0]]
+        # replay_policy measures elapsed before publish(true). Only the
+        # earlier groups are guaranteed to fall inside the timed interval.
+        for i in range(2):
+            inside = [stamp for end, stamp in commits
+                      if i * len(GREEDY) < end < (i + 1) * len(GREEDY)]
+            if inside:
+                minimum[i] = inside[-1] - inside[0]
     else:
         # Both lines may arrive together. The first read is not a lower
         # bound on when the second request started. Charge only known work.
         bounds = [received[0], received[len(GREEDY)] - decode_ns[0]]
     for i, cost in enumerate(decode_ns):
-        assert 0 <= cost <= bounds[i], dict(request=i, decode_ns=cost, bound_ns=bounds[i])
+        assert minimum[i] <= cost <= bounds[i], dict(request=i, decode_ns=cost,
+                                                     minimum_ns=minimum[i], bound_ns=bounds[i])
 
 
 def check_events(policy, stream, elapsed, events, commits, decode_ns):
