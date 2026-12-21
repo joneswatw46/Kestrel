@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T01:27:34+00:00",
-    "checked_revision": 680,
+    "checked_at": "2026-12-21T01:54:23+00:00",
+    "checked_revision": 693,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1049,6 +1049,26 @@
       "summary": "雙圖 112 位置、72 階段、29,360,128 個 logits 和重置通過。輸出 ID 相同但換序後末端分數差 1.9873245。AC-017 尚缺同 ID 換圖、分塊、跨輪跨槽及 MTP。",
       "title": "TASK-009 正反雙圖接入文字三路殘差與生成",
       "updated_revision": 677
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 684,
+      "id": "EVD-067",
+      "method": "basalt-vswmj9mn 0/1，tests/vision_prefill.py --single，核實 101 份輸入、五類證據與交接。",
+      "status": "failed",
+      "summary": "1×1 單格路徑預期更換 erf 會改變最終 BF16 輸出，反例觸發斷言。未執行單圖 prefill，原雙圖 112 和文字 24、96 位置重播通過。",
+      "title": "TASK-009 單格圖片的 GELU 反例",
+      "updated_revision": 687
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 690,
+      "id": "EVD-068",
+      "method": "basalt-xrql9kas 及 basalt-zic0xbpi 均 0/0，單圖全詞表 10,485,760 值最大差 8.98348461e-7。核實收據、五類證據及交接，原文字 96 位置全符。",
+      "status": "not_run",
+      "summary": "兩次完整提示相同，位置 14 的 ID 10 首次改變，換圖末端 logits 差 2.1037655。40 位置、72 階段與重置全過。1×1 的 erf 差異在 BF16 歸零，28×28 保留 3 值。跨分塊、跨輪、跨槽及 MTP 待驗。",
+      "title": "TASK-009 相同提示 ID 換圖與 BF16 反例",
+      "updated_revision": 690
     }
   ],
   "findings": [],
@@ -7775,6 +7795,137 @@
       "operation": "activity.update",
       "revision": 680,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:28:21+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 681,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:30:50+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 682,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:43:43+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 683,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:43:44+00:00",
+      "changed_ids": [
+        "EVD-067"
+      ],
+      "operation": "evidence.add",
+      "revision": 684,
+      "summary": "新增 EVD-067 TASK-009 單格圖片的 GELU 反例"
+    },
+    {
+      "at": "2026-12-21T01:43:44+00:00",
+      "changed_ids": [
+        "EVD-067",
+        "LINK-219",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 685,
+      "summary": "新增 produced_by：TASK-009 → EVD-067"
+    },
+    {
+      "at": "2026-12-21T01:43:44+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-067",
+        "LINK-220"
+      ],
+      "operation": "link.add",
+      "revision": 686,
+      "summary": "新增 validates：AC-017 → EVD-067"
+    },
+    {
+      "at": "2026-12-21T01:43:44+00:00",
+      "changed_ids": [
+        "EVD-067"
+      ],
+      "operation": "evidence.status",
+      "revision": 687,
+      "summary": "EVD-067：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T01:45:32+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 688,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:51:45+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 689,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:54:22+00:00",
+      "changed_ids": [
+        "EVD-068"
+      ],
+      "operation": "evidence.add",
+      "revision": 690,
+      "summary": "新增 EVD-068 TASK-009 相同提示 ID 換圖與 BF16 反例"
+    },
+    {
+      "at": "2026-12-21T01:54:23+00:00",
+      "changed_ids": [
+        "EVD-068",
+        "LINK-221",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 691,
+      "summary": "新增 produced_by：TASK-009 → EVD-068"
+    },
+    {
+      "at": "2026-12-21T01:54:23+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-068",
+        "LINK-222"
+      ],
+      "operation": "link.add",
+      "revision": 692,
+      "summary": "新增 validates：AC-017 → EVD-068"
+    },
+    {
+      "at": "2026-12-21T01:54:23+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 693,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -9739,6 +9890,42 @@
       "to": "EVD-066",
       "type": "validates",
       "updated_revision": 679
+    },
+    {
+      "created_revision": 685,
+      "from": "TASK-009",
+      "id": "LINK-219",
+      "label": "",
+      "to": "EVD-067",
+      "type": "produced_by",
+      "updated_revision": 685
+    },
+    {
+      "created_revision": 686,
+      "from": "AC-017",
+      "id": "LINK-220",
+      "label": "",
+      "to": "EVD-067",
+      "type": "validates",
+      "updated_revision": 686
+    },
+    {
+      "created_revision": 691,
+      "from": "TASK-009",
+      "id": "LINK-221",
+      "label": "",
+      "to": "EVD-068",
+      "type": "produced_by",
+      "updated_revision": 691
+    },
+    {
+      "created_revision": 692,
+      "from": "AC-017",
+      "id": "LINK-222",
+      "label": "",
+      "to": "EVD-068",
+      "type": "validates",
+      "updated_revision": 692
     }
   ],
   "phase": "implementation_validation",
@@ -9874,7 +10061,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 680,
+  "revision": 693,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -9886,9 +10073,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "running",
-        "summary": "雙圖重置驗證已通過，合併後接固定控制序列、單圖內容改變，逐位置重算。",
-        "updated_at": "2026-12-21T01:27:34+00:00",
-        "updated_revision": 680
+        "summary": "單圖同 ID 換圖反例完成，接續雙圖提示分塊邊界與位置游標反例。",
+        "updated_at": "2026-12-21T01:54:23+00:00",
+        "updated_revision": 693
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -10210,6 +10397,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T01:27:34+00:00",
+  "updated_at": "2026-12-21T01:54:23+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
