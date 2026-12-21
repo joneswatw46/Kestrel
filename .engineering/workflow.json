@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T06:25:33+00:00",
-    "checked_revision": 760,
+    "checked_at": "2026-12-21T06:30:54+00:00",
+    "checked_revision": 765,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1189,6 +1189,16 @@
       "summary": "MTP 深度 3、權重一層，草稿 fp8_kv_cache 關閉。2081 份張量、1032 組配對，原生抽讀 10 份 46804992 bytes 與原始檔逐位一致。錯層數、主幹 KV、同形錯接、轉置及漏尺度 5 個反例全拒絕。主幹 58436 項 4 個反例及 CTest 6/6 通過。未執行草稿，整體 AC-017 仍待驗。",
       "title": "TASK-009 MTP 層數、獨立 KV 格式及原生權重對照",
       "updated_revision": 757
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 762,
+      "id": "EVD-081",
+      "method": "SM120 basalt-n_kotqi1 0/0。tests/mtp_input.py 對照 EVD-079 完整前綴、FP64 查表與 SM120 FP8 投影。108 份輸入、官方七檔、19 份實機證據及交接核實。報告 SHA-256 e3e3de3ccf10c52e5e2edc72b29851139cafb83286d4e27467c06547389959ab。",
+      "status": "not_run",
+      "summary": "兩條 23 位置前綴與先前 72 階段及全詞表追蹤逐位相同。10 個位置 30720 值最大差 7.36117363e-6，重播逐位相符。詞元錯位、半部互換、同形 norm 錯接、主幹讀出前後差異各 10/10。相同 ID 34 換圖首列差 2.494646。文字 24、無圖拒絕 6/6 與 CTest 9/9 通過。輸入契約仍是假設，未驗 MTP attention、生成、拒絕、跨槽。",
+      "title": "TASK-009 既有兩條完整追蹤的 MTP 融合投影對照",
+      "updated_revision": 762
     }
   ],
   "findings": [],
@@ -8727,6 +8737,57 @@
       "operation": "activity.update",
       "revision": 760,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:26:48+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 761,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:30:53+00:00",
+      "changed_ids": [
+        "EVD-081"
+      ],
+      "operation": "evidence.add",
+      "revision": 762,
+      "summary": "新增 EVD-081 TASK-009 既有兩條完整追蹤的 MTP 融合投影對照"
+    },
+    {
+      "at": "2026-12-21T06:30:53+00:00",
+      "changed_ids": [
+        "EVD-081",
+        "LINK-247",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 763,
+      "summary": "新增 produced_by：TASK-009 → EVD-081"
+    },
+    {
+      "at": "2026-12-21T06:30:53+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-081",
+        "LINK-248"
+      ],
+      "operation": "link.add",
+      "revision": 764,
+      "summary": "新增 validates：AC-017 → EVD-081"
+    },
+    {
+      "at": "2026-12-21T06:30:54+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 765,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -10943,6 +11004,24 @@
       "to": "EVD-080",
       "type": "validates",
       "updated_revision": 759
+    },
+    {
+      "created_revision": 763,
+      "from": "TASK-009",
+      "id": "LINK-247",
+      "label": "",
+      "to": "EVD-081",
+      "type": "produced_by",
+      "updated_revision": 763
+    },
+    {
+      "created_revision": 764,
+      "from": "AC-017",
+      "id": "LINK-248",
+      "label": "",
+      "to": "EVD-081",
+      "type": "validates",
+      "updated_revision": 764
     }
   ],
   "phase": "implementation_validation",
@@ -11078,7 +11157,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 760,
+  "revision": 765,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11089,10 +11168,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "TASK-009 EVD-080 原生讀取完成。接續 MTP 融合輸入的逐列對照，區分下一詞與當前詞、最終正規化前後及錯接的兩組同形權重。",
-        "updated_at": "2026-12-21T06:25:33+00:00",
-        "updated_revision": 760
+        "state": "waiting",
+        "summary": "TASK-009 EVD-081 融合輸入對照已完成。下一輪沿用兩條已驗前綴，區分 MTP K/V 同形誤接及索引器，驗投影與因果歷史。官方草稿等價、拒絕回復與跨槽多輪待驗。",
+        "updated_at": "2026-12-21T06:30:54+00:00",
+        "updated_revision": 765
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11414,6 +11493,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T06:25:33+00:00",
+  "updated_at": "2026-12-21T06:30:54+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
