@@ -35,7 +35,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 - [生成期間開檔額度不足](docs/text-fd.md)記錄 EMFILE 反例與 `--step` 的 `resume` 控制方式，區分單筆失敗和整個程序退出。
 - [Tekken v15 分詞與單輪對話](docs/text-chat.md)以官方 tokenizer 核對 UTF-8 切分、合併順位和預設設定，從文字輸入接到 SM120 固定長度生成。
 - [無圖文字基線](docs/text-baseline.md)量測含分詞及模板的冷暖首個 ID、主機記憶體與顯存，另核對視覺張量定位和對話取消後的完整重播。
-- [P0 Vision 圖文資料流與顯存預算](docs/vision.md)已核對選用的有界 RGB8／RGBA8 PNG 解碼、像素、單輪圖文模板、逐圖 patch 座標和佔位。尚未接入圖文推論。
+- [P0 Vision 圖文資料流與顯存預算](docs/vision.md)已核對有界 RGB8／RGBA8 PNG 解碼、像素、單輪圖文模板、逐圖 patch 座標和佔位。[單輪圖文 prefill](docs/vision.md#task-009-單輪圖文-prefill) 可在 SM120 以 `--image-chat` 產生固定長度的 ID。
 - [動態視覺權重](docs/vision.md#3-dynamic-vision)已在 SM120 載入與消費測試中核對整組回讀、兩路共用、取消排空和文字生成中的預算拒絕與重載。MTP 尚未執行。
 - [現有引擎證據與專案缺口](docs/gap-study.md)
 - [P0 優先驗證計畫](docs/validation-plan.md)
@@ -60,4 +60,4 @@ CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原
 
 [文字逐層驗證](docs/text-prefix.md)可透過固定 token 在 SM120 上核對前五個子層的 embedding、三路殘差、DeltaProduct 和 dense FFN，並分別驗證第 5 層的短上下文 attention、MoE 路由及[所選 MXFP4 專家運算](docs/moe-routed.md)。[第 5 層整合](docs/moe-block.md)另驗共享專家及兩分支殘差寫回的 BF16／FP32 參考路徑；全模型、官方 FP8 算術及端到端生成仍待驗證。
 
-Vision 列入 P0 第一批 Nano 95B。單路短文字、主機端前處理與動態視覺權重已有實測。[原生 CUDA Vision Encoder](docs/vision.md#task-008-逐圖核對-30-層-vision-encoder) 已在 SM120 逐圖核對 30 層輸出，包含 1540×1540 最大圖、圖序交換與單圖重播。這條數值對照路徑輸出每個 patch 的 2048 維特徵。圖文投影與共用 prefill 尚待整合。單圖、多圖、多輪、連續多圖工具呼叫 24/24、圖文混載後的文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。
+Vision 列入 P0 第一批 Nano 95B。單路短文字、主機端前處理與動態視覺權重已有實測。[原生 CUDA Vision Encoder](docs/vision.md#task-008-逐圖核對-30-層-vision-encoder) 已在 SM120 逐圖核對 30 層輸出，包含 1540×1540 最大圖、圖序交換與單圖重播。短序列測試已將 2×2 patch 合併、3072 維投影接入文字 prefill，雙圖換序共 112 個位置的 72 階段、全詞表與重置通過。單圖和多圖問答、多輪、連續多圖工具呼叫 24/24、圖文混載後的文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。

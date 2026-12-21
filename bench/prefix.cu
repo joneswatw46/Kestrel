@@ -5,6 +5,10 @@
 #include "plan.hpp"
 #include "startup.hpp"
 #include "round.cuh"
+#include "image_prompt.hpp"
+#ifdef KESTREL_IMAGE_CHAT
+#include "vision_prefill.hpp"
+#endif
 #ifdef KESTREL_TEKKEN
 #include "tekken.hpp"
 #endif
@@ -39,6 +43,12 @@ struct Values : Buffer {
     T* data() { return reinterpret_cast<T*>(ptr); }
 };
 using Floats = Values<float>;
+
+template<class T>
+__global__ void embed_image(const float* row, T* residual) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    residual[i] = row[i % width];
+}
 
 // Only the trace crosses this FP32 boundary. It never feeds a later stage.
 template<class T>
@@ -623,7 +633,7 @@ int parse(std::string_view s) {
 
 // Existing modes keep their FP32 buffers and their original accumulator choices.
 template<class T>
-void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {}) {
+void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool through = mode == "--through-stage";
     const bool stepped = mode == "--step";
@@ -659,15 +669,14 @@ void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {
         throw std::invalid_argument("expected a stage from 14 to 71");
     std::vector<int> tokens;
     int length = 0, capacity = 1;
-    for (int i = root + 1; i < argc; ++i) {
-        if (!prompts.empty()) {
-            const auto& row = prompts.at(i - root - 1);
-            if (row.size() > top_k) throw std::invalid_argument("chat exceeds attention capacity");
-            if (!tokens.empty()) tokens.push_back(-1);
-            tokens.insert(tokens.end(), row.begin(), row.end());
-            capacity = std::max(capacity, static_cast<int>(row.size()));
-            continue;
-        }
+    for (const auto& prompt : prompts) {
+        const auto& row = prompt.tokens;
+        if (row.empty() || row.size() > top_k) throw std::invalid_argument("invalid chat length");
+        if (!tokens.empty()) tokens.push_back(-1);
+        tokens.insert(tokens.end(), row.begin(), row.end());
+        capacity = std::max(capacity, static_cast<int>(row.size()));
+    }
+    for (int i = root + 1; prompts.empty() && i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "reset") {
             if (tokens.empty() || tokens.back() < 0 || i == argc - 1)
@@ -758,8 +767,11 @@ void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {
     };
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    auto advance = [&](int token) {
-        embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
+    auto advance = [&](int token, const float* image) {
+        if (image)
+            embed_image<<<streams * width / 128, 128>>>(image, s.residual.data());
+        else
+            embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
         check(cudaGetLastError());
         if (!router || with_block) s.trace();
         for (int i = 0; i < depth; ++i) {
@@ -788,7 +800,7 @@ void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {
     };
     // Only the stepped caller can acknowledge a failed request before the next
     // prompt. Other modes and the last request keep their fatal error contract.
-    auto advance_request = [&](int token, size_t& i) {
+    auto advance_request = [&](int token, size_t& i, const float* image = nullptr) {
         const auto start = step_trace.is_open() ? step_trace.tellp() : std::streampos(0);
         try {
             // The driver may itself need a descriptor before the first expert
@@ -802,7 +814,7 @@ void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {
                 if (::close(fd) < 0)
                     throw std::runtime_error("cannot release step descriptor");
             }
-            advance(token);
+            advance(token, image);
             return true;
         } catch (const std::system_error& error) {
             if (!stepped || error.code() != std::errc::too_many_files_open) throw;
@@ -821,12 +833,27 @@ void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {
             return false;
         }
     };
+#ifdef KESTREL_IMAGE_CHAT
+    std::optional<bench::ImageRows> images;
+    size_t request = 0, begin = 0;
+#endif
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i] == -1) {
             if (!stepped) s.reset(); // --step resets before acknowledging each request.
+#ifdef KESTREL_IMAGE_CHAT
+            images.reset();
+            ++request;
+            begin = i + 1;
+#endif
             continue;
         }
-        if (!advance_request(tokens[i], i)) continue;
+        const float* image = nullptr;
+#ifdef KESTREL_IMAGE_CHAT
+        if (i == begin && !prompts.empty() && !prompts.at(request).images.empty())
+            images.emplace(cp, prompts[request]);
+        if (images) image = images->at(i - begin);
+#endif
+        if (!advance_request(tokens[i], i, image)) continue;
         if (!readout) continue;
         if (!greedy) {
             readout->next(s);
@@ -864,6 +891,14 @@ void run(int argc, char** argv, const std::vector<std::vector<int>>& prompts = {
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+#ifdef KESTREL_IMAGE_CHAT
+    if (mode == "--image-chat") {
+        if (argc < 5)
+            throw std::invalid_argument("usage: kestrel-prefix --image-chat N CHECKPOINT png:PATH [text:TEXT|png:PATH|reset ...]");
+        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(4), top_k));
+        return 0;
+    }
+#endif
 #ifdef KESTREL_TEKKEN
     if (mode == "--chat" || mode == "--encode" || mode == "--encode-chat") {
         const int root = mode == "--chat" ? 3 : 2;
@@ -872,7 +907,9 @@ int main(int argc, char** argv) try {
         auto prompts = bench::encode_prompts(argv[root], std::span(argv, argc).subspan(root + 1),
                                              mode != "--encode");
         if (mode == "--chat") {
-            run<double>(argc, argv, prompts);
+            std::vector<bench::ImagePrompt> requests;
+            for (auto& row : prompts) requests.push_back({std::move(row), {}});
+            run<double>(argc, argv, requests);
             return 0;
         }
         for (const auto& row : prompts) {

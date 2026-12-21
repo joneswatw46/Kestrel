@@ -1,0 +1,107 @@
+"""Pinned single-turn multimodal prompts, full CPU replay and reset."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import numpy as np
+from PIL import Image
+from mistral_common.protocol.instruct.chunk import ImageChunk, TextChunk
+from mistral_common.protocol.instruct.messages import UserMessage
+from mistral_common.protocol.instruct.request import ChatCompletionRequest
+
+from hybrid_forward import compare_prefix
+from hybrid_map import stages
+from image_layout import pinned_processor
+from prefix import unpack
+from text_logits import compare_readout, output_weights
+from text_recovery import drain
+from vision_patch import rgb
+from vision_project import ENCODED, audit as project, digest
+
+
+def audit(exe, pixels, root, tmp):
+    processor = pinned_processor(root)
+    paths = {}
+    for size in ENCODED:
+        path = tmp / f'{size[0]}.png'
+        Image.frombytes('RGB', size, rgb(*size)).save(path)
+        paths[size] = path
+
+    good = 'png:' + str(next(iter(paths.values())))
+    failures = [['text:missing'], ['png:' + str(tmp / 'missing')], ['reset', good],
+                [good, 'reset'], [good, 'reset', 'text:missing'], [good] * 9, ['invalid']]
+    for parts in failures:
+        bad = subprocess.run([exe, '--image-chat', '2', root, *parts], capture_output=True)
+        assert bad.returncode == 1 and not bad.stdout, parts
+    bad = subprocess.run([exe, '--image-chat', '2048', root, good], capture_output=True)
+    assert bad.returncode == 1 and not bad.stdout and b'capacity' in bad.stderr
+    print('PASS image admission failures=8')
+
+    projections = project(pixels, root)
+    prompts, mappings, command = [], [], []
+    for order in (tuple(paths), tuple(reversed(paths))):
+        chunks = [ImageChunk(image=paths[key].read_bytes()) for key in order]
+        chunks.append(TextChunk(text='aab'))
+        ref = processor.encode_chat_completion(
+            ChatCompletionRequest(messages=[UserMessage(content=chunks)]))
+        ids = list(ref.tokens)
+        slots = [i for i, token in enumerate(ids) if token == 10]
+        assert len(slots) == 30 and ids.count(12) == 6 and ids.count(13) == 2
+        vectors = np.concatenate([projections[key] for key in order])
+        assert vectors.shape == (len(slots), 3072)
+        mappings.append(dict(zip(slots, vectors)))
+        prompts.append(ids)
+        if command:
+            command.append('reset')
+        command.extend('png:' + str(paths[key]) for key in order)
+        command.append('text:aab')
+    assert len(prompts[0]) == len(prompts[1])
+    trace_path = tmp / 'trace'
+    drain()
+    output = subprocess.check_output(
+        [exe, '--image-chat', '2', root, *command, 'reset', *command],
+        env=dict(os.environ, KESTREL_STEP_TRACE=str(trace_path)), text=True)
+    drain()
+    ids = [list(map(int, line.split())) for line in output.splitlines()]
+    assert len(ids) == 4 and ids[:2] == ids[2:] and all(len(row) == 2 for row in ids)
+    histories = [prompt + [row[0]] for prompt, row in zip(prompts, ids[:2])]
+    length = len(histories[0])
+    positions = 2 * length
+    rows = np.memmap(trace_path, '<f4', 'r').reshape(2, positions, 248 * 3072 + 262144)
+    assert np.isfinite(rows).all()
+    assert np.array_equal(rows[0].view('<u4'), rows[1].view('<u4'))
+    print('PASS reset positions', positions, 'ids', ids[:2], 'trace', digest(rows[0]), flush=True)
+    trace = rows[0, :, :247*3072].reshape(positions, 247, 3072)
+    weights = output_weights(root)
+    for j, prompt in enumerate(prompts):
+        for pos, token in enumerate(prompt):
+            row = (mappings[j][pos] if token == 10
+                   else unpack(weights['tok_embeddings.weight'][token]))
+            np.testing.assert_array_equal(trace[j*length+pos, :3], np.tile(row, (3, 1)))
+    swapped = np.stack(list(mappings[0].values())) != np.stack(list(mappings[1].values()))
+    assert np.all(np.any(swapped, axis=1))
+    delta = np.abs(rows[0, length-2, -262144:] - rows[0, -2, -262144:])
+    assert delta.max() > 2e-4
+    print('PASS placeholders=60 controls=16 swapped_values', swapped.sum(),
+          'last_prompt_logit_delta', delta.max(), flush=True)
+    params = json.loads((root / 'params.json').read_text())
+    eps = params['norm_eps']
+    plan = stages(params['hybrid_layer_pattern'])
+    assert eps == 1e-5 and len(plan) == 72
+    states = compare_prefix(root, plan, trace, histories, eps, image_rows=mappings)
+    best = compare_readout(rows[0], weights, states, eps)
+    np.testing.assert_array_equal(best.reshape(2, length)[:, -2:], ids[:2])
+    print('PASS image chat greedy', ids[:2], 'stages=72 reset=bitwise')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('exe')
+    parser.add_argument('pixels')
+    parser.add_argument('checkpoint', type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        audit(args.exe, args.pixels, args.checkpoint, Path(tmp))

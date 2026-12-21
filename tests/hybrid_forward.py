@@ -105,13 +105,16 @@ def suffix(root, plan, trace, states, starts, eps=1e-6):
     return states
 
 
-def compare_prefix(root, plan, trace, sequences, eps):
+def compare_prefix(root, plan, trace, sequences, eps, image_rows=None):
     run = make_replay(root, tensors(root), block12=True, eps=eps)
     states, starts = [], set()
-    for seq in sequences:
+    if image_rows is not None:
+        assert len(image_rows) == len(sequences)
+    for index, seq in enumerate(sequences):
         begin = len(states)
         starts.add(begin)
-        run(seq, trace[begin:begin+len(seq), :49], check=True, reference_out=states)
+        run(seq, trace[begin:begin+len(seq), :49], check=True, reference_out=states,
+            image_rows=None if image_rows is None else image_rows[index])
     assert len(states) == len(trace)
     return suffix(root, plan, trace, states, starts, eps)
 
