@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import tempfile
 
@@ -29,7 +30,73 @@ SINGLE = {
 }
 
 
-def audit(exe, pixels, root, tmp, single=False):
+def check_chunks(exe, root, tmp, command, ids, rows, single):
+    cuts = (14, 15, 16) if single else (15, 31, 33)
+    length = len(rows) // 2
+    assert length == (20 if single else 56)
+    assert digest(rows) == ('7744ba067516234445f5483ee31fde11ea431cbb61c16313ca2bcbe7e289d04f'
+                            if single else 'bfe6f37685902bff7fceb86be524e25ac1815da77a15daabc67e75e1211cfe3f')
+    base = [exe, '--image-chunks', '2', root]
+    for spec in ('', '0', '1,', '2,2', '3,2', '-1', '1x', str(length-1), str(length)):
+        bad = subprocess.run([*base, spec, *command], input=b'', capture_output=True)
+        assert bad.returncode == 1 and not bad.stdout, spec
+    spec = ','.join(map(str, cuts))
+    print('PASS invalid cuts=9', flush=True)
+    trace = tmp / 'chunks'
+    args = [*base, spec, *command, 'reset', *command]
+
+    def run(stops, traced):
+        env = os.environ.copy()
+        env.pop('KESTREL_STEP_TRACE', None)
+        if traced:
+            env['KESTREL_STEP_TRACE'] = str(trace)
+        drain()
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=env, bufsize=0) as child:
+            def receive(expected):
+                assert select.select([child.stdout], [], [], 240)[0], expected
+                got = child.stdout.readline(64)
+                assert got == (expected + '\n').encode(), (expected, got)
+
+            positions = 0
+            try:
+                for j, stop in enumerate(stops):
+                    for end in cuts:
+                        receive(f'prefilled {end}')
+                        if traced:
+                            assert trace.stat().st_size == (positions + end) * rows.strides[0]
+                        if end == stop:
+                            child.stdin.write(b'cancel\n')
+                            receive('cancelled')
+                            break
+                        child.stdin.write(b'next\n')
+                    else:
+                        assert stop == length
+                        receive(' '.join(map(str, ids[j % 2])))
+                    positions += stop
+                child.stdin.close()
+                assert child.wait(timeout=30) == 0 and not child.stdout.read()
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+        drain()
+        if traced:
+            actual = np.memmap(trace, '<u4', 'r').reshape(positions, rows.shape[1])
+            offset = 0
+            for j, stop in enumerate(stops):
+                start = (j % 2) * length
+                expected = rows[start:start+stop].view('<u4')
+                for pos in range(stop):
+                    assert np.array_equal(actual[offset+pos], expected[pos]), (j, pos)
+                offset += stop
+        print('PASS chunks', spec, 'traced', traced, 'positions', positions, 'stops', stops, flush=True)
+
+    run([length] * 4, True)
+    run([cuts[0], cuts[-1], length, length], True)
+    run([cuts[1], length, length, length], False)
+
+
+def audit(exe, pixels, root, tmp, single=False, test_chunks=False):
     processor = pinned_processor(root)
     encoded = SINGLE if single else ENCODED
     paths = {}
@@ -119,6 +186,8 @@ def audit(exe, pixels, root, tmp, single=False):
     best = compare_readout(rows[0], weights, states, eps)
     np.testing.assert_array_equal(best.reshape(2, length)[:, -2:], ids[:2])
     print('PASS image chat greedy', ids[:2], 'stages=72 reset=bitwise')
+    if test_chunks:
+        check_chunks(exe, root, tmp, command, ids, rows[0], single)
 
 
 if __name__ == '__main__':
@@ -127,6 +196,7 @@ if __name__ == '__main__':
     parser.add_argument('pixels')
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--single', action='store_true')
+    parser.add_argument('--chunks', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        audit(args.exe, args.pixels, args.checkpoint, Path(tmp), args.single)
+        audit(args.exe, args.pixels, args.checkpoint, Path(tmp), args.single, args.chunks)
