@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T22:26:05+00:00",
-    "checked_revision": 1262,
+    "checked_at": "2026-12-21T22:41:47+00:00",
+    "checked_revision": 1272,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2020,6 +2020,26 @@
       "summary": "兩輪以主機標記重播實際 rewind、propose 方法，各通過 36 組。368 部分接受後取消，369 重試，十次限額變動各定位至單次提議。只清 token 的反例兩輪都在第二答首次提議讀到舊鍵。替身未驗裝置 KV、完整分數或速度。",
       "title": "LiveDraft 取消重置後的草稿有效長度與來源記錄",
       "updated_revision": 1261
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1264,
+      "id": "EVD-141",
+      "method": "ad12f7c、24397f4，tests/recursive_paths.py、tests/speculative.cpp。收據 T37-0630-mshezuxi，475192e9、58d22e3e、08bb1a25、50c9d209。",
+      "status": "unknown",
+      "summary": "主機五組合成結尾，受控時鐘兩輪各 15/15。拒絕 EOS 並補回 3515，308→312 ns 時下輪深度 1→0。編譯故障只計觸發項，少算重播、漏送及來源深度錯配合計漏判 7/24→0/24。尚無裝置精度及效能證據。",
+      "title": "CPU 連續選深、提前 EOS 與控制器實收成本",
+      "updated_revision": 1267
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1268,
+      "id": "EVD-142",
+      "method": "24397f4、ASan／UBSan 主機替身。T37-0630-mshezuxi 內 frontier.py、initial-tag-failure.json、aab619b6。EVD-114 首敗及獨立完整前綴門檻保留。",
+      "status": "unknown",
+      "summary": "主機取出 LiveDraft 原方法，兩輪各 15 答 47 次提議。原狀態無舊標記，錯留遞迴列使 12 答在位置 6 讀到第 21 列，另有 2 答在位置 8 仍讀到同一列。首驗未料後者，保留首敗並加驗列號與標記。固定候選不可推論實機分數。",
+      "title": "連續命中後草稿快取的有效範圍",
+      "updated_revision": 1271
     }
   ],
   "findings": [],
@@ -14570,6 +14590,106 @@
       "operation": "activity.update",
       "revision": 1262,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T22:31:35+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1263,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T22:39:58+00:00",
+      "changed_ids": [
+        "EVD-141"
+      ],
+      "operation": "evidence.add",
+      "revision": 1264,
+      "summary": "新增 EVD-141 CPU 連續選深、提前 EOS 與控制器實收成本"
+    },
+    {
+      "at": "2026-12-21T22:39:58+00:00",
+      "changed_ids": [
+        "EVD-141",
+        "LINK-436",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1265,
+      "summary": "新增 produced_by：TASK-017 → EVD-141"
+    },
+    {
+      "at": "2026-12-21T22:39:58+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-141",
+        "LINK-437"
+      ],
+      "operation": "link.add",
+      "revision": 1266,
+      "summary": "新增 validates：AC-025 → EVD-141"
+    },
+    {
+      "at": "2026-12-21T22:39:58+00:00",
+      "changed_ids": [
+        "EVD-141"
+      ],
+      "operation": "evidence.status",
+      "revision": 1267,
+      "summary": "EVD-141：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T22:40:28+00:00",
+      "changed_ids": [
+        "EVD-142"
+      ],
+      "operation": "evidence.add",
+      "revision": 1268,
+      "summary": "新增 EVD-142 連續命中後草稿快取的有效範圍"
+    },
+    {
+      "at": "2026-12-21T22:40:28+00:00",
+      "changed_ids": [
+        "EVD-142",
+        "LINK-438",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1269,
+      "summary": "新增 produced_by：TASK-017 → EVD-142"
+    },
+    {
+      "at": "2026-12-21T22:40:29+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-142",
+        "LINK-439"
+      ],
+      "operation": "link.add",
+      "revision": 1270,
+      "summary": "新增 validates：AC-025 → EVD-142"
+    },
+    {
+      "at": "2026-12-21T22:40:29+00:00",
+      "changed_ids": [
+        "EVD-142"
+      ],
+      "operation": "evidence.status",
+      "revision": 1271,
+      "summary": "EVD-142：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T22:41:47+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1272,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -18487,6 +18607,42 @@
       "to": "EVD-140",
       "type": "validates",
       "updated_revision": 1260
+    },
+    {
+      "created_revision": 1265,
+      "from": "TASK-017",
+      "id": "LINK-436",
+      "label": "",
+      "to": "EVD-141",
+      "type": "produced_by",
+      "updated_revision": 1265
+    },
+    {
+      "created_revision": 1266,
+      "from": "AC-025",
+      "id": "LINK-437",
+      "label": "",
+      "to": "EVD-141",
+      "type": "validates",
+      "updated_revision": 1266
+    },
+    {
+      "created_revision": 1269,
+      "from": "TASK-017",
+      "id": "LINK-438",
+      "label": "",
+      "to": "EVD-142",
+      "type": "produced_by",
+      "updated_revision": 1269
+    },
+    {
+      "created_revision": 1270,
+      "from": "AC-025",
+      "id": "LINK-439",
+      "label": "",
+      "to": "EVD-142",
+      "type": "validates",
+      "updated_revision": 1270
     }
   ],
   "phase": "implementation_validation",
@@ -18726,7 +18882,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1262,
+  "revision": 1272,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -18738,9 +18894,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 d043ac3，EVD-139/140。主機已核對取消雙答的來源請求深度及 LiveDraft 重置。EVD-114 首敗、一般解碼與完整門檻保留。T-48 單一窗口待同版 SM120 重建、390 列、四分支、10 EOS 與 2 length switch、短答、串流及配對。先核 PR #82、原串、實際佇列。若仍無新收據，接續非錨點 CPU 自適應連續兩輪，讓第二輪草稿遇 EOS 截短，核對選深、實提、接受、提交、重置和逐輪成本，保留原 EVD-087 回歸。依 ~/Default-Workspace/task-closeout/README.md 先記基線，交付附收據。",
-        "updated_at": "2026-12-21T22:26:05+00:00",
-        "updated_revision": 1262
+        "summary": "T-37 TASK-017 24397f4，EVD-141/142 主機連續提前 EOS、控制器實收及遞迴快取來源。保留 EVD-114 首敗、一般解碼。T-48 統排重建、390 列完整前綴、四分支、10 EOS／2 length switch、短答、串流和配對。接續依 ~/Default-Workspace/task-closeout/README.md 記基線附收據，先核原串、PR #82 及實際活動。無新裝置收據時，沿用 12 ID 和 tagged LiveDraft，比對連續全中後接受前綴或首拒時中止，對照重試的來源有效長度、逐列狀態及控制器收到的成本，先驗重試不得沿用遞迴列。",
+        "updated_at": "2026-12-21T22:41:47+00:00",
+        "updated_revision": 1272
       },
       {
         "actor": "T-47",
@@ -19283,6 +19439,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T22:26:05+00:00",
+  "updated_at": "2026-12-21T22:41:47+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
