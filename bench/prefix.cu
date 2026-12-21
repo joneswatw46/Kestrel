@@ -100,16 +100,13 @@ struct Weights {
 };
 
 template<class T>
-struct Router {
-    Weight reader, norm, gate;
+struct Gate {
+    Weight gate;
     Floats bias{experts};
     Values<T> logits{experts};
     Buffer result{sizeof(Routing<T>)};
 
-    explicit Router(Weights& w, int layer = 5) {
-        const auto p = "layers." + std::to_string(layer) + ".";
-        reader = w.load(p + "shortcut_moe_reader.read_logit", {streams});
-        norm = w.load(p + "shortcut_moe_pre_norm.weight", {width});
+    Gate(Weights& w, const std::string& p) {
         gate = w.load(p + "gate.weight", {experts, width});
         const std::string name = p + "router_biases";
         const auto& t = w.source.at(name);
@@ -124,8 +121,7 @@ struct Router {
     }
 
     template<class Acc = float>
-    void trace(const T* residual, T* x, double eps, bool report = true) {
-        read_mix<Acc><<<1, 128>>>(residual, reader, norm, x, eps);
+    void select(const T* x, bool report) {
         project<Acc><<<experts, 128>>>(gate, x, width, logits.data());
         check(cudaGetLastError());
         T row[experts];
@@ -147,6 +143,24 @@ struct Router {
 };
 
 template<class T>
+struct Router : Gate<T> {
+    Weight reader, norm;
+
+    explicit Router(Weights& w, int layer = 5)
+        : Gate<T>(w, "layers." + std::to_string(layer) + ".") {
+        const auto p = "layers." + std::to_string(layer) + ".";
+        reader = w.load(p + "shortcut_moe_reader.read_logit", {streams});
+        norm = w.load(p + "shortcut_moe_pre_norm.weight", {width});
+    }
+
+    template<class Acc = float>
+    void trace(const T* residual, T* x, double eps, bool report = true) {
+        read_mix<Acc><<<1, 128>>>(residual, reader, norm, x, eps);
+        this->template select<Acc>(x, report);
+    }
+};
+
+template<class T>
 struct Experts {
     bool reporting = true;
     const kestrel::Checkpoint& source;
@@ -156,7 +170,9 @@ struct Experts {
     Values<T> merged{latent}, normalized{latent}, result{width};
 
     explicit Experts(Weights& w, int layer = 5)
-        : source(w.source), prefix("layers." + std::to_string(layer) + ".") {
+        : Experts(w, "layers." + std::to_string(layer) + ".") {}
+
+    Experts(Weights& w, const std::string& p) : source(w.source), prefix(p) {
         down = w.load(prefix + "routed_expert_down_proj.weight", {latent, width});
         norm = w.load(prefix + "routed_expert_norm.weight", {latent});
         up = w.load(prefix + "routed_expert_up_proj.weight", {width, latent});
@@ -190,7 +206,7 @@ struct Experts {
     }
 
     template<class Acc = float>
-    void trace(Router<T>& router, const T* x, double eps) {
+    void trace(Gate<T>& router, const T* x, double eps) {
         project<Acc><<<latent, 128>>>(down, x, width, input.data());
         trace(input.data(), latent);
         Routing<T> pick{};
@@ -545,7 +561,50 @@ struct DraftProjection {
     }
 };
 
-void draft_attention(const std::filesystem::path& root) {
+struct DraftMoE {
+    const std::string p = "mtp_layers.0.";
+    Gate<float> gate;
+    Experts<float> routed;
+    Weight shortcut, ffn, final_norm;
+    DraftProjection up, down;
+    Floats x{width}, hidden{expert_hidden}, shared{width};
+
+    explicit DraftMoE(Weights& w)
+        : gate(w, p), routed(w, p),
+          shortcut(w.load(p + "shortcut_moe_pre_norm.weight", {width})),
+          ffn(w.load(p + "ffn_norm.weight", {width})),
+          final_norm(w.load("mtp_norm.weight", {width})),
+          up(w, p + "shared_experts.w1.weight", expert_hidden, width),
+          down(w, p + "shared_experts.w2.weight", width, expert_hidden) {
+        routed.reporting = false;
+    }
+
+    template<class Emit>
+    void step(const float* fused, float* residual, Emit emit) {
+        // Single stream: the shortcut bypasses attention, only the shared
+        // expert sees its update. WO has already been emitted.
+        draft_norm<<<1, 128>>>(fused, shortcut, x.data());
+        gate.select<double>(x.data(), true);
+        routed.trace<double>(gate, x.data(), 1e-5);
+        emit(routed.result.data(), width);
+        add_routed<<<width / 128, 128>>>(residual, fused);
+        draft_norm<<<1, 128>>>(residual, ffn, x.data());
+        dynamic_round<<<1, 128>>>(x.data(), nullptr, x.data(), width / 32);
+        up.apply(x.data(), hidden.data());
+        expert_activation<<<expert_hidden / 128, 128>>>(hidden.data());
+        dynamic_round<<<1, 128>>>(hidden.data(), nullptr, hidden.data(), expert_hidden / 32);
+        down.apply(hidden.data(), shared.data());
+        check(cudaGetLastError());
+        emit(shared.data(), width);
+        add_routed<<<width / 128, 128>>>(shared.data(), routed.result.data());
+        add_routed<<<width / 128, 128>>>(residual, shared.data());
+        draft_norm<<<1, 128>>>(residual, final_norm, x.data());
+        check(cudaGetLastError());
+        emit(x.data(), width);
+    }
+};
+
+void draft_attention(const std::filesystem::path& root, bool with_moe) {
     struct Row {
         uint32_t position, token;
         float hidden[width];
@@ -580,6 +639,7 @@ void draft_attention(const std::filesystem::path& root) {
     DraftProjection k(w, a + "wk.weight", head_dim, width);
     DraftProjection v(w, a + "wv.weight", head_dim, width);
     DraftProjection o(w, a + "wo.weight", width, query_width);
+    auto moe = with_moe ? std::make_unique<DraftMoE>(w) : nullptr;
     Floats input(2 * width), target(width), fused(width), query(query_width), context(query_width);
     Floats keys(capacity * head_dim), values(capacity * head_dim), output(width);
     auto emit = [](const float* data, int size) {
@@ -615,6 +675,7 @@ void draft_attention(const std::filesystem::path& root) {
         o.apply(context.data(), output.data());
         check(cudaGetLastError());
         emit(output.data(), width);
+        if (moe) moe->step(fused.data(), output.data(), emit);
     }
 }
 
@@ -1122,9 +1183,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    if (mode == "--mtp-attention") {
-        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention CHECKPOINT");
-        draft_attention(argv[2]);
+    if (mode == "--mtp-attention" || mode == "--mtp-moe") {
+        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe CHECKPOINT");
+        draft_attention(argv[2], mode == "--mtp-moe");
+        std::cout.flush();
+        if (!std::cout) throw std::runtime_error("draft trace write failed");
         return 0;
     }
 #ifdef KESTREL_IMAGE_CHAT
