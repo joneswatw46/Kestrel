@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T15:47:10+00:00",
-    "checked_revision": 1101,
+    "checked_at": "2026-12-21T15:50:11+00:00",
+    "checked_revision": 1102,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -12668,6 +12668,16 @@
       "operation": "activity.start",
       "revision": 1101,
       "summary": "啟動 ACT-021：TASK-019 implementation"
+    },
+    {
+      "at": "2026-12-21T15:50:11+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1102,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -16302,7 +16312,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1101,
+  "revision": 1102,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -16313,10 +16323,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "waiting",
-        "summary": "TASK-017 短序列三策略逐輪輸出與九對實測完成，維持一般解碼。依 SM120 優先順序續驗正文和 EOS 末列、取消及重置，新序列維持完整前綴門檻。",
-        "updated_at": "2026-12-21T15:30:53+00:00",
-        "updated_revision": 993
+        "state": "running",
+        "summary": "T-37 原題接至 E 線 feat/2746-e，已重現 Nano replay_policy EOS 多一列，驗取消與續算。保持一般解碼，完整 GPU 前綴待管理員統測。",
+        "updated_at": "2026-12-21T15:50:11+00:00",
+        "updated_revision": 1102
       },
       {
         "actor": "T-47",
@@ -16859,6 +16869,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T15:47:10+00:00",
+  "updated_at": "2026-12-21T15:50:11+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
