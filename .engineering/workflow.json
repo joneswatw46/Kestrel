@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T22:41:47+00:00",
-    "checked_revision": 1272,
+    "checked_at": "2026-12-21T22:56:47+00:00",
+    "checked_revision": 1282,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2040,6 +2040,26 @@
       "summary": "主機取出 LiveDraft 原方法，兩輪各 15 答 47 次提議。原狀態無舊標記，錯留遞迴列使 12 答在位置 6 讀到第 21 列，另有 2 答在位置 8 仍讀到同一列。首驗未料後者，保留首敗並加驗列號與標記。固定候選不可推論實機分數。",
       "title": "連續命中後草稿快取的有效範圍",
       "updated_revision": 1271
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1274,
+      "id": "EVD-143",
+      "method": "f51a5db，主機固定提議與受控時鐘。T37-0645-i395k482 的 probe.py、fault.py、compare.py，d8d5a029、b77979b2、153ff8f5。SM120 待驗。",
+      "status": "unknown",
+      "summary": "主機前兩輪命中，第三輪逐寫中止共 40 組及 10 對照。重算中止成本只有 10/40 改變後續選深，直接比對控制器實收與快取，兩輪各檢出四類 160/160。新舊方法 1,404 組、5,616 次提議、93,972 列位置、輸入與來源一致。",
+      "title": "連續命中後中止重試與 CPU 實收成本",
+      "updated_revision": 1277
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1278,
+      "id": "EVD-144",
+      "method": "e22d005，python3 -B tests/recursive_paths.py BUILD/kestrel-speculative-test。T37-0645-i395k482 的 e6468248、fcfdf43e、38570ef2。Release 和 ASan／UBSan 各 16/16，長答各 2,992。T-48 完整數值、重置與配對待驗。",
+      "status": "unknown",
+      "summary": "新增接受或補正 EOS 共 32 組。首驗漏計接受 EOS 後重播中止的第二次回退，誤拒 6 組。修正後兩建置各 82/82，缺一次回退 6/6 拒絕。原 50 組完全相同。保持 EVD-114 首敗和一般解碼。",
+      "title": "接受 EOS 回退後中止與重試",
+      "updated_revision": 1281
     }
   ],
   "findings": [],
@@ -14690,6 +14710,106 @@
       "operation": "activity.update",
       "revision": 1272,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T22:46:45+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1273,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T22:56:14+00:00",
+      "changed_ids": [
+        "EVD-143"
+      ],
+      "operation": "evidence.add",
+      "revision": 1274,
+      "summary": "新增 EVD-143 連續命中後中止重試與 CPU 實收成本"
+    },
+    {
+      "at": "2026-12-21T22:56:14+00:00",
+      "changed_ids": [
+        "EVD-143",
+        "LINK-440",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1275,
+      "summary": "新增 produced_by：TASK-017 → EVD-143"
+    },
+    {
+      "at": "2026-12-21T22:56:15+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-143",
+        "LINK-441"
+      ],
+      "operation": "link.add",
+      "revision": 1276,
+      "summary": "新增 validates：AC-025 → EVD-143"
+    },
+    {
+      "at": "2026-12-21T22:56:15+00:00",
+      "changed_ids": [
+        "EVD-143"
+      ],
+      "operation": "evidence.status",
+      "revision": 1277,
+      "summary": "EVD-143：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T22:56:15+00:00",
+      "changed_ids": [
+        "EVD-144"
+      ],
+      "operation": "evidence.add",
+      "revision": 1278,
+      "summary": "新增 EVD-144 接受 EOS 回退後中止與重試"
+    },
+    {
+      "at": "2026-12-21T22:56:16+00:00",
+      "changed_ids": [
+        "EVD-144",
+        "LINK-442",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1279,
+      "summary": "新增 produced_by：TASK-017 → EVD-144"
+    },
+    {
+      "at": "2026-12-21T22:56:16+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-144",
+        "LINK-443"
+      ],
+      "operation": "link.add",
+      "revision": 1280,
+      "summary": "新增 validates：AC-025 → EVD-144"
+    },
+    {
+      "at": "2026-12-21T22:56:16+00:00",
+      "changed_ids": [
+        "EVD-144"
+      ],
+      "operation": "evidence.status",
+      "revision": 1281,
+      "summary": "EVD-144：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T22:56:47+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1282,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -18643,6 +18763,42 @@
       "to": "EVD-142",
       "type": "validates",
       "updated_revision": 1270
+    },
+    {
+      "created_revision": 1275,
+      "from": "TASK-017",
+      "id": "LINK-440",
+      "label": "",
+      "to": "EVD-143",
+      "type": "produced_by",
+      "updated_revision": 1275
+    },
+    {
+      "created_revision": 1276,
+      "from": "AC-025",
+      "id": "LINK-441",
+      "label": "",
+      "to": "EVD-143",
+      "type": "validates",
+      "updated_revision": 1276
+    },
+    {
+      "created_revision": 1279,
+      "from": "TASK-017",
+      "id": "LINK-442",
+      "label": "",
+      "to": "EVD-144",
+      "type": "produced_by",
+      "updated_revision": 1279
+    },
+    {
+      "created_revision": 1280,
+      "from": "AC-025",
+      "id": "LINK-443",
+      "label": "",
+      "to": "EVD-144",
+      "type": "validates",
+      "updated_revision": 1280
     }
   ],
   "phase": "implementation_validation",
@@ -18882,7 +19038,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1272,
+  "revision": 1282,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -18894,9 +19050,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 24397f4，EVD-141/142 主機連續提前 EOS、控制器實收及遞迴快取來源。保留 EVD-114 首敗、一般解碼。T-48 統排重建、390 列完整前綴、四分支、10 EOS／2 length switch、短答、串流和配對。接續依 ~/Default-Workspace/task-closeout/README.md 記基線附收據，先核原串、PR #82 及實際活動。無新裝置收據時，沿用 12 ID 和 tagged LiveDraft，比對連續全中後接受前綴或首拒時中止，對照重試的來源有效長度、逐列狀態及控制器收到的成本，先驗重試不得沿用遞迴列。",
-        "updated_at": "2026-12-21T22:41:47+00:00",
-        "updated_revision": 1272
+        "summary": "T-37 TASK-017 f51a5db、e22d005，EVD-143/144。主機 82/82，重試有效長度和成本故障 160/160，接受 EOS 中止誤拒 6→0。維持 EVD-114 和一般解碼。T-48 同版重建、390 列、四分支、10 EOS／2 length switch、短答與串流配對待驗。續辦依 ~/Default-Workspace/task-closeout/README.md 記基線附收據。先核原串、PR #82 和 T-48 實際活動。無新裝置結果時接續同一 DraftHistory 跨答中止再重置，換提示且保持相同尾端 ID，核對快取來源標記、初始成本及首輪決策。",
+        "updated_at": "2026-12-21T22:56:47+00:00",
+        "updated_revision": 1282
       },
       {
         "actor": "T-47",
@@ -19439,6 +19595,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T22:41:47+00:00",
+  "updated_at": "2026-12-21T22:56:47+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
