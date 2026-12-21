@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T21:26:40+00:00",
-    "checked_revision": 1220,
+    "checked_at": "2026-12-21T21:41:55+00:00",
+    "checked_revision": 1230,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1940,6 +1940,26 @@
       "summary": "原各誤收 16 個反例且讀 0 bytes，修正後三種最佳化模式均在匯入時停止。一般模式 2 個正常過、16 個錯誤全拒。Release、ASan/UBSan 各 16/16，兩組長答各 2992，README 14/14。EVD-114 保留，SM120 端到端門檻仍待驗。",
       "title": "匯入共用遞迴驗證時拒絕停用斷言的 Python",
       "updated_revision": 1219
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1222,
+      "id": "EVD-133",
+      "method": "817b241，EVD-087 主機重播與合成完整列寬。T37-0530-0hro64my 的 97af8b14、883d3773、78491325、2259d670。",
+      "status": "unknown",
+      "summary": "兩輪各 4 組正例從 0 改為 4 組通過，兩答僅發出第二答 372 ID、消耗 371 列。主機 3,122 例錯列與錯長全拒。合成寬主模型 3,186、草稿 72 列，16 處末位錯誤全定位。原長答門檻與 EVD-114 失敗保留，同版裝置複測未取得。",
+      "title": "長答 368／369 兩步首拒與接受 EOS 交叉取消",
+      "updated_revision": 1225
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1226,
+      "id": "EVD-134",
+      "method": "b22fecd，tests/stream_delivery.py、tests/mtp_eos.py。T37-0530-0hro64my 的 92293de3、a7ed1b98、681265f2、66d7e054。",
+      "status": "unknown",
+      "summary": "同一上限 373，單步首拒及命中後追加 EOS 雙向重播，8 反例全拒。固定 6 組、36 反例過，裝置腳本參考組合以 C++ 主機替身核 8 組，未跑模型。Release、ASan/UBSan 各 16/16、長答各 2,992、README 14/14。待 T-48 同版四組完整追蹤、原數值、重置及效能驗收，維持一般解碼。",
+      "title": "重置後單步追加 EOS 與兩步接受 EOS 對照",
+      "updated_revision": 1229
     }
   ],
   "findings": [],
@@ -14070,6 +14090,106 @@
       "operation": "activity.update",
       "revision": 1220,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:31:56+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1221,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:40:26+00:00",
+      "changed_ids": [
+        "EVD-133"
+      ],
+      "operation": "evidence.add",
+      "revision": 1222,
+      "summary": "新增 EVD-133 長答 368／369 兩步首拒與接受 EOS 交叉取消"
+    },
+    {
+      "at": "2026-12-21T21:40:27+00:00",
+      "changed_ids": [
+        "EVD-133",
+        "LINK-420",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1223,
+      "summary": "新增 produced_by：TASK-017 → EVD-133"
+    },
+    {
+      "at": "2026-12-21T21:40:27+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-133",
+        "LINK-421"
+      ],
+      "operation": "link.add",
+      "revision": 1224,
+      "summary": "新增 validates：AC-025 → EVD-133"
+    },
+    {
+      "at": "2026-12-21T21:40:27+00:00",
+      "changed_ids": [
+        "EVD-133"
+      ],
+      "operation": "evidence.status",
+      "revision": 1225,
+      "summary": "EVD-133：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T21:40:35+00:00",
+      "changed_ids": [
+        "EVD-134"
+      ],
+      "operation": "evidence.add",
+      "revision": 1226,
+      "summary": "新增 EVD-134 重置後單步追加 EOS 與兩步接受 EOS 對照"
+    },
+    {
+      "at": "2026-12-21T21:40:36+00:00",
+      "changed_ids": [
+        "EVD-134",
+        "LINK-422",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1227,
+      "summary": "新增 produced_by：TASK-017 → EVD-134"
+    },
+    {
+      "at": "2026-12-21T21:40:36+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-134",
+        "LINK-423"
+      ],
+      "operation": "link.add",
+      "revision": 1228,
+      "summary": "新增 validates：AC-025 → EVD-134"
+    },
+    {
+      "at": "2026-12-21T21:40:36+00:00",
+      "changed_ids": [
+        "EVD-134"
+      ],
+      "operation": "evidence.status",
+      "revision": 1229,
+      "summary": "EVD-134：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T21:41:55+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1230,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -17843,6 +17963,42 @@
       "to": "EVD-132",
       "type": "validates",
       "updated_revision": 1217
+    },
+    {
+      "created_revision": 1223,
+      "from": "TASK-017",
+      "id": "LINK-420",
+      "label": "",
+      "to": "EVD-133",
+      "type": "produced_by",
+      "updated_revision": 1223
+    },
+    {
+      "created_revision": 1224,
+      "from": "AC-025",
+      "id": "LINK-421",
+      "label": "",
+      "to": "EVD-133",
+      "type": "validates",
+      "updated_revision": 1224
+    },
+    {
+      "created_revision": 1227,
+      "from": "TASK-017",
+      "id": "LINK-422",
+      "label": "",
+      "to": "EVD-134",
+      "type": "produced_by",
+      "updated_revision": 1227
+    },
+    {
+      "created_revision": 1228,
+      "from": "AC-025",
+      "id": "LINK-423",
+      "label": "",
+      "to": "EVD-134",
+      "type": "validates",
+      "updated_revision": 1228
     }
   ],
   "phase": "implementation_validation",
@@ -18082,7 +18238,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1220,
+  "revision": 1230,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -18094,9 +18250,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 e1fadb4、6bd77f0，EVD-131/132 同 ID 換圖六組、斷言匯入保護主機過。待 T-48 同版 SM120 重建複測，保留 EVD-114 與原門檻。下輪先查 PR #82 及 T-48，未有實測則沿 c62867d2 的長答末兩起點 368/369 兩步交叉取消，驗首拒和接受 EOS 的回退、續算及重置，區分消耗與輸出。維持一般解碼。",
-        "updated_at": "2026-12-21T21:26:39+00:00",
-        "updated_revision": 1220
+        "summary": "T-37 TASK-017 817b241、b22fecd，EVD-133/134，末端雙向換點取消、單步追加與兩步接受 EOS 重播過。保留 EVD-114，待 T-48 同版重建及 SM120 四組 PASS EOS switch、完整前綴、串流及配對。下輪先核 PR #82 和統排。若尚無實測則以同一 372 ID 在恰達長度和提前 EOS 比對中止後重置，避免把接受數當已消耗列數。維持一般解碼。",
+        "updated_at": "2026-12-21T21:41:55+00:00",
+        "updated_revision": 1230
       },
       {
         "actor": "T-47",
@@ -18639,6 +18795,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T21:26:39+00:00",
+  "updated_at": "2026-12-21T21:41:55+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
