@@ -288,8 +288,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T11:33:44+00:00",
-    "checked_revision": 927,
+    "checked_at": "2026-12-21T11:40:19+00:00",
+    "checked_revision": 933,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1442,6 +1442,16 @@
       "summary": "AC-017 核對 EVD-063、071、074、077、079、087、088、092、097、098 共 11 窗口 248 份檔案，含單雙圖 40/112、三輪 200、實際首答及續輪 439、同長換圖 182 位置。修正 EVD-099，主機 7 次重試、3 種還原失敗及純 KV 48 例過。主模型接受 3/2/1/0，4 次整批丟棄、19 個逐列中止點，重試和重置 394 列逐位相符。獨立驗算 111、115 及文字 38 位置原門檻全過，雙槽各 69 列逐位、3 次取消重載。即時整合及效能屬 AC-025。",
       "title": "TASK-009 圖文投影、換圖與續輪、跨槽取消、遞迴草稿及主模型試算中止回退",
       "updated_revision": 924
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 930,
+      "id": "EVD-101",
+      "method": "0ad1413，SM120 basalt-yxk44_51，tests/mtp_recursive.py drafts / consecutive。獨立驗四起點 3,145,728 分數，117 輸入、19 證據及交接核對，0/0，CTest 10/10。報告 SHA-256 352543fff3e578d3fcf83e3c4f0440e6fbec11026fe5ec94b6957867834d2d7c。",
+      "status": "not_run",
+      "summary": "EVD-100 30 列主模型全追蹤相符。三組首輪深度 2、3、3 加普通步，錯留草稿 KV 時 9 個第一名相同，次輪首步分數最大差 1.450746、2.8248596、2.0351183。從 19 覆寫後在 21/22/23 接受 2/1/0 並補正到 24，含重置 172 列逐位相同。僅驗已知主模型歷史下的兩輪原生草稿。即時生成、批次及三策略配對未驗。",
+      "title": "TASK-017 命中後的跨輪草稿 KV 重建對照（AC-025 尚未整體執行）",
+      "updated_revision": 930
     }
   ],
   "findings": [],
@@ -10642,6 +10652,66 @@
       "operation": "task.status",
       "revision": 927,
       "summary": "TASK-017：planned → ready"
+    },
+    {
+      "at": "2026-12-21T11:35:43+00:00",
+      "changed_ids": [
+        "TASK-017"
+      ],
+      "operation": "task.status",
+      "revision": 928,
+      "summary": "TASK-017：ready → in_progress"
+    },
+    {
+      "at": "2026-12-21T11:35:43+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.start",
+      "revision": 929,
+      "summary": "啟動 ACT-020：TASK-017 implementation"
+    },
+    {
+      "at": "2026-12-21T11:40:18+00:00",
+      "changed_ids": [
+        "EVD-101"
+      ],
+      "operation": "evidence.add",
+      "revision": 930,
+      "summary": "新增 EVD-101 TASK-017 命中後的跨輪草稿 KV 重建對照（AC-025 尚未整體執行）"
+    },
+    {
+      "at": "2026-12-21T11:40:18+00:00",
+      "changed_ids": [
+        "EVD-101",
+        "LINK-307",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 931,
+      "summary": "新增 produced_by：TASK-017 → EVD-101"
+    },
+    {
+      "at": "2026-12-21T11:40:19+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-101",
+        "LINK-308"
+      ],
+      "operation": "link.add",
+      "revision": 932,
+      "summary": "新增 validates：AC-025 → EVD-101"
+    },
+    {
+      "at": "2026-12-21T11:40:19+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 933,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13398,6 +13468,24 @@
       "to": "EVD-100",
       "type": "validates",
       "updated_revision": 923
+    },
+    {
+      "created_revision": 931,
+      "from": "TASK-017",
+      "id": "LINK-307",
+      "label": "",
+      "to": "EVD-101",
+      "type": "produced_by",
+      "updated_revision": 931
+    },
+    {
+      "created_revision": 932,
+      "from": "AC-025",
+      "id": "LINK-308",
+      "label": "",
+      "to": "EVD-101",
+      "type": "validates",
+      "updated_revision": 932
     }
   ],
   "phase": "implementation_validation",
@@ -13569,11 +13657,24 @@
       "updated_revision": 857
     }
   ],
-  "revision": 927,
+  "revision": 933,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [],
-    "primary_activity_id": null
+    "activities": [
+      {
+        "actor": "",
+        "created_revision": 929,
+        "id": "ACT-020",
+        "node_id": "TASK-017",
+        "stage": "implementation",
+        "started_at": "2026-12-21T11:35:43+00:00",
+        "state": "waiting",
+        "summary": "EVD-101 已驗跨輪位置。下一段抽出原生草稿單步與按主模型狀態重建的 KV，先驗單路即時來源與四個已驗錨點，再接單次目標批次。維持一般解碼。",
+        "updated_at": "2026-12-21T11:40:19+00:00",
+        "updated_revision": 933
+      }
+    ],
+    "primary_activity_id": "ACT-020"
   },
   "schema_version": 1,
   "specs": [
@@ -13947,9 +14048,9 @@
       "impact": [
         "SM120、KV 與混合狀態、啟動設定"
       ],
-      "status": "ready",
+      "status": "in_progress",
       "title": "原生 Nano 遞迴草稿和批次實測",
-      "updated_revision": 927,
+      "updated_revision": 928,
       "validation_intent": [
         "保留 TASK-009 全前綴及原測，AC-025 使用獨立分支、取消、重置與相同條件效能驗證"
       ]
@@ -13969,6 +14070,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T11:33:44+00:00",
+  "updated_at": "2026-12-21T11:40:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
