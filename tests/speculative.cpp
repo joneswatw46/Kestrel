@@ -514,7 +514,8 @@ void replay_eos() {
 // Replay the recorded one-step proposals at their original offsets. After
 // a mismatch the discarded branch has no reference logits. Poison it until
 // restore, and validate the cache separately from the printed answer.
-void recorded_boundaries(const Ids& draft, const Ids& ids) {
+void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
+    using namespace std::chrono_literals;
     check(ids.size() == draft.size() + 1 && ids.back() == 2, "missing terminal EOS");
     std::ostringstream output, log;
     struct Redirect {
@@ -526,15 +527,22 @@ void recorded_boundaries(const Ids& draft, const Ids& ids) {
         const auto n = std::min(budget, ids.size());
         std::ostringstream expected;
         for (std::size_t i = 0; i < n; ++i) expected << ids[i] << (i+1 == n ? '\n' : ' ');
-        for (int depth : {0, 1, 2, 3}) {
+        // Trial writes include discarded rows, replay and corrections. Test
+        // either side of the growth threshold and the tie with ordinary cost.
+        constexpr std::array trial_ns{50, 94, 95, 100};
+        for (std::size_t i = 0; i < trial_ns.size(); ++i) {
+            const auto trial = std::chrono::nanoseconds(trial_ns[i]);
+            const auto depth = adaptive ? 3 : i;
             for (bool stream : {false, true}) {
                 output.str({});
                 log.str({});
+                StreamClock::current = {};
                 Ids cache;
-                std::size_t saved = 0;
+                std::size_t saved = 0, restores = 0;
                 int consumed = 19; // Already-prefilled image prompt.
                 bool wrong = false;
                 bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
+                    StreamClock::current += model.active ? trial : 100ns;
                     wrong |= token != ids.at(cache.size());
                     cache.push_back(token);
                     if (wrong) return -1;
@@ -542,7 +550,7 @@ void recorded_boundaries(const Ids& draft, const Ids& ids) {
                 }, [&] {
                     check(!wrong, "saved a rejected branch");
                     saved = cache.size();
-                }, [&] { cache.resize(saved); wrong = false; }};
+                }, [&] { ++restores; cache.resize(saved); wrong = false; }};
                 model.batch = [&](auto tokens, auto emit) {
                     for (int token : tokens) emit(model.consume(token));
                 };
@@ -552,15 +560,23 @@ void recorded_boundaries(const Ids& draft, const Ids& ids) {
                           "wrong committed boundary");
                 };
                 std::function<void()> flush;
-                if (stream) flush = committed;
+                if (stream) flush = [&] { committed(); StreamClock::current += 1ms; };
                 kestrel::CpuController controller;
-                bench::replay_policy(model, controller, draft, depth ? "fixed" : "off",
-                                     depth, budget, 2, consumed, std::nullopt, {}, flush);
+                const auto policy = adaptive ? "cpu" : (depth ? "fixed" : "off");
+                bench::replay_policy<StreamClock>(model, controller, draft, policy,
+                    depth, budget, 2, consumed, std::nullopt, {}, flush);
                 check(output.str() == expected.str(), "recorded answer");
                 committed();
                 check(cache.size() == n-1 && model.ordinary() == ids[n-1] &&
                       cache.size() == n && std::equal(cache.begin(), cache.end(), ids.begin()),
                       "wrong continuation after recorded answer");
+                if (adaptive && std::getenv("KESTREL_CPU_TRACE")) {
+                    std::ostringstream row;
+                    row << "budget=" << budget << " trial_ns=" << trial.count()
+                        << " restores=" << restores << ' ' << log.str();
+                    const auto text = row.str();
+                    redirect.err->sputn(text.data(), text.size());
+                }
             }
         }
     }
@@ -706,7 +722,9 @@ int main(int argc, char** argv) try {
         recursive_paths(std::string_view(argv[1]) == "--recursive-cpu");
         return 0;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "--replay") {
+    if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||
+                      std::string_view(argv[1]) == "--replay-cpu")) {
+        const bool adaptive = std::string_view(argv[1]) == "--replay-cpu";
         Ids draft(371), target(372);
         for (auto& v : draft) std::cin >> v;
         for (auto& v : target) std::cin >> v;
@@ -714,8 +732,9 @@ int main(int argc, char** argv) try {
         std::cin >> std::ws;
         check(std::cin.eof(), "extra panel data");
         nano_windows(draft, target);
-        recorded_boundaries(draft, target);
-        std::cout << "recorded budgets=1..373,1024 depths=0..3 line+stream continuation=ok\n";
+        recorded_boundaries(draft, target, adaptive);
+        std::cout << "recorded budgets=1..373,1024 "
+                  << (adaptive ? "CPU" : "depths=0..3") << " line+stream continuation=ok\n";
         return 0;
     }
     check(argc == 1, "unexpected arguments");
@@ -732,7 +751,9 @@ int main(int argc, char** argv) try {
     commit_stream();
     cpu_stream();
     replay_eos();
-    recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2});
+    recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2}, false);
+    // At depth two the last trial accepts both 35 and EOS, then replays 35.
+    recorded_boundaries({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

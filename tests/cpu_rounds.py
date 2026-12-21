@@ -1,27 +1,31 @@
-"""Replay CPU depth decisions for the 12-ID panel without a GPU or weights."""
+"""Replay CPU depth decisions on short and recorded panels without weights."""
+import hashlib
 import os
 import subprocess
 import sys
 
 
-def replay(row):
-    # The final prediction is printed but not consumed. Each request starts
-    # cold, even if the other side of reset ended in cooldown.
+def read_rounds(row):
     assert row['policy'] == 'cpu' and 'cpu_rounds' in row
-    rounds = [tuple(map(int, item.split(':'))) for item in row['cpu_rounds'].removesuffix(',').split(',')]
-    depths = list(map(int, row['depths'].removesuffix(',').split(',')))
+
+    def entries(field):
+        return row[field].removesuffix(',').split(',') if row[field] else []
+
+    rounds = [tuple(map(int, item.split(':'))) for item in entries('cpu_rounds')]
+    depths = list(map(int, entries('depths')))
     assert len(rounds) == len(depths) == int(row['calls'])
-    remaining, depth, cooldown = 11, 1, 0
+    assert all(len(r) == 6 for r in rounds)
+    assert sum(depths) == int(row['proposed'])
+    assert sum(r[3] for r in rounds) == int(row['accepted'])
+    assert sum(r[5] for r in rounds) <= int(row['decode_ns'])
+    # A reset must start cold, even when the previous answer ended in cooldown.
+    depth, cooldown = 1, 0
     plain = draft = hit = 0.
-    ends = []
     for i, (limit, requested, proposed, accepted, committed, ns) in enumerate(rounds):
-        assert remaining > 0 and limit == (min(3, remaining) if i else 0)
         expected = min(depth, limit) if plain and not cooldown else 0
         assert requested == expected, (i, requested, expected, plain, draft, hit, cooldown)
         assert depths[i] == proposed and 0 <= accepted <= proposed <= requested
-        assert committed == min(accepted + 1, remaining) and ns > 0
-        remaining -= committed
-        ends.append(11 - remaining)
+        assert committed > 0 and ns > 0
         cost = ns / committed
         if not proposed:
             plain = (3 * plain + cost) / 4 if plain else cost
@@ -36,13 +40,100 @@ def replay(row):
             depth = max(1, proposed - 1)
         else:
             depth = proposed + int(draft < .95 * plain)
-    assert remaining == 0 and sum(depths) == int(row['proposed'])
-    assert sum(r[3] for r in rounds) == int(row['accepted'])
-    assert sum(r[5] for r in rounds) <= int(row['decode_ns'])
+    return rounds
+
+
+def replay(row):
+    rounds = read_rounds(row)
+    remaining = 11
+    ends = []
+    for i, (limit, _, _, accepted, committed, _) in enumerate(rounds):
+        assert remaining > 0 and limit == (min(3, remaining) if i else 0)
+        assert committed == min(accepted + 1, remaining)
+        remaining -= committed
+        ends.append(11 - remaining)
+    assert remaining == 0
     if 'commits' in row:
         ends[-1] += 1
         assert ends == [int(pair.split(':')[0]) for pair in row['commits'].removesuffix(',').split(',')]
     return rounds
+
+
+def check_recorded(row, draft, ids, budget, trial_ns, stream):
+    """Reconstruct the physical cost of trials, including an accepted EOS."""
+    assert int(row['budget']) == budget and int(row['trial_ns']) == trial_ns
+    assert ('commits' in row) == stream and int(row['decision_ns']) == 0
+    rounds = read_rounds(row)
+    pos = restores = elapsed = 0
+    ends = []
+    for limit, requested, proposed, accepted, committed, ns in rounds:
+        remaining = budget - 1 - pos
+        assert remaining > 0 and pos < len(ids) - 1
+        assert limit == (min(3, remaining, len(ids) - pos) if pos else 0)
+        assert proposed == requested
+        keep = 0
+        while keep < proposed and draft[pos - 1 + keep] == ids[pos + keep]:
+            keep += 1
+        assert accepted == keep
+        end = min(pos + keep + 1, budget - 1, len(ids))
+        assert committed == end - pos
+        # The terminal ID can be returned in this round, but cannot be
+        # left in cache. An accepted EOS forces the entire trial to rewind.
+        written = min(end, len(ids) - 1) - pos
+        rewind = keep < proposed or pos + keep == len(ids)
+        restores += rewind
+        writes = written + (proposed if rewind else 0)
+        assert ns == (trial_ns if proposed else 100) * writes
+        elapsed += ns
+        pos = end
+        if stream:
+            elapsed += 1_000_000
+            ends.append((pos, elapsed))
+    size = min(budget, len(ids))
+    assert pos == size - 1 or pos == size == len(ids) < budget
+    assert restores == int(row['restores'])
+    assert int(row['decode_ns']) == elapsed - (1_000_000 if stream and rounds else 0)
+    if stream:
+        # With budget one there is no controller call, just the final flush.
+        if rounds:
+            ends[-1] = (size, elapsed)
+        else:
+            ends.append((size, 1_000_000))
+        assert row['commits'] == ''.join(f'{n}:{stamp},' for n, stamp in ends)
+    return rounds
+
+
+def recorded(rows, draft, ids):
+    assert ids[-1] == draft[-1] == 2 and 2 not in ids[:-1] + draft[:-1]
+    rows = iter(rows)
+    count = calls = restores = faults = 0
+    for budget in [*range(1, len(ids) + 2), 1024]:
+        for trial in (50, 94, 95, 100):
+            line, stream = next(rows), next(rows)
+            expected = check_recorded(line, draft, ids, budget, trial, False)
+            assert check_recorded(stream, draft, ids, budget, trial, True) == expected
+            if budget > len(ids) and expected[-1][2:5] == (2, 2, 2):
+                # Charging just the two staged rows omits the replay of the
+                # penultimate ID. Depths, totals and output can still agree.
+                assert expected[-1][-1] == 3 * trial
+                prefix = line['cpu_rounds'].removesuffix(',').rsplit(':', 1)[0]
+                cheap = dict(line, cpu_rounds=f'{prefix}:{2 * trial},',
+                             decode_ns=str(int(line['decode_ns']) - trial))
+                assert read_rounds(cheap)[-1][-1] == 2 * trial
+                for bad in (cheap, dict(line, restores=str(int(line['restores']) - 1))):
+                    try:
+                        check_recorded(bad, draft, ids, budget, trial, False)
+                    except AssertionError:
+                        faults += 1
+                    else:
+                        raise AssertionError(('missed terminal rewind', budget, trial))
+            count += 2
+            calls += 2 * len(expected)
+            restores += 2 * int(line['restores'])
+    assert next(rows, None) is None
+    assert faults >= 4
+    print('PASS recorded CPU cases', count, 'rounds', calls, 'restores', restores,
+          'terminal faults', faults)
 
 
 def offline(exe):
@@ -82,9 +173,26 @@ def offline(exe):
                 continue
             raise AssertionError(('undetected CPU trace change', i, bad))
     print('PASS CPU replay line+stream=8 cost/shape/count/commit faults=48')
+    rows = [dict(f.split('=', 1) for f in line.split()) for line in traced.stderr.splitlines()
+            if line.startswith('budget=')]
+    recorded(rows, [1073, 1001, 35, 2], [34, 1073, 1000, 35, 2])
 
 
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('assertions are required')
-    offline(sys.argv[1])
+    if sys.argv[2:] == ['--recorded']:
+        panel = sys.stdin.buffer.read()
+        assert hashlib.sha256(panel).hexdigest() == (
+            'f5e64124617cecc610667e8a6e3d03421892aecba7a4642cce2ca71e364520fc')
+        values = list(map(int, panel.split()))
+        run = subprocess.run([sys.argv[1], '--replay-cpu'], input=panel, stderr=subprocess.PIPE,
+                             env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        if run.returncode:
+            sys.stderr.buffer.write(run.stderr[-1024:])
+            run.check_returncode()
+        recorded((dict(f.split('=', 1) for f in line.split())
+                  for line in run.stderr.decode().splitlines()), values[:371], values[371:])
+    else:
+        assert len(sys.argv) == 2
+        offline(sys.argv[1])
