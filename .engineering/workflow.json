@@ -269,11 +269,6 @@
       },
       {
         "code": "acceptance",
-        "id": "AC-017",
-        "message": "最新 Evidence 為 failed"
-      },
-      {
-        "code": "acceptance",
         "id": "AC-018",
         "message": "最新 Evidence 為 not_run"
       },
@@ -298,8 +293,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T09:59:22+00:00",
-    "checked_revision": 893,
+    "checked_at": "2026-12-21T10:47:34+00:00",
+    "checked_revision": 905,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1402,6 +1397,26 @@
       "summary": "保留 15 列時 18/18 個第一名相同但整列分數超界，最大差 0.675749。退回 14 後重算 48 列、重置 132 列逐位。B 三步 2359296 分數通過。A 起點 20，FP8 第 167 維單一差值可重建 3072/3072 個融合值，但獨立 CPU 仍超界，第一步差值源頭未定。",
       "title": "TASK-009 換圖回退逐位復原，圖 A 獨立三步仍在第二步超界",
       "updated_revision": 892
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 895,
+      "id": "EVD-096",
+      "method": "abfe4eb，SM120 basalt-am2b2lnn，EVD-095 同 117 份輸入，另以 CPU 逐段替換定位，不回填驗收。19 份證據與隔離交接相符，0/1。報告 SHA-256 bbc274d751cd12c4d7f199c1b80e2faeb1a3b68124e8cbf4067ae264c4bc60a0。",
+      "status": "failed",
+      "summary": "起點 20，專家順序 10/10、共享與注意力殘差各 3072 維一致。只代入裝置路由權重、只將輸入存 FP32 或兩者一起都未跨界。代入裝置路由專家輸出並按 FP32 合併可重建 3072/3072 隱藏值。獨立三步仍在圖 A 第二步 1/9216 超界 0.00085449。B 通過。",
+      "title": "TASK-009 第一步路由專家輸出可重現圖 A 的 FP8 分歧",
+      "updated_revision": 898
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 901,
+      "id": "EVD-097",
+      "method": "021b8bd，SM120 basalt-b7779rjg，tests/mtp_recursive.py --swap-fp8，原 CPU 參考與門檻不變。117 份輸入、24 份證據及交接相符，0/0。報告 SHA-256 ed67dfdabe657b38eee2b9cdac05ecb16d0846894cd339d01461211a0e0085f1。",
+      "status": "passed",
+      "summary": "圖 A 起點 20 解決，兩圖 17–20 三步 6,291,456 分數最大差 <9.834e−7，第一名 24/24。錯留時 24/24 第一名相同但分數超界，修復 60、重置 172 列逐位。111、115、38 位置 72 階段與全詞表均過，另驗短草稿、A/B/A 及專家。仍待草稿跨槽與取消隔離。",
+      "title": "TASK-009 草稿路由寬精度修正與雙向換圖獨立三步回歸",
+      "updated_revision": 904
     }
   ],
   "findings": [],
@@ -10266,6 +10281,126 @@
       "operation": "activity.update",
       "revision": 893,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T10:16:59+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 894,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T10:22:19+00:00",
+      "changed_ids": [
+        "EVD-096"
+      ],
+      "operation": "evidence.add",
+      "revision": 895,
+      "summary": "新增 EVD-096 TASK-009 第一步路由專家輸出可重現圖 A 的 FP8 分歧"
+    },
+    {
+      "at": "2026-12-21T10:22:19+00:00",
+      "changed_ids": [
+        "EVD-096",
+        "LINK-297",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 896,
+      "summary": "新增 produced_by：TASK-009 → EVD-096"
+    },
+    {
+      "at": "2026-12-21T10:22:19+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-096",
+        "LINK-298"
+      ],
+      "operation": "link.add",
+      "revision": 897,
+      "summary": "新增 validates：AC-017 → EVD-096"
+    },
+    {
+      "at": "2026-12-21T10:22:19+00:00",
+      "changed_ids": [
+        "EVD-096"
+      ],
+      "operation": "evidence.status",
+      "revision": 898,
+      "summary": "EVD-096：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T10:22:33+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 899,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T10:33:31+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 900,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T10:47:25+00:00",
+      "changed_ids": [
+        "EVD-097"
+      ],
+      "operation": "evidence.add",
+      "revision": 901,
+      "summary": "新增 EVD-097 TASK-009 草稿路由寬精度修正與雙向換圖獨立三步回歸"
+    },
+    {
+      "at": "2026-12-21T10:47:26+00:00",
+      "changed_ids": [
+        "EVD-097",
+        "LINK-299",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 902,
+      "summary": "新增 produced_by：TASK-009 → EVD-097"
+    },
+    {
+      "at": "2026-12-21T10:47:26+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-097",
+        "LINK-300"
+      ],
+      "operation": "link.add",
+      "revision": 903,
+      "summary": "新增 validates：AC-017 → EVD-097"
+    },
+    {
+      "at": "2026-12-21T10:47:26+00:00",
+      "changed_ids": [
+        "EVD-097"
+      ],
+      "operation": "evidence.status",
+      "revision": 904,
+      "summary": "EVD-097：not_run → passed"
+    },
+    {
+      "at": "2026-12-21T10:47:34+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 905,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -12932,6 +13067,42 @@
       "to": "EVD-095",
       "type": "validates",
       "updated_revision": 891
+    },
+    {
+      "created_revision": 896,
+      "from": "TASK-009",
+      "id": "LINK-297",
+      "label": "",
+      "to": "EVD-096",
+      "type": "produced_by",
+      "updated_revision": 896
+    },
+    {
+      "created_revision": 897,
+      "from": "AC-017",
+      "id": "LINK-298",
+      "label": "",
+      "to": "EVD-096",
+      "type": "validates",
+      "updated_revision": 897
+    },
+    {
+      "created_revision": 902,
+      "from": "TASK-009",
+      "id": "LINK-299",
+      "label": "",
+      "to": "EVD-097",
+      "type": "produced_by",
+      "updated_revision": 902
+    },
+    {
+      "created_revision": 903,
+      "from": "AC-017",
+      "id": "LINK-300",
+      "label": "",
+      "to": "EVD-097",
+      "type": "validates",
+      "updated_revision": 903
     }
   ],
   "phase": "implementation_validation",
@@ -13103,7 +13274,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 893,
+  "revision": 905,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -13115,9 +13286,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "waiting",
-        "summary": "EVD-093–095 記錄相鄰起點的失敗與換圖回退。續查 A 起點 20 的第一步 gate、專家、殘差及正規化，找出第 167 維差值來源。維持完整門檻，待全過再作 TASK-017 配對。",
-        "updated_at": "2026-12-21T09:59:21+00:00",
-        "updated_revision": 893
+        "summary": "EVD-097 雙圖遞迴和原完整前綴通過。下一步驗兩槽獨立 KV、取消單槽後的續算及覆寫重播。未通過前保留一般解碼，TASK-017 等待相依。",
+        "updated_at": "2026-12-21T10:47:34+00:00",
+        "updated_revision": 905
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -13516,6 +13687,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T09:59:21+00:00",
+  "updated_at": "2026-12-21T10:47:34+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
