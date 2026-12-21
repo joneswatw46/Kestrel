@@ -10,8 +10,7 @@
 #include <utility>
 
 namespace bench {
-// Single-request diagnostic. The recorded proposal source is a lookup, not
-// an online MTP call. GPU rows are evaluated serially inside one trial.
+// Single-request diagnostic. GPU rows are evaluated serially inside one trial.
 struct ReplayTarget {
     int prediction, vocabulary;
     std::function<int(int)> consume;
@@ -109,7 +108,7 @@ inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& s
         auto trial = target.stage(draft);
         const auto keep = kestrel::greedy_prefix(draft, trial.predictions());
         if (keep < draft.size()) writes += keep;
-        if (keep < remaining) ++writes;
+        if (keep < remaining && (!keep || draft[keep - 1] != eos)) ++writes;
     } // Discard without committing.
     target.require_ready();
     struct Interrupted {};
@@ -138,14 +137,15 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                           std::span<const int> ids,
                           std::string_view policy, std::size_t cap,
                           std::size_t count, int eos, int& consumed,
-                          std::optional<std::size_t> anchor = std::nullopt) {
+                          std::optional<std::size_t> anchor = std::nullopt,
+                          const kestrel::DraftSource& live = {}) {
     using Clock = std::chrono::steady_clock;
     using Ns = std::chrono::nanoseconds;
     target.require_ready();
     const auto start = Clock::now();
     std::vector<int> answer;
     answer.reserve(count);
-    Ns decisions{};
+    Ns decisions{}, drafting{};
     std::size_t proposed = 0, accepted = 0;
     std::vector<std::size_t> depths;
     // The first target prediction seeds MTP. The last ID, as in --image-answer,
@@ -153,16 +153,23 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
     while (answer.size() + 1 < count && target.prediction != eos) {
         // A recursive sequence is valid only at its original seed. Never
         // recycle the suffix after rejection as a fresh proposal.
-        const auto pos = anchor ? (answer.size() == *anchor + 1 ? 0 : ids.size())
-                                : (answer.empty() ? ids.size() : answer.size() - 1);
+        const bool seeded = !answer.empty() && (!anchor || answer.size() == *anchor + 1);
+        const auto pos = anchor || !seeded ? 0 : answer.size() - 1;
         const auto remaining = count - 1 - answer.size();
-        const auto limit = pos < ids.size() ? std::min({remaining, cap, ids.size() - pos}) : 0;
+        const auto available = live ? remaining : ids.size() - std::min(pos, ids.size());
+        const auto limit = seeded ? std::min({remaining, cap, available}) : 0;
         const auto before = Clock::now();
         std::size_t depth = 0;
         if (anchor || policy == "fixed") depth = limit;
         if (policy == "cpu") depth = kestrel::safe_depth(controller, limit);
         const auto decided = Clock::now();
         const kestrel::DraftSource source = [&](std::size_t n) {
+            if (live) {
+                const auto begin = Clock::now();
+                auto draft = live(n);
+                drafting += std::chrono::duration_cast<Ns>(Clock::now() - begin);
+                return draft;
+            }
             const auto prefix = ids.subspan(pos, n);
             return std::vector<int>(prefix.begin(), prefix.end());
         };
@@ -175,7 +182,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                                 std::chrono::duration_cast<Ns>(verified - before)});
             decisions += std::chrono::duration_cast<Ns>((decided - before) + (Clock::now() - verified));
         }
-        depths.push_back(depth);
+        depths.push_back(round.proposed);
         proposed += round.proposed;
         accepted += round.accepted;
         consumed += int(round.tokens.size());
@@ -188,6 +195,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
               << " decision_ns=" << decisions.count() << " calls=" << depths.size()
               << " proposed=" << proposed << " accepted=" << accepted << " depths=";
     for (auto depth : depths) std::cerr << depth << ',';
+    if (live) std::cerr << " draft_ns=" << drafting.count();
     std::cerr << '\n';
     for (std::size_t i = 0; i < answer.size(); ++i)
         std::cout << answer[i] << (i + 1 == answer.size() ? '\n' : ' ');

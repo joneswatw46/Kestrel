@@ -52,7 +52,7 @@ __global__ void embed_image(const float* row, T* residual) {
     residual[i] = row[i % width];
 }
 
-// Only the trace crosses this FP32 boundary. It never feeds a later stage.
+// Diagnostic scores and traces cross the same FP32 boundary before argmax.
 template<class T>
 std::vector<float> trace_values(const T* data, size_t count) {
     std::vector<T> host(count);
@@ -618,6 +618,74 @@ struct DraftMoE {
     }
 };
 
+struct DraftDecoder {
+    Weight table, head, e, h, norm;
+    const std::string a = "mtp_layers.0.attention.";
+    DraftProjection fuse, q, k, v, o;
+    std::unique_ptr<DraftMoE> moe;
+    std::unique_ptr<Floats> logits;
+    Floats input{2 * width}, fused{width}, query{query_width}, context{query_width}, output{width};
+
+    DraftDecoder(Weights& w, Weight embedding, Weight readout, bool with_moe)
+        : table(embedding), head(readout), e(w.load("mtp_norm_e.weight", {width})),
+          h(w.load("mtp_norm_h.weight", {width})),
+          norm(w.load("mtp_layers.0.attention_norm.weight", {width})),
+          fuse(w, "mtp_linear.weight", width, 2 * width),
+          q(w, a + "wq.weight", query_width, width),
+          k(w, a + "wk.weight", head_dim, width),
+          v(w, a + "wv.weight", head_dim, width),
+          o(w, a + "wo.weight", width, query_width),
+          moe(with_moe ? std::make_unique<DraftMoE>(w) : nullptr),
+          logits(head ? std::make_unique<Floats>(vocab) : nullptr) {}
+
+    // Rebuilding committed history only needs the fusion and KV projections.
+    void append(float* k_base, float* v_base, unsigned position, unsigned token,
+                const float* state) {
+        draft_norm<<<1, 128>>>(table + token * width, e, input.data());
+        draft_norm<<<1, 128>>>(state, h, input.data() + width);
+        dynamic_round<<<2, 128>>>(input.data(), nullptr, input.data(), 2 * width / 32);
+        fuse.apply(input.data(), fused.data());
+        draft_norm<<<1, 128>>>(fused.data(), norm, input.data());
+        dynamic_round<<<1, 128>>>(input.data(), nullptr, input.data(), width / 32);
+        // Rewinding invalidates the suffix. Overwrite this row before the inclusive read.
+        auto key_row = k_base + position * head_dim;
+        auto value_row = v_base + position * head_dim;
+        k.apply(input.data(), key_row);
+        v.apply(input.data(), value_row);
+        check(cudaGetLastError());
+    }
+
+    template<class Emit>
+    unsigned step(float* k_base, float* v_base, unsigned position, unsigned token,
+                  const float* state, Emit emit) {
+        append(k_base, v_base, position, token, state);
+        auto key_row = k_base + position * head_dim;
+        auto value_row = v_base + position * head_dim;
+        q.apply(input.data(), query.data());
+        attend<double><<<query_heads, 128>>>(query.data(), k_base, v_base,
+                                            position + 1, context.data());
+        check(cudaGetLastError());
+        emit(fused.data(), width);
+        emit(query.data(), query_width);
+        emit(key_row, head_dim);
+        emit(value_row, head_dim);
+        emit(context.data(), query_width);
+        dynamic_round<<<1, 128>>>(context.data(), nullptr, context.data(), query_width / 32);
+        o.apply(context.data(), output.data());
+        check(cudaGetLastError());
+        emit(output.data(), width);
+        if (!moe) return 0u;
+        const float* hidden = moe->step(fused.data(), output.data(), emit);
+        if (head) {
+            project<double><<<vocab, 128>>>(head, hidden, width, logits->data());
+            check(cudaGetLastError());
+            auto scores = emit(logits->data(), vocab);
+            return static_cast<unsigned>(std::max_element(scores.begin(), scores.end()) - scores.begin());
+        }
+        return 0u;
+    }
+};
+
 void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     struct Row {
         uint32_t position, token;
@@ -664,22 +732,12 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     kestrel::Checkpoint cp(root);
     Weights w{cp, {}, nullptr};
     auto table = w.load("tok_embeddings.weight", {vocab, width});
-    auto e = w.load("mtp_norm_e.weight", {width});
-    auto h = w.load("mtp_norm_h.weight", {width});
-    auto norm = w.load("mtp_layers.0.attention_norm.weight", {width});
-    const std::string a = "mtp_layers.0.attention.";
-    DraftProjection fuse(w, "mtp_linear.weight", width, 2 * width);
-    DraftProjection q(w, a + "wq.weight", query_width, width);
-    DraftProjection k(w, a + "wk.weight", head_dim, width);
-    DraftProjection v(w, a + "wv.weight", head_dim, width);
-    DraftProjection o(w, a + "wo.weight", width, query_width);
-    auto moe = mode != "--mtp-attention" ? std::make_unique<DraftMoE>(w) : nullptr;
     Weight head = (recursive || mode == "--mtp-logits") ? w.load("output.weight", {vocab, width}) : nullptr;
-    auto logits = head ? std::make_unique<Floats>(vocab) : nullptr;
-    Floats input(2 * width), target(width), fused(width), query(query_width), context(query_width);
+    DraftDecoder decoder(w, table, head, mode != "--mtp-attention");
+    Floats target(width);
     const size_t stride = capacity * head_dim;
     const size_t elements = paired ? 2 * stride : stride;
-    Floats keys(elements), values(elements), output(width);
+    Floats keys(elements), values(elements);
     auto emit = [](const auto* data, int size) {
         auto host = trace_values(data, size);
         for (float x : host)
@@ -687,43 +745,6 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
         if (!std::cout.write(reinterpret_cast<const char*>(host.data()), size * sizeof(float)))
             throw std::runtime_error("draft trace write failed");
         return host;
-    };
-    auto step = [&](float* k_base, float* v_base, unsigned position, unsigned token,
-                    const float* state, bool predict) {
-        draft_norm<<<1, 128>>>(table + token * width, e, input.data());
-        draft_norm<<<1, 128>>>(state, h, input.data() + width);
-        dynamic_round<<<2, 128>>>(input.data(), nullptr, input.data(), 2 * width / 32);
-        fuse.apply(input.data(), fused.data());
-        draft_norm<<<1, 128>>>(fused.data(), norm, input.data());
-        dynamic_round<<<1, 128>>>(input.data(), nullptr, input.data(), width / 32);
-        // Rewinding invalidates the suffix. Overwrite this row before the inclusive read.
-        auto key_row = k_base + position * head_dim;
-        auto value_row = v_base + position * head_dim;
-        q.apply(input.data(), query.data());
-        k.apply(input.data(), key_row);
-        v.apply(input.data(), value_row);
-        attend<double><<<query_heads, 128>>>(query.data(), k_base, v_base,
-                                            position + 1, context.data());
-        check(cudaGetLastError());
-        emit(fused.data(), width);
-        emit(query.data(), query_width);
-        emit(key_row, head_dim);
-        emit(value_row, head_dim);
-        emit(context.data(), query_width);
-        dynamic_round<<<1, 128>>>(context.data(), nullptr, context.data(), query_width / 32);
-        o.apply(context.data(), output.data());
-        check(cudaGetLastError());
-        emit(output.data(), width);
-        if (!moe) return 0u;
-        const float* hidden = moe->step(fused.data(), output.data(), emit);
-        if (head) {
-            project<double><<<vocab, 128>>>(head, hidden, width, logits->data());
-            check(cudaGetLastError());
-            auto scores = emit(logits->data(), vocab);
-            if (predict)
-                return static_cast<unsigned>(std::max_element(scores.begin(), scores.end()) - scores.begin());
-        }
-        return 0u;
     };
     for (const auto& [r, steps, lane] : rows) {
         auto k_base = keys.data() + lane * stride;
@@ -739,8 +760,8 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
         for (unsigned i = 0; i < steps; ++i) {
             // The next fusion consumes the normalized draft state before the
             // next MoE call reuses that buffer on the same stream.
-            token = step(k_base, v_base, r.position + i, token,
-                         i ? moe->x.data() : target.data(), i + 1 < steps);
+            token = decoder.step(k_base, v_base, r.position + i, token,
+                                 i ? decoder.moe->x.data() : target.data(), emit);
         }
     }
 }
@@ -836,8 +857,13 @@ struct Readout {
           norm(w.load("norm.weight", {width})),
           output(w.load("output.weight", {vocab, width})) {}
 
-    int next(Session<T>& s) {
+    void mix(Session<T>& s) {
         read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
+        check(cudaGetLastError());
+    }
+
+    int next(Session<T>& s) {
+        mix(s);
         project<double><<<vocab, 128>>>(output, s.input.data(), width, scores.data());
         check(cudaGetLastError());
         auto logits = trace_values(scores.data(), vocab);
@@ -862,6 +888,76 @@ int parse(std::string_view s) {
 }
 
 #ifdef KESTREL_IMAGE_CHAT
+template<class T>
+__global__ void store_seed(const T* input, float* dest) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    dest[i] = float(input[i]);
+}
+
+// The target owns the history, including provisional rows until rollback.
+// Draft row p uses hidden[p] with the token consumed at p+1.
+struct LiveDraft {
+    DraftDecoder decoder;
+    Floats hidden, keys, values;
+    std::vector<int> tokens;
+    size_t capacity, valid = 0;
+    std::ofstream trace;
+
+    LiveDraft(Weights& w, Weight table, Weight head, size_t n)
+        : decoder(w, table, head, true), hidden(n * width),
+          keys(n * head_dim), values(n * head_dim), capacity(n) {
+        tokens.reserve(n);
+        if (const char* path = std::getenv("KESTREL_DRAFT_TRACE")) {
+            trace.exceptions(std::ios::badbit | std::ios::failbit);
+            trace.open(path, std::ios::binary);
+        }
+    }
+
+    template<class T>
+    void record(int token, const T* input) {
+        if (tokens.size() >= capacity) throw std::out_of_range("target history full");
+        store_seed<<<width / 128, 128>>>(input, hidden.data() + tokens.size() * width);
+        check(cudaGetLastError());
+        tokens.push_back(token);
+    }
+
+    void rewind(size_t keep) {
+        if (keep > tokens.size()) throw std::logic_error("missing target history");
+        tokens.resize(keep);
+        valid = std::min(valid, keep ? keep - 1 : 0);
+    }
+
+    std::vector<int> propose(size_t depth) {
+        if (tokens.size() < 2 || !depth || depth > capacity - tokens.size())
+            throw std::out_of_range("invalid live draft window");
+        const size_t seed = tokens.size() - 2;
+        for (; valid < seed; ++valid)
+            decoder.append(keys.data(), values.data(), valid, tokens[valid + 1],
+                           hidden.data() + valid * width);
+        auto scores = [&](const auto* data, int size) {
+            if (size != vocab) return std::vector<float>{};
+            auto host = trace_values(data, vocab);
+            for (float x : host)
+                if (!std::isfinite(x)) throw std::runtime_error("nonfinite draft score");
+            if (trace.is_open())
+                trace.write(reinterpret_cast<const char*>(host.data()), vocab * sizeof(float));
+            return host;
+        };
+        std::vector<int> ids;
+        ids.reserve(depth);
+        int token = tokens.back();
+        for (size_t i = 0; i < depth; ++i) {
+            const float* state = i ? decoder.moe->x.data() : hidden.data() + seed * width;
+            token = decoder.step(keys.data(), values.data(), seed + i, token, state, scores);
+            ids.push_back(token);
+            if (token == bench::image_eos) break;
+        }
+        // Only the seed has target provenance, even on an all-hit round.
+        valid = seed + 1;
+        return ids;
+    }
+};
+
 std::vector<size_t> image_cuts(std::string_view spec, const std::vector<bench::ImagePrompt>& prompts) {
     std::vector<size_t> cuts;
     for (;;) {
@@ -947,6 +1043,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const bool stepped = mode == "--step";
     const bool rewind = mode == "--image-rewind";
     const bool policy = mode == "--image-policy";
+    const bool live = policy && std::string_view(argv[6]) == "live";
     const bool trial = mode == "--image-trial" || policy;
     const bool stop_at_eos = mode == "--image-answer" || rewind || trial;
     const bool greedy = stepped || mode == "--greedy" || !prompts.empty();
@@ -977,7 +1074,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     // The first prediction seeds MTP. The last one has no following input.
     std::vector<int> proposals;
     std::optional<size_t> anchor;
-    if (trial) {
+    if (trial && !live) {
         std::string_view spec(argv[policy ? 6 : 4]);
         for (;;) {
             const auto comma = spec.find(',');
@@ -988,12 +1085,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             if (comma == spec.npos) break;
             spec.remove_prefix(comma + 1);
         }
-        if (policy && std::string_view(argv[4]).starts_with("at=")) {
-            anchor = parse(std::string_view(argv[4]).substr(3));
-            if (*anchor + proposals.size() + 2 > size_t(count) ||
-                proposals.size() != size_t(parse(argv[5])))
-                throw std::invalid_argument("invalid anchored window");
-        }
+    }
+    if (policy && std::string_view(argv[4]).starts_with("at=")) {
+        anchor = parse(std::string_view(argv[4]).substr(3));
+        const auto requested = size_t(parse(argv[5]));
+        if (*anchor + requested + 2 > size_t(count) || (!live && proposals.size() != requested))
+            throw std::invalid_argument("invalid anchored window");
     }
     const int last = text_output ? 71 : through ? parse(argv[2]) : block12 ? 13 : attention12 ? 12 : delta11 ? 11 :
                      block9 ? 10 : delta9 ? 9 : block7 ? 8 : delta7 ? 7 : with_block ? 6 :
@@ -1207,6 +1304,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     };
 #ifdef KESTREL_IMAGE_CHAT
     std::optional<bench::ImageRows> images;
+    std::unique_ptr<LiveDraft> draft;
+    if (live && std::string_view(argv[4]) != "off" && count > 2)
+        draft = std::make_unique<LiveDraft>(weights, table, readout->output, capacity);
     size_t request = 0, begin = 0;
 #endif
     for (size_t i = 0; i < tokens.size(); ++i) {
@@ -1214,6 +1314,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             if (!stepped) s.reset(); // --step resets before acknowledging each request.
 #ifdef KESTREL_IMAGE_CHAT
             images.reset();
+            if (draft) draft->rewind(0);
             ++request;
             begin = i + 1;
 #endif
@@ -1238,12 +1339,27 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 #ifdef KESTREL_IMAGE_CHAT
             if (policy) {
                 int consumed = int(prompts.at(request).tokens.size());
-                bench::ReplayTarget target{readout->next(s), vocab,
-                    [&](int id) { advance(s, id, nullptr); return readout->next(s); },
-                    [&] { save_branch(consumed); }, [&] { restore_branch(consumed); }};
+                auto predict = [&](int id) {
+                    const int next = readout->next(s);
+                    if (draft) draft->record(id, s.input.data());
+                    return next;
+                };
+                bench::ReplayTarget target{predict(tokens[i]), vocab,
+                    [&](int id) { advance(s, id, nullptr); return predict(id); },
+                    [&] { save_branch(consumed); },
+                    [&] {
+                        restore_branch(consumed);
+                        if (draft) draft->rewind(consumed);
+                    }};
+                kestrel::DraftSource source;
+                if (draft) source = [&](size_t n) {
+                    if (draft->tokens.size() != size_t(consumed))
+                        throw std::logic_error("inconsistent target history");
+                    return draft->propose(n);
+                };
                 kestrel::CpuController controller;
                 bench::replay_policy(target, controller, proposals, argv[4], parse(argv[5]), count,
-                                     bench::image_eos, consumed, anchor);
+                                     bench::image_eos, consumed, anchor, source);
                 continue;
             }
 #endif
@@ -1292,6 +1408,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             }
         } else if (s.trace_out) {
             readout->next(s); // Match --logits on every prefill position too.
+#ifdef KESTREL_IMAGE_CHAT
+            if (draft) draft->record(tokens[i], s.input.data());
+        } else if (draft) {
+            readout->mix(s);
+            draft->record(tokens[i], s.input.data());
+#endif
         }
     }
     std::cout.flush();
@@ -1324,7 +1446,7 @@ int main(int argc, char** argv) try {
         if (argc < 8 || (std::string_view(argv[4]) != "off" && std::string_view(argv[4]) != "fixed" &&
                          std::string_view(argv[4]) != "cpu" && !std::string_view(argv[4]).starts_with("at=")) ||
             !parse(argv[5]))
-            throw std::invalid_argument("usage: kestrel-prefix --image-policy N CHECKPOINT off|fixed|cpu|at=OFFSET DEPTH IDS png:PATH ...");
+            throw std::invalid_argument("usage: kestrel-prefix --image-policy N CHECKPOINT off|fixed|cpu|at=OFFSET DEPTH IDS|live png:PATH ...");
         run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(7),
                                                       top_k, true));
         return 0;

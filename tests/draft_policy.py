@@ -1,4 +1,4 @@
-"""Fixed-history depth experiment on the real Nano target, without live MTP."""
+"""Paired depth experiment on the real Nano target, recorded by default."""
 import argparse
 import json
 import os
@@ -17,22 +17,26 @@ from text_recovery import drain
 from vision_history import COLORS
 
 
-def experiment(exe, root, tmp):
+def experiment(exe, root, tmp, live=None):
     picture = tmp / 'a.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(picture)
     prompt = ['text:aab', 'png:' + str(picture)]
     candidates = PROPOSALS[:-1]
-    batch = ','.join(map(str, candidates))
+    batch = 'live' if live else ','.join(map(str, candidates))
     assert len(GREEDY) == 12 and len(candidates) == 10
 
-    def run(policy, trace=None):
+    def run(policy, trace=None, draft=None):
         args = [exe, '--image-answer', '12', root]
         if policy:
             args = [exe, '--image-policy', '12', root, policy, '3', batch]
         env = os.environ.copy()
         env.pop('KESTREL_STEP_TRACE', None)
+        env.pop('KESTREL_DRAFT_TRACE', None)
+        env.pop('KESTREL_INTERRUPT_TRIALS', None)
         if trace:
             env['KESTREL_STEP_TRACE'] = str(trace)
+        if draft:
+            env['KESTREL_DRAFT_TRACE'] = str(draft)
         drain()
         start = perf_counter_ns()
         p = subprocess.run([*args, *prompt], text=True, capture_output=True, env=env)
@@ -64,8 +68,16 @@ def experiment(exe, root, tmp):
     assert len(clean) == 30
     policies = ['off', 'fixed', 'cpu']
     for policy in policies:
-        result = run(policy, tmp / policy)
+        draft = tmp / (policy + '.scores') if live and policy != 'off' else None
+        result = run(policy, tmp / policy, draft)
         actual = rows(tmp / policy)
+        if live:
+            live.check(policy, clean, actual, draft, result)
+            if draft:
+                # No target trace means prefill must still supply the right hidden rows.
+                scores = tmp / (policy + '.prefill')
+                live.check(policy, clean, None, scores, run(policy, draft=scores))
+            continue
         # A refused trial replays its accepted inputs from the saved boundary.
         index = list(range(19))
         cursor = 19
@@ -87,11 +99,15 @@ def experiment(exe, root, tmp):
         print('PASS committed rows', policy, len(index), 'trial rows', cursor - len(index),
               result['depths'], flush=True)
 
+    if live:
+        live.verify()
     # Rotate order. One process per observation, including startup and teardown.
     samples = {p: [] for p in policies}
     for shift in range(len(policies)):
         for policy in policies[shift:] + policies[:shift]:
             data = run(policy)
+            if live:
+                live.check(policy, clean, None, None, data)
             samples[policy].append(data)
             print('SAMPLE', policy, json.dumps(data), flush=True)
     for policy, group in samples.items():
