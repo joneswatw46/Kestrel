@@ -293,8 +293,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T10:47:34+00:00",
-    "checked_revision": 905,
+    "checked_at": "2026-12-21T10:55:25+00:00",
+    "checked_revision": 912,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1417,6 +1417,16 @@
       "summary": "圖 A 起點 20 解決，兩圖 17–20 三步 6,291,456 分數最大差 <9.834e−7，第一名 24/24。錯留時 24/24 第一名相同但分數超界，修復 60、重置 172 列逐位。111、115、38 位置 72 階段與全詞表均過，另驗短草稿、A/B/A 及專家。仍待草稿跨槽與取消隔離。",
       "title": "TASK-009 草稿路由寬精度修正與雙向換圖獨立三步回歸",
       "updated_revision": 904
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 908,
+      "id": "EVD-098",
+      "method": "61a9563，SM120 basalt-00ybvcmi，swap_images 和 check_head，EVD-079 主幹全追蹤雜湊及 EVD-097 獨立草稿參考。117 輸入、19 證據與交接相符，0/0。報告 SHA-256 9c3f035692899c43e3ebf0efdf185335748f5c248ef66452fb20fc41548e21f5。",
+      "status": "passed",
+      "summary": "兩圖相同 ID。取消槽 0、1 各 69 列與單槽逐位相符。10 組非法輸入在輸出前拒絕。原 24 個三步位置及 46 列單步草稿回歸通過。只驗批次間的取消，主幹試算中止仍待驗。",
+      "title": "TASK-009 兩槽交錯草稿取消後續算與重用",
+      "updated_revision": 911
     }
   ],
   "findings": [],
@@ -10401,6 +10411,76 @@
       "operation": "activity.update",
       "revision": 905,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T10:48:35+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 906,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T10:51:11+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 907,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T10:55:23+00:00",
+      "changed_ids": [
+        "EVD-098"
+      ],
+      "operation": "evidence.add",
+      "revision": 908,
+      "summary": "新增 EVD-098 TASK-009 兩槽交錯草稿取消後續算與重用"
+    },
+    {
+      "at": "2026-12-21T10:55:24+00:00",
+      "changed_ids": [
+        "EVD-098",
+        "LINK-301",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 909,
+      "summary": "新增 produced_by：TASK-009 → EVD-098"
+    },
+    {
+      "at": "2026-12-21T10:55:24+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-098",
+        "LINK-302"
+      ],
+      "operation": "link.add",
+      "revision": 910,
+      "summary": "新增 validates：AC-017 → EVD-098"
+    },
+    {
+      "at": "2026-12-21T10:55:24+00:00",
+      "changed_ids": [
+        "EVD-098"
+      ],
+      "operation": "evidence.status",
+      "revision": 911,
+      "summary": "EVD-098：not_run → passed"
+    },
+    {
+      "at": "2026-12-21T10:55:25+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 912,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -13103,6 +13183,24 @@
       "to": "EVD-097",
       "type": "validates",
       "updated_revision": 903
+    },
+    {
+      "created_revision": 909,
+      "from": "TASK-009",
+      "id": "LINK-301",
+      "label": "",
+      "to": "EVD-098",
+      "type": "produced_by",
+      "updated_revision": 909
+    },
+    {
+      "created_revision": 910,
+      "from": "AC-017",
+      "id": "LINK-302",
+      "label": "",
+      "to": "EVD-098",
+      "type": "validates",
+      "updated_revision": 910
     }
   ],
   "phase": "implementation_validation",
@@ -13274,7 +13372,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 905,
+  "revision": 912,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -13283,12 +13381,12 @@
         "created_revision": 656,
         "id": "ACT-019",
         "node_id": "TASK-009",
-        "stage": "rework",
+        "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "waiting",
-        "summary": "EVD-097 雙圖遞迴和原完整前綴通過。下一步驗兩槽獨立 KV、取消單槽後的續算及覆寫重播。未通過前保留一般解碼，TASK-017 等待相依。",
-        "updated_at": "2026-12-21T10:47:34+00:00",
-        "updated_revision": 905
+        "summary": "EVD-098 兩槽草稿批次間取消 138 列逐位相符。續查 ReplayTarget::stage 試算發生例外和未提交退出時能否恢復原狀，重驗拒絕重播與原前綴，維持一般解碼。",
+        "updated_at": "2026-12-21T10:55:25+00:00",
+        "updated_revision": 912
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -13687,6 +13785,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T10:47:34+00:00",
+  "updated_at": "2026-12-21T10:55:25+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
