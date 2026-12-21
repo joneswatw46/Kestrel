@@ -163,7 +163,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
     const auto start = Clock::now();
     std::vector<int> answer;
     answer.reserve(count);
-    Ns decisions{}, drafting{};
+    Ns decisions{}, drafting{}, verification{};
     std::size_t proposed = 0, accepted = 0;
     std::vector<std::size_t> depths;
     // The first target prediction seeds MTP. The last ID, as in --image-answer,
@@ -193,8 +193,11 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         };
         if (anchor && depth && std::getenv("KESTREL_INTERRUPT_TRIALS"))
             interrupt_trials(target, source, depth, remaining, eos);
+        const auto previous_draft = drafting;
         const auto round = kestrel::decode_round(target, source, remaining, depth, eos);
         const auto verified = Clock::now();
+        if (round.proposed)
+            verification += std::chrono::duration_cast<Ns>(verified - decided) - (drafting - previous_draft);
         if (policy == "cpu") {
             controller.observe({round.proposed, round.accepted, round.tokens.size(),
                                 std::chrono::duration_cast<Ns>(verified - before)});
@@ -214,6 +217,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
               << " proposed=" << proposed << " accepted=" << accepted << " depths=";
     for (auto depth : depths) std::cerr << depth << ',';
     if (live) std::cerr << " draft_ns=" << drafting.count()
+                        << " verify_ns=" << verification.count()
                         << " batch_calls=" << target.batch_calls
                         << " batch_rows=" << target.batch_rows;
     std::cerr << '\n';
