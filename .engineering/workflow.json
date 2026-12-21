@@ -288,8 +288,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T13:32:44+00:00",
-    "checked_revision": 961,
+    "checked_at": "2026-12-21T13:47:17+00:00",
+    "checked_revision": 966,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1492,6 +1492,16 @@
       "summary": "EVD-104 的縮小實驗 basalt-q0v79dsx 找到位置 21 第一個 dense 殘差偏移 18432，逐列 activation 修復。兩列和三列試算通過，三步 3/2/1/0、19 處中止與重置共 394 列逐位，197/115/38 位置與雙槽回歸過。固定每筆四次三列，CPU 僅單列。9/9 一致，關閉、固定、CPU 中位 9.215、11.141、9.493 秒，維持一般解碼。全窗峰值 13734 MiB。分策略容量、長文、細項延遲仍待驗。",
       "title": "TASK-017 主模型按層多列、拒絕回復及短序列三策略實測（AC-025 容量待驗）",
       "updated_revision": 958
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 963,
+      "id": "EVD-106",
+      "method": "e37c09f，SM120 basalt-_15z39mw，docs/results/t37-batch-memory.csv。獨立於計時的三輪新程序，顯存每 100 ms 共 936 筆，程序每 50 ms 共 1782 筆。CTest 10/10，118 份輸入、27 份證據與交接相符。報告 SHA-256 5abeb90b9206fdb90bee33b82d69b5cc8057c301b2c8ac03539f5c8db6cc184a。",
+      "status": "not_run",
+      "summary": "9/9 輸出、深度及接受數與基準一致。全卡顯存關閉 13562 MiB，固定與 CPU 13732–13734 MiB，前後皆 17 MiB。VmHWM 中位依序 1765840、1765820、1765908 KiB。CPU 只試單列也有增量，無法把差異全歸於多列。程序用量不能推算共享記憶體或剩餘 KV，保持一般解碼。",
+      "title": "TASK-017 單路三策略分窗顯存與程序常駐記憶體（AC-025 長文、併發及延遲仍待驗）",
+      "updated_revision": 963
     }
   ],
   "findings": [],
@@ -11034,6 +11044,57 @@
       "operation": "activity.update",
       "revision": 961,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T13:34:35+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 962,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T13:47:16+00:00",
+      "changed_ids": [
+        "EVD-106"
+      ],
+      "operation": "evidence.add",
+      "revision": 963,
+      "summary": "新增 EVD-106 TASK-017 單路三策略分窗顯存與程序常駐記憶體（AC-025 長文、併發及延遲仍待驗）"
+    },
+    {
+      "at": "2026-12-21T13:47:16+00:00",
+      "changed_ids": [
+        "EVD-106",
+        "LINK-317",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 964,
+      "summary": "新增 produced_by：TASK-017 → EVD-106"
+    },
+    {
+      "at": "2026-12-21T13:47:16+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-106",
+        "LINK-318"
+      ],
+      "operation": "link.add",
+      "revision": 965,
+      "summary": "新增 validates：AC-025 → EVD-106"
+    },
+    {
+      "at": "2026-12-21T13:47:16+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 966,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13880,6 +13941,24 @@
       "to": "EVD-105",
       "type": "validates",
       "updated_revision": 960
+    },
+    {
+      "created_revision": 964,
+      "from": "TASK-017",
+      "id": "LINK-317",
+      "label": "",
+      "to": "EVD-106",
+      "type": "produced_by",
+      "updated_revision": 964
+    },
+    {
+      "created_revision": 965,
+      "from": "AC-025",
+      "id": "LINK-318",
+      "label": "",
+      "to": "EVD-106",
+      "type": "validates",
+      "updated_revision": 965
     }
   ],
   "phase": "implementation_validation",
@@ -14051,7 +14130,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 961,
+  "revision": 966,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -14063,9 +14142,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "EVD-105 短序列兩列和三列驗證通過，但無啟用收益。維持一般解碼。下一段沿用相同輸入核對各策略顯存、RSS、回收與延遲，AC-025 仍待驗。",
-        "updated_at": "2026-12-21T13:32:44+00:00",
-        "updated_revision": 961
+        "summary": "EVD-106 已核對分策略顯存、程序取樣與回收。維持一般解碼，下段拆開試算及回退重播成本，再測冷暖首字與逐字延遲、長文與併發。",
+        "updated_at": "2026-12-21T13:47:16+00:00",
+        "updated_revision": 966
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14464,6 +14543,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T13:32:44+00:00",
+  "updated_at": "2026-12-21T13:47:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
