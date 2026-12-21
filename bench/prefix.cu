@@ -1,11 +1,13 @@
 #include "checkpoint.hpp"
 #include "device.hpp"
+#include "sm120.hpp"
 #include "text.cuh"
 #include "moe.cuh"
 #include "plan.hpp"
 #include "startup.hpp"
 #include "round.cuh"
 #include "image_prompt.hpp"
+#include "kv_capacity.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
 #include "vision_prefill.hpp"
@@ -744,7 +746,7 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     verify_metadata(root);
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
-    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    device::require_sm120(prop.major, prop.minor);
     kestrel::Checkpoint cp(root);
     Weights w{cp, {}, nullptr};
     auto table = w.load("tok_embeddings.weight", {vocab, width});
@@ -1126,8 +1128,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         throw std::invalid_argument("invalid branch length");
     std::vector<int> tokens;
     std::vector<int> branch_prefixes;
-    int branch_capacity = 0;
-    int length = 0, capacity = 1;
+    bench::KvCapacity kv_capacity(top_k);
+    int length = 0;
     for (const auto& prompt : prompts) {
         const auto& row = prompt.tokens;
         if (row.empty() || row.size() > top_k) throw std::invalid_argument("invalid chat length");
@@ -1140,10 +1142,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 throw std::invalid_argument("rewind requires a reply and another user turn");
             const int prefix = static_cast<int>(end - row.begin()) + 1;
             branch_prefixes.push_back(prefix);
-            branch_capacity = std::max(branch_capacity, prefix + branch_limit - 1);
+            kv_capacity.include(prefix, branch_limit);
         }
+        kv_capacity.include(row.size(), count);
         tokens.insert(tokens.end(), row.begin(), row.end());
-        capacity = std::max(capacity, static_cast<int>(row.size()));
     }
     for (int i = root + 1; prompts.empty() && i < argc; ++i) {
         std::string_view arg(argv[i]);
@@ -1151,25 +1153,22 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             if (tokens.empty() || tokens.back() < 0 || i == argc - 1)
                 throw std::invalid_argument("empty sequence");
             tokens.push_back(-1);
+            if (length) kv_capacity.include(length, count);
             length = 0;
         } else {
             tokens.push_back(parse(arg));
             if ((with_attention || with_block) && ++length > top_k)
                 throw std::invalid_argument("attention requires at most 2048 tokens per sequence");
-            if (length > capacity) capacity = length;
         }
     }
-    // The final prediction is returned without consuming another KV slot.
-    if (greedy) {
-        capacity = std::max(capacity + count - 1, branch_capacity);
-        if (capacity > top_k) throw std::invalid_argument("generation exceeds attention capacity");
-    }
+    if (length) kv_capacity.include(length, count);
+    const int capacity = kv_capacity.rows();
     std::optional<kestrel::Lora> lora;
     if (through || text_output || options.enabled) verify_metadata(argv[root]);
     if (options.enabled && !options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
-    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    device::require_sm120(prop.major, prop.minor);
     kestrel::Checkpoint cp(argv[root]);
     std::optional<startup::Upload> upload;
     if (options.enabled) {
