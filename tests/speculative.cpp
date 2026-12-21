@@ -618,7 +618,9 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
 // the first row. Interrupt each emit, replay and extra write, then retry
 // immediately on the same target. Only the canonical prefix has known logits.
 void recorded_interruptions(const Ids& draft, const Ids& ids) {
-    std::size_t windows = 0, stops = 0, split = 0;
+    check(ids.size() >= 4 && ids.size() == draft.size() + 1 && ids.back() == 2,
+          "invalid interruption panel");
+    std::size_t windows = 0, stops = 0, split = 0, before_first = 0;
     auto exercise = [&](std::size_t pos, const Ids& proposal, std::size_t remaining) {
         const auto depth = proposal.size();
         std::size_t keep = 0;
@@ -630,9 +632,16 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
         const Ids prefix(ids.begin(), ids.begin() + pos);
         const Ids answer(ids.begin() + pos, ids.begin() + pos + count);
         ++windows;
-        for (std::size_t stop = 1; stop <= writes; ++stop) {
+        // Stop zero models a failed projection after target advance but
+        // before even the first draft history entry is recorded.
+        for (std::size_t stop = 0; stop <= writes; ++stop) {
             Ids target = prefix, history = prefix;
             bool wrong = false;
+            bool fail_projection = stop == 0;
+            struct ProjectionError {};
+            auto project = [&] {
+                if (std::exchange(fail_projection, false)) throw ProjectionError{};
+            };
             auto advance = [&](int id) {
                 wrong |= id != ids.at(target.size());
                 target.push_back(id);
@@ -642,8 +651,10 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
             using Sizes = std::pair<std::size_t, std::size_t>;
             std::vector<Sizes> rollbacks;
             bench::ReplayTarget model{ids[pos], 262144, [&](int id) {
+                const int next = advance(id);
+                project();
                 history.push_back(id);
-                return advance(id);
+                return next;
             }, [&] {
                 check(target == prefix && history == prefix, "dirty snapshot");
             }, [&] {
@@ -655,6 +666,7 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
             model.batch = [&](auto tokens, auto emit) {
                 Ids predictions;
                 for (int token : tokens) predictions.push_back(advance(token));
+                project();
                 for (std::size_t i = 0; i < tokens.size(); ++i) {
                     history.push_back(tokens[i]);
                     emit(predictions[i]);
@@ -668,18 +680,23 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
             try {
                 step();
                 check(false, "missed recorded interruption");
+            } catch (const ProjectionError&) {
+                check(stop == 0, "unexpected projection error");
+                ++before_first;
             } catch (const bench::ReplayTarget::Interrupted&) {
-                model.require_ready();
+                check(stop > 0, "unexpected row interruption");
             }
+            model.require_ready();
             check(!model.interrupt_after && !wrong && model.prediction == ids[pos] &&
                   target == prefix && history == prefix, "dirty interrupted history");
             std::vector<Sizes> expected;
-            if (rewind && stop > depth) expected.emplace_back(depth, depth);
-            const auto rows = expected.empty() ? stop : stop - depth;
+            const bool replaying = rewind && stop > depth;
+            if (replaying) expected.emplace_back(depth, depth);
+            const auto rows = replaying ? stop - depth : stop;
             expected.emplace_back(stop < depth ? depth : rows, rows);
             check(rollbacks == expected, "wrong interrupted cursors");
-            ++stops;
-            split += stop < depth;
+            stops += stop > 0;
+            split += stop > 0 && stop < depth;
 
             const auto retry = step();
             if (rewind) expected.emplace_back(depth, depth);
@@ -688,7 +705,8 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
                   target == history && model.prediction == ids.at(target.size()),
                   "wrong recorded retry");
             check(model.ordinary() == ids[pos + committed] && target.size() == pos + committed + 1 &&
-                  history == target && std::equal(target.begin(), target.end(), ids.begin()),
+                  history == target && std::equal(target.begin(), target.end(), ids.begin()) &&
+                  model.prediction == (target.size() < ids.size() ? ids[target.size()] : 777),
                   "wrong interrupted continuation");
         }
     };
@@ -706,8 +724,11 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
     const auto tail = ids.size() - 3;
     exercise(tail, {ids[tail], ids[tail + 1], 1073}, 4);
     exercise(tail, {ids[tail], ids[tail + 1]}, 4);
+    check(before_first == windows, "missing projection failures");
+    if (ids.size() == 372)
+        check(windows == 2220 && stops == 6566 && split == 2219, "recorded interruption coverage");
     std::cout << "recorded retry windows=" << windows << " stops=" << stops
-              << " split=" << split << " continuation=ok\n";
+              << " split=" << split << " before_first=" << before_first << " continuation=ok\n";
 }
 
 // Supply either scripted depths or per-write times for the real CPU policy.
