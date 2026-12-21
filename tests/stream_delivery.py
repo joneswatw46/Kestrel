@@ -369,6 +369,15 @@ def switched_pairs(exe):
           'target rows', target_rows, 'draft rows', draft_rows, 'faults', faults)
 
 
+def require_assertions():
+    # mtp_live and mtp_recursive import the checker instead of running it.
+    for flag in ('-O', '-OO'):
+        proc = subprocess.run([sys.executable, '-B', flag, '-c', 'import recursive_paths'],
+                              cwd=os.path.dirname(os.path.abspath(__file__)),
+                              capture_output=True, text=True, check=False)
+        assert proc.returncode != 0 and 'RuntimeError: assertions are required' in proc.stderr
+
+
 def image_pairs(exe):
     """EVD-097 has identical winners for both images. Tag nonwinning bytes."""
     ids = GREEDY[:5]
@@ -488,6 +497,7 @@ def offline(exe):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('assertions are required')
+    require_assertions()
     timing()
     paired_panel()
     group_delivery()

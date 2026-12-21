@@ -9,6 +9,12 @@ from itertools import product
 from cpu_rounds import replay
 
 
+# Device tests import this module. Optimized Python removes even the
+# trace reads inside assertions, so refuse it before any trial starts.
+if not __debug__:
+    raise RuntimeError('assertions are required')
+
+
 # EVD-087 target. EVD-107 (3748faf2) recursive top-1, in seed order 18..27.
 # Each window starts from the committed target, never a previous draft suffix.
 GREEDY = [34, 1073, 2731, 14852, 1376, 3236, 6040, 3515, 1418, 1097, 1419, 4784]
@@ -380,7 +386,5 @@ def offline(exe):
 
 
 if __name__ == '__main__':
-    if not __debug__:
-        raise RuntimeError('assertions are required')
     offline(sys.argv[1])
     adaptive(sys.argv[1])
