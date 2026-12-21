@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T20:56:52+00:00",
-    "checked_revision": 1203,
+    "checked_at": "2026-12-21T21:11:49+00:00",
+    "checked_revision": 1210,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1910,6 +1910,16 @@
       "summary": "兩輪各攔下單位元 162/162、錯長 8/8，原先全放行。正常 4/4。另測 262144 寬合成陣列 5 組、40 次首尾變動。雙建置各 16/16、長答兩組各 2992。真實草稿和模型狀態仍須由 T-48 驗證，未取得裝置加速或啟用依據。",
       "title": "T-37 短答每次中止與重試的完整草稿分數，待實機核對",
       "updated_revision": 1202
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1206,
+      "id": "EVD-130",
+      "method": "e6e9d81。EVD-107 四起點，在回退後直接取消第一答，重置後換起點，注入舊提議。T37-0500-gfzr5fd2，a547de18、fa8b5e52、ea207f45、c3201de2、b0145ffa。",
+      "status": "unknown",
+      "summary": "主機 12 種換點正常。注入舊草稿 12 組答案相同、3 組報告也相同。固定正常報告，1137 反例均攔下。雙建置各 16/16、長答兩組各 2992。合成完整列寬 1071 筆主幹、450 草稿。未實測 SM120。原 EVD-114 保留，T-48 須重建後核對完整前綴、重置、長答與端到端配對。",
+      "title": "T-37 取消後切換三步草稿起點與完整追蹤，實機待驗",
+      "updated_revision": 1209
     }
   ],
   "findings": [],
@@ -13870,6 +13880,76 @@
       "operation": "activity.update",
       "revision": 1203,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:02:03+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1204,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:10:02+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1205,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:11:34+00:00",
+      "changed_ids": [
+        "EVD-130"
+      ],
+      "operation": "evidence.add",
+      "revision": 1206,
+      "summary": "新增 EVD-130 T-37 取消後切換三步草稿起點與完整追蹤，實機待驗"
+    },
+    {
+      "at": "2026-12-21T21:11:35+00:00",
+      "changed_ids": [
+        "EVD-130",
+        "LINK-414",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1207,
+      "summary": "新增 produced_by：TASK-017 → EVD-130"
+    },
+    {
+      "at": "2026-12-21T21:11:36+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-130",
+        "LINK-415"
+      ],
+      "operation": "link.add",
+      "revision": 1208,
+      "summary": "新增 validates：AC-025 → EVD-130"
+    },
+    {
+      "at": "2026-12-21T21:11:36+00:00",
+      "changed_ids": [
+        "EVD-130"
+      ],
+      "operation": "evidence.status",
+      "revision": 1209,
+      "summary": "EVD-130：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T21:11:49+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1210,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -17589,6 +17669,24 @@
       "to": "EVD-129",
       "type": "validates",
       "updated_revision": 1201
+    },
+    {
+      "created_revision": 1207,
+      "from": "TASK-017",
+      "id": "LINK-414",
+      "label": "",
+      "to": "EVD-130",
+      "type": "produced_by",
+      "updated_revision": 1207
+    },
+    {
+      "created_revision": 1208,
+      "from": "AC-025",
+      "id": "LINK-415",
+      "label": "",
+      "to": "EVD-130",
+      "type": "validates",
+      "updated_revision": 1208
     }
   ],
   "phase": "implementation_validation",
@@ -17828,7 +17926,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1203,
+  "revision": 1210,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -17840,9 +17938,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 a91c184、4a18f79，EVD-128、129 主機通過，SM120 仍 unknown。T-48 需重建同版執行檔及測試。下一輪先查是否已重建；未有實測則接四起點 3/2/1/0 中止後改換下一個起點重試，驗前答殘留是否影響不同分支的草稿前綴與回復。保留 EVD-114 及原全部門檻。",
-        "updated_at": "2026-12-21T20:56:52+00:00",
-        "updated_revision": 1203
+        "summary": "T-37 TASK-017 e6e9d81，EVD-130 主機 12 組換點、1137 反例過。SM120 待 T-48 重建同版及全前綴。下輪先查 PR #82 與 T-48。未有實測則驗同 ID 換圖後的回復，區分同一提示、不同圖像前綴殘留。沿用 swap_images 已知首異位置與官方參考，維持原門檻和一般解碼。",
+        "updated_at": "2026-12-21T21:11:49+00:00",
+        "updated_revision": 1210
       },
       {
         "actor": "T-47",
@@ -18385,6 +18483,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T20:56:52+00:00",
+  "updated_at": "2026-12-21T21:11:49+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
