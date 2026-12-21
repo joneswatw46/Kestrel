@@ -25,7 +25,7 @@ PINS = {
 }
 
 
-def audit(prefix, binary, root, tmp):
+def audit(prefix, binary, root, tmp, *, with_history=False):
     params = json.loads((root / 'params.json').read_bytes())
     eps = params['norm_eps']
     assert eps == 1e-5
@@ -58,6 +58,15 @@ def audit(prefix, binary, root, tmp):
         prompt = prompts[tag, None][:19]
         seq, ids, rows = run(prefix, root, tmp / tag, ['text:aab', 'png:' + str(path)], prompt, 5)
         assert len(seq) == 23 and len(ids) == 5 and digest(rows) == pin
+        if with_history:
+            # Teacher forcing uses the actual successor, including placeholder
+            # ID 10. No future prediction is substituted into the prompt.
+            for pos, token in enumerate(prompt[1:]):
+                hidden = rows[pos, 247*3072:248*3072].astype(np.float64)
+                embed = unpack(weights['tok_embeddings.weight'][token])
+                x = np.concatenate((rms(embed, eps) * we, rms(hidden, eps) * wh))
+                expected = quant @ activation(x)
+                samples.append((token, hidden.astype('<f4'), expected.astype('<f4')))
         for pos, token in enumerate(ids, start=len(prompt)-1):
             assert token == np.argmax(rows[pos, -262144:]) and token != 10
             embed = unpack(weights['tok_embeddings.weight'][token])
