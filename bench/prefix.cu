@@ -136,9 +136,13 @@ struct Gate {
         for (T v : pick.weights)
             if (!std::isfinite(v)) throw std::runtime_error("invalid routing weight");
         if (report) {
-            std::cout.write(reinterpret_cast<const char*>(row), sizeof(row));
+            // The trace format is FP32 even when routing uses wider intermediates.
+            float scores[experts], weights[selected];
+            std::copy_n(row, experts, scores);
+            std::copy_n(pick.weights, selected, weights);
+            std::cout.write(reinterpret_cast<const char*>(scores), sizeof(scores));
             std::cout.write(reinterpret_cast<const char*>(pick.ids), sizeof(pick.ids));
-            std::cout.write(reinterpret_cast<const char*>(pick.weights), sizeof(pick.weights));
+            std::cout.write(reinterpret_cast<const char*>(weights), sizeof(weights));
         }
     }
 };
@@ -534,18 +538,24 @@ __global__ void scaled_project(Weight w, const float* scale, const T* x, int col
 
 // The draft has one residual stream and its own KV. Its inputs are the next
 // token's embedding and the target readout, never the target attention cache.
-template<class T>
-__global__ void draft_norm(const T* x, Weight norm, float* y) {
+template<class T, class Out>
+__global__ void draft_norm(const T* x, Weight norm, Out* y) {
+    auto value = [=](int i) -> double {
+        if constexpr (std::is_same_v<T, std::uint16_t>) return bf(x, i);
+        else return x[i];
+    };
     double ss = 0;
     for (int i = threadIdx.x; i < width; i += 128) {
-        double v;
-        if constexpr (std::is_same_v<T, float>) v = x[i];
-        else v = bf(x, i);
-        y[i] = v;
+        const double v = value(i);
         ss += v * v;
     }
     const double scale = 1. / sqrt(sum(ss) / width + 1e-5);
-    for (int i = threadIdx.x; i < width; i += 128) y[i] = y[i] * scale * bf(norm, i);
+    for (int i = threadIdx.x; i < width; i += 128) y[i] = value(i) * scale * bf(norm, i);
+}
+
+__global__ void draft_merge(double* routed, const float* shared, const float* residual) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    routed[i] = residual[i] + (routed[i] + shared[i]);
 }
 
 struct DraftProjection {
@@ -564,8 +574,11 @@ struct DraftProjection {
 
 struct DraftMoE {
     const std::string p = "mtp_layers.0.";
-    Gate<float> gate;
-    Experts<float> routed;
+    // Rounding the routed branch before the final norm can flip an FP8
+    // midpoint on the next recursive step. Only narrow its diagnostic trace.
+    Gate<double> gate;
+    Experts<double> routed;
+    Values<double> shortcut_input{width};
     Weight shortcut, ffn, final_norm;
     DraftProjection up, down;
     Floats x{width}, hidden{expert_hidden}, shared{width};
@@ -584,9 +597,9 @@ struct DraftMoE {
     const float* step(const float* fused, float* residual, Emit emit) {
         // Single stream: the shortcut bypasses attention, only the shared
         // expert sees its update. WO has already been emitted.
-        draft_norm<<<1, 128>>>(fused, shortcut, x.data());
-        gate.select<double>(x.data(), true);
-        routed.trace<double>(gate, x.data(), 1e-5);
+        draft_norm<<<1, 128>>>(fused, shortcut, shortcut_input.data());
+        gate.select<double>(shortcut_input.data(), true);
+        routed.trace<double>(gate, shortcut_input.data(), 1e-5);
         emit(routed.result.data(), width);
         add_routed<<<width / 128, 128>>>(residual, fused);
         draft_norm<<<1, 128>>>(residual, ffn, x.data());
@@ -597,9 +610,8 @@ struct DraftMoE {
         down.apply(hidden.data(), shared.data());
         check(cudaGetLastError());
         emit(shared.data(), width);
-        add_routed<<<width / 128, 128>>>(shared.data(), routed.result.data());
-        add_routed<<<width / 128, 128>>>(residual, shared.data());
-        draft_norm<<<1, 128>>>(residual, final_norm, x.data());
+        draft_merge<<<width / 128, 128>>>(routed.result.data(), shared.data(), residual);
+        draft_norm<<<1, 128>>>(routed.result.data(), final_norm, x.data());
         check(cudaGetLastError());
         emit(x.data(), width);
         return x.data();
@@ -650,7 +662,7 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     auto logits = head ? std::make_unique<Floats>(vocab) : nullptr;
     Floats input(2 * width), target(width), fused(width), query(query_width), context(query_width);
     Floats keys(capacity * head_dim), values(capacity * head_dim), output(width);
-    auto emit = [](const float* data, int size) {
+    auto emit = [](const auto* data, int size) {
         auto host = trace_values(data, size);
         for (float x : host)
             if (!std::isfinite(x)) throw std::runtime_error("nonfinite draft output");

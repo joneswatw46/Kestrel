@@ -11,7 +11,7 @@ from PIL import Image
 
 from fp8_weights import scaled
 from mtp_attention import NAMES, WIDTHS, reference
-from mtp_input import reader
+from mtp_input import audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
@@ -27,7 +27,7 @@ ANCHORS = [18, 21, 22, 23]
 RECORD = np.dtype([('block', ROW), ('output', '<f4', 262144)])
 
 
-def check_reference(root, tokens, states, windows):
+def check_reference(root, tokens, states, windows, anchors=ANCHORS):
     """Feed only CPU predictions and CPU-normalized states back into the oracle."""
     read = reader(root)
     weights = output_weights(root)
@@ -40,8 +40,8 @@ def check_reference(root, tokens, states, windows):
         return (activation(x) @ proj.T).astype('<f4')
 
     base = fuse(tokens, states)
-    history = [list(base[:p]) for p in ANCHORS]
-    fused = base[ANCHORS]
+    history = [list(base[:p]) for p in anchors]
+    fused = base[anchors]
     for step in range(3):
         # Rebuild all keys and values from the start of each causal history.
         current = windows[:, step]
@@ -73,6 +73,61 @@ def check_reference(root, tokens, states, windows):
             fused = fuse(ids, hidden.astype('<f4'))
 
 
+def recursive_rows(exe, root, payload, count, mode='--mtp-recursive'):
+    raw = subprocess.check_output([exe, mode, root], input=payload, timeout=180)
+    result = np.frombuffer(raw, RECORD)
+    assert len(result) == count and np.isfinite(result['output']).all()
+    return result
+
+
+def swap_images(exe, fp8, root, tmp):
+    """Keep the same IDs, change only the image, and replay both suffixes."""
+    _, samples = inputs(exe, fp8, root, tmp, with_history=True)
+    assert len(samples) == 46
+    images = {'A': samples[:23], 'B': samples[23:]}
+    assert [s[0] for s in images['A']] == [s[0] for s in images['B']]
+    anchors = [17, 18, 19, 20]
+
+    def branch(tag, p, start=0):
+        return b''.join(struct.pack('<II', i, token) + h.tobytes()
+                        + struct.pack('<I', 3 if i == p else 1)
+                        for i, (token, h, _) in enumerate(images[tag][start:p+1], start))
+
+    first = next(i for i, (a, b) in enumerate(zip(*images.values()))
+                 if a[1].tobytes() != b[1].tobytes())
+    assert first == 14
+    stale = first + 1
+    windows = {tag: [] for tag in images}
+    for p in anchors:
+        n = p + 3
+        fresh = {tag: recursive_rows(exe, root, branch(tag, p), n) for tag in images}
+        for old, new in [('A', 'B'), ('B', 'A')]:
+            payload = (branch(old, p) + branch(new, p, stale)
+                       + branch(new, p, first) + branch(old, p))
+            rows = recursive_rows(exe, root, payload, 4*n - stale - first)
+            assert rows[:n].tobytes() == rows[-n:].tobytes() == fresh[old].tobytes()
+            wrong = rows[n:2*n-stale]
+            repaired = rows[2*n-stale:-n]
+            clean = fresh[new]
+            assert repaired.tobytes() == clean[first:].tobytes()
+            # Same fusion and Q/K/V before recursive feedback. A stale KV
+            # row can change scores without changing the winning token.
+            local = sum(WIDTHS[:4])
+            assert (wrong['block']['attention'][:p+1-stale, :local].tobytes()
+                    == clean['block']['attention'][stale:p+1, :local].tobytes())
+            bad, good = wrong['output'][-3:], clean['output'][-3:]
+            assert changed(wrong['output'][:1], clean['output'][stale:stale+1]).all()
+            assert changed(bad, good).all()
+            print('PASS swap', old, new, 'seed', p, 'stale top1 same',
+                  (bad.argmax(1) == good.argmax(1)).sum(), 'max_abs', np.max(abs(bad-good)),
+                  'repaired', len(repaired), 'reset', n, flush=True)
+            windows[new].append(clean[-3:].copy())
+    for tag, group in images.items():
+        print('independent image', tag, 'anchors', anchors, flush=True)
+        check_reference(root, [s[0] for s in group], np.stack([s[1] for s in group]),
+                        np.stack(windows[tag]), anchors)
+
+
 def drafts(exe, root, clean):
     seq, ids, trace = clean
     tokens = seq[1:] + [ids[-1]]
@@ -87,10 +142,7 @@ def drafts(exe, root, clean):
         return row(p) + struct.pack('<I', steps)
 
     def native(payload, count, mode='--mtp-recursive'):
-        raw = subprocess.check_output([exe, mode, root], input=payload, timeout=180)
-        result = np.frombuffer(raw, RECORD)
-        assert len(result) == count and np.isfinite(result['output']).all()
-        return result
+        return recursive_rows(exe, root, payload, count, mode)
 
     for bad in (b'', row(0), seed(0, 0), seed(0, 2049), seed(0, 2048) + seed(0),
                 seed(0, 3) + seed(4), seed(0, 3) + seed(0) + seed(2)):
@@ -186,6 +238,9 @@ if __name__ == '__main__':
     parser.add_argument('prefix')
     parser.add_argument('pixels')
     parser.add_argument('checkpoint', type=Path)
+    parser.add_argument('--swap-fp8', help='also test adjacent image seeds using kestrel-fp8')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
+        if args.swap_fp8:
+            swap_images(args.prefix, args.swap_fp8, args.checkpoint, Path(tmp))
         audit(args.prefix, args.pixels, args.checkpoint, Path(tmp))
