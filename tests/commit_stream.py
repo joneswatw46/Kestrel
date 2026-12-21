@@ -227,7 +227,7 @@ def check_pairs(records):
     return summaries
 
 
-def replay_pairs(report):
+def _read_pairs(report):
     """Verify one saved experiment before using its delivery statistics."""
     if not __debug__:
         raise RuntimeError('assertions are required')
@@ -272,7 +272,41 @@ def replay_pairs(report):
     # zero and loses the distinction between integer and floating counters.
     if json.dumps(summary, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True):
         raise ValueError('PAIR_SUMMARY disagrees with the recorded panel')
-    return expected
+    return records, expected
+
+
+def replay_pairs(report):
+    """Return the verified delivery summary in its original format."""
+    return _read_pairs(report)[1]
+
+
+def replay_costs(report):
+    """Compare each run to off in its own rotation and delivery mode."""
+    records, _ = _read_pairs(report)
+    baseline = {(r['rotation'], r['stream']): r for r in records if r['policy'] == 'off'}
+    comparisons = []
+    for row in records:
+        if row['policy'] == 'off':
+            continue
+        off = baseline[row['rotation'], row['stream']]
+        elapsed = row['elapsed_ns'] - off['elapsed_ns']
+        answers = []
+        for i in range(2):
+            delta = row['decode_ns'][i] - off['decode_ns'][i]
+            draft = row['draft_ns'][i]
+            decision = row['decision_ns'][i]
+            verify = row['verify_ns'][i]
+            # Non-verified work includes ordinary steps and output. The
+            # difference may be negative. Do not assume a per-row price.
+            rest = row['decode_ns'][i] - draft - decision - verify
+            answers.append(dict(decode_delta_ns=delta, draft_ns=draft, decision_ns=decision,
+                                verify_ns=verify, other_decode_delta_ns=rest - off['decode_ns'][i],
+                                residual_ns=delta - draft - decision))
+        comparisons.append(dict(rotation=row['rotation'], policy=row['policy'], stream=row['stream'],
+                                elapsed_delta_ns=elapsed, answers=answers,
+                                outside_decode_delta_ns=elapsed - sum(a['decode_delta_ns'] for a in answers),
+                                residual_ns=elapsed - sum(a['draft_ns'] + a['decision_ns'] for a in answers)))
+    return comparisons
 
 
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):

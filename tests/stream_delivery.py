@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
-                           group_metrics, pair_timings, percentiles_ns, replay_pairs)
+                           group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs)
 from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, check_interrupted, check_retry_scores,
                              check_switched, decode_costs)
 
@@ -62,11 +62,12 @@ def report_roundtrip(records, summary):
 
     def reject(text):
         assert text != report
-        try:
-            replay_pairs(io.StringIO(text))
-        except (AssertionError, ValueError):
-            return
-        raise AssertionError('accepted ambiguous or stale report')
+        for replay in (replay_pairs, replay_costs):
+            try:
+                replay(io.StringIO(text))
+            except (AssertionError, ValueError):
+                continue
+            raise AssertionError('accepted ambiguous or stale report')
 
     for bad in (panel, footer + panel, report + footer, report + panel,
                 report[:-1], report.replace('\n', '', 1)):
@@ -83,6 +84,37 @@ def report_roundtrip(records, summary):
     changed = [dict(row, events=[[251, 2 * len(ANSWER), 24]]) for row in records]
     assert check_pairs(changed) != summary
     reject(''.join('PAIR ' + json.dumps(row) + '\n' for row in changed) + footer)
+
+
+def matched_costs(records):
+    # Different off baselines in each cell. Both policies have equal
+    # two-answer decode totals but gain on one answer and lose on the other.
+    rows = []
+    for row in records:
+        k = 2 * row['rotation'] + row['stream']
+        if row['policy'] == 'off':
+            row = dict(row, elapsed_ns=270 + k, decode_ns=[90 + k, 110 - k])
+        else:
+            row = dict(row, elapsed_ns=270 + (2 if row['policy'] == 'fixed' else 6),
+                       decode_ns=[90, 110])
+        rows.append(row)
+    report = ''.join('PAIR ' + json.dumps(row) + '\n' for row in rows)
+    report += 'PAIR_SUMMARY ' + json.dumps(check_pairs(rows)) + '\n'
+    results = replay_costs(io.StringIO(report))
+    assert len(results) == 12
+    for result, row in zip(results, (r for r in rows if r['policy'] != 'off')):
+        assert all(result[key] == row[key] for key in ('rotation', 'stream', 'policy'))
+        k = 2 * row['rotation'] + row['stream']
+        gap = (2 if row['policy'] == 'fixed' else 6) - k
+        assert result['elapsed_delta_ns'] == result['outside_decode_delta_ns'] == gap
+        assert result['residual_ns'] == gap - 60 - sum(row['decision_ns'])
+        first, reset = result['answers']
+        for i, answer, delta in ((0, first, -k), (1, reset, k)):
+            for field in ('draft_ns', 'verify_ns', 'decision_ns'):
+                assert answer[field] == row[field][i]
+            assert answer['decode_delta_ns'] == delta
+            assert answer['residual_ns'] == delta - row['draft_ns'][i] - row['decision_ns'][i]
+            assert answer['other_decode_delta_ns'] + row['verify_ns'][i] == answer['residual_ns']
 
 
 def paired_panel():
@@ -106,6 +138,7 @@ def paired_panel():
     together = check_pairs(records)
     assert len(together) == 6
     report_roundtrip(records, together)
+    matched_costs(records)
     for sample in together:
         for name in ('first_ns', 'ordinary_ns', 'line_ns'):
             assert sample[name] == 250 and sample['reset_' + name] is None
