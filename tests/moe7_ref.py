@@ -6,10 +6,11 @@ from shared_fp8 import projections
 
 
 class MoE7:
-    def __init__(self, root, layer=7, eps=1e-6):
+    def __init__(self, root, layer=7, eps=1e-6, *, cache_experts=False):
         self.eps = eps
         self.layer = layer
         self.data = index(root, layer)
+        self.decoded = {} if cache_experts else None
         def bf(name):
             return unpack(load(self.data, f'layers.{layer}.' + name))
         self.read = sigmoid(bf('shortcut_moe_reader.read_logit'))
@@ -29,14 +30,21 @@ class MoE7:
         ids = np.argsort(-(scores + self.bias), kind='stable')[:10]
         return x, ids, scores[ids] * 3.16 / scores[ids].sum()
 
+    def weight(self, name):
+        if self.decoded is None:
+            return matrix(self.data, name)
+        if name not in self.decoded:
+            self.decoded[name] = matrix(self.data, name)
+        return self.decoded[name]
+
     def step(self, before, after):
         x, ids, weights = self.route(before)
         latent = self.down @ x
         out = []
         for expert in ids:
             p = f'layers.{self.layer}.experts.{expert}.'
-            z = np.maximum(16 * np.tanh((matrix(self.data, p+'w1.weight') @ latent) / 16), 0)**2
-            out.append(matrix(self.data, p+'w2.weight') @ z)
+            z = np.maximum(16 * np.tanh((self.weight(p+'w1.weight') @ latent) / 16), 0)**2
+            out.append(self.weight(p+'w2.weight') @ z)
         routed = self.up @ (rms(weights @ np.stack(out), self.eps) * self.norm)
         shared = self.shared(after, self.quant)
         expected = self.retain[:, None] * after + self.write[:, None] * (shared + routed)

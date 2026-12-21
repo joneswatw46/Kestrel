@@ -12,6 +12,13 @@ from text_recovery import drain, fixture
 
 
 def audit(prefix, interleaved, root):
+    # The interleaved text harness is compiled without image chat support.
+    for mode in ('--image-answer', '--image-rewind'):
+        for args in (['2'], ['2', root], ['2', root, '4', 'png:unused']):
+            bad = subprocess.run([interleaved, mode, *args], capture_output=True)
+            assert bad.returncode == 1 and not bad.stdout
+            assert b'image generation requires KESTREL_TEKKEN and KESTREL_PNG' in bad.stderr
+    print('PASS rejected image generation in text-only build cases=6', flush=True)
     a, _ = fixture(root)
     b = [1, 17, 42]
     first, other = [13125, 1046, 3339, 1460], [1323, 1266, 1468, 1080]

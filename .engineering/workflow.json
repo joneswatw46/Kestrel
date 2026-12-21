@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T04:13:00+00:00",
-    "checked_revision": 735,
+    "checked_at": "2026-12-21T06:22:35+00:00",
+    "checked_revision": 755,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1139,6 +1139,46 @@
       "summary": "一般文字 aab 次圖位置維持 23。首輪控制 ID 34 轉純文字再編碼後，次圖從 22 移至 25。34 1073 從 23 移至 26。不能把固定長度截斷直接視為回答。僅驗編碼，完整生成、回填、跨輪 KV 及 MTP 未驗。",
       "title": "TASK-009 首個生成控制符與純文字回填的次圖位移",
       "updated_revision": 732
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 738,
+      "id": "EVD-076",
+      "method": "SM120 basalt-344iqn9_ 建置 0、測試 1，固定 A 圖及 aab。105 項輸入、兩份配方、官方七檔、五類證據與維護交接核實。報告 SHA-256 fec9d99db8faf413a3f4a4e9f41a3f9fc47b9908a4c2d74616d523620765a3cd。",
+      "status": "failed",
+      "summary": "首個預測 34 後再生成 255 個一般 ID，沒有 35 或 EOS 2。完整首答失敗，沒有回填。含前 19 位置，274 位置的輸入、72 階段、71,827,456 logits、第一名及重置通過，最大 logits 絕對差 1.69201931e-6。下一步延長原提示並保留這 274 個位置的逐位門檻。",
+      "title": "TASK-009 首輪 256 個預測仍未出現結束符",
+      "updated_revision": 741
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 743,
+      "id": "EVD-077",
+      "method": "RTX5000 SM120 basalt-uvyh6ma8 0/0，tests/vision_answer.py 固定 A 圖 aab，實際正文加 B 圖你好。105 項輸入、官方七檔、五類證據與交接核實。報告 SHA-256 fbaec0b352777b2d10673f7099927c2da2639c48fc3ea58b3ca5c2fb0f296649。",
+      "status": "not_run",
+      "summary": "原 274 位置逐位相同。372 個生成 ID，34／35／2 位於 0／347／371。官方正文回填 23 IDs 全符，次圖位置 44，若直接沿用原序列為 392。回到 19，捨棄 371，續算 30，420 位置含重置與獨立追蹤逐位相同。完整兩輪 390+49 位置、72 階段、115,081,216 logits 最大差 1.85959267e-6、第一名全符。24 組後段 MoE 各自重算抽驗矩陣。第二輪只取兩 ID，未驗語意、多輪換圖隔離與 MTP，AC-017 仍未整體驗收。",
+      "title": "TASK-009 實際首答結束、純文字回填及第一輪分支回復",
+      "updated_revision": 743
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 749,
+      "id": "EVD-078",
+      "method": "RTX5000 SM120 basalt-_c1b4t3a 0/0，報告 SHA-256 842e36afb6a7aa8d90a7bb920e199532a905d47fb61ff7da014be3c11e94e4a0。本機協調程序中斷，保留原事件，核對實機 30 份 manifest 項目、105 份輸入、兩份腳本、七份官方來源及五類證據，另用原 adapter 交接，比對原始快照相同。",
+      "status": "not_run",
+      "summary": "歷史 200、雙圖 112、單圖 40、雙槽交錯與取消 304+247、文字 38/24/96 及 CTest 9/9 全符，12 項均退出 0。GPU 排空、四鎖釋放，Basalt 停止。短分支與換圖組合、MTP 尚待驗證。",
+      "title": "TASK-009 首答回復後的圖文與文字回歸",
+      "updated_revision": 749
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 752,
+      "id": "EVD-079",
+      "method": "RTX5000 SM120 basalt-ign_rdtb 0/0。tests/vision_rewind.py 及 tests/vision_text.py。106 份輸入、官方七檔、19 份實機證據和交接核對。報告 SHA-256 ca8190aa0b93f3c61b9618ac161412db69df8c8f21fb45dbdc6d6dbbe5d2a119。",
+      "status": "not_run",
+      "summary": "同樣的 33 ID 與輸出 34 1073，換圖後首差 14/23/14，末端 logits 最大差達 2.4309096。捨棄 0、1、3、4 列共 1152 位置逐位相符。182 個獨立參考位置的 72 階段、47710208 logits 最大差 9.77831711e-7，top-1、重置全符。無圖拒絕 6/6、文字 24 位置、CTest 9/9 通過。僅驗單槽依序回復，跨槽多輪與 MTP 尚未驗收。",
+      "title": "TASK-009 同長換圖及短分支捨棄後的完整重播",
+      "updated_revision": 752
     }
   ],
   "findings": [],
@@ -8423,6 +8463,209 @@
       "operation": "activity.update",
       "revision": 735,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T04:16:44+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 736,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T04:31:54+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 737,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T04:46:36+00:00",
+      "changed_ids": [
+        "EVD-076"
+      ],
+      "operation": "evidence.add",
+      "revision": 738,
+      "summary": "新增 EVD-076 TASK-009 首輪 256 個預測仍未出現結束符"
+    },
+    {
+      "at": "2026-12-21T04:46:37+00:00",
+      "changed_ids": [
+        "EVD-076",
+        "LINK-237",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 739,
+      "summary": "新增 produced_by：TASK-009 → EVD-076"
+    },
+    {
+      "at": "2026-12-21T04:46:37+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-076",
+        "LINK-238"
+      ],
+      "operation": "link.add",
+      "revision": 740,
+      "summary": "新增 validates：AC-017 → EVD-076"
+    },
+    {
+      "at": "2026-12-21T04:46:48+00:00",
+      "changed_ids": [
+        "EVD-076"
+      ],
+      "operation": "evidence.status",
+      "revision": 741,
+      "summary": "EVD-076：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T04:46:48+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 742,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T05:11:06+00:00",
+      "changed_ids": [
+        "EVD-077"
+      ],
+      "operation": "evidence.add",
+      "revision": 743,
+      "summary": "新增 EVD-077 TASK-009 實際首答結束、純文字回填及第一輪分支回復"
+    },
+    {
+      "at": "2026-12-21T05:11:06+00:00",
+      "changed_ids": [
+        "EVD-077",
+        "LINK-239",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 744,
+      "summary": "新增 produced_by：TASK-009 → EVD-077"
+    },
+    {
+      "at": "2026-12-21T05:11:06+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-077",
+        "LINK-240"
+      ],
+      "operation": "link.add",
+      "revision": 745,
+      "summary": "新增 validates：AC-017 → EVD-077"
+    },
+    {
+      "at": "2026-12-21T05:11:06+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 746,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:03:09+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 747,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:05:31+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 748,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:08:08+00:00",
+      "changed_ids": [
+        "EVD-078"
+      ],
+      "operation": "evidence.add",
+      "revision": 749,
+      "summary": "新增 EVD-078 TASK-009 首答回復後的圖文與文字回歸"
+    },
+    {
+      "at": "2026-12-21T06:08:08+00:00",
+      "changed_ids": [
+        "EVD-078",
+        "LINK-241",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 750,
+      "summary": "新增 produced_by：TASK-009 → EVD-078"
+    },
+    {
+      "at": "2026-12-21T06:08:09+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-078",
+        "LINK-242"
+      ],
+      "operation": "link.add",
+      "revision": 751,
+      "summary": "新增 validates：AC-017 → EVD-078"
+    },
+    {
+      "at": "2026-12-21T06:22:34+00:00",
+      "changed_ids": [
+        "EVD-079"
+      ],
+      "operation": "evidence.add",
+      "revision": 752,
+      "summary": "新增 EVD-079 TASK-009 同長換圖及短分支捨棄後的完整重播"
+    },
+    {
+      "at": "2026-12-21T06:22:34+00:00",
+      "changed_ids": [
+        "EVD-079",
+        "LINK-243",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 753,
+      "summary": "新增 produced_by：TASK-009 → EVD-079"
+    },
+    {
+      "at": "2026-12-21T06:22:35+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-079",
+        "LINK-244"
+      ],
+      "operation": "link.add",
+      "revision": 754,
+      "summary": "新增 validates：AC-017 → EVD-079"
+    },
+    {
+      "at": "2026-12-21T06:22:35+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 755,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -10549,6 +10792,78 @@
       "to": "EVD-075",
       "type": "validates",
       "updated_revision": 734
+    },
+    {
+      "created_revision": 739,
+      "from": "TASK-009",
+      "id": "LINK-237",
+      "label": "",
+      "to": "EVD-076",
+      "type": "produced_by",
+      "updated_revision": 739
+    },
+    {
+      "created_revision": 740,
+      "from": "AC-017",
+      "id": "LINK-238",
+      "label": "",
+      "to": "EVD-076",
+      "type": "validates",
+      "updated_revision": 740
+    },
+    {
+      "created_revision": 744,
+      "from": "TASK-009",
+      "id": "LINK-239",
+      "label": "",
+      "to": "EVD-077",
+      "type": "produced_by",
+      "updated_revision": 744
+    },
+    {
+      "created_revision": 745,
+      "from": "AC-017",
+      "id": "LINK-240",
+      "label": "",
+      "to": "EVD-077",
+      "type": "validates",
+      "updated_revision": 745
+    },
+    {
+      "created_revision": 750,
+      "from": "TASK-009",
+      "id": "LINK-241",
+      "label": "",
+      "to": "EVD-078",
+      "type": "produced_by",
+      "updated_revision": 750
+    },
+    {
+      "created_revision": 751,
+      "from": "AC-017",
+      "id": "LINK-242",
+      "label": "",
+      "to": "EVD-078",
+      "type": "validates",
+      "updated_revision": 751
+    },
+    {
+      "created_revision": 753,
+      "from": "TASK-009",
+      "id": "LINK-243",
+      "label": "",
+      "to": "EVD-079",
+      "type": "produced_by",
+      "updated_revision": 753
+    },
+    {
+      "created_revision": 754,
+      "from": "AC-017",
+      "id": "LINK-244",
+      "label": "",
+      "to": "EVD-079",
+      "type": "validates",
+      "updated_revision": 754
     }
   ],
   "phase": "implementation_validation",
@@ -10684,7 +10999,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 735,
+  "revision": 755,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -10695,10 +11010,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "waiting",
-        "summary": "TASK-009 EVD-074/075。台北 12:15 接續實際首答結束邊界。ID 34 為 [THINK]，純文字回填造成次圖延後三格。先核對官方控制符、EOS、正文及可回填內容，再驗完整回放與 KV。新生成序列仍需逐位輸入、72 階段、全詞表、第一名及重置。MTP 待驗。",
-        "updated_at": "2026-12-21T04:13:00+00:00",
-        "updated_revision": 735
+        "state": "running",
+        "summary": "TASK-009 EVD-079 已核對短分支跨輪回復、換圖及無圖建置拒絕。接續固定版 MTP 層數、深度、KV 精度與投影來源驗證。",
+        "updated_at": "2026-12-21T06:22:35+00:00",
+        "updated_revision": 755
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11020,6 +11335,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T04:13:00+00:00",
+  "updated_at": "2026-12-21T06:22:35+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
