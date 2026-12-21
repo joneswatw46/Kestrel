@@ -4,6 +4,9 @@ import io
 import os
 import subprocess
 import sys
+from itertools import product
+
+from cpu_rounds import replay
 
 
 # EVD-087 target. EVD-107 (3748faf2) recursive top-1, in seed order 18..27.
@@ -143,23 +146,19 @@ def trace_faults(layouts):
     return faults
 
 
-def offline(exe):
-    scripts = [[0, *tail] for tail in paths()]
-    assert len(scripts) == 3760
+def run_panel(exe, mode, cases):
     inputs = [' '.join(map(str, row)) for row in [GREEDY, *WINDOWS]]
-    inputs.extend(''.join(map(str, script)) for script in scripts)
-    result = subprocess.run([exe, '--recursive-paths'], input='\n'.join(inputs) + '\n',
+    inputs.extend(cases)
+    result = subprocess.run([exe, mode], input='\n'.join(inputs) + '\n',
                             capture_output=True, text=True, check=True,
                             env=dict(os.environ, KESTREL_CPU_TRACE='1'))
-    assert result.stdout == (' '.join(map(str, GREEDY)) + '\n') * len(scripts)
+    assert result.stdout == (' '.join(map(str, GREEDY)) + '\n') * len(cases)
     lines = result.stderr.splitlines()
-    assert len(lines) == len(scripts) * 2
-    writes = restores = faults = 0
-    layouts = {}
-    for i, depths in enumerate(scripts):
+    assert len(lines) == len(cases) * 2
+    for i in range(len(cases)):
         row = dict(f.split('=', 1) for f in lines[2*i].split())
         assert row['policy'] == 'cpu' and 'commits' in row
-        assert list(map(int, row['depths'].removesuffix(',').split(','))) == depths
+        depths = list(map(int, row['depths'].removesuffix(',').split(',')))
         rounds = [tuple(map(int, r.split(':'))) for r in row['cpu_rounds'].removesuffix(',').split(',')]
         n, r = check_path(row, depths, rounds)
         physical = []
@@ -168,6 +167,49 @@ def offline(exe):
         assert len(physical) == n
         layout = ''.join(physical)
         assert lines[2*i+1] == f'writes={n} restores={r} physical={layout}'
+        yield row, depths, rounds, layout, n, r
+
+
+def adaptive(exe):
+    # Ordinary writes cost 100 ns. Straddle the 95% growth and 100% backoff
+    # thresholds. Include cheap replay and a late stall after fast proposals.
+    costs = list(product((47, 94, 95, 99, 100, 153), repeat=4))
+    cases = [' '.join(map(str, c)) for c in costs]
+    observed = {}
+    writes = restores = decisions = 0
+    for i, (row, depths, rounds, layout, n, r) in enumerate(run_panel(exe, '--recursive-cpu', cases)):
+        assert replay(row) == rounds
+        rates = iter(costs[i])
+        for _, _, proposed, keep, committed, ns in rounds:
+            per_write = next(rates) if proposed else 100
+            trial = proposed if keep < proposed else 0
+            assert ns == per_write * (trial + committed), (costs[i], depths, ns)
+        assert int(row['decode_ns']) == sum(t[-1] for t in rounds)
+        path = ''.join(map(str, depths))
+        assert observed.setdefault(path, layout) == layout
+        writes += n
+        restores += r
+        decisions += len(rounds)
+    assert set(observed) == {
+        '0100001000', '01100001', '01110000', '01111000', '01112000',
+        '01120000', '01121000', '01200001', '01220000', '01230000',
+    }
+    fixed = set(histories([0, 3, 3, 3, 3, 1]))
+    missing = {p: len(set(histories(list(map(int, p)))) - fixed) for p in observed}
+    assert {p: k for p, k in missing.items() if k} == {'01220000': 2, '01230000': 3}
+    assert len(set(observed.values())) == 7
+    print('PASS recursive CPU costs', len(cases), 'rounds', decisions, 'paths', len(observed),
+          'layouts', len(set(observed.values())), 'writes', writes, 'restores', restores)
+
+
+def offline(exe):
+    scripts = [[0, *tail] for tail in paths()]
+    assert len(scripts) == 3760
+    cases = [''.join(map(str, script)) for script in scripts]
+    writes = restores = faults = 0
+    layouts = {}
+    for i, (row, depths, rounds, layout, n, r) in enumerate(run_panel(exe, '--recursive-paths', cases)):
+        assert depths == scripts[i]
         layouts[layout] = depths
         writes += n
         restores += r
@@ -188,3 +230,4 @@ if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('assertions are required')
     offline(sys.argv[1])
+    adaptive(sys.argv[1])

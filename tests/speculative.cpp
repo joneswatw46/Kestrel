@@ -566,9 +566,9 @@ void recorded_boundaries(const Ids& draft, const Ids& ids) {
     }
 }
 
-// Drive the normal adaptive loop with an explicit sequence of decisions.
-// This tests every legal path, not which paths the CPU would choose.
-void recursive_paths() {
+// Supply either scripted depths or per-write times for the real CPU policy.
+// Both modes use the same proposals, target and rollback checks.
+void recursive_paths(bool adaptive) {
     Ids ids(12);
     for (int& id : ids) std::cin >> id;
     std::array<std::array<int, 3>, 10> windows;
@@ -583,7 +583,17 @@ void recursive_paths() {
         }
         void observe(kestrel::RoundCost) noexcept override { ++index; }
     } script;
-    while (std::cin >> script.depths) {
+    while (std::cin >> std::ws && !std::cin.eof()) {
+        kestrel::CpuController cpu;
+        std::array<int, 4> costs{};
+        std::size_t proposal = 0;
+        int write_ns = adaptive ? 100 : 1;
+        if (adaptive) {
+            for (int& ns : costs)
+                check(bool(std::cin >> ns) && ns > 0, "missing recursive cost");
+        } else {
+            check(bool(std::cin >> script.depths), "missing recursive path");
+        }
         script.index = 0;
         Ids cache;
         std::ostringstream physical;
@@ -591,7 +601,7 @@ void recursive_paths() {
         std::size_t saved = 0, writes = 0, restores = 0;
         bool wrong = false;
         bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
-            StreamClock::current += std::chrono::nanoseconds(1);
+            StreamClock::current += std::chrono::nanoseconds(write_ns);
             ++writes;
             physical << cache.size() << ':' << token << ',';
             wrong |= token != ids.at(cache.size());
@@ -606,18 +616,24 @@ void recursive_paths() {
             for (int token : tokens) emit(model.consume(token));
         };
         auto source = [&](std::size_t n) {
+            if (adaptive) write_ns = costs.at(proposal++);
             const auto& window = windows.at(cache.size() - 1);
             check(n <= window.size(), "recursive depth");
             return Ids(window.begin(), window.begin() + n);
         };
         auto committed = [&] {
+            // A trial includes discarded rows, replay and correction. Only
+            // after publishing the group can the next ordinary step begin.
+            if (adaptive) write_ns = 100;
             check(!model.active && !wrong && consumed == 19 + int(cache.size()) &&
                   model.prediction == ids.at(cache.size()) &&
                   std::equal(cache.begin(), cache.end(), ids.begin()), "recursive commit");
         };
-        bench::replay_policy<StreamClock>(model, script, {}, "cpu", 3, ids.size(),
+        auto& controller = adaptive ? static_cast<kestrel::DepthController&>(cpu) : script;
+        bench::replay_policy<StreamClock>(model, controller, {}, "cpu", 3, ids.size(),
                                           2, consumed, std::nullopt, source, committed);
-        check(script.index == script.depths.size() && cache.size() == 11, "recursive length");
+        check((adaptive || script.index == script.depths.size()) && cache.size() == 11,
+              "recursive length");
         std::cerr << "writes=" << writes << " restores=" << restores
                   << " physical=" << physical.str() << '\n';
         check(model.ordinary() == ids.back() && cache == ids, "recursive continuation");
@@ -685,8 +701,9 @@ void nano_windows(std::span<const int> draft, std::span<const int> target) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc == 2 && std::string_view(argv[1]) == "--recursive-paths") {
-        recursive_paths();
+    if (argc == 2 && (std::string_view(argv[1]) == "--recursive-paths" ||
+                      std::string_view(argv[1]) == "--recursive-cpu")) {
+        recursive_paths(std::string_view(argv[1]) == "--recursive-cpu");
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--replay") {
