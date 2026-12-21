@@ -1,6 +1,8 @@
 # Kestrel Inference Engine
 
-Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分兩批交付。
+Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 依[六階段驗收計畫](docs/validation-plan.md)推進。先在 RTX PRO 5000 完成 SM120 TP1 核心、單卡功能與優化，通過品質、效能與穩定性驗收後，再移植到單台 DGX Spark SM121。單機調校通過後才做雙 Spark RoCE TP2，最後回歸三種配置。
+
+下列兩批保留原權重支援範圍。兩批的單卡能力都在移植前完成，大型 EXL3 的完整雙機驗收留在第五階段。現在只[預留 TP2 契約](docs/architecture.md#4-共用核心與-tp2-契約)。
 
 | 批次 | 支援目標 |
 | --- | --- |

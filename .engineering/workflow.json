@@ -233,6 +233,78 @@
       "status": "passed",
       "title": "CPU 決策與三路對照",
       "updated_revision": 872
+    },
+    {
+      "created_revision": 1001,
+      "id": "AC-027",
+      "oracle": "核對官方清冊、pack 及尺度、實際 SM120 kernel、逐層 logits 與 greedy，記錄冷暖首答與峰值。rank=0、world_size=1 時採用全張量、兩個 collective 恆等且無通訊依賴。拒絕無效拓撲、格式與容量，取消、重置、重啟後重播一致。",
+      "required": true,
+      "status": "ready",
+      "title": "SM120 TP1 原生載入至首答整合",
+      "updated_revision": 1053
+    },
+    {
+      "created_revision": 1002,
+      "id": "AC-028",
+      "oracle": "同一核心以獨立重播核對交錯文字及圖文、取消、槽位重用與容量拒絕。分項配對直讀與快取、kernel、分塊與排程，報首建、TTFT、吞吐、尾延遲與峰值，品質失敗或無穩定收益保留原路並驗回退。",
+      "required": true,
+      "status": "ready",
+      "title": "單卡長上下文、多槽整合及效能調校",
+      "updated_revision": 1054
+    },
+    {
+      "created_revision": 1003,
+      "id": "AC-029",
+      "oracle": "鎖定授權及版本。BF16、NVFP4 各驗完整載入、算子、逐層及端到端輸出和效能，回歸 Nano。EXL3 用小模型或真實片段對照解碼、GEMM、分片重組、tail、NaN 和壞資料拒絕，不能抵 AC-033。",
+      "required": true,
+      "status": "ready",
+      "title": "單卡 BF16、NVFP4 整模與 EXL3 局部驗證",
+      "updated_revision": 1055
+    },
+    {
+      "created_revision": 1004,
+      "id": "AC-030",
+      "oracle": "同版重跑 AC-018、019、022、023、025、027 至 029。工具 24/24、純文字與混載六路各 262144、短長多輪與逐層對照通過。依 validation-plan 預定門檻核對冷暖、TTFT、吞吐、尾延遲、錯誤率、雙向容量、持續負載與故障復原，無污染或累積洩漏，缺測不得放行。",
+      "required": true,
+      "status": "ready",
+      "title": "RTX5000 TP1 完整驗收與基線凍結",
+      "updated_revision": 1056
+    },
+    {
+      "created_revision": 1005,
+      "id": "AC-031",
+      "oracle": "核對 fatbin 和實際 dispatch，同模型固定 token 逐層、logits 與生成對照 AC-030，重播適用功能和復原。無跨機依賴，共享容量不重算，雙向掃描並比對調參前後品質、延遲、吞吐、峰值及回退。",
+      "required": true,
+      "status": "ready",
+      "title": "單台 DGX Spark SM121 TP1 移植與調校",
+      "updated_revision": 1057
+    },
+    {
+      "created_revision": 1006,
+      "id": "AC-032",
+      "oracle": "證明兩端實走 RoCE。BF16 小例對照 TP1，核對 AllReduce 求和、AllGather 軸序、權重及狀態重組、兩端峰值與輸出。錯序、錯版、逾時、失聯及取消須有界退出、清理，重建後無重複提交。",
+      "required": true,
+      "status": "ready",
+      "title": "雙 Spark RoCE TP2 通訊與分片小例",
+      "updated_revision": 1058
+    },
+    {
+      "created_revision": 1007,
+      "id": "AC-033",
+      "oracle": "確認來源、授權、索引與 tokenizer，完整載入對照獨立同權重參考，核對 attention、router、Engram、logits 及固定 token。長上下文、品質、冷暖首答、吞吐、尾延遲、每 rank 容量與失聯復原均依預定門檻通過，缺來源或容量不得替代。",
+      "required": true,
+      "status": "ready",
+      "title": "完整 DeepSeek EXL3 雙機 TP2 驗收",
+      "updated_revision": 1059
+    },
+    {
+      "created_revision": 1008,
+      "id": "AC-034",
+      "oracle": "按 AC-030 至 033 同版重跑各配置必測項，共用模型另比數值，逐格列基線與品質、效能、容量、穩定性、錯誤復原差異。缺測、未知、超界或漏項不通過，修正後重驗受影響組合。",
+      "required": true,
+      "status": "ready",
+      "title": "SM120 TP1、SM121 TP1 與 RoCE TP2 全平台回歸",
+      "updated_revision": 1060
     }
   ],
   "completion": {
@@ -263,6 +335,46 @@
         "message": "Task 尚未 verified"
       },
       {
+        "code": "task",
+        "id": "TASK-019",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-020",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-021",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-022",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-023",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-024",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-025",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-026",
+        "message": "Task 尚未 verified"
+      },
+      {
         "code": "acceptance",
         "id": "AC-018",
         "message": "最新 Evidence 為 not_run"
@@ -286,10 +398,50 @@
         "code": "acceptance",
         "id": "AC-025",
         "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-027",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-028",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-029",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-030",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-031",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-032",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-033",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-034",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T15:30:54+00:00",
-    "checked_revision": 993,
+    "checked_at": "2026-12-21T15:34:09+00:00",
+    "checked_revision": 1090,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -397,6 +549,19 @@
       "tradeoffs": "優先無背景執行緒及常數空間，保留 NPU 替換介面，避免為短決策增加傳輸；原生批次速度待 AC-025。",
       "updated_revision": 858,
       "verification": "測受控時間與命中序列、KV 模型、同輸入三策略、輸出、真實決策成本與端到端。"
+    },
+    {
+      "created_revision": 1076,
+      "id": "DES-009",
+      "impact": "docs/validation-plan.md 六階段，新增 019 至 026，調整 010、011、014 前置，保留 CLI、原始精度、既有成果與原活動。平台差異限於建置、dispatch、記憶體及通訊。",
+      "reuse": "保留 SPEC-001 至 008 與 TASK-017 在途證據，沿用原生索引、逐層參考、圖文回歸、槽位回復、LoRA、短測與 CPU 控制器。",
+      "risks": "獨立顯存與共享預算分算，按最緊 rank 控制接單。錯版或容量不足拒絕，保護舊請求。雙端未一致時不對外提交，逾時一同清理並重播。無合法來源、獨立參考或預定門檻則阻擋相關驗收。",
+      "solution": "依 docs/architecture.md §4 在模型描述標記全域與局部 shape、stride、切分軸與尺度映射，平台按 SM、精度和資源選 kernel。TP1 rank=0/world_size=1，AllReduce、AllGather 恆等且無 NCCL 依賴。TASK-022 通過後才做單機 SM121，023 通過後才實作雙 rank RoCE 求和、按軸收集與一致提交。",
+      "status": "converged",
+      "title": "共用 TP1 核心、分階段硬體驗收及 TP2 預留",
+      "tradeoffs": "先在 72 GB RTX 上用可容納模型驗完整 BF16、NVFP4，EXL3 先驗算子和布局。延後通訊實測以隔離單卡與網路變因，完整 DeepSeek 不得由分片或其他引擎成績替代。",
+      "updated_revision": 1090,
+      "verification": "AC-027 至 029 驗核心、功能及格式。AC-030 納入 AC-018、019、022、023、025 同版驗收。AC-031 驗移植，AC-032 驗小例、通訊與故障，AC-033 驗完整大模型，AC-034 三配置同版回歸。"
     }
   ],
   "evidence": [
@@ -11419,6 +11584,971 @@
       "operation": "activity.update",
       "revision": 993,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T15:32:31+00:00",
+      "changed_ids": [
+        "SPEC-009"
+      ],
+      "operation": "spec.add",
+      "revision": 994,
+      "summary": "新增 SPEC-009 Kestrel 先完成 RTX5000，再移植單機 Spark 與雙機 TP2"
+    },
+    {
+      "at": "2026-12-21T15:32:31+00:00",
+      "changed_ids": [
+        "REQ-010"
+      ],
+      "operation": "requirement.add",
+      "revision": 995,
+      "summary": "新增 REQ-010 SM120 TP1 先整合原生執行核心並預留 TP2 契約"
+    },
+    {
+      "at": "2026-12-21T15:32:31+00:00",
+      "changed_ids": [
+        "REQ-011"
+      ],
+      "operation": "requirement.add",
+      "revision": 996,
+      "summary": "新增 REQ-011 單卡完成既定功能、格式及可回退的優化"
+    },
+    {
+      "at": "2026-12-21T15:32:31+00:00",
+      "changed_ids": [
+        "REQ-012"
+      ],
+      "operation": "requirement.add",
+      "revision": 997,
+      "summary": "新增 REQ-012 單卡品質、效能、穩定性全數通過才能開始移植"
+    },
+    {
+      "at": "2026-12-21T15:32:32+00:00",
+      "changed_ids": [
+        "REQ-013"
+      ],
+      "operation": "requirement.add",
+      "revision": 998,
+      "summary": "新增 REQ-013 單台 SM121 TP1 先達成數值一致與獨立調校"
+    },
+    {
+      "at": "2026-12-21T15:32:32+00:00",
+      "changed_ids": [
+        "REQ-014"
+      ],
+      "operation": "requirement.add",
+      "revision": 999,
+      "summary": "新增 REQ-014 雙 Spark RoCE TP2 先驗通訊與分片，再驗完整大模型"
+    },
+    {
+      "at": "2026-12-21T15:32:32+00:00",
+      "changed_ids": [
+        "REQ-015"
+      ],
+      "operation": "requirement.add",
+      "revision": 1000,
+      "summary": "新增 REQ-015 同版回歸三種配置並逐項限定支援範圍"
+    },
+    {
+      "at": "2026-12-21T15:32:32+00:00",
+      "changed_ids": [
+        "AC-027"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1001,
+      "summary": "新增 AC-027 SM120 TP1 原生載入至首答整合"
+    },
+    {
+      "at": "2026-12-21T15:32:33+00:00",
+      "changed_ids": [
+        "AC-028"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1002,
+      "summary": "新增 AC-028 單卡長上下文、多槽整合及效能調校"
+    },
+    {
+      "at": "2026-12-21T15:32:33+00:00",
+      "changed_ids": [
+        "AC-029"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1003,
+      "summary": "新增 AC-029 單卡 BF16、NVFP4 整模與 EXL3 局部驗證"
+    },
+    {
+      "at": "2026-12-21T15:32:33+00:00",
+      "changed_ids": [
+        "AC-030"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1004,
+      "summary": "新增 AC-030 RTX5000 TP1 完整驗收與基線凍結"
+    },
+    {
+      "at": "2026-12-21T15:32:34+00:00",
+      "changed_ids": [
+        "AC-031"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1005,
+      "summary": "新增 AC-031 單台 DGX Spark SM121 TP1 移植與調校"
+    },
+    {
+      "at": "2026-12-21T15:32:34+00:00",
+      "changed_ids": [
+        "AC-032"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1006,
+      "summary": "新增 AC-032 雙 Spark RoCE TP2 通訊與分片小例"
+    },
+    {
+      "at": "2026-12-21T15:32:34+00:00",
+      "changed_ids": [
+        "AC-033"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1007,
+      "summary": "新增 AC-033 完整 DeepSeek EXL3 雙機 TP2 驗收"
+    },
+    {
+      "at": "2026-12-21T15:32:34+00:00",
+      "changed_ids": [
+        "AC-034"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1008,
+      "summary": "新增 AC-034 SM120 TP1、SM121 TP1 與 RoCE TP2 全平台回歸"
+    },
+    {
+      "at": "2026-12-21T15:32:35+00:00",
+      "changed_ids": [
+        "TASK-019"
+      ],
+      "operation": "task.add",
+      "revision": 1009,
+      "summary": "新增 TASK-019 SM120 TP1 原生載入至首答整合"
+    },
+    {
+      "at": "2026-12-21T15:32:35+00:00",
+      "changed_ids": [
+        "TASK-020"
+      ],
+      "operation": "task.add",
+      "revision": 1010,
+      "summary": "新增 TASK-020 單卡長上下文、多槽整合及效能調校"
+    },
+    {
+      "at": "2026-12-21T15:32:35+00:00",
+      "changed_ids": [
+        "TASK-021"
+      ],
+      "operation": "task.add",
+      "revision": 1011,
+      "summary": "新增 TASK-021 單卡 BF16、NVFP4 整模與 EXL3 局部驗證"
+    },
+    {
+      "at": "2026-12-21T15:32:35+00:00",
+      "changed_ids": [
+        "TASK-022"
+      ],
+      "operation": "task.add",
+      "revision": 1012,
+      "summary": "新增 TASK-022 RTX5000 TP1 完整驗收與基線凍結"
+    },
+    {
+      "at": "2026-12-21T15:32:36+00:00",
+      "changed_ids": [
+        "TASK-023"
+      ],
+      "operation": "task.add",
+      "revision": 1013,
+      "summary": "新增 TASK-023 單台 DGX Spark SM121 TP1 移植與調校"
+    },
+    {
+      "at": "2026-12-21T15:32:36+00:00",
+      "changed_ids": [
+        "TASK-024"
+      ],
+      "operation": "task.add",
+      "revision": 1014,
+      "summary": "新增 TASK-024 雙 Spark RoCE TP2 通訊與分片小例"
+    },
+    {
+      "at": "2026-12-21T15:32:36+00:00",
+      "changed_ids": [
+        "TASK-025"
+      ],
+      "operation": "task.add",
+      "revision": 1015,
+      "summary": "新增 TASK-025 完整 DeepSeek EXL3 雙機 TP2 驗收"
+    },
+    {
+      "at": "2026-12-21T15:32:36+00:00",
+      "changed_ids": [
+        "TASK-026"
+      ],
+      "operation": "task.add",
+      "revision": 1016,
+      "summary": "新增 TASK-026 SM120 TP1、SM121 TP1 與 RoCE TP2 全平台回歸"
+    },
+    {
+      "at": "2026-12-21T15:32:37+00:00",
+      "changed_ids": [
+        "LINK-329",
+        "REQ-010",
+        "SPEC-009"
+      ],
+      "operation": "link.add",
+      "revision": 1017,
+      "summary": "新增 contains：SPEC-009 → REQ-010"
+    },
+    {
+      "at": "2026-12-21T15:32:37+00:00",
+      "changed_ids": [
+        "LINK-330",
+        "REQ-011",
+        "SPEC-009"
+      ],
+      "operation": "link.add",
+      "revision": 1018,
+      "summary": "新增 contains：SPEC-009 → REQ-011"
+    },
+    {
+      "at": "2026-12-21T15:32:37+00:00",
+      "changed_ids": [
+        "LINK-331",
+        "REQ-012",
+        "SPEC-009"
+      ],
+      "operation": "link.add",
+      "revision": 1019,
+      "summary": "新增 contains：SPEC-009 → REQ-012"
+    },
+    {
+      "at": "2026-12-21T15:32:37+00:00",
+      "changed_ids": [
+        "LINK-332",
+        "REQ-013",
+        "SPEC-009"
+      ],
+      "operation": "link.add",
+      "revision": 1020,
+      "summary": "新增 contains：SPEC-009 → REQ-013"
+    },
+    {
+      "at": "2026-12-21T15:32:38+00:00",
+      "changed_ids": [
+        "LINK-333",
+        "REQ-014",
+        "SPEC-009"
+      ],
+      "operation": "link.add",
+      "revision": 1021,
+      "summary": "新增 contains：SPEC-009 → REQ-014"
+    },
+    {
+      "at": "2026-12-21T15:32:38+00:00",
+      "changed_ids": [
+        "LINK-334",
+        "REQ-015",
+        "SPEC-009"
+      ],
+      "operation": "link.add",
+      "revision": 1022,
+      "summary": "新增 contains：SPEC-009 → REQ-015"
+    },
+    {
+      "at": "2026-12-21T15:32:38+00:00",
+      "changed_ids": [
+        "AC-027",
+        "LINK-335",
+        "REQ-010"
+      ],
+      "operation": "link.add",
+      "revision": 1023,
+      "summary": "新增 contains：REQ-010 → AC-027"
+    },
+    {
+      "at": "2026-12-21T15:32:39+00:00",
+      "changed_ids": [
+        "AC-027",
+        "LINK-336",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1024,
+      "summary": "新增 implements：AC-027 → TASK-019"
+    },
+    {
+      "at": "2026-12-21T15:32:39+00:00",
+      "changed_ids": [
+        "AC-028",
+        "LINK-337",
+        "REQ-011"
+      ],
+      "operation": "link.add",
+      "revision": 1025,
+      "summary": "新增 contains：REQ-011 → AC-028"
+    },
+    {
+      "at": "2026-12-21T15:32:39+00:00",
+      "changed_ids": [
+        "AC-028",
+        "LINK-338",
+        "TASK-020"
+      ],
+      "operation": "link.add",
+      "revision": 1026,
+      "summary": "新增 implements：AC-028 → TASK-020"
+    },
+    {
+      "at": "2026-12-21T15:32:39+00:00",
+      "changed_ids": [
+        "AC-029",
+        "LINK-339",
+        "REQ-011"
+      ],
+      "operation": "link.add",
+      "revision": 1027,
+      "summary": "新增 contains：REQ-011 → AC-029"
+    },
+    {
+      "at": "2026-12-21T15:32:40+00:00",
+      "changed_ids": [
+        "AC-029",
+        "LINK-340",
+        "TASK-021"
+      ],
+      "operation": "link.add",
+      "revision": 1028,
+      "summary": "新增 implements：AC-029 → TASK-021"
+    },
+    {
+      "at": "2026-12-21T15:32:40+00:00",
+      "changed_ids": [
+        "AC-030",
+        "LINK-341",
+        "REQ-012"
+      ],
+      "operation": "link.add",
+      "revision": 1029,
+      "summary": "新增 contains：REQ-012 → AC-030"
+    },
+    {
+      "at": "2026-12-21T15:32:40+00:00",
+      "changed_ids": [
+        "AC-030",
+        "LINK-342",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 1030,
+      "summary": "新增 implements：AC-030 → TASK-022"
+    },
+    {
+      "at": "2026-12-21T15:32:40+00:00",
+      "changed_ids": [
+        "AC-031",
+        "LINK-343",
+        "REQ-013"
+      ],
+      "operation": "link.add",
+      "revision": 1031,
+      "summary": "新增 contains：REQ-013 → AC-031"
+    },
+    {
+      "at": "2026-12-21T15:32:41+00:00",
+      "changed_ids": [
+        "AC-031",
+        "LINK-344",
+        "TASK-023"
+      ],
+      "operation": "link.add",
+      "revision": 1032,
+      "summary": "新增 implements：AC-031 → TASK-023"
+    },
+    {
+      "at": "2026-12-21T15:32:41+00:00",
+      "changed_ids": [
+        "AC-032",
+        "LINK-345",
+        "REQ-014"
+      ],
+      "operation": "link.add",
+      "revision": 1033,
+      "summary": "新增 contains：REQ-014 → AC-032"
+    },
+    {
+      "at": "2026-12-21T15:32:41+00:00",
+      "changed_ids": [
+        "AC-032",
+        "LINK-346",
+        "TASK-024"
+      ],
+      "operation": "link.add",
+      "revision": 1034,
+      "summary": "新增 implements：AC-032 → TASK-024"
+    },
+    {
+      "at": "2026-12-21T15:32:42+00:00",
+      "changed_ids": [
+        "AC-033",
+        "LINK-347",
+        "REQ-014"
+      ],
+      "operation": "link.add",
+      "revision": 1035,
+      "summary": "新增 contains：REQ-014 → AC-033"
+    },
+    {
+      "at": "2026-12-21T15:32:42+00:00",
+      "changed_ids": [
+        "AC-033",
+        "LINK-348",
+        "TASK-025"
+      ],
+      "operation": "link.add",
+      "revision": 1036,
+      "summary": "新增 implements：AC-033 → TASK-025"
+    },
+    {
+      "at": "2026-12-21T15:32:42+00:00",
+      "changed_ids": [
+        "AC-034",
+        "LINK-349",
+        "REQ-015"
+      ],
+      "operation": "link.add",
+      "revision": 1037,
+      "summary": "新增 contains：REQ-015 → AC-034"
+    },
+    {
+      "at": "2026-12-21T15:32:42+00:00",
+      "changed_ids": [
+        "AC-034",
+        "LINK-350",
+        "TASK-026"
+      ],
+      "operation": "link.add",
+      "revision": 1038,
+      "summary": "新增 implements：AC-034 → TASK-026"
+    },
+    {
+      "at": "2026-12-21T15:32:43+00:00",
+      "changed_ids": [
+        "LINK-351",
+        "TASK-009",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1039,
+      "summary": "新增 depends_on：TASK-009 → TASK-019"
+    },
+    {
+      "at": "2026-12-21T15:32:43+00:00",
+      "changed_ids": [
+        "LINK-352",
+        "TASK-019",
+        "TASK-020"
+      ],
+      "operation": "link.add",
+      "revision": 1040,
+      "summary": "新增 depends_on：TASK-019 → TASK-020"
+    },
+    {
+      "at": "2026-12-21T15:32:43+00:00",
+      "changed_ids": [
+        "LINK-353",
+        "TASK-019",
+        "TASK-021"
+      ],
+      "operation": "link.add",
+      "revision": 1041,
+      "summary": "新增 depends_on：TASK-019 → TASK-021"
+    },
+    {
+      "at": "2026-12-21T15:32:43+00:00",
+      "changed_ids": [
+        "LINK-354",
+        "TASK-010",
+        "TASK-020"
+      ],
+      "operation": "link.add",
+      "revision": 1042,
+      "summary": "新增 depends_on：TASK-020 → TASK-010"
+    },
+    {
+      "at": "2026-12-21T15:32:44+00:00",
+      "changed_ids": [
+        "LINK-355",
+        "TASK-011",
+        "TASK-020"
+      ],
+      "operation": "link.add",
+      "revision": 1043,
+      "summary": "新增 depends_on：TASK-020 → TASK-011"
+    },
+    {
+      "at": "2026-12-21T15:32:44+00:00",
+      "changed_ids": [
+        "LINK-356",
+        "TASK-014",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1044,
+      "summary": "新增 depends_on：TASK-019 → TASK-014"
+    },
+    {
+      "at": "2026-12-21T15:32:44+00:00",
+      "changed_ids": [
+        "LINK-357",
+        "TASK-010",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 1045,
+      "summary": "新增 depends_on：TASK-010 → TASK-022"
+    },
+    {
+      "at": "2026-12-21T15:32:44+00:00",
+      "changed_ids": [
+        "LINK-358",
+        "TASK-015",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 1046,
+      "summary": "新增 depends_on：TASK-015 → TASK-022"
+    },
+    {
+      "at": "2026-12-21T15:32:45+00:00",
+      "changed_ids": [
+        "LINK-359",
+        "TASK-017",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 1047,
+      "summary": "新增 depends_on：TASK-017 → TASK-022"
+    },
+    {
+      "at": "2026-12-21T15:32:45+00:00",
+      "changed_ids": [
+        "LINK-360",
+        "TASK-021",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 1048,
+      "summary": "新增 depends_on：TASK-021 → TASK-022"
+    },
+    {
+      "at": "2026-12-21T15:32:45+00:00",
+      "changed_ids": [
+        "LINK-361",
+        "TASK-022",
+        "TASK-023"
+      ],
+      "operation": "link.add",
+      "revision": 1049,
+      "summary": "新增 depends_on：TASK-022 → TASK-023"
+    },
+    {
+      "at": "2026-12-21T15:32:46+00:00",
+      "changed_ids": [
+        "LINK-362",
+        "TASK-023",
+        "TASK-024"
+      ],
+      "operation": "link.add",
+      "revision": 1050,
+      "summary": "新增 depends_on：TASK-023 → TASK-024"
+    },
+    {
+      "at": "2026-12-21T15:32:46+00:00",
+      "changed_ids": [
+        "LINK-363",
+        "TASK-024",
+        "TASK-025"
+      ],
+      "operation": "link.add",
+      "revision": 1051,
+      "summary": "新增 depends_on：TASK-024 → TASK-025"
+    },
+    {
+      "at": "2026-12-21T15:32:46+00:00",
+      "changed_ids": [
+        "LINK-364",
+        "TASK-025",
+        "TASK-026"
+      ],
+      "operation": "link.add",
+      "revision": 1052,
+      "summary": "新增 depends_on：TASK-025 → TASK-026"
+    },
+    {
+      "at": "2026-12-21T15:32:46+00:00",
+      "changed_ids": [
+        "AC-027"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1053,
+      "summary": "AC-027：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:47+00:00",
+      "changed_ids": [
+        "AC-028"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1054,
+      "summary": "AC-028：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:47+00:00",
+      "changed_ids": [
+        "AC-029"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1055,
+      "summary": "AC-029：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:47+00:00",
+      "changed_ids": [
+        "AC-030"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1056,
+      "summary": "AC-030：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:47+00:00",
+      "changed_ids": [
+        "AC-031"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1057,
+      "summary": "AC-031：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:48+00:00",
+      "changed_ids": [
+        "AC-032"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1058,
+      "summary": "AC-032：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:48+00:00",
+      "changed_ids": [
+        "AC-033"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1059,
+      "summary": "AC-033：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:48+00:00",
+      "changed_ids": [
+        "AC-034"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1060,
+      "summary": "AC-034：draft → ready"
+    },
+    {
+      "at": "2026-12-21T15:32:49+00:00",
+      "changed_ids": [
+        "REQ-010"
+      ],
+      "operation": "requirement.status",
+      "revision": 1061,
+      "summary": "REQ-010：draft → converged"
+    },
+    {
+      "at": "2026-12-21T15:32:49+00:00",
+      "changed_ids": [
+        "REQ-011"
+      ],
+      "operation": "requirement.status",
+      "revision": 1062,
+      "summary": "REQ-011：draft → converged"
+    },
+    {
+      "at": "2026-12-21T15:32:49+00:00",
+      "changed_ids": [
+        "REQ-012"
+      ],
+      "operation": "requirement.status",
+      "revision": 1063,
+      "summary": "REQ-012：draft → converged"
+    },
+    {
+      "at": "2026-12-21T15:32:49+00:00",
+      "changed_ids": [
+        "REQ-013"
+      ],
+      "operation": "requirement.status",
+      "revision": 1064,
+      "summary": "REQ-013：draft → converged"
+    },
+    {
+      "at": "2026-12-21T15:32:50+00:00",
+      "changed_ids": [
+        "REQ-014"
+      ],
+      "operation": "requirement.status",
+      "revision": 1065,
+      "summary": "REQ-014：draft → converged"
+    },
+    {
+      "at": "2026-12-21T15:32:50+00:00",
+      "changed_ids": [
+        "REQ-015"
+      ],
+      "operation": "requirement.status",
+      "revision": 1066,
+      "summary": "REQ-015：draft → converged"
+    },
+    {
+      "at": "2026-12-21T15:32:50+00:00",
+      "changed_ids": [
+        "SPEC-009"
+      ],
+      "operation": "spec.status",
+      "revision": 1067,
+      "summary": "SPEC-009：draft → converged"
+    },
+    {
+      "at": "2026-12-21T15:33:23+00:00",
+      "changed_ids": [
+        "TASK-019"
+      ],
+      "operation": "task.update",
+      "revision": 1068,
+      "summary": "更新 TASK-019"
+    },
+    {
+      "at": "2026-12-21T15:33:23+00:00",
+      "changed_ids": [
+        "TASK-020"
+      ],
+      "operation": "task.update",
+      "revision": 1069,
+      "summary": "更新 TASK-020"
+    },
+    {
+      "at": "2026-12-21T15:33:23+00:00",
+      "changed_ids": [
+        "TASK-021"
+      ],
+      "operation": "task.update",
+      "revision": 1070,
+      "summary": "更新 TASK-021"
+    },
+    {
+      "at": "2026-12-21T15:33:24+00:00",
+      "changed_ids": [
+        "TASK-022"
+      ],
+      "operation": "task.update",
+      "revision": 1071,
+      "summary": "更新 TASK-022"
+    },
+    {
+      "at": "2026-12-21T15:33:24+00:00",
+      "changed_ids": [
+        "TASK-023"
+      ],
+      "operation": "task.update",
+      "revision": 1072,
+      "summary": "更新 TASK-023"
+    },
+    {
+      "at": "2026-12-21T15:33:24+00:00",
+      "changed_ids": [
+        "TASK-024"
+      ],
+      "operation": "task.update",
+      "revision": 1073,
+      "summary": "更新 TASK-024"
+    },
+    {
+      "at": "2026-12-21T15:33:25+00:00",
+      "changed_ids": [
+        "TASK-025"
+      ],
+      "operation": "task.update",
+      "revision": 1074,
+      "summary": "更新 TASK-025"
+    },
+    {
+      "at": "2026-12-21T15:33:25+00:00",
+      "changed_ids": [
+        "TASK-026"
+      ],
+      "operation": "task.update",
+      "revision": 1075,
+      "summary": "更新 TASK-026"
+    },
+    {
+      "at": "2026-12-21T15:33:25+00:00",
+      "changed_ids": [
+        "DES-009"
+      ],
+      "operation": "design.add",
+      "revision": 1076,
+      "summary": "新增 DES-009 共用 TP1 核心、分階段硬體驗收及 TP2 預留"
+    },
+    {
+      "at": "2026-12-21T15:33:25+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-365",
+        "SPEC-009"
+      ],
+      "operation": "link.add",
+      "revision": 1077,
+      "summary": "新增 designed_by：SPEC-009 → DES-009"
+    },
+    {
+      "at": "2026-12-21T15:33:26+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-366",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1078,
+      "summary": "新增 implements：DES-009 → TASK-019"
+    },
+    {
+      "at": "2026-12-21T15:33:26+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-367",
+        "TASK-020"
+      ],
+      "operation": "link.add",
+      "revision": 1079,
+      "summary": "新增 implements：DES-009 → TASK-020"
+    },
+    {
+      "at": "2026-12-21T15:33:26+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-368",
+        "TASK-021"
+      ],
+      "operation": "link.add",
+      "revision": 1080,
+      "summary": "新增 implements：DES-009 → TASK-021"
+    },
+    {
+      "at": "2026-12-21T15:33:27+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-369",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 1081,
+      "summary": "新增 implements：DES-009 → TASK-022"
+    },
+    {
+      "at": "2026-12-21T15:33:27+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-370",
+        "TASK-023"
+      ],
+      "operation": "link.add",
+      "revision": 1082,
+      "summary": "新增 implements：DES-009 → TASK-023"
+    },
+    {
+      "at": "2026-12-21T15:33:27+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-371",
+        "TASK-024"
+      ],
+      "operation": "link.add",
+      "revision": 1083,
+      "summary": "新增 implements：DES-009 → TASK-024"
+    },
+    {
+      "at": "2026-12-21T15:33:27+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-372",
+        "TASK-025"
+      ],
+      "operation": "link.add",
+      "revision": 1084,
+      "summary": "新增 implements：DES-009 → TASK-025"
+    },
+    {
+      "at": "2026-12-21T15:33:28+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-373",
+        "TASK-026"
+      ],
+      "operation": "link.add",
+      "revision": 1085,
+      "summary": "新增 implements：DES-009 → TASK-026"
+    },
+    {
+      "at": "2026-12-21T15:33:28+00:00",
+      "changed_ids": [
+        "DES-009"
+      ],
+      "operation": "design.status",
+      "revision": 1086,
+      "summary": "DES-009：draft → in_review"
+    },
+    {
+      "at": "2026-12-21T15:34:08+00:00",
+      "changed_ids": [
+        "REV-009"
+      ],
+      "operation": "review.add",
+      "revision": 1087,
+      "summary": "新增 REV-009 六階段相依、TP1 相容與容量證據審查"
+    },
+    {
+      "at": "2026-12-21T15:34:08+00:00",
+      "changed_ids": [
+        "DES-009",
+        "LINK-374",
+        "REV-009"
+      ],
+      "operation": "link.add",
+      "revision": 1088,
+      "summary": "新增 reviews：DES-009 → REV-009"
+    },
+    {
+      "at": "2026-12-21T15:34:08+00:00",
+      "changed_ids": [
+        "REV-009"
+      ],
+      "operation": "review.status",
+      "revision": 1089,
+      "summary": "REV-009：changes_required → converged"
+    },
+    {
+      "at": "2026-12-21T15:34:09+00:00",
+      "changed_ids": [
+        "DES-009"
+      ],
+      "operation": "design.status",
+      "revision": 1090,
+      "summary": "DES-009：in_review → converged"
     }
   ],
   "links": [
@@ -14373,6 +15503,420 @@
       "to": "EVD-111",
       "type": "validates",
       "updated_revision": 992
+    },
+    {
+      "created_revision": 1017,
+      "from": "SPEC-009",
+      "id": "LINK-329",
+      "label": "",
+      "to": "REQ-010",
+      "type": "contains",
+      "updated_revision": 1017
+    },
+    {
+      "created_revision": 1018,
+      "from": "SPEC-009",
+      "id": "LINK-330",
+      "label": "",
+      "to": "REQ-011",
+      "type": "contains",
+      "updated_revision": 1018
+    },
+    {
+      "created_revision": 1019,
+      "from": "SPEC-009",
+      "id": "LINK-331",
+      "label": "",
+      "to": "REQ-012",
+      "type": "contains",
+      "updated_revision": 1019
+    },
+    {
+      "created_revision": 1020,
+      "from": "SPEC-009",
+      "id": "LINK-332",
+      "label": "",
+      "to": "REQ-013",
+      "type": "contains",
+      "updated_revision": 1020
+    },
+    {
+      "created_revision": 1021,
+      "from": "SPEC-009",
+      "id": "LINK-333",
+      "label": "",
+      "to": "REQ-014",
+      "type": "contains",
+      "updated_revision": 1021
+    },
+    {
+      "created_revision": 1022,
+      "from": "SPEC-009",
+      "id": "LINK-334",
+      "label": "",
+      "to": "REQ-015",
+      "type": "contains",
+      "updated_revision": 1022
+    },
+    {
+      "created_revision": 1023,
+      "from": "REQ-010",
+      "id": "LINK-335",
+      "label": "",
+      "to": "AC-027",
+      "type": "contains",
+      "updated_revision": 1023
+    },
+    {
+      "created_revision": 1024,
+      "from": "AC-027",
+      "id": "LINK-336",
+      "label": "",
+      "to": "TASK-019",
+      "type": "implements",
+      "updated_revision": 1024
+    },
+    {
+      "created_revision": 1025,
+      "from": "REQ-011",
+      "id": "LINK-337",
+      "label": "",
+      "to": "AC-028",
+      "type": "contains",
+      "updated_revision": 1025
+    },
+    {
+      "created_revision": 1026,
+      "from": "AC-028",
+      "id": "LINK-338",
+      "label": "",
+      "to": "TASK-020",
+      "type": "implements",
+      "updated_revision": 1026
+    },
+    {
+      "created_revision": 1027,
+      "from": "REQ-011",
+      "id": "LINK-339",
+      "label": "",
+      "to": "AC-029",
+      "type": "contains",
+      "updated_revision": 1027
+    },
+    {
+      "created_revision": 1028,
+      "from": "AC-029",
+      "id": "LINK-340",
+      "label": "",
+      "to": "TASK-021",
+      "type": "implements",
+      "updated_revision": 1028
+    },
+    {
+      "created_revision": 1029,
+      "from": "REQ-012",
+      "id": "LINK-341",
+      "label": "",
+      "to": "AC-030",
+      "type": "contains",
+      "updated_revision": 1029
+    },
+    {
+      "created_revision": 1030,
+      "from": "AC-030",
+      "id": "LINK-342",
+      "label": "",
+      "to": "TASK-022",
+      "type": "implements",
+      "updated_revision": 1030
+    },
+    {
+      "created_revision": 1031,
+      "from": "REQ-013",
+      "id": "LINK-343",
+      "label": "",
+      "to": "AC-031",
+      "type": "contains",
+      "updated_revision": 1031
+    },
+    {
+      "created_revision": 1032,
+      "from": "AC-031",
+      "id": "LINK-344",
+      "label": "",
+      "to": "TASK-023",
+      "type": "implements",
+      "updated_revision": 1032
+    },
+    {
+      "created_revision": 1033,
+      "from": "REQ-014",
+      "id": "LINK-345",
+      "label": "",
+      "to": "AC-032",
+      "type": "contains",
+      "updated_revision": 1033
+    },
+    {
+      "created_revision": 1034,
+      "from": "AC-032",
+      "id": "LINK-346",
+      "label": "",
+      "to": "TASK-024",
+      "type": "implements",
+      "updated_revision": 1034
+    },
+    {
+      "created_revision": 1035,
+      "from": "REQ-014",
+      "id": "LINK-347",
+      "label": "",
+      "to": "AC-033",
+      "type": "contains",
+      "updated_revision": 1035
+    },
+    {
+      "created_revision": 1036,
+      "from": "AC-033",
+      "id": "LINK-348",
+      "label": "",
+      "to": "TASK-025",
+      "type": "implements",
+      "updated_revision": 1036
+    },
+    {
+      "created_revision": 1037,
+      "from": "REQ-015",
+      "id": "LINK-349",
+      "label": "",
+      "to": "AC-034",
+      "type": "contains",
+      "updated_revision": 1037
+    },
+    {
+      "created_revision": 1038,
+      "from": "AC-034",
+      "id": "LINK-350",
+      "label": "",
+      "to": "TASK-026",
+      "type": "implements",
+      "updated_revision": 1038
+    },
+    {
+      "created_revision": 1039,
+      "from": "TASK-009",
+      "id": "LINK-351",
+      "label": "",
+      "to": "TASK-019",
+      "type": "depends_on",
+      "updated_revision": 1039
+    },
+    {
+      "created_revision": 1040,
+      "from": "TASK-019",
+      "id": "LINK-352",
+      "label": "",
+      "to": "TASK-020",
+      "type": "depends_on",
+      "updated_revision": 1040
+    },
+    {
+      "created_revision": 1041,
+      "from": "TASK-019",
+      "id": "LINK-353",
+      "label": "",
+      "to": "TASK-021",
+      "type": "depends_on",
+      "updated_revision": 1041
+    },
+    {
+      "created_revision": 1042,
+      "from": "TASK-020",
+      "id": "LINK-354",
+      "label": "",
+      "to": "TASK-010",
+      "type": "depends_on",
+      "updated_revision": 1042
+    },
+    {
+      "created_revision": 1043,
+      "from": "TASK-020",
+      "id": "LINK-355",
+      "label": "",
+      "to": "TASK-011",
+      "type": "depends_on",
+      "updated_revision": 1043
+    },
+    {
+      "created_revision": 1044,
+      "from": "TASK-019",
+      "id": "LINK-356",
+      "label": "",
+      "to": "TASK-014",
+      "type": "depends_on",
+      "updated_revision": 1044
+    },
+    {
+      "created_revision": 1045,
+      "from": "TASK-010",
+      "id": "LINK-357",
+      "label": "",
+      "to": "TASK-022",
+      "type": "depends_on",
+      "updated_revision": 1045
+    },
+    {
+      "created_revision": 1046,
+      "from": "TASK-015",
+      "id": "LINK-358",
+      "label": "",
+      "to": "TASK-022",
+      "type": "depends_on",
+      "updated_revision": 1046
+    },
+    {
+      "created_revision": 1047,
+      "from": "TASK-017",
+      "id": "LINK-359",
+      "label": "",
+      "to": "TASK-022",
+      "type": "depends_on",
+      "updated_revision": 1047
+    },
+    {
+      "created_revision": 1048,
+      "from": "TASK-021",
+      "id": "LINK-360",
+      "label": "",
+      "to": "TASK-022",
+      "type": "depends_on",
+      "updated_revision": 1048
+    },
+    {
+      "created_revision": 1049,
+      "from": "TASK-022",
+      "id": "LINK-361",
+      "label": "",
+      "to": "TASK-023",
+      "type": "depends_on",
+      "updated_revision": 1049
+    },
+    {
+      "created_revision": 1050,
+      "from": "TASK-023",
+      "id": "LINK-362",
+      "label": "",
+      "to": "TASK-024",
+      "type": "depends_on",
+      "updated_revision": 1050
+    },
+    {
+      "created_revision": 1051,
+      "from": "TASK-024",
+      "id": "LINK-363",
+      "label": "",
+      "to": "TASK-025",
+      "type": "depends_on",
+      "updated_revision": 1051
+    },
+    {
+      "created_revision": 1052,
+      "from": "TASK-025",
+      "id": "LINK-364",
+      "label": "",
+      "to": "TASK-026",
+      "type": "depends_on",
+      "updated_revision": 1052
+    },
+    {
+      "created_revision": 1077,
+      "from": "SPEC-009",
+      "id": "LINK-365",
+      "label": "",
+      "to": "DES-009",
+      "type": "designed_by",
+      "updated_revision": 1077
+    },
+    {
+      "created_revision": 1078,
+      "from": "DES-009",
+      "id": "LINK-366",
+      "label": "",
+      "to": "TASK-019",
+      "type": "implements",
+      "updated_revision": 1078
+    },
+    {
+      "created_revision": 1079,
+      "from": "DES-009",
+      "id": "LINK-367",
+      "label": "",
+      "to": "TASK-020",
+      "type": "implements",
+      "updated_revision": 1079
+    },
+    {
+      "created_revision": 1080,
+      "from": "DES-009",
+      "id": "LINK-368",
+      "label": "",
+      "to": "TASK-021",
+      "type": "implements",
+      "updated_revision": 1080
+    },
+    {
+      "created_revision": 1081,
+      "from": "DES-009",
+      "id": "LINK-369",
+      "label": "",
+      "to": "TASK-022",
+      "type": "implements",
+      "updated_revision": 1081
+    },
+    {
+      "created_revision": 1082,
+      "from": "DES-009",
+      "id": "LINK-370",
+      "label": "",
+      "to": "TASK-023",
+      "type": "implements",
+      "updated_revision": 1082
+    },
+    {
+      "created_revision": 1083,
+      "from": "DES-009",
+      "id": "LINK-371",
+      "label": "",
+      "to": "TASK-024",
+      "type": "implements",
+      "updated_revision": 1083
+    },
+    {
+      "created_revision": 1084,
+      "from": "DES-009",
+      "id": "LINK-372",
+      "label": "",
+      "to": "TASK-025",
+      "type": "implements",
+      "updated_revision": 1084
+    },
+    {
+      "created_revision": 1085,
+      "from": "DES-009",
+      "id": "LINK-373",
+      "label": "",
+      "to": "TASK-026",
+      "type": "implements",
+      "updated_revision": 1085
+    },
+    {
+      "created_revision": 1088,
+      "from": "DES-009",
+      "id": "LINK-374",
+      "label": "",
+      "to": "REV-009",
+      "type": "reviews",
+      "updated_revision": 1088
     }
   ],
   "phase": "implementation_validation",
@@ -14460,6 +16004,54 @@
       "status": "converged",
       "title": "控制器只決定深度與停用，受餘額與能力約束",
       "updated_revision": 849
+    },
+    {
+      "created_revision": 995,
+      "id": "REQ-010",
+      "required": true,
+      "status": "converged",
+      "title": "SM120 TP1 先整合原生執行核心並預留 TP2 契約",
+      "updated_revision": 1061
+    },
+    {
+      "created_revision": 996,
+      "id": "REQ-011",
+      "required": true,
+      "status": "converged",
+      "title": "單卡完成既定功能、格式及可回退的優化",
+      "updated_revision": 1062
+    },
+    {
+      "created_revision": 997,
+      "id": "REQ-012",
+      "required": true,
+      "status": "converged",
+      "title": "單卡品質、效能、穩定性全數通過才能開始移植",
+      "updated_revision": 1063
+    },
+    {
+      "created_revision": 998,
+      "id": "REQ-013",
+      "required": true,
+      "status": "converged",
+      "title": "單台 SM121 TP1 先達成數值一致與獨立調校",
+      "updated_revision": 1064
+    },
+    {
+      "created_revision": 999,
+      "id": "REQ-014",
+      "required": true,
+      "status": "converged",
+      "title": "雙 Spark RoCE TP2 先驗通訊與分片，再驗完整大模型",
+      "updated_revision": 1065
+    },
+    {
+      "created_revision": 1000,
+      "id": "REQ-015",
+      "required": true,
+      "status": "converged",
+      "title": "同版回歸三種配置並逐項限定支援範圍",
+      "updated_revision": 1066
     }
   ],
   "reviews": [
@@ -14542,9 +16134,19 @@
       "summary": "核對預測與消費位置相差一列，保留未消費的最後 ID。以完整回合成本含回退除以提交數；冷啟量普通步，低命中或耗時退化停用再有限重探。控制器超限回退零，樣本不足或無合適草稿不自動啟用。三路只驗固定歷史，限制明列，無未解必要修正。",
       "title": "主模型權限與成本審查",
       "updated_revision": 857
+    },
+    {
+      "basis_revision": 1086,
+      "created_revision": 1087,
+      "id": "REV-009",
+      "reviewer": "設計更新者自審",
+      "status": "converged",
+      "summary": "原先雙機並行與新順序衝突，移除並行放行。實查 022 的傳遞前置涵蓋 001 至 021，023 至 026 無旁路。017 沿用原活動，022 須在新核心重驗，錄製與局部證據不得取代六路、整模或雙機驗收。保留兩批精度範圍，區分 72 GB 單卡局部 EXL3 與完整 DeepSeek。已核對 TP1 無通訊依賴、切分及尺度對應、共用記憶體不重算、正常取消的槽位隔離與失聯後有界清理。核對原 993 筆歷史與 111 筆證據未改。無未解必要設計修正，實作與硬體結果待驗。",
+      "title": "六階段相依、TP1 相容與容量證據審查",
+      "updated_revision": 1089
     }
   ],
-  "revision": 993,
+  "revision": 1090,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -14701,6 +16303,26 @@
       "status": "converged",
       "title": "T-37 單路草稿深度 CPU 控制器",
       "updated_revision": 850
+    },
+    {
+      "created_revision": 994,
+      "goal": "以共用核心依 docs/validation-plan.md 六階段逐關驗收，完整保留既定單卡功能與大型 EXL3 目標。",
+      "id": "SPEC-009",
+      "out_of_scope": [
+        "設計階段不實作通訊或變更設備與服務",
+        "自研量化、未驗模型或平台的支援聲明"
+      ],
+      "preserved_behaviors": [
+        "原生混合精度與 CLI、狀態隔離、取消重播、推測解碼預設關閉",
+        "沿用 SPEC-001 至 008、既有實測、六路各 256K 與工具 24/24 門檻"
+      ],
+      "scope": [
+        "SM120 TP1 原生整合、功能與優化、完整驗收",
+        "SM121 TP1 移植調校、雙 Spark RoCE TP2、同版三配置回歸"
+      ],
+      "status": "converged",
+      "title": "Kestrel 先完成 RTX5000，再移植單機 Spark 與雙機 TP2",
+      "updated_revision": 1067
     }
   ],
   "tasks": [
@@ -14955,8 +16577,120 @@
       "validation_intent": [
         "AC-026 三策略實測及狀態、取消單測；AC-025 另驗真實遞迴收益"
       ]
+    },
+    {
+      "created_revision": 1009,
+      "expected_outcome": "同程序從官方 Nano 95B 全量直讀至成功生成，具備單卡執行計畫與可驗的 TP2 邊界",
+      "id": "TASK-019",
+      "impact": [
+        "載入、模型執行、dispatch、記憶體與布局"
+      ],
+      "status": "planned",
+      "title": "SM120 TP1 原生載入至首答整合",
+      "updated_revision": 1068,
+      "validation_intent": [
+        "AC-027 無通訊依賴的整模冷暖首答、精度、佔用與錯誤回復，依 docs/validation-plan.md 留存證據。"
+      ]
+    },
+    {
+      "created_revision": 1010,
+      "expected_outcome": "共用排程整合分塊、並行、KV 與混合狀態回收，提供可重現的載入和運算選擇",
+      "id": "TASK-020",
+      "impact": [
+        "SM120 排程、KV、Delta、Vision、載入與 kernel"
+      ],
+      "status": "planned",
+      "title": "單卡長上下文、多槽整合及效能調校",
+      "updated_revision": 1069,
+      "validation_intent": [
+        "AC-028 交錯請求隔離、載入和算子優化配對、退化回退，依 docs/validation-plan.md 留存證據。"
+      ]
+    },
+    {
+      "created_revision": 1011,
+      "expected_outcome": "完成兩種格式各一個可容納模型的整條路徑，建立 EXL3 參考向量與切分規則",
+      "id": "TASK-021",
+      "impact": [
+        "格式讀取、packed layout、尺度、碼本、算子與生成"
+      ],
+      "status": "planned",
+      "title": "單卡 BF16、NVFP4 整模與 EXL3 局部驗證",
+      "updated_revision": 1070,
+      "validation_intent": [
+        "AC-029 兩種完整格式端到端與 EXL3 局部對照，分列覆蓋範圍，依 docs/validation-plan.md 留存證據。"
+      ]
+    },
+    {
+      "created_revision": 1012,
+      "expected_outcome": "形成可重播且達標的 SM120 候選版與品質、效能、穩定性收據",
+      "id": "TASK-022",
+      "impact": [
+        "全部單卡路徑與後續移植准入"
+      ],
+      "status": "planned",
+      "title": "RTX5000 TP1 完整驗收與基線凍結",
+      "updated_revision": 1071,
+      "validation_intent": [
+        "AC-030 同版全項重播、工具與六路硬門檻、長時間穩定性，依 docs/validation-plan.md 留存證據。"
+      ]
+    },
+    {
+      "created_revision": 1013,
+      "expected_outcome": "同核心完成 aarch64 單機建置、共享記憶體預算和獨立調參",
+      "id": "TASK-023",
+      "impact": [
+        "平台建置、SM121 kernel、共享記憶體與啟動設定"
+      ],
+      "status": "planned",
+      "title": "單台 DGX Spark SM121 TP1 移植與調校",
+      "updated_revision": 1072,
+      "validation_intent": [
+        "AC-031 同輸入跨 SM 對照、單機實際 dispatch、統一預算與調校回退，依 docs/validation-plan.md 留存證據。"
+      ]
+    },
+    {
+      "created_revision": 1014,
+      "expected_outcome": "每機一 rank 的有界通訊、正確重組及故障復原",
+      "id": "TASK-024",
+      "impact": [
+        "NCCL、RoCE、分片與雙端狀態提交"
+      ],
+      "status": "planned",
+      "title": "雙 Spark RoCE TP2 通訊與分片小例",
+      "updated_revision": 1073,
+      "validation_intent": [
+        "AC-032 TP1 對照分片及 collective、實際 RoCE 路徑、兩端失敗重建，依 docs/validation-plan.md 留存證據。"
+      ]
+    },
+    {
+      "created_revision": 1015,
+      "expected_outcome": "固定正式候選權重的端到端雙機驗收與兩 rank 收據",
+      "id": "TASK-025",
+      "impact": [
+        "大型 EXL3 模型、雙機載入、推論與容量"
+      ],
+      "status": "planned",
+      "title": "完整 DeepSeek EXL3 雙機 TP2 驗收",
+      "updated_revision": 1074,
+      "validation_intent": [
+        "AC-033 完整 EXL3 逐層與生成對照、兩端品質效能及失聯復原，依 docs/validation-plan.md 留存證據。"
+      ]
+    },
+    {
+      "created_revision": 1016,
+      "expected_outcome": "同一版本的三配置支援矩陣、逐格證據與回歸結論",
+      "id": "TASK-026",
+      "impact": [
+        "所有已列入範圍的模型、精度與平台組合"
+      ],
+      "status": "planned",
+      "title": "SM120 TP1、SM121 TP1 與 RoCE TP2 全平台回歸",
+      "updated_revision": 1075,
+      "validation_intent": [
+        "AC-034 三配置同版回歸矩陣、基線差異及失敗復驗，依 docs/validation-plan.md 留存證據。"
+      ]
     }
   ],
-  "updated_at": "2026-12-21T15:30:53+00:00",
+  "updated_at": "2026-12-21T15:34:09+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
