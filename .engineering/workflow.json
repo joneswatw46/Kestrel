@@ -288,8 +288,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T12:31:34+00:00",
-    "checked_revision": 946,
+    "checked_at": "2026-12-21T12:47:07+00:00",
+    "checked_revision": 947,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -10863,6 +10863,16 @@
       "operation": "activity.update",
       "revision": 946,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T12:47:07+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 947,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13844,7 +13854,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 946,
+  "revision": 947,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -13855,10 +13865,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "waiting",
-        "summary": "EVD-103 即時來源和逐列三策略通過正確性，CPU 慢 2.65%，維持停用。下一段用實測深度核對驗證、重播、補正列數，設計主模型多列批次，保留 197/115/38 完整前綴。",
-        "updated_at": "2026-12-21T12:31:34+00:00",
-        "updated_revision": 946
+        "state": "running",
+        "summary": "承接 EVD-103，按 18→22 核對 K+1 與逐列狀態，實作單路主模型 GPU 批次與拒絕回復。",
+        "updated_at": "2026-12-21T12:47:07+00:00",
+        "updated_revision": 947
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14257,6 +14267,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T12:31:34+00:00",
+  "updated_at": "2026-12-21T12:47:07+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
