@@ -137,7 +137,7 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, ca
 
 
 def check_switched(result, ids, target, draft, first, second, *, depth=3, cancel=True):
-    """Compare two live requests to their own non-EOS reference traces.
+    """Compare two live requests to their own reference traces.
 
     Different anchors cancel request zero immediately after the last rollback.
     With the same anchor both images complete and publish identical IDs.
@@ -150,12 +150,15 @@ def check_switched(result, ids, target, draft, first, second, *, depth=3, cancel
     stops = []
     for request, (anchor, keep, start, rows, scores) in enumerate((first, second)):
         remaining = len(ids) - anchor - 2  # Last output is never consumed.
-        assert len(scores) == depth <= remaining and 0 <= keep <= depth
-        # Rejected trials replay their accepted prefix. A full hit at
-        # the length limit has no room to consume a bonus token.
-        writes = depth + (keep if keep < depth else 0) + int(keep < remaining)
+        # An early EOS may be staged and accepted, but the cache must
+        # rewind and replay only the inputs before it. At a plain length
+        # limit even staging the final prediction would be incorrect.
+        assert len(scores) == depth <= remaining + (ids[-1] == 2) and 0 <= keep <= depth
+        consumed = min(keep, remaining)
+        replay = consumed < depth
+        writes = depth + (consumed if replay else 0) + int(consumed < remaining)
         stops.append(writes)
-        assert len(rows) >= start + writes
+        assert len(rows) == start + remaining + (depth if replay else 0)
         # Prefill and ordinary inputs, discarded trial, interrupted prefixes,
         # then a full retry and continuation unless this answer is cancelled.
         retry = not cancel or request == 1

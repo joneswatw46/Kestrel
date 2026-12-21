@@ -303,10 +303,28 @@ def interrupted_pairs(exe):
     print('PASS indexed interruption pairs', len(cases), 'rejected', rejected)
 
 
-def switched_pairs(exe):
-    def encode(ids):
-        return [struct.pack('<I', token) for token in ids]
+def encode(ids):
+    return [struct.pack('<I', token) for token in ids]
 
+
+def switch_trial(exe, ids, a, b, old, new):
+    assert len(old) == len(new)
+    panel = [len(ids), a, len(old), 1, *ids, *old, b, *new]
+    result = subprocess.run([exe, '--switch-pairs'], input=' '.join(map(str, panel))+'\n',
+                            text=True, check=True, capture_output=True,
+                            env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
+    assert result.stdout == ' '.join(map(str, ids)) + '\n'
+    lines = result.stderr.splitlines()
+
+    def trace(label):
+        parts = [line.split()[1:] for line in lines if line.startswith(label+' ')]
+        assert len(parts) == 2
+        return b''.join(encode(int(token) for part in parts for token in part))
+
+    return result, trace('writes'), trace('drafts')
+
+
+def switched_pairs(exe):
     def reference(anchor, keep):
         start = anchor + 1
         rows = GREEDY[:-1].copy()
@@ -319,20 +337,9 @@ def switched_pairs(exe):
     for first, second in permutations(cases, 2):
         a, b = first[0], second[0]
         for seed in (b, a):  # A stale draft can be fully corrected by the target.
-            panel = [len(GREEDY), a, 3, 1, *GREEDY, *WINDOWS[a], b, *WINDOWS[seed]]
-            result = subprocess.run([exe, '--switch-pairs'], input=' '.join(map(str, panel))+'\n',
-                                    text=True, check=True, capture_output=True,
-                                    env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
-            assert result.stdout == ' '.join(map(str, GREEDY)) + '\n'
+            result, rows, scores = switch_trial(exe, GREEDY, a, b, WINDOWS[a], WINDOWS[seed])
             lines = result.stderr.splitlines()
             report, = [line for line in lines if line.startswith('policy=')]
-
-            def trace(label):
-                parts = [line.split()[1:] for line in lines if line.startswith(label+' ')]
-                assert len(parts) == 2
-                return b''.join(encode(int(token) for part in parts for token in part))
-
-            rows, scores = trace('writes'), trace('drafts')
 
             def validate(target, draft):
                 check_switched(normal, GREEDY, io.BytesIO(target), io.BytesIO(draft), first, second)
@@ -367,6 +374,55 @@ def switched_pairs(exe):
     assert (total, identical, target_rows, draft_rows, faults) == (12, 3, 615, 450, 1137)
     print('PASS switched retries', total, 'identical stale reports', identical,
           'target rows', target_rows, 'draft rows', draft_rows, 'faults', faults)
+
+
+def eos_pairs(exe):
+    """Synthetic prefix with the EVD-087 tail. EOS is an output, never a cache row."""
+    ids = list(range(1000, 1369)) + [4360, 1063, 2]
+    cases = faults = 0
+    for suffix in (2, 1001):
+        # The second proposal after the mismatch at 368 must be discarded
+        # even if it ends the draft. At 369 both proposals are accepted.
+        drafts = {368: [1732, suffix], 369: [1063, 2]}
+
+        def reference(anchor):
+            start = anchor + 1
+            rows = ids[:start] + drafts[anchor] + ids[start:-1]
+            keep = 2 if anchor == 369 else 0
+            return anchor, keep, start, encode(rows), encode(drafts[anchor])
+
+        for a, b in [(368, 369), (369, 368)]:
+            result, target, draft = switch_trial(exe, ids, a, b, drafts[a], drafts[b])
+            left, right = reference(a), reference(b)
+
+            def check(t, d):
+                check_switched(result, ids, io.BytesIO(t), io.BytesIO(d), left, right, depth=2)
+
+            check(target, draft)
+            cases += 1
+            # Four attempts on cancellation, five on retry. The last
+            # physical write in either request must be nonterminal.
+            boundary = (377 if a == 368 else 378) * 4
+            assert len(target) == boundary + 381 * 4 and len(draft) == 18 * 4
+            eos = struct.pack('<I', 2)
+            # Reusing the cancelled draft still yields the right answer.
+            # At 368 even acceptance and timing are identical on the host.
+            stale, wrong_target, wrong_draft = switch_trial(exe, ids, a, b, drafts[a], drafts[a])
+            if b == 368:
+                def report(run):
+                    return [s for s in run.stderr.splitlines() if s.startswith('policy=')]
+                assert report(stale) == report(result)
+            for t, d in [(target[:boundary-4] + eos + target[boundary:], draft),
+                         (target[:-4] + eos, draft), (target + eos, draft),
+                         (wrong_target, draft), (target, wrong_draft), (target, draft[:-4])]:
+                try:
+                    check(t, d)
+                except AssertionError:
+                    faults += 1
+                else:
+                    raise AssertionError(('accepted wrong EOS trace', a, b, suffix))
+    assert (cases, faults) == (4, 24)
+    print('PASS EOS reset pairs', cases, 'faults', faults)
 
 
 def require_assertions():
@@ -504,5 +560,6 @@ if __name__ == '__main__':
     eos_costs(sys.argv[1])
     interrupted_pairs(sys.argv[1])
     switched_pairs(sys.argv[1])
+    eos_pairs(sys.argv[1])
     image_pairs(sys.argv[1])
     offline(sys.argv[1])

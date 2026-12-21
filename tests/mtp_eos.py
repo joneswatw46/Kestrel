@@ -81,6 +81,7 @@ def draft_scores(exe, root, seq, ids, trace):
 
 def audit(exe, pixels, root, tmp):
     from PIL import Image
+    from mtp_recursive import switched_run
     from text_recovery import drain
     from vision_answer import run, verify
     from vision_history import COLORS, audit as histories
@@ -110,6 +111,7 @@ def audit(exe, pixels, root, tmp):
         ('first-reject', 368, 3, recursive.argmax(1).tolist(), 0, len(recursive)+1, 388, recursive),
         ('accepted', 369, 2, [1063, 2], 2, 3, 389, terminal),
     ]
+    references = {}
     for name, anchor, cap, draft, keep, writes, replay, scores in cases:
         policy = f'at={anchor}'
         if scores is not None:
@@ -147,8 +149,23 @@ def audit(exe, pixels, root, tmp):
                 best = int(branch[-1, -262144:].argmax())
                 verify(root, vectors, [((seq[:start]+draft, [best], branch), 'A')])
                 del branch
+            if scores is not None:
+                # Use the verified branch, not the new retry, as the oracle.
+                # At 368 discard both rows on first rejection. At 369 replay
+                # only 1063 after accepting [1063, EOS]. Keep the prefix mapped.
+                assert len(scores) >= 2 and replay == start
+                rows = [*trace[:start], *staged[:2], *trace[replay:]]
+                references[anchor] = anchor, keep, start, rows, scores[:2]
             print('PASS EOS', name, 'draft', draft, 'interruptions', writes,
                   'reset=bitwise', 'staged', digest(staged), flush=True)
+
+    command = [exe, '--image-policy', '373', root]
+    for a, b in [(368, 369), (369, 368)]:
+        drain()
+        offsets = switched_run(command, parts, parts, tmp, ids,
+                               references[a], references[b], depth=2)
+        drain()
+        print('PASS EOS switch', offsets, 'target and draft bitwise', flush=True)
 
 
 if __name__ == '__main__':
