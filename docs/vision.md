@@ -527,6 +527,21 @@ python3 -B tests/vision_text.py "$B" build/gpu/kestrel-vision-text-test "$CHECKP
 
 兩條首輪各 23 位置，四條三輪歷史各 34 位置。共 182 位置的 72 階段、47,710,208 個 logits、第一名及重置均通過，logits 最大絕對差 9.77831711e-7。無圖版本拒絕 6/6，文字 A/B/A 24 位置與先前回歸逐位相同。CTest 9/9、106 份來源輸入、官方七檔與 19 份實機證據核實。報告 SHA-256 為 `ca8190aa0b93f3c61b9618ac161412db69df8c8f21fb45dbdc6d6dbbe5d2a119`。
 
+### TASK-009 MTP 權重與主幹的差異
+
+固定版官方 `params.json` 的 `mtp.n_layers` 為 1，`mtp.depth` 為 3。索引只含一個 `mtp_layers.0`，不可按深度找三組權重。主幹與草稿的 `dsa.fp8_indexer` 都開啟，但 `dsa.fp8_kv_cache` 在主幹開啟、草稿關閉。這些是來源設定，尚未測草稿運算時的 KV 實際格式。
+
+使用原生 `kestrel-inspect` 對照官方四份檔頭及 index。獨立列出融合投影、各組正規化、attention、indexer、共享專家與 512 組 routed 專家，逐筆核對分片、形狀、型別、絕對偏移、長度及尺度配對。對 `mtp_norm_e` 和 `mtp_norm_h` 另比對內容，兩者形狀都是 3072，實際位元組不同。融合投影 `mtp_linear.weight` 是 3072×6144 的 BF16，配對的 F32 尺度是 3072×192。
+
+```sh
+python3 -B tests/hybrid_map.py "$CHECKPOINT"
+python3 -B tests/mtp_map.py build/cpu/kestrel-inspect "$CHECKPOINT"
+```
+
+2026-12-21，RTX5000 主機 CPU Release，`basalt-rw675jq6` 0/0。2,081 筆、1,878,470,656 bytes 及 1,032 組權重與尺度的映射相符。另抽讀兩個輸入正規化、融合投影、indexer 查詢投影、首末專家的代表權重及相應尺度，共 10 筆、46,804,992 bytes，與來源逐位相同。把深度誤當層數、套用主幹 KV 設定、互換同形正規化、轉置融合投影與漏配尺度五種錯誤都被拒絕。主幹映射原有 58,436 項和四個反例、CPU CTest 6/6 皆通過。已核對 22 份輸入、官方七檔、16 份實機證據與維護交接。報告 SHA-256 為 `82992a30f434b16c43d1a6d84e4b8cd173b7fdab4492a4d0e9738960a4bd84ec`。
+
+這項檢查止於原生讀取。融合投影的兩半順序、hidden state 的取值位置、草稿生成與拒絕後的狀態回復仍須單獨驗證。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。
