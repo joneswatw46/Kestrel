@@ -1,0 +1,163 @@
+"""Replay the end of EVD-087 on the existing SM120 --image-policy entry."""
+import argparse
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+import numpy as np
+
+
+def check_trace(clean, actual, start, depth, writes, replay):
+    """Reconstruct physical rows for a discard, each interruption and the retry.
+
+    start is the count before staging. replay is the first canonical row
+    written after staging (the end of clean for a bonus EOS).
+    """
+    assert 0 < start <= replay <= len(clean)
+    prefix = [depth, *range(1, writes + 1)]
+    trial = start + sum(prefix)
+    size = trial + depth + len(clean) - replay
+    rows = actual.reshape(2, size, clean.shape[1]).view('<u4')
+    clean = clean.view('<u4')
+    for row in rows:
+        assert np.array_equal(row[:start], clean[:start])
+        assert np.array_equal(row[trial + depth:], clean[replay:])
+        offset = start
+        for n in prefix:
+            assert np.array_equal(row[offset:offset+n], row[trial:trial+n]), (offset, n)
+            offset += n
+    assert np.array_equal(rows[0], rows[1])
+    return rows[0, trial:trial+depth].view('<f4')
+
+
+def draft_scores(exe, root, seq, ids, trace):
+    from mtp_recursive import check_reference, recursive_rows
+    from text_recovery import drain
+    from vision_project import digest
+
+    tokens = seq[1:] + [ids[-1]]
+    states = trace[:, 247*3072:248*3072]
+    rows = [struct.pack('<II', i, token) + states[i].tobytes() for i, token in enumerate(tokens)]
+    drain()
+    single = recursive_rows(exe, root, b''.join(rows), len(rows), '--mtp-logits')['output']
+    assert digest(single) == '3613458fd144dd17cefaa0bbd1914648f6bf80f79330379eeba220df7c502dd9'
+    # At 388 the target already predicts EOS, so the policy loop never
+    # asks for a draft there. Rebuild both earlier windows recursively.
+    assert single[386:389].argmax(1).tolist() == [1732, 1063, 2]
+    windows = []
+    anchors = [386, 387]
+    for p in anchors:
+        payload = b''.join(row + struct.pack('<I', 3 if i == p else 1)
+                           for i, row in enumerate(rows[:p+1]))
+        drain()
+        window = recursive_rows(exe, root, payload, p+3)[-3:].copy()
+        assert window['output'][0].tobytes() == single[p].tobytes()
+        windows.append(window)
+    drain()
+    check_reference(root, tokens, states, np.stack(windows), anchors)
+    scores, terminal = (w['output'] for w in windows)
+    # LiveDraft stops proposing at the first EOS, even on a rejected path.
+    proposed = scores.argmax(1).tolist()
+    end = proposed.index(2)+1 if 2 in proposed else 3
+    return terminal[:2], scores[:end]
+
+
+def audit(exe, pixels, root, tmp):
+    from PIL import Image
+    from text_recovery import drain
+    from vision_answer import run, verify
+    from vision_history import COLORS, audit as histories
+    from vision_history_rows import audit as projections
+    from vision_project import digest
+
+    picture = tmp / 'image.png'
+    Image.new('RGB', (28, 28), COLORS['A']).save(picture)
+    parts = ['text:aab', 'png:' + str(picture)]
+    prompt = histories(root)['A', None][:19]
+    clean = run(exe, root, tmp / 'answer', parts, prompt, 373)
+    seq, ids, trace = clean
+    assert len(seq) == 390 and len(ids) == 372 and ids[-3:] == [4360, 1063, 2]
+    assert digest(trace) == 'cc08f3cc5b9a5d10f7e85a8d36cc7e002406ac49aafbd75972e627667c999356'
+    np.testing.assert_array_equal(trace[18:, -262144:].argmax(1), ids)
+    terminal, recursive = draft_scores(exe, root, seq, ids, trace)
+    vectors = projections(pixels, root)
+    verify(root, vectors, [(clean, 'A')])
+
+    # Controlled proposals contain ordinary v15 IDs only. Never inject a
+    # control token through the recorded-proposal CLI. The accepted EOS must
+    # actually come from the live draft head.
+    cases = [
+        # name, anchor, requested depth, proposals, accepted, writes, replay, live scores
+        ('correction', 368, 3, [4360, 1063, 1073], 2, 5, 388, None),
+        ('bonus', 368, 2, [4360, 1063], 2, 2, 390, None),
+        ('first-reject', 368, 3, recursive.argmax(1).tolist(), 0, len(recursive)+1, 388, recursive),
+        ('accepted', 369, 2, [1063, 2], 2, 3, 389, terminal),
+    ]
+    for name, anchor, cap, draft, keep, writes, replay, scores in cases:
+        policy = f'at={anchor}'
+        if scores is not None:
+            observed = scores.argmax(1).tolist()
+            assert observed == draft, ('missing live branch', name, observed, draft)
+        source = 'live' if scores is not None else ','.join(map(str, draft))
+        start = len(prompt) + anchor + 1
+        # Close each trace before the next case. The scratch requirement
+        # stays bounded by the baseline and one pair of reset histories.
+        with tempfile.TemporaryDirectory(dir=tmp) as directory:
+            path, score = Path(directory)/'steps', Path(directory)/'scores'
+            env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='1')
+            if scores is not None:
+                env['KESTREL_DRAFT_TRACE'] = str(score)
+            cmd = [exe, '--image-policy', '373', root, policy, str(cap), source, *parts,
+                   'reset', *parts]
+            drain()
+            result = subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
+            drain()
+            assert result.stdout == (' '.join(map(str, ids)) + '\n') * 2
+            lines = result.stderr.splitlines()
+            assert lines.count(f'discarded=1 interrupted={writes}') == 2
+            reports = [dict(field.split('=', 1) for field in line.split())
+                       for line in lines if line.startswith('policy=')]
+            assert len(reports) == 2
+            for row in reports:
+                assert row['policy'] == policy and int(row['accepted']) == keep
+                assert int(row['proposed']) == len(draft)
+                depths = list(map(int, row['depths'].rstrip(',').split(',')))
+                assert depths == [0]*(anchor+1) + [len(draft)] + [0]*int(name == 'first-reject')
+                if scores is not None:
+                    # Only fully returned batches count. The discard and
+                    # retry complete, as do stops in the correction step.
+                    batches = 2 + writes - len(draft) if len(draft) > 1 else 0
+                    assert int(row['batch_calls']) == batches
+                    assert int(row['batch_rows']) == batches * len(draft)
+            if scores is not None:
+                # Each discarded, interrupted and final trial proposes afresh.
+                assert score.read_bytes() == scores.tobytes() * (2 * (writes+2))
+            actual = np.memmap(path, '<f4', 'r')
+            staged = check_trace(trace, actual, start, len(draft), writes, replay).copy()
+            del actual
+            assert np.isfinite(staged).all()
+            common = min(keep, len(trace)-start)
+            assert staged[:common].tobytes() == trace[start:start+common].tobytes()
+            if common < len(draft):
+                branch = np.vstack([trace[:start], staged])
+                best = int(branch[-1, -262144:].argmax())
+                verify(root, vectors, [((seq[:start]+draft, [best], branch), 'A')])
+                del branch
+            print('PASS EOS', name, 'draft', draft, 'interruptions', writes,
+                  'reset=bitwise', 'staged', digest(staged), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('prefix')
+    parser.add_argument('pixels')
+    parser.add_argument('checkpoint', type=Path)
+    args = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError('assertions are required')
+    for name in ('STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING', 'COMMIT_STREAM'):
+        os.environ.pop('KESTREL_' + name, None)
+    with tempfile.TemporaryDirectory() as tmp:
+        audit(args.prefix, args.pixels, args.checkpoint, Path(tmp))
