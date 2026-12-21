@@ -546,6 +546,15 @@ def adaptive_reset(exe):
     cases = 0
     for target, windows, writes, header in retry_panels():
         draft = tuple(t for t in windows[5] if t >= 0)
+        # An accepted EOS must be removed, just like a rejected tail.
+        keep = 0
+        while keep < len(draft) and draft[keep] == target[6 + keep] != 2:
+            keep += 1
+        rewind = keep != len(draft)
+        begin = 6 if rewind else 6 + keep
+        end = min(6 + keep + 1, len(target) - 1)
+        trial = [*enumerate(draft, 6), *enumerate(target[begin:end], begin)]
+        assert len(trial) == writes
         for first, seed, rate in ((120, 99, 72), (80, 101, 73)):
             costs = (40, 40, rate, 40)
             fresh = f'0 2000 {seed} 40 40 {rate} 40'
@@ -567,10 +576,6 @@ def adaptive_reset(exe):
                 if stop:
                     # Unwind the trial, plus an earlier restore if replay
                     # had already begun. A fully accepted bonus needs none.
-                    rewind = draft != tuple(target[6:6 + len(draft)]) or draft[-1] == 2
-                    trial = list(enumerate(draft, 6))
-                    trial += list(enumerate(target[6 if rewind else 6 + len(draft):-1],
-                                            6 if rewind else 6 + len(draft)))
                     physical = ''.join(f'{i}:{t},' for i, t in [*enumerate(target[:6]), *trial[:stop]])
                     restores = 1 + int(rewind and stop > len(draft))
                     assert lines[3*stop-1] == (

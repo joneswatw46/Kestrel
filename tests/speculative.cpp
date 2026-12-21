@@ -1024,7 +1024,11 @@ struct TaggedDraft : bench::DraftHistory {
 
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
-void recursive_paths(bool adaptive, bool early_eos, bool retry, bool reset) {
+void recursive_paths(std::string_view mode) {
+    const bool reset = mode == "--recursive-reset";
+    const bool retry = reset || mode == "--recursive-retry";
+    const bool early_eos = retry || mode == "--recursive-eos";
+    const bool adaptive = mode != "--recursive-paths";
     constexpr std::size_t budget = 12;
     auto length = budget;
     if (early_eos)
@@ -1088,6 +1092,9 @@ void recursive_paths(bool adaptive, bool early_eos, bool retry, bool reset) {
             history.tokens.push_back(first);
             for (int i = 1; i < consumed; ++i) history.tokens.push_back(1000 + i);
             write_ns = seed_ns;
+            // The real first decision has limit zero, masking a controller
+            // that still knows the previous request's ordinary cost.
+            if (reset) check(cpu.suggest(3) == 0, "warm CPU before reset seed");
         }
         std::ostringstream requests;
         std::size_t saved = 0, writes = 0, restores = 0;
@@ -1260,10 +1267,7 @@ int main(int argc, char** argv) try {
                       std::string_view(argv[1]) == "--recursive-eos" ||
                       std::string_view(argv[1]) == "--recursive-retry" ||
                       std::string_view(argv[1]) == "--recursive-reset")) {
-        const bool reset = std::string_view(argv[1]) == "--recursive-reset";
-        const bool retry = reset || std::string_view(argv[1]) == "--recursive-retry";
-        recursive_paths(std::string_view(argv[1]) != "--recursive-paths",
-                        retry || std::string_view(argv[1]) == "--recursive-eos", retry, reset);
+        recursive_paths(argv[1]);
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||
