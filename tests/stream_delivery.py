@@ -449,6 +449,40 @@ def eos_pairs(exe):
     print('PASS EOS reset pairs', cases, 'faults', faults)
 
 
+def length_pairs(exe):
+    """Same proposals, but the last ordinary prediction becomes an input only at 372."""
+    ids = list(range(1000, 1368)) + [1724, 4360, 1063]
+    drafts = {367: [1724], 368: [1732]}
+
+    def reference(anchor):
+        start = anchor + 1
+        rows = ids[:start] + drafts[anchor] + [4360]
+        return anchor, int(anchor == 367), start, encode(rows), encode(drafts[anchor])
+
+    faults = 0
+    for a, b in [(367, 368), (368, 367)]:
+        short, target, draft = switch_trial(exe, ids, a, b, drafts[a], drafts[b], exact=True)
+        long, extra, same = switch_trial(exe, ids + [2], a, b, drafts[a], drafts[b], exact=True)
+        assert extra == target + struct.pack('<I', 1063) and same == draft
+        assert (len(target), len(draft)) == (747 * 4, 7 * 4)
+        left, right = reference(a), reference(b)
+
+        def check(run, rows, count):
+            check_switched(run, ids, io.BytesIO(rows), io.BytesIO(draft), left, right,
+                           count=count, depth=1)
+
+        check(short, target, 371)
+        for bad in [(long, target, 371), (short, extra, 371), (short, target, 372)]:
+            try:
+                check(*bad)
+            except AssertionError:
+                faults += 1
+            else:
+                raise AssertionError(('accepted wrong length boundary', a, b))
+    assert faults == 6
+    print('PASS length reset pairs 2 faults', faults)
+
+
 def require_assertions():
     # mtp_live and mtp_recursive import the checker instead of running it.
     for flag in ('-O', '-OO'):
@@ -585,5 +619,6 @@ if __name__ == '__main__':
     interrupted_pairs(sys.argv[1])
     switched_pairs(sys.argv[1])
     eos_pairs(sys.argv[1])
+    length_pairs(sys.argv[1])
     image_pairs(sys.argv[1])
     offline(sys.argv[1])

@@ -60,7 +60,7 @@ def draft_scores(exe, root, seq, ids, trace):
     )['output']
     # At 388 the target already predicts EOS, so the policy loop never
     # asks for a draft there. Rebuild both earlier windows recursively.
-    assert single[386:389].argmax(1).tolist() == [1732, 1063, 2]
+    assert single[385:389].argmax(1).tolist() == [1724, 1732, 1063, 2]
     windows = []
     anchors = [386, 387]
     for p in anchors:
@@ -76,7 +76,7 @@ def draft_scores(exe, root, seq, ids, trace):
     # LiveDraft stops proposing at the first EOS, even on a rejected path.
     proposed = scores.argmax(1).tolist()
     end = proposed.index(2)+1 if 2 in proposed else 3
-    return terminal[:2], scores[:end]
+    return terminal[:2], scores[:end], single[385:386].copy()
 
 
 def audit(exe, pixels, root, tmp):
@@ -94,10 +94,10 @@ def audit(exe, pixels, root, tmp):
     prompt = histories(root)['A', None][:19]
     clean = run(exe, root, tmp / 'answer', parts, prompt, 373)
     seq, ids, trace = clean
-    assert len(seq) == 390 and len(ids) == 372 and ids[-3:] == [4360, 1063, 2]
+    assert len(seq) == 390 and len(ids) == 372 and ids[-4:] == [1724, 4360, 1063, 2]
     assert digest(trace) == 'cc08f3cc5b9a5d10f7e85a8d36cc7e002406ac49aafbd75972e627667c999356'
     np.testing.assert_array_equal(trace[18:, -262144:].argmax(1), ids)
-    terminal, recursive = draft_scores(exe, root, seq, ids, trace)
+    terminal, recursive, earlier = draft_scores(exe, root, seq, ids, trace)
     vectors = projections(pixels, root)
     verify(root, vectors, [(clean, 'A')])
 
@@ -174,6 +174,20 @@ def audit(exe, pixels, root, tmp):
             drain()
             print('PASS EOS switch', offsets, 'depth', depth, 'target and draft bitwise',
                   'limit', count, flush=True)
+
+    # Stop one output before EOS. 1063 is now the unconsumed prediction,
+    # so remove exactly its input row from both verified histories. At 367
+    # the draft hits 1724 and the target adds 4360. At 368 it corrects 1732.
+    anchor, keep, start, rows, scores = references[368, 1]
+    hit = (367, 1, len(prompt) + 368, trace[:-1], earlier)
+    miss = (anchor, keep, start, rows[:-1], scores)
+    command = [exe, '--image-policy', '371', root]
+    for first, second in [(hit, miss), (miss, hit)]:
+        drain()
+        offsets = switched_run(command, parts, parts, tmp, ids[:-1], first, second, depth=1)
+        drain()
+        print('PASS length switch', offsets, 'limit 371 final 1063 target and draft bitwise',
+              flush=True)
 
 
 if __name__ == '__main__':
