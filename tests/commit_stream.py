@@ -66,6 +66,16 @@ def check_delivery(policy, stream, rc, output, stderr):
     return rows
 
 
+def pair_timings(policy, rows):
+    """Preserve validated counters in request order, including the reset."""
+    fields = ['decode_ns', 'decision_ns']
+    # The ordinary paths have no live draft. Absence is distinct from
+    # a measured zero and the old reports cannot supply missing counters.
+    if policy in ('fixed', 'cpu'):
+        fields.extend(('draft_ns', 'verify_ns'))
+    return {key: [int(row[key]) for row in rows] for key in fields}
+
+
 def check_intervals(decode_ns, received, commits):
     """Bound decoding by the final publish, never by the gap between reads."""
     if commits:
@@ -192,9 +202,9 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
                 begin = 12 * i + end
                 commits.append([begin, offset])
                 last = offset
-    decode_ns = [int(r['decode_ns']) for r in rows]
+    timings = pair_timings(policy, rows)
     if rows:
-        check_intervals(decode_ns, received, commits)
+        check_intervals(timings['decode_ns'], received, commits)
     if trace:
         rows_per_answer, expected = TRACES['answer' if policy == 'off' else policy]
         size = rows_per_answer * ROW_BYTES
@@ -206,9 +216,7 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
             check_rows(io.BytesIO(raw), ROW_BYTES, [paths[0]], reference, record=True)
         print('PASS trace', policy, rows_per_answer, expected, flush=True)
     return dict(policy=policy, stream=stream, pid=child.pid, ppid=os.getpid(), start_ns=start,
-                elapsed_ns=elapsed, events=events, commits=commits,
-                decode_ns=decode_ns,
-                decision_ns=[int(r['decision_ns']) for r in rows])
+                elapsed_ns=elapsed, events=events, commits=commits, **timings)
 
 
 def experiment(exe, checkpoint, tmp, *, cpu_trace=False):

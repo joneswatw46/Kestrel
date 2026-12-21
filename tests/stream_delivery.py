@@ -1,9 +1,10 @@
 """Check the SM120 receiver against two real host replay reports, without a GPU."""
+import json
 import os
 import subprocess
 import sys
 
-from commit_stream import check_delivery, check_intervals
+from commit_stream import check_delivery, check_intervals, pair_timings
 from recursive_paths import GREEDY, WINDOWS, decode_costs
 
 
@@ -24,6 +25,19 @@ def timing():
     assert decode_costs(off) == (0, 0, 0, 100)
     cpu = dict(off, policy='cpu', decision_ns='10', draft_ns='50', verify_ns='40')
     assert decode_costs(cpu) == (50, 40, 10, 100)
+    assert pair_timings('answer', []) == dict(decode_ns=[], decision_ns=[])
+    assert pair_timings('off', [off, off]) == dict(decode_ns=[100, 100], decision_ns=[0, 0])
+    # Two answers can have identical totals and different cost splits.
+    # Averages, copied first-answer costs and transposed columns all lose data.
+    for policy in ('fixed', 'cpu'):
+        first = dict(cpu, policy=policy, decision_ns='0' if policy == 'fixed' else '10')
+        second = dict(first, draft_ns='20', verify_ns='70')
+        for reports in ([first, second], [second, first]):
+            saved = json.loads(json.dumps(pair_timings(policy, reports)))
+            assert set(saved) == {'decode_ns', 'decision_ns', 'draft_ns', 'verify_ns'}
+            for i, report in enumerate(reports):
+                assert all(type(values[i]) is int and values[i] == int(report[key])
+                           for key, values in saved.items())
     for row in (dict(off, decode_ns='-1'), dict(off, decode_ns='1_00'),
                 dict(off, decision_ns='101'), dict(off, policy='fixed'),
                 dict(cpu, draft_ns='-1'), dict(cpu, verify_ns='41')):
@@ -42,6 +56,10 @@ def offline(exe):
     output, log = result.stdout, result.stderr
     rows = check_delivery('cpu', True, result.returncode, output, log)
     assert len(rows) == 2 and all('cpu_rounds' in row for row in rows)
+    saved = json.loads(json.dumps(pair_timings('cpu', rows)))
+    for i, row in enumerate(rows):
+        fields = ('draft_ns', 'verify_ns', 'decision_ns', 'decode_ns')
+        assert tuple(saved[key][i] for key in fields) == decode_costs(row)
     assert check_delivery('answer', False, 0, output, b'') == []
 
     def reject(data=output, reports=log, rc=0):
