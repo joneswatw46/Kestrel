@@ -1,5 +1,6 @@
 #include "checkpoint.hpp"
 #include "device.hpp"
+#include "sm120.hpp"
 #include "text.cuh"
 #include "moe.cuh"
 #include "plan.hpp"
@@ -744,7 +745,7 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     verify_metadata(root);
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
-    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    device::require_sm120(prop.major, prop.minor);
     kestrel::Checkpoint cp(root);
     Weights w{cp, {}, nullptr};
     auto table = w.load("tok_embeddings.weight", {vocab, width});
@@ -1169,7 +1170,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     if (options.enabled && !options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
-    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    device::require_sm120(prop.major, prop.minor);
     kestrel::Checkpoint cp(argv[root]);
     std::optional<startup::Upload> upload;
     if (options.enabled) {

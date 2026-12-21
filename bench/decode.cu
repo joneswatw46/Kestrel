@@ -1,4 +1,5 @@
 #include "device.hpp"
+#include "sm120.hpp"
 
 #include <cuda_fp4.h>
 #include <cmath>
@@ -10,7 +11,7 @@ namespace device {
 void init() {
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
-    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    require_sm120(prop.major, prop.minor);
     check(cudaSetDevice(0));
 }
 
