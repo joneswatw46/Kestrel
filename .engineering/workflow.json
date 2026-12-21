@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T19:10:44+00:00",
-    "checked_revision": 1153,
+    "checked_at": "2026-12-21T19:26:07+00:00",
+    "checked_revision": 1159,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1820,6 +1820,16 @@
       "summary": "主機重算 663434 次寫入含續算。首拒後暫寫翻位檢出 0→1464 組，回復錯序兩例均拒。6566 次中止與 2220 次首筆前失敗均可原位重試，漏回復單列及多列兩例皆拒。Release、ASan／UBSan 各 15/15，固定與 CPU 各 2992 組。保留 EVD-114 failed，SM120 390 列、四類中止、重置、串流及效能容量未驗，維持一般解碼。",
       "title": "T-37 長答捨棄列順序、主模型與草稿回復和首筆回傳前失敗，裝置待驗",
       "updated_revision": 1152
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1155,
+      "id": "EVD-121",
+      "method": "350bb0e、02ac64a。EVD-087 f5e64124 重播 --replay 及 tests/cpu_rounds.py --recorded，另驗程序間管線。T37-0315-fcr9wy6y，bcaf5985、e465bf95、cd34b979、c9dc91a8、9ac50129。",
+      "status": "unknown",
+      "summary": "主機長答 946 試算中止、785 同步失敗、5913 位元組拒寫及 785 刷新失敗，8429 次換題和重試正確。五類注入均檢出。24 次斷管均無完成報告，12 次 SIGPIPE 無錯誤文字。Release 與 ASan／UBSan 各 15/15，固定與 CPU 各 2992 組。保留 EVD-114 failed，SM120 390 列、四種中止、重置串流與效能容量待驗，一般解碼不變。",
+      "title": "T-37 長答中止、同步後輸出失敗與斷管，裝置待驗",
+      "updated_revision": 1158
     }
   ],
   "findings": [],
@@ -13280,6 +13290,66 @@
       "operation": "activity.update",
       "revision": 1153,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T19:16:32+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1154,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T19:26:06+00:00",
+      "changed_ids": [
+        "EVD-121"
+      ],
+      "operation": "evidence.add",
+      "revision": 1155,
+      "summary": "新增 EVD-121 T-37 長答中止、同步後輸出失敗與斷管，裝置待驗"
+    },
+    {
+      "at": "2026-12-21T19:26:06+00:00",
+      "changed_ids": [
+        "EVD-121",
+        "LINK-396",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1156,
+      "summary": "新增 produced_by：TASK-017 → EVD-121"
+    },
+    {
+      "at": "2026-12-21T19:26:06+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-121",
+        "LINK-397"
+      ],
+      "operation": "link.add",
+      "revision": 1157,
+      "summary": "新增 validates：AC-025 → EVD-121"
+    },
+    {
+      "at": "2026-12-21T19:26:07+00:00",
+      "changed_ids": [
+        "EVD-121"
+      ],
+      "operation": "evidence.status",
+      "revision": 1158,
+      "summary": "EVD-121：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T19:26:07+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1159,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -16837,6 +16907,24 @@
       "to": "EVD-120",
       "type": "validates",
       "updated_revision": 1151
+    },
+    {
+      "created_revision": 1156,
+      "from": "TASK-017",
+      "id": "LINK-396",
+      "label": "",
+      "to": "EVD-121",
+      "type": "produced_by",
+      "updated_revision": 1156
+    },
+    {
+      "created_revision": 1157,
+      "from": "AC-025",
+      "id": "LINK-397",
+      "label": "",
+      "to": "EVD-121",
+      "type": "validates",
+      "updated_revision": 1157
     }
   ],
   "phase": "implementation_validation",
@@ -17076,7 +17164,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1153,
+  "revision": 1159,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -17088,9 +17176,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 55af6c9 長答逐列與中止重試已驗。T-48 統排 SM120，保留 EVD-114、一般解碼及完整前綴門檻。若未排實機，續驗長答中止在 replay_policy 的串流輸出及下一答隔離。",
-        "updated_at": "2026-12-21T19:10:43+00:00",
-        "updated_revision": 1153
+        "summary": "T-37 02ac64a 主機串流失敗、斷管及重試已驗，EVD-121 unknown。保留 EVD-114。SM120 僅 T-48 統排。若無新排測，核對 tests/commit_stream.py 對部分輸出、錯誤退出及重置第二答的拒絕和診斷，保留完整前綴和原深度門檻。",
+        "updated_at": "2026-12-21T19:26:07+00:00",
+        "updated_revision": 1159
       },
       {
         "actor": "T-47",
@@ -17633,6 +17721,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T19:10:43+00:00",
+  "updated_at": "2026-12-21T19:26:07+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
