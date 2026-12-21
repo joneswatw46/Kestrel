@@ -991,9 +991,37 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
               << " next+retry=" << cases.writes + 2 * cases.groups + cases.bytes << '\n';
 }
 
+// Use the same history as LiveDraft, substituting tagged rows for CUDA
+// tensors. Keep the tags across rollback so stale entries stay observable.
+struct TaggedDraft : bench::DraftHistory {
+    static constexpr std::size_t prompt = 19;
+    struct Tag { int token = -1; bool recursive = false; };
+    std::array<Tag, prompt + 12> tags{};
+
+    void verify(const Ids& cache, std::size_t depth, const std::array<int, 3>& window,
+                const Ids& expected) {
+        check(tokens.size() == prompt + cache.size() &&
+              std::equal(cache.begin(), cache.end(), tokens.begin() + prompt), "draft position");
+        const auto seed = prompt + cache.size() - 2;
+        const auto actual = generate(depth, 2, [&](std::size_t row, int token) {
+            tags.at(row) = {token, false};
+        }, [&](std::size_t row, int token, bool recursive) {
+            if (row == seed) {
+                for (std::size_t i = 0; i < seed; ++i)
+                    check(!tags[i].recursive && tags[i].token == tokens[i + 1], "stale draft row");
+            }
+            check(recursive == (row != seed) &&
+                  token == (recursive ? expected.at(row - seed - 1) : cache.back()), "draft source");
+            tags.at(row) = {token, recursive};
+            return window.at(row - seed);
+        });
+        check(actual == expected && valid == seed + 1, "draft frontier");
+    }
+};
+
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
-void recursive_paths(bool adaptive, bool early_eos) {
+void recursive_paths(bool adaptive, bool early_eos, bool retry) {
     constexpr std::size_t budget = 12;
     auto length = budget;
     if (early_eos)
@@ -1031,6 +1059,8 @@ void recursive_paths(bool adaptive, bool early_eos) {
     };
     while (std::cin >> std::ws && !std::cin.eof()) {
         ObservedCpu cpu;
+        std::size_t stop = 0;
+        if (retry) check(bool(std::cin >> stop), "missing retry stop");
         std::array<int, 4> costs{};
         std::size_t proposal = 0;
         int write_ns = adaptive ? 100 : 1;
@@ -1043,7 +1073,10 @@ void recursive_paths(bool adaptive, bool early_eos) {
         script.index = 0;
         Ids cache;
         std::ostringstream physical;
-        int consumed = 19;
+        int consumed = TaggedDraft::prompt;
+        TaggedDraft history;
+        if (retry)
+            for (int i = 0; i < consumed; ++i) history.tokens.push_back(1000 + i);
         std::ostringstream requests;
         std::size_t saved = 0, writes = 0, restores = 0;
         bool wrong = false;
@@ -1053,10 +1086,12 @@ void recursive_paths(bool adaptive, bool early_eos) {
             physical << cache.size() << ':' << token << ',';
             wrong |= token != ids.at(cache.size());
             cache.push_back(token);
+            if (retry) history.tokens.push_back(token);
             return wrong || cache.size() == ids.size() ? -1 : ids.at(cache.size());
         }, [&] { saved = cache.size(); }, [&] {
             ++restores;
             cache.resize(saved);
+            if (retry) history.rewind(TaggedDraft::prompt + saved);
             wrong = false;
         }};
         model.batch = [&](auto tokens, auto emit) {
@@ -1072,6 +1107,7 @@ void recursive_paths(bool adaptive, bool early_eos) {
                 // Record the request before clipping, independently of the controller.
                 const auto end = std::find(result.begin(), result.end(), 2);
                 if (end != result.end()) result.erase(end + 1, result.end());
+                if (retry) history.verify(cache, n, window, result);
                 requests << cache.size() << ':' << n << ':' << result.size() << ',';
                 StreamClock::current += std::chrono::nanoseconds(10 * result.size());
             }
@@ -1084,11 +1120,33 @@ void recursive_paths(bool adaptive, bool early_eos) {
             check(!model.active && !wrong && consumed == 19 + int(cache.size()) &&
                   model.prediction == ids.at(cache.size()) &&
                   std::equal(cache.begin(), cache.end(), ids.begin()), "recursive commit");
+            // Probe between groups, before replay_policy times its next
+            // decision. The interrupted work must not train the controller.
+            if (stop && cache.size() == 6) {
+                const auto depth = kestrel::safe_depth(cpu, 3);
+                check(depth == 3 && cpu.count == 3, "expected two all-hit rounds");
+                bench::PolicyTarget trial{model, 2};
+                model.interrupt_after = stop;
+                try {
+                    decode_round(trial, source, budget - 1 - cache.size(), depth, 2);
+                    check(false, "missing recursive interruption");
+                } catch (const bench::ReplayTarget::Interrupted&) {
+                    model.require_ready();
+                }
+                check(cache.size() == 6 && !wrong && model.prediction == ids[6] &&
+                      history.tokens.size() == std::size_t(consumed) &&
+                      history.valid + 1 == history.tokens.size() &&
+                      std::equal(cache.begin(), cache.end(), history.tokens.begin() + TaggedDraft::prompt),
+                      "interrupted draft rewind");
+                --proposal; // Retry the same window at the same per-write rate.
+                write_ns = 100;
+                stop = 0;
+            }
         };
         auto& controller = adaptive ? static_cast<kestrel::DepthController&>(cpu) : script;
         bench::replay_policy<StreamClock>(model, controller, {}, "cpu", 3, budget,
                                           2, consumed, std::nullopt, source, committed);
-        check((adaptive || script.index == script.depths.size()) && cache.size() + 1 == length,
+        check(!stop && (adaptive || script.index == script.depths.size()) && cache.size() + 1 == length,
               "recursive length");
         if (early_eos) {
             check(cpu.count <= cpu.received.size(), "extra CPU observations");
@@ -1180,9 +1238,11 @@ int main(int argc, char** argv) try {
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--recursive-paths" ||
                       std::string_view(argv[1]) == "--recursive-cpu" ||
-                      std::string_view(argv[1]) == "--recursive-eos")) {
+                      std::string_view(argv[1]) == "--recursive-eos" ||
+                      std::string_view(argv[1]) == "--recursive-retry")) {
+        const bool retry = std::string_view(argv[1]) == "--recursive-retry";
         recursive_paths(std::string_view(argv[1]) != "--recursive-paths",
-                        std::string_view(argv[1]) == "--recursive-eos");
+                        retry || std::string_view(argv[1]) == "--recursive-eos", retry);
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||

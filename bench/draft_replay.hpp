@@ -21,6 +21,38 @@ struct DraftRequests {
     }
 };
 
+// Draft row p uses target state p with token p+1. The caller owns the
+// tensors. Share the cursor and source selection with the host replay.
+struct DraftHistory {
+    std::vector<int> tokens;
+    std::size_t valid = 0;
+
+    void rewind(std::size_t keep) {
+        if (keep > tokens.size()) throw std::logic_error("missing target history");
+        tokens.resize(keep);
+        valid = std::min(valid, keep ? keep - 1 : 0);
+    }
+
+    template<class Append, class Step>
+    std::vector<int> generate(std::size_t depth, int eos, Append append, Step step) {
+        if (tokens.size() < 2 || !depth) throw std::out_of_range("invalid live draft window");
+        const auto seed = tokens.size() - 2;
+        for (; valid < seed; ++valid)
+            append(valid, tokens[valid + 1]);
+        std::vector<int> ids;
+        ids.reserve(depth);
+        int token = tokens.back();
+        for (std::size_t i = 0; i < depth; ++i) {
+            token = step(seed + i, token, i != 0);
+            ids.push_back(token);
+            if (token == eos) break;
+        }
+        // Even a correct recursive prediction used a different hidden state.
+        valid = seed + 1;
+        return ids;
+    }
+};
+
 // One request. Batch and ordinary steps share the same rollback boundary.
 struct ReplayTarget {
     int prediction, vocabulary;

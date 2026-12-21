@@ -394,12 +394,12 @@ def adaptive(exe):
           'timing faults', faults)
 
 
-def check_eos(row, trace, target, windows, costs, start):
+def check_eos(row, trace, target, windows, costs, start, stop=0):
     """Replay from the last committed seed, charging only generated draft rows."""
     rounds = read_rounds(row)
     check_costs(row, rounds, start)
     requests, writes, ends, batches = [], [], [], []
-    pos = restores = drafting = verification = 0
+    pos = restores = drafting = verification = interrupted = 0
     rates = iter(costs)
     for limit, requested, proposed, accepted, committed, ns in rounds:
         assert pos < len(target) - 1
@@ -429,6 +429,19 @@ def check_eos(row, trace, target, windows, costs, start):
             assert ns == 10 * proposed + trial
             drafting += 10 * proposed
             verification += trial
+            if pos == 6 and stop:
+                # The failed attempt runs in the preceding publication
+                # callback. It adds wall time but no controller observation.
+                attempt = writes[before:before + stop]
+                assert len(attempt) == stop
+                writes[before:before] = attempt
+                requests.append(requests[-1])
+                restores += 1 + int(stop > proposed and keep < proposed)
+                if proposed > 1 and stop > proposed:
+                    batches.append(proposed)
+                interrupted = 10 * proposed + costs[2] * stop
+                start += interrupted
+                ends[-1] = pos, start
         else:
             assert ns == 100
         pos = end
@@ -437,7 +450,8 @@ def check_eos(row, trace, target, windows, costs, start):
     assert pos in (len(target) - 1, len(target))
     ends[-1] = len(target), start
     assert row['commits'] == ''.join(f'{n}:{t},' for n, t in ends)
-    assert decode_costs(row) == (drafting, verification, 0, sum(r[-1] for r in rounds))
+    assert bool(interrupted) == bool(stop)
+    assert decode_costs(row) == (drafting, verification, 0, interrupted + sum(r[-1] for r in rounds))
     assert (int(row['batch_calls']), int(row['batch_rows'])) == (len(batches), sum(batches))
     physical = ''.join(f'{i}:{token},' for i, token in writes)
     observed = ''.join(f'{p}:{a}:{c}:{ns},' for _, _, p, a, c, ns in rounds)
@@ -482,6 +496,38 @@ def adaptive_eos(exe):
     print('PASS adaptive early EOS cases', count)
 
 
+def adaptive_retry(exe):
+    # Two fully accepted windows bring the next request to three. Include
+    # a short EOS proposal and a late rejection followed by a correction.
+    target = GREEDY[:10] + [2]
+    cases = 0
+    for draft, writes in ((WINDOWS[5], 4), ((6040, 2), 4), ((6040, 3515, 2), 6),
+                          ((6040, 3515, 1418), 4), ((2,), 2)):
+        windows = WINDOWS.copy()
+        windows[5] = draft + (-1,) * (3 - len(draft))
+        trials = [(stop, (40, 40, rate, 40)) for rate in (72, 73) for stop in range(writes + 1)]
+        data = [str(len(target)), ' '.join(map(str, target))]
+        data.extend(' '.join(map(str, row)) for row in windows)
+        data.extend(' '.join(map(str, (stop, *rates))) for stop, rates in trials)
+        result = subprocess.run([exe, '--recursive-retry'], input='\n'.join(data) + '\n',
+                                capture_output=True, text=True, check=True,
+                                env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        assert result.stdout == (' '.join(map(str, target)) + '\n') * len(trials)
+        lines = result.stderr.splitlines()
+        assert len(lines) == 2 * len(trials)
+        start = 0
+        for i, (stop, rates) in enumerate(trials):
+            row = dict(f.split('=', 1) for f in lines[2*i].split())
+            path = check_eos(row, lines[2*i+1], target, windows, rates, start, stop)
+            assert path[:4] == [0, 1, 2, 3]
+            if not stop:
+                control = row['cpu_rounds']
+            assert row['cpu_rounds'] == control
+            start = commit_stamps(row)[-1] + 100
+            cases += 1
+    print('PASS adaptive retries', cases)
+
+
 def offline(exe):
     scripts = [[0, *tail] for tail in paths()]
     assert len(scripts) == 3760
@@ -510,3 +556,4 @@ if __name__ == '__main__':
     offline(sys.argv[1])
     adaptive(sys.argv[1])
     adaptive_eos(sys.argv[1])
+    adaptive_retry(sys.argv[1])

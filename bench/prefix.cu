@@ -922,11 +922,10 @@ __global__ void store_seed(const T* input, float* dest) {
 
 // The target owns the history, including provisional rows until rollback.
 // Draft row p uses hidden[p] with the token consumed at p+1.
-struct LiveDraft {
+struct LiveDraft : bench::DraftHistory {
     DraftDecoder decoder;
     Floats hidden, keys, values;
-    std::vector<int> tokens;
-    size_t capacity, valid = 0;
+    size_t capacity;
     std::ofstream trace;
 
     LiveDraft(Weights& w, Weight table, Weight head, size_t n)
@@ -947,20 +946,10 @@ struct LiveDraft {
         tokens.push_back(token);
     }
 
-    void rewind(size_t keep) {
-        if (keep > tokens.size()) throw std::logic_error("missing target history");
-        tokens.resize(keep);
-        valid = std::min(valid, keep ? keep - 1 : 0);
-    }
-
     std::vector<int> propose(size_t depth, bench::DraftRequests* requests) {
         if (tokens.size() < 2 || !depth || depth > capacity - tokens.size())
             throw std::out_of_range("invalid live draft window");
         if (requests) requests->depths.push_back(depth);
-        const size_t seed = tokens.size() - 2;
-        for (; valid < seed; ++valid)
-            decoder.append(keys.data(), values.data(), valid, tokens[valid + 1],
-                           hidden.data() + valid * width);
         auto scores = [&](const auto* data, int size) {
             if (size != vocab) return std::vector<float>{};
             auto host = trace_values(data, vocab);
@@ -970,18 +959,14 @@ struct LiveDraft {
                 trace.write(reinterpret_cast<const char*>(host.data()), vocab * sizeof(float));
             return host;
         };
-        std::vector<int> ids;
-        ids.reserve(depth);
-        int token = tokens.back();
-        for (size_t i = 0; i < depth; ++i) {
-            const float* state = i ? decoder.moe->x.data() : hidden.data() + seed * width;
-            token = decoder.step(keys.data(), values.data(), seed + i, token, state, scores, false);
-            ids.push_back(token);
-            if (token == bench::image_eos) break;
-        }
-        // Only the seed has target provenance, even on an all-hit round.
-        valid = seed + 1;
-        return ids;
+        return generate(depth, bench::image_eos,
+            [&](size_t row, int token) {
+                decoder.append(keys.data(), values.data(), row, token, hidden.data() + row * width);
+            },
+            [&](size_t row, int token, bool recursive) {
+                const float* state = recursive ? decoder.moe->x.data() : hidden.data() + row * width;
+                return decoder.step(keys.data(), values.data(), row, token, state, scores, false);
+            });
     }
 };
 
