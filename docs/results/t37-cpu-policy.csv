@@ -1,0 +1,10 @@
+run,order,policy,output_tokens,elapsed_ns,decode_ns,decision_ns,calls,proposed,accepted,depths
+basalt-p_mliber,1,off,12,9082087175,2099365546,0,11,0,0,0 0 0 0 0 0 0 0 0 0 0
+basalt-p_mliber,2,fixed,12,10219331670,3246135694,0,5,12,7,0 3 3 3 3
+basalt-p_mliber,3,cpu,12,9204068390,2271690529,3465,8,4,3,0 1 1 1 1 0 0 0
+basalt-p_mliber,4,fixed,12,10120675259,3190835286,0,5,12,7,0 3 3 3 3
+basalt-p_mliber,5,cpu,12,9279504973,2297830268,3776,8,4,3,0 1 1 1 1 0 0 0
+basalt-p_mliber,6,off,12,9042072333,2068292521,0,11,0,0,0 0 0 0 0 0 0 0 0 0 0
+basalt-p_mliber,7,cpu,12,9273026402,2295787965,4187,8,4,3,0 1 1 1 1 0 0 0
+basalt-p_mliber,8,off,12,9041165081,2073374847,0,11,0,0,0 0 0 0 0 0 0 0 0 0 0
+basalt-p_mliber,9,fixed,12,10141014558,3190310987,0,5,12,7,0 3 3 3 3

@@ -1,4 +1,5 @@
 #include "speculative.hpp"
+#include "draft_controller.hpp"
 
 #include <array>
 #include <iostream>
@@ -72,6 +73,31 @@ Ids sequential(Target& model, std::size_t n) {
     Ids result;
     while (result.size() < n) result.push_back(model.ordinary());
     return result;
+}
+
+void controller() {
+    using namespace std::chrono_literals;
+    kestrel::CpuController cpu;
+    check(!cpu.suggest(4), "need ordinary baseline");
+    cpu.observe({0, 0, 1, 100ns});
+    check(cpu.suggest(4) == 1, "initial probe");
+    cpu.observe({1, 1, 2, 90ns});
+    check(cpu.suggest(4) == 2 && cpu.suggest(1) == 1, "grow within cap");
+    cpu.observe({2, 2, 3, 150ns});
+    check(cpu.suggest(8) == 3, "grow again");
+    cpu.observe({3, 2, 3, 180ns});
+    check(cpu.suggest(8) == 2, "shrink after refusal");
+    cpu.observe({2, 2, 3, 600ns});
+    check(!cpu.suggest(8), "too expensive even with full acceptance");
+    for (int i = 0; i < 4; ++i) cpu.observe({0, 0, 1, 100ns});
+    check(cpu.suggest(4) == 1, "probe after cooldown");
+    cpu.observe({1, 0, 1, 20ns});
+    check(!cpu.suggest(8), "low acceptance overrides apparent savings");
+    struct Oversized final : kestrel::DepthController {
+        void observe(kestrel::RoundCost) noexcept override {}
+        std::size_t suggest(std::size_t) const noexcept override { return 42; }
+    };
+    check(!kestrel::safe_depth(Oversized{}, 2), "untrusted policy cap");
 }
 
 void equivalence() {
@@ -223,6 +249,7 @@ int main(int argc, char** argv) try {
     nano_windows(Ids{1073, 2731, 14852, 1376, 3236, 1418, 1063, 1418, 1097, 1419, 4784},
                  Ids{34, 1073, 2731, 14852, 1376, 3236, 6040, 3515, 1418, 1097, 1419, 4784});
     equivalence();
+    controller();
     boundaries();
     failures();
     return 0;

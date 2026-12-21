@@ -224,6 +224,15 @@
       "status": "ready",
       "title": "原生 MTP 端到端啟用判定",
       "updated_revision": 816
+    },
+    {
+      "created_revision": 841,
+      "id": "AC-026",
+      "oracle": "測冷啟、近期命中和成本升降、界線與旁路。RTX5000 比一般、固定及自適應的輸出、決策耗時、延遲、吞吐和資源。錄製提議與真正遞迴生成分開，不按離線成績啟用。",
+      "required": true,
+      "status": "passed",
+      "title": "CPU 決策與三路對照",
+      "updated_revision": 872
     }
   ],
   "completion": {
@@ -289,8 +298,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T08:36:35+00:00",
-    "checked_revision": 838,
+    "checked_at": "2026-12-21T08:59:24+00:00",
+    "checked_revision": 873,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -385,6 +394,19 @@
       "tradeoffs": "先用線性批次和獨立暫存驗正確性，樹狀須另證收益。採樣和無草稿走原解碼。",
       "updated_revision": 827,
       "verification": "AC-024 用封存提議、KV 替身及逐步基準，AC-025 配對實測、分支逐層驗證與原文字圖文回歸；未證明收益預設關閉。"
+    },
+    {
+      "created_revision": 851,
+      "id": "DES-008",
+      "impact": "僅顯式診斷模式，普通文字及圖文路徑維持。",
+      "reuse": "共用 decode_round 和原生主模型 save/restore，EVD-087/088 錄製提議。",
+      "risks": "暖機偏差、錯算拒絕後命中、成本振盪。保留關閉與固定對照，按請求隔離，依主模型輸出與逐步歷史驗證。",
+      "solution": "以一般步耗時、各深度近期連續接受率與每提交 token 耗時選深，慢或低命中時退回零，定期重探。控制器只讀統計，決策由宿主限制，不接觸權重、token、KV 或採樣。",
+      "status": "converged",
+      "title": "只傳統計的 CPU 深度介面",
+      "tradeoffs": "優先無背景執行緒及常數空間，保留 NPU 替換介面，避免為短決策增加傳輸；原生批次速度待 AC-025。",
+      "updated_revision": 858,
+      "verification": "測受控時間與命中序列、KV 模型、同輸入三策略、輸出、真實決策成本與端到端。"
     }
   ],
   "evidence": [
@@ -1320,6 +1342,26 @@
       "summary": "48 種拒絕點與餘額的輸出、KV 和續算逐步一致，普通解碼與採樣旁路、EOS 及失敗原狀通過。Nano 369 個已錄視窗接受 0–3 個各 107/75/49/138，攔下 150 個高估反例。原生遞迴與收益另驗 AC-025。",
       "title": "共用接受與狀態回復的 KV 替身和 Nano 重播",
       "updated_revision": 836
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 862,
+      "id": "EVD-090",
+      "method": "basalt-ts1mt68l，SM120 編譯和 CTest 10/10 完成後，讀取 cpu.max 時退出。",
+      "status": "failed",
+      "summary": "build/test 0/1。未進入性能比對，無有效時序數據。移除對 leaf 一定有配額檔的假設，只讀可用祖先配額，保留同版輸入、守護與資料。",
+      "title": "CPU 初次遠端窗口缺少 leaf CPU 配額檔",
+      "updated_revision": 865
+    },
+    {
+      "artifact": "docs/results/t37-cpu-policy.csv",
+      "created_revision": 868,
+      "id": "EVD-091",
+      "method": "SM120 basalt-p_mliber，核對 116 項輸入、21 筆遠端證據及報告 da376dc8a3e0e7da15d403a3a68531fefee78ab4ca3bbb2640eece4cce0078aa。Mac Release 8/8、ASan/UBSan，SM120 10/10，tests/draft_policy.py、mtp_target.py、text_logits.py。",
+      "status": "passed",
+      "summary": "單張圖加文字，錄製提議，三組各三次，12 個 ID、30 列已提交狀態逐位一致。停用、固定 3、CPU 端到端中位 9.042、10.141、9.273 秒，1.327、1.183、1.294 tok/s。CPU 選深及回饋平均 476 ns。窗口最高 13,564 MiB。獨立回歸 115/115 和 38/38 第一名相符。保持停用，真實遞迴與容量另驗 AC-025。",
+      "title": "CPU 選深、普通步與固定深度三路圖文實測",
+      "updated_revision": 871
     }
   ],
   "findings": [],
@@ -9640,6 +9682,349 @@
       "operation": "task.status",
       "revision": 838,
       "summary": "TASK-016：implemented → verified"
+    },
+    {
+      "at": "2026-12-21T08:37:51+00:00",
+      "changed_ids": [
+        "SPEC-008"
+      ],
+      "operation": "spec.add",
+      "revision": 839,
+      "summary": "新增 SPEC-008 T-37 單路草稿深度 CPU 控制器"
+    },
+    {
+      "at": "2026-12-21T08:37:51+00:00",
+      "changed_ids": [
+        "REQ-009"
+      ],
+      "operation": "requirement.add",
+      "revision": 840,
+      "summary": "新增 REQ-009 控制器只決定深度與停用，受餘額與能力約束"
+    },
+    {
+      "at": "2026-12-21T08:37:52+00:00",
+      "changed_ids": [
+        "AC-026"
+      ],
+      "operation": "acceptance.add",
+      "revision": 841,
+      "summary": "新增 AC-026 CPU 決策與三路對照"
+    },
+    {
+      "at": "2026-12-21T08:37:52+00:00",
+      "changed_ids": [
+        "TASK-018"
+      ],
+      "operation": "task.add",
+      "revision": 842,
+      "summary": "新增 TASK-018 CPU 選深與可替換決策介面"
+    },
+    {
+      "at": "2026-12-21T08:37:52+00:00",
+      "changed_ids": [
+        "LINK-277",
+        "REQ-009",
+        "SPEC-008"
+      ],
+      "operation": "link.add",
+      "revision": 843,
+      "summary": "新增 contains：SPEC-008 → REQ-009"
+    },
+    {
+      "at": "2026-12-21T08:37:52+00:00",
+      "changed_ids": [
+        "AC-026",
+        "LINK-278",
+        "REQ-009"
+      ],
+      "operation": "link.add",
+      "revision": 844,
+      "summary": "新增 contains：REQ-009 → AC-026"
+    },
+    {
+      "at": "2026-12-21T08:37:52+00:00",
+      "changed_ids": [
+        "AC-026",
+        "LINK-279",
+        "TASK-018"
+      ],
+      "operation": "link.add",
+      "revision": 845,
+      "summary": "新增 implements：AC-026 → TASK-018"
+    },
+    {
+      "at": "2026-12-21T08:37:53+00:00",
+      "changed_ids": [
+        "LINK-280",
+        "TASK-016",
+        "TASK-018"
+      ],
+      "operation": "link.add",
+      "revision": 846,
+      "summary": "新增 depends_on：TASK-016 → TASK-018"
+    },
+    {
+      "at": "2026-12-21T08:37:53+00:00",
+      "changed_ids": [
+        "LINK-281",
+        "TASK-017",
+        "TASK-018"
+      ],
+      "operation": "link.add",
+      "revision": 847,
+      "summary": "新增 depends_on：TASK-018 → TASK-017"
+    },
+    {
+      "at": "2026-12-21T08:37:53+00:00",
+      "changed_ids": [
+        "AC-026"
+      ],
+      "operation": "acceptance.status",
+      "revision": 848,
+      "summary": "AC-026：draft → ready"
+    },
+    {
+      "at": "2026-12-21T08:37:53+00:00",
+      "changed_ids": [
+        "REQ-009"
+      ],
+      "operation": "requirement.status",
+      "revision": 849,
+      "summary": "REQ-009：draft → converged"
+    },
+    {
+      "at": "2026-12-21T08:37:53+00:00",
+      "changed_ids": [
+        "SPEC-008"
+      ],
+      "operation": "spec.status",
+      "revision": 850,
+      "summary": "SPEC-008：draft → converged"
+    },
+    {
+      "at": "2026-12-21T08:37:54+00:00",
+      "changed_ids": [
+        "DES-008"
+      ],
+      "operation": "design.add",
+      "revision": 851,
+      "summary": "新增 DES-008 只傳統計的 CPU 深度介面"
+    },
+    {
+      "at": "2026-12-21T08:37:54+00:00",
+      "changed_ids": [
+        "DES-008",
+        "LINK-282",
+        "SPEC-008"
+      ],
+      "operation": "link.add",
+      "revision": 852,
+      "summary": "新增 designed_by：SPEC-008 → DES-008"
+    },
+    {
+      "at": "2026-12-21T08:37:54+00:00",
+      "changed_ids": [
+        "DES-008",
+        "LINK-283",
+        "TASK-018"
+      ],
+      "operation": "link.add",
+      "revision": 853,
+      "summary": "新增 implements：DES-008 → TASK-018"
+    },
+    {
+      "at": "2026-12-21T08:37:54+00:00",
+      "changed_ids": [
+        "DES-008"
+      ],
+      "operation": "design.status",
+      "revision": 854,
+      "summary": "DES-008：draft → in_review"
+    },
+    {
+      "at": "2026-12-21T08:38:16+00:00",
+      "changed_ids": [
+        "REV-008"
+      ],
+      "operation": "review.add",
+      "revision": 855,
+      "summary": "新增 REV-008 主模型權限與成本審查"
+    },
+    {
+      "at": "2026-12-21T08:38:16+00:00",
+      "changed_ids": [
+        "DES-008",
+        "LINK-284",
+        "REV-008"
+      ],
+      "operation": "link.add",
+      "revision": 856,
+      "summary": "新增 reviews：DES-008 → REV-008"
+    },
+    {
+      "at": "2026-12-21T08:38:16+00:00",
+      "changed_ids": [
+        "REV-008"
+      ],
+      "operation": "review.status",
+      "revision": 857,
+      "summary": "REV-008：changes_required → converged"
+    },
+    {
+      "at": "2026-12-21T08:38:16+00:00",
+      "changed_ids": [
+        "DES-008"
+      ],
+      "operation": "design.status",
+      "revision": 858,
+      "summary": "DES-008：in_review → converged"
+    },
+    {
+      "at": "2026-12-21T08:38:17+00:00",
+      "changed_ids": [
+        "TASK-018"
+      ],
+      "operation": "task.status",
+      "revision": 859,
+      "summary": "TASK-018：planned → ready"
+    },
+    {
+      "at": "2026-12-21T08:38:17+00:00",
+      "changed_ids": [
+        "TASK-018"
+      ],
+      "operation": "task.status",
+      "revision": 860,
+      "summary": "TASK-018：ready → in_progress"
+    },
+    {
+      "at": "2026-12-21T08:38:17+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009",
+        "TASK-018"
+      ],
+      "operation": "activity.update",
+      "revision": 861,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T08:44:05+00:00",
+      "changed_ids": [
+        "EVD-090"
+      ],
+      "operation": "evidence.add",
+      "revision": 862,
+      "summary": "新增 EVD-090 CPU 初次遠端窗口缺少 leaf CPU 配額檔"
+    },
+    {
+      "at": "2026-12-21T08:44:05+00:00",
+      "changed_ids": [
+        "EVD-090",
+        "LINK-285",
+        "TASK-018"
+      ],
+      "operation": "link.add",
+      "revision": 863,
+      "summary": "新增 produced_by：TASK-018 → EVD-090"
+    },
+    {
+      "at": "2026-12-21T08:44:05+00:00",
+      "changed_ids": [
+        "AC-026",
+        "EVD-090",
+        "LINK-286"
+      ],
+      "operation": "link.add",
+      "revision": 864,
+      "summary": "新增 validates：AC-026 → EVD-090"
+    },
+    {
+      "at": "2026-12-21T08:44:05+00:00",
+      "changed_ids": [
+        "EVD-090"
+      ],
+      "operation": "evidence.status",
+      "revision": 865,
+      "summary": "EVD-090：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T08:59:23+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009",
+        "TASK-018"
+      ],
+      "operation": "activity.update",
+      "revision": 866,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T08:59:23+00:00",
+      "changed_ids": [
+        "TASK-018"
+      ],
+      "operation": "task.status",
+      "revision": 867,
+      "summary": "TASK-018：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-21T08:59:23+00:00",
+      "changed_ids": [
+        "EVD-091"
+      ],
+      "operation": "evidence.add",
+      "revision": 868,
+      "summary": "新增 EVD-091 CPU 選深、普通步與固定深度三路圖文實測"
+    },
+    {
+      "at": "2026-12-21T08:59:23+00:00",
+      "changed_ids": [
+        "EVD-091",
+        "LINK-287",
+        "TASK-018"
+      ],
+      "operation": "link.add",
+      "revision": 869,
+      "summary": "新增 produced_by：TASK-018 → EVD-091"
+    },
+    {
+      "at": "2026-12-21T08:59:23+00:00",
+      "changed_ids": [
+        "AC-026",
+        "EVD-091",
+        "LINK-288"
+      ],
+      "operation": "link.add",
+      "revision": 870,
+      "summary": "新增 validates：AC-026 → EVD-091"
+    },
+    {
+      "at": "2026-12-21T08:59:24+00:00",
+      "changed_ids": [
+        "EVD-091"
+      ],
+      "operation": "evidence.status",
+      "revision": 871,
+      "summary": "EVD-091：not_run → passed"
+    },
+    {
+      "at": "2026-12-21T08:59:24+00:00",
+      "changed_ids": [
+        "AC-026"
+      ],
+      "operation": "acceptance.status",
+      "revision": 872,
+      "summary": "AC-026：ready → passed"
+    },
+    {
+      "at": "2026-12-21T08:59:24+00:00",
+      "changed_ids": [
+        "TASK-018"
+      ],
+      "operation": "task.status",
+      "revision": 873,
+      "summary": "TASK-018：implemented → verified"
     }
   ],
   "links": [
@@ -12126,6 +12511,114 @@
       "to": "EVD-089",
       "type": "validates",
       "updated_revision": 835
+    },
+    {
+      "created_revision": 843,
+      "from": "SPEC-008",
+      "id": "LINK-277",
+      "label": "",
+      "to": "REQ-009",
+      "type": "contains",
+      "updated_revision": 843
+    },
+    {
+      "created_revision": 844,
+      "from": "REQ-009",
+      "id": "LINK-278",
+      "label": "",
+      "to": "AC-026",
+      "type": "contains",
+      "updated_revision": 844
+    },
+    {
+      "created_revision": 845,
+      "from": "AC-026",
+      "id": "LINK-279",
+      "label": "",
+      "to": "TASK-018",
+      "type": "implements",
+      "updated_revision": 845
+    },
+    {
+      "created_revision": 846,
+      "from": "TASK-016",
+      "id": "LINK-280",
+      "label": "",
+      "to": "TASK-018",
+      "type": "depends_on",
+      "updated_revision": 846
+    },
+    {
+      "created_revision": 847,
+      "from": "TASK-018",
+      "id": "LINK-281",
+      "label": "",
+      "to": "TASK-017",
+      "type": "depends_on",
+      "updated_revision": 847
+    },
+    {
+      "created_revision": 852,
+      "from": "SPEC-008",
+      "id": "LINK-282",
+      "label": "",
+      "to": "DES-008",
+      "type": "designed_by",
+      "updated_revision": 852
+    },
+    {
+      "created_revision": 853,
+      "from": "DES-008",
+      "id": "LINK-283",
+      "label": "",
+      "to": "TASK-018",
+      "type": "implements",
+      "updated_revision": 853
+    },
+    {
+      "created_revision": 856,
+      "from": "DES-008",
+      "id": "LINK-284",
+      "label": "",
+      "to": "REV-008",
+      "type": "reviews",
+      "updated_revision": 856
+    },
+    {
+      "created_revision": 863,
+      "from": "TASK-018",
+      "id": "LINK-285",
+      "label": "",
+      "to": "EVD-090",
+      "type": "produced_by",
+      "updated_revision": 863
+    },
+    {
+      "created_revision": 864,
+      "from": "AC-026",
+      "id": "LINK-286",
+      "label": "",
+      "to": "EVD-090",
+      "type": "validates",
+      "updated_revision": 864
+    },
+    {
+      "created_revision": 869,
+      "from": "TASK-018",
+      "id": "LINK-287",
+      "label": "",
+      "to": "EVD-091",
+      "type": "produced_by",
+      "updated_revision": 869
+    },
+    {
+      "created_revision": 870,
+      "from": "AC-026",
+      "id": "LINK-288",
+      "label": "",
+      "to": "EVD-091",
+      "type": "validates",
+      "updated_revision": 870
     }
   ],
   "phase": "implementation_validation",
@@ -12205,6 +12698,14 @@
       "status": "converged",
       "title": "分離提議、目標批次、共用接受與模型狀態，無草稿時走原路",
       "updated_revision": 817
+    },
+    {
+      "created_revision": 840,
+      "id": "REQ-009",
+      "required": true,
+      "status": "converged",
+      "title": "控制器只決定深度與停用，受餘額與能力約束",
+      "updated_revision": 849
     }
   ],
   "reviews": [
@@ -12277,9 +12778,19 @@
       "summary": "核對 EVD-087/088 和 369 視窗，150 個錯算反例要求首拒即止。目標對齊起點是前綴的下一 token，成功批次只追加餘額內的 bonus。限制 EOS 與失敗提交，採樣禁止套用 argmax，無 MTP 的驗證不引入模型依賴。先 AC-024，再合併 TASK-009 與 TASK-016 成果實測 AC-025，未有收益前不啟用。無未解必要修正。",
       "title": "跨模型拒絕、位置對齊、預算與旁路自審",
       "updated_revision": 826
+    },
+    {
+      "basis_revision": 854,
+      "created_revision": 855,
+      "id": "REV-008",
+      "reviewer": "實作者自審",
+      "status": "converged",
+      "summary": "核對預測與消費位置相差一列，保留未消費的最後 ID。以完整回合成本含回退除以提交數；冷啟量普通步，低命中或耗時退化停用再有限重探。控制器超限回退零，樣本不足或無合適草稿不自動啟用。三路只驗固定歷史，限制明列，無未解必要修正。",
+      "title": "主模型權限與成本審查",
+      "updated_revision": 857
     }
   ],
-  "revision": 838,
+  "revision": 873,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -12291,9 +12802,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "waiting",
-        "summary": "保留 #68 後的遞迴草稿試驗，待共用流程與 CPU 控制器驗證。",
-        "updated_at": "2026-12-21T08:36:24+00:00",
-        "updated_revision": 831
+        "summary": "CPU 三路對照完成，保留一般解碼。下一輪用 Nano 四個錨點驗實際遞迴草稿及回復。",
+        "updated_at": "2026-12-21T08:59:23+00:00",
+        "updated_revision": 866
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -12419,6 +12930,23 @@
       "status": "converged",
       "title": "T-37 跨模型單路推測解碼",
       "updated_revision": 818
+    },
+    {
+      "created_revision": 839,
+      "goal": "以近期成本與連續接受率調整單路深度，可換 NPU 策略",
+      "id": "SPEC-008",
+      "out_of_scope": [
+        "NPU 後端、正式服務改動、模型重新量化"
+      ],
+      "preserved_behaviors": [
+        "主模型裁決、原解碼、採樣、混合狀態回復及取消"
+      ],
+      "scope": [
+        "CPU 觀測與選深、RTX5000 錄製提議下的模型端到端對照"
+      ],
+      "status": "converged",
+      "title": "T-37 單路草稿深度 CPU 控制器",
+      "updated_revision": 850
     }
   ],
   "tasks": [
@@ -12659,8 +13187,22 @@
       "validation_intent": [
         "保留 TASK-009 全前綴及原測，AC-025 使用獨立分支、取消、重置與相同條件效能驗證"
       ]
+    },
+    {
+      "created_revision": 842,
+      "expected_outcome": "跨模型主機策略、RTX5000 真實主模型控制實驗、NPU 替換契約與啟用決策",
+      "id": "TASK-018",
+      "impact": [
+        "共用策略、測試與可選前綴診斷入口"
+      ],
+      "status": "verified",
+      "title": "CPU 選深與可替換決策介面",
+      "updated_revision": 873,
+      "validation_intent": [
+        "AC-026 三策略實測及狀態、取消單測；AC-025 另驗真實遞迴收益"
+      ]
     }
   ],
-  "updated_at": "2026-12-21T08:36:35+00:00",
+  "updated_at": "2026-12-21T08:59:24+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
