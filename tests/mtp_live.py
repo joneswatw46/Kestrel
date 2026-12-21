@@ -53,6 +53,8 @@ class Panel:
         assert result.get('batch_rows', 0) == sum(batches)
         index = list(range(19))
         cursor, hits = 19, 0
+        keeps = []
+        counts = dict(plain=0, snapshot=0, stage=0, rollback=0, replay=0, correction=0, bonus=0)
         scores = []
         for depth in result['depths']:
             pos = len(index) - 19
@@ -82,9 +84,29 @@ class Panel:
                     cursor += depth
             hits += keep
             count = min(keep + 1, 11 - pos)
+            keeps.append(keep)
+            counts['plain'] += depth == 0
+            counts['snapshot'] += depth > 0
+            counts['stage'] += depth
+            if keep < depth:
+                counts['rollback'] += 1
+                counts['replay'] += keep
+                counts['correction'] += 1
+            elif depth and count > keep:
+                counts['bonus'] += 1
             index.extend(range(cursor, cursor + count))
             cursor += count
         assert hits == result['accepted'] and len(index) == len(clean)
+        if 'keeps' in result:
+            assert keeps == result['keeps']
+            for phase, count in counts.items():
+                assert result[phase + '_count'] == count, (phase, counts, result)
+                assert (result[phase + '_ns'] > 0) == bool(count)
+            trial_ns = sum(result[k + '_ns'] for k in counts if k != 'plain')
+            verify_ns = result.get('verify_ns', 0)
+            assert trial_ns <= verify_ns
+            assert (result['plain_ns'] + verify_ns + result.get('draft_ns', 0)
+                    + result['decision_ns'] <= result['decode_ns'])
         if actual is not None:
             assert cursor == len(actual)
             np.testing.assert_array_equal(actual[index], clean)
@@ -106,8 +128,9 @@ if __name__ == '__main__':
     parser.add_argument('prefix')
     parser.add_argument('pixels')
     parser.add_argument('checkpoint', type=Path)
+    parser.add_argument('--round-timing', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         panel = Panel(args.prefix, args.pixels, args.checkpoint, tmp)
-        experiment(args.prefix, args.checkpoint, tmp, panel)
+        experiment(args.prefix, args.checkpoint, tmp, panel, round_timing=args.round_timing)

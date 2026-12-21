@@ -1402,6 +1402,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                         restore_branch(consumed);
                         if (draft) draft->rewind(consumed);
                     }};
+                if (live && !anchor && std::getenv("KESTREL_ROUND_TIMING")) {
+                    // Finish recording the prompt seed before timing the first row.
+                    target.synchronize = [] { check(cudaDeviceSynchronize()); };
+                    target.synchronize();
+                }
                 if (draft && max_rows > 1) {
                     target.batch = [&](std::span<const int> ids, const bench::ReplayTarget::Emit& emit) {
                         // Compute layer-major, but keep the diagnostic format token-major.

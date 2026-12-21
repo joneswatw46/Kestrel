@@ -288,8 +288,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T13:47:17+00:00",
-    "checked_revision": 966,
+    "checked_at": "2026-12-21T14:40:51+00:00",
+    "checked_revision": 974,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1502,6 +1502,16 @@
       "summary": "9/9 輸出、深度及接受數與基準一致。全卡顯存關閉 13562 MiB，固定與 CPU 13732–13734 MiB，前後皆 17 MiB。VmHWM 中位依序 1765840、1765820、1765908 KiB。CPU 只試單列也有增量，無法把差異全歸於多列。程序用量不能推算共享記憶體或剩餘 KV，保持一般解碼。",
       "title": "TASK-017 單路三策略分窗顯存與程序常駐記憶體（AC-025 長文、併發及延遲仍待驗）",
       "updated_revision": 963
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 971,
+      "id": "EVD-107",
+      "method": "ae2de72，basalt-ib2iy7js，tests/mtp_live.py --round-timing，docs/results/t37-round-timing.csv。197/115/38 全前綴、394 列中止與重置、雙槽、七項回歸及 CTest 10/10 通過，118 份輸入、25 份證據與交接已核對。報告 SHA-256 3748faf26fcaa5585ce1a54ec1a7f0ecc1d7eed5e013824965bf0c8ddb6933c7。",
+      "status": "not_run",
+      "summary": "18/18 輸出相同。關閉／固定／CPU 未加同步的端到端中位 9.333／11.185／9.566 秒。另加同步後固定試算 13 列 2467.63 ms 已超過關閉整段 2122.19 ms，3 次回退僅 0.188 ms，重播兩列 386.92 ms，未達啟用條件。",
+      "title": "TASK-017 主模型分段計時及同版控制（AC-025 首字、長文和併發待驗）",
+      "updated_revision": 971
     }
   ],
   "findings": [],
@@ -11095,6 +11105,87 @@
       "operation": "activity.update",
       "revision": 966,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:02:25+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 967,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:13:33+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 968,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:25:30+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 969,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:39:41+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 970,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:40:50+00:00",
+      "changed_ids": [
+        "EVD-107"
+      ],
+      "operation": "evidence.add",
+      "revision": 971,
+      "summary": "新增 EVD-107 TASK-017 主模型分段計時及同版控制（AC-025 首字、長文和併發待驗）"
+    },
+    {
+      "at": "2026-12-21T14:40:51+00:00",
+      "changed_ids": [
+        "EVD-107",
+        "LINK-319",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 972,
+      "summary": "新增 produced_by：TASK-017 → EVD-107"
+    },
+    {
+      "at": "2026-12-21T14:40:51+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-107",
+        "LINK-320"
+      ],
+      "operation": "link.add",
+      "revision": 973,
+      "summary": "新增 validates：AC-025 → EVD-107"
+    },
+    {
+      "at": "2026-12-21T14:40:51+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 974,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13959,6 +14050,24 @@
       "to": "EVD-106",
       "type": "validates",
       "updated_revision": 965
+    },
+    {
+      "created_revision": 972,
+      "from": "TASK-017",
+      "id": "LINK-319",
+      "label": "",
+      "to": "EVD-107",
+      "type": "produced_by",
+      "updated_revision": 972
+    },
+    {
+      "created_revision": 973,
+      "from": "AC-025",
+      "id": "LINK-320",
+      "label": "",
+      "to": "EVD-107",
+      "type": "validates",
+      "updated_revision": 973
     }
   ],
   "phase": "implementation_validation",
@@ -14130,7 +14239,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 966,
+  "revision": 974,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -14141,10 +14250,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "waiting",
-        "summary": "EVD-106 已核對分策略顯存、程序取樣與回收。維持一般解碼，下段拆開試算及回退重播成本，再測冷暖首字與逐字延遲、長文與併發。",
-        "updated_at": "2026-12-21T13:47:16+00:00",
-        "updated_revision": 966
+        "state": "running",
+        "summary": "EVD-107 實測固定策略試算成本超過一般解碼。續量單圖接收端首個 ID、同程序重置、分批輸出和逐字間隔。",
+        "updated_at": "2026-12-21T14:40:51+00:00",
+        "updated_revision": 974
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14543,6 +14652,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T13:47:16+00:00",
+  "updated_at": "2026-12-21T14:40:51+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
