@@ -60,12 +60,18 @@ def replay(row):
 
 
 def check_recorded(row, draft, ids, budget, trial_ns, stream):
-    """Reconstruct the physical cost of trials, including an accepted EOS."""
+    """Reconstruct every trial, discarded suffix, rewind and continuation."""
     assert int(row['budget']) == budget and int(row['trial_ns']) == trial_ns
     assert ('commits' in row) == stream and int(row['decision_ns']) == 0
     rounds = read_rounds(row)
     pos = restores = elapsed = 0
     ends = []
+    physical = iter(row['physical'].split(','))
+
+    def expect(offset, action):
+        actual = next(physical, None)
+        assert actual == f'{offset}:{action}', (budget, trial_ns, stream, offset, action, actual)
+
     for limit, requested, proposed, accepted, committed, ns in rounds:
         remaining = budget - 1 - pos
         assert remaining > 0 and pos < len(ids) - 1
@@ -82,6 +88,16 @@ def check_recorded(row, draft, ids, budget, trial_ns, stream):
         written = min(end, len(ids) - 1) - pos
         rewind = keep < proposed or pos + keep == len(ids)
         restores += rewind
+        if proposed:
+            expect(pos, 'save')
+            for i in range(proposed):
+                expect(pos + i, draft[pos - 1 + i])
+            if rewind:
+                expect(pos, 'restore')
+        # A retained trial already wrote its accepted prefix. A discarded
+        # trial must start again at the snapshot, even for an accepted EOS.
+        for i in range(pos if rewind else pos + proposed, pos + written):
+            expect(i, ids[i])
         writes = written + (proposed if rewind else 0)
         assert ns == (trial_ns if proposed else 100) * writes
         elapsed += ns
@@ -91,6 +107,8 @@ def check_recorded(row, draft, ids, budget, trial_ns, stream):
             ends.append((pos, elapsed))
     size = min(budget, len(ids))
     assert pos == size - 1 or pos == size == len(ids) < budget
+    expect(size - 1, ids[size - 1])  # Separate ordinary step after generation.
+    assert list(physical) == ['']
     assert restores == int(row['restores'])
     assert int(row['decode_ns']) == elapsed - (1_000_000 if stream and rounds else 0)
     if stream:
@@ -106,7 +124,7 @@ def check_recorded(row, draft, ids, budget, trial_ns, stream):
 def recorded(rows, draft, ids):
     assert ids[-1] == draft[-1] == 2 and 2 not in ids[:-1] + draft[:-1]
     rows = iter(rows)
-    count = calls = restores = faults = 0
+    count = calls = restores = faults = order_faults = 0
     for budget in [*range(1, len(ids) + 2), 1024]:
         for trial in (50, 94, 95, 100):
             line, stream = next(rows), next(rows)
@@ -127,13 +145,25 @@ def recorded(rows, draft, ids):
                         faults += 1
                     else:
                         raise AssertionError(('missed terminal rewind', budget, trial))
+                # Preserve the IDs, write count and clock but resume before
+                # restoring the snapshot. The last event is the continuation.
+                events = line['physical'].removesuffix(',').split(',')
+                assert events[-3].endswith(':restore')
+                events[-3], events[-2] = events[-2], events[-3]
+                bad = dict(line, physical=','.join(events) + ',')
+                try:
+                    check_recorded(bad, draft, ids, budget, trial, False)
+                except AssertionError:
+                    order_faults += 1
+                else:
+                    raise AssertionError(('missed out-of-order restore', budget, trial))
             count += 2
             calls += 2 * len(expected)
             restores += 2 * int(line['restores'])
     assert next(rows, None) is None
-    assert faults >= 4
+    assert faults >= 4 and order_faults >= 2
     print('PASS recorded CPU cases', count, 'rounds', calls, 'restores', restores,
-          'terminal faults', faults)
+          'terminal faults', faults, 'order faults', order_faults)
 
 
 def offline(exe):

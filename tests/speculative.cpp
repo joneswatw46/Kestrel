@@ -537,6 +537,7 @@ void check_reset_probe(const kestrel::CpuController& previous, int previous_ns) 
 void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
     using namespace std::chrono_literals;
     check(ids.size() == draft.size() + 1 && ids.back() == 2, "missing terminal EOS");
+    const bool trace = adaptive && std::getenv("KESTREL_CPU_TRACE");
     std::ostringstream output, log;
     struct Redirect {
         std::streambuf *out, *err;
@@ -558,11 +559,13 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
                 log.str({});
                 StreamClock::current = {};
                 Ids cache;
+                std::ostringstream physical;
                 std::size_t saved = 0, restores = 0;
                 int consumed = 19; // Already-prefilled image prompt.
                 bool wrong = false;
                 bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
                     StreamClock::current += model.active ? trial : 100ns;
+                    if (trace) physical << cache.size() << ':' << token << ',';
                     wrong |= token != ids.at(cache.size());
                     cache.push_back(token);
                     if (wrong) return -1;
@@ -570,7 +573,13 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
                 }, [&] {
                     check(!wrong, "saved a rejected branch");
                     saved = cache.size();
-                }, [&] { ++restores; cache.resize(saved); wrong = false; }};
+                    if (trace) physical << saved << ":save,";
+                }, [&] {
+                    ++restores;
+                    cache.resize(saved);
+                    wrong = false;
+                    if (trace) physical << cache.size() << ":restore,";
+                }};
                 model.batch = [&](auto tokens, auto emit) {
                     for (int token : tokens) emit(model.consume(token));
                 };
@@ -592,10 +601,11 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
                 check(cache.size() == n-1 && model.ordinary() == ids[n-1] &&
                       cache.size() == n && std::equal(cache.begin(), cache.end(), ids.begin()),
                       "wrong continuation after recorded answer");
-                if (adaptive && std::getenv("KESTREL_CPU_TRACE")) {
+                if (trace) {
                     std::ostringstream row;
                     row << "budget=" << budget << " trial_ns=" << trial.count()
-                        << " restores=" << restores << ' ' << log.str();
+                        << " restores=" << restores << " physical=" << physical.str()
+                        << ' ' << log.str();
                     const auto text = row.str();
                     redirect.err->sputn(text.data(), text.size());
                 }
