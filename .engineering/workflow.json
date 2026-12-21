@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T22:11:20+00:00",
-    "checked_revision": 1251,
+    "checked_at": "2026-12-21T22:26:05+00:00",
+    "checked_revision": 1262,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2000,6 +2000,26 @@
       "summary": "主機合成草稿接受 0 至 3 步。接受 4360 後拒絕過早 EOS，補正 1063，重置後僅輸出第二答 372 ID，消耗 371 列。兩輪各過 8/8，攔下 6,288 例。兩建置各 16/16，長答各 2,992，預設 14/14。無同版裝置結果，維持一般解碼。",
       "title": "草稿錯提 EOS 後主模型補正與逐點取消",
       "updated_revision": 1250
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1254,
+      "id": "EVD-139",
+      "method": "d043ac3，speculative-stream_delivery，tests/mtp_eos.py。收據 T37-0615-nr7plrmi 的 cd72fbf2、ee71f451、563f6a50、7d64ed67。AI Lab 離線 1d9c87215。",
+      "status": "unknown",
+      "summary": "主機重播 EVD-087，374 上限、368 與 369 互換，兩輪各 8/8 正常，逐次少請與報告錯配誤收由 38+8 降至零。Release 及 ASan／UBSan 各 16/16，兩種長答各 2,992 組。實機仍待同版重建、完整前綴及配對，維持一般解碼。",
+      "title": "取消後對照草稿請求深度與提前 EOS 的實提列數",
+      "updated_revision": 1257
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1258,
+      "id": "EVD-140",
+      "method": "d043ac3，bench/prefix.cu 原方法與主機替身，ASan／UBSan。收據 T37-0615-nr7plrmi 內 source.py、50f62962，AI Lab 1d9c87215 僅離線。",
+      "status": "unknown",
+      "summary": "兩輪以主機標記重播實際 rewind、propose 方法，各通過 36 組。368 部分接受後取消，369 重試，十次限額變動各定位至單次提議。只清 token 的反例兩輪都在第二答首次提議讀到舊鍵。替身未驗裝置 KV、完整分數或速度。",
+      "title": "LiveDraft 取消重置後的草稿有效長度與來源記錄",
+      "updated_revision": 1261
     }
   ],
   "findings": [],
@@ -14440,6 +14460,116 @@
       "operation": "activity.update",
       "revision": 1251,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T22:16:45+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1252,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T22:21:50+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1253,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T22:25:35+00:00",
+      "changed_ids": [
+        "EVD-139"
+      ],
+      "operation": "evidence.add",
+      "revision": 1254,
+      "summary": "新增 EVD-139 取消後對照草稿請求深度與提前 EOS 的實提列數"
+    },
+    {
+      "at": "2026-12-21T22:25:35+00:00",
+      "changed_ids": [
+        "EVD-139",
+        "LINK-432",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1255,
+      "summary": "新增 produced_by：TASK-017 → EVD-139"
+    },
+    {
+      "at": "2026-12-21T22:25:36+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-139",
+        "LINK-433"
+      ],
+      "operation": "link.add",
+      "revision": 1256,
+      "summary": "新增 validates：AC-025 → EVD-139"
+    },
+    {
+      "at": "2026-12-21T22:25:36+00:00",
+      "changed_ids": [
+        "EVD-139"
+      ],
+      "operation": "evidence.status",
+      "revision": 1257,
+      "summary": "EVD-139：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T22:25:36+00:00",
+      "changed_ids": [
+        "EVD-140"
+      ],
+      "operation": "evidence.add",
+      "revision": 1258,
+      "summary": "新增 EVD-140 LiveDraft 取消重置後的草稿有效長度與來源記錄"
+    },
+    {
+      "at": "2026-12-21T22:25:36+00:00",
+      "changed_ids": [
+        "EVD-140",
+        "LINK-434",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1259,
+      "summary": "新增 produced_by：TASK-017 → EVD-140"
+    },
+    {
+      "at": "2026-12-21T22:25:37+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-140",
+        "LINK-435"
+      ],
+      "operation": "link.add",
+      "revision": 1260,
+      "summary": "新增 validates：AC-025 → EVD-140"
+    },
+    {
+      "at": "2026-12-21T22:25:37+00:00",
+      "changed_ids": [
+        "EVD-140"
+      ],
+      "operation": "evidence.status",
+      "revision": 1261,
+      "summary": "EVD-140：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T22:26:05+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1262,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -18321,6 +18451,42 @@
       "to": "EVD-138",
       "type": "validates",
       "updated_revision": 1249
+    },
+    {
+      "created_revision": 1255,
+      "from": "TASK-017",
+      "id": "LINK-432",
+      "label": "",
+      "to": "EVD-139",
+      "type": "produced_by",
+      "updated_revision": 1255
+    },
+    {
+      "created_revision": 1256,
+      "from": "AC-025",
+      "id": "LINK-433",
+      "label": "",
+      "to": "EVD-139",
+      "type": "validates",
+      "updated_revision": 1256
+    },
+    {
+      "created_revision": 1259,
+      "from": "TASK-017",
+      "id": "LINK-434",
+      "label": "",
+      "to": "EVD-140",
+      "type": "produced_by",
+      "updated_revision": 1259
+    },
+    {
+      "created_revision": 1260,
+      "from": "AC-025",
+      "id": "LINK-435",
+      "label": "",
+      "to": "EVD-140",
+      "type": "validates",
+      "updated_revision": 1260
     }
   ],
   "phase": "implementation_validation",
@@ -18560,7 +18726,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1251,
+  "revision": 1262,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -18572,9 +18738,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 456cbb6、fa933c1，EVD-137/138。主機三步上限遇 EOS 截短、錯提後補正及雙向重置通過。保留 EVD-114 與一般解碼。T-48 僅原管理員統排，待同版 SM120 獨立全前綴、原四分支、8 EOS switch、2 length switch、串流及配對。先核 PR #82、原串與 T-48。無新實測時在 374 上限以同一第二步 EOS 對照請求深度 2 和 3，故障注入核對每次重試是否真向來源請求三步，勿以批次寬度代替。依 ~/Default-Workspace/task-closeout/README.md 記基線並附收據。",
-        "updated_at": "2026-12-21T22:11:19+00:00",
-        "updated_revision": 1251
+        "summary": "T-37 TASK-017 d043ac3，EVD-139/140。主機已核對取消雙答的來源請求深度及 LiveDraft 重置。EVD-114 首敗、一般解碼與完整門檻保留。T-48 單一窗口待同版 SM120 重建、390 列、四分支、10 EOS 與 2 length switch、短答、串流及配對。先核 PR #82、原串、實際佇列。若仍無新收據，接續非錨點 CPU 自適應連續兩輪，讓第二輪草稿遇 EOS 截短，核對選深、實提、接受、提交、重置和逐輪成本，保留原 EVD-087 回歸。依 ~/Default-Workspace/task-closeout/README.md 先記基線，交付附收據。",
+        "updated_at": "2026-12-21T22:26:05+00:00",
+        "updated_revision": 1262
       },
       {
         "actor": "T-47",
@@ -19117,6 +19283,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T22:11:19+00:00",
+  "updated_at": "2026-12-21T22:26:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
