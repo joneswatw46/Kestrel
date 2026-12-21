@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T03:05:03+00:00",
-    "checked_revision": 713,
+    "checked_at": "2026-12-21T03:12:19+00:00",
+    "checked_revision": 721,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1099,6 +1099,26 @@
       "summary": "兩份獨立 Session 共用權重，雙圖 A/B、B/A 交換與取消 224+176 位置，同 ID 單圖 80+71 位置，全部逐位吻合。兩種槽位均取消 B 讓 A 完成。同步交錯尚未驗跨輪與 MTP。",
       "title": "TASK-009 雙槽交錯、換位與單槽取消隔離",
       "updated_revision": 710
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 715,
+      "id": "EVD-072",
+      "method": "RTX5000 主機 CPU basalt-c97xcybp 0/0，tests/vision_history.py，固定官方處理器與四片清單。三份輸入、配方、五類證據及交接核實。",
+      "status": "not_run",
+      "summary": "6 組三輪歷史、12 次續接。直接拼接單輪或漏 EOS 會失配。換首圖、次圖或換序，33 個 ID 可全同，首個不同圖像在 14、23、14。僅驗 CPU 模板與指定回覆，新增序列的原生 72 階段、全詞表、重置和跨輪、MTP 尚待實測。",
+      "title": "TASK-009 固定 v15 多輪模板與換圖反例",
+      "updated_revision": 715
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 718,
+      "id": "EVD-073",
+      "method": "RTX5000 主機 CPU basalt-aspx9jpr 0/0，tests/vision_history_rows.py。16 份輸入與五類證據、配方和交接核實。",
+      "status": "not_run",
+      "summary": "色卡 A/B 相同 ID 下最終投影差 3062/3072 值，但反轉四格兩者都差 0，單像素圖差 2967。保留兩類對照。此為 CPU 投影，新歷史未跑 SM120 72 階段、全詞表、重置或 MTP。",
+      "title": "TASK-009 多輪等長換圖與空間錯排的獨立反例",
+      "updated_revision": 718
     }
   ],
   "findings": [],
@@ -8159,6 +8179,88 @@
       "operation": "activity.update",
       "revision": 713,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:06:04+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 714,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:09:00+00:00",
+      "changed_ids": [
+        "EVD-072"
+      ],
+      "operation": "evidence.add",
+      "revision": 715,
+      "summary": "新增 EVD-072 TASK-009 固定 v15 多輪模板與換圖反例"
+    },
+    {
+      "at": "2026-12-21T03:09:00+00:00",
+      "changed_ids": [
+        "EVD-072",
+        "LINK-229",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 716,
+      "summary": "新增 produced_by：TASK-009 → EVD-072"
+    },
+    {
+      "at": "2026-12-21T03:09:00+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-072",
+        "LINK-230"
+      ],
+      "operation": "link.add",
+      "revision": 717,
+      "summary": "新增 validates：AC-017 → EVD-072"
+    },
+    {
+      "at": "2026-12-21T03:12:03+00:00",
+      "changed_ids": [
+        "EVD-073"
+      ],
+      "operation": "evidence.add",
+      "revision": 718,
+      "summary": "新增 EVD-073 TASK-009 多輪等長換圖與空間錯排的獨立反例"
+    },
+    {
+      "at": "2026-12-21T03:12:03+00:00",
+      "changed_ids": [
+        "EVD-073",
+        "LINK-231",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 719,
+      "summary": "新增 produced_by：TASK-009 → EVD-073"
+    },
+    {
+      "at": "2026-12-21T03:12:04+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-073",
+        "LINK-232"
+      ],
+      "operation": "link.add",
+      "revision": 720,
+      "summary": "新增 validates：AC-017 → EVD-073"
+    },
+    {
+      "at": "2026-12-21T03:12:19+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 721,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -10213,6 +10315,42 @@
       "to": "EVD-071",
       "type": "validates",
       "updated_revision": 712
+    },
+    {
+      "created_revision": 716,
+      "from": "TASK-009",
+      "id": "LINK-229",
+      "label": "",
+      "to": "EVD-072",
+      "type": "produced_by",
+      "updated_revision": 716
+    },
+    {
+      "created_revision": 717,
+      "from": "AC-017",
+      "id": "LINK-230",
+      "label": "",
+      "to": "EVD-072",
+      "type": "validates",
+      "updated_revision": 717
+    },
+    {
+      "created_revision": 719,
+      "from": "TASK-009",
+      "id": "LINK-231",
+      "label": "",
+      "to": "EVD-073",
+      "type": "produced_by",
+      "updated_revision": 719
+    },
+    {
+      "created_revision": 720,
+      "from": "AC-017",
+      "id": "LINK-232",
+      "label": "",
+      "to": "EVD-073",
+      "type": "validates",
+      "updated_revision": 720
     }
   ],
   "phase": "implementation_validation",
@@ -10348,7 +10486,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 713,
+  "revision": 721,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -10359,10 +10497,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "TASK-009 雙槽交錯與取消 551 位置逐位通過，EVD-071 部分證據。整合後依固定 Tekken v15 核對多輪圖文前綴的接續位置。",
-        "updated_at": "2026-12-21T03:05:03+00:00",
-        "updated_revision": 713
+        "state": "waiting",
+        "summary": "等待台北 11:15 排程。TASK-009 已驗雙槽，EVD-072/073 固定多輪官方模板及投影。續作原生跨輪圖文重播，先以 19→25/27→31/33 核對全部新位置 72 階段、全詞表、第一名與重置。實際回填、跨輪 KV、MTP 仍待驗。",
+        "updated_at": "2026-12-21T03:12:19+00:00",
+        "updated_revision": 721
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -10684,6 +10822,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T03:05:03+00:00",
+  "updated_at": "2026-12-21T03:12:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

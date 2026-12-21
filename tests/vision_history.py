@@ -1,0 +1,80 @@
+"""CPU controls for v15 image history. Assistant replies here are supplied text."""
+import argparse
+import hashlib
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from mistral_common.protocol.instruct.chunk import ImageChunk, TextChunk
+from mistral_common.protocol.instruct.messages import AssistantMessage, UserMessage
+from mistral_common.protocol.instruct.request import ChatCompletionRequest
+
+from image_layout import pinned_processor
+
+
+def audit(root):
+    model = pinned_processor(root)
+    tokenizer = model.instruct_tokenizer.tokenizer
+    settings = [1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37]
+    colors = {'A': (20, 100, 199), 'B': (199, 100, 20)}
+
+    def user(key, text):
+        if not key:
+            return UserMessage(content=text)
+        picture = Image.new('RGB', (28, 28), colors[key])
+        return UserMessage(content=[TextChunk(text=text), ImageChunk(image=picture)])
+
+    def encode(messages):
+        result = model.encode_chat_completion(ChatCompletionRequest(messages=messages))
+        images = tuple(hashlib.sha256(np.ascontiguousarray(x).tobytes()).hexdigest()
+                       for x in result.images)
+        return list(result.tokens), images
+
+    pins = {key: encode([user(key, 'aab')]) for key in colors}
+    first = settings + [3, 10, 13, 1097, 1419, 4]
+    assert all(ids == first and len(images) == 1 for ids, images in pins.values())
+    assert pins['A'][1] != pins['B'][1]
+
+    def history(old, new):
+        messages = [user(old, 'aab')]
+        ids, images = pins[old]
+        for reply, key, text in [('aab', new, '你好'), ('你好', None, 'aab')]:
+            follow = user(key, text)
+            messages.extend([AssistantMessage(content=reply), follow])
+            actual, pixels = encode(messages)
+            standalone, added = encode([follow])
+            assert standalone[:len(settings)] == settings and standalone[len(settings)] == 3
+            if key:
+                assert added == pins[key][1]
+            else:
+                assert not added
+            response = tokenizer.encode(reply, bos=False, eos=False)
+            suffix = standalone[len(settings):]
+            expected = ids + response + [tokenizer.eos_id] + suffix
+            print('turn', len(messages)//2 + 1, old, new, 'prior', len(ids),
+                  'suffix', actual[len(ids):], 'image_positions',
+                  [i for i, token in enumerate(actual) if token == 10], flush=True)
+            assert actual == expected and pixels == images + added
+            assert actual != ids + response + [tokenizer.eos_id] + standalone
+            assert actual != ids + response + suffix
+            ids, images = actual, pixels
+        return ids, images
+
+    for key in colors:
+        history(key, None)
+    baseline, images = history('A', 'B')
+    slots = [i for i, token in enumerate(baseline) if token == 10]
+    assert len(slots) == len(images) == 2
+    for old, new, changed in [('B', 'B', 0), ('A', 'A', 1), ('B', 'A', 0)]:
+        ids, pixels = history(old, new)
+        assert ids == baseline
+        first_change = next(i for i, (a, b) in enumerate(zip(images, pixels)) if a != b)
+        assert first_change == changed
+        print('same_ids', len(ids), 'images', old, new, 'first_changed_image_at', slots[changed])
+    print('PASS v15 histories=6 continuations=12 changed_images=3')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('checkpoint', type=Path)
+    audit(parser.parse_args().checkpoint)
