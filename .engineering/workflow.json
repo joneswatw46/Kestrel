@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T23:12:01+00:00",
-    "checked_revision": 1292,
+    "checked_at": "2026-12-21T23:27:10+00:00",
+    "checked_revision": 1302,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2080,6 +2080,26 @@
       "summary": "保留原六組，補起點 0 與 1 固定深度 2 的雙向換圖，共 10 組。合成完整列寬主模型 590、草稿 196 列。合成標記拒絕 20 份舊追蹤及單列錯置主模型 160/160、草稿 102/102。",
       "title": "兩步草稿同起點換圖與第二答單列故障",
       "updated_revision": 1291
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1294,
+      "id": "EVD-147",
+      "method": "9c6266c、ce7c5b9、e3a609c。python3 -B tests/recursive_paths.py BUILD/kestrel-speculative-test。主機合成時間，T37-0715-0up2wi10 的 69f2636d、2d878bd2、6ef03ee9、30650202、8ef4b08d。T-48 仍待驗。",
+      "status": "unknown",
+      "summary": "一步及兩步首拒、提前 EOS，三種首步成本與五個冷卻位置共 45 組。沿用上答控制器，僅剩一步時 9 組漏判。副本探測後 45/45 檢出，另 12 組跨成本門檻，單側各漏 3，合用全過。正常 57、原換答 66、重試 82，雙建置一致。",
+      "title": "冷卻期間取消換答與成本探測",
+      "updated_revision": 1297
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1298,
+      "id": "EVD-148",
+      "method": "0353e07。tests/commit_stream.py check_events 及 tests/stream_delivery.py paired_panel，T37-0715-0up2wi10 的 2623263f、57e91270、95f7f85f。Release 及 ASan／UBSan 各 16/16，長答各 2,992。舊報告缺分項，EVD-114 保留首敗，實機待 T-48 同版重建及完整驗收。",
+      "status": "unknown",
+      "summary": "按每答首組到倒數第二組的提交間隔限制解碼時間。重播 c6130ac7 的 18 筆配對與 18 答等界對照全過，逐答降至下界減 1 ns，原誤收 18→0。末組同步在計時外，整行上界不變。",
+      "title": "串流兩答的解碼耗時下界",
+      "updated_revision": 1301
     }
   ],
   "findings": [],
@@ -14930,6 +14950,106 @@
       "operation": "activity.update",
       "revision": 1292,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T23:17:07+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1293,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T23:25:59+00:00",
+      "changed_ids": [
+        "EVD-147"
+      ],
+      "operation": "evidence.add",
+      "revision": 1294,
+      "summary": "新增 EVD-147 冷卻期間取消換答與成本探測"
+    },
+    {
+      "at": "2026-12-21T23:25:59+00:00",
+      "changed_ids": [
+        "EVD-147",
+        "LINK-448",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1295,
+      "summary": "新增 produced_by：TASK-017 → EVD-147"
+    },
+    {
+      "at": "2026-12-21T23:25:59+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-147",
+        "LINK-449"
+      ],
+      "operation": "link.add",
+      "revision": 1296,
+      "summary": "新增 validates：AC-025 → EVD-147"
+    },
+    {
+      "at": "2026-12-21T23:26:00+00:00",
+      "changed_ids": [
+        "EVD-147"
+      ],
+      "operation": "evidence.status",
+      "revision": 1297,
+      "summary": "EVD-147：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T23:26:00+00:00",
+      "changed_ids": [
+        "EVD-148"
+      ],
+      "operation": "evidence.add",
+      "revision": 1298,
+      "summary": "新增 EVD-148 串流兩答的解碼耗時下界"
+    },
+    {
+      "at": "2026-12-21T23:26:00+00:00",
+      "changed_ids": [
+        "EVD-148",
+        "LINK-450",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1299,
+      "summary": "新增 produced_by：TASK-017 → EVD-148"
+    },
+    {
+      "at": "2026-12-21T23:26:01+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-148",
+        "LINK-451"
+      ],
+      "operation": "link.add",
+      "revision": 1300,
+      "summary": "新增 validates：AC-025 → EVD-148"
+    },
+    {
+      "at": "2026-12-21T23:26:01+00:00",
+      "changed_ids": [
+        "EVD-148"
+      ],
+      "operation": "evidence.status",
+      "revision": 1301,
+      "summary": "EVD-148：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T23:27:10+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1302,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -18955,6 +19075,42 @@
       "to": "EVD-146",
       "type": "validates",
       "updated_revision": 1290
+    },
+    {
+      "created_revision": 1295,
+      "from": "TASK-017",
+      "id": "LINK-448",
+      "label": "",
+      "to": "EVD-147",
+      "type": "produced_by",
+      "updated_revision": 1295
+    },
+    {
+      "created_revision": 1296,
+      "from": "AC-025",
+      "id": "LINK-449",
+      "label": "",
+      "to": "EVD-147",
+      "type": "validates",
+      "updated_revision": 1296
+    },
+    {
+      "created_revision": 1299,
+      "from": "TASK-017",
+      "id": "LINK-450",
+      "label": "",
+      "to": "EVD-148",
+      "type": "produced_by",
+      "updated_revision": 1299
+    },
+    {
+      "created_revision": 1300,
+      "from": "AC-025",
+      "id": "LINK-451",
+      "label": "",
+      "to": "EVD-148",
+      "type": "validates",
+      "updated_revision": 1300
     }
   ],
   "phase": "implementation_validation",
@@ -19194,7 +19350,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1292,
+  "revision": 1302,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -19206,9 +19362,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 PR #82 2013c9b，EVD-145/146 主機取消換答 66/66，注入舊成本 20→66，換圖 10 組及 262 單列錯置。T-48 依同一版本重建，核 390 列完整前綴、四分支、10 換圖、10 EOS、2 length、短答與串流配對。EVD-114 首敗保留，預設一般解碼。續辦依 ~/Default-Workspace/task-closeout/README.md 記資源基線附收據。先核原串、PR 與實際活動。未有新實機結果時用同一重置面板改在拒絕進入冷卻後取消，辨別冷啟動和剩餘冷卻，核第一個可提議位置、成本與重試。",
-        "updated_at": "2026-12-21T23:12:00+00:00",
-        "updated_revision": 1292
+        "summary": "T-37 TASK-017 PR #82 0353e07，EVD-147–148。冷卻換答 57、舊控制器 45、兩側探測 12、串流低報 18 組。EVD-114 首敗保留，維持一般解碼。T-48 同版重建，390 列、完整前綴重置、四分支、10 換圖、10 EOS、2 length、短答與串流配對待核。接續依 ~/Default-Workspace/task-closeout/README.md 先記基線附收據。核原串、PR、T-48 及活動，若無實機結果，核 CPU_TRACE 首末輪計入總時長的下界，保留無逐輪資料的原時間界線。",
+        "updated_at": "2026-12-21T23:27:10+00:00",
+        "updated_revision": 1302
       },
       {
         "actor": "T-47",
@@ -19751,6 +19907,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T23:12:00+00:00",
+  "updated_at": "2026-12-21T23:27:10+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
