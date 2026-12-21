@@ -35,4 +35,12 @@ inline constexpr int encoder_depth = 30;
 // The caller supplies ln_pre for layer 0 and the prior layer output thereafter.
 void encoder_layer(const Views& weights, int layer, float* features, int rows, int columns,
                    float* planes, cudaStream_t stream);
+
+// Views into the existing six-plane workspace, valid until it is reused.
+// Each 2x2 tile produces one 3072-channel output vector.
+struct Projected {
+    const float *norm, *packed, *merged, *hidden, *activated, *output;
+};
+Projected project(const Views& weights, const float* features, int rows, int columns,
+                  float* planes, cudaStream_t stream);
 } // namespace vision
