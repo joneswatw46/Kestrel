@@ -624,12 +624,28 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
         float hidden[width];
     };
     static_assert(sizeof(Row) == (width + 2) * 4);
-    const bool recursive = mode == "--mtp-recursive";
-    struct Seed { Row row; uint32_t steps = 1; };
+    const bool paired = mode == "--mtp-pair";
+    const bool recursive = paired || mode == "--mtp-recursive";
+    struct Seed { Row row; uint32_t steps = 1, lane = 0; };
     std::vector<Seed> rows;
-    unsigned length = 0, capacity = 0, total = 0;
+    unsigned lengths[2]{}, capacity = 0, total = 0;
     while (std::cin.peek() != std::char_traits<char>::eof()) {
-        auto& [r, steps] = rows.emplace_back();
+        auto& [r, steps, lane] = rows.emplace_back();
+        // Pair records begin with a lane (0/1) or a standalone cancel (2/3).
+        // Validate the entire stream before emitting any diagnostic rows.
+        if (paired) {
+            uint32_t op;
+            if (!std::cin.read(reinterpret_cast<char*>(&op), sizeof(op)) || op > 3)
+                throw std::invalid_argument("invalid draft lane");
+            lane = op % 2;
+            if (op >= 2) {
+                if (!lengths[lane]) throw std::invalid_argument("inactive draft lane");
+                lengths[lane] = 0;
+                steps = 0;
+                continue;
+            }
+        }
+        auto& length = lengths[lane];
         if (!std::cin.read(reinterpret_cast<char*>(&r), sizeof(r)) ||
             (recursive && !std::cin.read(reinterpret_cast<char*>(&steps), sizeof(steps))) ||
             r.position > length || r.token >= vocab || !steps || steps > top_k - total)
@@ -661,7 +677,9 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     Weight head = (recursive || mode == "--mtp-logits") ? w.load("output.weight", {vocab, width}) : nullptr;
     auto logits = head ? std::make_unique<Floats>(vocab) : nullptr;
     Floats input(2 * width), target(width), fused(width), query(query_width), context(query_width);
-    Floats keys(capacity * head_dim), values(capacity * head_dim), output(width);
+    const size_t stride = capacity * head_dim;
+    const size_t elements = paired ? 2 * stride : stride;
+    Floats keys(elements), values(elements), output(width);
     auto emit = [](const auto* data, int size) {
         auto host = trace_values(data, size);
         for (float x : host)
@@ -670,7 +688,8 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
             throw std::runtime_error("draft trace write failed");
         return host;
     };
-    auto step = [&](unsigned position, unsigned token, const float* state, bool predict) {
+    auto step = [&](float* k_base, float* v_base, unsigned position, unsigned token,
+                    const float* state, bool predict) {
         draft_norm<<<1, 128>>>(table + token * width, e, input.data());
         draft_norm<<<1, 128>>>(state, h, input.data() + width);
         dynamic_round<<<2, 128>>>(input.data(), nullptr, input.data(), 2 * width / 32);
@@ -678,12 +697,12 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
         draft_norm<<<1, 128>>>(fused.data(), norm, input.data());
         dynamic_round<<<1, 128>>>(input.data(), nullptr, input.data(), width / 32);
         // Rewinding invalidates the suffix. Overwrite this row before the inclusive read.
-        auto key_row = keys.data() + position * head_dim;
-        auto value_row = values.data() + position * head_dim;
+        auto key_row = k_base + position * head_dim;
+        auto value_row = v_base + position * head_dim;
         q.apply(input.data(), query.data());
         k.apply(input.data(), key_row);
         v.apply(input.data(), value_row);
-        attend<double><<<query_heads, 128>>>(query.data(), keys.data(), values.data(),
+        attend<double><<<query_heads, 128>>>(query.data(), k_base, v_base,
                                             position + 1, context.data());
         check(cudaGetLastError());
         emit(fused.data(), width);
@@ -706,13 +725,22 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
         }
         return 0u;
     };
-    for (const auto& [r, steps] : rows) {
+    for (const auto& [r, steps, lane] : rows) {
+        auto k_base = keys.data() + lane * stride;
+        auto v_base = values.data() + lane * stride;
+        if (!steps) {
+            check(cudaMemset(k_base, 0, stride * sizeof(float)));
+            check(cudaMemset(v_base, 0, stride * sizeof(float)));
+            check(cudaDeviceSynchronize());
+            continue;
+        }
         check(cudaMemcpy(target.ptr, r.hidden, sizeof(r.hidden), cudaMemcpyHostToDevice));
         unsigned token = r.token;
         for (unsigned i = 0; i < steps; ++i) {
             // The next fusion consumes the normalized draft state before the
             // next MoE call reuses that buffer on the same stream.
-            token = step(r.position + i, token, i ? moe->x.data() : target.data(), i + 1 < steps);
+            token = step(k_base, v_base, r.position + i, token,
+                         i ? moe->x.data() : target.data(), i + 1 < steps);
         }
     }
 }
@@ -1272,8 +1300,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits" ||
-        mode == "--mtp-recursive") {
-        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe|--mtp-logits|--mtp-recursive CHECKPOINT");
+        mode == "--mtp-recursive" || mode == "--mtp-pair") {
+        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe|--mtp-logits|--mtp-recursive|--mtp-pair CHECKPOINT");
         draft_attention(argv[2], mode);
         std::cout.flush();
         if (!std::cout) throw std::runtime_error("draft trace write failed");

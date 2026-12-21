@@ -80,6 +80,58 @@ def recursive_rows(exe, root, payload, count, mode='--mtp-recursive'):
     return result
 
 
+def paired_drafts(exe, root, images, fresh):
+    """Interleave two draft caches in one process, then cancel just one."""
+    def op(n):
+        return struct.pack('<I', n)
+
+    def seed(lane, tag, pos, depth=1):
+        token, h, _ = images[tag][pos]
+        return op(lane) + op(pos) + op(token) + h.tobytes() + op(depth)
+
+    first = seed(0, 'A', 0)
+    invalid = [op(4), op(0)[:2], first[:-1], op(2), first + op(3),
+               first + op(2) + op(2), first + seed(1, 'B', 1),
+               first + op(2) + seed(0, 'A', 1), seed(1, 'B', 0, 0),
+               first + seed(1, 'B', 0, 2048)]
+    for payload in invalid:
+        bad = subprocess.run([exe, '--mtp-pair', root], input=payload, capture_output=True,
+                             timeout=30)
+        assert bad.returncode == 1 and not bad.stdout
+    print('PASS invalid paired draft streams', len(invalid), flush=True)
+
+    for cancelled in (0, 1):
+        other = 1 - cancelled
+        commands, expected = [], []
+
+        def append(lane, tag, pos, depth=1):
+            commands.append(seed(lane, tag, pos, depth))
+            # Single-step history is identical up to and including seed 20.
+            ref = fresh[pos if depth > 1 else 20, tag]
+            expected.extend(ref[pos:pos+depth])
+
+        for i in range(18):
+            append(0, 'A', i)
+            append(1, 'B', i)
+        append(0, 'A', 18, 3)
+        append(1, 'B', 18, 3)
+        commands.append(op(2 + cancelled))
+        # Reuse the cancelled lane with a different image. The survivor
+        # rewrites the speculative suffix with the correct target history.
+        tag = 'AB'[other]
+        for i in range(20):
+            append(cancelled, tag, i)
+            if i == 14:
+                append(other, tag, 19)
+        append(other, tag, 20, 3)
+        append(cancelled, tag, 20, 3)
+        rows = recursive_rows(exe, root, b''.join(commands), len(expected), '--mtp-pair')
+        for i, ref in enumerate(expected):
+            assert rows[i].tobytes() == ref.tobytes(), (cancelled, i)
+        print('PASS paired draft cancelled', cancelled, 'survivor', other,
+              'rewind=19 reused=0 bitwise', len(rows), flush=True)
+
+
 def swap_images(exe, fp8, root, tmp):
     """Keep the same IDs, change only the image, and replay both suffixes."""
     _, samples = inputs(exe, fp8, root, tmp, with_history=True)
@@ -98,9 +150,13 @@ def swap_images(exe, fp8, root, tmp):
     assert first == 14
     stale = first + 1
     windows = {tag: [] for tag in images}
+    single = {}
     for p in anchors:
         n = p + 3
         fresh = {tag: recursive_rows(exe, root, branch(tag, p), n) for tag in images}
+        if p in (18, 20):
+            for tag in images:
+                single[p, tag] = fresh[tag]
         for old, new in [('A', 'B'), ('B', 'A')]:
             payload = (branch(old, p) + branch(new, p, stale)
                        + branch(new, p, first) + branch(old, p))
@@ -126,6 +182,7 @@ def swap_images(exe, fp8, root, tmp):
         print('independent image', tag, 'anchors', anchors, flush=True)
         check_reference(root, [s[0] for s in group], np.stack([s[1] for s in group]),
                         np.stack(windows[tag]), anchors)
+    paired_drafts(exe, root, images, single)
 
 
 def drafts(exe, root, clean):
