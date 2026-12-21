@@ -394,7 +394,7 @@ def adaptive(exe):
           'timing faults', faults)
 
 
-def check_eos(row, trace, target, windows, costs, start, stop=0):
+def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
     """Replay from the last committed seed, charging only generated draft rows."""
     rounds = read_rounds(row)
     check_costs(row, rounds, start)
@@ -446,7 +446,7 @@ def check_eos(row, trace, target, windows, costs, start, stop=0):
                 start += interrupted
                 ends[-1] = pos, start
         else:
-            assert ns == 100
+            assert ns == (seed_ns if not pos else 100)
         pos = end
         start += ns
         ends.append((pos, start))
@@ -499,10 +499,9 @@ def adaptive_eos(exe):
     print('PASS adaptive early EOS cases', count)
 
 
-def adaptive_retry(exe):
+def retry_panels():
     # Two fully accepted windows bring the next request to three. Include
     # a short EOS proposal and a late rejection followed by a correction.
-    cases = 0
     for words, draft, writes in (
         (10, WINDOWS[5], 4), (10, (6040, 2), 4), (10, (6040, 3515, 2), 6),
         (10, (6040, 3515, 1418), 4), (10, (2,), 2),
@@ -512,9 +511,15 @@ def adaptive_retry(exe):
         target = GREEDY[:words] + [2]
         windows = WINDOWS.copy()
         windows[5] = draft + (-1,) * (3 - len(draft))
-        trials = [(stop, (40, 40, rate, 40)) for rate in (72, 73) for stop in range(writes + 1)]
         data = [str(len(target)), ' '.join(map(str, target))]
         data.extend(' '.join(map(str, row)) for row in windows)
+        yield target, windows, writes, data
+
+
+def adaptive_retry(exe):
+    cases = 0
+    for target, windows, writes, data in retry_panels():
+        trials = [(stop, (40, 40, rate, 40)) for rate in (72, 73) for stop in range(writes + 1)]
         data.extend(' '.join(map(str, (stop, *rates))) for stop, rates in trials)
         result = subprocess.run([exe, '--recursive-retry'], input='\n'.join(data) + '\n',
                                 capture_output=True, text=True, check=True,
@@ -533,6 +538,56 @@ def adaptive_retry(exe):
             start = commit_stamps(row)[-1] + 100
             cases += 1
     print('PASS adaptive retries', cases)
+
+
+def adaptive_reset(exe):
+    # Cancel instead of retrying. Only the first prompt ID changes, so
+    # all shifted inputs to the draft are identical across the boundary.
+    cases = 0
+    for target, windows, writes, header in retry_panels():
+        draft = tuple(t for t in windows[5] if t >= 0)
+        for first, seed, rate in ((120, 99, 72), (80, 101, 73)):
+            costs = (40, 40, rate, 40)
+            fresh = f'0 2000 {seed} 40 40 {rate} 40'
+            data = [*header, fresh]
+            for stop in range(1, writes + 1):
+                data.extend((f'{stop} 1000 {first} 40 40 {rate} 40', fresh))
+            result = subprocess.run([exe, '--recursive-reset'], input='\n'.join(data) + '\n',
+                                    capture_output=True, text=True, check=True,
+                                    env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+            # The six-ID group's publication callback was interrupted. Only
+            # the prior three IDs had reached the caller, without a newline.
+            answer = ' '.join(map(str, target)) + '\n'
+            prefix = ' '.join(map(str, target[:3])) + ' '
+            assert result.stdout == answer + (prefix + answer) * writes
+            lines = result.stderr.splitlines()
+            assert len(lines) == 2 + 3 * writes
+            start = 0
+            for stop in range(writes + 1):
+                if stop:
+                    # Unwind the trial, plus an earlier restore if replay
+                    # had already begun. A fully accepted bonus needs none.
+                    rewind = draft != tuple(target[6:6 + len(draft)]) or draft[-1] == 2
+                    trial = list(enumerate(draft, 6))
+                    trial += list(enumerate(target[6 if rewind else 6 + len(draft):-1],
+                                            6 if rewind else 6 + len(draft)))
+                    physical = ''.join(f'{i}:{t},' for i, t in [*enumerate(target[:6]), *trial[:stop]])
+                    restores = 1 + int(rewind and stop > len(draft))
+                    assert lines[3*stop-1] == (
+                        f'cancelled={stop} observed=0:0:1:{first},1:1:2:90,2:2:3:140, '
+                        f'requests=1:1:1,3:2:2,6:3:{len(draft)}, writes={6 + stop} '
+                        f'restores={restores} physical={physical}')
+                    start += first + 90 + 140 + 10 * len(draft) + rate * stop
+                row = dict(f.split('=', 1) for f in lines[3*stop].split())
+                path = check_eos(row, lines[3*stop+1], target, windows, costs, start, seed_ns=seed)
+                assert path[:4] == [0, 1, 2, 3]
+                if stop:
+                    assert row['cpu_rounds'] == cold
+                    cases += 1
+                else:
+                    cold = row['cpu_rounds']
+                start = commit_stamps(row)[-1] + 100
+    print('PASS adaptive cancel and reset', cases)
 
 
 def offline(exe):
@@ -564,3 +619,4 @@ if __name__ == '__main__':
     adaptive(sys.argv[1])
     adaptive_eos(sys.argv[1])
     adaptive_retry(sys.argv[1])
+    adaptive_reset(sys.argv[1])

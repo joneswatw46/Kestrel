@@ -995,7 +995,9 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
 // tensors. Keep the tags across rollback so stale entries stay observable.
 struct TaggedDraft : bench::DraftHistory {
     static constexpr std::size_t prompt = 19;
-    struct Tag { int token = -1; bool recursive = false; };
+    // The prompt pair differs only at token zero. No shifted token (p+1)
+    // identifies which target state supplied row p.
+    struct Tag { int token = -1; bool recursive = false; int first = -1; };
     std::array<Tag, prompt + 12> tags{};
 
     void verify(const Ids& cache, std::size_t depth, const std::array<int, 3>& window,
@@ -1004,15 +1006,16 @@ struct TaggedDraft : bench::DraftHistory {
               std::equal(cache.begin(), cache.end(), tokens.begin() + prompt), "draft position");
         const auto seed = prompt + cache.size() - 2;
         const auto actual = generate(depth, 2, [&](std::size_t row, int token) {
-            tags.at(row) = {token, false};
+            tags.at(row) = {token, false, tokens.front()};
         }, [&](std::size_t row, int token, bool recursive) {
             if (row == seed) {
                 for (std::size_t i = 0; i < seed; ++i)
-                    check(!tags[i].recursive && tags[i].token == tokens[i + 1], "stale draft row");
+                    check(!tags[i].recursive && tags[i].token == tokens[i + 1] &&
+                          tags[i].first == tokens.front(), "stale draft row");
             }
             check(recursive == (row != seed) &&
                   token == (recursive ? expected.at(row - seed - 1) : cache.back()), "draft source");
-            tags.at(row) = {token, recursive};
+            tags.at(row) = {token, recursive, tokens.front()};
             return window.at(row - seed);
         });
         check(actual == expected && valid == seed + 1, "draft frontier");
@@ -1021,7 +1024,7 @@ struct TaggedDraft : bench::DraftHistory {
 
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
-void recursive_paths(bool adaptive, bool early_eos, bool retry) {
+void recursive_paths(bool adaptive, bool early_eos, bool retry, bool reset) {
     constexpr std::size_t budget = 12;
     auto length = budget;
     if (early_eos)
@@ -1057,10 +1060,16 @@ void recursive_paths(bool adaptive, bool early_eos, bool retry) {
             cpu.observe(cost);
         }
     };
+    // LiveDraft outlives a request. The controller and target do not.
+    TaggedDraft history;
+    struct Cancelled {};
     while (std::cin >> std::ws && !std::cin.eof()) {
         ObservedCpu cpu;
         std::size_t stop = 0;
         if (retry) check(bool(std::cin >> stop), "missing retry stop");
+        int first = 1000, seed_ns = 100;
+        if (reset)
+            check(bool(std::cin >> first >> seed_ns) && seed_ns > 0, "missing reset seed");
         std::array<int, 4> costs{};
         std::size_t proposal = 0;
         int write_ns = adaptive ? 100 : 1;
@@ -1074,9 +1083,12 @@ void recursive_paths(bool adaptive, bool early_eos, bool retry) {
         Ids cache;
         std::ostringstream physical;
         int consumed = TaggedDraft::prompt;
-        TaggedDraft history;
-        if (retry)
-            for (int i = 0; i < consumed; ++i) history.tokens.push_back(1000 + i);
+        if (retry) {
+            history.rewind(0);
+            history.tokens.push_back(first);
+            for (int i = 1; i < consumed; ++i) history.tokens.push_back(1000 + i);
+            write_ns = seed_ns;
+        }
         std::ostringstream requests;
         std::size_t saved = 0, writes = 0, restores = 0;
         bool wrong = false;
@@ -1138,16 +1150,23 @@ void recursive_paths(bool adaptive, bool early_eos, bool retry) {
                       history.valid + 1 == history.tokens.size() &&
                       std::equal(cache.begin(), cache.end(), history.tokens.begin() + TaggedDraft::prompt),
                       "interrupted draft rewind");
+                if (reset) throw Cancelled{};
                 --proposal; // Retry the same window at the same per-write rate.
                 write_ns = 100;
                 stop = 0;
             }
         };
         auto& controller = adaptive ? static_cast<kestrel::DepthController&>(cpu) : script;
-        bench::replay_policy<StreamClock>(model, controller, {}, "cpu", 3, budget,
-                                          2, consumed, std::nullopt, source, committed);
-        check(!stop && (adaptive || script.index == script.depths.size()) && cache.size() + 1 == length,
-              "recursive length");
+        try {
+            bench::replay_policy<StreamClock>(model, controller, {}, "cpu", 3, budget,
+                                              2, consumed, std::nullopt, source, committed);
+            check(!stop && (adaptive || script.index == script.depths.size()) &&
+                  cache.size() + 1 == length, "recursive length");
+        } catch (const Cancelled&) {
+            // Do not complete or retry this answer before resetting. Its
+            // already published prefix has no terminal newline.
+            std::cerr << "cancelled=" << stop << ' ';
+        }
         if (early_eos) {
             check(cpu.count <= cpu.received.size(), "extra CPU observations");
             std::cerr << "observed=";
@@ -1160,7 +1179,7 @@ void recursive_paths(bool adaptive, bool early_eos, bool retry) {
         }
         std::cerr << "writes=" << writes << " restores=" << restores
                   << " physical=" << physical.str() << '\n';
-        check(model.ordinary() == ids.back() && cache == ids, "recursive continuation");
+        if (!stop) check(model.ordinary() == ids.back() && cache == ids, "recursive continuation");
     }
 }
 
@@ -1239,10 +1258,12 @@ int main(int argc, char** argv) try {
     if (argc == 2 && (std::string_view(argv[1]) == "--recursive-paths" ||
                       std::string_view(argv[1]) == "--recursive-cpu" ||
                       std::string_view(argv[1]) == "--recursive-eos" ||
-                      std::string_view(argv[1]) == "--recursive-retry")) {
-        const bool retry = std::string_view(argv[1]) == "--recursive-retry";
+                      std::string_view(argv[1]) == "--recursive-retry" ||
+                      std::string_view(argv[1]) == "--recursive-reset")) {
+        const bool reset = std::string_view(argv[1]) == "--recursive-reset";
+        const bool retry = reset || std::string_view(argv[1]) == "--recursive-retry";
         recursive_paths(std::string_view(argv[1]) != "--recursive-paths",
-                        retry || std::string_view(argv[1]) == "--recursive-eos", retry);
+                        retry || std::string_view(argv[1]) == "--recursive-eos", retry, reset);
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||
