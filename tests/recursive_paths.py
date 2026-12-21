@@ -6,7 +6,7 @@ import subprocess
 import sys
 from itertools import product
 
-from cpu_rounds import replay
+from cpu_rounds import read_rounds, replay
 
 
 # Device tests import this module. Optimized Python removes even the
@@ -394,6 +394,93 @@ def adaptive(exe):
           'timing faults', faults)
 
 
+def check_eos(row, trace, target, windows, costs, start):
+    """Replay from the last committed seed, charging only generated draft rows."""
+    rounds = read_rounds(row)
+    check_costs(row, rounds, start)
+    requests, writes, ends, batches = [], [], [], []
+    pos = restores = drafting = verification = 0
+    rates = iter(costs)
+    for limit, requested, proposed, accepted, committed, ns in rounds:
+        assert pos < len(target) - 1
+        assert limit == (min(3, LIMIT - pos) if pos else 0)
+        window = windows[pos - 1][:requested] if requested else ()
+        if 2 in window:
+            window = window[:window.index(2) + 1]
+        assert proposed == len(window)
+        if proposed:
+            requests.append(f'{pos}:{requested}:{proposed},')
+        if proposed > 1:
+            batches.append(proposed)
+        keep = 0
+        while keep < proposed and window[keep] == target[pos + keep]:
+            keep += 1
+        end = min(pos + keep + 1, len(target))
+        assert (accepted, committed) == (keep, end - pos)
+        # A staged EOS is returned but never retained. Rejected suffixes
+        # likewise require a full rewind before writing the committed prefix.
+        before = len(writes)
+        if keep < proposed or pos + keep == len(target):
+            restores += 1
+            writes.extend(enumerate(window, pos))
+        writes.extend((i, target[i]) for i in range(pos, min(end, len(target) - 1)))
+        if proposed:
+            trial = next(rates) * (len(writes) - before)
+            assert ns == 10 * proposed + trial
+            drafting += 10 * proposed
+            verification += trial
+        else:
+            assert ns == 100
+        pos = end
+        start += ns
+        ends.append((pos, start))
+    assert pos in (len(target) - 1, len(target))
+    ends[-1] = len(target), start
+    assert row['commits'] == ''.join(f'{n}:{t},' for n, t in ends)
+    assert decode_costs(row) == (drafting, verification, 0, sum(r[-1] for r in rounds))
+    assert (int(row['batch_calls']), int(row['batch_rows'])) == (len(batches), sum(batches))
+    physical = ''.join(f'{i}:{token},' for i, token in writes)
+    assert trace == (f'requests={"".join(requests)} writes={len(writes)} '
+                     f'restores={restores} physical={physical}')
+    return [r[1] for r in rounds]
+
+
+def adaptive_eos(exe):
+    # Synthetic EOS on the second or third live proposal. The 12-ID budget
+    # stays fixed so a shorter answer cannot explain a shorter request.
+    count = 0
+    for words, seed, draft in ((10, 3, (2,)), (10, 6, (2,)), (7, 6, (6040, 2)),
+                               (8, 6, (6040, 2)), (10, 6, (6040, 2))):
+        target = GREEDY[:words] + [2]
+        windows = WINDOWS.copy()
+        windows[seed - 1] = draft + (-1,) * (3 - len(draft))
+        # A one-tick change in the third trial crosses the backoff threshold
+        # only when the replay and correction are charged. Then restart cold.
+        costs = [(40, 40, ns, 40) for ns in (72, 73, 72)]
+        data = [str(len(target)), ' '.join(map(str, target))]
+        data.extend(' '.join(map(str, row)) for row in [*windows, *costs])
+        result = subprocess.run([exe, '--recursive-eos'], input='\n'.join(data) + '\n',
+                                capture_output=True, text=True, check=True,
+                                env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        assert result.stdout == (' '.join(map(str, target)) + '\n') * len(costs)
+        lines = result.stderr.splitlines()
+        assert len(lines) == 2 * len(costs)
+        start = 0
+        for i, rates in enumerate(costs):
+            row = dict(f.split('=', 1) for f in lines[2*i].split())
+            path = check_eos(row, lines[2*i+1], target, windows, rates, start)
+            assert path[:3] == [0, 1, 2]
+            if seed == 3:
+                assert path[3:] == [0, 0, 0, 0, 1]
+            else:
+                assert path[3] == 3
+                if words == 10 and len(draft) == 2:
+                    assert path[4:] == ([1] if rates[2] == 72 else [0, 0])
+            start = commit_stamps(row)[-1] + 100  # Separate continuation probe.
+            count += 1
+    print('PASS adaptive early EOS cases', count)
+
+
 def offline(exe):
     scripts = [[0, *tail] for tail in paths()]
     assert len(scripts) == 3760
@@ -421,3 +508,4 @@ def offline(exe):
 if __name__ == '__main__':
     offline(sys.argv[1])
     adaptive(sys.argv[1])
+    adaptive_eos(sys.argv[1])

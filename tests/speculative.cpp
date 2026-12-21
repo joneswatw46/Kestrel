@@ -993,9 +993,15 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
 
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
-void recursive_paths(bool adaptive) {
-    Ids ids(12);
+void recursive_paths(bool adaptive, bool early_eos) {
+    constexpr std::size_t budget = 12;
+    auto length = budget;
+    if (early_eos)
+        check(bool(std::cin >> length) && length > 1 && length <= budget, "bad EOS length");
+    Ids ids(length);
     for (int& id : ids) std::cin >> id;
+    if (early_eos)
+        check(std::find(ids.begin(), ids.end(), 2) == ids.end() - 1, "expected final EOS");
     std::array<std::array<int, 3>, 10> windows;
     for (auto& row : windows)
         for (int& id : row) std::cin >> id;
@@ -1023,6 +1029,7 @@ void recursive_paths(bool adaptive) {
         Ids cache;
         std::ostringstream physical;
         int consumed = 19;
+        std::ostringstream requests;
         std::size_t saved = 0, writes = 0, restores = 0;
         bool wrong = false;
         bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
@@ -1044,7 +1051,16 @@ void recursive_paths(bool adaptive) {
             if (adaptive) write_ns = costs.at(proposal++);
             const auto& window = windows.at(cache.size() - 1);
             check(n <= window.size(), "recursive depth");
-            return Ids(window.begin(), window.begin() + n);
+            Ids result(window.begin(), window.begin() + n);
+            if (early_eos) {
+                // Like LiveDraft, stop generating (and charging) at EOS.
+                // Record the request before clipping, independently of the controller.
+                const auto end = std::find(result.begin(), result.end(), 2);
+                if (end != result.end()) result.erase(end + 1, result.end());
+                requests << cache.size() << ':' << n << ':' << result.size() << ',';
+                StreamClock::current += std::chrono::nanoseconds(10 * result.size());
+            }
+            return result;
         };
         auto committed = [&] {
             // A trial includes discarded rows, replay and correction. Only
@@ -1055,10 +1071,11 @@ void recursive_paths(bool adaptive) {
                   std::equal(cache.begin(), cache.end(), ids.begin()), "recursive commit");
         };
         auto& controller = adaptive ? static_cast<kestrel::DepthController&>(cpu) : script;
-        bench::replay_policy<StreamClock>(model, controller, {}, "cpu", 3, ids.size(),
+        bench::replay_policy<StreamClock>(model, controller, {}, "cpu", 3, budget,
                                           2, consumed, std::nullopt, source, committed);
-        check((adaptive || script.index == script.depths.size()) && cache.size() == 11,
+        check((adaptive || script.index == script.depths.size()) && cache.size() + 1 == length,
               "recursive length");
+        if (early_eos) std::cerr << "requests=" << requests.str() << ' ';
         std::cerr << "writes=" << writes << " restores=" << restores
                   << " physical=" << physical.str() << '\n';
         check(model.ordinary() == ids.back() && cache == ids, "recursive continuation");
@@ -1138,8 +1155,10 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--recursive-paths" ||
-                      std::string_view(argv[1]) == "--recursive-cpu")) {
-        recursive_paths(std::string_view(argv[1]) == "--recursive-cpu");
+                      std::string_view(argv[1]) == "--recursive-cpu" ||
+                      std::string_view(argv[1]) == "--recursive-eos")) {
+        recursive_paths(std::string_view(argv[1]) != "--recursive-paths",
+                        std::string_view(argv[1]) == "--recursive-eos");
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||
