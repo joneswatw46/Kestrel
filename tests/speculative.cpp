@@ -1014,8 +1014,23 @@ void recursive_paths(bool adaptive, bool early_eos) {
         }
         void observe(kestrel::RoundCost) noexcept override { ++index; }
     } script;
-    while (std::cin >> std::ws && !std::cin.eof()) {
+    // A caller-side trace can be correct even if observe() never received
+    // the final cost. Capture the actual input without allocating in noexcept.
+    struct ObservedCpu : kestrel::DepthController {
         kestrel::CpuController cpu;
+        std::array<kestrel::RoundCost, budget> received{};
+        std::size_t count = 0;
+        std::size_t suggest(std::size_t limit) const noexcept override {
+            return cpu.suggest(limit);
+        }
+        void observe(kestrel::RoundCost cost) noexcept override {
+            if (count < received.size()) received[count] = cost;
+            ++count;
+            cpu.observe(cost);
+        }
+    };
+    while (std::cin >> std::ws && !std::cin.eof()) {
+        ObservedCpu cpu;
         std::array<int, 4> costs{};
         std::size_t proposal = 0;
         int write_ns = adaptive ? 100 : 1;
@@ -1075,7 +1090,16 @@ void recursive_paths(bool adaptive, bool early_eos) {
                                           2, consumed, std::nullopt, source, committed);
         check((adaptive || script.index == script.depths.size()) && cache.size() + 1 == length,
               "recursive length");
-        if (early_eos) std::cerr << "requests=" << requests.str() << ' ';
+        if (early_eos) {
+            check(cpu.count <= cpu.received.size(), "extra CPU observations");
+            std::cerr << "observed=";
+            for (std::size_t i = 0; i < cpu.count; ++i) {
+                const auto& cost = cpu.received[i];
+                std::cerr << cost.proposed << ':' << cost.accepted << ':' << cost.committed
+                          << ':' << cost.elapsed.count() << ',';
+            }
+            std::cerr << " requests=" << requests.str() << ' ';
+        }
         std::cerr << "writes=" << writes << " restores=" << restores
                   << " physical=" << physical.str() << '\n';
         check(model.ordinary() == ids.back() && cache == ids, "recursive continuation");

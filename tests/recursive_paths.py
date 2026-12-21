@@ -440,7 +440,8 @@ def check_eos(row, trace, target, windows, costs, start):
     assert decode_costs(row) == (drafting, verification, 0, sum(r[-1] for r in rounds))
     assert (int(row['batch_calls']), int(row['batch_rows'])) == (len(batches), sum(batches))
     physical = ''.join(f'{i}:{token},' for i, token in writes)
-    assert trace == (f'requests={"".join(requests)} writes={len(writes)} '
+    observed = ''.join(f'{p}:{a}:{c}:{ns},' for _, _, p, a, c, ns in rounds)
+    assert trace == (f'observed={observed} requests={"".join(requests)} writes={len(writes)} '
                      f'restores={restores} physical={physical}')
     return [r[1] for r in rounds]
 
