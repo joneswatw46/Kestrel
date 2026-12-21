@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T22:56:47+00:00",
-    "checked_revision": 1282,
+    "checked_at": "2026-12-21T23:12:01+00:00",
+    "checked_revision": 1292,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2060,6 +2060,26 @@
       "summary": "新增接受或補正 EOS 共 32 組。首驗漏計接受 EOS 後重播中止的第二次回退，誤拒 6 組。修正後兩建置各 82/82，缺一次回退 6/6 拒絕。原 50 組完全相同。保持 EVD-114 首敗和一般解碼。",
       "title": "接受 EOS 回退後中止與重試",
       "updated_revision": 1281
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1284,
+      "id": "EVD-145",
+      "method": "f868de3、55f0273，python3 -B tests/recursive_paths.py BUILD/kestrel-speculative-test。T37-0700-gzt9bl90 的 6c6fb23b、b50cf0f1、03cb43b1。固定提議與受控計時，EVD-114 未解除。",
+      "status": "unknown",
+      "summary": "兩次全收後逐次取消換提示。8 種草稿，兩答首 ID 不同、後 18 個相同。雙建置各 66/66 重置、82/82 重試。保留舊前 18 列只驗位移 token 漏 66/66，核首 ID 拒 66/66。注入舊一般解碼成本只有 20/66 改選深，首步前非零上限檢查攔下 66/66。",
+      "title": "中止後換等長同尾提示的快取來源和首輪成本",
+      "updated_revision": 1287
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1288,
+      "id": "EVD-146",
+      "method": "2013c9b，python3 -B tests/stream_delivery.py BUILD/kestrel-speculative-test。T37-0700-gzt9bl90 的 79725cc1、7e6d668e、9677f628、58dd6542。Release、ASan／UBSan 各 16/16，長答各 2,992，預設 14/14。T-48 同版完整前綴、390 列、十組換圖及配對仍待驗。",
+      "status": "unknown",
+      "summary": "保留原六組，補起點 0 與 1 固定深度 2 的雙向換圖，共 10 組。合成完整列寬主模型 590、草稿 196 列。合成標記拒絕 20 份舊追蹤及單列錯置主模型 160/160、草稿 102/102。",
+      "title": "兩步草稿同起點換圖與第二答單列故障",
+      "updated_revision": 1291
     }
   ],
   "findings": [],
@@ -14810,6 +14830,106 @@
       "operation": "activity.update",
       "revision": 1282,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T23:02:16+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1283,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T23:10:45+00:00",
+      "changed_ids": [
+        "EVD-145"
+      ],
+      "operation": "evidence.add",
+      "revision": 1284,
+      "summary": "新增 EVD-145 中止後換等長同尾提示的快取來源和首輪成本"
+    },
+    {
+      "at": "2026-12-21T23:10:45+00:00",
+      "changed_ids": [
+        "EVD-145",
+        "LINK-444",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1285,
+      "summary": "新增 produced_by：TASK-017 → EVD-145"
+    },
+    {
+      "at": "2026-12-21T23:10:46+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-145",
+        "LINK-445"
+      ],
+      "operation": "link.add",
+      "revision": 1286,
+      "summary": "新增 validates：AC-025 → EVD-145"
+    },
+    {
+      "at": "2026-12-21T23:10:46+00:00",
+      "changed_ids": [
+        "EVD-145"
+      ],
+      "operation": "evidence.status",
+      "revision": 1287,
+      "summary": "EVD-145：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T23:10:46+00:00",
+      "changed_ids": [
+        "EVD-146"
+      ],
+      "operation": "evidence.add",
+      "revision": 1288,
+      "summary": "新增 EVD-146 兩步草稿同起點換圖與第二答單列故障"
+    },
+    {
+      "at": "2026-12-21T23:10:47+00:00",
+      "changed_ids": [
+        "EVD-146",
+        "LINK-446",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1289,
+      "summary": "新增 produced_by：TASK-017 → EVD-146"
+    },
+    {
+      "at": "2026-12-21T23:10:47+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-146",
+        "LINK-447"
+      ],
+      "operation": "link.add",
+      "revision": 1290,
+      "summary": "新增 validates：AC-025 → EVD-146"
+    },
+    {
+      "at": "2026-12-21T23:10:47+00:00",
+      "changed_ids": [
+        "EVD-146"
+      ],
+      "operation": "evidence.status",
+      "revision": 1291,
+      "summary": "EVD-146：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T23:12:00+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1292,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -18799,6 +18919,42 @@
       "to": "EVD-144",
       "type": "validates",
       "updated_revision": 1280
+    },
+    {
+      "created_revision": 1285,
+      "from": "TASK-017",
+      "id": "LINK-444",
+      "label": "",
+      "to": "EVD-145",
+      "type": "produced_by",
+      "updated_revision": 1285
+    },
+    {
+      "created_revision": 1286,
+      "from": "AC-025",
+      "id": "LINK-445",
+      "label": "",
+      "to": "EVD-145",
+      "type": "validates",
+      "updated_revision": 1286
+    },
+    {
+      "created_revision": 1289,
+      "from": "TASK-017",
+      "id": "LINK-446",
+      "label": "",
+      "to": "EVD-146",
+      "type": "produced_by",
+      "updated_revision": 1289
+    },
+    {
+      "created_revision": 1290,
+      "from": "AC-025",
+      "id": "LINK-447",
+      "label": "",
+      "to": "EVD-146",
+      "type": "validates",
+      "updated_revision": 1290
     }
   ],
   "phase": "implementation_validation",
@@ -19038,7 +19194,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1282,
+  "revision": 1292,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -19050,9 +19206,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 f51a5db、e22d005，EVD-143/144。主機 82/82，重試有效長度和成本故障 160/160，接受 EOS 中止誤拒 6→0。維持 EVD-114 和一般解碼。T-48 同版重建、390 列、四分支、10 EOS／2 length switch、短答與串流配對待驗。續辦依 ~/Default-Workspace/task-closeout/README.md 記基線附收據。先核原串、PR #82 和 T-48 實際活動。無新裝置結果時接續同一 DraftHistory 跨答中止再重置，換提示且保持相同尾端 ID，核對快取來源標記、初始成本及首輪決策。",
-        "updated_at": "2026-12-21T22:56:47+00:00",
-        "updated_revision": 1282
+        "summary": "T-37 TASK-017 PR #82 2013c9b，EVD-145/146 主機取消換答 66/66，注入舊成本 20→66，換圖 10 組及 262 單列錯置。T-48 依同一版本重建，核 390 列完整前綴、四分支、10 換圖、10 EOS、2 length、短答與串流配對。EVD-114 首敗保留，預設一般解碼。續辦依 ~/Default-Workspace/task-closeout/README.md 記資源基線附收據。先核原串、PR 與實際活動。未有新實機結果時用同一重置面板改在拒絕進入冷卻後取消，辨別冷啟動和剩餘冷卻，核第一個可提議位置、成本與重試。",
+        "updated_at": "2026-12-21T23:12:00+00:00",
+        "updated_revision": 1292
       },
       {
         "actor": "T-47",
@@ -19595,6 +19751,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T22:56:47+00:00",
+  "updated_at": "2026-12-21T23:12:00+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
