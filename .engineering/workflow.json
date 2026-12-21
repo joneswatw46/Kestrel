@@ -285,11 +285,11 @@
       {
         "code": "acceptance",
         "id": "AC-025",
-        "message": "最新 Evidence 為 failed"
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T12:57:24+00:00",
-    "checked_revision": 953,
+    "checked_at": "2026-12-21T13:32:44+00:00",
+    "checked_revision": 961,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1482,6 +1482,16 @@
       "summary": "建置 0，CTest 10/10，118 份輸入與 25 份證據核實。一般解碼 30 列仍為 866b775f，三步起點 18 在兩次輸出對照失敗，測試 1，後六組跳過。保持一般解碼，需縮小逐列和多列的第一個分歧。",
       "title": "TASK-017 初次 GPU 多列的輸出分歧",
       "updated_revision": 952
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 958,
+      "id": "EVD-105",
+      "method": "c131c2a，SM120 basalt-1o1d46ox，tests/mtp_live.py、docs/results/t37-batch-policy.csv。七組 0，CTest 10/10，118 份輸入與 25 份證據核對，隔離交接相符。報告 SHA-256 9336dd40a6218d8c58df5f9b1eba958e3f91c7c669c011a36dcf1569a5a04ee7。",
+      "status": "not_run",
+      "summary": "EVD-104 的縮小實驗 basalt-q0v79dsx 找到位置 21 第一個 dense 殘差偏移 18432，逐列 activation 修復。兩列和三列試算通過，三步 3/2/1/0、19 處中止與重置共 394 列逐位，197/115/38 位置與雙槽回歸過。固定每筆四次三列，CPU 僅單列。9/9 一致，關閉、固定、CPU 中位 9.215、11.141、9.493 秒，維持一般解碼。全窗峰值 13734 MiB。分策略容量、長文、細項延遲仍待驗。",
+      "title": "TASK-017 主模型按層多列、拒絕回復及短序列三策略實測（AC-025 容量待驗）",
+      "updated_revision": 958
     }
   ],
   "findings": [],
@@ -10943,6 +10953,87 @@
       "operation": "activity.update",
       "revision": 953,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T13:00:07+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 954,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T13:06:10+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 955,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T13:16:02+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 956,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T13:27:51+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 957,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T13:32:43+00:00",
+      "changed_ids": [
+        "EVD-105"
+      ],
+      "operation": "evidence.add",
+      "revision": 958,
+      "summary": "新增 EVD-105 TASK-017 主模型按層多列、拒絕回復及短序列三策略實測（AC-025 容量待驗）"
+    },
+    {
+      "at": "2026-12-21T13:32:43+00:00",
+      "changed_ids": [
+        "EVD-105",
+        "LINK-315",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 959,
+      "summary": "新增 produced_by：TASK-017 → EVD-105"
+    },
+    {
+      "at": "2026-12-21T13:32:44+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-105",
+        "LINK-316"
+      ],
+      "operation": "link.add",
+      "revision": 960,
+      "summary": "新增 validates：AC-025 → EVD-105"
+    },
+    {
+      "at": "2026-12-21T13:32:44+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 961,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13771,6 +13862,24 @@
       "to": "EVD-104",
       "type": "validates",
       "updated_revision": 951
+    },
+    {
+      "created_revision": 959,
+      "from": "TASK-017",
+      "id": "LINK-315",
+      "label": "",
+      "to": "EVD-105",
+      "type": "produced_by",
+      "updated_revision": 959
+    },
+    {
+      "created_revision": 960,
+      "from": "AC-025",
+      "id": "LINK-316",
+      "label": "",
+      "to": "EVD-105",
+      "type": "validates",
+      "updated_revision": 960
     }
   ],
   "phase": "implementation_validation",
@@ -13942,7 +14051,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 953,
+  "revision": 961,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -13951,12 +14060,12 @@
         "created_revision": 929,
         "id": "ACT-020",
         "node_id": "TASK-017",
-        "stage": "rework",
+        "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "running",
-        "summary": "EVD-104：起點 18 兩次輸出核對失敗，基準 866b775f 正常。以 basalt-q0v79dsx 定位同一三步草稿在第二或第三列的首個分歧。",
-        "updated_at": "2026-12-21T12:57:24+00:00",
-        "updated_revision": 953
+        "state": "waiting",
+        "summary": "EVD-105 短序列兩列和三列驗證通過，但無啟用收益。維持一般解碼。下一段沿用相同輸入核對各策略顯存、RSS、回收與延遲，AC-025 仍待驗。",
+        "updated_at": "2026-12-21T13:32:44+00:00",
+        "updated_revision": 961
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14355,6 +14464,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T12:57:24+00:00",
+  "updated_at": "2026-12-21T13:32:44+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
