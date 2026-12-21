@@ -454,12 +454,9 @@ python3 -B tests/cpu_rounds.py build/release/kestrel-speculative-test --recorded
 ```sh
 PYTHONPATH=tests python3 -B - "$REPORT" <<'PY'
 import json, sys
-from commit_stream import check_pairs
-if not __debug__:
-    raise RuntimeError('assertions are required')
-with open(sys.argv[1]) as report:
-    panel = [json.loads(line[5:]) for line in report if line.startswith('PAIR ')]
-    print(json.dumps(check_pairs(panel), indent=2))
+from commit_stream import replay_pairs
+with open(sys.argv[1], encoding='utf-8', newline='\n') as report:
+    print(json.dumps(replay_pairs(report), indent=2))
 PY
 ```
 
@@ -502,6 +499,38 @@ Release、ASan／UBSan 各 16/16，固定及 CPU 長答各 2,992 組（`a55e6cc4
 封存整行及逐輪各六答，各有 60 次選深與回饋。兩組分別為 24,006 ns／60 和 28,263 ns／60，平均 400.10 和 471.05 ns。舊檔兩個非 CPU 策略的 24 答全部記零。將每答的值分別改為 1 ns 且保留總成本餘裕，`0d77319` 單答與整批各誤收 24 例，`932d8db` 兩輪各全拒，CPU 正常對照各過 12/12。這是接收端故障注入，未觀察到原始報告誤記。
 
 同輪收據 `969e1a7a`、`d33987fd`。重播前節切點及合讀 `2501bc78`，雙建置各 16/16、兩組長答各 2,992 筆 `f10f2839`。保留原實機驗收條件。
+
+### 從原始配對行核對報告
+
+`597089e` 起，上述重播要求 18 筆 `PAIR` 後恰有一筆 `PAIR_SUMMARY`，每筆以 LF 結束。讀入時逐層拒絕同名欄位，包含以 Unicode 跳脫表示的相同名稱。依原順序重算六組統計，逐項比對摘要及型別。允許 JSON 物件換序或改變空白。這只能驗證內部一致性。部分原始值即使改變也不會影響中位數，仍須先核對獨立收據的退出碼與報告 SHA-256。
+
+2026-12-22，取 `c6130ac7` 的 18 筆副本，固定與 CPU 的草稿、驗證成本各填入合成的兩答 [1, 2] ns。只用於重播測試，未補入實測表。原文件用一般 JSON 讀取，會保留最後一個同名欄位，且只重算摘要。以每次改動一項的方式測試。
+
+| 改動 | 舊流程誤收／總數 | 新流程誤收／總數 |
+|---|---:|---:|
+| 原始行重複鍵，含 18 個跳脫名稱 | 240/240 | 0/240 |
+| 摘要數值、型別或巢狀重複鍵 | 141/141 | 0/141 |
+| 順序、缺行、重複、截斷或缺少行尾 | 7/26 | 0/26 |
+| 錯誤輪次及缺成本的歷史面板 | 0/19 | 0/19 |
+
+原樣、增加空白與物件換序三例前後都通過。另以空摘要後再接正確摘要、非標準數字檢查，初版仍誤收，已補入固定回歸。
+
+### EOS 中止診斷的草稿與驗證計時
+
+`KESTREL_INTERRUPT_TRIALS` 在指定起點先捨棄一次試算，再逐次中止，最後才提交。即時草稿每次都要重算。舊版在中止測試後才記錄草稿累計值，導致前面幾次的草稿耗時同時計入驗證。`f8b58fc` 改在首個試算前取值，從整段驗證區間扣除這輪所有草稿耗時。診斷仍包含重試成本。一般配對不啟用中止注入。
+
+主機測試 `kestrel-speculative-test --eos-costs` 用可控時鐘，每次即時草稿 100 ns，每次主模型寫入 10 ns。各分支分別跑整行與逐輪。獨立計數包含捨棄的整批、每次中止的寫入前綴和最終提交。
+
+| 分支 | 中止點數 | 舊版每答多計 ns | 修正後每答多計 ns |
+|---|---:|---:|---:|
+| 補正 EOS | 5 | 600 | 0 |
+| 追加 EOS | 2 | 300 | 0 |
+| 首拒 | 4 | 500 | 0 |
+| 接受 EOS | 3 | 400 | 0 |
+
+未注入中止的八例前後都符合分項總和。兩版 16 答均輸出相同 ID，末端保留三個普通 ID，EOS 未寫入。這些是主機替身的合成時間，不能推算裝置效能。
+
+兩節收據 `T37-0430-_2i35yhj`。配對重播 `18c9c994`、`91b31785`，中止成本 `7da80904`、`dcab2aba`。固定回歸用 `ctest --test-dir build/release -R speculative-stream_delivery -V`。Release、ASan／UBSan 含 PNG 與載入皆 16/16，兩版建置各通過關閉及固定深度 2,992 組、CPU 2,992 組（`d71ee180`）。集中複測須重建含 `f8b58fc` 的執行檔，再跑 `mtp_eos.py` 和 `commit_stream.py --cpu-trace`。EVD-114 及原深度、完整前綴、重置與容量要求保留。
 
 ## 8. 原生驗收與啟用條件
 
