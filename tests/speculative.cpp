@@ -449,6 +449,61 @@ void replay_eos() {
     std::cout << "replay EOS accepted/corrected/bonus, stream+line, interruption+resume=ok\n";
 }
 
+// Replay the recorded one-step proposals at their original offsets. After
+// a mismatch the discarded branch has no reference logits. Poison it until
+// restore, and validate the cache separately from the printed answer.
+void recorded_boundaries(const Ids& draft, const Ids& ids) {
+    check(ids.size() == draft.size() + 1 && ids.back() == 2, "missing terminal EOS");
+    std::ostringstream output, log;
+    struct Redirect {
+        std::streambuf *out, *err;
+        ~Redirect() { std::cout.rdbuf(out); std::cerr.rdbuf(err); }
+    } redirect{std::cout.rdbuf(output.rdbuf()), std::cerr.rdbuf(log.rdbuf())};
+    for (std::size_t limit = 1; limit <= ids.size() + 2; ++limit) {
+        const auto budget = limit == ids.size() + 2 ? 1024 : limit;
+        const auto n = std::min(budget, ids.size());
+        std::ostringstream expected;
+        for (std::size_t i = 0; i < n; ++i) expected << ids[i] << (i+1 == n ? '\n' : ' ');
+        for (int depth : {0, 1, 2, 3}) {
+            for (bool stream : {false, true}) {
+                output.str({});
+                log.str({});
+                Ids cache;
+                std::size_t saved = 0;
+                int consumed = 19; // Already-prefilled image prompt.
+                bool wrong = false;
+                bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
+                    wrong |= token != ids.at(cache.size());
+                    cache.push_back(token);
+                    if (wrong) return -1;
+                    return cache.size() == ids.size() ? 777 : ids.at(cache.size());
+                }, [&] {
+                    check(!wrong, "saved a rejected branch");
+                    saved = cache.size();
+                }, [&] { cache.resize(saved); wrong = false; }};
+                model.batch = [&](auto tokens, auto emit) {
+                    for (int token : tokens) emit(model.consume(token));
+                };
+                auto committed = [&] {
+                    check(!model.active && !wrong && consumed == 19 + int(cache.size()) &&
+                          cache.size() < n && model.prediction == ids.at(cache.size()),
+                          "wrong committed boundary");
+                };
+                std::function<void()> flush;
+                if (stream) flush = committed;
+                kestrel::CpuController controller;
+                bench::replay_policy(model, controller, draft, depth ? "fixed" : "off",
+                                     depth, budget, 2, consumed, std::nullopt, {}, flush);
+                check(output.str() == expected.str(), "recorded answer");
+                committed();
+                check(cache.size() == n-1 && model.ordinary() == ids[n-1] &&
+                      cache.size() == n && std::equal(cache.begin(), cache.end(), ids.begin()),
+                      "wrong continuation after recorded answer");
+            }
+        }
+    }
+}
+
 // A recorded row can verify the next ID up to the first mismatch. No
 // measured target state exists for the suffix of a wrong proposal here.
 struct NanoReplay {
@@ -518,6 +573,8 @@ int main(int argc, char** argv) try {
         std::cin >> std::ws;
         check(std::cin.eof(), "extra panel data");
         nano_windows(draft, target);
+        recorded_boundaries(draft, target);
+        std::cout << "recorded budgets=1..373,1024 depths=0..3 line+stream continuation=ok\n";
         return 0;
     }
     check(argc == 1, "unexpected arguments");
@@ -533,6 +590,7 @@ int main(int argc, char** argv) try {
     answer_boundary();
     commit_stream();
     replay_eos();
+    recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2});
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
