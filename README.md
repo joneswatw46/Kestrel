@@ -14,7 +14,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 建議以 C++20 開發主機端核心、CUDA C++ 開發 GPU 核心，CMake 管理建置，Python 用於參考實作、離線檢查和測試。C ABI 留給需要跨語言接入的使用者。
 
 - [架構與技術選型](docs/architecture.md)
-- [跨模型推測解碼](docs/speculative.md)採單路可變長候選。共用 greedy 流程已用只有 KV 的替身驗證。Nano 即時草稿支援主模型兩列及三列 GPU 試算，已驗全收、部分接受、全拒及中止重試。RTX5000 單圖產生 12 個 ID，固定上限 3 和 CPU 自適應的端到端中位數分別比關閉慢 20.90% 和 3.02%，預設維持一般解碼。
+- [跨模型推測解碼](docs/speculative.md)採單路可變長候選。共用 greedy 流程已用只有 KV 的替身驗證。Nano 即時草稿支援主模型兩列及三列 GPU 試算，已驗全收、部分接受、全拒及中止重試。RTX5000 單圖產生 12 個 ID，[分段計時的同版對照](docs/speculative.md#主模型試算回退與重播各花多久)中固定上限 3 和 CPU 自適應的端到端中位數分別比關閉慢 19.85% 和 2.49%，預設維持一般解碼。
 - [啟動自動設定與單一 LoRA](docs/startup-lora.md)已在 SM120 的前五層驗證分塊短測、設定重用和合成 adapter 運算。整模流暢度與真實 LoRA 生成待驗。
 - [共享專家 FP8 數值驗證](docs/shared-cuda.md)涵蓋第 5 層兩個投影、動態尺度和殘差合併，另保留原 BF16 路徑。
 - [Attention FP8 投影驗證](docs/fp8-projection.md)以獨立查表和 FP64 累加核對第 5 層四個投影。
