@@ -586,12 +586,14 @@ void recursive_paths() {
     while (std::cin >> script.depths) {
         script.index = 0;
         Ids cache;
+        std::ostringstream physical;
         int consumed = 19;
         std::size_t saved = 0, writes = 0, restores = 0;
         bool wrong = false;
         bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
             StreamClock::current += std::chrono::nanoseconds(1);
             ++writes;
+            physical << cache.size() << ':' << token << ',';
             wrong |= token != ids.at(cache.size());
             cache.push_back(token);
             return wrong || cache.size() == ids.size() ? -1 : ids.at(cache.size());
@@ -616,8 +618,9 @@ void recursive_paths() {
         bench::replay_policy<StreamClock>(model, script, {}, "cpu", 3, ids.size(),
                                           2, consumed, std::nullopt, source, committed);
         check(script.index == script.depths.size() && cache.size() == 11, "recursive length");
+        std::cerr << "writes=" << writes << " restores=" << restores
+                  << " physical=" << physical.str() << '\n';
         check(model.ordinary() == ids.back() && cache == ids, "recursive continuation");
-        std::cerr << "writes=" << writes - 1 << " restores=" << restores << '\n';
     }
 }
 

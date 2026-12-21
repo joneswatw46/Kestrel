@@ -1,4 +1,6 @@
 """Check Nano's 12-ID stream against the ten recorded recursive windows."""
+import hashlib
+import io
 import os
 import subprocess
 import sys
@@ -14,6 +16,7 @@ WINDOWS = [
     (1419, 4784, 32909),
 ]
 LIMIT = len(GREEDY) - 1
+PROMPT = 19
 
 
 def step(pos, depth):
@@ -22,6 +25,40 @@ def step(pos, depth):
     while keep < depth and WINDOWS[pos - 1][keep] == GREEDY[pos + keep]:
         keep += 1
     return keep, min(LIMIT, pos + keep + 1)
+
+
+def histories(depths):
+    """Causal key for each physical write, including repeated and discarded rows."""
+    yield from range(PROMPT)
+    pos = 0
+    for depth in depths:
+        keep, end = step(pos, depth)
+        if keep < depth:
+            # A rejected trial is rewound in full. Even accepted inputs in it
+            # must be written again before the correction can be consumed.
+            for n in range(1, depth + 1):
+                yield tuple(GREEDY[:pos]) + WINDOWS[pos - 1][:n]
+        for n in range(pos + 1, end + 1):
+            yield tuple(GREEDY[:n])
+        pos = end
+    assert pos == LIMIT
+
+
+def check_rows(src, row_bytes, paths, reference, *, record=False):
+    """Read successive requests without assuming a fixed reset offset."""
+    sizes = []
+    for request, depths in enumerate(paths):
+        for i, key in enumerate(histories(depths)):
+            raw = src.read(row_bytes)
+            assert len(raw) == row_bytes, ('short trace', request, i, key)
+            digest = hashlib.sha256(raw).digest()
+            if record:
+                reference.setdefault(key, digest)
+            assert key in reference and reference[key] == digest, (
+                'trace mismatch', request, i, key, digest.hex())
+        sizes.append(i + 1)
+    assert not src.read(1), 'extra trace bytes'
+    return sizes
 
 
 def check_path(row, depths, rounds=None):
@@ -62,6 +99,50 @@ def paths(pos=1):
             yield [depth, *tail]
 
 
+def trace_faults(layouts):
+    # Use distinct bytes for different causal histories, including coincident
+    # last tokens. Only the fixed run and anchor 23 may supply reference rows.
+    fixed = [0, 3, 3, 3, 3, 1]
+    anchor = [0] * 6 + [3] + [0] * 4
+    reference = {}
+
+    def encode(depths):
+        return b''.join(hashlib.sha256(str(key).encode()).digest()[:4] for key in histories(depths))
+
+    for depths in (fixed, anchor):
+        check_rows(io.BytesIO(encode(depths)), 4, [depths], reference, record=True)
+    assert len(reference) == 40
+    # Both answers can have 32 rows while rejecting at different positions.
+    # Reusing the first answer after reset must fail at row 25 of answer two.
+    left = [0, 1, 1, 2, 0, 0, 0, 0]
+    right = [0, 1, 2, 2, 0, 0, 0, 0]
+    pair = [left, right]
+    data = encode(left) + encode(right)
+    assert check_rows(io.BytesIO(data), 4, pair, reference) == [32, 32]
+    try:
+        check_rows(io.BytesIO(encode(left) * 2), 4, pair, reference)
+    except AssertionError as error:
+        assert error.args[0][:3] == ('trace mismatch', 1, 25)
+    else:
+        raise AssertionError('missed stale trace after reset')
+    faults = 0
+    for depths in layouts:
+        pair = [depths, fixed]
+        data = bytearray(encode(depths) + encode(fixed))
+        sizes = check_rows(io.BytesIO(data), 4, pair, reference)
+        for i in range(sizes[0]):
+            data[4*i] ^= 1
+            try:
+                check_rows(io.BytesIO(data), 4, pair, reference)
+            except AssertionError as error:
+                assert error.args[0][:3] == ('trace mismatch', 0, i)
+                faults += 1
+            else:
+                raise AssertionError(('missed trace fault', depths, i))
+            data[4*i] ^= 1
+    return faults
+
+
 def offline(exe):
     scripts = [[0, *tail] for tail in paths()]
     assert len(scripts) == 3760
@@ -74,13 +155,20 @@ def offline(exe):
     lines = result.stderr.splitlines()
     assert len(lines) == len(scripts) * 2
     writes = restores = faults = 0
+    layouts = {}
     for i, depths in enumerate(scripts):
         row = dict(f.split('=', 1) for f in lines[2*i].split())
         assert row['policy'] == 'cpu' and 'commits' in row
         assert list(map(int, row['depths'].removesuffix(',').split(','))) == depths
         rounds = [tuple(map(int, r.split(':'))) for r in row['cpu_rounds'].removesuffix(',').split(',')]
         n, r = check_path(row, depths, rounds)
-        assert lines[2*i+1] == f'writes={n} restores={r}'
+        physical = []
+        for key in list(histories(depths))[PROMPT:]:
+            physical.append(f'{len(key)-1}:{key[-1]},')
+        assert len(physical) == n
+        layout = ''.join(physical)
+        assert lines[2*i+1] == f'writes={n} restores={r} physical={layout}'
+        layouts[layout] = depths
         writes += n
         restores += r
         for field in ('batch_calls', 'batch_rows'):
@@ -90,7 +178,9 @@ def offline(exe):
                 faults += 1
             else:
                 raise AssertionError((i, field))
+    assert len(layouts) == 84
     print('PASS recursive paths', len(scripts), 'rounds', sum(map(len, scripts)),
+          'physical layouts', len(layouts), 'trace faults', trace_faults(layouts.values()),
           'writes', writes, 'restores', restores, 'batch faults', faults)
 
 

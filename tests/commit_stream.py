@@ -1,6 +1,7 @@
 """Compare live policy line delivery with synchronized group delivery on SM120."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from PIL import Image
 
 from cpu_rounds import replay
 from mtp_recursive import COLORS, GREEDY
-from recursive_paths import check_path
+from recursive_paths import check_path, check_rows, histories
 from text_recovery import drain
 
 
@@ -22,6 +23,10 @@ TRACES = {
     'fixed': (39, '95518851c0ea090c902e6635efab8f6229e3f7a9153c10076225517602842c9b'),
     'cpu': (31, '5e071f52d490bda7f1b22cc121f628a6c66c1da066b639c4b4bad884f6f8e936'),
 }
+ROW_BYTES = 1024000 * 4
+# EVD-107, PASS batch anchor 23. The first 28 rows end at the last
+# discarded proposal, before restoring the prompt and six committed IDs.
+ANCHOR_23 = '61214268e7eae2b5665810ebdea3494d8ec364694a741d0c05f9a85cbea23f84'
 # Expected depths, accepted totals and cumulative ends from the EVD-107 panel.
 POLICIES = {
     'off': ([0] * 11, 0, [*range(1, 11), 12]),
@@ -30,7 +35,29 @@ POLICIES = {
 }
 
 
-def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False):
+def complete_reference(exe, checkpoint, prompt, env, trace, reference):
+    """Fill the one rejected window absent from the fixed-depth trace."""
+    path = trace.with_name('anchor-23')
+    env = dict(env, KESTREL_STEP_TRACE=str(path))
+    env.pop('KESTREL_CPU_TRACE', None)
+    env.pop('KESTREL_COMMIT_STREAM', None)
+    args = [exe, '--image-policy', '12', checkpoint, 'at=5', '3', 'live']
+    drain()
+    result = subprocess.run([*args, *prompt, 'reset', *prompt], env=env,
+                            check=True, capture_output=True)
+    drain()
+    assert result.stdout == (' '.join(map(str, GREEDY)) + '\n').encode() * 2
+    assert result.stderr.count(b'proposed=3 accepted=0 ') == 2
+    depths = [0] * 6 + [3] + [0] * 4
+    with path.open('rb') as src:
+        first = src.read(33 * ROW_BYTES)
+        assert len(first) == 33 * ROW_BYTES and src.read(len(first) + 1) == first, 'anchor reset'
+        digest = hashlib.sha256(memoryview(first)[:28 * ROW_BYTES]).hexdigest()
+        assert digest == ANCHOR_23, ('anchor 23', digest)
+        check_rows(io.BytesIO(first), ROW_BYTES, [depths], reference, record=True)
+
+
+def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False, reference=None):
     env = os.environ.copy()
     env.pop('KESTREL_CPU_TRACE', None)
     if cpu_trace:
@@ -84,6 +111,15 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False)
             paths.append(observed)
         except (AssertionError, KeyError, ValueError) as reason:
             raise AssertionError(dict(request=i, stream=stream, reports=rows)) from reason
+    if cpu_trace:
+        # A timing change may move the rollback point or the reset boundary.
+        # Check both physical histories before enforcing the original depths.
+        assert reference
+        with trace.open('rb') as src:
+            if any(key not in reference for depths in paths for key in histories(depths)):
+                complete_reference(exe, checkpoint, prompt, env, trace, reference)
+            sizes = check_rows(src, ROW_BYTES, paths, reference)
+        print('CPU_TRACE_CHECKED rows', sizes, flush=True)
     commits = []
     for i, (row, observed) in enumerate(zip(rows, paths)):
         depths, accepted, ends = POLICIES[policy]
@@ -108,11 +144,13 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False)
                 last = offset
     if trace:
         rows_per_answer, expected = TRACES['answer' if policy == 'off' else policy]
-        size = rows_per_answer * 1024000 * 4
+        size = rows_per_answer * ROW_BYTES
         with trace.open('rb') as src:
             raw = src.read(size)
             assert len(raw) == size and src.read() == raw
         assert hashlib.sha256(raw).hexdigest() == expected
+        if reference is not None and policy == 'fixed':
+            check_rows(io.BytesIO(raw), ROW_BYTES, [paths[0]], reference, record=True)
         print('PASS trace', policy, rows_per_answer, expected, flush=True)
     return dict(policy=policy, stream=stream, pid=child.pid, ppid=os.getpid(), start_ns=start,
                 elapsed_ns=elapsed, events=events, commits=commits,
@@ -125,9 +163,10 @@ def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
     Image.new('RGB', (28, 28), COLORS['A']).save(image)
     prompt = ['text:aab', 'png:' + str(image)]
     policies = list(POLICIES)
+    reference = {} if cpu_trace else None
     for policy in ['answer', *policies]:
         run(exe, checkpoint, prompt, policy, policy != 'answer', tmp / 'trace',
-            cpu_trace=cpu_trace and policy == 'cpu')
+            cpu_trace=cpu_trace and policy == 'cpu', reference=reference)
     for shift in range(3):
         for j, policy in enumerate(policies[shift:] + policies[:shift]):
             first = bool((shift + j) % 2)
@@ -142,7 +181,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('exe')
     parser.add_argument('checkpoint')
-    parser.add_argument('--cpu-trace', action='store_true')
+    parser.add_argument('--cpu-trace', action='store_true',
+                        help='verify CPU decisions and physical rows, replaying anchor 23 if needed')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         experiment(args.exe, args.checkpoint, Path(directory), cpu_trace=args.cpu_trace)
