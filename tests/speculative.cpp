@@ -1022,6 +1022,21 @@ struct TaggedDraft : bench::DraftHistory {
     }
 };
 
+// With one plain step left, both a fresh controller and one in cooldown
+// suggest zero before the seed and one afterwards. Probe copies at the
+// backoff and growth boundaries so an old ordinary cost is visible too.
+bool cold_controller(const kestrel::CpuController& cpu) {
+    if (cpu.suggest(3) != 0) return false;
+    auto probe = [&](int seed, int trial, std::size_t expected) {
+        auto copy = cpu;
+        copy.observe({0, 0, 1, std::chrono::nanoseconds(seed)});
+        if (copy.suggest(3) != 1) return false;
+        copy.observe({1, 1, 2, std::chrono::nanoseconds(2 * trial)});
+        return copy.suggest(3) == expected;
+    };
+    return probe(80, 80, 0) && probe(120, 114, 1);
+}
+
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
 void recursive_paths(std::string_view mode) {
@@ -1093,9 +1108,7 @@ void recursive_paths(std::string_view mode) {
             history.tokens.push_back(first);
             for (int i = 1; i < consumed; ++i) history.tokens.push_back(1000 + i);
             write_ns = seed_ns;
-            // The real first decision has limit zero, masking a controller
-            // that still knows the previous request's ordinary cost.
-            if (reset) check(cpu.suggest(3) == 0, "warm CPU before reset seed");
+            if (reset) check(cold_controller(cpu.cpu), "warm CPU before reset seed");
         }
         std::ostringstream requests;
         std::size_t saved = 0, writes = 0, restores = 0;
@@ -1144,6 +1157,7 @@ void recursive_paths(std::string_view mode) {
             // not reached the caller. Cancel here or after a plain step.
             if (cooldown) {
                 if (stop && cache.size() == stop) {
+                    check(!cold_controller(cpu.cpu), "missed controller reuse in cooldown");
                     std::cerr << "next=" << cpu.suggest(3) << ' ';
                     throw Cancelled{};
                 }
