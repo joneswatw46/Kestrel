@@ -23,4 +23,9 @@ void first_attention_inputs(const Views& weights, const float* features, int row
 // 0 and 1 and add WO to the original residual in features.
 void first_attention_output(const Views& weights, float* features, int patches,
                             float* planes, cudaStream_t stream);
+
+// Reuse the attention workspace for norm, gated product (3 planes) and
+// down projection. Update features with the second residual.
+void first_ffn(const Views& weights, float* features, int patches,
+               float* planes, cudaStream_t stream);
 } // namespace vision
