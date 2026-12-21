@@ -9,12 +9,8 @@ import subprocess
 import tempfile
 from time import monotonic_ns
 
-from PIL import Image
-
 from cpu_rounds import replay
-from mtp_recursive import COLORS, GREEDY
-from recursive_paths import check_path, check_rows, commit_stamps, histories
-from text_recovery import drain
+from recursive_paths import GREEDY, check_path, check_rows, commit_stamps, histories
 
 
 # EVD-109 includes the discarded target rows, not just the answer.
@@ -35,18 +31,55 @@ POLICIES = {
 }
 
 
+def check_delivery(policy, stream, rc, output, stderr):
+    """Require two complete answers and unambiguous, LF-terminated reports."""
+    line = (' '.join(map(str, GREEDY)) + '\n').encode()
+    expected = line * 2
+    if rc or output != expected:
+        # Count only the matching, delimited prefix. A final digit at EOF
+        # doesn't deliver an ID, even when it was the last expected digit.
+        offset = next((i for i, (x, y) in enumerate(zip(output, expected)) if x != y),
+                      min(len(output), len(expected)))
+        complete, pending = divmod(offset, len(line))
+        raise AssertionError(dict(policy=policy, stream=stream, rc=rc, matched_bytes=offset,
+                                  complete_lines=complete, pending_ids=line[:pending].count(b' '),
+                                  output=output, stderr=stderr))
+    rows = []
+    try:
+        for report in stderr.decode().splitlines(keepends=True):
+            if not report.startswith('policy='):
+                continue
+            assert report.endswith('\n'), 'unterminated policy report'
+            row = {}
+            for field in report.split():
+                key, value = field.split('=', 1)
+                assert key not in row and value, field
+                if key in ('depths', 'commits', 'cpu_rounds'):
+                    assert value.endswith(',') and ',,' not in value, field
+                row[key] = value
+            assert row['policy'] == policy and ('commits' in row) == stream
+            rows.append(row)
+        assert len(rows) == (0 if policy == 'answer' else 2), 'policy report count'
+    except (AssertionError, ValueError) as reason:
+        raise AssertionError(dict(policy=policy, stream=stream, rc=rc, reports_read=len(rows),
+                                  stderr=stderr)) from reason
+    return rows
+
+
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):
     """Fill the one rejected window absent from the fixed-depth trace."""
+    from text_recovery import drain
+
     path = trace.with_name('anchor-23')
     env = dict(env, KESTREL_STEP_TRACE=str(path))
     env.pop('KESTREL_CPU_TRACE', None)
     env.pop('KESTREL_COMMIT_STREAM', None)
     args = [exe, '--image-policy', '12', checkpoint, 'at=5', '3', 'live']
     drain()
-    result = subprocess.run([*args, *prompt, 'reset', *prompt], env=env,
-                            check=True, capture_output=True)
+    result = subprocess.run([*args, *prompt, 'reset', *prompt], env=env, capture_output=True)
     drain()
-    assert result.stdout == (' '.join(map(str, GREEDY)) + '\n').encode() * 2
+    rows = check_delivery('at=5', False, result.returncode, result.stdout, result.stderr)
+    assert all(row['proposed'] == '3' and row['accepted'] == '0' for row in rows)
     assert result.stderr.count(b'proposed=3 accepted=0 ') == 2
     depths = [0] * 6 + [3] + [0] * 4
     with path.open('rb') as src:
@@ -58,6 +91,8 @@ def complete_reference(exe, checkpoint, prompt, env, trace, reference):
 
 
 def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False, reference=None):
+    from text_recovery import drain
+
     env = os.environ.copy()
     env.pop('KESTREL_CPU_TRACE', None)
     if cpu_trace:
@@ -90,22 +125,19 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
             rc = child.wait()
             elapsed = monotonic_ns() - start
         err.seek(0)
-        log = err.read().decode()
+        log = err.read()
     drain()
-    assert rc == 0 and output == (' '.join(map(str, GREEDY)) + '\n').encode() * 2, (rc, output, log)
-    rows = [dict(field.split('=', 1) for field in line.split())
-            for line in log.splitlines() if line.startswith('policy=')]
+    rows = check_delivery(policy, stream, rc, output, log)
     if cpu_trace:
-        # Persist both inputs before the first assertion, even on failure.
+        # Persist both inputs before checking either CPU decision path.
         print('CPU_TRACE', json.dumps(rows), flush=True)
-    assert len(rows) == (0 if policy == 'answer' else 2), rows
     if not cpu_trace:
         assert all('cpu_rounds' not in row for row in rows)
     # Check both sides of reset before comparing either to the fixed panel.
     paths = []
     previous_stamp = start
     for i, row in enumerate(rows):
-        assert row['policy'] == policy and 'keeps' not in row
+        assert 'keeps' not in row
         try:
             observed = list(map(int, row['depths'].removesuffix(',').split(',')))
             check_path(row, observed, replay(row) if cpu_trace else None, previous_stamp)
@@ -131,7 +163,6 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         assert observed == depths, dict(request=i, stream=stream, expected=depths,
                                         observed=observed, reports=rows)
         assert (int(row['proposed']), int(row['accepted'])) == (sum(depths), accepted)
-        assert ('commits' in row) == stream
         if stream:
             # On this Linux build steady_clock and CLOCK_MONOTONIC share an
             # epoch. Reject samples that don't satisfy the causal bounds.
@@ -162,6 +193,9 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
 
 
 def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
+    from PIL import Image
+    from mtp_recursive import COLORS
+
     image = tmp / 'a.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(image)
     prompt = ['text:aab', 'png:' + str(image)]

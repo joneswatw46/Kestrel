@@ -98,7 +98,7 @@ if(BUILD_TESTING)
   target_include_directories(kestrel-speculative-test PRIVATE bench)
   target_link_libraries(kestrel-speculative-test PRIVATE kestrel)
   add_test(NAME speculative-greedy COMMAND kestrel-speculative-test)
-  foreach(panel IN ITEMS cpu_rounds recursive_paths)
+  foreach(panel IN ITEMS cpu_rounds recursive_paths stream_delivery)
     add_test(NAME speculative-${panel} COMMAND Python3::Interpreter -B
              ${CMAKE_CURRENT_SOURCE_DIR}/tests/${panel}.py $<TARGET_FILE:kestrel-speculative-test>)
   endforeach()
