@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T06:53:32+00:00",
-    "checked_revision": 770,
+    "checked_at": "2026-12-21T06:58:22+00:00",
+    "checked_revision": 775,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1209,6 +1209,16 @@
       "summary": "10 位置 148480 值與 FP32 參考相同，9 組非法輸入拒絕，回退 30 列逐位相同。三類 K/V 錯接各 10/10，漏歷史和跨圖各 8/10，兩張圖首列均漏。文字 A/B/A 24、無圖拒絕 6/6、CTest 9/9 通過。完整提示、草稿生成及拒絕待驗。",
       "title": "TASK-009 草稿短序列原生融合與因果 attention",
       "updated_revision": 767
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 772,
+      "id": "EVD-083",
+      "method": "SM120 basalt-08g6en7y 0/0。tests/mtp_attention.py，核對官方七檔、實機 manifest、五類證據與原維護交接。報告 SHA-256 13ec4b692b3ffbc6a14ffeb4bc95d76b399add6d53aa06e5753d01b3a6887898。",
+      "status": "not_run",
+      "summary": "46 列 683008 值與 FP32 參考相同，保留 0/13/14 列換圖重播 84 列逐位相同。多留 1 列後續 Q/K/V 仍一致，context 或 WO 各 8/8 超界。省略前 18 列，10/10 超界。原十列與重播、文字 24、無圖 6/6 和 CTest 9/9 通過。官方草稿等價、MoE、拒絕、跨槽待驗。",
+      "title": "TASK-009 兩圖草稿完整 KV 與換圖邊界",
+      "updated_revision": 772
     }
   ],
   "findings": [],
@@ -8849,6 +8859,57 @@
       "operation": "activity.update",
       "revision": 770,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:54:33+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 771,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:58:21+00:00",
+      "changed_ids": [
+        "EVD-083"
+      ],
+      "operation": "evidence.add",
+      "revision": 772,
+      "summary": "新增 EVD-083 TASK-009 兩圖草稿完整 KV 與換圖邊界"
+    },
+    {
+      "at": "2026-12-21T06:58:21+00:00",
+      "changed_ids": [
+        "EVD-083",
+        "LINK-251",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 773,
+      "summary": "新增 produced_by：TASK-009 → EVD-083"
+    },
+    {
+      "at": "2026-12-21T06:58:22+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-083",
+        "LINK-252"
+      ],
+      "operation": "link.add",
+      "revision": 774,
+      "summary": "新增 validates：AC-017 → EVD-083"
+    },
+    {
+      "at": "2026-12-21T06:58:22+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 775,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -11101,6 +11162,24 @@
       "to": "EVD-082",
       "type": "validates",
       "updated_revision": 769
+    },
+    {
+      "created_revision": 773,
+      "from": "TASK-009",
+      "id": "LINK-251",
+      "label": "",
+      "to": "EVD-083",
+      "type": "produced_by",
+      "updated_revision": 773
+    },
+    {
+      "created_revision": 774,
+      "from": "AC-017",
+      "id": "LINK-252",
+      "label": "",
+      "to": "EVD-083",
+      "type": "validates",
+      "updated_revision": 774
     }
   ],
   "phase": "implementation_validation",
@@ -11236,7 +11315,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 770,
+  "revision": 775,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11247,10 +11326,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "TASK-009 原生草稿 attention 10 列通過，下一段接完整提示的 18 列歷史，檢驗漏填前綴與跨圖殘留。",
-        "updated_at": "2026-12-21T06:53:32+00:00",
-        "updated_revision": 770
+        "state": "waiting",
+        "summary": "TASK-009 EVD-083 完整提示 46 位置已驗。下一段驗草稿 MoE 來源、attention 前後路由差異和主幹同形誤接。草稿生成、拒絕與跨槽待驗。",
+        "updated_at": "2026-12-21T06:58:22+00:00",
+        "updated_revision": 775
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11572,6 +11651,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T06:53:32+00:00",
+  "updated_at": "2026-12-21T06:58:22+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
