@@ -149,9 +149,9 @@
       "id": "AC-017",
       "oracle": "逐圖特徵及 logits 對照，測多輪續接、換圖、跨槽隔離、草稿拒絕與重播",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "投影與圖文 prefill",
-      "updated_revision": 203
+      "updated_revision": 925
     },
     {
       "created_revision": 154,
@@ -239,11 +239,6 @@
     "blockers": [
       {
         "code": "task",
-        "id": "TASK-009",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
         "id": "TASK-010",
         "message": "Task 尚未 verified"
       },
@@ -293,8 +288,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T10:55:25+00:00",
-    "checked_revision": 912,
+    "checked_at": "2026-12-21T11:33:44+00:00",
+    "checked_revision": 927,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1427,6 +1422,26 @@
       "summary": "兩圖相同 ID。取消槽 0、1 各 69 列與單槽逐位相符。10 組非法輸入在輸出前拒絕。原 24 個三步位置及 46 列單步草稿回歸通過。只驗批次間的取消，主幹試算中止仍待驗。",
       "title": "TASK-009 兩槽交錯草稿取消後續算與重用",
       "updated_revision": 911
+    },
+    {
+      "artifact": "~/Library/Logs/task-closeout/T37-1900-bwpdy5y6-evidence/restore-before.log",
+      "created_revision": 914,
+      "id": "EVD-099",
+      "method": "主機 clang++ C++20，原封存 rollback-replay、rollback-control 及新增 restore-failure。反例 0dd1d71f、d15ea3fd，控制 88baba1f。未對 CUDA 注入故障。",
+      "status": "failed",
+      "summary": "a44593e 於起點 21 未提交及完成第 1–6 次寫入後中止，7/7 留下 1–3 列。明確還原後 7/7 可重試。強制還原失敗，普通步與再次試算仍額外寫 4 列、多保存 1 次。",
+      "title": "TASK-009 未提交、拋錯及還原失敗後續寫的主機反例",
+      "updated_revision": 917
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 921,
+      "id": "EVD-100",
+      "method": "b329688，SM120 basalt-774sj9v2，tests/mtp_recursive.py --swap-fp8 及原 6 組回歸，官方 7 檔、117 輸入、24 證據與交接相符，0/0、CTest 10/10。報告 SHA-256 3035053596aa19e7627d009c75f691992ab55bcccc898d936abdbbaf4d2cba4b。舊窗口逐檔重新驗大小與 SHA-256，核對收據、五類證據及原實測判定。",
+      "status": "passed",
+      "summary": "AC-017 核對 EVD-063、071、074、077、079、087、088、092、097、098 共 11 窗口 248 份檔案，含單雙圖 40/112、三輪 200、實際首答及續輪 439、同長換圖 182 位置。修正 EVD-099，主機 7 次重試、3 種還原失敗及純 KV 48 例過。主模型接受 3/2/1/0，4 次整批丟棄、19 個逐列中止點，重試和重置 394 列逐位相符。獨立驗算 111、115 及文字 38 位置原門檻全過，雙槽各 69 列逐位、3 次取消重載。即時整合及效能屬 AC-025。",
+      "title": "TASK-009 圖文投影、換圖與續輪、跨槽取消、遞迴草稿及主模型試算中止回退",
+      "updated_revision": 924
     }
   ],
   "findings": [],
@@ -10481,6 +10496,152 @@
       "operation": "activity.update",
       "revision": 912,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T11:01:36+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 913,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T11:07:15+00:00",
+      "changed_ids": [
+        "EVD-099"
+      ],
+      "operation": "evidence.add",
+      "revision": 914,
+      "summary": "新增 EVD-099 TASK-009 未提交、拋錯及還原失敗後續寫的主機反例"
+    },
+    {
+      "at": "2026-12-21T11:07:15+00:00",
+      "changed_ids": [
+        "EVD-099",
+        "LINK-303",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 915,
+      "summary": "新增 produced_by：TASK-009 → EVD-099"
+    },
+    {
+      "at": "2026-12-21T11:07:16+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-099",
+        "LINK-304"
+      ],
+      "operation": "link.add",
+      "revision": 916,
+      "summary": "新增 validates：AC-017 → EVD-099"
+    },
+    {
+      "at": "2026-12-21T11:07:16+00:00",
+      "changed_ids": [
+        "EVD-099"
+      ],
+      "operation": "evidence.status",
+      "revision": 917,
+      "summary": "EVD-099：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T11:09:47+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 918,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T11:33:33+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.stop",
+      "revision": 919,
+      "summary": "停止 ACT-019（completed）：完成主模型試算中止、原四組與回歸，轉驗收。"
+    },
+    {
+      "at": "2026-12-21T11:33:34+00:00",
+      "changed_ids": [
+        "TASK-009"
+      ],
+      "operation": "task.status",
+      "revision": 920,
+      "summary": "TASK-009：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-21T11:33:34+00:00",
+      "changed_ids": [
+        "EVD-100"
+      ],
+      "operation": "evidence.add",
+      "revision": 921,
+      "summary": "新增 EVD-100 TASK-009 圖文投影、換圖與續輪、跨槽取消、遞迴草稿及主模型試算中止回退"
+    },
+    {
+      "at": "2026-12-21T11:33:34+00:00",
+      "changed_ids": [
+        "EVD-100",
+        "LINK-305",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 922,
+      "summary": "新增 produced_by：TASK-009 → EVD-100"
+    },
+    {
+      "at": "2026-12-21T11:33:34+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-100",
+        "LINK-306"
+      ],
+      "operation": "link.add",
+      "revision": 923,
+      "summary": "新增 validates：AC-017 → EVD-100"
+    },
+    {
+      "at": "2026-12-21T11:33:35+00:00",
+      "changed_ids": [
+        "EVD-100"
+      ],
+      "operation": "evidence.status",
+      "revision": 924,
+      "summary": "EVD-100：not_run → passed"
+    },
+    {
+      "at": "2026-12-21T11:33:43+00:00",
+      "changed_ids": [
+        "AC-017"
+      ],
+      "operation": "acceptance.status",
+      "revision": 925,
+      "summary": "AC-017：ready → passed"
+    },
+    {
+      "at": "2026-12-21T11:33:43+00:00",
+      "changed_ids": [
+        "TASK-009"
+      ],
+      "operation": "task.status",
+      "revision": 926,
+      "summary": "TASK-009：implemented → verified"
+    },
+    {
+      "at": "2026-12-21T11:33:44+00:00",
+      "changed_ids": [
+        "TASK-017"
+      ],
+      "operation": "task.status",
+      "revision": 927,
+      "summary": "TASK-017：planned → ready"
     }
   ],
   "links": [
@@ -13201,6 +13362,42 @@
       "to": "EVD-098",
       "type": "validates",
       "updated_revision": 910
+    },
+    {
+      "created_revision": 915,
+      "from": "TASK-009",
+      "id": "LINK-303",
+      "label": "",
+      "to": "EVD-099",
+      "type": "produced_by",
+      "updated_revision": 915
+    },
+    {
+      "created_revision": 916,
+      "from": "AC-017",
+      "id": "LINK-304",
+      "label": "",
+      "to": "EVD-099",
+      "type": "validates",
+      "updated_revision": 916
+    },
+    {
+      "created_revision": 922,
+      "from": "TASK-009",
+      "id": "LINK-305",
+      "label": "",
+      "to": "EVD-100",
+      "type": "produced_by",
+      "updated_revision": 922
+    },
+    {
+      "created_revision": 923,
+      "from": "AC-017",
+      "id": "LINK-306",
+      "label": "",
+      "to": "EVD-100",
+      "type": "validates",
+      "updated_revision": 923
     }
   ],
   "phase": "implementation_validation",
@@ -13372,24 +13569,11 @@
       "updated_revision": 857
     }
   ],
-  "revision": 912,
+  "revision": 927,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [
-      {
-        "actor": "",
-        "created_revision": 656,
-        "id": "ACT-019",
-        "node_id": "TASK-009",
-        "stage": "implementation",
-        "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "waiting",
-        "summary": "EVD-098 兩槽草稿批次間取消 138 列逐位相符。續查 ReplayTarget::stage 試算發生例外和未提交退出時能否恢復原狀，重驗拒絕重播與原前綴，維持一般解碼。",
-        "updated_at": "2026-12-21T10:55:25+00:00",
-        "updated_revision": 912
-      }
-    ],
-    "primary_activity_id": "ACT-019"
+    "activities": [],
+    "primary_activity_id": null
   },
   "schema_version": 1,
   "specs": [
@@ -13651,9 +13835,9 @@
       "impact": [
         "CUDA 投影、序列組裝、文字執行器"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "投影與圖文 prefill",
-      "updated_revision": 655,
+      "updated_revision": 926,
       "validation_intent": [
         "逐圖特徵及 logits 對照，測多輪續接、換圖、跨槽隔離、草稿拒絕與重播"
       ]
@@ -13763,9 +13947,9 @@
       "impact": [
         "SM120、KV 與混合狀態、啟動設定"
       ],
-      "status": "planned",
+      "status": "ready",
       "title": "原生 Nano 遞迴草稿和批次實測",
-      "updated_revision": 806,
+      "updated_revision": 927,
       "validation_intent": [
         "保留 TASK-009 全前綴及原測，AC-025 使用獨立分支、取消、重置與相同條件效能驗證"
       ]
@@ -13785,6 +13969,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T10:55:25+00:00",
+  "updated_at": "2026-12-21T11:33:44+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
