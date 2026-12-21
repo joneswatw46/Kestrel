@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T18:41:12+00:00",
-    "checked_revision": 1140,
+    "checked_at": "2026-12-21T18:57:37+00:00",
+    "checked_revision": 1147,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1800,6 +1800,16 @@
       "summary": "1,296 組受控成本驅動 C++ 控制器，11,232 輪共 10 種序列、7 種寫入順序、1,128 次回退。兩種須補起點 23。舊檢查漏掉草稿 1,095 ns 超過整段 1,094 ns 等五例。擴展 6,480 例全拒，100 對合成寫入中 99 對偏離原深度仍失敗。保留 EVD-114 failed，未驗 SM120 長答、重置、實際計時及配對，不改預設。",
       "title": "T-37 自適應遞迴短答與計時一致性，裝置待驗",
       "updated_revision": 1139
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1143,
+      "id": "EVD-119",
+      "method": "d82325d、a8ff2b8，tests/cpu_rounds.py --recorded、tests/speculative.cpp。T37-0245-fadv4to9，EVD-087 f5e64124，長答 d5eb55bb、冷卻 cb6bec71、跨答 fa34785b／696d67de、雙建置 1d42e88a。",
+      "status": "unknown",
+      "summary": "錄製長答 CPU 2992 組、424072 輪、61972 次回復。94 ns 接受 EOS 需三列 282 ns，少算寫入或回復四例全拒。48 對故意留用控制器，首步改變後檢出 36→48。Release 及 ASan／UBSan 各 15/15，原 2992 組通過。保留 EVD-114 failed，未驗 SM120 即時串流、390 列、取消、容量及配對，不啟用。",
+      "title": "T-37 長答 CPU 選深、終止回復成本與跨答故障注入，裝置待驗",
+      "updated_revision": 1146
     }
   ],
   "findings": [],
@@ -13130,6 +13140,76 @@
       "operation": "activity.update",
       "revision": 1140,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T18:46:56+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1141,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T18:52:23+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1142,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T18:57:35+00:00",
+      "changed_ids": [
+        "EVD-119"
+      ],
+      "operation": "evidence.add",
+      "revision": 1143,
+      "summary": "新增 EVD-119 T-37 長答 CPU 選深、終止回復成本與跨答故障注入，裝置待驗"
+    },
+    {
+      "at": "2026-12-21T18:57:36+00:00",
+      "changed_ids": [
+        "EVD-119",
+        "LINK-392",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1144,
+      "summary": "新增 produced_by：TASK-017 → EVD-119"
+    },
+    {
+      "at": "2026-12-21T18:57:36+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-119",
+        "LINK-393"
+      ],
+      "operation": "link.add",
+      "revision": 1145,
+      "summary": "新增 validates：AC-025 → EVD-119"
+    },
+    {
+      "at": "2026-12-21T18:57:36+00:00",
+      "changed_ids": [
+        "EVD-119"
+      ],
+      "operation": "evidence.status",
+      "revision": 1146,
+      "summary": "EVD-119：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T18:57:37+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1147,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -16651,6 +16731,24 @@
       "to": "EVD-118",
       "type": "validates",
       "updated_revision": 1138
+    },
+    {
+      "created_revision": 1144,
+      "from": "TASK-017",
+      "id": "LINK-392",
+      "label": "",
+      "to": "EVD-119",
+      "type": "produced_by",
+      "updated_revision": 1144
+    },
+    {
+      "created_revision": 1145,
+      "from": "AC-025",
+      "id": "LINK-393",
+      "label": "",
+      "to": "EVD-119",
+      "type": "validates",
+      "updated_revision": 1145
     }
   ],
   "phase": "implementation_validation",
@@ -16890,7 +16988,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1140,
+  "revision": 1147,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -16902,9 +17000,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 70a4ed0 離線計時核對已驗。T-48 統排重建、長答 390 列、四類中止、串流兩答與按需起點 23、同版配對。保留 EVD-114 failed、115–118 unknown，預設一般解碼。",
-        "updated_at": "2026-12-21T18:41:11+00:00",
-        "updated_revision": 1140
+        "summary": "T-37 a8ff2b8 長答 CPU 重播、冷卻與跨答檢查已驗。SM120 由 T-48 統排重建、390 列、四類中止、串流重置與配對。一般解碼不變。下一輪若仍無實機，接續檢查長答實體寫入順序與中止重播。",
+        "updated_at": "2026-12-21T18:57:37+00:00",
+        "updated_revision": 1147
       },
       {
         "actor": "T-47",
@@ -17447,6 +17545,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T18:41:11+00:00",
+  "updated_at": "2026-12-21T18:57:37+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
