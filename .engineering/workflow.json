@@ -397,7 +397,7 @@
       {
         "code": "acceptance",
         "id": "AC-025",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 failed"
       },
       {
         "code": "acceptance",
@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T15:52:17+00:00",
-    "checked_revision": 1110,
+    "checked_at": "2026-12-21T17:40:59+00:00",
+    "checked_revision": 1116,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1750,6 +1750,16 @@
       "summary": "修正前可重現 EOS consumed as a KV row。修正後接受、補正、追加在整行與串流六例，四個輸出只消耗三列，續算 EOS 一次，24 次中斷回復。尚缺 SM120 完整前綴、品質、長序列、容量與效能證據，維持一般解碼。",
       "title": "Nano EOS 末列離線重現及修復，長答實機仍待驗",
       "updated_revision": 1106
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1112,
+      "id": "EVD-114",
+      "method": "SM120 Nano 8b1fcd46，3d1b9c3 與 33eb81f。hp9mnhqr、_e3lk_cs、i91b25v6 均 0/1。比對 EVD-087 原報告與三版重播，核算 146da3aa。6f9426a 的 Release、ASan/UBSan 各 13/13，合成反例 78 及串流失配 4 例均攔下。",
+      "status": "failed",
+      "summary": "五模式長答 10/10 相同。CPU 深度首敗後重測 18/18，初次差異無逐輪證據。94c36b2 兩次誤用精度修正前摘要。102236160 分數相對歷史 CPU 參考上限 <5.970e-6，390 列第一名相同，不能替代路由、重置、四種 EOS 中止與配對實測。保留一般解碼。",
+      "title": "T-48 長答版本對照及串流首敗，現版獨立重算待驗",
+      "updated_revision": 1115
     }
   ],
   "findings": [],
@@ -12780,6 +12790,66 @@
       "operation": "activity.update",
       "revision": 1110,
       "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-21T17:32:11+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1111,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T17:40:43+00:00",
+      "changed_ids": [
+        "EVD-114"
+      ],
+      "operation": "evidence.add",
+      "revision": 1112,
+      "summary": "新增 EVD-114 T-48 長答版本對照及串流首敗，現版獨立重算待驗"
+    },
+    {
+      "at": "2026-12-21T17:40:44+00:00",
+      "changed_ids": [
+        "EVD-114",
+        "LINK-382",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1113,
+      "summary": "新增 produced_by：TASK-017 → EVD-114"
+    },
+    {
+      "at": "2026-12-21T17:40:45+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-114",
+        "LINK-383"
+      ],
+      "operation": "link.add",
+      "revision": 1114,
+      "summary": "新增 validates：AC-025 → EVD-114"
+    },
+    {
+      "at": "2026-12-21T17:40:50+00:00",
+      "changed_ids": [
+        "EVD-114"
+      ],
+      "operation": "evidence.status",
+      "revision": 1115,
+      "summary": "EVD-114：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T17:40:59+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1116,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -16211,6 +16281,24 @@
       "to": "EVD-113",
       "type": "validates",
       "updated_revision": 1108
+    },
+    {
+      "created_revision": 1113,
+      "from": "TASK-017",
+      "id": "LINK-382",
+      "label": "",
+      "to": "EVD-114",
+      "type": "produced_by",
+      "updated_revision": 1113
+    },
+    {
+      "created_revision": 1114,
+      "from": "AC-025",
+      "id": "LINK-383",
+      "label": "",
+      "to": "EVD-114",
+      "type": "validates",
+      "updated_revision": 1114
     }
   ],
   "phase": "implementation_validation",
@@ -16450,7 +16538,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1110,
+  "revision": 1116,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -16459,12 +16547,12 @@
         "created_revision": 929,
         "id": "ACT-020",
         "node_id": "TASK-017",
-        "stage": "implementation",
+        "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "E 線 48e4bf3 已納入 eec3918，EVD-113 僅離線。待 RTX5000 管理員統測 EOS、長答、取消與重置，避免 T-37 重工，不更改預設解碼。",
-        "updated_at": "2026-12-21T15:52:16+00:00",
-        "updated_revision": 1109
+        "summary": "T-37 6f9426a 已驗離線。T-48 沿原集中入口複測 390 列現版草稿、重置、EOS 中止與串流深度，待實機回執。無合併或啟用結論。",
+        "updated_at": "2026-12-21T17:40:59+00:00",
+        "updated_revision": 1116
       },
       {
         "actor": "T-47",
@@ -17007,6 +17095,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T15:52:17+00:00",
+  "updated_at": "2026-12-21T17:40:59+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
