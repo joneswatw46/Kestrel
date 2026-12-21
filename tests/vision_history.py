@@ -1,6 +1,8 @@
 """CPU controls for v15 image history. Assistant replies here are supplied text."""
 import argparse
+import base64
 import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -76,6 +78,34 @@ def audit(root):
         assert first_change == changed
         print('same_ids', len(ids), 'images', old, new, 'first_changed_image_at', slots[changed])
     print('PASS v15 histories=6 continuations=12 changed_images=3')
+
+    # basalt-kydjsghi: the first turn predicted 34. The last turn emitted
+    # 34 1073. Neither fixed-length sample proves an assistant turn ended.
+    spec = json.loads((root / 'tekken.json').read_bytes())
+    offset = spec['config']['default_num_special_tokens']
+    special = {x['rank']: x['token_str'] for x in spec['special_tokens']}
+    assert 34 in special and 34 != tokenizer.eos_id and offset == 1000
+
+    def render(token):
+        if token < offset:
+            return special[token]
+        return base64.b64decode(spec['vocab'][token-offset]['token_bytes']).decode('utf-8')
+
+    for sample in ([1097, 1419], [34], [34, 1073]):
+        text = ''.join(map(render, sample))
+        literal = tokenizer.encode(text, bos=False, eos=False)
+        actual, pictures = encode([user('A', 'aab'), AssistantMessage(content=text), user('B', '你好')])
+        suffix = [tokenizer.eos_id, 3, 10, 13, 93159, 4]
+        assert pictures == images and actual == first + literal + suffix
+        raw = first + sample + suffix
+        slots = [i for i, token in enumerate(actual) if token == 10]
+        raw_slots = [i for i, token in enumerate(raw) if token == 10]
+        print('reply', sample, 'literal_ids', literal, 'slots', slots, 'raw_slots', raw_slots)
+        if sample[0] == 34:
+            assert actual[len(first)] != 34 and slots[1] > raw_slots[1]
+        else:
+            assert actual == raw and slots == raw_slots == [14, 23]
+    print('PASS literal reply control', special[34], 'ordinary=1 special=2')
     return histories
 
 

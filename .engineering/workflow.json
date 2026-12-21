@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T04:09:34+00:00",
-    "checked_revision": 731,
+    "checked_at": "2026-12-21T04:13:00+00:00",
+    "checked_revision": 735,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1129,6 +1129,16 @@
       "summary": "六組 200 位置 72 階段、52,428,800 logits 最大差 9.77831711e-7、第一名及重置通過。33 個相同 ID 換圖仍在 14/23/14 分歧，末端差達 2.4309096。既有 112、40、雙槽取消、文字 38/24/96、CTest 9/9 通過。完整首答回填、跨輪 KV 與 MTP 未驗。",
       "title": "TASK-009 原生指定回覆三輪歷史及換圖反例",
       "updated_revision": 728
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 732,
+      "id": "EVD-075",
+      "method": "RTX5000 主機 CPU basalt-st1j4vkb 0/0，tests/vision_history.py，以官方 v15 及 basalt-kydjsghi 的固定長度生成 ID 核對。3 份輸入與五類證據及交接核實。",
+      "status": "not_run",
+      "summary": "一般文字 aab 次圖位置維持 23。首輪控制 ID 34 轉純文字再編碼後，次圖從 22 移至 25。34 1073 從 23 移至 26。不能把固定長度截斷直接視為回答。僅驗編碼，完整生成、回填、跨輪 KV 及 MTP 未驗。",
+      "title": "TASK-009 首個生成控制符與純文字回填的次圖位移",
+      "updated_revision": 732
     }
   ],
   "findings": [],
@@ -8372,6 +8382,47 @@
       "operation": "activity.update",
       "revision": 731,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T04:12:49+00:00",
+      "changed_ids": [
+        "EVD-075"
+      ],
+      "operation": "evidence.add",
+      "revision": 732,
+      "summary": "新增 EVD-075 TASK-009 首個生成控制符與純文字回填的次圖位移"
+    },
+    {
+      "at": "2026-12-21T04:12:49+00:00",
+      "changed_ids": [
+        "EVD-075",
+        "LINK-235",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 733,
+      "summary": "新增 produced_by：TASK-009 → EVD-075"
+    },
+    {
+      "at": "2026-12-21T04:12:49+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-075",
+        "LINK-236"
+      ],
+      "operation": "link.add",
+      "revision": 734,
+      "summary": "新增 validates：AC-017 → EVD-075"
+    },
+    {
+      "at": "2026-12-21T04:13:00+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 735,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -10480,6 +10531,24 @@
       "to": "EVD-074",
       "type": "validates",
       "updated_revision": 730
+    },
+    {
+      "created_revision": 733,
+      "from": "TASK-009",
+      "id": "LINK-235",
+      "label": "",
+      "to": "EVD-075",
+      "type": "produced_by",
+      "updated_revision": 733
+    },
+    {
+      "created_revision": 734,
+      "from": "AC-017",
+      "id": "LINK-236",
+      "label": "",
+      "to": "EVD-075",
+      "type": "validates",
+      "updated_revision": 734
     }
   ],
   "phase": "implementation_validation",
@@ -10615,7 +10684,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 731,
+  "revision": 735,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -10626,10 +10695,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "TASK-009 EVD-074，原生三輪指定回覆 200 位置與所有既有回歸通過，收據 basalt-kydjsghi 已核實。續查實際生成 ID 34 直接轉文字回填時的模板與位置差異。",
-        "updated_at": "2026-12-21T04:09:34+00:00",
-        "updated_revision": 731
+        "state": "waiting",
+        "summary": "TASK-009 EVD-074/075。台北 12:15 接續實際首答結束邊界。ID 34 為 [THINK]，純文字回填造成次圖延後三格。先核對官方控制符、EOS、正文及可回填內容，再驗完整回放與 KV。新生成序列仍需逐位輸入、72 階段、全詞表、第一名及重置。MTP 待驗。",
+        "updated_at": "2026-12-21T04:13:00+00:00",
+        "updated_revision": 735
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -10951,6 +11020,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T04:09:34+00:00",
+  "updated_at": "2026-12-21T04:13:00+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
