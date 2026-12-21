@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T03:12:19+00:00",
-    "checked_revision": 721,
+    "checked_at": "2026-12-21T04:09:34+00:00",
+    "checked_revision": 731,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1119,6 +1119,16 @@
       "summary": "色卡 A/B 相同 ID 下最終投影差 3062/3072 值，但反轉四格兩者都差 0，單像素圖差 2967。保留兩類對照。此為 CPU 投影，新歷史未跑 SM120 72 階段、全詞表、重置或 MTP。",
       "title": "TASK-009 多輪等長換圖與空間錯排的獨立反例",
       "updated_revision": 718
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 728,
+      "id": "EVD-074",
+      "method": "RTX5000 SM120 basalt-kydjsghi 0/0。tests/vision_turns.py 對照官方 v15 及獨立 CPU。核對 104 份輸入、配方、五類證據及交接。",
+      "status": "not_run",
+      "summary": "六組 200 位置 72 階段、52,428,800 logits 最大差 9.77831711e-7、第一名及重置通過。33 個相同 ID 換圖仍在 14/23/14 分歧，末端差達 2.4309096。既有 112、40、雙槽取消、文字 38/24/96、CTest 9/9 通過。完整首答回填、跨輪 KV 與 MTP 未驗。",
+      "title": "TASK-009 原生指定回覆三輪歷史及換圖反例",
+      "updated_revision": 728
     }
   ],
   "findings": [],
@@ -8261,6 +8271,107 @@
       "operation": "activity.update",
       "revision": 721,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:16:34+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 722,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:20:44+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 723,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:31:57+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 724,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:42:19+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 725,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T03:53:18+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 726,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T04:03:41+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 727,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T04:09:33+00:00",
+      "changed_ids": [
+        "EVD-074"
+      ],
+      "operation": "evidence.add",
+      "revision": 728,
+      "summary": "新增 EVD-074 TASK-009 原生指定回覆三輪歷史及換圖反例"
+    },
+    {
+      "at": "2026-12-21T04:09:33+00:00",
+      "changed_ids": [
+        "EVD-074",
+        "LINK-233",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 729,
+      "summary": "新增 produced_by：TASK-009 → EVD-074"
+    },
+    {
+      "at": "2026-12-21T04:09:33+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-074",
+        "LINK-234"
+      ],
+      "operation": "link.add",
+      "revision": 730,
+      "summary": "新增 validates：AC-017 → EVD-074"
+    },
+    {
+      "at": "2026-12-21T04:09:34+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 731,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -10351,6 +10462,24 @@
       "to": "EVD-073",
       "type": "validates",
       "updated_revision": 720
+    },
+    {
+      "created_revision": 729,
+      "from": "TASK-009",
+      "id": "LINK-233",
+      "label": "",
+      "to": "EVD-074",
+      "type": "produced_by",
+      "updated_revision": 729
+    },
+    {
+      "created_revision": 730,
+      "from": "AC-017",
+      "id": "LINK-234",
+      "label": "",
+      "to": "EVD-074",
+      "type": "validates",
+      "updated_revision": 730
     }
   ],
   "phase": "implementation_validation",
@@ -10486,7 +10615,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 721,
+  "revision": 731,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -10497,10 +10626,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "waiting",
-        "summary": "等待台北 11:15 排程。TASK-009 已驗雙槽，EVD-072/073 固定多輪官方模板及投影。續作原生跨輪圖文重播，先以 19→25/27→31/33 核對全部新位置 72 階段、全詞表、第一名與重置。實際回填、跨輪 KV、MTP 仍待驗。",
-        "updated_at": "2026-12-21T03:12:19+00:00",
-        "updated_revision": 721
+        "state": "running",
+        "summary": "TASK-009 EVD-074，原生三輪指定回覆 200 位置與所有既有回歸通過，收據 basalt-kydjsghi 已核實。續查實際生成 ID 34 直接轉文字回填時的模板與位置差異。",
+        "updated_at": "2026-12-21T04:09:34+00:00",
+        "updated_revision": 731
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -10822,6 +10951,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T03:12:19+00:00",
+  "updated_at": "2026-12-21T04:09:34+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

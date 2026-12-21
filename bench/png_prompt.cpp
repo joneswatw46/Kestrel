@@ -19,6 +19,8 @@ ImagePrompt encode_png_prompt(const std::filesystem::path& root, std::span<const
     for (const auto& chunk : chunks) {
         if (const auto* text = std::get_if<std::string_view>(&chunk)) {
             decoded.emplace_back(*text);
+        } else if (const auto* reply = std::get_if<AssistantReply>(&chunk)) {
+            decoded.emplace_back(*reply);
         } else {
             const auto& image = images[next++];
             decoded.emplace_back(DecodedImage{image.width, image.height, image.channels, image.pixels});

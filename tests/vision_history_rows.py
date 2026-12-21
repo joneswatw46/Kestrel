@@ -51,6 +51,7 @@ def audit(pixels, root):
     changed = np.count_nonzero(outputs['A'] != outputs['B'])
     assert changed > 0
     print('PASS history projection changed', changed, 'of 3072')
+    return {tag: row.reshape(3072) for tag, row in outputs.items()}
 
 
 if __name__ == '__main__':
