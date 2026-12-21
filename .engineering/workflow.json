@@ -270,7 +270,7 @@
       {
         "code": "acceptance",
         "id": "AC-017",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 failed"
       },
       {
         "code": "acceptance",
@@ -298,8 +298,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T09:42:59+00:00",
-    "checked_revision": 879,
+    "checked_at": "2026-12-21T09:59:22+00:00",
+    "checked_revision": 893,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1372,6 +1372,36 @@
       "summary": "d30e939，三步 CPU 獨立重算 3,145,728 logits，第一名 12/12，三組候選不同於單步串接。依序接受 3、2、1、0，各 30 列提交及重置逐位。111 位置含三條試算分支全 72 階段、29,097,984 logits 最大差 9.31555917e-7，第一名全符。原 115、38 位置與 A/B/A、短草稿、專家和無圖拒絕通過。仍待跨槽取消，未測線上收益。",
       "title": "TASK-009 四錨點原生三步遞迴與全拒到全收的完整分支重播",
       "updated_revision": 876
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 881,
+      "id": "EVD-093",
+      "method": "SM120 basalt-t6qghi__ 0/1，EVD-079 固定來源，原遞迴 CPU 參考。117 輸入、19 項證據與隔離交接核對。報告 SHA-256 ed7bf69702271b016f25605fde4e1cc268a778ced27a81bb6d5bc4dd4cd6d08c。",
+      "status": "failed",
+      "summary": "同圖 A 的起點 18/19/20，重現原 23 列基線。第 1 步 786432 分數與第一名通過。第 2 步 fusion 有 1/9216 超界，最大絕對差 0.00085449。尚未換圖，不能據此認定快取污染。",
+      "title": "TASK-009 相鄰起點三步回饋的融合超界",
+      "updated_revision": 884
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 885,
+      "id": "EVD-094",
+      "method": "SM120 原 974909e，另測 CPU 暫存實驗樹 93e06b8。basalt-gf2mx1nw 與 basalt-coi0oxje 均 0/1，各核對 117 份來源、19 份證據和交接。報告 SHA-256 0c43be0cfb13bda0c20cca0b4ab109115392fd379288fc298179ee9fba0911f4、9d0c97aabf31b897f3cc1e6ad07217099c41f8ed440dc836920f1f135b199aa3。",
+      "status": "failed",
+      "summary": "A 起點 20，FP32 逐段儲存和替換單精度 tanh 均未解除第二步融合 1/9216 超界。CPU 與裝置正規化後的第 167 維在動態 FP8 分界兩側，前者 -0.00439453125、後者 -0.00390625。以裝置狀態重建只作定位。未採納試驗改動。",
+      "title": "TASK-009 FP32 中間儲存與啟用函數對照仍超界",
+      "updated_revision": 888
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 889,
+      "id": "EVD-095",
+      "method": "SM120 basalt-3dn925oe，974909e，對照同 ID 不同圖，各三起點、雙向復用及乾淨重播。單獨跑兩張圖的 CPU 參考。117 份輸入與 19 份證據、交接已核對。0/1，報告 SHA-256 d16e18aaf36649bb05f85d43b46e84fbac8e2ef3bcdfecbd3ae0e8c5eafada1c。",
+      "status": "failed",
+      "summary": "保留 15 列時 18/18 個第一名相同但整列分數超界，最大差 0.675749。退回 14 後重算 48 列、重置 132 列逐位。B 三步 2359296 分數通過。A 起點 20，FP8 第 167 維單一差值可重建 3072/3072 個融合值，但獨立 CPU 仍超界，第一步差值源頭未定。",
+      "title": "TASK-009 換圖回退逐位復原，圖 A 獨立三步仍在第二步超界",
+      "updated_revision": 892
     }
   ],
   "findings": [],
@@ -10096,6 +10126,146 @@
       "operation": "activity.update",
       "revision": 879,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T09:47:38+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 880,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T09:49:31+00:00",
+      "changed_ids": [
+        "EVD-093"
+      ],
+      "operation": "evidence.add",
+      "revision": 881,
+      "summary": "新增 EVD-093 TASK-009 相鄰起點三步回饋的融合超界"
+    },
+    {
+      "at": "2026-12-21T09:49:32+00:00",
+      "changed_ids": [
+        "EVD-093",
+        "LINK-291",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 882,
+      "summary": "新增 produced_by：TASK-009 → EVD-093"
+    },
+    {
+      "at": "2026-12-21T09:49:32+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-093",
+        "LINK-292"
+      ],
+      "operation": "link.add",
+      "revision": 883,
+      "summary": "新增 validates：AC-017 → EVD-093"
+    },
+    {
+      "at": "2026-12-21T09:49:36+00:00",
+      "changed_ids": [
+        "EVD-093"
+      ],
+      "operation": "evidence.status",
+      "revision": 884,
+      "summary": "EVD-093：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T09:55:57+00:00",
+      "changed_ids": [
+        "EVD-094"
+      ],
+      "operation": "evidence.add",
+      "revision": 885,
+      "summary": "新增 EVD-094 TASK-009 FP32 中間儲存與啟用函數對照仍超界"
+    },
+    {
+      "at": "2026-12-21T09:55:57+00:00",
+      "changed_ids": [
+        "EVD-094",
+        "LINK-293",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 886,
+      "summary": "新增 produced_by：TASK-009 → EVD-094"
+    },
+    {
+      "at": "2026-12-21T09:55:57+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-094",
+        "LINK-294"
+      ],
+      "operation": "link.add",
+      "revision": 887,
+      "summary": "新增 validates：AC-017 → EVD-094"
+    },
+    {
+      "at": "2026-12-21T09:55:57+00:00",
+      "changed_ids": [
+        "EVD-094"
+      ],
+      "operation": "evidence.status",
+      "revision": 888,
+      "summary": "EVD-094：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T09:59:01+00:00",
+      "changed_ids": [
+        "EVD-095"
+      ],
+      "operation": "evidence.add",
+      "revision": 889,
+      "summary": "新增 EVD-095 TASK-009 換圖回退逐位復原，圖 A 獨立三步仍在第二步超界"
+    },
+    {
+      "at": "2026-12-21T09:59:01+00:00",
+      "changed_ids": [
+        "EVD-095",
+        "LINK-295",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 890,
+      "summary": "新增 produced_by：TASK-009 → EVD-095"
+    },
+    {
+      "at": "2026-12-21T09:59:02+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-095",
+        "LINK-296"
+      ],
+      "operation": "link.add",
+      "revision": 891,
+      "summary": "新增 validates：AC-017 → EVD-095"
+    },
+    {
+      "at": "2026-12-21T09:59:02+00:00",
+      "changed_ids": [
+        "EVD-095"
+      ],
+      "operation": "evidence.status",
+      "revision": 892,
+      "summary": "EVD-095：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T09:59:21+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 893,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -12708,6 +12878,60 @@
       "to": "EVD-092",
       "type": "validates",
       "updated_revision": 878
+    },
+    {
+      "created_revision": 882,
+      "from": "TASK-009",
+      "id": "LINK-291",
+      "label": "",
+      "to": "EVD-093",
+      "type": "produced_by",
+      "updated_revision": 882
+    },
+    {
+      "created_revision": 883,
+      "from": "AC-017",
+      "id": "LINK-292",
+      "label": "",
+      "to": "EVD-093",
+      "type": "validates",
+      "updated_revision": 883
+    },
+    {
+      "created_revision": 886,
+      "from": "TASK-009",
+      "id": "LINK-293",
+      "label": "",
+      "to": "EVD-094",
+      "type": "produced_by",
+      "updated_revision": 886
+    },
+    {
+      "created_revision": 887,
+      "from": "AC-017",
+      "id": "LINK-294",
+      "label": "",
+      "to": "EVD-094",
+      "type": "validates",
+      "updated_revision": 887
+    },
+    {
+      "created_revision": 890,
+      "from": "TASK-009",
+      "id": "LINK-295",
+      "label": "",
+      "to": "EVD-095",
+      "type": "produced_by",
+      "updated_revision": 890
+    },
+    {
+      "created_revision": 891,
+      "from": "AC-017",
+      "id": "LINK-296",
+      "label": "",
+      "to": "EVD-095",
+      "type": "validates",
+      "updated_revision": 891
     }
   ],
   "phase": "implementation_validation",
@@ -12879,7 +13103,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 879,
+  "revision": 893,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -12888,12 +13112,12 @@
         "created_revision": 656,
         "id": "ACT-019",
         "node_id": "TASK-009",
-        "stage": "implementation",
+        "stage": "rework",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "waiting",
-        "summary": "四錨點三步及回退全前綴通過。接續換圖保留 14/15 列的反例，然後驗跨槽取消、隔離與重播。",
-        "updated_at": "2026-12-21T09:42:59+00:00",
-        "updated_revision": 879
+        "summary": "EVD-093–095 記錄相鄰起點的失敗與換圖回退。續查 A 起點 20 的第一步 gate、專家、殘差及正規化，找出第 167 維差值來源。維持完整門檻，待全過再作 TASK-017 配對。",
+        "updated_at": "2026-12-21T09:59:21+00:00",
+        "updated_revision": 893
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -13292,6 +13516,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T09:42:59+00:00",
+  "updated_at": "2026-12-21T09:59:21+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
