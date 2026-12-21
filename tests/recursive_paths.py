@@ -136,13 +136,17 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, ca
         decode_costs(row, live=live)
 
 
-def check_switched(result, ids, target, draft, first, second, *, depth=3, cancel=True):
+def check_switched(result, ids, target, draft, first, second, *, count, depth=3, cancel=True):
     """Compare two live requests to their own reference traces.
 
     Different anchors cancel request zero immediately after the last rollback.
     With the same anchor both images complete and publish identical IDs.
     Each reference row is a byte buffer, from a file mapping or a host fixture.
     """
+    # Identical IDs can end exactly at the requested limit or at an early
+    # EOS. Only the latter leaves room to stage EOS as an anchored input.
+    assert len(ids) == count or (len(ids) < count and ids[-1] == 2)
+    assert 2 not in ids[:-1]
     assert (first[0] != second[0]) == cancel
     if not cancel:
         assert first[:2] == second[:2]
@@ -153,6 +157,7 @@ def check_switched(result, ids, target, draft, first, second, *, depth=3, cancel
         # An early EOS may be staged and accepted, but the cache must
         # rewind and replay only the inputs before it. At a plain length
         # limit even staging the final prediction would be incorrect.
+        assert 0 <= anchor and 1 <= depth <= count - anchor - 2
         assert len(scores) == depth <= remaining + (ids[-1] == 2) and 0 <= keep <= depth
         consumed = min(keep, remaining)
         replay = consumed < depth

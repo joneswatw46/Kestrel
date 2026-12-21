@@ -307,10 +307,11 @@ def encode(ids):
     return [struct.pack('<I', token) for token in ids]
 
 
-def switch_trial(exe, ids, a, b, old, new):
+def switch_trial(exe, ids, a, b, old, new, *, exact=False):
     assert len(old) == len(new)
     panel = [len(ids), a, len(old), 1, *ids, *old, b, *new]
-    result = subprocess.run([exe, '--switch-pairs'], input=' '.join(map(str, panel))+'\n',
+    mode = '--switch-limit' if exact else '--switch-pairs'
+    result = subprocess.run([exe, mode], input=' '.join(map(str, panel))+'\n',
                             text=True, check=True, capture_output=True,
                             env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
     assert result.stdout == ' '.join(map(str, ids)) + '\n'
@@ -342,7 +343,8 @@ def switched_pairs(exe):
             report, = [line for line in lines if line.startswith('policy=')]
 
             def validate(target, draft):
-                check_switched(normal, GREEDY, io.BytesIO(target), io.BytesIO(draft), first, second)
+                check_switched(normal, GREEDY, io.BytesIO(target), io.BytesIO(draft), first, second,
+                               count=len(GREEDY))
 
             if seed == b:
                 normal = result
@@ -399,19 +401,33 @@ def eos_pairs(exe):
             result, target, draft = switch_trial(exe, ids, a, b, drafts[a], drafts[b])
             left, right = reference(a), reference(b)
 
-            def check(t, d):
-                check_switched(result, ids, io.BytesIO(t), io.BytesIO(d), left, right, depth=depth)
+            def check(t, d, *, count=373, run=result):
+                check_switched(run, ids, io.BytesIO(t), io.BytesIO(d), left, right,
+                               count=count, depth=depth)
 
             check(target, draft)
             cases += 1
             # The last physical write in either request must be nonterminal.
             if depth == 1:
+                exact, t, d = switch_trial(exe, ids, a, b, drafts[a], drafts[b], exact=True)
+                check(t, d, count=372, run=exact)
+                # C++ checks the raw round separately. The final prediction,
+                # physical writes, proposals and fixed-clock report coincide.
+                assert (t, d, exact.stderr) == (target, draft, result.stderr)
+                cases += 1
                 boundary = (373 if a == 368 else 372) * 4
                 assert len(target) == boundary + (373 if b == 369 else 376) * 4
                 assert len(draft) == 6 * 4
             else:
                 boundary = (377 if a == 368 else 378) * 4
                 assert len(target) == boundary + 381 * 4 and len(draft) == 18 * 4
+            for count in ([371] if depth == 1 else [371, 372]):
+                try:
+                    check(target, draft, count=count)
+                except AssertionError:
+                    faults += 1
+                else:
+                    raise AssertionError(('accepted impossible limit', a, b, depth, count))
             eos = struct.pack('<I', 2)
             # Reusing the cancelled draft still yields the right answer.
             # At 368 even acceptance and timing are identical on the host.
@@ -429,7 +445,7 @@ def eos_pairs(exe):
                     faults += 1
                 else:
                     raise AssertionError(('accepted wrong EOS trace', a, b, rejected))
-    assert (cases, faults) == (6, 36)
+    assert (cases, faults) == (8, 46)
     print('PASS EOS reset pairs', cases, 'faults', faults)
 
 
@@ -485,7 +501,7 @@ def image_pairs(exe):
 
             def check(t, d):
                 check_switched(result, ids, io.BytesIO(t0+t), io.BytesIO(d0+d), left, right,
-                               depth=depth, cancel=cancel)
+                               count=len(ids), depth=depth, cancel=cancel)
 
             check(t1, d1)
             cases += 1

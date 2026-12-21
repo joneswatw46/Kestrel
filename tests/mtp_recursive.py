@@ -367,7 +367,8 @@ def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, canc
         result = subprocess.run([*command, offsets, str(depth), 'live', *left, 'reset', *right],
                                 check=True, text=True, capture_output=True, env=env)
         with target.open('rb') as rows, draft.open('rb') as scores:
-            check_switched(result, ids, rows, scores, first, second, depth=depth, cancel=cancel)
+            check_switched(result, ids, rows, scores, first, second, count=int(command[2]),
+                           depth=depth, cancel=cancel)
     return offsets
 
 

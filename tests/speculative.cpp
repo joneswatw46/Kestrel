@@ -503,7 +503,7 @@ void eos_costs() {
 
 // Emit the actual anchored diagnostics for two requests without loading Nano.
 // The oracle supplies committed IDs only, never predictions on rejected rows.
-void interrupted_pairs(bool switching) {
+void interrupted_pairs(bool switching, bool exact_limit) {
     using namespace std::chrono_literals;
     std::size_t length, anchor, depth;
     bool live;
@@ -514,6 +514,7 @@ void interrupted_pairs(bool switching) {
         for (int& id : ids) std::cin >> id;
         for (int& id : draft) std::cin >> id;
         check(bool(std::cin), "short interruption case");
+        const auto count = length + (!exact_limit && ids.back() == 2);
         Ids cache, saved;
         for (std::size_t request : {0, 1}) {
             if (switching && request) {
@@ -521,6 +522,7 @@ void interrupted_pairs(bool switching) {
                 for (int& id : draft) std::cin >> id;
                 check(bool(std::cin), "short retry draft");
             }
+            check(depth <= count - anchor - 2, "anchored draft exceeds output budget");
             const auto policy = "at=" + std::to_string(anchor);
             cache.clear();
             Ids writes, proposed;
@@ -548,7 +550,7 @@ void interrupted_pairs(bool switching) {
             kestrel::CpuController controller;
             const bool cancel = switching && request == 0;
             bench::replay_policy<StreamClock>(model, controller, draft, policy, depth,
-                length + (ids.back() == 2), 2, consumed, anchor, source, {}, cancel);
+                count, 2, consumed, anchor, source, {}, cancel);
             model.require_ready();
             const auto end = cancel ? anchor + 1 : length - 1;
             check(consumed == int(end) && model.prediction == ids[end] &&
@@ -1114,8 +1116,10 @@ void nano_windows(std::span<const int> draft, std::span<const int> target) {
 
 int main(int argc, char** argv) try {
     if (argc == 2 && (std::string_view(argv[1]) == "--interrupted-pairs" ||
-                      std::string_view(argv[1]) == "--switch-pairs")) {
-        interrupted_pairs(std::string_view(argv[1]) == "--switch-pairs");
+                      std::string_view(argv[1]) == "--switch-pairs" ||
+                      std::string_view(argv[1]) == "--switch-limit")) {
+        interrupted_pairs(std::string_view(argv[1]) != "--interrupted-pairs",
+                          std::string_view(argv[1]) == "--switch-limit");
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--eos-costs") {

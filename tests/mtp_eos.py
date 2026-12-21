@@ -163,14 +163,17 @@ def audit(exe, pixels, root, tmp):
             print('PASS EOS', name, 'draft', draft, 'interruptions', writes,
                   'reset=bitwise', 'staged', digest(staged), flush=True)
 
-    command = [exe, '--image-policy', '373', root]
-    for depth in (1, 2):
+    # At 372, the last prediction fills the output budget. A two-step
+    # window at 369 would incorrectly reserve that prediction as an input.
+    for count, depth in [(373, 1), (373, 2), (372, 1)]:
+        command = [exe, '--image-policy', str(count), root]
         for a, b in [(368, 369), (369, 368)]:
             drain()
             offsets = switched_run(command, parts, parts, tmp, ids,
                                    references[a, depth], references[b, depth], depth=depth)
             drain()
-            print('PASS EOS switch', offsets, 'depth', depth, 'target and draft bitwise', flush=True)
+            print('PASS EOS switch', offsets, 'depth', depth, 'target and draft bitwise',
+                  'limit', count, flush=True)
 
 
 if __name__ == '__main__':
