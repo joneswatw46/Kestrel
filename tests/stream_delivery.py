@@ -458,20 +458,24 @@ def early_eos_pairs(exe):
     """Request three steps but stop each live proposal at its own EOS."""
     ids = list(range(1000, 1369)) + [4360, 1063, 2]
     cases = faults = 0
-    for rejected in ([1732, 2], [1732, 1001, 2], [1732, 1001, 1002]):
-        windows = {368: rejected, 369: [1063, 2]}
+    # At 368 EOS may be rejected immediately, after one hit (correct
+    # to 1063), or accepted after two hits. Never consume the final EOS.
+    for tokens, keep in [([1732, 2], 0), ([1732, 1001, 2], 0), ([1732, 1001, 1002], 0),
+                         ([2], 0), ([4360, 2], 1), ([4360, 1063, 1001], 2),
+                         ([4360, 1063, 2], 3)]:
+        windows = {368: tokens, 369: [1063, 2]}
 
         def reference(anchor):
             start = anchor + 1
-            tokens = windows[anchor]
-            rows = ids[:start] + tokens + ids[start:-1]
-            return anchor, 2 if anchor == 369 else 0, start, encode(rows), encode(tokens)
+            proposed = windows[anchor]
+            rows = ids[:start] + proposed + ids[start:-1]
+            return anchor, 2 if anchor == 369 else keep, start, encode(rows), encode(proposed)
 
         for a, b in [(368, 369), (369, 368)]:
-            # The third value after a second-step EOS must never be proposed.
+            # Padding after EOS must never be proposed.
             left, right = windows[a], windows[b]
-            result, target, draft = switch_trial(exe, ids, a, b, (left + [777])[:3],
-                                                 (right + [777])[:3], count=374)
+            result, target, draft = switch_trial(exe, ids, a, b, (left + [777, 778])[:3],
+                                                 (right + [777, 778])[:3], count=374)
 
             def check(count=374, proposals=(left, right), rows=target, scores=draft, run=result):
                 check_switched(run, ids, io.BytesIO(rows), io.BytesIO(scores),
@@ -480,9 +484,10 @@ def early_eos_pairs(exe):
             check()
             cases += 1
             # A shortened request still needs the original reservation.
-            # Keep acceptance unchanged at 368. A short window without EOS
-            # or an extra step after it must fail even on a rejected path.
-            invalid = {**windows, 368: [1732, 1001] if len(rejected) == 2 else [1732, 2, 1001]}
+            # Missing EOS in a short window or extra steps after it must
+            # fail even on a rejected path with the same acceptance count.
+            bad_end = tokens[:-1] + [1001] if len(tokens) < 3 else [tokens[0], 2, 1001]
+            invalid = {**windows, 368: bad_end}
             wrong_keep = {**windows, 369: [1001, 2]}
             report = subprocess.CompletedProcess(result.args, 0, result.stdout,
                                                  result.stderr.replace('batch_rows=', 'batch_rows=1'))
@@ -497,7 +502,7 @@ def early_eos_pairs(exe):
                     faults += 1
                 else:
                     raise AssertionError(('accepted wrong early EOS trace', a, b, list(bad)))
-    assert (cases, faults) == (6, 42)
+    assert (cases, faults) == (14, 98)
     print('PASS early EOS reset pairs', cases, 'faults', faults)
 
 
