@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T01:54:23+00:00",
-    "checked_revision": 693,
+    "checked_at": "2026-12-21T01:57:32+00:00",
+    "checked_revision": 698,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1069,6 +1069,16 @@
       "summary": "兩次完整提示相同，位置 14 的 ID 10 首次改變，換圖末端 logits 差 2.1037655。40 位置、72 階段與重置全過。1×1 的 erf 差異在 BF16 歸零，28×28 保留 3 值。跨分塊、跨輪、跨槽及 MTP 待驗。",
       "title": "TASK-009 相同提示 ID 換圖與 BF16 反例",
       "updated_revision": 690
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 695,
+      "id": "EVD-069",
+      "method": "basalt-x9aik_xr 0/0。tests/vision_slots.py，核實 16 份輸入、五類證據、交接。",
+      "status": "not_run",
+      "summary": "兩種圖序 108 個切點皆可重建。重啟圖內游標錯法各有 34 個切點能偵測，另 20 個不能。僅 CPU 映射，原生分塊、跨輪、跨槽和 MTP 待驗。",
+      "title": "TASK-009 逐圖游標跨塊對照",
+      "updated_revision": 695
     }
   ],
   "findings": [],
@@ -7926,6 +7936,57 @@
       "operation": "activity.update",
       "revision": 693,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:55:02+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 694,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:57:14+00:00",
+      "changed_ids": [
+        "EVD-069"
+      ],
+      "operation": "evidence.add",
+      "revision": 695,
+      "summary": "新增 EVD-069 TASK-009 逐圖游標跨塊對照"
+    },
+    {
+      "at": "2026-12-21T01:57:14+00:00",
+      "changed_ids": [
+        "EVD-069",
+        "LINK-223",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 696,
+      "summary": "新增 produced_by：TASK-009 → EVD-069"
+    },
+    {
+      "at": "2026-12-21T01:57:15+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-069",
+        "LINK-224"
+      ],
+      "operation": "link.add",
+      "revision": 697,
+      "summary": "新增 validates：AC-017 → EVD-069"
+    },
+    {
+      "at": "2026-12-21T01:57:31+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 698,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -9926,6 +9987,24 @@
       "to": "EVD-068",
       "type": "validates",
       "updated_revision": 692
+    },
+    {
+      "created_revision": 696,
+      "from": "TASK-009",
+      "id": "LINK-223",
+      "label": "",
+      "to": "EVD-069",
+      "type": "produced_by",
+      "updated_revision": 696
+    },
+    {
+      "created_revision": 697,
+      "from": "AC-017",
+      "id": "LINK-224",
+      "label": "",
+      "to": "EVD-069",
+      "type": "validates",
+      "updated_revision": 697
     }
   ],
   "phase": "implementation_validation",
@@ -10061,7 +10140,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 693,
+  "revision": 698,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -10072,10 +10151,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "單圖同 ID 換圖反例完成，接續雙圖提示分塊邊界與位置游標反例。",
-        "updated_at": "2026-12-21T01:54:23+00:00",
-        "updated_revision": 693
+        "state": "waiting",
+        "summary": "等待台北 10:00 排程。下一段 TASK-009 在 bench/prefix.cu 以原提示的 15、31、33 切點檢查跨塊續接，維持三路、72 階段、全詞表、重置與原文字 96 位置。",
+        "updated_at": "2026-12-21T01:57:31+00:00",
+        "updated_revision": 698
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -10397,6 +10476,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T01:54:23+00:00",
+  "updated_at": "2026-12-21T01:57:31+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
