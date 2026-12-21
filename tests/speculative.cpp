@@ -731,6 +731,121 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
               << " split=" << split << " before_first=" << before_first << " continuation=ok\n";
 }
 
+// Replay the recorded proposals through the live callback. Distinguish
+// target commit, synchronization and the bytes flushed to the consumer.
+void recorded_stream_failures(const Ids& draft, const Ids& ids) {
+    using namespace std::chrono_literals;
+    struct Output : std::stringbuf {
+        std::size_t flushed = 0;
+        std::size_t written() const { return pbase() ? pptr() - pbase() : 0; }
+        int sync() override { flushed = written(); return 0; }
+    };
+    struct Redirect {
+        std::streambuf *out, *err;
+        ~Redirect() { std::cout.rdbuf(out); std::cerr.rdbuf(err); }
+    };
+    struct Counts { std::size_t writes = 0, groups = 0; };
+    Ids cache;
+    const Ids other{35, 42, 2}, other_draft{42, 2};
+    std::size_t retries = 0, interruptions = 0, failures = 0;
+    auto request = [&](const Ids& proposals, const Ids& answer, std::string_view policy,
+                       std::size_t stop, std::size_t fail_sync) {
+        // Reset the model slot and open a new output channel per request.
+        // Never append a second answer to a failed, unterminated line.
+        cache.clear();
+        StreamClock::current = {};
+        Output out;
+        std::ostringstream log;
+        Redirect redirect{std::cout.rdbuf(&out), std::cerr.rdbuf(log.rdbuf())};
+        Counts counts;
+        std::size_t snapshot = 0, sent = 0;
+        int consumed = 19;
+        bool wrong = false;
+        bench::ReplayTarget model{answer.front(), 262144, [&](int id) {
+            counts.writes += model.active;
+            StreamClock::current += model.active ? 94ns : 100ns;
+            wrong |= id != answer.at(cache.size());
+            cache.push_back(id);
+            if (wrong) return -1;
+            return cache.size() == answer.size() ? 777 : answer.at(cache.size());
+        }, [&] { snapshot = cache.size(); }, [&] {
+            cache.resize(snapshot);
+            wrong = false;
+        }};
+        model.batch = [&](auto tokens, auto emit) {
+            Ids predictions;
+            for (int token : tokens) predictions.push_back(model.consume(token));
+            for (int next : predictions) emit(next);
+        };
+        model.interrupt_after = stop;
+        kestrel::CpuController controller;
+        const auto source = [&](std::size_t n) {
+            check(!cache.empty() && cache.size() - 1 + n <= proposals.size(), "invalid live offset");
+            const auto first = proposals.begin() + (cache.size() - 1);
+            return Ids(first, first + n);
+        };
+        std::string visible;
+        auto committed = [&] {
+            model.require_ready();
+            check(!wrong && consumed == 19 + int(cache.size()) &&
+                  model.prediction == answer.at(cache.size()), "wrong stream state");
+        };
+        auto sync = [&] {
+            committed();
+            check(out.written() == visible.size(), "bytes written before sync");
+            check(out.flushed == visible.size(), "previous group not flushed");
+            check(sent < cache.size(), "empty stream group");
+            if (++counts.groups == fail_sync) throw bench::ReplayTarget::Interrupted{};
+            while (sent < cache.size()) visible += std::to_string(answer.at(sent++)) + " ";
+            if (sent + 1 == answer.size()) visible += std::to_string(answer.back()) + "\n";
+            StreamClock::current += 1ms;
+        };
+        try {
+            bench::replay_policy<StreamClock>(model, controller, {}, policy, 3,
+                answer.size() + 1, 2, consumed, std::nullopt, source, sync);
+            check(!stop && !fail_sync && sent + 1 == answer.size(), "missing stream interruption");
+            check(!log.str().empty(), "missing completion report");
+        } catch (const bench::ReplayTarget::Interrupted&) {
+            check(log.str().empty(), "failed request reported completion");
+            if (stop) {
+                check(!model.interrupt_after && cache.size() == sent, "trial did not rewind");
+            } else {
+                check(fail_sync && counts.groups == fail_sync && cache.size() > sent,
+                      "sync failure lost committed rows");
+            }
+            check(visible.find('\n') == std::string::npos, "premature final group");
+        }
+        committed();
+        check(std::equal(cache.begin(), cache.end(), answer.begin()), "wrong stream prefix");
+        check(out.str() == visible && out.flushed == visible.size(), "wrong published bytes");
+        return counts;
+    };
+    for (auto policy : {"off", "fixed", "cpu"}) {
+        const auto reference = request(draft, ids, policy, 0, 0);
+        check(reference.groups && (reference.writes != 0) == (std::string_view(policy) != "off"),
+              "missing live coverage");
+        auto retry = [&] {
+            request(other_draft, other, "cpu", 0, 0);
+            const auto again = request(draft, ids, policy, 0, 0);
+            check(again.groups == reference.groups && again.writes == reference.writes,
+                  "retry changed work");
+            ++retries;
+        };
+        for (std::size_t i = 1; i <= reference.writes; ++i) {
+            request(draft, ids, policy, i, 0);
+            ++interruptions;
+            retry();
+        }
+        for (std::size_t i = 1; i <= reference.groups; ++i) {
+            request(draft, ids, policy, 0, i);
+            ++failures;
+            retry();
+        }
+    }
+    std::cout << "stream trial stops=" << interruptions << " sync failures=" << failures
+              << " next+retry=" << retries << '\n';
+}
+
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
 void recursive_paths(bool adaptive) {
@@ -882,7 +997,10 @@ int main(int argc, char** argv) try {
         check(std::cin.eof(), "extra panel data");
         nano_windows(draft, target);
         recorded_boundaries(draft, target, adaptive);
-        if (!adaptive) recorded_interruptions(draft, target);
+        if (!adaptive) {
+            recorded_interruptions(draft, target);
+            recorded_stream_failures(draft, target);
+        }
         std::cout << "recorded budgets=1..373,1024 "
                   << (adaptive ? "CPU" : "depths=0..3") << " line+stream continuation=ok\n";
         return 0;
@@ -902,6 +1020,7 @@ int main(int argc, char** argv) try {
     cpu_stream();
     replay_eos();
     recorded_interruptions({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
+    recorded_stream_failures({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
     recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2}, false);
     // At depth two the last trial accepts both 35 and EOS, then replays 35.
     recorded_boundaries({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
