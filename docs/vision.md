@@ -238,6 +238,21 @@ python -B tests/vision_attention.py build/gpu/kestrel-pixels-test "$CHECKPOINT"
 
 2026-12-21，RTX5000 主機 CPU 參考 `basalt-t8vmb3d3` 0/0，13 份輸入、配方與五類證據核實。每圖 122,880 值，錯用因果時橫／直圖各差 118,821／119,631 值，首列差 2,048／2,045 值，兩張末列都零差。混入另一張圖時各差 122,007／122,246 值，末列也差 2,041／2,030 值。只查末列會漏掉因果錯誤。報告 SHA-256 為 `f21e0ea022498cc1e52228bf9a0652bdbf6d9f1b12de6c10e487095b7d893435`。本段只加 CPU 對照，尚未驗證 CUDA attention 加權。
 
+### TASK-008 第 0 層分圖雙向 attention 與殘差
+
+`kestrel-patch-test --attention` 依[固定版輸出投影及殘差順序](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1067-L1132)，逐圖回讀加權結果、WO 投影與加回原 ln_pre 輸出的殘差。三處都捨入 BF16，再展開成 FP32 供逐位檢查。投影與加權用 FP64 累加。這是固定精度的 CUDA 對照路徑，未主張與官方執行框架逐位相同。
+
+一個 block 處理一個 query 的一個 head，使用該圖所有 K/V。每次載入最多 128 個分數。若新分塊提高最大值，先將既有分子和分母乘上 exp(舊最大值 − 新最大值)，再加入新分塊。每個 block 只保留當前分塊，重用已讀完的正規化和 Q 空間存放結果。未配置圖片長度平方大小的全域分數矩陣。
+
+```sh
+python -B tests/vision_attention.py build/gpu/kestrel-pixels-test "$CHECKPOINT" \
+  --exe build/gpu/kestrel-patch-test
+```
+
+CPU 從原始張量與主機像素重算，僅分批處理 query，每列一次對全圖做 softmax。各列、各通道逐位比對，遇非有限值或第一處不符即失敗。保留前述兩種遮罩反例，另以 attention_norm 輸出取代原殘差檢查敏感度。測例包括原 8 圖、112／128／144 個 patch 的分塊邊界，及兩張各 60 個 patch 的橫直圖單獨執行。單圖與換序後的三組追蹤雜湊也須一致。
+
+2026-12-21，RTX PRO 5000 72GB、300 W、SM120，`basalt-ouxdjgip` 0/0。13 次圖像輸入共 12,856 個 patch，三組 78,987,264 值逐位相同，最大絕對與相對差皆零，無非有限值。五次重複雜湊全符。若誤加 attention_norm 的結果，18,220,286 值會改變。Linux CTest 9/9、原六組 QKV、動態載入、24 位置文字存續、圖文前處理、96 位置與重置均通過。核對 95 份輸入、配方與五類證據。報告 SHA-256 為 `8bb45d9fc1522aea7e90f469e12c0880ea6b7fe7d312f77eab2715ba93953a51`。此處尚未涵蓋 FFN 或後續層。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。

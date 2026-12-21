@@ -18,4 +18,9 @@ void patch_pre_norm(const Views& weights, float* features, int patches, cudaStre
 // Dimensions are in patches. Preserve the original residual in features.
 void first_attention_inputs(const Views& weights, const float* features, int rows, int columns,
                             float* planes, cudaStream_t stream);
+
+// Consume one image's six input planes. Return context and WO in planes
+// 0 and 1 and add WO to the original residual in features.
+void first_attention_output(const Views& weights, float* features, int patches,
+                            float* planes, cudaStream_t stream);
 } // namespace vision

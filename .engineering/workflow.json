@@ -271,8 +271,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-20T23:59:16+00:00",
-    "checked_revision": 632,
+    "checked_at": "2026-12-21T00:08:14+00:00",
+    "checked_revision": 637,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -989,6 +989,16 @@
       "summary": "兩張 60 patch 圖錯用因果最後一列零差、首列各差 2048／2045，跨圖混入首尾皆可辨。僅 CPU 參考。",
       "title": "TASK-008 第 0 層遮罩反例",
       "updated_revision": 629
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 634,
+      "id": "EVD-060",
+      "method": "basalt-ouxdjgip 0/0，95 份輸入、配方及五類證據核實。tests/vision_attention.py --exe 及既有 96 位置與重置。",
+      "status": "not_run",
+      "summary": "12,856 patch 的加權、WO 與殘差共 78,987,264 值逐位相同，錯用正規化後殘差差 18,220,286 值。尚缺 FFN 與後續層。",
+      "title": "TASK-008 第 0 層分圖雙向 attention 與殘差",
+      "updated_revision": 634
     }
   ],
   "findings": [],
@@ -7234,6 +7244,57 @@
       "operation": "activity.update",
       "revision": 632,
       "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-21T00:01:42+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 633,
+      "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-21T00:08:13+00:00",
+      "changed_ids": [
+        "EVD-060"
+      ],
+      "operation": "evidence.add",
+      "revision": 634,
+      "summary": "新增 EVD-060 TASK-008 第 0 層分圖雙向 attention 與殘差"
+    },
+    {
+      "at": "2026-12-21T00:08:14+00:00",
+      "changed_ids": [
+        "EVD-060",
+        "LINK-205",
+        "TASK-008"
+      ],
+      "operation": "link.add",
+      "revision": 635,
+      "summary": "新增 produced_by：TASK-008 → EVD-060"
+    },
+    {
+      "at": "2026-12-21T00:08:14+00:00",
+      "changed_ids": [
+        "AC-016",
+        "EVD-060",
+        "LINK-206"
+      ],
+      "operation": "link.add",
+      "revision": 636,
+      "summary": "新增 validates：AC-016 → EVD-060"
+    },
+    {
+      "at": "2026-12-21T00:08:14+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 637,
+      "summary": "更新 ACT-017"
     }
   ],
   "links": [
@@ -9072,6 +9133,24 @@
       "to": "EVD-059",
       "type": "validates",
       "updated_revision": 631
+    },
+    {
+      "created_revision": 635,
+      "from": "TASK-008",
+      "id": "LINK-205",
+      "label": "",
+      "to": "EVD-060",
+      "type": "produced_by",
+      "updated_revision": 635
+    },
+    {
+      "created_revision": 636,
+      "from": "AC-016",
+      "id": "LINK-206",
+      "label": "",
+      "to": "EVD-060",
+      "type": "validates",
+      "updated_revision": 636
     }
   ],
   "phase": "implementation_validation",
@@ -9207,7 +9286,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 632,
+  "revision": 637,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -9218,10 +9297,10 @@
         "node_id": "TASK-008",
         "stage": "implementation",
         "started_at": "2026-12-20T23:43:13+00:00",
-        "state": "waiting",
-        "summary": "等待 08:00 台北排程。接續第 0 層 CUDA 分圖雙向 attention，核對首尾及每列、跨圖隔離和 WO 殘差。",
-        "updated_at": "2026-12-20T23:59:16+00:00",
-        "updated_revision": 632
+        "state": "running",
+        "summary": "第 0 層 attention 已通過逐位比對，核對合併後接 FFN gate、up、down 與第二條殘差。",
+        "updated_at": "2026-12-21T00:08:14+00:00",
+        "updated_revision": 637
       }
     ],
     "primary_activity_id": "ACT-017"
@@ -9543,6 +9622,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-20T23:59:16+00:00",
+  "updated_at": "2026-12-21T00:08:14+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
