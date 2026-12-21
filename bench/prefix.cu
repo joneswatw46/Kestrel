@@ -23,6 +23,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -629,11 +630,31 @@ int parse(std::string_view s) {
         throw std::invalid_argument("invalid token");
     return id;
 }
+
+#ifdef KESTREL_IMAGE_CHAT
+std::vector<size_t> image_cuts(std::string_view spec, const std::vector<bench::ImagePrompt>& prompts) {
+    std::vector<size_t> cuts;
+    for (;;) {
+        auto comma = spec.find(',');
+        size_t end = parse(spec.substr(0, comma));
+        if (!end || (!cuts.empty() && end <= cuts.back()) || end >= top_k)
+            throw std::invalid_argument("expected increasing interior image cuts");
+        cuts.push_back(end);
+        if (comma == spec.npos) break;
+        spec.remove_prefix(comma + 1);
+    }
+    for (const auto& prompt : prompts)
+        if (cuts.back() >= prompt.tokens.size())
+            throw std::invalid_argument("image cut outside prompt");
+    return cuts;
+}
+#endif
 } // namespace
 
 // Existing modes keep their FP32 buffers and their original accumulator choices.
 template<class T>
-void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {}) {
+void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
+         std::span<const size_t> cuts = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool through = mode == "--through-stage";
     const bool stepped = mode == "--step";
@@ -836,6 +857,25 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 #ifdef KESTREL_IMAGE_CHAT
     std::optional<bench::ImageRows> images;
     size_t request = 0, begin = 0;
+    // Only non-final chunks yield. The final suffix uses the ordinary greedy loop.
+    auto prefill_chunk = [&](std::span<const int> chunk, size_t start) {
+        for (size_t offset = 0; offset < chunk.size(); ++offset) {
+            advance(chunk[offset], images->at(start + offset));
+            if (s.trace_out) readout->next(s);
+        }
+        const size_t end = start + chunk.size();
+        check(cudaDeviceSynchronize());
+        for (const auto& kv : s.attention_cache)
+            if (size_t(kv->position) != end)
+                throw std::runtime_error("image prefill KV position mismatch");
+        if (s.trace_out) s.trace_out->flush();
+        std::cout << "prefilled " << end << '\n' << std::flush;
+        std::string action;
+        if (!std::getline(std::cin, action) || std::cin.eof() ||
+            (action != "next" && action != "cancel"))
+            throw std::invalid_argument("expected next or cancel followed by newline");
+        return action == "next";
+    };
 #endif
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i] == -1) {
@@ -849,8 +889,24 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
         const float* image = nullptr;
 #ifdef KESTREL_IMAGE_CHAT
-        if (i == begin && !prompts.empty() && !prompts.at(request).images.empty())
+        if (i == begin && !prompts.empty() && !prompts.at(request).images.empty()) {
             images.emplace(cp, prompts[request]);
+            const std::span<const int> prompt(prompts[request].tokens);
+            for (size_t end : cuts) {
+                const size_t start = i - begin;
+                if (!prefill_chunk(prompt.subspan(start, end - start), start)) {
+                    s.finish_request(true);
+                    images.reset();
+                    std::cout << "cancelled\n" << std::flush;
+                    break;
+                }
+                i = begin + end;
+            }
+            if (!images) {
+                i = begin + prompt.size() - 1;
+                continue;
+            }
+        }
         if (images) image = images->at(i - begin);
 #endif
         if (!advance_request(tokens[i], i, image)) continue;
@@ -892,6 +948,14 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
 #ifdef KESTREL_IMAGE_CHAT
+    if (mode == "--image-chunks") {
+        if (argc < 6)
+            throw std::invalid_argument("usage: kestrel-prefix --image-chunks N CHECKPOINT CUTS png:PATH [text:TEXT|png:PATH|reset ...]");
+        auto prompts = bench::image_requests(argv[3], std::span(argv, argc).subspan(5), top_k);
+        auto cuts = image_cuts(argv[4], prompts);
+        run<double>(argc, argv, prompts, cuts);
+        return 0;
+    }
     if (mode == "--image-chat") {
         if (argc < 5)
             throw std::invalid_argument("usage: kestrel-prefix --image-chat N CHECKPOINT png:PATH [text:TEXT|png:PATH|reset ...]");
