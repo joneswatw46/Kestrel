@@ -3,8 +3,11 @@
 #include "draft_controller.hpp"
 #include "speculative.hpp"
 
+#include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <string_view>
+#include <utility>
 
 namespace bench {
 // Single-request diagnostic. The recorded proposal source is a lookup, not
@@ -13,33 +16,123 @@ struct ReplayTarget {
     int prediction, vocabulary;
     std::function<int(int)> consume;
     std::function<void()> save, restore;
-    bool can_verify_greedy() const { return true; }
+    // The device has one snapshot. Never overwrite it during an open trial
+    // or reuse a cache whose restoration failed during stack unwinding.
+    bool active = false;
+    std::exception_ptr restore_error{};
+    void require_ready() const {
+        if (restore_error) std::rethrow_exception(restore_error);
+        if (active) throw std::logic_error("trial already active");
+    }
+    bool can_verify_greedy() const { require_ready(); return true; }
     int vocab_size() const { return vocabulary; }
     int ordinary() {
+        require_ready();
         const int id = prediction;
         prediction = consume(id);
         return id;
     }
-    struct Trial {
+    class Trial {
         ReplayTarget& target;
         std::span<const int> input;
         std::vector<int> output;
+        bool pending = true;
+
+        void finish() noexcept {
+            pending = false;
+            target.active = false;
+        }
+        void rewind() {
+            try {
+                target.restore();
+            } catch (...) {
+                target.restore_error = std::current_exception();
+                finish();
+                throw;
+            }
+        }
+        void discard() noexcept {
+            if (!pending) return;
+            try {
+                rewind();
+                finish();
+            } catch (...) {
+                // rewind recorded the failure. Preserve any original exception.
+            }
+        }
+    public:
+        Trial(ReplayTarget& owner, std::span<const int> ids)
+            : target(owner), input(ids), output{owner.prediction} {
+            target.require_ready();
+            output.reserve(input.size() + 1);
+            target.save();
+            target.active = true;
+            try {
+                for (int id : input) output.push_back(target.consume(id));
+            } catch (...) {
+                discard(); // A failed constructor has no Trial destructor.
+                throw;
+            }
+        }
+        Trial(const Trial&) = delete;
+        Trial& operator=(const Trial&) = delete;
+        ~Trial() { discard(); }
         const auto& predictions() const { return output; }
         void commit(std::size_t keep, std::optional<int> extra) {
-            if (keep < input.size()) {
-                target.restore();
-                for (int id : input.first(keep)) target.consume(id);
+            if (!pending) throw std::logic_error("trial already closed");
+            try {
+                if (keep > input.size()) throw std::out_of_range("trial prefix");
+                if (keep < input.size()) {
+                    rewind();
+                    for (int id : input.first(keep)) target.consume(id);
+                }
+                target.prediction = extra ? target.consume(*extra) : output[keep];
+                finish();
+            } catch (...) {
+                discard();
+                throw;
             }
-            target.prediction = extra ? target.consume(*extra) : output[keep];
         }
     };
     Trial stage(std::span<const int> input) {
-        save();
-        Trial trial{*this, input, {prediction}};
-        for (int id : input) trial.output.push_back(consume(id));
-        return trial;
+        return Trial(*this, input);
     }
 };
+
+// Diagnostic only. Exercise every completed write in the same anchored
+// trial, including the replay and correction, before the real commit.
+inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& source,
+                             std::size_t depth, std::size_t remaining, int eos) {
+    const auto draft = source(depth);
+    std::size_t writes = draft.size();
+    {
+        auto trial = target.stage(draft);
+        const auto keep = kestrel::greedy_prefix(draft, trial.predictions());
+        if (keep < draft.size()) writes += keep;
+        if (keep < remaining) ++writes;
+    } // Discard without committing.
+    target.require_ready();
+    struct Interrupted {};
+    for (std::size_t stop = 1; stop <= writes; ++stop) {
+        auto original = target.consume;
+        target.consume = [original, stop](int id) mutable {
+            const int next = original(id);
+            if (--stop == 0) throw Interrupted{};
+            return next;
+        };
+        try {
+            kestrel::decode_round(target, source, remaining, depth, eos);
+            throw std::runtime_error("trial interruption not reached");
+        } catch (const Interrupted&) {
+            target.consume = std::move(original);
+            target.require_ready();
+        } catch (...) {
+            target.consume = std::move(original);
+            throw;
+        }
+    }
+    std::cerr << "discarded=1 interrupted=" << writes << '\n';
+}
 
 inline void replay_policy(ReplayTarget& target, kestrel::DepthController& controller,
                           std::span<const int> ids,
@@ -48,6 +141,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                           std::optional<std::size_t> anchor = std::nullopt) {
     using Clock = std::chrono::steady_clock;
     using Ns = std::chrono::nanoseconds;
+    target.require_ready();
     const auto start = Clock::now();
     std::vector<int> answer;
     answer.reserve(count);
@@ -68,10 +162,13 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         if (anchor || policy == "fixed") depth = limit;
         if (policy == "cpu") depth = kestrel::safe_depth(controller, limit);
         const auto decided = Clock::now();
-        const auto round = kestrel::decode_round(target, [&](std::size_t n) {
+        const kestrel::DraftSource source = [&](std::size_t n) {
             const auto prefix = ids.subspan(pos, n);
             return std::vector<int>(prefix.begin(), prefix.end());
-        }, remaining, depth, eos);
+        };
+        if (anchor && depth && std::getenv("KESTREL_INTERRUPT_TRIALS"))
+            interrupt_trials(target, source, depth, remaining, eos);
+        const auto round = kestrel::decode_round(target, source, remaining, depth, eos);
         const auto verified = Clock::now();
         if (policy == "cpu") {
             controller.observe({round.proposed, round.accepted, round.tokens.size(),

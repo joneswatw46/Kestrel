@@ -239,6 +239,29 @@ def drafts(exe, root, clean):
     return windows['output'].argmax(axis=2).tolist()
 
 
+def interrupted(args, parts, path, ids, start, keep, reference):
+    """Compare every aborted write to the independently checked normal trace."""
+    writes = 3 + (keep if keep < 3 else 0) + 1
+    env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='1')
+    result = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
+                            capture_output=True, env=env)
+    assert [list(map(int, line.split())) for line in result.stdout.splitlines()] == [ids] * 2
+    assert result.stderr.count(f'discarded=1 interrupted={writes}\n') == 2
+    assert result.stderr.count(f'proposed=3 accepted={keep} ') == 2
+    expected = reference.view('<u4')
+    size = len(expected) + 3 + sum(range(1, writes+1))
+    rows = np.memmap(path, '<u4', 'r').reshape(2, size, expected.shape[1])
+    for replay in rows:
+        np.testing.assert_array_equal(replay[:start], expected[:start])
+        offset = start
+        for n in [3, *range(1, writes+1)]:
+            np.testing.assert_array_equal(replay[offset:offset+n], expected[start:start+n])
+            offset += n
+        np.testing.assert_array_equal(replay[offset:], expected[start:])
+    print('PASS interruption accepted', keep, 'discard=1 writes', writes,
+          'rows', size, 'retry=bitwise reset=bitwise', flush=True)
+
+
 def target(exe, root, tmp, parts, clean, proposals):
     seq, ids, trace = clean
     runs = [(clean, 'A')]
@@ -274,6 +297,7 @@ def target(exe, root, tmp, parts, clean, proposals):
         np.testing.assert_array_equal(committed.view('<u4'), trace[start:].view('<u4'))
         print('PASS target anchor', p, 'accepted', keep, 'discarded', 3-keep,
               'committed=bitwise', len(seq), 'reset=bitwise', flush=True)
+        interrupted(args, parts, tmp / f'interrupted-{p}', ids, start, keep, rows[0])
     return runs
 
 
