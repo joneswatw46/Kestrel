@@ -210,6 +210,7 @@ inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& s
     std::cerr << "discarded=1 interrupted=" << writes << '\n';
 }
 
+template<class Clock = std::chrono::steady_clock>
 inline void replay_policy(ReplayTarget& target, kestrel::DepthController& controller,
                           std::span<const int> ids,
                           std::string_view policy, std::size_t cap,
@@ -217,10 +218,18 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                           std::optional<std::size_t> anchor = std::nullopt,
                           const kestrel::DraftSource& live = {},
                           const std::function<void()>& finish_group = {}) {
-    using Clock = std::chrono::steady_clock;
     using Ns = std::chrono::nanoseconds;
     target.require_ready();
     PolicyTarget model{target, eos};
+    // Keep the exact controller inputs. Commit timestamps include flushing
+    // and synchronization, so they cannot reconstruct these intervals.
+    struct Decision {
+        std::size_t limit, requested;
+        kestrel::RoundCost cost;
+    };
+    const bool trace_cpu = policy == "cpu" && std::getenv("KESTREL_CPU_TRACE");
+    std::vector<Decision> history;
+    if (trace_cpu) history.reserve(count);
     const auto start = Clock::now();
     std::vector<int> answer;
     answer.reserve(count);
@@ -276,9 +285,11 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         if (round.proposed)
             verification += std::chrono::duration_cast<Ns>(verified - decided) - (drafting - previous_draft);
         if (policy == "cpu") {
-            controller.observe({round.proposed, round.accepted, round.tokens.size(),
-                                std::chrono::duration_cast<Ns>(verified - before)});
+            const kestrel::RoundCost cost{round.proposed, round.accepted, round.tokens.size(),
+                                          std::chrono::duration_cast<Ns>(verified - before)};
+            controller.observe(cost);
             decisions += std::chrono::duration_cast<Ns>((decided - before) + (Clock::now() - verified));
+            if (trace_cpu) history.push_back({limit, depth, cost});
         }
         depths.push_back(round.proposed);
         if (target.synchronize) keeps.push_back(round.accepted);
@@ -299,6 +310,12 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
               << " decision_ns=" << decisions.count() << " calls=" << depths.size()
               << " proposed=" << proposed << " accepted=" << accepted << " depths=";
     for (auto depth : depths) std::cerr << depth << ',';
+    if (trace_cpu) {
+        std::cerr << " cpu_rounds=";
+        for (auto [limit, requested, cost] : history)
+            std::cerr << limit << ':' << requested << ':' << cost.proposed << ':'
+                      << cost.accepted << ':' << cost.committed << ':' << cost.elapsed.count() << ',';
+    }
     if (target.synchronize) {
         std::cerr << " keeps=";
         for (auto keep : keeps) std::cerr << keep << ',';

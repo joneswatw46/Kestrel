@@ -414,6 +414,58 @@ void timing_boundaries() {
     std::cout << "timing accepted=0..3 clipped+bonus=8\n";
 }
 
+// One clock tick per simulated ns. Deliberately put a large sync delay
+// between groups. That delay must never enter the controller observations.
+struct StreamClock {
+    using Time = std::chrono::time_point<StreamClock, std::chrono::nanoseconds>;
+    static inline Time current{};
+    static Time now() { return current; }
+};
+
+void cpu_stream() {
+    using namespace std::chrono_literals;
+    // EVD-087 single-step proposals, not a simulation of recursive MTP.
+    const Ids ids{34, 1073, 2731, 14852, 1376, 3236, 6040, 3515, 1418, 1097, 1419, 4784};
+    const Ids draft{1073, 2731, 14852, 1376, 3236, 1418, 1063, 1418, 1097, 1419};
+    for (bool stream : {false, true}) {
+        for (auto seed : {100ns, 101ns, 106ns, 100ns}) {
+            std::ostringstream output, report;
+            struct Redirect {
+                std::streambuf *out, *err;
+                ~Redirect() { std::cout.rdbuf(out); std::cerr.rdbuf(err); }
+            } redirect{std::cout.rdbuf(output.rdbuf()), std::cerr.rdbuf(report.rdbuf())};
+            Ids cache, saved;
+            int consumed = 0;
+            bench::ReplayTarget target{ids.front(), 262144, [&](int id) {
+                StreamClock::current += cache.empty() ? seed : 100ns;
+                cache.push_back(id);
+                return ids.at(cache.size());
+            }, [&] { saved = cache; }, [&] { cache = saved; }};
+            kestrel::CpuController controller;
+            std::function<void()> flush;
+            if (stream) flush = [&] { StreamClock::current += 1ms; };
+            bench::replay_policy<StreamClock>(target, controller, draft, "cpu", 3,
+                                              ids.size(), 2, consumed, std::nullopt, {}, flush);
+            check(output.str() == "34 1073 2731 14852 1376 3236 6040 3515 1418 1097 1419 4784\n",
+                  "adaptive stream output");
+            check(consumed == 11 && cache == Ids(ids.begin(), ids.end()-1) &&
+                  target.prediction == ids.back(), "adaptive stream rollback");
+            const auto next = seed == 100ns ? 0 : seed == 101ns ? 1 : 2;
+            const auto text = report.str();
+            check(text.find(" depths=0,1," + std::to_string(next) + ",") != std::string::npos,
+                  "first adaptive decision after acceptance");
+            if (std::getenv("KESTREL_CPU_TRACE")) {
+                const auto prefix = " cpu_rounds=0:0:0:0:1:" + std::to_string(seed.count()) +
+                                    ",3:1:1:1:2:200,3:" + std::to_string(next) + ":";
+                check(text.find(prefix) != std::string::npos, "wrong controller inputs");
+                redirect.err->sputn(text.data(), text.size());
+            } else {
+                check(text.find("cpu_rounds=") == std::string::npos, "unexpected CPU trace");
+            }
+        }
+    }
+}
+
 void replay_eos() {
     // After the seed, predict 2, 3 and EOS. Exercise accepted, corrected
     // and bonus EOS with room left in the request.
@@ -599,6 +651,7 @@ int main(int argc, char** argv) try {
     timing_boundaries();
     answer_boundary();
     commit_stream();
+    cpu_stream();
     replay_eos();
     recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2});
     return 0;

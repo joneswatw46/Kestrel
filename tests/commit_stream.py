@@ -1,15 +1,16 @@
 """Compare live policy line delivery with synchronized group delivery on SM120."""
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 from time import monotonic_ns
 
 from PIL import Image
 
+from cpu_rounds import replay
 from mtp_recursive import COLORS, GREEDY
 from text_recovery import drain
 
@@ -28,8 +29,12 @@ POLICIES = {
 }
 
 
-def run(exe, checkpoint, prompt, policy, stream, trace=None):
+def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False):
     env = os.environ.copy()
+    env.pop('KESTREL_CPU_TRACE', None)
+    if cpu_trace:
+        assert trace and policy == 'cpu'
+        env['KESTREL_CPU_TRACE'] = '1'
     for name in ('STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING', 'COMMIT_STREAM'):
         env.pop('KESTREL_' + name, None)
     if trace:
@@ -62,7 +67,15 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None):
     assert rc == 0 and output == (' '.join(map(str, GREEDY)) + '\n').encode() * 2, (rc, output, log)
     rows = [dict(field.split('=', 1) for field in line.split())
             for line in log.splitlines() if line.startswith('policy=')]
-    assert len(rows) == (0 if policy == 'answer' else 2)
+    if cpu_trace:
+        # Persist both inputs before the first assertion, even on failure.
+        print('CPU_TRACE', json.dumps(rows), flush=True)
+    assert len(rows) == (0 if policy == 'answer' else 2), rows
+    if cpu_trace:
+        for row in rows:
+            replay(row)
+    else:
+        assert all('cpu_rounds' not in row for row in rows)
     commits = []
     for i, row in enumerate(rows):
         depths, accepted, ends = POLICIES[policy]
@@ -101,13 +114,14 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None):
                 decision_ns=[int(r['decision_ns']) for r in rows])
 
 
-def experiment(exe, checkpoint, tmp):
+def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
     image = tmp / 'a.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(image)
     prompt = ['text:aab', 'png:' + str(image)]
     policies = list(POLICIES)
     for policy in ['answer', *policies]:
-        run(exe, checkpoint, prompt, policy, policy != 'answer', tmp / 'trace')
+        run(exe, checkpoint, prompt, policy, policy != 'answer', tmp / 'trace',
+            cpu_trace=cpu_trace and policy == 'cpu')
     for shift in range(3):
         for j, policy in enumerate(policies[shift:] + policies[:shift]):
             first = bool((shift + j) % 2)
@@ -117,5 +131,12 @@ def experiment(exe, checkpoint, tmp):
 
 
 if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('assertions are required')
+    parser = argparse.ArgumentParser()
+    parser.add_argument('exe')
+    parser.add_argument('checkpoint')
+    parser.add_argument('--cpu-trace', action='store_true')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        experiment(sys.argv[1], sys.argv[2], Path(directory))
+        experiment(args.exe, args.checkpoint, Path(directory), cpu_trace=args.cpu_trace)
