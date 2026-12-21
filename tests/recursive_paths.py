@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 
-# EVD-087 target. EVD-109 (3748faf2) recursive top-1, in seed order 18..27.
+# EVD-087 target. EVD-107 (3748faf2) recursive top-1, in seed order 18..27.
 # Each window starts from the committed target, never a previous draft suffix.
 GREEDY = [34, 1073, 2731, 14852, 1376, 3236, 6040, 3515, 1418, 1097, 1419, 4784]
 WINDOWS = [

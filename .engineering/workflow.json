@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T17:55:06+00:00",
-    "checked_revision": 1122,
+    "checked_at": "2026-12-21T18:11:33+00:00",
+    "checked_revision": 1128,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1770,6 +1770,16 @@
       "summary": "首步 100／101／106 ns，第二輪 200 ns，第三輪深度 0／1／2。8 答各 12 ID、11 列，72 輪重算一致，48 例故障全拒絕。雙答注入 2 組正常、7 組拒絕，固定深度與逐位門檻不變。EVD-114 的 hp9mnhqr 原始成本缺失，不能歸因。SM120 重建、390 列與中止、實際串流及配對待測。",
       "title": "T-37 逐輪選深及故障注入，集中診斷尚待實機",
       "updated_revision": 1121
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1124,
+      "id": "EVD-116",
+      "method": "ab48036，tests/recursive_paths.py，兩種建置 CTest 各 15/15、長答各 2,992 組。T37-0200-uwnfmq8q 4b088137、2ec8e9d8；雙答替身正常 6、拒絕 12（8d693e1e），覆核封存 18 筆、獨立核算 990f8c46。",
+      "status": "unknown",
+      "summary": "EVD-087 短答與 EVD-107 十組草稿，腳本深度 0–3。3,760 路徑、30,232 輪、6,924 回退，另驗末列回填。0ea8413 決策重播漏掉錯誤批數，新增核對後擋下 100 批／9,999 列與 7,520 組反例。原深度及完整前綴不變。實機 390 列、四類中止、兩答串流和配對待驗，保留 EVD-114 失敗，不推估收益。",
+      "title": "T-37 逐輪提交與多列計數離線驗證，裝置複測待驗",
+      "updated_revision": 1127
     }
   ],
   "findings": [],
@@ -12920,6 +12930,66 @@
       "operation": "activity.update",
       "revision": 1122,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T18:02:04+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1123,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T18:11:32+00:00",
+      "changed_ids": [
+        "EVD-116"
+      ],
+      "operation": "evidence.add",
+      "revision": 1124,
+      "summary": "新增 EVD-116 T-37 逐輪提交與多列計數離線驗證，裝置複測待驗"
+    },
+    {
+      "at": "2026-12-21T18:11:32+00:00",
+      "changed_ids": [
+        "EVD-116",
+        "LINK-386",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1125,
+      "summary": "新增 produced_by：TASK-017 → EVD-116"
+    },
+    {
+      "at": "2026-12-21T18:11:33+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-116",
+        "LINK-387"
+      ],
+      "operation": "link.add",
+      "revision": 1126,
+      "summary": "新增 validates：AC-025 → EVD-116"
+    },
+    {
+      "at": "2026-12-21T18:11:33+00:00",
+      "changed_ids": [
+        "EVD-116"
+      ],
+      "operation": "evidence.status",
+      "revision": 1127,
+      "summary": "EVD-116：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T18:11:33+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1128,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -16387,6 +16457,24 @@
       "to": "EVD-115",
       "type": "validates",
       "updated_revision": 1120
+    },
+    {
+      "created_revision": 1125,
+      "from": "TASK-017",
+      "id": "LINK-386",
+      "label": "",
+      "to": "EVD-116",
+      "type": "produced_by",
+      "updated_revision": 1125
+    },
+    {
+      "created_revision": 1126,
+      "from": "AC-025",
+      "id": "LINK-387",
+      "label": "",
+      "to": "EVD-116",
+      "type": "validates",
+      "updated_revision": 1126
     }
   ],
   "phase": "implementation_validation",
@@ -16626,7 +16714,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1122,
+  "revision": 1128,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -16638,9 +16726,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 ac903d3 離線 72 輪決策及兩答反例已核。EVD-114 失敗保留，EVD-115 實機待驗，T-48 統排 390 列、四種中止及串流，--cpu-trace 需診斷版重建。",
-        "updated_at": "2026-12-21T17:55:06+00:00",
-        "updated_revision": 1122
+        "summary": "T-37 ab48036 離線 3,760 條路徑與錯誤批次核對完成。EVD-114 failed，115、116 unknown。待 T-48 統一複測長答、中止與重置、串流及配對。維持一般解碼。",
+        "updated_at": "2026-12-21T18:11:33+00:00",
+        "updated_revision": 1128
       },
       {
         "actor": "T-47",
@@ -17183,6 +17271,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T17:55:06+00:00",
+  "updated_at": "2026-12-21T18:11:33+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
