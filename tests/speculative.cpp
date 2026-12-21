@@ -531,6 +531,7 @@ void interrupted_pairs(std::string_view mode) {
             const auto policy = "at=" + std::to_string(anchor);
             cache.clear();
             Ids writes, proposed;
+            bench::DraftRequests requests;
             int consumed = 0;
             bench::ReplayTarget model{ids.front(), 262144, [&](int id) {
                 StreamClock::current += 10ns;
@@ -550,6 +551,7 @@ void interrupted_pairs(std::string_view mode) {
                 };
                 source = [&, window](auto n) {
                     check(n == depth && cache.size() == anchor + 1, "retry position");
+                    if (switching) requests.depths.push_back(n);
                     StreamClock::current += request ? 101ns : 100ns;
                     if (switching) proposed.insert(proposed.end(), window.begin(), window.end());
                     return window;
@@ -564,6 +566,7 @@ void interrupted_pairs(std::string_view mode) {
             check(consumed == int(end) && model.prediction == ids[end] &&
                   cache == Ids(ids.begin(), ids.begin() + end), "interrupted continuation");
             if (switching) {
+                requests.print(request);
                 std::cerr << "writes";
                 for (int id : writes) std::cerr << ' ' << id;
                 std::cerr << "\ndrafts";

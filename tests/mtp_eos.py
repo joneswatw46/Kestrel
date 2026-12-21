@@ -166,8 +166,9 @@ def audit(exe, pixels, root, tmp):
     # At 372, the last prediction fills the output budget. A two-step
     # window at 369 would incorrectly reserve that prediction as an input.
     # At 374 both anchors can request three steps. The independent draft
-    # at 369 stops at [1063, EOS], regardless of the length at 368.
-    for count, depth in [(373, 1), (373, 2), (372, 1), (374, 3)]:
+    # at 369 stops at [1063, EOS] for both limits. Check each source
+    # request separately from its score rows, including the cancelled one.
+    for count, depth in [(373, 1), (373, 2), (372, 1), (374, 2), (374, 3)]:
         command = [exe, '--image-policy', str(count), root]
         for a, b in [(368, 369), (369, 368)]:
             first, second = references[a, depth], references[b, depth]

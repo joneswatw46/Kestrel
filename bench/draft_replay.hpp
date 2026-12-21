@@ -10,6 +10,17 @@
 #include <utility>
 
 namespace bench {
+// Cross-anchor cancellation only. Keep the limits received at the source,
+// since an early EOS can make different requests produce identical rows.
+struct DraftRequests {
+    std::vector<std::size_t> depths;
+    void print(std::size_t request) const {
+        std::cerr << "draft_requests=" << request << " limits=";
+        for (auto depth : depths) std::cerr << depth << ',';
+        std::cerr << '\n';
+    }
+};
+
 // One request. Batch and ordinary steps share the same rollback boundary.
 struct ReplayTarget {
     int prediction, vocabulary;

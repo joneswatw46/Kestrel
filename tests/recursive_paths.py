@@ -157,6 +157,7 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
         assert cancel or proposals[0] == proposals[1]
     assert result.stdout == (' '.join(map(str, ids)) + '\n') * (1 if cancel else 2), result.stdout
     stops = []
+    expected_limits = []
     for request, (anchor, keep, start, rows, scores) in enumerate((first, second)):
         remaining = len(ids) - anchor - 2  # Last output is never consumed.
         # An early EOS may be staged and accepted, but the cache must
@@ -190,12 +191,21 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
             for i, row in enumerate(block):
                 expected = bytes(row)
                 assert target.read(len(expected)) == expected, ('target', request, segment, i)
-        for attempt in range(1 + writes + retry):
+        attempts = 1 + writes + retry
+        if cancel:
+            expected_limits.append(f'draft_requests={request} limits=' + f'{depth},' * attempts + '\n')
+        for attempt in range(attempts):
             for step, row in enumerate(scores):
                 expected = bytes(row)
                 assert draft.read(len(expected)) == expected, ('draft', request, attempt, step)
     assert not target.read(1), 'extra target bytes'
     assert not draft.read(1), 'extra draft bytes'
+    if cancel:
+        # The source may return fewer rows at EOS, but every attempt
+        # must still receive the full requested depth.
+        limits = [line for line in result.stderr.splitlines(keepends=True)
+                  if line.lstrip().startswith('draft_requests=')]
+        assert limits == expected_limits, ('draft requests', limits, expected_limits)
     anchor, keep, _, _, scores = second
     check_interrupted(result.stderr, anchor, len(scores), keep, stops[1], True,
                       max(0, len(ids) - anchor - keep - 3),

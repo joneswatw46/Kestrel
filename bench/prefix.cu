@@ -953,9 +953,10 @@ struct LiveDraft {
         valid = std::min(valid, keep ? keep - 1 : 0);
     }
 
-    std::vector<int> propose(size_t depth) {
+    std::vector<int> propose(size_t depth, bench::DraftRequests* requests) {
         if (tokens.size() < 2 || !depth || depth > capacity - tokens.size())
             throw std::out_of_range("invalid live draft window");
+        if (requests) requests->depths.push_back(depth);
         const size_t seed = tokens.size() - 2;
         for (; valid < seed; ++valid)
             decoder.append(keys.data(), values.data(), valid, tokens[valid + 1],
@@ -1432,11 +1433,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                         }
                     };
                 }
+                bench::DraftRequests requests;
                 kestrel::DraftSource source;
                 if (draft) source = [&](size_t n) {
                     if (draft->tokens.size() != size_t(consumed))
                         throw std::logic_error("inconsistent target history");
-                    return draft->propose(n);
+                    return draft->propose(n, retry_anchor ? &requests : nullptr);
                 };
                 kestrel::CpuController controller;
                 std::function<void()> finish_group;
@@ -1449,6 +1451,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 bench::replay_policy(target, controller, proposals, label, parse(argv[5]), count,
                                      bench::image_eos, consumed, current, source, finish_group,
                                      retry_anchor && !request);
+                if (retry_anchor) requests.print(request);
                 continue;
             }
 #endif

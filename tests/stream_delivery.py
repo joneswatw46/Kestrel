@@ -458,6 +458,7 @@ def early_eos_pairs(exe):
     """Request three steps but stop each live proposal at its own EOS."""
     ids = list(range(1000, 1369)) + [4360, 1063, 2]
     cases = faults = 0
+    crossed = shortened = 0
     # At 368 EOS may be rejected immediately, after one hit (correct
     # to 1063), or accepted after two hits. Never consume the final EOS.
     for tokens, keep in [([1732, 2], 0), ([1732, 1001, 2], 0), ([1732, 1001, 1002], 0),
@@ -477,12 +478,40 @@ def early_eos_pairs(exe):
             result, target, draft = switch_trial(exe, ids, a, b, (left + [777, 778])[:3],
                                                  (right + [777, 778])[:3], count=374)
 
-            def check(count=374, proposals=(left, right), rows=target, scores=draft, run=result):
+            def check(count=374, proposals=(left, right), rows=target, scores=draft, run=result,
+                      depth=3):
                 check_switched(run, ids, io.BytesIO(rows), io.BytesIO(scores),
-                               reference(a), reference(b), count=count, proposals=proposals)
+                               reference(a), reference(b), count=count, proposals=proposals, depth=depth)
 
             check()
             cases += 1
+            if len(tokens) == 2:
+                # Both sources stop at step two. Only the received limits
+                # can distinguish valid depth two from a clipped retry.
+                shallow, t, d = switch_trial(exe, ids, a, b, left, right, count=374)
+                assert (t, d, shallow.stdout) == (target, draft, result.stdout)
+                check(run=shallow, depth=2)
+
+                def reject(run, depth):
+                    try:
+                        check(run=run, depth=depth)
+                    except AssertionError as error:
+                        assert error.args[0][0] == 'draft requests', error
+                    else:
+                        raise AssertionError(('accepted wrong request depth', a, b, depth))
+
+                reject(shallow, 3)
+                reject(result, 2)
+                crossed += 2
+                for line in result.stderr.splitlines():
+                    if not line.startswith('draft_requests='):
+                        continue
+                    prefix, limits = line.split(' limits=')
+                    for i in range(0, len(limits), 2):
+                        clipped = prefix + ' limits=' + limits[:i] + '2' + limits[i+1:]
+                        log = result.stderr.replace(line, clipped, 1)
+                        reject(subprocess.CompletedProcess(result.args, 0, result.stdout, log), 3)
+                        shortened += 1
             # A shortened request still needs the original reservation.
             # Missing EOS in a short window or extra steps after it must
             # fail even on a rejected path with the same acceptance count.
@@ -504,6 +533,8 @@ def early_eos_pairs(exe):
                     raise AssertionError(('accepted wrong early EOS trace', a, b, list(bad)))
     assert (cases, faults) == (14, 98)
     print('PASS early EOS reset pairs', cases, 'faults', faults)
+    assert (crossed, shortened) == (8, 38)
+    print('PASS requested depths', 'crossed', crossed, 'shortened', shortened)
 
 
 def length_pairs(exe):
