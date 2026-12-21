@@ -327,6 +327,13 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
             env['KESTREL_DRAFT_TRACE'] = str(tmp / f'draft-{p}')
         process = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
                                  capture_output=True, env=env)
+        if live_scores is not None and p == 18:
+            # A skipped dense activation in the second row can still accept
+            # both proposals. Locate the first differing stage before argmax.
+            first = np.memmap(path, '<u4', 'r', shape=(start+3, trace.shape[1]))
+            for i in range(start, start+3):
+                diff = np.flatnonzero(first[i] != trace[i].view('<u4'))
+                assert not len(diff), ('batch row', i, 'first differing float', int(diff[0]))
         assert [list(map(int, line.split())) for line in process.stdout.splitlines()] == [ids] * 2
         assert process.stderr.count(f'proposed=3 accepted={keep} ') == 2
         if live_scores is not None:

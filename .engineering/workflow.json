@@ -285,11 +285,11 @@
       {
         "code": "acceptance",
         "id": "AC-025",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 failed"
       }
     ],
-    "checked_at": "2026-12-21T12:47:07+00:00",
-    "checked_revision": 947,
+    "checked_at": "2026-12-21T12:57:24+00:00",
+    "checked_revision": 953,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1472,6 +1472,16 @@
       "summary": "EVD-102 已修。四起點 3/2/1/0、19 處中止及重置 394 列、跨輪開關追蹤逐位相同。197 位置 72 階段與 51,642,368 logits 第一名全符，連拒 115、文字 38、雙槽回歸過。9/9 輸出相同，關閉、固定 3、CPU 中位 9.204、11.195、9.448 秒。全窗最高 13,730 MiB。CPU 慢 2.65%，預設維持一般解碼。單次 stage 仍逐列，未驗 GPU 多列、分策略容量或長文。",
       "title": "TASK-017 即時三步、分支和逐列目標配對（AC-025 GPU 批次與容量待驗）",
       "updated_revision": 943
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 949,
+      "id": "EVD-104",
+      "method": "97382e0，SM120 basalt-c8v3kr91，tests/mtp_live.py，報告 654e1ab21cede662f4230085655ec617ce4c2eee2f371b37f4324008472342be。",
+      "status": "failed",
+      "summary": "建置 0，CTest 10/10，118 份輸入與 25 份證據核實。一般解碼 30 列仍為 866b775f，三步起點 18 在兩次輸出對照失敗，測試 1，後六組跳過。保持一般解碼，需縮小逐列和多列的第一個分歧。",
+      "title": "TASK-017 初次 GPU 多列的輸出分歧",
+      "updated_revision": 952
     }
   ],
   "findings": [],
@@ -10873,6 +10883,66 @@
       "operation": "activity.update",
       "revision": 947,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T12:54:00+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 948,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T12:57:04+00:00",
+      "changed_ids": [
+        "EVD-104"
+      ],
+      "operation": "evidence.add",
+      "revision": 949,
+      "summary": "新增 EVD-104 TASK-017 初次 GPU 多列的輸出分歧"
+    },
+    {
+      "at": "2026-12-21T12:57:04+00:00",
+      "changed_ids": [
+        "EVD-104",
+        "LINK-313",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 950,
+      "summary": "新增 produced_by：TASK-017 → EVD-104"
+    },
+    {
+      "at": "2026-12-21T12:57:04+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-104",
+        "LINK-314"
+      ],
+      "operation": "link.add",
+      "revision": 951,
+      "summary": "新增 validates：AC-025 → EVD-104"
+    },
+    {
+      "at": "2026-12-21T12:57:05+00:00",
+      "changed_ids": [
+        "EVD-104"
+      ],
+      "operation": "evidence.status",
+      "revision": 952,
+      "summary": "EVD-104：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T12:57:24+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 953,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13683,6 +13753,24 @@
       "to": "EVD-103",
       "type": "validates",
       "updated_revision": 945
+    },
+    {
+      "created_revision": 950,
+      "from": "TASK-017",
+      "id": "LINK-313",
+      "label": "",
+      "to": "EVD-104",
+      "type": "produced_by",
+      "updated_revision": 950
+    },
+    {
+      "created_revision": 951,
+      "from": "AC-025",
+      "id": "LINK-314",
+      "label": "",
+      "to": "EVD-104",
+      "type": "validates",
+      "updated_revision": 951
     }
   ],
   "phase": "implementation_validation",
@@ -13854,7 +13942,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 947,
+  "revision": 953,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -13863,12 +13951,12 @@
         "created_revision": 929,
         "id": "ACT-020",
         "node_id": "TASK-017",
-        "stage": "implementation",
+        "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "running",
-        "summary": "承接 EVD-103，按 18→22 核對 K+1 與逐列狀態，實作單路主模型 GPU 批次與拒絕回復。",
-        "updated_at": "2026-12-21T12:47:07+00:00",
-        "updated_revision": 947
+        "summary": "EVD-104：起點 18 兩次輸出核對失敗，基準 866b775f 正常。以 basalt-q0v79dsx 定位同一三步草稿在第二或第三列的首個分歧。",
+        "updated_at": "2026-12-21T12:57:24+00:00",
+        "updated_revision": 953
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14267,6 +14355,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T12:47:07+00:00",
+  "updated_at": "2026-12-21T12:57:24+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

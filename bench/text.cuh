@@ -106,6 +106,7 @@ template<class T>
 __global__ void activation(T* data) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= hidden) return;
+    data += blockIdx.y * hidden;
     T t = 16 * tanh(data[i] / 16);
     data[i] = t > 0 ? t * t : 0;
 }

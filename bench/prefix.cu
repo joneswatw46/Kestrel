@@ -505,7 +505,7 @@ struct Session {
                 dynamic_round<<<(rows * width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), rows * width / 32);
                 scaled_project<double><<<dim3(hidden, rows), 128>>>(w.up, w.qscale->data(), input.data(), width, scratch.data());
             } else linear(hidden, w.up, input.data(), width, scratch.data());
-            activation<<<rows * hidden / 128, 128>>>(scratch.data());
+            activation<<<dim3(hidden / 128, rows), 128>>>(scratch.data());
             if (w.oscale) {
                 dynamic_round<<<(rows * hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), rows * hidden / 32);
                 scaled_project<double><<<dim3(width, rows), 128>>>(w.down, w.oscale->data(), scratch.data(), hidden, update.data());
