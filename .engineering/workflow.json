@@ -212,11 +212,6 @@
     "blockers": [
       {
         "code": "task",
-        "id": "TASK-008",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
         "id": "TASK-009",
         "message": "Task 尚未 verified"
       },
@@ -239,11 +234,6 @@
         "code": "task",
         "id": "TASK-015",
         "message": "Task 尚未 verified"
-      },
-      {
-        "code": "acceptance",
-        "id": "AC-016",
-        "message": "最新 Evidence 為 not_run"
       },
       {
         "code": "acceptance",
@@ -271,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T00:14:31+00:00",
-    "checked_revision": 642,
+    "checked_at": "2026-12-21T00:34:12+00:00",
+    "checked_revision": 653,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1009,6 +999,16 @@
       "summary": "157,974,528 值逐位全符。w1／w3 對調差 77,541,731，SiLU 提早捨入差 20,653,890。原 96 位置及重置通過。尚缺 1 至 29 層。",
       "title": "TASK-008 第 0 層 FFN 與第二條殘差",
       "updated_revision": 639
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 648,
+      "id": "EVD-062",
+      "method": "basalt-wn2g3q8m 0/0，sm_120.cubin，tests/vision_layers.py，96 份輸入與五類證據核實，報告 b60d337c708b461eecd25f8eca30cb52713809bf32db5659219e4aaf6bbac197。",
+      "status": "passed",
+      "summary": "13 次圖像輸入，12,856 patch，30 層 789,872,640 值逐位全符，150 次重複一致。錯層反例差 367,569 值。最大尺寸、圖序、位置、動態載入、96 位置與重置通過。",
+      "title": "TASK-008 原生 SM120 30 層 Vision Encoder",
+      "updated_revision": 651
     }
   ],
   "findings": [],
@@ -7356,6 +7356,114 @@
       "operation": "activity.update",
       "revision": 642,
       "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-21T00:15:15+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 643,
+      "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-21T00:15:34+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.stop",
+      "revision": 644,
+      "summary": "停止 ACT-017（completed）：30 層 CUDA 與獨立 CPU 逐層對照已實作，進入驗證。"
+    },
+    {
+      "at": "2026-12-21T00:15:34+00:00",
+      "changed_ids": [
+        "TASK-008"
+      ],
+      "operation": "task.status",
+      "revision": 645,
+      "summary": "TASK-008：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-21T00:15:35+00:00",
+      "changed_ids": [
+        "ACT-018",
+        "TASK-008"
+      ],
+      "operation": "activity.start",
+      "revision": 646,
+      "summary": "啟動 ACT-018：TASK-008 validation"
+    },
+    {
+      "at": "2026-12-21T00:27:12+00:00",
+      "changed_ids": [
+        "ACT-018",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 647,
+      "summary": "更新 ACT-018"
+    },
+    {
+      "at": "2026-12-21T00:34:10+00:00",
+      "changed_ids": [
+        "EVD-062"
+      ],
+      "operation": "evidence.add",
+      "revision": 648,
+      "summary": "新增 EVD-062 TASK-008 原生 SM120 30 層 Vision Encoder"
+    },
+    {
+      "at": "2026-12-21T00:34:11+00:00",
+      "changed_ids": [
+        "EVD-062",
+        "LINK-209",
+        "TASK-008"
+      ],
+      "operation": "link.add",
+      "revision": 649,
+      "summary": "新增 produced_by：TASK-008 → EVD-062"
+    },
+    {
+      "at": "2026-12-21T00:34:11+00:00",
+      "changed_ids": [
+        "AC-016",
+        "EVD-062",
+        "LINK-210"
+      ],
+      "operation": "link.add",
+      "revision": 650,
+      "summary": "新增 validates：AC-016 → EVD-062"
+    },
+    {
+      "at": "2026-12-21T00:34:11+00:00",
+      "changed_ids": [
+        "EVD-062"
+      ],
+      "operation": "evidence.status",
+      "revision": 651,
+      "summary": "EVD-062：not_run → passed"
+    },
+    {
+      "at": "2026-12-21T00:34:12+00:00",
+      "changed_ids": [
+        "ACT-018",
+        "TASK-008"
+      ],
+      "operation": "activity.stop",
+      "revision": 652,
+      "summary": "停止 ACT-018（completed）：AC-016 已通過 SM120 30 層、最大圖及圖序重播。"
+    },
+    {
+      "at": "2026-12-21T00:34:12+00:00",
+      "changed_ids": [
+        "TASK-008"
+      ],
+      "operation": "task.status",
+      "revision": 653,
+      "summary": "TASK-008：implemented → verified"
     }
   ],
   "links": [
@@ -9230,6 +9338,24 @@
       "to": "EVD-061",
       "type": "validates",
       "updated_revision": 641
+    },
+    {
+      "created_revision": 649,
+      "from": "TASK-008",
+      "id": "LINK-209",
+      "label": "",
+      "to": "EVD-062",
+      "type": "produced_by",
+      "updated_revision": 649
+    },
+    {
+      "created_revision": 650,
+      "from": "AC-016",
+      "id": "LINK-210",
+      "label": "",
+      "to": "EVD-062",
+      "type": "validates",
+      "updated_revision": 650
     }
   ],
   "phase": "implementation_validation",
@@ -9365,24 +9491,11 @@
       "updated_revision": 336
     }
   ],
-  "revision": 642,
+  "revision": 653,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [
-      {
-        "actor": "",
-        "created_revision": 613,
-        "id": "ACT-017",
-        "node_id": "TASK-008",
-        "stage": "implementation",
-        "started_at": "2026-12-20T23:43:13+00:00",
-        "state": "running",
-        "summary": "第 0 層已核實，續驗 30 層逐圖輸出、錯用層號反例與原有回歸。",
-        "updated_at": "2026-12-21T00:14:31+00:00",
-        "updated_revision": 642
-      }
-    ],
-    "primary_activity_id": "ACT-017"
+    "activities": [],
+    "primary_activity_id": null
   },
   "schema_version": 1,
   "specs": [
@@ -9595,9 +9708,9 @@
       "impact": [
         "CUDA patch、位置、attention 和 FFN"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "原生 CUDA Vision Encoder",
-      "updated_revision": 612,
+      "updated_revision": 653,
       "validation_intent": [
         "比對固定參考逐層誤差、圖間隔離、邊界尺寸與實際 CUDA dispatch"
       ]
@@ -9701,6 +9814,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T00:14:31+00:00",
+  "updated_at": "2026-12-21T00:34:12+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

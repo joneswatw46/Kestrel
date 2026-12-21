@@ -28,4 +28,11 @@ void first_attention_output(const Views& weights, float* features, int patches,
 // down projection. Update features with the second residual.
 void first_ffn(const Views& weights, float* features, int patches,
                float* planes, cudaStream_t stream);
+
+inline constexpr int encoder_depth = 30;
+
+// Apply one layer in place on one image using the same six-plane workspace.
+// The caller supplies ln_pre for layer 0 and the prior layer output thereafter.
+void encoder_layer(const Views& weights, int layer, float* features, int rows, int columns,
+                   float* planes, cudaStream_t stream);
 } // namespace vision

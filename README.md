@@ -60,4 +60,4 @@ CTest 使用離線合成資料。官方片段重播、CLI 與分段計時見[原
 
 [文字逐層驗證](docs/text-prefix.md)可透過固定 token 在 SM120 上核對前五個子層的 embedding、三路殘差、DeltaProduct 和 dense FFN，並分別驗證第 5 層的短上下文 attention、MoE 路由及[所選 MXFP4 專家運算](docs/moe-routed.md)。[第 5 層整合](docs/moe-block.md)另驗共享專家及兩分支殘差寫回的 BF16／FP32 參考路徑；全模型、官方 FP8 算術及端到端生成仍待驗證。
 
-Vision 列入 P0 第一批 Nano 95B。單路短文字、主機端前處理與動態視覺權重已有實測，接續原生 CUDA Vision Encoder、圖文投影和共用 prefill。單圖、多圖、多輪、連續多圖工具呼叫 24/24、圖文混載後的文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。
+Vision 列入 P0 第一批 Nano 95B。單路短文字、主機端前處理與動態視覺權重已有實測。[原生 CUDA Vision Encoder](docs/vision.md#task-008-逐圖核對-30-層-vision-encoder) 已在 SM120 逐圖核對 30 層輸出，包含 1540×1540 最大圖、圖序交換與單圖重播。這條數值對照路徑輸出每個 patch 的 2048 維特徵。圖文投影與共用 prefill 尚待整合。單圖、多圖、多輪、連續多圖工具呼叫 24/24、圖文混載後的文字回歸與六路各 256K 均為[待驗目標](docs/validation-plan.md)。

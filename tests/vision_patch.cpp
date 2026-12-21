@@ -8,12 +8,13 @@
 
 int main(int argc, char** argv) try {
     using device::check;
+    const bool layers = argc == 3 && std::string_view(argv[1]) == "--layers";
     const bool ffn = argc == 3 && std::string_view(argv[1]) == "--ffn";
     const bool attention = ffn || (argc == 3 && std::string_view(argv[1]) == "--attention");
-    const bool qkv = attention || (argc == 3 && std::string_view(argv[1]) == "--qkv");
+    const bool qkv = layers || attention || (argc == 3 && std::string_view(argv[1]) == "--qkv");
     const bool pre = qkv || (argc == 3 && std::string_view(argv[1]) == "--pre");
     if (argc != 2 && !pre)
-        throw std::invalid_argument("usage: kestrel-patch-test [--pre|--qkv|--attention|--ffn] CHECKPOINT");
+        throw std::invalid_argument("usage: kestrel-patch-test [--pre|--qkv|--attention|--ffn|--layers] CHECKPOINT");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
@@ -67,6 +68,13 @@ int main(int argc, char** argv) try {
             }
             if (qkv) {
                 auto* result = reinterpret_cast<float*>(planes->ptr);
+                if (layers) {
+                    for (int i = 0; i < vision::encoder_depth; ++i) {
+                        vision::encoder_layer(views, i, values, h / 14, w / 14, result, nullptr);
+                        trace(values);
+                    }
+                    continue;
+                }
                 vision::first_attention_inputs(views, values, h / 14, w / 14, result, nullptr);
                 if (attention) {
                     vision::first_attention_output(views, values, patches, result, nullptr);

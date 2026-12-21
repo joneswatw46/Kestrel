@@ -268,6 +268,20 @@ python -B tests/vision_attention.py build/gpu/kestrel-pixels-test "$CHECKPOINT" 
 
 2026-12-21，RTX PRO 5000 72GB、300 W、SM120，`basalt-q3f6ic2g` 0/0。13 次輸入共 12,856 個 patch，157,974,528 個 FFN 追蹤值逐位一致，最大絕對與相對差皆零，無非有限值。對調 w1、w3 改變 77,541,731 個閘控值，提早捨入改變 20,653,890 個。前節 13 組 attention 雜湊完全不變。Linux CTest 9/9、原影像與動態載入、24 位置文字存續、96 位置及重置全過。95 份輸入、配方和五類證據已核實，報告 SHA-256 為 `1bf18aeb99dceef255af030deaa770fdb0d3376134a89d637ad88aeed7c9355f`。此段只驗到第 0 層。
 
+### TASK-008 逐圖核對 30 層 Vision Encoder
+
+`vision::encoder_layer` 按[固定版層序](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L1134-L1169)執行一層。每層依層號取得兩份正規化權重、四份 attention 投影與三份 FFN 投影。第 0 層接 ln_pre，其餘層接前一層第二條殘差。第 29 層產出每個 patch 的 2048 維向量，尚未套用投影前正規化或合併。輸入、殘差與六組工作空間均在裝置上，沿用同一個權重使用區間與 stream。
+
+```sh
+python -B tests/vision_layers.py build/gpu/kestrel-patch-test build/gpu/kestrel-pixels-test "$CHECKPOINT"
+```
+
+測試入口 `--layers` 每張圖從第 0 層開始，逐層回讀到臨時檔。最大圖單張追蹤占 2,973,696,000 bytes，此為測試輸出大小。CPU 從原始像素、各層原始權重獨立計算，僅把自己算出的結果傳到下一層。逐層比對展開的 BF16 位元，第一處差異報告圖尺寸、層號、patch 及通道。沿用前節 13 次輸入，對五次重複輸入的每層結果另核對雜湊。對橫圖在第 1 層故意套用第 0 層權重，應可辨別誤用層號。
+
+2026-12-21，RTX PRO 5000 72GB、300 W、`sm_120.cubin`，`basalt-wn2g3q8m` 0/0。13 次輸入共 12,856 個 patch，30 層合計 789,872,640 個值逐位一致，最大絕對與相對差皆零，無非有限值。150 次重複層雜湊一致。三次橫圖輸入故意誤用層號共差 367,569 值。最大圖 12,100 個 patch 的第 29 層輸出 SHA-256 為 `0262b0c790030f6d1319761df521686f06a63d6d63e89eeead1603952fbec138`。
+
+原 patch、位置、attention、FFN、動態載入、圖文前處理、文字 24 位置存續、96 位置及重置均通過，Linux CTest 9/9。核對 96 份建置輸入、配方和五類證據，報告 SHA-256 為 `b60d337c708b461eecd25f8eca30cb52713809bf32db5659219e4aaf6bbac197`。AC-016 的驗證範圍截至逐圖 2048 維特徵，未涵蓋 adapter、圖文 prefill 或吞吐。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。
