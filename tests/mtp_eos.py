@@ -151,21 +151,26 @@ def audit(exe, pixels, root, tmp):
                 del branch
             if scores is not None:
                 # Use the verified branch, not the new retry, as the oracle.
-                # At 368 discard both rows on first rejection. At 369 replay
-                # only 1063 after accepting [1063, EOS]. Keep the prefix mapped.
+                # Both depths reject 1732 at 368. At 369 a single hit on
+                # 1063 predicts a bonus EOS without a rewind. Accepting
+                # [1063, EOS] instead rewinds and replays only 1063.
                 assert len(scores) >= 2 and replay == start
-                rows = [*trace[:start], *staged[:2], *trace[replay:]]
-                references[anchor] = anchor, keep, start, rows, scores[:2]
+                for depth in (1, 2):
+                    rows = trace
+                    if not keep or depth == 2:
+                        rows = [*trace[:start], *staged[:depth], *trace[replay:]]
+                    references[anchor, depth] = anchor, min(keep, depth), start, rows, scores[:depth]
             print('PASS EOS', name, 'draft', draft, 'interruptions', writes,
                   'reset=bitwise', 'staged', digest(staged), flush=True)
 
     command = [exe, '--image-policy', '373', root]
-    for a, b in [(368, 369), (369, 368)]:
-        drain()
-        offsets = switched_run(command, parts, parts, tmp, ids,
-                               references[a], references[b], depth=2)
-        drain()
-        print('PASS EOS switch', offsets, 'target and draft bitwise', flush=True)
+    for depth in (1, 2):
+        for a, b in [(368, 369), (369, 368)]:
+            drain()
+            offsets = switched_run(command, parts, parts, tmp, ids,
+                                   references[a, depth], references[b, depth], depth=depth)
+            drain()
+            print('PASS EOS switch', offsets, 'depth', depth, 'target and draft bitwise', flush=True)
 
 
 if __name__ == '__main__':

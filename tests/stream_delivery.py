@@ -380,15 +380,19 @@ def eos_pairs(exe):
     """Synthetic prefix with the EVD-087 tail. EOS is an output, never a cache row."""
     ids = list(range(1000, 1369)) + [4360, 1063, 2]
     cases = faults = 0
-    for suffix in (2, 1001):
+    for rejected in ([1732], [1732, 2], [1732, 1001]):
         # The second proposal after the mismatch at 368 must be discarded
-        # even if it ends the draft. At 369 both proposals are accepted.
-        drafts = {368: [1732, suffix], 369: [1063, 2]}
+        # even if it ends the draft. At 369 the one-step bonus EOS
+        # never enters the trial, unlike the two-step accepted EOS.
+        depth = len(rejected)
+        drafts = {368: rejected, 369: [1063, 2][:depth]}
 
         def reference(anchor):
             start = anchor + 1
-            rows = ids[:start] + drafts[anchor] + ids[start:-1]
-            keep = 2 if anchor == 369 else 0
+            rows = ids[:-1].copy()
+            if anchor == 368 or depth == 2:
+                rows[start:start] = drafts[anchor]
+            keep = depth if anchor == 369 else 0
             return anchor, keep, start, encode(rows), encode(drafts[anchor])
 
         for a, b in [(368, 369), (369, 368)]:
@@ -396,14 +400,18 @@ def eos_pairs(exe):
             left, right = reference(a), reference(b)
 
             def check(t, d):
-                check_switched(result, ids, io.BytesIO(t), io.BytesIO(d), left, right, depth=2)
+                check_switched(result, ids, io.BytesIO(t), io.BytesIO(d), left, right, depth=depth)
 
             check(target, draft)
             cases += 1
-            # Four attempts on cancellation, five on retry. The last
-            # physical write in either request must be nonterminal.
-            boundary = (377 if a == 368 else 378) * 4
-            assert len(target) == boundary + 381 * 4 and len(draft) == 18 * 4
+            # The last physical write in either request must be nonterminal.
+            if depth == 1:
+                boundary = (373 if a == 368 else 372) * 4
+                assert len(target) == boundary + (373 if b == 369 else 376) * 4
+                assert len(draft) == 6 * 4
+            else:
+                boundary = (377 if a == 368 else 378) * 4
+                assert len(target) == boundary + 381 * 4 and len(draft) == 18 * 4
             eos = struct.pack('<I', 2)
             # Reusing the cancelled draft still yields the right answer.
             # At 368 even acceptance and timing are identical on the host.
@@ -420,8 +428,8 @@ def eos_pairs(exe):
                 except AssertionError:
                     faults += 1
                 else:
-                    raise AssertionError(('accepted wrong EOS trace', a, b, suffix))
-    assert (cases, faults) == (4, 24)
+                    raise AssertionError(('accepted wrong EOS trace', a, b, rejected))
+    assert (cases, faults) == (6, 36)
     print('PASS EOS reset pairs', cases, 'faults', faults)
 
 
