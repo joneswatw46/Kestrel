@@ -22,6 +22,28 @@ struct ReplayTarget {
     using Emit = std::function<void(int)>;
     std::function<void(std::span<const int>, const Emit&)> batch{};
     std::size_t batch_calls = 0, batch_rows = 0;
+    // Optional, per request. Count completed rows (operations for snapshots).
+    // In particular a device-to-device copy can return before it finishes.
+    struct Phase {
+        std::size_t count = 0;
+        std::chrono::nanoseconds elapsed{};
+        void print(std::string_view name) const {
+            std::cerr << ' ' << name << "_count=" << count
+                      << ' ' << name << "_ns=" << elapsed.count();
+        }
+    };
+    std::function<void()> synchronize{};
+    Phase plain{}, snapshot{}, stage_rows{}, rollback{}, replay{}, correction{}, bonus{};
+    template<class F>
+    void measure(Phase& phase, std::size_t count, F&& action) {
+        if (!synchronize) return action();
+        using Clock = std::chrono::steady_clock;
+        const auto begin = Clock::now();
+        action();
+        synchronize();
+        phase.elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin);
+        phase.count += count;
+    }
     struct Interrupted {};
     std::size_t interrupt_after = 0;
     void wrote() {
@@ -36,7 +58,7 @@ struct ReplayTarget {
     int ordinary() {
         require_ready();
         const int id = prediction;
-        prediction = consume(id);
+        measure(plain, 1, [&] { prediction = consume(id); });
         return id;
     }
     class Trial {
@@ -51,7 +73,7 @@ struct ReplayTarget {
         }
         void rewind() {
             try {
-                target.restore();
+                target.measure(target.rollback, 1, target.restore);
             } catch (...) {
                 target.restore_error = std::current_exception();
                 finish();
@@ -72,7 +94,7 @@ struct ReplayTarget {
             : target(owner), input(ids), output{owner.prediction} {
             target.require_ready();
             output.reserve(input.size() + 1);
-            target.save();
+            target.measure(target.snapshot, 1, target.save);
             target.active = true;
             try {
                 const auto emit = [&](int next) {
@@ -80,13 +102,14 @@ struct ReplayTarget {
                     target.wrote();
                 };
                 if (target.batch && input.size() > 1) {
-                    target.batch(input, emit);
+                    target.measure(target.stage_rows, input.size(), [&] { target.batch(input, emit); });
                     if (output.size() != input.size() + 1)
                         throw std::logic_error("incomplete target batch");
                     ++target.batch_calls;
                     target.batch_rows += input.size();
                 } else {
-                    for (int id : input) emit(target.consume(id));
+                    for (int id : input)
+                        target.measure(target.stage_rows, 1, [&] { emit(target.consume(id)); });
                 }
             } catch (...) {
                 discard(); // A failed constructor has no Trial destructor.
@@ -104,12 +127,16 @@ struct ReplayTarget {
                 if (keep < input.size()) {
                     rewind();
                     for (int id : input.first(keep)) {
-                        target.consume(id);
+                        target.measure(target.replay, 1, [&] { target.consume(id); });
                         target.wrote();
                     }
                 }
-                const auto next = extra ? target.consume(*extra) : output[keep];
-                if (extra) target.wrote();
+                int next = output[keep];
+                if (extra) {
+                    auto& phase = keep < input.size() ? target.correction : target.bonus;
+                    target.measure(phase, 1, [&] { next = target.consume(*extra); });
+                    target.wrote();
+                }
                 target.prediction = next;
                 finish();
             } catch (...) {
@@ -166,6 +193,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
     Ns decisions{}, drafting{}, verification{};
     std::size_t proposed = 0, accepted = 0;
     std::vector<std::size_t> depths;
+    std::vector<std::size_t> keeps;
     // The first target prediction seeds MTP. The last ID, as in --image-answer,
     // is returned without consuming another KV row.
     while (answer.size() + 1 < count && target.prediction != eos) {
@@ -204,6 +232,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
             decisions += std::chrono::duration_cast<Ns>((decided - before) + (Clock::now() - verified));
         }
         depths.push_back(round.proposed);
+        if (target.synchronize) keeps.push_back(round.accepted);
         proposed += round.proposed;
         accepted += round.accepted;
         consumed += int(round.tokens.size());
@@ -216,6 +245,17 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
               << " decision_ns=" << decisions.count() << " calls=" << depths.size()
               << " proposed=" << proposed << " accepted=" << accepted << " depths=";
     for (auto depth : depths) std::cerr << depth << ',';
+    if (target.synchronize) {
+        std::cerr << " keeps=";
+        for (auto keep : keeps) std::cerr << keep << ',';
+        target.plain.print("plain");
+        target.snapshot.print("snapshot");
+        target.stage_rows.print("stage");
+        target.rollback.print("rollback");
+        target.replay.print("replay");
+        target.correction.print("correction");
+        target.bonus.print("bonus");
+    }
     if (live) std::cerr << " draft_ns=" << drafting.count()
                         << " verify_ns=" << verification.count()
                         << " batch_calls=" << target.batch_calls

@@ -17,7 +17,7 @@ from text_recovery import drain
 from vision_history import COLORS
 
 
-def experiment(exe, root, tmp, live=None):
+def experiment(exe, root, tmp, live=None, *, round_timing=False):
     picture = tmp / 'a.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(picture)
     prompt = ['text:aab', 'png:' + str(picture)]
@@ -25,7 +25,7 @@ def experiment(exe, root, tmp, live=None):
     batch = 'live' if live else ','.join(map(str, candidates))
     assert len(GREEDY) == 12 and len(candidates) == 10
 
-    def run(policy, trace=None, draft=None):
+    def run(policy, trace=None, draft=None, *, timed=False):
         args = [exe, '--image-answer', '12', root]
         if policy:
             args = [exe, '--image-policy', '12', root, policy, '3', batch]
@@ -33,6 +33,9 @@ def experiment(exe, root, tmp, live=None):
         env.pop('KESTREL_STEP_TRACE', None)
         env.pop('KESTREL_DRAFT_TRACE', None)
         env.pop('KESTREL_INTERRUPT_TRIALS', None)
+        env.pop('KESTREL_ROUND_TIMING', None)
+        if timed:
+            env['KESTREL_ROUND_TIMING'] = '1'
         if trace:
             env['KESTREL_STEP_TRACE'] = str(trace)
         if draft:
@@ -49,7 +52,11 @@ def experiment(exe, root, tmp, live=None):
         data = dict(re.findall(r'(\w+)=([\w,]+)', line))
         assert data.pop('policy') == policy
         depths = list(map(int, data.pop('depths').rstrip(',').split(',')))
+        assert ('keeps' in data) == timed
+        keeps = data.pop('keeps', None)
         metrics = {k: int(v) for k, v in data.items()}
+        if timed:
+            metrics['keeps'] = list(map(int, keeps.rstrip(',').split(',')))
         assert len(depths) == metrics['calls'] and sum(depths) == metrics['proposed']
         assert all(0 <= d <= 3 for d in depths) and depths[0] == 0
         if policy == 'off':
@@ -69,7 +76,7 @@ def experiment(exe, root, tmp, live=None):
     policies = ['off', 'fixed', 'cpu']
     for policy in policies:
         draft = tmp / (policy + '.scores') if live and policy != 'off' else None
-        result = run(policy, tmp / policy, draft)
+        result = run(policy, tmp / policy, draft, timed=round_timing)
         actual = rows(tmp / policy)
         if live:
             live.check(policy, clean, actual, draft, result)
@@ -104,12 +111,17 @@ def experiment(exe, root, tmp, live=None):
     # Rotate order. One process per observation, including startup and teardown.
     samples = {p: [] for p in policies}
     for shift in range(len(policies)):
-        for policy in policies[shift:] + policies[:shift]:
-            data = run(policy)
-            if live:
-                live.check(policy, clean, None, None, data)
-            samples[policy].append(data)
-            print('SAMPLE', policy, json.dumps(data), flush=True)
+        for i, policy in enumerate(policies[shift:] + policies[:shift]):
+            # Alternate which side runs first. Keep synchronized measurements
+            # out of the normal end-to-end summary.
+            order = [False, True] if round_timing else [False]
+            for timed in (reversed(order) if i % 2 else order):
+                data = run(policy, timed=timed)
+                if live:
+                    live.check(policy, clean, None, None, data)
+                if not timed:
+                    samples[policy].append(data)
+                print('PROFILE' if timed else 'SAMPLE', policy, json.dumps(data), flush=True)
     for policy, group in samples.items():
         ns = statistics.median(s['elapsed_ns'] for s in group)
         decisions = sum(s['decision_ns'] for s in group) / sum(s['calls'] for s in group)

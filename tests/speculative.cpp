@@ -287,6 +287,35 @@ void batch_boundaries() {
     std::cout << "batch 18->22 predictions=1073,2731,14852,1376 next=3236 errors=3 retry=ok\n";
 }
 
+void timing_boundaries() {
+    for (int keep = 0; keep <= 3; ++keep) {
+        for (int remaining : {3, 4}) {
+            int position = 0, syncs = 0;
+            bench::ReplayTarget target{1, 10, [&](int) { return ++position + 1; },
+                                       [] {}, [&] { position = 0; }};
+            target.synchronize = [&] { ++syncs; };
+            auto result = decode_round(target, [&](auto) {
+                Ids ids{1, 2, 3};
+                if (keep < 3) ids[keep] = 9;
+                return ids;
+            }, remaining, 3);
+            const bool rejected = keep < 3;
+            const auto replay = rejected ? std::size_t(keep) : 0;
+            const bool bonus = !rejected && remaining == 4;
+            check(result.accepted == std::size_t(keep) && position == std::min(remaining, keep + 1),
+                  "timed commit");
+            check(target.snapshot.count == 1 && target.stage_rows.count == 3 &&
+                  target.rollback.count == rejected && target.replay.count == replay &&
+                  target.correction.count == rejected && target.bonus.count == bonus &&
+                  target.plain.count == 0 && syncs == 4 + 2 * rejected + int(replay) + bonus,
+                  "phase counts");
+            const int next = target.ordinary();
+            check(next == position && target.plain.count == 1, "timed ordinary");
+        }
+    }
+    std::cout << "timing accepted=0..3 clipped+bonus=8\n";
+}
+
 // A recorded row can verify the next ID up to the first mismatch. No
 // measured target state exists for the suffix of a wrong proposal here.
 struct NanoReplay {
@@ -367,6 +396,7 @@ int main(int argc, char** argv) try {
     failures();
     replay_failures();
     batch_boundaries();
+    timing_boundaries();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
