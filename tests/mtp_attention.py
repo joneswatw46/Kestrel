@@ -161,6 +161,7 @@ def audit(exe, binary, root, tmp):
     assert missing.any(axis=1).all()
     print('PASS missing prompt rows', missing.any(axis=1).sum(),
           'max_abs', np.max(np.abs(short[:, local:] - full[tail, local:])))
+    return read, samples, full
 
 
 if __name__ == '__main__':

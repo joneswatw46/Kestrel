@@ -578,6 +578,20 @@ python3 -B tests/mtp_attention.py build/gpu/kestrel-prefix build/gpu/kestrel-fp8
 
 2026-12-21，RTX PRO 5000 72GB、300 W、SM120 Release，`basalt-08g6en7y` 0/0。兩圖共 46 列、683,008 個值與 CPU 參考落到 FP32 後最大絕對差為零。保留 0、13、14 列的六次換圖共重播 84 列，與獨立執行逐位相同。若保留 15 列，兩方向的後續融合及 Q/K/V 依舊逐位相同，context 或 WO 則從第 15 列起各有 8/8 列超界，最大絕對差分別為 6.856735、5.115906。省略前 18 列時，十個末段位置都超界，最大絕對差 70.16625。此處的 14 只對這組圖與提示成立。原十列摘要、回退、無圖拒絕、文字 A/B/A 與 CTest 9/9 均通過。報告 SHA-256 為 `13ec4b692b3ffbc6a14ffeb4bc95d76b399add6d53aa06e5753d01b3a6887898`。
 
+### TASK-009 MTP 單路殘差與 MoE
+
+沿用上節的兩條完整圖文追蹤。依 Basalt `a4cfc94` 的 `src/models/mistral5/session_mtp.cpp` 第 59–68 行建立候選計算順序。草稿只有一路殘差。路由分支先從融合向量取值，經專屬 RMSNorm 和 gate，再用加上 bias 的 sigmoid 分數選出十名。選定後用未加 bias 的分數歸一化，乘以 3.16。共用專家讀取融合向量加上 WO 的結果。兩個分支相加後再寫回殘差，套用 `mtp_norm.weight`。
+
+```sh
+python3 -B tests/mtp_moe.py build/gpu/kestrel-prefix build/gpu/kestrel-fp8 "$CHECKPOINT"
+```
+
+`--mtp-moe CHECKPOINT` 沿用 `--mtp-attention` 的輸入與每列前六段輸出，後接 512 個 gate logits、10 個有序 int32 專家 ID、10 個係數，以及 routed、shared、正規化輸出各 3072 個值。除 ID 外都是小端 FP32。測試先驗主幹與 attention 摘要，再從 CPU 融合參考重算。按專家分組解碼原始 MXFP4，以 FP64 內積獨立核對。ID 順序須完全相同，其餘沿用 `atol=rtol=2e-4`，A/B/A 必須與新程序逐位相同。對照組分別改用 attention 後路由、主幹第 5 或 12 層 gate，或提早讓共用專家讀取融合向量。
+
+2026-12-21，RTX PRO 5000 72 GB、300 W、SM120 Release，`basalt-wpt85p4w` 0/0。兩圖 46 列共 23,552 個 gate logits、460 個有序專家選擇與係數通過，共選中 164 個不同專家。logits 及係數最大絕對差為 5.52658111e-7、1.30601689e-7。routed、shared、末端正規化各 141,312 個值，最大絕對差為 2.66148922e-5、0、8.08724927e-6。A/B/A 逐位相同。三個路由對照各有 46/46 列的專家集合改變，提早讀取的 shared 也有 46/46 列超界。
+
+原 10 列與完整 46 列 attention、主幹專家 12 位置、文字 38 位置的 72 階段與全詞表、A/B/A 24 位置、無圖拒絕 6/6 和 CTest 9/9 均通過。已核對 110 份輸入、官方七檔和 21 項證據。報告 SHA-256 為 `238e50522f9758686c244757d69ee25f94327dc1d754a2a76393fc2ebd6a87e1`。這一步只驗到草稿末端正規化，未與官方草稿執行器比對。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。
