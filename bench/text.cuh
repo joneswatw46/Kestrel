@@ -15,13 +15,13 @@ constexpr int query_heads = 16, head_dim = 256, query_width = query_heads * head
 constexpr int top_k = 2048;
 constexpr int experts = 512, selected = 10;
 
-__device__ float bf(Weight w, int i) { return __uint_as_float(unsigned(w[i]) << 16); }
-__device__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
+__device__ inline float bf(Weight w, int i) { return __uint_as_float(unsigned(w[i]) << 16); }
+__device__ inline float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
 
-__device__ double sigmoid(double x) { return 1. / (1. + exp(-x)); }
+__device__ inline double sigmoid(double x) { return 1. / (1. + exp(-x)); }
 
-__device__ float inv_norm(float ss) { return rsqrtf(ss + 1e-6f); }
-__device__ double inv_norm(double ss) { return 1. / sqrt(ss + 1e-6); }
+__device__ inline float inv_norm(float ss) { return rsqrtf(ss + 1e-6f); }
+__device__ inline double inv_norm(double ss) { return 1. / sqrt(ss + 1e-6); }
 
 // All callers use exactly 128 lanes, including lanes with a zero contribution.
 template<class T>

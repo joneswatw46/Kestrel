@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T00:58:57+00:00",
-    "checked_revision": 666,
+    "checked_at": "2026-12-21T01:27:34+00:00",
+    "checked_revision": 680,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1029,6 +1029,26 @@
       "summary": "CPU 連寫會覆蓋 2 或 3 個換列符。雙圖換序錯配 30 列全異。待接完整模板與圖文 prefill。",
       "title": "TASK-009 等長雙圖與換列符反例",
       "updated_revision": 663
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 671,
+      "id": "EVD-065",
+      "method": "basalt-rtojajos，核對遠端 build.log、清單、配方與交接。補 inline 後須重建及完整重播。",
+      "status": "failed",
+      "summary": "兩個 CUDA 編譯單元共用 text.cuh，五個非模板函式重複定義。建置退出 2，未進入數值測試，保留 scratch。",
+      "title": "TASK-009 圖文共用執行檔首次連結失敗",
+      "updated_revision": 674
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 677,
+      "id": "EVD-066",
+      "method": "basalt-ikofiru4 0/0。tests/vision_prefill.py 與原文字 38、24、96 位置，核實 101 份輸入、五類證據及交接。",
+      "status": "not_run",
+      "summary": "雙圖 112 位置、72 階段、29,360,128 個 logits 和重置通過。輸出 ID 相同但換序後末端分數差 1.9873245。AC-017 尚缺同 ID 換圖、分塊、跨輪跨槽及 MTP。",
+      "title": "TASK-009 正反雙圖接入文字三路殘差與生成",
+      "updated_revision": 677
     }
   ],
   "findings": [],
@@ -7614,6 +7634,147 @@
       "operation": "activity.update",
       "revision": 666,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:01:47+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 667,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:07:33+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 668,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:08:07+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 669,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:09:17+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 670,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:10:47+00:00",
+      "changed_ids": [
+        "EVD-065"
+      ],
+      "operation": "evidence.add",
+      "revision": 671,
+      "summary": "新增 EVD-065 TASK-009 圖文共用執行檔首次連結失敗"
+    },
+    {
+      "at": "2026-12-21T01:10:47+00:00",
+      "changed_ids": [
+        "EVD-065",
+        "LINK-215",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 672,
+      "summary": "新增 produced_by：TASK-009 → EVD-065"
+    },
+    {
+      "at": "2026-12-21T01:10:48+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-065",
+        "LINK-216"
+      ],
+      "operation": "link.add",
+      "revision": 673,
+      "summary": "新增 validates：AC-017 → EVD-065"
+    },
+    {
+      "at": "2026-12-21T01:10:48+00:00",
+      "changed_ids": [
+        "EVD-065"
+      ],
+      "operation": "evidence.status",
+      "revision": 674,
+      "summary": "EVD-065：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T01:15:15+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 675,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:21:02+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 676,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T01:27:33+00:00",
+      "changed_ids": [
+        "EVD-066"
+      ],
+      "operation": "evidence.add",
+      "revision": 677,
+      "summary": "新增 EVD-066 TASK-009 正反雙圖接入文字三路殘差與生成"
+    },
+    {
+      "at": "2026-12-21T01:27:33+00:00",
+      "changed_ids": [
+        "EVD-066",
+        "LINK-217",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 678,
+      "summary": "新增 produced_by：TASK-009 → EVD-066"
+    },
+    {
+      "at": "2026-12-21T01:27:33+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-066",
+        "LINK-218"
+      ],
+      "operation": "link.add",
+      "revision": 679,
+      "summary": "新增 validates：AC-017 → EVD-066"
+    },
+    {
+      "at": "2026-12-21T01:27:34+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 680,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -9542,6 +9703,42 @@
       "to": "EVD-064",
       "type": "validates",
       "updated_revision": 665
+    },
+    {
+      "created_revision": 672,
+      "from": "TASK-009",
+      "id": "LINK-215",
+      "label": "",
+      "to": "EVD-065",
+      "type": "produced_by",
+      "updated_revision": 672
+    },
+    {
+      "created_revision": 673,
+      "from": "AC-017",
+      "id": "LINK-216",
+      "label": "",
+      "to": "EVD-065",
+      "type": "validates",
+      "updated_revision": 673
+    },
+    {
+      "created_revision": 678,
+      "from": "TASK-009",
+      "id": "LINK-217",
+      "label": "",
+      "to": "EVD-066",
+      "type": "produced_by",
+      "updated_revision": 678
+    },
+    {
+      "created_revision": 679,
+      "from": "AC-017",
+      "id": "LINK-218",
+      "label": "",
+      "to": "EVD-066",
+      "type": "validates",
+      "updated_revision": 679
     }
   ],
   "phase": "implementation_validation",
@@ -9677,7 +9874,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 666,
+  "revision": 680,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -9688,10 +9885,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "waiting",
-        "summary": "等待 09:00 台北排程。以 ImagePrompt.positions 將 3072 維向量送入文字三路殘差，只替換 ID 10，驗 12／13、雙圖換序、逐層 logits 及重置。",
-        "updated_at": "2026-12-21T00:58:57+00:00",
-        "updated_revision": 666
+        "state": "running",
+        "summary": "雙圖重置驗證已通過，合併後接固定控制序列、單圖內容改變，逐位置重算。",
+        "updated_at": "2026-12-21T01:27:34+00:00",
+        "updated_revision": 680
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -10013,6 +10210,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T00:58:57+00:00",
+  "updated_at": "2026-12-21T01:27:34+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

@@ -1,6 +1,6 @@
 # P0 第一批 · Nano 95B Vision 架構
 
-本設計適用於 RTX PRO 5000 單卡及[固定版官方 checkpoint](native-loader.md)。[單路短文字基線](text-baseline.md)已通過 TASK-005。TASK-006 已核對單圖尺寸、控制符、相鄰圖序、PNG 解碼與像素。圖文推論及[後續驗收](validation-plan.md)仍待完成。
+本設計適用於 RTX PRO 5000 單卡及[固定版官方 checkpoint](native-loader.md)。[單路短文字基線](text-baseline.md)已通過 TASK-005。TASK-006 至 008 已核對前處理、動態視覺權重與編碼器。TASK-009 已接入單輪圖文 prefill，多輪、MTP 及[後續驗收](validation-plan.md)仍待完成。
 
 ## 1. 圖片如何進入文字模型
 
@@ -308,6 +308,29 @@ CPU 參考從兩張固定橫直圖重算 30 層，先核對 `basalt-wn2g3q8m` �
 `python -B tests/vision_slots.py build/gpu/kestrel-pixels-test "$CHECKPOINT"` 在 CPU 重建前節兩組投影並查驗輸出雜湊。用 C++ 前處理回傳的局部圖像序列串接兩張圖，按 ID 10 放置向量，以零值標記不得覆蓋的控制位置。未套完整對話模板，尚未執行文字 embedding 或 prefill。
 
 2026-12-21，RTX5000 主機 `basalt-91y682d5` 0/0。以每圖起點為零，連寫 15 列會覆蓋橫圖位置 5、11，遺漏 15、16。直圖會覆蓋 3、7、11，遺漏 16、17、18。按 ID 10 寫入可保留兩圖共 8 個控制位置。將等長的兩組向量交換，正反圖序各有 30 列、91,992 個值不同，僅核對向量數無法偵測。核對 16 份輸入、配方與五類證據，報告 SHA-256 為 `3ace0a0fe2e018c8f31acd1d48d6b2a98b86d1f88f6513caaa6b1c904feeb700`。
+
+### TASK-009 單輪圖文 prefill
+
+啟用 `KESTREL_SM120`、`KESTREL_TEKKEN` 和 `KESTREL_PNG`。在隔離測試入口用下列命令重播。每個 `reset` 分隔獨立的單輪提示。每輪至少一張 PNG，文字以 `text:` 標明，檔名以 `png:` 標明。每輪固定產生 N 個 ID，最後一個 ID 不再回饋。
+
+```sh
+build/gpu/kestrel-prefix --image-chat 2 "$CHECKPOINT" png:wide.png png:tall.png text:aab reset png:tall.png png:wide.png text:aab
+OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4 python -B tests/vision_prefill.py build/gpu/kestrel-prefix build/gpu/kestrel-pixels-test "$CHECKPOINT"
+```
+
+短序列驗證工具的一次呼叫合計上限為 8 張 PNG、編碼 32 MiB、解碼 64 MiB、正規化緩衝 64 MiB。各輪展開的提示長度加 N − 1 最多 2048，包含控制符。所有輸入先經有界解碼和完整模板檢查，任何一輪不合格就拒絕整次呼叫。程式退出碼非零時丟棄輸出。
+
+每輪依最大 patch 數配置一次工作區。逐圖在同一 stream 完成卷積、30 層編碼、合併和投影，將結果複製到本輪獨立的裝置緩衝區後才能重用工作區。動態視覺權重排空後，按 `PromptImage.positions` 將每個 3072 維向量填入三路殘差。控制符和其他文字照常查表。後續生成一律從文字表讀取。重置時丟棄映射和向量，清除 DeltaProduct 並歸零 KV 游標。
+
+測試沿用上節兩張圖，固定順序為橫直、直橫，再重播兩輪。以官方處理器的 ID 序列及獨立 CPU 投影重建輸入。沿用 `KESTREL_STEP_TRACE` 的[文字追蹤格式](text-logits.md)，三路輸入精確比較，72 階段、末端及全詞表均須通過原 `atol=rtol=2e-4`，每一位置的第一名均須一致。重置後比較全部 FP32 位元。這個測試未覆蓋多輪續接、跨槽共用、工具、MTP 或問答品質。
+
+2026-12-21，RTX PRO 5000 72 GB、300 W、CUDA 13.2。首次連結 `basalt-rtojajos` 退出 2，未進測試。兩個 CUDA 編譯單元同時引入 `text.cuh`，使 `bf`、`sigmoid`、`inv_norm` 共五個定義衝突。兩次送測的 101 份輸入只改該檔，為非模板裝置函式補上 `inline`。
+
+`basalt-ikofiru4` 的 8 組非法輸入皆拒絕。正反圖序各 55 個提示位置，再送回首個生成 ID，共 112 個位置。60 個圖像和 16 個控制位置的三路殘差精確相同。重置後完整追蹤逐位一致，單次 112 位置的 SHA-256 為 `bfe6f37685902bff7fceb86be524e25ac1815da77a15daabc67e75e1211cfe3f`。獨立重算 72 階段通過，末端向量最大絕對差 1.87329709e-6，29,360,128 個 logits 最大絕對差 9.53346809e-7，112 處第一名全符。
+
+兩種順序都生成 `34 1073`，提示末端 logits 最大相差 1.9873245。只比生成 ID 會漏掉差異。橫直圖的換列符位置也不同，單憑這一組無法區分像素與控制序列各自的影響。
+
+同次建置與測試均退出 0，Linux CTest 9/9。原文字 38 位置獨立 CPU 對照、24 位置動態載入與取消、舊版及新版 96 位置與重置皆通過，96 位置雜湊仍為 `cbb675afc12c46b888acf55f6837aa53aaab0c4e8e42b13225489d3846f1c91e`。核對 101 份輸入、兩份配方及五類證據。報告 SHA-256 為 `9fb52372b8609140f9ed0c4f60f75815d9ed719a4da843dbe24c16f247884bb3`。
 
 ## 4. RTX5000 顯存對帳
 

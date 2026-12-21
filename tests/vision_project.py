@@ -122,6 +122,7 @@ def audit(pixels, root, exe=None):
             print(name, 'different', np.count_nonzero(diff), 'total', output.size, 'max_abs', diff.max())
     if exe:
         compare(exe, root, history)
+    return {size: taps[-1][1] for size, taps in history.items()}
 
 
 if __name__ == '__main__':

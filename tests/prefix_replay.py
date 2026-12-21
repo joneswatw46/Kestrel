@@ -61,11 +61,14 @@ def make_replay(root, w, block12=False, eps=1e-6):
     def reader(state):
         return (rms(att12.reader @ state, eps) * att12.norm).astype(np.float32)
 
-    def run(tokens, trace, cut=0, first=None, check=False, reference_out=None, diagnostic_out=None):
+    def run(tokens, trace, cut=0, first=None, check=False, reference_out=None, diagnostic_out=None,
+            image_rows=None):
         assert len(tokens) == len(trace) and np.isfinite(trace).all()
         assert not check or (cut == 0 and first is None), 'no interventions in validation'
         assert reference_out is None or (block12 and check)
         assert diagnostic_out is None or not check
+        if image_rows is not None:
+            assert check and set(image_rows) == {i for i, token in enumerate(tokens) if token == 10}
         if block12:
             assert check and trace.shape == (len(tokens), 49, 3072)
             moe12.controls = [0, 0, 0]
@@ -75,7 +78,9 @@ def make_replay(root, w, block12=False, eps=1e-6):
         caches = {i: {} for i in delta}
         rows = []
         for pos, token in enumerate(tokens):
-            residual = np.tile(unpack(w['tok_embeddings.weight'][token]), (3, 1))
+            row = (image_rows[pos] if image_rows is not None and token == 10
+                   else unpack(w['tok_embeddings.weight'][token]))
+            residual = np.tile(row, (3, 1))
             np.testing.assert_array_equal(residual, native[pos, 0])
             shortcut = None
             for stage, (kind, i, _) in enumerate(STAGES[1:], 1):

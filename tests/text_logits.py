@@ -78,10 +78,22 @@ def check_sequences(exe, root, baseline, prompts, ids):
     assert not np.allclose(trace[0, 3:6], wrong_eps, atol=2e-4, rtol=2e-4)
     states = compare_prefix(root, plan, trace, sequences, eps)
 
+    best = compare_readout(rows[0], weights, states, eps)
+    start = sum(map(len, baseline))
+    for i, seq in enumerate(extended):
+        end = start + len(seq)
+        np.testing.assert_array_equal(ids[i], best[end-count:end])
+        start = end
+    assert start == positions
+    print(f'PASS greedy={ids}')
+
+
+def compare_readout(rows, weights, states, eps):
+    positions = len(states)
     gates = sigmoid(unpack(weights['wide_residual_readout.read_logit']))
     norm = unpack(weights['norm.weight'])
     hidden = np.stack([rms(gates @ s, eps) * norm for s in states])
-    hidden_error = compare(rows[0, :, 247*3072:248*3072], hidden, 'final RMSNorm')
+    hidden_error = compare(rows[:, 247*3072:248*3072], hidden, 'final RMSNorm')
     # Bound memory use when expanding the BF16 output projection.
     expected = np.empty((positions, 262144), dtype=np.float64)
     for begin in range(0, expected.shape[1], 4096):
@@ -89,18 +101,13 @@ def check_sequences(exe, root, baseline, prompts, ids):
         expected[:, block] = hidden @ unpack(weights['output.weight'][block]).T
     tied = hidden @ unpack(weights['tok_embeddings.weight'][:128]).T
     assert not np.allclose(expected[:, :128], tied, atol=2e-4, rtol=2e-4)
-    actual = rows[0, :, -262144:]
+    actual = rows[:, -262144:]
     error = compare(actual, expected, 'all logits')
     best = np.argmax(expected.astype(np.float32), axis=1)
     np.testing.assert_array_equal(np.argmax(actual, axis=1), best)
-    start = sum(map(len, baseline))
-    for i, seq in enumerate(extended):
-        end = start + len(seq)
-        np.testing.assert_array_equal(ids[i], best[end-count:end])
-        start = end
-    assert start == positions
     print(f'PASS logits positions={positions} values={actual.size} top1={positions} '
-          f'hidden_max={hidden_error:.9g} logits_max={error:.9g} controls=2 greedy={ids}')
+          f'hidden_max={hidden_error:.9g} logits_max={error:.9g} tied_control=1')
+    return best
 
 
 if __name__ == '__main__':
