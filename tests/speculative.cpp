@@ -511,6 +511,26 @@ void replay_eos() {
     std::cout << "replay EOS accepted/corrected/bonus, stream+line, interruption+resume=ok\n";
 }
 
+// Challenge a copy of the completed controller with the start of a second
+// answer. The first proposal matches and the target supplies a bonus. Stop
+// at the first different decision, before the two histories can diverge.
+void check_reset_probe(const kestrel::CpuController& previous, int previous_ns) {
+    for (int trial : {50, 94, 95, 100}) {
+        auto diverges = [&](int seed) {
+            kestrel::CpuController fresh, stale = previous;
+            for (auto* policy : {&fresh, &stale})
+                policy->observe({0, 0, 1, std::chrono::nanoseconds(seed)});
+            check(fresh.suggest(3) == 1, "cold probe");
+            if (stale.suggest(3) != 1) return true;
+            for (auto* policy : {&fresh, &stale})
+                policy->observe({1, 1, 2, std::chrono::nanoseconds(2 * trial)});
+            return fresh.suggest(3) != stale.suggest(3);
+        };
+        check(diverges(100) == (previous_ns != 100), "unchanged seed control");
+        check(diverges(trial == 100 ? 106 : trial), "missed controller reuse");
+    }
+}
+
 // Replay the recorded one-step proposals at their original offsets. After
 // a mismatch the discarded branch has no reference logits. Poison it until
 // restore, and validate the cache separately from the printed answer.
@@ -567,6 +587,8 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
                     depth, budget, 2, consumed, std::nullopt, {}, flush);
                 check(output.str() == expected.str(), "recorded answer");
                 committed();
+                if (adaptive && !stream && ids.size() == 372 && budget >= ids.size())
+                    check_reset_probe(controller, trial_ns[i]);
                 check(cache.size() == n-1 && model.ordinary() == ids[n-1] &&
                       cache.size() == n && std::equal(cache.begin(), cache.end(), ids.begin()),
                       "wrong continuation after recorded answer");
