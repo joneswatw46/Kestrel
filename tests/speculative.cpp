@@ -735,26 +735,39 @@ void recorded_interruptions(const Ids& draft, const Ids& ids) {
 // target commit, synchronization and the bytes flushed to the consumer.
 void recorded_stream_failures(const Ids& draft, const Ids& ids) {
     using namespace std::chrono_literals;
-    struct Output : std::stringbuf {
-        std::size_t flushed = 0;
-        std::size_t written() const { return pbase() ? pptr() - pbase() : 0; }
-        int sync() override { flushed = written(); return 0; }
+    enum class Fault { none, trial, sync, write, flush };
+    struct Output : std::streambuf {
+        std::string bytes;
+        std::size_t flushed = 0, reject_byte = 0;
+        bool reject_flush = false;
+        int_type overflow(int_type c) override {
+            if (traits_type::eq_int_type(c, traits_type::eof())) return traits_type::not_eof(c);
+            if (bytes.size() + 1 == reject_byte) return traits_type::eof();
+            bytes.push_back(traits_type::to_char_type(c));
+            return c;
+        }
+        int sync() override {
+            if (reject_flush) return -1;
+            flushed = bytes.size();
+            return 0;
+        }
     };
     struct Redirect {
         std::streambuf *out, *err;
         ~Redirect() { std::cout.rdbuf(out); std::cerr.rdbuf(err); }
     };
-    struct Counts { std::size_t writes = 0, groups = 0; };
+    struct Counts { std::size_t writes = 0, groups = 0, bytes = 0; };
     Ids cache;
     const Ids other{35, 42, 2}, other_draft{42, 2};
-    std::size_t retries = 0, interruptions = 0, failures = 0;
+    Counts cases;
     auto request = [&](const Ids& proposals, const Ids& answer, std::string_view policy,
-                       std::size_t stop, std::size_t fail_sync) {
+                       Fault fault = Fault::none, std::size_t stop = 0) {
         // Reset the model slot and open a new output channel per request.
         // Never append a second answer to a failed, unterminated line.
         cache.clear();
         StreamClock::current = {};
         Output out;
+        if (fault == Fault::write) out.reject_byte = stop;
         std::ostringstream log;
         Redirect redirect{std::cout.rdbuf(&out), std::cerr.rdbuf(log.rdbuf())};
         Counts counts;
@@ -777,14 +790,15 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
             for (int token : tokens) predictions.push_back(model.consume(token));
             for (int next : predictions) emit(next);
         };
-        model.interrupt_after = stop;
+        if (fault == Fault::trial) model.interrupt_after = stop;
         kestrel::CpuController controller;
         const auto source = [&](std::size_t n) {
             check(!cache.empty() && cache.size() - 1 + n <= proposals.size(), "invalid live offset");
             const auto first = proposals.begin() + (cache.size() - 1);
             return Ids(first, first + n);
         };
-        std::string visible;
+        std::string expected;
+        std::size_t previous = 0;
         auto committed = [&] {
             model.require_ready();
             check(!wrong && consumed == 19 + int(cache.size()) &&
@@ -792,58 +806,78 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
         };
         auto sync = [&] {
             committed();
-            check(out.written() == visible.size(), "bytes written before sync");
-            check(out.flushed == visible.size(), "previous group not flushed");
+            check(bool(std::cout), "continued after failed output");
+            check(out.bytes == expected, "bytes written before sync");
+            check(out.flushed == expected.size(), "previous group not flushed");
             check(sent < cache.size(), "empty stream group");
-            if (++counts.groups == fail_sync) throw bench::ReplayTarget::Interrupted{};
-            while (sent < cache.size()) visible += std::to_string(answer.at(sent++)) + " ";
-            if (sent + 1 == answer.size()) visible += std::to_string(answer.back()) + "\n";
+            ++counts.groups;
+            if (fault == Fault::sync && counts.groups == stop) throw bench::ReplayTarget::Interrupted{};
+            out.reject_flush = fault == Fault::flush && counts.groups == stop;
+            previous = expected.size();
+            while (sent < cache.size()) expected += std::to_string(answer.at(sent++)) + " ";
+            if (sent + 1 == answer.size()) expected += std::to_string(answer.back()) + "\n";
             StreamClock::current += 1ms;
         };
         try {
             bench::replay_policy<StreamClock>(model, controller, {}, policy, 3,
                 answer.size() + 1, 2, consumed, std::nullopt, source, sync);
-            check(!stop && !fail_sync && sent + 1 == answer.size(), "missing stream interruption");
+            check(fault == Fault::none && sent + 1 == answer.size(), "missing stream interruption");
             check(!log.str().empty(), "missing completion report");
         } catch (const bench::ReplayTarget::Interrupted&) {
-            check(log.str().empty(), "failed request reported completion");
-            if (stop) {
+            if (fault == Fault::trial) {
                 check(!model.interrupt_after && cache.size() == sent, "trial did not rewind");
             } else {
-                check(fail_sync && counts.groups == fail_sync && cache.size() > sent,
+                check(fault == Fault::sync && counts.groups == stop && cache.size() > sent,
                       "sync failure lost committed rows");
             }
-            check(visible.find('\n') == std::string::npos, "premature final group");
+            check(expected.find('\n') == std::string::npos, "premature final group");
+        } catch (const std::runtime_error& error) {
+            if (std::string_view(error.what()) != "policy output failed") throw;
+            check(!std::cout && sent == cache.size() && out.flushed == previous,
+                  "advanced beyond failed output");
+            if (fault == Fault::write) {
+                check(previous < stop && stop <= expected.size(), "missed short write");
+                expected.resize(stop - 1);
+            } else {
+                check(fault == Fault::flush && counts.groups == stop, "missed flush failure");
+            }
         }
         committed();
+        if (fault != Fault::none) check(log.str().empty(), "failed request reported completion");
         check(std::equal(cache.begin(), cache.end(), answer.begin()), "wrong stream prefix");
-        check(out.str() == visible && out.flushed == visible.size(), "wrong published bytes");
+        check(out.bytes == expected, "wrong published bytes");
+        if (fault != Fault::write && fault != Fault::flush)
+            check(out.flushed == expected.size(), "unflushed stream prefix");
+        counts.bytes = out.bytes.size();
         return counts;
     };
     for (auto policy : {"off", "fixed", "cpu"}) {
-        const auto reference = request(draft, ids, policy, 0, 0);
+        const auto reference = request(draft, ids, policy);
         check(reference.groups && (reference.writes != 0) == (std::string_view(policy) != "off"),
               "missing live coverage");
-        auto retry = [&] {
-            request(other_draft, other, "cpu", 0, 0);
-            const auto again = request(draft, ids, policy, 0, 0);
-            check(again.groups == reference.groups && again.writes == reference.writes,
-                  "retry changed work");
-            ++retries;
+        auto sweep = [&](Fault fault, std::size_t count) {
+            for (std::size_t i = 1; i <= count; ++i) {
+                request(draft, ids, policy, fault, i);
+                request(other_draft, other, "cpu");
+                const auto again = request(draft, ids, policy);
+                check(again.groups == reference.groups && again.writes == reference.writes,
+                      "retry changed work");
+            }
         };
-        for (std::size_t i = 1; i <= reference.writes; ++i) {
-            request(draft, ids, policy, i, 0);
-            ++interruptions;
-            retry();
-        }
-        for (std::size_t i = 1; i <= reference.groups; ++i) {
-            request(draft, ids, policy, 0, i);
-            ++failures;
-            retry();
-        }
+        sweep(Fault::trial, reference.writes);
+        sweep(Fault::sync, reference.groups);
+        sweep(Fault::write, reference.bytes);
+        sweep(Fault::flush, reference.groups);
+        cases.writes += reference.writes;
+        cases.groups += reference.groups;
+        cases.bytes += reference.bytes;
     }
-    std::cout << "stream trial stops=" << interruptions << " sync failures=" << failures
-              << " next+retry=" << retries << '\n';
+    if (ids.size() == 372)
+        check(cases.writes == 946 && cases.groups == 785 && cases.bytes == 5913,
+              "recorded stream coverage");
+    std::cout << "stream trial stops=" << cases.writes << " sync failures=" << cases.groups
+              << " short writes=" << cases.bytes << " flush failures=" << cases.groups
+              << " next+retry=" << cases.writes + 2 * cases.groups + cases.bytes << '\n';
 }
 
 // Supply either scripted depths or per-write times for the real CPU policy.
