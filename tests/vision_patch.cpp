@@ -8,10 +8,11 @@
 
 int main(int argc, char** argv) try {
     using device::check;
-    const bool qkv = argc == 3 && std::string_view(argv[1]) == "--qkv";
+    const bool attention = argc == 3 && std::string_view(argv[1]) == "--attention";
+    const bool qkv = attention || (argc == 3 && std::string_view(argv[1]) == "--qkv");
     const bool pre = qkv || (argc == 3 && std::string_view(argv[1]) == "--pre");
     if (argc != 2 && !pre)
-        throw std::invalid_argument("usage: kestrel-patch-test [--pre|--qkv] CHECKPOINT");
+        throw std::invalid_argument("usage: kestrel-patch-test [--pre|--qkv|--attention] CHECKPOINT");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
@@ -66,7 +67,14 @@ int main(int argc, char** argv) try {
             if (qkv) {
                 auto* result = reinterpret_cast<float*>(planes->ptr);
                 vision::first_attention_inputs(views, values, h / 14, w / 14, result, nullptr);
-                for (int i = 0; i < 6; ++i) trace(result + i * features.size());
+                if (attention) {
+                    vision::first_attention_output(views, values, patches, result, nullptr);
+                    trace(result);
+                    trace(result + features.size());
+                    trace(values);
+                } else {
+                    for (int i = 0; i < 6; ++i) trace(result + i * features.size());
+                }
             }
         }
     });

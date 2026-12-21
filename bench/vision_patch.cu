@@ -65,6 +65,53 @@ __global__ void rotate_kernel(const float* source, int columns, float* result) {
         result[i + 1] = rounded(__fmul_rn(x, s) + __fmul_rn(y, c));
     }
 }
+
+// One block per (query, head). All keys belong to the same image, including
+// keys after the query. Stream tiles so scratch is independent of image size.
+__global__ void attention_kernel(const float* q, const float* k, const float* v,
+                                 int patches, float* context) {
+    constexpr int dim = 128;
+    const int head = blockIdx.x * dim, row = blockIdx.y * channels + head;
+    const int i = threadIdx.x, lane = i % 32;
+    __shared__ double scores[dim], maxima[dim];
+    double maximum = -CUDART_INF, total = 0, value = 0;
+    for (int base = 0; base < patches; base += dim) {
+        const int count = min(dim, patches - base);
+        // One complete warp per dot, even in the partial final tile.
+        for (int j = i / 32; j < count; j += 4) {
+            const int key = (base + j) * channels + head;
+            double dot = 0;
+            for (int d = lane; d < dim; d += 32)
+                dot += double(q[row + d]) * k[key + d];
+            for (int shift = 16; shift; shift /= 2)
+                dot += __shfl_down_sync(0xffffffffu, dot, shift);
+            if (!lane) scores[j] = dot / sqrt(double(dim));
+        }
+        __syncthreads();
+        maxima[i] = i < count ? scores[i] : -CUDART_INF;
+        __syncthreads();
+        for (int step = dim / 2; step; step /= 2) {
+            if (i < step) maxima[i] = fmax(maxima[i], maxima[i + step]);
+            __syncthreads();
+        }
+        const double next = fmax(maximum, maxima[0]);
+        const double rescale = exp(maximum - next);
+        maximum = next;
+        const double weight = i < count ? exp(scores[i] - maximum) : 0.;
+        scores[i] = weight;
+        total = total * rescale + text::sum(weight);
+        value *= rescale;
+        for (int j = 0; j < count; ++j)
+            value += scores[j] * v[(base + j) * channels + head + i];
+        __syncthreads();
+    }
+    context[row + i] = rounded(float(value / total));
+}
+
+__global__ void residual_kernel(float* features, const float* update) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    features[i] = rounded(features[i] + update[i]);
+}
 } // namespace
 
 void patch_conv(const Views& weights, const float* pixels, int width, int height,
@@ -123,5 +170,24 @@ void first_attention_inputs(const Views& weights, const float* features, int row
             device::check(cudaGetLastError());
         }
     }
+}
+
+void first_attention_output(const Views& weights, float* features, int patches,
+                            float* planes, cudaStream_t stream) {
+    auto wo = weights.at("vision_encoder.transformer.layers.0.attention.wo.weight");
+    if (!features || !planes || patches < 1 || patches > 110 * 110 ||
+        !wo.data || wo.bytes != channels * channels * sizeof(std::uint16_t))
+        throw std::invalid_argument("invalid Nano attention output arguments");
+    const int stride = patches * channels;
+    float* context = planes;
+    float* projected = planes + stride;
+    attention_kernel<<<dim3(16, patches), 128, 0, stream>>>(
+        planes + 4 * stride, planes + 5 * stride, planes + 3 * stride, patches, context);
+    device::check(cudaGetLastError());
+    projection_kernel<<<dim3(channels, patches), 128, 0, stream>>>(
+        reinterpret_cast<text::Weight>(wo.data), context, projected);
+    device::check(cudaGetLastError());
+    residual_kernel<<<stride / 128, 128, 0, stream>>>(features, projected);
+    device::check(cudaGetLastError());
 }
 } // namespace vision
