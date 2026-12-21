@@ -425,6 +425,14 @@ def adaptive(exe):
 def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
     """Replay from the last committed seed, charging only generated draft rows."""
     rounds = read_rounds(row)
+    if target == [2]:
+        # The prompt predicts EOS. Publish once without training the policy
+        # or charging a write to the deterministic clock.
+        assert not stop and not rounds and row['commits'] == f'1:{start},'
+        assert decode_costs(row) == (0, 0, 0, 0)
+        assert row['batch_calls'] == row['batch_rows'] == '0'
+        assert trace == 'observed= requests= writes=0 restores=0 physical='
+        return []
     check_costs(row, rounds, start)
     requests, writes, ends, batches = [], [], [], []
     pos = restores = drafting = verification = interrupted = 0
@@ -489,6 +497,44 @@ def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
     assert trace == (f'observed={observed} requests={"".join(requests)} writes={len(writes)} '
                      f'restores={restores} physical={physical}')
     return [r[1] for r in rounds]
+
+
+def short_eos(exe):
+    # Only the terminal publication is cancelled. A successful request also
+    # performs a separate 100 ns continuation probe after returning EOS.
+    cases = [(0, 1073), (1, 1073), *product((2, 3), (1073, 1418, 2))]
+    for words, draft in cases:
+        target = GREEDY[:words] + [2]
+        windows = WINDOWS.copy()
+        windows[0] = (draft, -1, -1)
+        data = [str(len(target)), ' '.join(map(str, target))]
+        data.extend(' '.join(map(str, row)) for row in windows)
+        fresh = '0 2000 100 40 40 40 40'
+        data.append(fresh)
+        if words:
+            data.append(f'{words} 1000 100 40 40 40 40')
+        data.append(fresh)
+        run = subprocess.run([exe, '--recursive-cooldown'], input='\n'.join(data) + '\n',
+                             capture_output=True, text=True, check=True,
+                             env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        answer = ' '.join(map(str, target)) + '\n'
+        # Only groups preceding the last one reach the reader. A rejected
+        # first draft adds a separate correction group for the longest case.
+        published = int(words >= 2) + int(words == 3 and draft != 1073)
+        assert run.stdout == answer + ''.join(f'{t} ' for t in target[:published]) + answer
+        lines = run.stderr.splitlines()
+        assert len(lines) == 4 + bool(words)
+        row = dict(f.split('=', 1) for f in lines[0].split())
+        path = check_eos(row, lines[1], target, windows, (40,), 0)
+        assert len(path) == published + bool(words)
+        elapsed = int(row['decode_ns'])
+        if words:
+            next_depth = 1 if words == 1 else 2 if draft == 1073 else 0
+            assert lines[2] == f'next={next_depth} cancelled={words} {lines[1]}'
+        retry = dict(f.split('=', 1) for f in lines[-2].split())
+        assert check_eos(retry, lines[-1], target, windows, (40,), 2 * elapsed + 100) == path
+        assert retry['cpu_rounds'] == row['cpu_rounds'] and lines[-1] == lines[1]
+    print('PASS short EOS resets', len(cases), 'terminal cancellations', len(cases) - 1)
 
 
 def adaptive_eos(exe):
@@ -717,6 +763,7 @@ def offline(exe):
 if __name__ == '__main__':
     offline(sys.argv[1])
     adaptive(sys.argv[1])
+    short_eos(sys.argv[1])
     adaptive_eos(sys.argv[1])
     adaptive_retry(sys.argv[1])
     adaptive_reset(sys.argv[1])

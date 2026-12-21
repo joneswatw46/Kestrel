@@ -1048,7 +1048,7 @@ void recursive_paths(std::string_view mode) {
     constexpr std::size_t budget = 12;
     auto length = budget;
     if (early_eos)
-        check(bool(std::cin >> length) && length > 1 && length <= budget, "bad EOS length");
+        check(bool(std::cin >> length) && length >= 1 && length <= budget, "bad EOS length");
     Ids ids(length);
     for (int& id : ids) std::cin >> id;
     if (early_eos)
