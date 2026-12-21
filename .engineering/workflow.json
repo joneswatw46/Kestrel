@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T21:41:55+00:00",
-    "checked_revision": 1230,
+    "checked_at": "2026-12-21T21:56:11+00:00",
+    "checked_revision": 1241,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1960,6 +1960,26 @@
       "summary": "同一上限 373，單步首拒及命中後追加 EOS 雙向重播，8 反例全拒。固定 6 組、36 反例過，裝置腳本參考組合以 C++ 主機替身核 8 組，未跑模型。Release、ASan/UBSan 各 16/16、長答各 2,992、README 14/14。待 T-48 同版四組完整追蹤、原數值、重置及效能驗收，維持一般解碼。",
       "title": "重置後單步追加 EOS 與兩步接受 EOS 對照",
       "updated_revision": 1229
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1233,
+      "id": "EVD-135",
+      "method": "95900ac，主機 EVD-087，T37-0545-05mii79a 之 6833623a、5935b437、437124d4、97ac0c8a。",
+      "status": "unknown",
+      "summary": "上限 372 與 373 的單步雙向取消均輸出 372、消耗 371。舊檢查未收上限，兩輪各 10 個無法辨識的錯配，加入上限後皆拒。多給或漏給 EOS 的故障建置外部紀錄仍相同，原逐輪檢查兩種皆拒。僅主機，保留 EVD-114 失敗及原驗收，待 T-48 同版核對。",
+      "title": "重試時核對命令上限與單步 EOS 的逐輪提交",
+      "updated_revision": 1236
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1237,
+      "id": "EVD-136",
+      "method": "aed1a95，tests/stream_delivery.py 和 tests/mtp_eos.py。T37-0545-05mii79a 之 80d2fd81、b0b428df、3064b8a6、c5788586。",
+      "status": "unknown",
+      "summary": "起點 367、368 雙向換點，上限 372→371 只少寫最後輸出的 1063，主模型含中止 748→747 列，草稿各 7 列。兩輪各拒 1,518 反例，主機替身覆核裝置腳本參考組合 16/16。雙建置各 16/16、長答各 2,992、預設 14/14。未測同版 GPU、配對與容量，維持一般解碼。",
+      "title": "長答不含 EOS 的末列預測與換點重置",
+      "updated_revision": 1240
     }
   ],
   "findings": [],
@@ -14190,6 +14210,116 @@
       "operation": "activity.update",
       "revision": 1230,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:46:38+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1231,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:51:27+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1232,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T21:55:50+00:00",
+      "changed_ids": [
+        "EVD-135"
+      ],
+      "operation": "evidence.add",
+      "revision": 1233,
+      "summary": "新增 EVD-135 重試時核對命令上限與單步 EOS 的逐輪提交"
+    },
+    {
+      "at": "2026-12-21T21:55:50+00:00",
+      "changed_ids": [
+        "EVD-135",
+        "LINK-424",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1234,
+      "summary": "新增 produced_by：TASK-017 → EVD-135"
+    },
+    {
+      "at": "2026-12-21T21:55:51+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-135",
+        "LINK-425"
+      ],
+      "operation": "link.add",
+      "revision": 1235,
+      "summary": "新增 validates：AC-025 → EVD-135"
+    },
+    {
+      "at": "2026-12-21T21:55:51+00:00",
+      "changed_ids": [
+        "EVD-135"
+      ],
+      "operation": "evidence.status",
+      "revision": 1236,
+      "summary": "EVD-135：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T21:55:52+00:00",
+      "changed_ids": [
+        "EVD-136"
+      ],
+      "operation": "evidence.add",
+      "revision": 1237,
+      "summary": "新增 EVD-136 長答不含 EOS 的末列預測與換點重置"
+    },
+    {
+      "at": "2026-12-21T21:55:53+00:00",
+      "changed_ids": [
+        "EVD-136",
+        "LINK-426",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1238,
+      "summary": "新增 produced_by：TASK-017 → EVD-136"
+    },
+    {
+      "at": "2026-12-21T21:55:53+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-136",
+        "LINK-427"
+      ],
+      "operation": "link.add",
+      "revision": 1239,
+      "summary": "新增 validates：AC-025 → EVD-136"
+    },
+    {
+      "at": "2026-12-21T21:55:54+00:00",
+      "changed_ids": [
+        "EVD-136"
+      ],
+      "operation": "evidence.status",
+      "revision": 1240,
+      "summary": "EVD-136：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T21:56:10+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1241,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -17999,6 +18129,42 @@
       "to": "EVD-134",
       "type": "validates",
       "updated_revision": 1228
+    },
+    {
+      "created_revision": 1234,
+      "from": "TASK-017",
+      "id": "LINK-424",
+      "label": "",
+      "to": "EVD-135",
+      "type": "produced_by",
+      "updated_revision": 1234
+    },
+    {
+      "created_revision": 1235,
+      "from": "AC-025",
+      "id": "LINK-425",
+      "label": "",
+      "to": "EVD-135",
+      "type": "validates",
+      "updated_revision": 1235
+    },
+    {
+      "created_revision": 1238,
+      "from": "TASK-017",
+      "id": "LINK-426",
+      "label": "",
+      "to": "EVD-136",
+      "type": "produced_by",
+      "updated_revision": 1238
+    },
+    {
+      "created_revision": 1239,
+      "from": "AC-025",
+      "id": "LINK-427",
+      "label": "",
+      "to": "EVD-136",
+      "type": "validates",
+      "updated_revision": 1239
     }
   ],
   "phase": "implementation_validation",
@@ -18238,7 +18404,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1230,
+  "revision": 1241,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -18250,9 +18416,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 817b241、b22fecd，EVD-133/134，末端雙向換點取消、單步追加與兩步接受 EOS 重播過。保留 EVD-114，待 T-48 同版重建及 SM120 四組 PASS EOS switch、完整前綴、串流及配對。下輪先核 PR #82 和統排。若尚無實測則以同一 372 ID 在恰達長度和提前 EOS 比對中止後重置，避免把接受數當已消耗列數。維持一般解碼。",
-        "updated_at": "2026-12-21T21:41:55+00:00",
-        "updated_revision": 1230
+        "summary": "T-37 TASK-017 95900ac、aed1a95，EVD-135、136。主機 371/372/373 邊界過，維持一般解碼。待 T-48 統排同版 SM120，保留 EVD-114，原四分支與完整參考、6 EOS switch、2 length switch、串流及配對。續辦先核 PR #82、T-48 與原串。無新實測時，沿 368 首拒、369 命中，核對深度上限 3 遇到第二步 EOS 的真實提議長度與批次、取消及重置，不放寬原門檻。依 ~/Default-Workspace/task-closeout/README.md 留基線及收據。",
+        "updated_at": "2026-12-21T21:56:10+00:00",
+        "updated_revision": 1241
       },
       {
         "actor": "T-47",
@@ -18795,6 +18961,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T21:41:55+00:00",
+  "updated_at": "2026-12-21T21:56:10+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
