@@ -8,13 +8,14 @@
 
 int main(int argc, char** argv) try {
     using device::check;
-    const bool layers = argc == 3 && std::string_view(argv[1]) == "--layers";
+    const bool project = argc == 3 && std::string_view(argv[1]) == "--project";
+    const bool layers = project || (argc == 3 && std::string_view(argv[1]) == "--layers");
     const bool ffn = argc == 3 && std::string_view(argv[1]) == "--ffn";
     const bool attention = ffn || (argc == 3 && std::string_view(argv[1]) == "--attention");
     const bool qkv = layers || attention || (argc == 3 && std::string_view(argv[1]) == "--qkv");
     const bool pre = qkv || (argc == 3 && std::string_view(argv[1]) == "--pre");
     if (argc != 2 && !pre)
-        throw std::invalid_argument("usage: kestrel-patch-test [--pre|--qkv|--attention|--ffn|--layers] CHECKPOINT");
+        throw std::invalid_argument("usage: kestrel-patch-test [--pre|--qkv|--attention|--ffn|--layers|--project] CHECKPOINT");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
@@ -53,11 +54,11 @@ int main(int argc, char** argv) try {
             auto* values = reinterpret_cast<float*>(output.ptr);
             const int patches = (w / 14) * (h / 14);
             std::vector<float> features(patches * 2048);
-            auto trace = [&](const float* source) {
-                check(cudaMemcpy(features.data(), source, features.size() * sizeof(float),
-                                 cudaMemcpyDeviceToHost));
-                std::cout.write(reinterpret_cast<const char*>(features.data()),
-                                features.size() * sizeof(float));
+            auto trace = [&](const float* source, std::size_t count = 0) {
+                if (!count) count = features.size();
+                if (count > features.size()) throw std::length_error("oversized vision trace");
+                check(cudaMemcpy(features.data(), source, count * sizeof(float), cudaMemcpyDeviceToHost));
+                std::cout.write(reinterpret_cast<const char*>(features.data()), count * sizeof(float));
             };
             vision::patch_conv(views, reinterpret_cast<float*>(input.ptr), w, h, values, nullptr,
                                pre ? vision::PatchPrecision::bf16 : vision::PatchPrecision::reference);
@@ -72,6 +73,14 @@ int main(int argc, char** argv) try {
                     for (int i = 0; i < vision::encoder_depth; ++i) {
                         vision::encoder_layer(views, i, values, h / 14, w / 14, result, nullptr);
                         trace(values);
+                    }
+                    if (project) {
+                        auto taps = vision::project(views, values, h / 14, w / 14, result, nullptr);
+                        trace(taps.norm);
+                        trace(taps.packed);
+                        trace(taps.merged, patches / 4 * 2048);
+                        for (auto p : {taps.hidden, taps.activated, taps.output})
+                            trace(p, patches / 4 * 3072);
                     }
                     continue;
                 }

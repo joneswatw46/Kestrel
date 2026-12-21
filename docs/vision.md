@@ -282,6 +282,27 @@ python -B tests/vision_layers.py build/gpu/kestrel-patch-test build/gpu/kestrel-
 
 原 patch、位置、attention、FFN、動態載入、圖文前處理、文字 24 位置存續、96 位置及重置均通過，Linux CTest 9/9。核對 96 份建置輸入、配方和五類證據，報告 SHA-256 為 `b60d337c708b461eecd25f8eca30cb52713809bf32db5659219e4aaf6bbac197`。AC-016 的驗證範圍截至逐圖 2048 維特徵，未涵蓋 adapter、圖文 prefill 或吞吐。
 
+### TASK-009 從 Encoder 到 3072 維圖像向量
+
+對照[固定版圖像資料流](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L675-L696)、[合併索引](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L170-L191)及[Nano 的覆寫設定](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/model.py#L1237-L1252)。先套用 pre_mm_projector_norm，取文字模型 ε = 1e-5。將 2×2 區塊依列排列。每個區塊在同一個通道內依序取左上、右上、左下、右下，再取下一個通道。每列 8192 個值乘合併權重得到 2048 維，再套用無偏置的 w_in、GELU tanh 近似及 w_out。三個矩陣乘法均用 FP64 累加，各自捨入 BF16。GELU 也在 FP64 計算後捨入 BF16。
+
+```sh
+python -B tests/vision_project.py build/gpu/kestrel-pixels-test "$CHECKPOINT"
+python -B tests/vision_project.py build/gpu/kestrel-pixels-test "$CHECKPOINT" \
+  --exe build/gpu/kestrel-patch-test
+```
+
+CPU 參考從兩張固定橫直圖重算 30 層，先核對 `basalt-wn2g3q8m` 的末層雜湊。6×10 與 10×6 網格都產生 15 個 3072 維向量。用逐格取索引另驗展開順序。在 RTX5000 主機 CPU 測得以下反例，分母為單張圖最終 46,080 個值。收據 `basalt-4qn7bloa` 0/0，15 份輸入、配方和五類證據核實，報告 SHA-256 為 `d256661e32c74e135f860726b0439dd2f9ca3f89c7bcd97600a55bafaa27a7ec`。
+
+| 變更 | 橫圖不同值 | 直圖不同值 | 兩圖最大絕對差 |
+| --- | ---: | ---: | ---: |
+| 串接四個完整 patch | 46,045 | 46,037 | 1.57958984375 |
+| GELU 改用 erf | 3,549 | 3,151 | 0.001953125 |
+
+加入 `--exe` 時，以橫、直、直、橫順序測試。每張圖直接在 GPU 使用第 29 層結果，重用六組工作空間。對照原 30 層和後續正規化、排列、合併、w_in、GELU、w_out 六組輸出，各組均要求逐位相符、無非有限值。此步尚未將向量替換進文字模型。
+
+2026-12-21，RTX PRO 5000 72GB、300 W、SM120，`basalt-rcofic33` 0/0。四次輸入共 60 個 3072 維向量，六組追蹤 1,658,880 值逐位一致，最大絕對與相對差皆零，無非有限值。原 13 次編碼、30 層及換序回歸通過，42 份輸出雜湊均與 `basalt-wn2g3q8m` 一致。Linux CTest 9/9、動態載入、圖文前處理、文字 24 位置存續、96 位置與重置均通過。97 份建置輸入、配方和五類證據已核對，報告 SHA-256 為 `81b890e165f0c61d00e66dc55c991272c77ef829cc3399b46f25c0900440112e`。最大圖只驗到編碼器輸出，投影對照使用上述兩種尺寸。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。

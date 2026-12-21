@@ -54,14 +54,28 @@ __global__ void pre_norm_kernel(text::Weight scale, float* features) {
         row[i] = rounded(rounded(row[i] * inv) * text::bf(scale, i));
 }
 
-template<int width = channels>
+template<int width = channels, int outputs = channels>
 __global__ void projection_kernel(text::Weight matrix, const float* norm, float* result) {
     const int patch = blockIdx.y, row = blockIdx.x;
     double dot = 0;
     for (int i = threadIdx.x; i < width; i += 128)
         dot += double(text::bf(matrix, row * width + i)) * norm[patch * width + i];
     dot = text::sum(dot);
-    if (!threadIdx.x) result[patch * channels + row] = rounded(float(dot));
+    if (!threadIdx.x) result[patch * outputs + row] = rounded(float(dot));
+}
+
+__global__ void pack_kernel(const float* norm, int columns, float* packed) {
+    const int tile = blockIdx.y, c = blockIdx.x * blockDim.x + threadIdx.x;
+    const int top = (tile / (columns / 2)) * 2 * columns + (tile % (columns / 2)) * 2;
+    for (int i = 0; i < 4; ++i)
+        packed[(tile * channels + c) * 4 + i] = norm[(top + i / 2 * columns + i % 2) * channels + c];
+}
+
+__global__ void gelu_kernel(const float* hidden_values, float* activated) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const double x = hidden_values[i];
+    const double argument = 0.7978845608028654 * (x + 0.044715 * x * x * x);
+    activated[i] = rounded(float(0.5 * x * (1. + tanh(argument))));
 }
 
 __global__ void gated_kernel(text::Weight w1, text::Weight w3, const float* norm, float* product) {
@@ -257,5 +271,45 @@ void encoder_layer(const Views& weights, int layer, float* features, int rows, i
     attention_inputs(current, features, rows, columns, planes, stream);
     attention_output(current, features, rows * columns, planes, stream);
     ffn(current, features, rows * columns, planes, stream);
+}
+
+Projected project(const Views& weights, const float* features, int rows, int columns,
+                  float* planes, cudaStream_t stream) {
+    if (!features || !planes || rows < 2 || columns < 2 || rows > 110 || columns > 110 ||
+        rows % 2 || columns % 2)
+        throw std::invalid_argument("invalid Nano projection grid");
+    constexpr int width = 3072;
+    auto tensor = [&](const char* name, int count) {
+        auto view = weights.at(name);
+        if (!view.data || view.bytes != count * sizeof(std::uint16_t))
+            throw std::invalid_argument(std::string("invalid projector weight: ") + name);
+        return reinterpret_cast<text::Weight>(view.data);
+    };
+    auto scale = tensor("pre_mm_projector_norm.weight", channels);
+    auto merge = tensor("patch_merger.merging_layer.weight", 4 * channels * channels);
+    auto win = tensor("vision_language_adapter.w_in.weight", width * channels);
+    auto wout = tensor("vision_language_adapter.w_out.weight", width * width);
+    const int patches = rows * columns, tiles = patches / 4;
+    float* packed = planes + patches * channels;
+    float* merged = packed + patches * channels;
+    float* projected = merged + tiles * channels;
+    float* activated = projected + tiles * width;
+    float* output = activated + tiles * width;
+    device::check(cudaMemcpyAsync(planes, features, patches * channels * sizeof(float),
+                                  cudaMemcpyDeviceToDevice, stream));
+    pre_norm_kernel<<<patches, 128, 0, stream>>>(scale, planes);
+    device::check(cudaGetLastError());
+    pack_kernel<<<dim3(channels / 128, tiles), 128, 0, stream>>>(planes, columns, packed);
+    device::check(cudaGetLastError());
+    projection_kernel<4 * channels><<<dim3(channels, tiles), 128, 0, stream>>>(merge, packed, merged);
+    device::check(cudaGetLastError());
+    const dim3 grid(width, tiles);
+    projection_kernel<channels, width><<<grid, 128, 0, stream>>>(win, merged, projected);
+    device::check(cudaGetLastError());
+    gelu_kernel<<<tiles * width / 128, 128, 0, stream>>>(projected, activated);
+    device::check(cudaGetLastError());
+    projection_kernel<width, width><<<grid, 128, 0, stream>>>(wout, activated, output);
+    device::check(cudaGetLastError());
+    return {planes, packed, merged, projected, activated, output};
 }
 } // namespace vision

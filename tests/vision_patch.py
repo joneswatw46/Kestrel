@@ -32,11 +32,11 @@ def rgb(w, h):
     return bytes(data)
 
 
-def reference_tensor(root, name, shape):
+def reference_tensor(root, name, shape, *, prefix='vision_encoder.'):
     path = root / 'consolidated-00003-of-00004.safetensors'
     with path.open('rb') as f:
         size = int.from_bytes(f.read(8), 'little')
-        t = json.loads(f.read(size))['vision_encoder.' + name + '.weight']
+        t = json.loads(f.read(size))[prefix + name + '.weight']
     assert t['dtype'] == 'BF16' and t['shape'] == list(shape)
     view = np.memmap(path, '<u2', 'r', 8 + size + t['data_offsets'][0], shape)
     return unpack(view)

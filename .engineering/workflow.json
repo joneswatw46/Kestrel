@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T00:34:12+00:00",
-    "checked_revision": 653,
+    "checked_at": "2026-12-21T00:57:25+00:00",
+    "checked_revision": 662,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1009,6 +1009,16 @@
       "summary": "13 次圖像輸入，12,856 patch，30 層 789,872,640 值逐位全符，150 次重複一致。錯層反例差 367,569 值。最大尺寸、圖序、位置、動態載入、96 位置與重置通過。",
       "title": "TASK-008 原生 SM120 30 層 Vision Encoder",
       "updated_revision": 651
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 659,
+      "id": "EVD-063",
+      "method": "basalt-4qn7bloa 及 basalt-rcofic33 0/0，tests/vision_project.py --exe，分別核對 15、97 份輸入、配方及五類證據。",
+      "status": "not_run",
+      "summary": "橫直直橫 60 向量，六組 1,658,880 值逐位全符。直接串四個 patch 或改用 erf 均可辨。舊 13 次 30 層及文字 96 位置、重置全符。尚未驗收圖文 prefill。",
+      "title": "TASK-009 分圖合併與 3072 維投影",
+      "updated_revision": 659
     }
   ],
   "findings": [],
@@ -7464,6 +7474,95 @@
       "operation": "task.status",
       "revision": 653,
       "summary": "TASK-008：implemented → verified"
+    },
+    {
+      "at": "2026-12-21T00:35:09+00:00",
+      "changed_ids": [
+        "TASK-009"
+      ],
+      "operation": "task.status",
+      "revision": 654,
+      "summary": "TASK-009：planned → ready"
+    },
+    {
+      "at": "2026-12-21T00:35:09+00:00",
+      "changed_ids": [
+        "TASK-009"
+      ],
+      "operation": "task.status",
+      "revision": 655,
+      "summary": "TASK-009：ready → in_progress"
+    },
+    {
+      "at": "2026-12-21T00:35:10+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.start",
+      "revision": 656,
+      "summary": "啟動 ACT-019：TASK-009 implementation"
+    },
+    {
+      "at": "2026-12-21T00:38:52+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 657,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T00:51:00+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 658,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T00:57:24+00:00",
+      "changed_ids": [
+        "EVD-063"
+      ],
+      "operation": "evidence.add",
+      "revision": 659,
+      "summary": "新增 EVD-063 TASK-009 分圖合併與 3072 維投影"
+    },
+    {
+      "at": "2026-12-21T00:57:24+00:00",
+      "changed_ids": [
+        "EVD-063",
+        "LINK-211",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 660,
+      "summary": "新增 produced_by：TASK-009 → EVD-063"
+    },
+    {
+      "at": "2026-12-21T00:57:24+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-063",
+        "LINK-212"
+      ],
+      "operation": "link.add",
+      "revision": 661,
+      "summary": "新增 validates：AC-017 → EVD-063"
+    },
+    {
+      "at": "2026-12-21T00:57:25+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 662,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -9356,6 +9455,24 @@
       "to": "EVD-062",
       "type": "validates",
       "updated_revision": 650
+    },
+    {
+      "created_revision": 660,
+      "from": "TASK-009",
+      "id": "LINK-211",
+      "label": "",
+      "to": "EVD-063",
+      "type": "produced_by",
+      "updated_revision": 660
+    },
+    {
+      "created_revision": 661,
+      "from": "AC-017",
+      "id": "LINK-212",
+      "label": "",
+      "to": "EVD-063",
+      "type": "validates",
+      "updated_revision": 661
     }
   ],
   "phase": "implementation_validation",
@@ -9491,11 +9608,24 @@
       "updated_revision": 336
     }
   ],
-  "revision": 653,
+  "revision": 662,
   "route": "implementation-validation",
   "runtime": {
-    "activities": [],
-    "primary_activity_id": null
+    "activities": [
+      {
+        "actor": "",
+        "created_revision": 656,
+        "id": "ACT-019",
+        "node_id": "TASK-009",
+        "stage": "implementation",
+        "started_at": "2026-12-21T00:35:10+00:00",
+        "state": "running",
+        "summary": "CUDA 3072 維投影與完整回歸已過。核對合併後實驗 ID 10 對齊與控制符覆蓋反例。",
+        "updated_at": "2026-12-21T00:57:25+00:00",
+        "updated_revision": 662
+      }
+    ],
+    "primary_activity_id": "ACT-019"
   },
   "schema_version": 1,
   "specs": [
@@ -9722,9 +9852,9 @@
       "impact": [
         "CUDA 投影、序列組裝、文字執行器"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "投影與圖文 prefill",
-      "updated_revision": 161,
+      "updated_revision": 655,
       "validation_intent": [
         "逐圖特徵及 logits 對照，測多輪續接、換圖、跨槽隔離、草稿拒絕與重播"
       ]
@@ -9814,6 +9944,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T00:34:12+00:00",
+  "updated_at": "2026-12-21T00:57:25+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
