@@ -224,7 +224,7 @@ def consecutive(native, seed, fixed, tokens, baseline, windows):
               'stale_first_max_abs', np.abs(wrong[0] - ref[0]).max(), flush=True)
 
 
-def drafts(exe, root, clean):
+def drafts(exe, root, clean, *, return_scores=False):
     seq, ids, trace = clean
     tokens = seq[1:] + [ids[-1]]
     states = trace[:, 247*3072:248*3072]
@@ -276,6 +276,8 @@ def drafts(exe, root, clean):
     windows = np.stack(windows)
     check_reference(root, tokens, states, windows)
     consecutive(native, seed, fixed, tokens, baseline, dict(zip(ANCHORS, windows)))
+    if return_scores:
+        return windows['output']
     return windows['output'].argmax(axis=2).tolist()
 
 
@@ -302,7 +304,7 @@ def interrupted(args, parts, path, ids, start, keep, reference):
           'rows', size, 'retry=bitwise reset=bitwise', flush=True)
 
 
-def target(exe, root, tmp, parts, clean, proposals):
+def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
     seq, ids, trace = clean
     runs = [(clean, 'A')]
     command = [exe, '--image-policy', str(len(ids)), root]
@@ -311,17 +313,27 @@ def target(exe, root, tmp, parts, clean, proposals):
                              capture_output=True)
         assert bad.returncode == 1 and not bad.stdout
 
-    for p, draft in zip(ANCHORS, proposals):
+    assert len(ANCHORS) == len(proposals)
+    for j, (p, draft) in enumerate(zip(ANCHORS, proposals)):
         index = p - 18
         start = p + 2  # target has also consumed the seed
         assert seq[start-1] == ids[index]
         keep = next((i for i, t in enumerate(draft) if t != seq[start+i]), len(draft))
         path = tmp / f'target-{p}'
         args = [*command, f'at={index}', '3', ','.join(map(str, draft))]
+        env = dict(os.environ, KESTREL_STEP_TRACE=str(path))
+        if live_scores is not None:
+            args[-1] = 'live'
+            env['KESTREL_DRAFT_TRACE'] = str(tmp / f'draft-{p}')
         process = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
-                                 capture_output=True, env=dict(os.environ, KESTREL_STEP_TRACE=str(path)))
+                                 capture_output=True, env=env)
         assert [list(map(int, line.split())) for line in process.stdout.splitlines()] == [ids] * 2
         assert process.stderr.count(f'proposed=3 accepted={keep} ') == 2
+        if live_scores is not None:
+            assert process.stdout == (' '.join(map(str, ids)) + '\n') * 2
+            assert Path(env['KESTREL_DRAFT_TRACE']).read_bytes() == live_scores[j].tobytes() * 2
+            print('PASS live draft', p, 'bitwise scores', live_scores[j].size,
+                  'reset=bitwise', digest(live_scores[j]), flush=True)
         size = len(seq) + (3 if keep < 3 else 0)
         rows = np.memmap(path, '<f4', 'r').reshape(2, size, trace.shape[1])
         assert np.isfinite(rows).all()
