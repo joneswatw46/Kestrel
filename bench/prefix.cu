@@ -612,16 +612,20 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
         float hidden[width];
     };
     static_assert(sizeof(Row) == (width + 2) * 4);
-    std::vector<Row> rows;
-    unsigned length = 0, capacity = 0;
+    const bool recursive = mode == "--mtp-recursive";
+    struct Seed { Row row; uint32_t steps = 1; };
+    std::vector<Seed> rows;
+    unsigned length = 0, capacity = 0, total = 0;
     while (std::cin.peek() != std::char_traits<char>::eof()) {
-        auto& r = rows.emplace_back();
-        if (rows.size() > top_k || !std::cin.read(reinterpret_cast<char*>(&r), sizeof(r)) ||
-            r.position > length || r.token >= vocab)
+        auto& [r, steps] = rows.emplace_back();
+        if (!std::cin.read(reinterpret_cast<char*>(&r), sizeof(r)) ||
+            (recursive && !std::cin.read(reinterpret_cast<char*>(&steps), sizeof(steps))) ||
+            r.position > length || r.token >= vocab || !steps || steps > top_k - total)
             throw std::invalid_argument("invalid draft row");
         for (float v : r.hidden)
             if (!std::isfinite(v)) throw std::invalid_argument("nonfinite draft input");
-        length = r.position + 1;
+        total += steps;
+        length = r.position + steps;
         capacity = std::max(capacity, length);
     }
     if (rows.empty() || std::cin.bad()) throw std::invalid_argument("invalid draft stream");
@@ -642,7 +646,7 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     DraftProjection v(w, a + "wv.weight", head_dim, width);
     DraftProjection o(w, a + "wo.weight", width, query_width);
     auto moe = mode != "--mtp-attention" ? std::make_unique<DraftMoE>(w) : nullptr;
-    Weight head = mode == "--mtp-logits" ? w.load("output.weight", {vocab, width}) : nullptr;
+    Weight head = (recursive || mode == "--mtp-logits") ? w.load("output.weight", {vocab, width}) : nullptr;
     auto logits = head ? std::make_unique<Floats>(vocab) : nullptr;
     Floats input(2 * width), target(width), fused(width), query(query_width), context(query_width);
     Floats keys(capacity * head_dim), values(capacity * head_dim), output(width);
@@ -652,23 +656,23 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
             if (!std::isfinite(x)) throw std::runtime_error("nonfinite draft output");
         if (!std::cout.write(reinterpret_cast<const char*>(host.data()), size * sizeof(float)))
             throw std::runtime_error("draft trace write failed");
+        return host;
     };
-    for (const auto& r : rows) {
-        check(cudaMemcpy(target.ptr, r.hidden, sizeof(r.hidden), cudaMemcpyHostToDevice));
-        draft_norm<<<1, 128>>>(table + r.token * width, e, input.data());
-        draft_norm<<<1, 128>>>(target.data(), h, input.data() + width);
+    auto step = [&](unsigned position, unsigned token, const float* state, bool predict) {
+        draft_norm<<<1, 128>>>(table + token * width, e, input.data());
+        draft_norm<<<1, 128>>>(state, h, input.data() + width);
         dynamic_round<<<2, 128>>>(input.data(), nullptr, input.data(), 2 * width / 32);
         fuse.apply(input.data(), fused.data());
         draft_norm<<<1, 128>>>(fused.data(), norm, input.data());
         dynamic_round<<<1, 128>>>(input.data(), nullptr, input.data(), width / 32);
         // Rewinding invalidates the suffix. Overwrite this row before the inclusive read.
-        auto key_row = keys.data() + r.position * head_dim;
-        auto value_row = values.data() + r.position * head_dim;
+        auto key_row = keys.data() + position * head_dim;
+        auto value_row = values.data() + position * head_dim;
         q.apply(input.data(), query.data());
         k.apply(input.data(), key_row);
         v.apply(input.data(), value_row);
         attend<double><<<query_heads, 128>>>(query.data(), keys.data(), values.data(),
-                                            r.position + 1, context.data());
+                                            position + 1, context.data());
         check(cudaGetLastError());
         emit(fused.data(), width);
         emit(query.data(), query_width);
@@ -679,12 +683,24 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
         o.apply(context.data(), output.data());
         check(cudaGetLastError());
         emit(output.data(), width);
-        if (!moe) continue;
+        if (!moe) return 0u;
         const float* hidden = moe->step(fused.data(), output.data(), emit);
         if (head) {
             project<double><<<vocab, 128>>>(head, hidden, width, logits->data());
             check(cudaGetLastError());
-            emit(logits->data(), vocab);
+            auto scores = emit(logits->data(), vocab);
+            if (predict)
+                return static_cast<unsigned>(std::max_element(scores.begin(), scores.end()) - scores.begin());
+        }
+        return 0u;
+    };
+    for (const auto& [r, steps] : rows) {
+        check(cudaMemcpy(target.ptr, r.hidden, sizeof(r.hidden), cudaMemcpyHostToDevice));
+        unsigned token = r.token;
+        for (unsigned i = 0; i < steps; ++i) {
+            // The next fusion consumes the normalized draft state before the
+            // next MoE call reuses that buffer on the same stream.
+            token = step(r.position + i, token, i ? moe->x.data() : target.data(), i + 1 < steps);
         }
     }
 }
@@ -920,6 +936,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         throw std::invalid_argument("invalid generation length");
     // The first prediction seeds MTP. The last one has no following input.
     std::vector<int> proposals;
+    std::optional<size_t> anchor;
     if (trial) {
         std::string_view spec(argv[policy ? 6 : 4]);
         for (;;) {
@@ -930,6 +947,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             proposals.push_back(id);
             if (comma == spec.npos) break;
             spec.remove_prefix(comma + 1);
+        }
+        if (policy && std::string_view(argv[4]).starts_with("at=")) {
+            anchor = parse(std::string_view(argv[4]).substr(3));
+            if (*anchor + proposals.size() + 2 > size_t(count) ||
+                proposals.size() != size_t(parse(argv[5])))
+                throw std::invalid_argument("invalid anchored window");
         }
     }
     const int last = text_output ? 71 : through ? parse(argv[2]) : block12 ? 13 : attention12 ? 12 : delta11 ? 11 :
@@ -1180,7 +1203,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     [&] { save_branch(consumed); }, [&] { restore_branch(consumed); }};
                 kestrel::CpuController controller;
                 bench::replay_policy(target, controller, proposals, argv[4], parse(argv[5]), count,
-                                     bench::image_eos, consumed);
+                                     bench::image_eos, consumed, anchor);
                 continue;
             }
 #endif
@@ -1236,8 +1259,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits") {
-        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe|--mtp-logits CHECKPOINT");
+    if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits" ||
+        mode == "--mtp-recursive") {
+        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe|--mtp-logits|--mtp-recursive CHECKPOINT");
         draft_attention(argv[2], mode);
         std::cout.flush();
         if (!std::cout) throw std::runtime_error("draft trace write failed");
@@ -1258,8 +1282,9 @@ int main(int argc, char** argv) try {
     }
     if (mode == "--image-policy") {
         if (argc < 8 || (std::string_view(argv[4]) != "off" && std::string_view(argv[4]) != "fixed" &&
-                         std::string_view(argv[4]) != "cpu") || !parse(argv[5]))
-            throw std::invalid_argument("usage: kestrel-prefix --image-policy N CHECKPOINT off|fixed|cpu DEPTH IDS png:PATH ...");
+                         std::string_view(argv[4]) != "cpu" && !std::string_view(argv[4]).starts_with("at=")) ||
+            !parse(argv[5]))
+            throw std::invalid_argument("usage: kestrel-prefix --image-policy N CHECKPOINT off|fixed|cpu|at=OFFSET DEPTH IDS png:PATH ...");
         run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(7),
                                                       top_k, true));
         return 0;

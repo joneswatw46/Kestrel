@@ -25,7 +25,7 @@ PINS = {
 }
 
 
-def audit(prefix, binary, root, tmp, *, with_history=False):
+def reader(root):
     params = json.loads((root / 'params.json').read_bytes())
     eps = params['norm_eps']
     assert eps == 1e-5
@@ -36,6 +36,12 @@ def audit(prefix, binary, root, tmp, *, with_history=False):
         data = np.memmap(root / shard, {'BF16': '<u2', 'F32': '<f4'}[dtype], 'r', offset, shape)
         return unpack(data) if dtype == 'BF16' else data
 
+    return read
+
+
+def audit(prefix, binary, root, tmp, *, with_history=False):
+    read = reader(root)
+    eps = 1e-5
     we, wh = read('mtp_norm_e.weight'), read('mtp_norm_h.weight')
     weight, scale = read('mtp_linear.weight'), read('mtp_linear.qscale_weight')
     quant = scaled(weight, scale).astype(np.float64)
