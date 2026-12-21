@@ -889,7 +889,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const bool through = mode == "--through-stage";
     const bool stepped = mode == "--step";
     const bool rewind = mode == "--image-rewind";
-    const bool stop_at_eos = mode == "--image-answer" || rewind;
+    const bool trial = mode == "--image-trial";
+    const bool stop_at_eos = mode == "--image-answer" || rewind || trial;
     const bool greedy = stepped || mode == "--greedy" || !prompts.empty();
     const bool text_output = greedy || mode == "--logits";
     const bool block12 = text_output || through || (argc > 1 && std::string_view(argv[1]) == "--block12");
@@ -915,6 +916,20 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const int count = greedy ? parse(argv[2]) : 0;
     if (greedy && (count < 1 || count > top_k))
         throw std::invalid_argument("invalid generation length");
+    // The first prediction seeds MTP. The last one has no following input.
+    std::vector<int> proposals;
+    if (trial) {
+        std::string_view spec(argv[4]);
+        for (;;) {
+            const auto comma = spec.find(',');
+            const int id = parse(spec.substr(0, comma));
+            if (id < 1000 || static_cast<int>(proposals.size()) + 2 >= count)
+                throw std::invalid_argument("expected interior predictions and ordinary v15 tokens");
+            proposals.push_back(id);
+            if (comma == spec.npos) break;
+            spec.remove_prefix(comma + 1);
+        }
+    }
     const int last = text_output ? 71 : through ? parse(argv[2]) : block12 ? 13 : attention12 ? 12 : delta11 ? 11 :
                      block9 ? 10 : delta9 ? 9 : block7 ? 8 : delta7 ? 7 : with_block ? 6 :
                      with_attention ? 5 : 4;
@@ -1038,7 +1053,16 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     // KV rows are append-only. A rewound suffix is overwritten before use.
     const size_t state_bytes = size_t(s.delta_slots) * Session<T>::state_size * sizeof(T);
     std::optional<Buffer> saved;
-    if (rewind) saved.emplace(state_bytes);
+    if (rewind || trial) saved.emplace(state_bytes);
+    auto save_branch = [&](int keep) {
+        for (const auto& kv : s.attention_cache)
+            if (kv->position != keep) throw std::runtime_error("inconsistent KV positions");
+        check(cudaMemcpy(saved->ptr, s.cache.ptr, state_bytes, cudaMemcpyDeviceToDevice));
+    };
+    auto restore_branch = [&](int keep) {
+        check(cudaMemcpy(s.cache.ptr, saved->ptr, state_bytes, cudaMemcpyDeviceToDevice));
+        for (auto& kv : s.attention_cache) kv->position = keep;
+    };
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     auto advance = [&](Session<T>& s, int token, const float* image) {
         if (image)
@@ -1147,11 +1171,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             readout->next(s);
         } else if (prefix || i + 1 == tokens.size() || tokens[i+1] == -1) {
             const int limit = prefix ? branch_limit : count;
-            if (prefix) {
-                for (const auto& kv : s.attention_cache)
-                    if (kv->position != prefix) throw std::runtime_error("inconsistent KV positions");
-                check(cudaMemcpy(saved->ptr, s.cache.ptr, state_bytes, cudaMemcpyDeviceToDevice));
-            }
+            if (prefix) save_branch(prefix);
             bool cancelled = false;
             for (int n = 0; n < limit; ++n) {
                 int id = readout->next(s);
@@ -1171,11 +1191,21 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     test_vision_between_tokens(cp, n);
 #endif
                 }
+#ifdef KESTREL_IMAGE_CHAT
+                if (n > 0 && n <= static_cast<int>(proposals.size())) {
+                    const int proposal = proposals[n-1];
+                    const int keep = static_cast<int>(prompts.at(request).tokens.size()) + n;
+                    save_branch(keep);
+                    advance(s, proposal, nullptr);
+                    if (proposal == id) continue;  // Already consumed once.
+                    readout->next(s);  // Retain the rejected row only in the diagnostic trace.
+                    restore_branch(keep);
+                }
+#endif
                 if (!advance_request(id, i)) break;
             }
             if (prefix) {
-                check(cudaMemcpy(s.cache.ptr, saved->ptr, state_bytes, cudaMemcpyDeviceToDevice));
-                for (auto& kv : s.attention_cache) kv->position = prefix;
+                restore_branch(prefix);
                 // The next advance embeds the supplied reply, replacing the
                 // residual. The prefix's last readout was already traced.
             }
@@ -1212,6 +1242,13 @@ int main(int argc, char** argv) try {
         run<double>(argc, argv, prompts, cuts);
         return 0;
     }
+    if (mode == "--image-trial") {
+        if (argc < 6)
+            throw std::invalid_argument("usage: kestrel-prefix --image-trial N CHECKPOINT ID[,ID...] png:PATH [text:TEXT|png:PATH|reset ...]");
+        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(5),
+                                                      top_k, true));
+        return 0;
+    }
     if (mode == "--image-rewind") {
         if (argc < 6)
             throw std::invalid_argument("usage: kestrel-prefix --image-rewind N CHECKPOINT BRANCH_LIMIT png:PATH reply:TEXT text:TEXT ...");
@@ -1227,7 +1264,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
 #else
-    if (mode == "--image-rewind" || mode == "--image-answer")
+    if (mode == "--image-rewind" || mode == "--image-answer" || mode == "--image-trial")
         throw std::invalid_argument("image generation requires KESTREL_TEKKEN and KESTREL_PNG");
 #endif
 #ifdef KESTREL_TEKKEN

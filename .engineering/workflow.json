@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T08:01:05+00:00",
-    "checked_revision": 795,
+    "checked_at": "2026-12-21T08:17:03+00:00",
+    "checked_revision": 799,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1259,6 +1259,16 @@
       "summary": "EVD-077 主幹 390 列含重置逐位。草稿 102236160 logits 最大差 2.15465887e-6，第一名、重置全符。371 次提議命中 264，誤比當列 0。首拒 24、25 連續兩列，全部 107 次自然拒絕暫寫均超界，覆寫後 390 列逐位復原。短草稿、文字 38/24、專家 12、無圖與 CTest 9/9 過。主幹試算、三步及跨槽待驗。",
       "title": "TASK-009 長首答相鄰提議與自然拒絕後的草稿回復",
       "updated_revision": 792
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 796,
+      "id": "EVD-088",
+      "method": "SM120 basalt-3m2lrvb0 0/0。tests/mtp_target.py，核對官方七檔、實機 manifest、五類證據與原維護交接。報告 SHA-256 3cd5721173f450e53d22c06361c140fc5f67f807f3b28382e499576a230f957d。",
+      "status": "not_run",
+      "summary": "實測十次單步提議，連拒 1418、1063，回復 25、26 列後 30 提交列及重置逐位。含 26、27 列錯誤分支及 32 列回填，共 115 位置全 72 階段、30146560 logits 最大差 9.45340588e-7、第一名一致。回填 43 列逐位，文字 38/24、短草稿、專家、無圖與 CTest 9/9 通過。非即時連續三步，跨槽等仍待驗。",
+      "title": "TASK-009 主幹連續兩次試算拒絕及完整錯誤分支對照",
+      "updated_revision": 796
     }
   ],
   "findings": [],
@@ -9154,6 +9164,47 @@
       "operation": "activity.update",
       "revision": 795,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T08:17:03+00:00",
+      "changed_ids": [
+        "EVD-088"
+      ],
+      "operation": "evidence.add",
+      "revision": 796,
+      "summary": "新增 EVD-088 TASK-009 主幹連續兩次試算拒絕及完整錯誤分支對照"
+    },
+    {
+      "at": "2026-12-21T08:17:03+00:00",
+      "changed_ids": [
+        "EVD-088",
+        "LINK-261",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 797,
+      "summary": "新增 produced_by：TASK-009 → EVD-088"
+    },
+    {
+      "at": "2026-12-21T08:17:03+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-088",
+        "LINK-262"
+      ],
+      "operation": "link.add",
+      "revision": 798,
+      "summary": "新增 validates：AC-017 → EVD-088"
+    },
+    {
+      "at": "2026-12-21T08:17:03+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 799,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -11496,6 +11547,24 @@
       "to": "EVD-087",
       "type": "validates",
       "updated_revision": 794
+    },
+    {
+      "created_revision": 797,
+      "from": "TASK-009",
+      "id": "LINK-261",
+      "label": "",
+      "to": "EVD-088",
+      "type": "produced_by",
+      "updated_revision": 797
+    },
+    {
+      "created_revision": 798,
+      "from": "AC-017",
+      "id": "LINK-262",
+      "label": "",
+      "to": "EVD-088",
+      "type": "validates",
+      "updated_revision": 798
     }
   ],
   "phase": "implementation_validation",
@@ -11631,7 +11700,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 795,
+  "revision": 799,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11642,10 +11711,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "TASK-009 接續 24、25 兩次拒絕，驗主幹 KV、DeltaProduct 和卷積回復，錯誤分支也驗 72 階段與全詞表。",
-        "updated_at": "2026-12-21T08:01:05+00:00",
-        "updated_revision": 795
+        "state": "waiting",
+        "summary": "TASK-009 已驗主幹連續拒絕回復，下一步以 18、21、22、23 四錨點區分餵入主幹與遞迴三步草稿，逐步驗全詞表與第一個拒絕邊界。",
+        "updated_at": "2026-12-21T08:17:03+00:00",
+        "updated_revision": 799
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11967,6 +12036,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T08:01:05+00:00",
+  "updated_at": "2026-12-21T08:17:03+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
