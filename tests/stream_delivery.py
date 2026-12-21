@@ -1,11 +1,12 @@
 """Check the SM120 receiver against two real host replay reports, without a GPU."""
+import io
 import json
 import os
 import subprocess
 import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
-                           group_metrics, pair_timings, percentiles_ns)
+                           group_metrics, pair_timings, percentiles_ns, replay_pairs)
 from recursive_paths import GREEDY, WINDOWS, decode_costs
 
 
@@ -50,6 +51,37 @@ def timing():
         raise AssertionError(('missed cost', row))
 
 
+def report_roundtrip(records, summary):
+    panel = ''.join('PAIR ' + json.dumps(row) + '\n' for row in records)
+    footer = 'PAIR_SUMMARY ' + json.dumps(summary, sort_keys=True) + '\n'
+    report = panel + footer
+    assert replay_pairs(io.StringIO('PASS trace\n' + report)) == summary
+
+    def reject(text):
+        assert text != report
+        try:
+            replay_pairs(io.StringIO(text))
+        except (AssertionError, ValueError):
+            return
+        raise AssertionError('accepted ambiguous or stale report')
+
+    for bad in (panel, footer + panel, report + footer, report + panel,
+                report[:-1], report.replace('\n', '', 1)):
+        reject(bad)
+    # The final value still agrees with the expected rotation or percentile.
+    reject(report.replace('{', r'{"rotat\u0069on":0,', 1))
+    reject(report.replace('{', '{"pid":NaN,', 1))
+    reject(panel + 'PAIR_SUMMARY null\n' + footer)
+    reject(report.replace('"p50":', '"p50":0,"p50":', 1))
+    reject(panel + footer.replace('"stream": false', '"stream": 0', 1))
+    reject(panel + footer.replace('"elapsed_ns": 300', '"elapsed_ns": 300.0', 1))
+    reject(panel + footer.replace('"p50":', '"p50":1', 1))
+    # A valid panel from another trial must not silently reuse this summary.
+    changed = [dict(row, events=[[251, 2 * len(ANSWER), 24]]) for row in records]
+    assert check_pairs(changed) != summary
+    reject(''.join('PAIR ' + json.dumps(row) + '\n' for row in changed) + footer)
+
+
 def paired_panel():
     # A single read can contain both answers, with no observable reset gap.
     records = []
@@ -70,6 +102,7 @@ def paired_panel():
                 records.append(row)
     together = check_pairs(records)
     assert len(together) == 6
+    report_roundtrip(records, together)
     for sample in together:
         for name in ('first_ns', 'ordinary_ns', 'line_ns'):
             assert sample[name] == 250 and sample['reset_' + name] is None

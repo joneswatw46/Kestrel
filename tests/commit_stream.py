@@ -218,6 +218,54 @@ def check_pairs(records):
     return summaries
 
 
+def replay_pairs(report):
+    """Verify one saved experiment before using its delivery statistics."""
+    if not __debug__:
+        raise RuntimeError('assertions are required')
+
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'duplicate field {key!r}')
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f'invalid JSON number {value}')
+
+    records = []
+    summary = None
+    for number, line in enumerate(report, 1):
+        if not line.lstrip().startswith('PAIR'):
+            continue
+        tag, _, payload = line.partition(' ')
+        if (tag not in ('PAIR', 'PAIR_SUMMARY') or not line.endswith('\n')
+                or summary is not None):
+            raise ValueError(f'unexpected or incomplete PAIR line {number}')
+        try:
+            value = json.loads(payload, object_pairs_hook=unique_fields,
+                               parse_constant=invalid_constant)
+        except ValueError as error:
+            raise ValueError(f'line {number}: {error}') from error
+        if tag == 'PAIR':
+            if not isinstance(value, dict):
+                raise ValueError(f'invalid PAIR object on line {number}')
+            records.append(value)
+        else:
+            if not isinstance(value, list):
+                raise ValueError(f'invalid PAIR_SUMMARY on line {number}')
+            summary = value
+    if summary is None:
+        raise ValueError('missing PAIR_SUMMARY')
+    expected = check_pairs(records)
+    # JSON object order is irrelevant, but Python equality treats False as
+    # zero and loses the distinction between integer and floating counters.
+    if json.dumps(summary, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True):
+        raise ValueError('PAIR_SUMMARY disagrees with the recorded panel')
+    return expected
+
+
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):
     """Fill the one rejected window absent from the fixed-depth trace."""
     from text_recovery import drain
