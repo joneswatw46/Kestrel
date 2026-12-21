@@ -16,7 +16,7 @@ from mtp_input import PINS, audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
-from recursive_paths import check_interrupted, check_retry_scores, check_switched
+from recursive_paths import IMAGE_RESETS, check_interrupted, check_retry_scores, check_switched
 from shared_fp8 import activation
 from text_logits import output_weights
 from vision_answer import run, verify
@@ -209,9 +209,7 @@ def live_image_reset(exe, root, tmp, windows, anchors, first):
 
     command = [exe, '--image-policy', str(len(ids)), root]
     for old, new in [('A', 'B'), ('B', 'A')]:
-        # Change just the image at depth three. At depth two also cancel
-        # directly from rollback, in both orders of the two legal anchors.
-        for a, b, depth in [(0, 0, 3), (0, 1, 2), (1, 0, 2)]:
+        for a, b, depth in IMAGE_RESETS:
             left, right = reference(old, a, depth), reference(new, b, depth)
             stale = reference(old, b, depth)[-1]
             assert all(x.tobytes() != y.tobytes() for x, y in zip(stale, right[-1]))

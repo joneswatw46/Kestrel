@@ -9,7 +9,7 @@ import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_pairs)
-from recursive_paths import (GREEDY, WINDOWS, check_interrupted, check_retry_scores,
+from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, check_interrupted, check_retry_scores,
                              check_switched, decode_costs)
 
 
@@ -589,7 +589,8 @@ def image_pairs(exe):
                  (0, 2): [19, 20, 21, 20, 20, 21, 20, 21, 22],
                  (1, 2): [19, 20, 21, 22, 21, 21, 22]}
     faults = cases = targets = drafts = 0
-    for a, b, depth in [(0, 0, 3), (0, 1, 2), (1, 0, 2)]:
+    single = {'target': 0, 'draft': 0}
+    for a, b, depth in IMAGE_RESETS:
         cancel = a != b
         panel = [len(ids), a, depth, 1, *ids, *WINDOWS[a][:depth]]
         if cancel:
@@ -638,9 +639,30 @@ def image_pairs(exe):
                     faults += 1
                 else:
                     raise AssertionError(('accepted old image', a, b, depth, first))
-    assert (cases, targets, drafts, faults) == (6, 354, 124, 12)
+            # A single late stale row must not be hidden by earlier correct
+            # rows or an identical winner. Keep the row index and ID intact.
+            for kind, clean, stale in [('target', t1, stale_t), ('draft', d1, stale_d)]:
+                for pos in range(0, len(clean), 8):
+                    if clean[pos:pos+8] == stale[pos:pos+8]:
+                        continue
+                    bad = clean[:pos] + stale[pos:pos+8] + clean[pos+8:]
+                    try:
+                        if kind == 'target':
+                            check(bad, d1)
+                        else:
+                            check(t1, bad)
+                    except AssertionError as error:
+                        detail, = error.args
+                        assert detail[:2] == (kind, 1), error
+                        if kind == 'draft':
+                            assert detail[2:] == divmod(pos // 8, depth), error
+                        single[kind] += 1
+                    else:
+                        raise AssertionError(('accepted old row', a, b, depth, kind, pos // 8))
+    assert (cases, targets, drafts, faults) == (10, 590, 196, 20)
+    assert single == {'target': 160, 'draft': 102}
     print('PASS image reset pairs', cases, 'target rows', targets, 'draft rows', drafts,
-          'stale traces located', faults)
+          'stale traces located', faults, 'single stale rows', single)
 
 
 def offline(exe):

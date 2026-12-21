@@ -26,6 +26,9 @@ WINDOWS = [
 ]
 LIMIT = len(GREEDY) - 1
 PROMPT = 19
+# Complete both answers at a fixed offset, or cancel the first and
+# switch offsets. Each two-step switch has a same-depth control.
+IMAGE_RESETS = ((0, 0, 3), (0, 1, 2), (1, 0, 2), (0, 0, 2), (1, 1, 2))
 
 
 def step(pos, depth):
