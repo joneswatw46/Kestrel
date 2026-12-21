@@ -404,6 +404,51 @@ void timing_boundaries() {
     std::cout << "timing accepted=0..3 clipped+bonus=8\n";
 }
 
+void replay_eos() {
+    // After the seed, predict 2, 3 and EOS. Exercise accepted, corrected
+    // and bonus EOS with room left in the request.
+    constexpr int eos = 4;
+    for (const Ids& proposal : {Ids{2,3,4,9}, Ids{2,3,9}, Ids{2,3}}) {
+        for (bool stream : {false, true}) {
+            std::ostringstream output;
+            struct Redirect {
+                std::streambuf* old;
+                ~Redirect() { std::cout.rdbuf(old); }
+            } redirect{std::cout.rdbuf(output.rdbuf())};
+            Ids cache, saved;
+            int snapshots = 0, consumed = 0;
+            bench::ReplayTarget target{1, 32, [&](int id) {
+                cache.push_back(id);
+                return int(cache.size()) + 1;
+            }, [&] { ++snapshots; saved = cache; }, [&] { cache = saved; }};
+            if (stream) target.batch = [&](auto ids, auto emit) {
+                for (int id : ids) emit(target.consume(id));
+            };
+            kestrel::CpuController controller;
+            std::function<void()> flush;
+            if (stream) flush = [&] { check(!target.active && consumed == int(cache.size()),
+                                            "early EOS publication"); };
+            bench::replay_policy(target, controller, proposal, "fixed", proposal.size(),
+                                 8, eos, consumed, std::nullopt, {}, flush);
+            check(output.str() == "1 2 3 4\n", "terminal output");
+            check(consumed == 3 && cache == Ids{1,2,3} && target.prediction == eos,
+                  "EOS consumed as a KV row");
+            check(target.ordinary() == eos && cache == Ids{1,2,3,4} && target.prediction == 5,
+                  "continuation did not consume EOS exactly once");
+
+            cache = {1};
+            target.prediction = 2;
+            snapshots = 0;
+            bench::interrupt_trials(target, [&](auto) { return proposal; },
+                                    proposal.size(), 6, eos);
+            // One discarded trial, then each staged row and any replay.
+            check(snapshots == (proposal.size() == 2 ? 3 : 6) && !target.interrupt_after &&
+                  cache == Ids{1} && target.prediction == 2, "EOS interrupted writes");
+        }
+    }
+    std::cout << "replay EOS accepted/corrected/bonus, stream+line, interruption+resume=ok\n";
+}
+
 // A recorded row can verify the next ID up to the first mismatch. No
 // measured target state exists for the suffix of a wrong proposal here.
 struct NanoReplay {
@@ -487,6 +532,7 @@ int main(int argc, char** argv) try {
     timing_boundaries();
     answer_boundary();
     commit_stream();
+    replay_eos();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

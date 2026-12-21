@@ -150,23 +150,55 @@ struct ReplayTarget {
     }
 };
 
+// Nano returns the terminal prediction without advancing the target or
+// draft history. Keep decode_round's published IDs and acceptance counts.
+struct PolicyTarget {
+    ReplayTarget& target;
+    int eos;
+    int vocab_size() const { return target.vocab_size(); }
+    bool can_verify_greedy() const { return target.can_verify_greedy(); }
+    int ordinary() { return target.ordinary(); }
+    struct Trial {
+        ReplayTarget::Trial rows;
+        int eos;
+        const auto& predictions() const { return rows.predictions(); }
+        std::size_t consumed_prefix(std::size_t keep) const {
+            return keep && predictions()[keep - 1] == eos ? keep - 1 : keep;
+        }
+        void commit(std::size_t keep, std::optional<int> extra) {
+            // An accepted EOS is already staged. Rewind and replay only
+            // its prefix. A correction or bonus EOS has not been written.
+            if (extra == eos) extra.reset();
+            rows.commit(consumed_prefix(keep), extra);
+        }
+    };
+    Trial stage(std::span<const int> ids) { return {target.stage(ids), eos}; }
+};
+
 // Diagnostic only. Exercise every completed write in the same anchored
 // trial, including the replay and correction, before the real commit.
 inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& source,
                              std::size_t depth, std::size_t remaining, int eos) {
-    const auto draft = source(depth);
+    PolicyTarget policy{target, eos};
+    const auto limit = std::min(depth, remaining);
+    if (!limit) return;
+    auto draft = source(limit);
+    if (draft.empty()) return;
+    if (draft.size() > limit) throw std::invalid_argument("draft exceeds requested length");
+    const auto terminal = std::find(draft.begin(), draft.end(), eos);
+    if (terminal != draft.end()) draft.erase(terminal + 1, draft.end());
     std::size_t writes = draft.size();
     {
-        auto trial = target.stage(draft);
-        const auto keep = kestrel::greedy_prefix(draft, trial.predictions());
+        auto trial = policy.stage(draft);
+        const auto keep = trial.consumed_prefix(kestrel::greedy_prefix(draft, trial.predictions()));
         if (keep < draft.size()) writes += keep;
-        if (keep < remaining && (!keep || draft[keep - 1] != eos)) ++writes;
+        if (keep < remaining && trial.predictions()[keep] != eos) ++writes;
     } // Discard without committing.
     target.require_ready();
     for (std::size_t stop = 1; stop <= writes; ++stop) {
         target.interrupt_after = stop;
         try {
-            kestrel::decode_round(target, source, remaining, depth, eos);
+            kestrel::decode_round(policy, source, remaining, depth, eos);
             throw std::runtime_error("trial interruption not reached");
         } catch (const ReplayTarget::Interrupted&) {
             target.require_ready();
@@ -188,6 +220,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
     using Clock = std::chrono::steady_clock;
     using Ns = std::chrono::nanoseconds;
     target.require_ready();
+    PolicyTarget model{target, eos};
     const auto start = Clock::now();
     std::vector<int> answer;
     answer.reserve(count);
@@ -238,7 +271,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         if (anchor && depth && std::getenv("KESTREL_INTERRUPT_TRIALS"))
             interrupt_trials(target, source, depth, remaining, eos);
         const auto previous_draft = drafting;
-        const auto round = kestrel::decode_round(target, source, remaining, depth, eos);
+        const auto round = kestrel::decode_round(model, source, remaining, depth, eos);
         const auto verified = Clock::now();
         if (round.proposed)
             verification += std::chrono::duration_cast<Ns>(verified - decided) - (drafting - previous_draft);
@@ -251,7 +284,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         if (target.synchronize) keeps.push_back(round.accepted);
         proposed += round.proposed;
         accepted += round.accepted;
-        consumed += int(round.tokens.size());
+        consumed += int(round.tokens.size()) - int(round.tokens.back() == eos);
         answer.insert(answer.end(), round.tokens.begin(), round.tokens.end());
         if (answer.back() == eos) break;
         // A terminal prediction needs no more work. Include it in this
