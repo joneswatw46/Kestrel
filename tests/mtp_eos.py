@@ -9,7 +9,7 @@ import tempfile
 
 import numpy as np
 
-from recursive_paths import check_interrupted
+from recursive_paths import check_interrupted, check_retry_scores
 
 
 def check_trace(clean, actual, start, depth, writes, replay):
@@ -134,7 +134,8 @@ def audit(exe, pixels, root, tmp):
                               live=scores is not None, trailing=int(name == 'first-reject'))
             if scores is not None:
                 # Each discarded, interrupted and final trial proposes afresh.
-                assert score.read_bytes() == scores.tobytes() * (2 * (writes+2))
+                with score.open('rb') as src:
+                    check_retry_scores(src, [row.tobytes() for row in scores], writes)
             actual = np.memmap(path, '<f4', 'r')
             staged = check_trace(trace, actual, start, len(draft), writes, replay).copy()
             del actual

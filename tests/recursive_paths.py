@@ -83,6 +83,16 @@ def decode_costs(row, *, live=True):
     return draft, verify, decision, elapsed
 
 
+def check_retry_scores(src, rows, writes):
+    """Check the discard, every stop and the retry, including rejected tails."""
+    for request in range(2):
+        for attempt in range(writes + 2):
+            for step, expected in enumerate(rows):
+                actual = src.read(len(expected))
+                assert actual == expected, ('draft mismatch', request, attempt, step, len(actual))
+    assert not src.read(1), 'extra draft bytes'
+
+
 def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing):
     """Pair each completed interruption sweep with its own final retry."""
     depths = [0] * (anchor + 1) + [depth] + [0] * trailing

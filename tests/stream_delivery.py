@@ -7,7 +7,7 @@ import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_pairs)
-from recursive_paths import GREEDY, WINDOWS, check_interrupted, decode_costs
+from recursive_paths import GREEDY, WINDOWS, check_interrupted, check_retry_scores, decode_costs
 
 
 def timing():
@@ -218,6 +218,28 @@ def eos_costs(exe):
         assert not list(lines)
 
 
+def retry_scores(depth, writes):
+    rows = [bytes((i, 8, 0, 255)) for i in range(depth)]
+    expected = b''.join(rows) * (2 * (writes + 2))
+    check_retry_scores(io.BytesIO(expected), rows, writes)
+    for i in range(0, len(expected), 4):
+        changed = bytearray(expected)
+        changed[i] ^= 1
+        try:
+            check_retry_scores(io.BytesIO(changed), rows, writes)
+        except AssertionError as error:
+            attempt, step = divmod(i // 4, depth)
+            assert error.args[0][1:4] == (*divmod(attempt, writes + 2), step)
+        else:
+            raise AssertionError(('missed draft difference', i))
+    for bad in (expected[:-1], expected + b'x'):
+        try:
+            check_retry_scores(io.BytesIO(bad), rows, writes)
+        except AssertionError:
+            continue
+        raise AssertionError('accepted wrong draft length')
+
+
 def interrupted_pairs(exe):
     # Synthetic ordinary prefix and EVD-087 terminal IDs. The rejected
     # recursive branch can itself stop early at a proposed EOS.
@@ -240,6 +262,9 @@ def interrupted_pairs(exe):
     log = iter(result.stderr.splitlines(keepends=True))
     rejected = 0
     for _, anchor, draft, live, keep, writes, trailing in cases:
+        if live:
+            retry_scores(len(draft), writes)
+
         def validate(lines):
             check_interrupted(''.join(lines), anchor, len(draft), keep, writes, live, trailing)
 
