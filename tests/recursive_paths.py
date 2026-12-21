@@ -420,7 +420,8 @@ def check_eos(row, trace, target, windows, costs, start, stop=0):
         # A staged EOS is returned but never retained. Rejected suffixes
         # likewise require a full rewind before writing the committed prefix.
         before = len(writes)
-        if keep < proposed or pos + keep == len(target):
+        rewind = keep < proposed or pos + keep == len(target)
+        if rewind:
             restores += 1
             writes.extend(enumerate(window, pos))
         writes.extend((i, target[i]) for i in range(pos, min(end, len(target) - 1)))
@@ -436,7 +437,9 @@ def check_eos(row, trace, target, windows, costs, start, stop=0):
                 assert len(attempt) == stop
                 writes[before:before] = attempt
                 requests.append(requests[-1])
-                restores += 1 + int(stop > proposed and keep < proposed)
+                # A stop during replay rolls back again, including when
+                # all IDs matched but the staged terminal row was removed.
+                restores += 1 + int(stop > proposed and rewind)
                 if proposed > 1 and stop > proposed:
                     batches.append(proposed)
                 interrupted = 10 * proposed + costs[2] * stop
@@ -499,10 +502,14 @@ def adaptive_eos(exe):
 def adaptive_retry(exe):
     # Two fully accepted windows bring the next request to three. Include
     # a short EOS proposal and a late rejection followed by a correction.
-    target = GREEDY[:10] + [2]
     cases = 0
-    for draft, writes in ((WINDOWS[5], 4), ((6040, 2), 4), ((6040, 3515, 2), 6),
-                          ((6040, 3515, 1418), 4), ((2,), 2)):
+    for words, draft, writes in (
+        (10, WINDOWS[5], 4), (10, (6040, 2), 4), (10, (6040, 3515, 2), 6),
+        (10, (6040, 3515, 1418), 4), (10, (2,), 2),
+        # An accepted EOS and a correction EOS both leave only words in KV.
+        (7, (6040, 2), 3), (8, (6040, 3515, 2), 5), (8, (6040, 3515, 1418), 5),
+    ):
+        target = GREEDY[:words] + [2]
         windows = WINDOWS.copy()
         windows[5] = draft + (-1,) * (3 - len(draft))
         trials = [(stop, (40, 40, rate, 40)) for rate in (72, 73) for stop in range(writes + 1)]
