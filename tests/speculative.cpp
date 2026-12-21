@@ -2,6 +2,7 @@
 #include "draft_controller.hpp"
 #include "draft_replay.hpp"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <sstream>
@@ -503,8 +504,9 @@ void eos_costs() {
 
 // Emit the actual anchored diagnostics for two requests without loading Nano.
 // The oracle supplies committed IDs only, never predictions on rejected rows.
-void interrupted_pairs(bool switching, bool exact_limit) {
+void interrupted_pairs(std::string_view mode) {
     using namespace std::chrono_literals;
+    const bool switching = mode != "--interrupted-pairs";
     std::size_t length, anchor, depth;
     bool live;
     while (std::cin >> std::ws && !std::cin.eof()) {
@@ -514,7 +516,10 @@ void interrupted_pairs(bool switching, bool exact_limit) {
         for (int& id : ids) std::cin >> id;
         for (int& id : draft) std::cin >> id;
         check(bool(std::cin), "short interruption case");
-        const auto count = length + (!exact_limit && ids.back() == 2);
+        auto count = length + (mode != "--switch-limit" && ids.back() == 2);
+        if (mode == "--switch-budget")
+            check(bool(std::cin >> count) && count >= length && (count == length || ids.back() == 2),
+                  "invalid output budget");
         Ids cache, saved;
         for (std::size_t request : {0, 1}) {
             if (switching && request) {
@@ -537,14 +542,17 @@ void interrupted_pairs(bool switching, bool exact_limit) {
             model.request = request;
             kestrel::DraftSource source;
             if (live) {
+                // LiveDraft stops at EOS even when the requested window is longer.
+                const auto eos = std::find(draft.begin(), draft.end(), 2);
+                const Ids window(draft.begin(), eos == draft.end() ? eos : eos + 1);
                 model.batch = [&](auto tokens, auto emit) {
                     for (int token : tokens) emit(model.consume(token));
                 };
-                source = [&](auto n) {
+                source = [&, window](auto n) {
                     check(n == depth && cache.size() == anchor + 1, "retry position");
                     StreamClock::current += request ? 101ns : 100ns;
-                    if (switching) proposed.insert(proposed.end(), draft.begin(), draft.end());
-                    return draft;
+                    if (switching) proposed.insert(proposed.end(), window.begin(), window.end());
+                    return window;
                 };
             }
             kestrel::CpuController controller;
@@ -1117,9 +1125,9 @@ void nano_windows(std::span<const int> draft, std::span<const int> target) {
 int main(int argc, char** argv) try {
     if (argc == 2 && (std::string_view(argv[1]) == "--interrupted-pairs" ||
                       std::string_view(argv[1]) == "--switch-pairs" ||
+                      std::string_view(argv[1]) == "--switch-budget" ||
                       std::string_view(argv[1]) == "--switch-limit")) {
-        interrupted_pairs(std::string_view(argv[1]) != "--interrupted-pairs",
-                          std::string_view(argv[1]) == "--switch-limit");
+        interrupted_pairs(argv[1]);
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--eos-costs") {

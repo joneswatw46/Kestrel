@@ -357,7 +357,8 @@ def switched(command, parts, tmp, ids, references):
         print('PASS interrupted switch', offsets, 'target and draft bitwise', flush=True)
 
 
-def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, cancel=True):
+def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, cancel=True,
+                 proposals=None):
     offsets = f'at={first[0]},{second[0]}' if cancel else f'at={first[0]}'
     with tempfile.TemporaryDirectory(dir=tmp) as directory:
         target = Path(directory) / 'target'
@@ -368,7 +369,7 @@ def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, canc
                                 check=True, text=True, capture_output=True, env=env)
         with target.open('rb') as rows, draft.open('rb') as scores:
             check_switched(result, ids, rows, scores, first, second, count=int(command[2]),
-                           depth=depth, cancel=cancel)
+                           depth=depth, cancel=cancel, proposals=proposals)
     return offsets
 
 

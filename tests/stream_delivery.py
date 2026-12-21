@@ -307,10 +307,15 @@ def encode(ids):
     return [struct.pack('<I', token) for token in ids]
 
 
-def switch_trial(exe, ids, a, b, old, new, *, exact=False):
+def switch_trial(exe, ids, a, b, old, new, *, exact=False, count=None):
     assert len(old) == len(new)
-    panel = [len(ids), a, len(old), 1, *ids, *old, b, *new]
+    panel = [len(ids), a, len(old), 1, *ids, *old]
     mode = '--switch-limit' if exact else '--switch-pairs'
+    if count is not None:
+        assert not exact
+        mode = '--switch-budget'
+        panel.append(count)
+    panel.extend([b, *new])
     result = subprocess.run([exe, mode], input=' '.join(map(str, panel))+'\n',
                             text=True, check=True, capture_output=True,
                             env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
@@ -447,6 +452,53 @@ def eos_pairs(exe):
                     raise AssertionError(('accepted wrong EOS trace', a, b, rejected))
     assert (cases, faults) == (8, 46)
     print('PASS EOS reset pairs', cases, 'faults', faults)
+
+
+def early_eos_pairs(exe):
+    """Request three steps but stop each live proposal at its own EOS."""
+    ids = list(range(1000, 1369)) + [4360, 1063, 2]
+    cases = faults = 0
+    for rejected in ([1732, 2], [1732, 1001, 2], [1732, 1001, 1002]):
+        windows = {368: rejected, 369: [1063, 2]}
+
+        def reference(anchor):
+            start = anchor + 1
+            tokens = windows[anchor]
+            rows = ids[:start] + tokens + ids[start:-1]
+            return anchor, 2 if anchor == 369 else 0, start, encode(rows), encode(tokens)
+
+        for a, b in [(368, 369), (369, 368)]:
+            # The third value after a second-step EOS must never be proposed.
+            left, right = windows[a], windows[b]
+            result, target, draft = switch_trial(exe, ids, a, b, (left + [777])[:3],
+                                                 (right + [777])[:3], count=374)
+
+            def check(count=374, proposals=(left, right), rows=target, scores=draft, run=result):
+                check_switched(run, ids, io.BytesIO(rows), io.BytesIO(scores),
+                               reference(a), reference(b), count=count, proposals=proposals)
+
+            check()
+            cases += 1
+            # A shortened request still needs the original reservation.
+            # Keep acceptance unchanged at 368. A short window without EOS
+            # or an extra step after it must fail even on a rejected path.
+            invalid = {**windows, 368: [1732, 1001] if len(rejected) == 2 else [1732, 2, 1001]}
+            wrong_keep = {**windows, 369: [1001, 2]}
+            report = subprocess.CompletedProcess(result.args, 0, result.stdout,
+                                                 result.stderr.replace('batch_rows=', 'batch_rows=1'))
+            for bad in [dict(count=373), dict(proposals=None),
+                        dict(proposals=(invalid[a], invalid[b])),
+                        dict(proposals=(wrong_keep[a], wrong_keep[b])),
+                        dict(rows=target[:-4]), dict(scores=draft + struct.pack('<I', 777)),
+                        dict(run=report)]:
+                try:
+                    check(**bad)
+                except AssertionError:
+                    faults += 1
+                else:
+                    raise AssertionError(('accepted wrong early EOS trace', a, b, list(bad)))
+    assert (cases, faults) == (6, 42)
+    print('PASS early EOS reset pairs', cases, 'faults', faults)
 
 
 def length_pairs(exe):
@@ -619,6 +671,7 @@ if __name__ == '__main__':
     interrupted_pairs(sys.argv[1])
     switched_pairs(sys.argv[1])
     eos_pairs(sys.argv[1])
+    early_eos_pairs(sys.argv[1])
     length_pairs(sys.argv[1])
     image_pairs(sys.argv[1])
     offline(sys.argv[1])

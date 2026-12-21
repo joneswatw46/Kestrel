@@ -151,13 +151,13 @@ def audit(exe, pixels, root, tmp):
                 del branch
             if scores is not None:
                 # Use the verified branch, not the new retry, as the oracle.
-                # Both depths reject 1732 at 368. At 369 a single hit on
+                # All depths reject 1732 at 368. At 369 a single hit on
                 # 1063 predicts a bonus EOS without a rewind. Accepting
                 # [1063, EOS] instead rewinds and replays only 1063.
                 assert len(scores) >= 2 and replay == start
-                for depth in (1, 2):
+                for depth in (1, 2, 3):
                     rows = trace
-                    if not keep or depth == 2:
+                    if not keep or depth >= 2:
                         rows = [*trace[:start], *staged[:depth], *trace[replay:]]
                     references[anchor, depth] = anchor, min(keep, depth), start, rows, scores[:depth]
             print('PASS EOS', name, 'draft', draft, 'interruptions', writes,
@@ -165,15 +165,19 @@ def audit(exe, pixels, root, tmp):
 
     # At 372, the last prediction fills the output budget. A two-step
     # window at 369 would incorrectly reserve that prediction as an input.
-    for count, depth in [(373, 1), (373, 2), (372, 1)]:
+    # At 374 both anchors can request three steps. The independent draft
+    # at 369 stops at [1063, EOS], regardless of the length at 368.
+    for count, depth in [(373, 1), (373, 2), (372, 1), (374, 3)]:
         command = [exe, '--image-policy', str(count), root]
         for a, b in [(368, 369), (369, 368)]:
+            first, second = references[a, depth], references[b, depth]
+            proposals = tuple(ref[4].argmax(1).tolist() for ref in (first, second))
             drain()
-            offsets = switched_run(command, parts, parts, tmp, ids,
-                                   references[a, depth], references[b, depth], depth=depth)
+            offsets = switched_run(command, parts, parts, tmp, ids, first, second, depth=depth,
+                                   proposals=proposals if depth == 3 else None)
             drain()
             print('PASS EOS switch', offsets, 'depth', depth, 'target and draft bitwise',
-                  'limit', count, flush=True)
+                  'limit', count, 'proposed', [len(p) for p in proposals], flush=True)
 
     # Stop one output before EOS. 1063 is now the unconsumed prediction,
     # so remove exactly its input row from both verified histories. At 367

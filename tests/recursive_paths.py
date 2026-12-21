@@ -136,12 +136,14 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, ca
         decode_costs(row, live=live)
 
 
-def check_switched(result, ids, target, draft, first, second, *, count, depth=3, cancel=True):
+def check_switched(result, ids, target, draft, first, second, *, count, depth=3, cancel=True,
+                   proposals=None):
     """Compare two live requests to their own reference traces.
 
     Different anchors cancel request zero immediately after the last rollback.
     With the same anchor both images complete and publish identical IDs.
     Each reference row is a byte buffer, from a file mapping or a host fixture.
+    Only independent proposal IDs can justify a shorter window at EOS.
     """
     # Identical IDs can end exactly at the requested limit or at an early
     # EOS. Only the latter leaves room to stage EOS as an anchored input.
@@ -150,6 +152,9 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
     assert (first[0] != second[0]) == cancel
     if not cancel:
         assert first[:2] == second[:2]
+    if proposals is not None:
+        assert len(proposals) == 2
+        assert cancel or proposals[0] == proposals[1]
     assert result.stdout == (' '.join(map(str, ids)) + '\n') * (1 if cancel else 2), result.stdout
     stops = []
     for request, (anchor, keep, start, rows, scores) in enumerate((first, second)):
@@ -158,16 +163,26 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
         # rewind and replay only the inputs before it. At a plain length
         # limit even staging the final prediction would be incorrect.
         assert 0 <= anchor and 1 <= depth <= count - anchor - 2
-        assert len(scores) == depth <= remaining + (ids[-1] == 2) and 0 <= keep <= depth
+        width = len(scores)
+        if proposals is None:
+            assert width == depth
+        else:
+            window = proposals[request]
+            assert 1 <= width == len(window) <= depth and 2 not in window[:-1]
+            assert width == depth or window[-1] == 2
+            prefix = ids[anchor+1:anchor+1+width]
+            assert keep == next((i for i, token in enumerate(prefix) if token != window[i]),
+                                len(prefix))
+        assert width <= remaining + (ids[-1] == 2) and 0 <= keep <= width
         consumed = min(keep, remaining)
-        replay = consumed < depth
-        writes = depth + (consumed if replay else 0) + int(consumed < remaining)
+        replay = consumed < width
+        writes = width + (consumed if replay else 0) + int(consumed < remaining)
         stops.append(writes)
-        assert len(rows) == start + remaining + (depth if replay else 0)
+        assert len(rows) == start + remaining + (width if replay else 0)
         # Prefill and ordinary inputs, discarded trial, interrupted prefixes,
         # then a full retry and continuation unless this answer is cancelled.
         retry = not cancel or request == 1
-        segments = [rows[:start], rows[start:start+depth]]
+        segments = [rows[:start], rows[start:start+width]]
         segments.extend(rows[start:start+n] for n in range(1, writes+1))
         if retry:
             segments.append(rows[start:])
@@ -181,8 +196,8 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
                 assert draft.read(len(expected)) == expected, ('draft', request, attempt, step)
     assert not target.read(1), 'extra target bytes'
     assert not draft.read(1), 'extra draft bytes'
-    anchor, keep = second[:2]
-    check_interrupted(result.stderr, anchor, depth, keep, stops[1], True,
+    anchor, keep, _, _, scores = second
+    check_interrupted(result.stderr, anchor, len(scores), keep, stops[1], True,
                       max(0, len(ids) - anchor - keep - 3),
                       cancelled_writes=stops[0] if cancel else None)
 
