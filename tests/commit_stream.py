@@ -12,6 +12,7 @@ from PIL import Image
 
 from cpu_rounds import replay
 from mtp_recursive import COLORS, GREEDY
+from recursive_paths import check_path
 from text_recovery import drain
 
 
@@ -71,16 +72,21 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False)
         # Persist both inputs before the first assertion, even on failure.
         print('CPU_TRACE', json.dumps(rows), flush=True)
     assert len(rows) == (0 if policy == 'answer' else 2), rows
-    if cpu_trace:
-        for row in rows:
-            replay(row)
-    else:
+    if not cpu_trace:
         assert all('cpu_rounds' not in row for row in rows)
-    commits = []
+    # Check both sides of reset before comparing either to the fixed panel.
+    paths = []
     for i, row in enumerate(rows):
-        depths, accepted, ends = POLICIES[policy]
         assert row['policy'] == policy and 'keeps' not in row
-        observed = list(map(int, row['depths'].rstrip(',').split(',')))
+        try:
+            observed = list(map(int, row['depths'].removesuffix(',').split(',')))
+            check_path(row, observed, replay(row) if cpu_trace else None)
+            paths.append(observed)
+        except (AssertionError, KeyError, ValueError) as reason:
+            raise AssertionError(dict(request=i, stream=stream, reports=rows)) from reason
+    commits = []
+    for i, (row, observed) in enumerate(zip(rows, paths)):
+        depths, accepted, ends = POLICIES[policy]
         # Adaptive decisions depend on elapsed time. Preserve both reports
         # on failure, including which side of the reset diverged.
         assert observed == depths, dict(request=i, stream=stream, expected=depths,

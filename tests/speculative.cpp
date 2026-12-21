@@ -566,6 +566,61 @@ void recorded_boundaries(const Ids& draft, const Ids& ids) {
     }
 }
 
+// Drive the normal adaptive loop with an explicit sequence of decisions.
+// This tests every legal path, not which paths the CPU would choose.
+void recursive_paths() {
+    Ids ids(12);
+    for (int& id : ids) std::cin >> id;
+    std::array<std::array<int, 3>, 10> windows;
+    for (auto& row : windows)
+        for (int& id : row) std::cin >> id;
+    check(bool(std::cin), "missing recursive panel");
+    struct Script : kestrel::DepthController {
+        std::string depths;
+        std::size_t index = 0;
+        std::size_t suggest(std::size_t) const noexcept override {
+            return index < depths.size() ? depths[index] - '0' : 0;
+        }
+        void observe(kestrel::RoundCost) noexcept override { ++index; }
+    } script;
+    while (std::cin >> script.depths) {
+        script.index = 0;
+        Ids cache;
+        int consumed = 19;
+        std::size_t saved = 0, writes = 0, restores = 0;
+        bool wrong = false;
+        bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
+            StreamClock::current += std::chrono::nanoseconds(1);
+            ++writes;
+            wrong |= token != ids.at(cache.size());
+            cache.push_back(token);
+            return wrong || cache.size() == ids.size() ? -1 : ids.at(cache.size());
+        }, [&] { saved = cache.size(); }, [&] {
+            ++restores;
+            cache.resize(saved);
+            wrong = false;
+        }};
+        model.batch = [&](auto tokens, auto emit) {
+            for (int token : tokens) emit(model.consume(token));
+        };
+        auto source = [&](std::size_t n) {
+            const auto& window = windows.at(cache.size() - 1);
+            check(n <= window.size(), "recursive depth");
+            return Ids(window.begin(), window.begin() + n);
+        };
+        auto committed = [&] {
+            check(!model.active && !wrong && consumed == 19 + int(cache.size()) &&
+                  model.prediction == ids.at(cache.size()) &&
+                  std::equal(cache.begin(), cache.end(), ids.begin()), "recursive commit");
+        };
+        bench::replay_policy<StreamClock>(model, script, {}, "cpu", 3, ids.size(),
+                                          2, consumed, std::nullopt, source, committed);
+        check(script.index == script.depths.size() && cache.size() == 11, "recursive length");
+        check(model.ordinary() == ids.back() && cache == ids, "recursive continuation");
+        std::cerr << "writes=" << writes - 1 << " restores=" << restores << '\n';
+    }
+}
+
 // A recorded row can verify the next ID up to the first mismatch. No
 // measured target state exists for the suffix of a wrong proposal here.
 struct NanoReplay {
@@ -627,6 +682,10 @@ void nano_windows(std::span<const int> draft, std::span<const int> target) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--recursive-paths") {
+        recursive_paths();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--replay") {
         Ids draft(371), target(372);
         for (auto& v : draft) std::cin >> v;
