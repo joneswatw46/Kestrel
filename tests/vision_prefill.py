@@ -22,10 +22,18 @@ from vision_patch import rgb
 from vision_project import ENCODED, audit as project, digest
 
 
-def audit(exe, pixels, root, tmp):
+# Layer 29 digests from the independent per-layer checks in basalt-rcofic33.
+SINGLE = {
+    (1, 1): '1baf73aa367e4196562ec890b0056df8ba2290a089d3e9a189c75e3ba6716c8c',
+    (28, 28): '5306e018bd55885b6c1c4cc792df9a893d590dd1b0c022c0edd6d0354d86be7d',
+}
+
+
+def audit(exe, pixels, root, tmp, single=False):
     processor = pinned_processor(root)
+    encoded = SINGLE if single else ENCODED
     paths = {}
-    for size in ENCODED:
+    for size in encoded:
         path = tmp / f'{size[0]}.png'
         Image.frombytes('RGB', size, rgb(*size)).save(path)
         paths[size] = path
@@ -40,25 +48,34 @@ def audit(exe, pixels, root, tmp):
     assert bad.returncode == 1 and not bad.stdout and b'capacity' in bad.stderr
     print('PASS image admission failures=8')
 
-    projections = project(pixels, root)
+    projections = project(pixels, root, encoded=encoded)
     prompts, mappings, command = [], [], []
-    for order in (tuple(paths), tuple(reversed(paths))):
+    orders = [(key,) for key in paths] if single else [tuple(paths), tuple(reversed(paths))]
+    for order in orders:
         chunks = [ImageChunk(image=paths[key].read_bytes()) for key in order]
-        chunks.append(TextChunk(text='aab'))
+        parts = ['png:' + str(paths[key]) for key in order]
+        # Tekken moves a single trailing picture before the caption.
+        caption = 0 if single else len(parts)
+        chunks.insert(caption, TextChunk(text='aab'))
+        parts.insert(caption, 'text:aab')
         ref = processor.encode_chat_completion(
             ChatCompletionRequest(messages=[UserMessage(content=chunks)]))
         ids = list(ref.tokens)
         slots = [i for i, token in enumerate(ids) if token == 10]
-        assert len(slots) == 30 and ids.count(12) == 6 and ids.count(13) == 2
+        if single:
+            assert slots == [14] and ids[15:] == [13, 1097, 1419, 4]
+        else:
+            assert len(slots) == 30 and ids.count(12) == 6 and ids.count(13) == 2
         vectors = np.concatenate([projections[key] for key in order])
         assert vectors.shape == (len(slots), 3072)
         mappings.append(dict(zip(slots, vectors)))
         prompts.append(ids)
         if command:
             command.append('reset')
-        command.extend('png:' + str(paths[key]) for key in order)
-        command.append('text:aab')
+        command.extend(parts)
     assert len(prompts[0]) == len(prompts[1])
+    if single:
+        assert prompts[0] == prompts[1]
     trace_path = tmp / 'trace'
     drain()
     output = subprocess.check_output(
@@ -85,7 +102,14 @@ def audit(exe, pixels, root, tmp):
     assert np.all(np.any(swapped, axis=1))
     delta = np.abs(rows[0, length-2, -262144:] - rows[0, -2, -262144:])
     assert delta.max() > 2e-4
-    print('PASS placeholders=60 controls=16 swapped_values', swapped.sum(),
+    if single:
+        pos = prompts[0].index(10)
+        difference = rows[0, :length].view('<u4') != rows[0, length:].view('<u4')
+        assert np.flatnonzero(difference.any(axis=1))[0] == pos
+        assert np.array_equal(trace[pos + 1, :3], trace[length + pos + 1, :3])
+        print('PASS identical tokens first_changed_position', pos, 'equal_leading_rows', pos)
+    print('PASS placeholders', sum(map(len, mappings)),
+          'controls', sum(p.count(12) + p.count(13) for p in prompts), 'swapped_values', swapped.sum(),
           'last_prompt_logit_delta', delta.max(), flush=True)
     params = json.loads((root / 'params.json').read_text())
     eps = params['norm_eps']
@@ -102,6 +126,7 @@ if __name__ == '__main__':
     parser.add_argument('exe')
     parser.add_argument('pixels')
     parser.add_argument('checkpoint', type=Path)
+    parser.add_argument('--single', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        audit(args.exe, args.pixels, args.checkpoint, Path(tmp))
+        audit(args.exe, args.pixels, args.checkpoint, Path(tmp), args.single)
