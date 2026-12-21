@@ -1,6 +1,7 @@
 // Fixed-revision, single-rank device loader. No inference or weight conversion.
 #include "device.hpp"
 #include "plan.hpp"
+#include "full_index.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -19,14 +20,10 @@ double elapsed(Clock::time_point t) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
 }
 constexpr char revision[] = "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07";
-constexpr size_t total = 63283851710ULL, scale_size = 98304;
+constexpr size_t total = 63283851710ULL;
 constexpr size_t staging = 64 << 20, per_page = 256;
-struct Entry {
-    string name;
-    Range source;
-    size_t groups; // MXFP4 scales only
-    size_t dest;
-};
+using full_index::Entry;
+using full_index::scale_size;
 
 void require(bool value, const string& msg) {
     if (!value) throw std::runtime_error(msg);
@@ -55,12 +52,9 @@ std::vector<Entry> index(const fs::path& root, const fs::path& file, const strin
     std::vector<Entry> entries;
     string data;
     hit = use && stats.restore(file, key, data);
+    constexpr size_t tensors = 60861;
     if (hit) {
-        std::istringstream stream(data.substr(128));
-        Entry e{};
-        while (stream >> e.name >> e.source.shard >> e.source.start >> e.source.bytes >> e.groups)
-            entries.push_back(e);
-        require(stream.eof(), "malformed cached index");
+        entries = full_index::parse(std::string_view(data).substr(128), tensors);
     } else {
         kestrel::Checkpoint model(root);
         for (const auto& [name, t] : model.tensors()) {
@@ -71,30 +65,22 @@ std::vector<Entry> index(const fs::path& root, const fs::path& file, const strin
             return std::tie(a.source.shard, a.source.start) < std::tie(b.source.shard, b.source.start);
         });
     }
-    require(entries.size() == 60861, "unexpected checkpoint size");
-    size_t bytes = 0, scales = 0, next = 0, shards = 0;
-    string current;
-    for (auto& e : entries) {
-        const auto& r = e.source;
-        if (current != r.shard) {
-            if (shards) require(fs::file_size(root / current) == next, "truncated shard");
-            current = r.shard;
-            require(++shards <= 4 && current == "consolidated-0000" + std::to_string(shards)
-                    + "-of-00004.safetensors", "unexpected shard");
-            next = r.start;
-        }
-        require(r.bytes && r.bytes <= total - bytes && r.start == next &&
-                r.start <= total, "invalid extent");
-        if (e.groups) {
-            require(r.bytes == scale_size && (e.groups == 24 || e.groups == 128), "bad tile");
-            ++scales;
-        }
-        next += r.bytes;
-        e.dest = bytes;
-        bytes += r.bytes;
+    require(entries.size() == tensors, "unexpected checkpoint size");
+    // Check the first tensor against each shard's real payload start. A cache
+    // hit needs only the eight-byte length prefix, not another JSON parse.
+    std::vector<Range> payloads;
+    for (int i = 1; i <= 4; ++i) {
+        string name = "consolidated-0000" + std::to_string(i) + "-of-00004.safetensors";
+        std::ifstream shard(root / name, std::ios::binary);
+        unsigned char prefix[8];
+        require(bool(shard.read(reinterpret_cast<char*>(prefix), 8)), "truncated shard header");
+        uint64_t length = 0;
+        for (int j = 7; j >= 0; --j) length = (length << 8) | prefix[j];
+        const auto size = fs::file_size(root / name);
+        require(size >= 8 && length <= size - 8, "invalid shard header");
+        payloads.push_back({name, length + 8, size - 8 - length});
     }
-    require(bytes == total && scales == 29696 && shards == 4 &&
-            fs::file_size(root / current) == next, "incomplete checkpoint");
+    full_index::layout(entries, payloads, total, 29696);
     if (use && !hit) {
         std::ostringstream out;
         out << key;
