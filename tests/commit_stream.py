@@ -10,7 +10,7 @@ import tempfile
 from time import monotonic_ns
 
 from cpu_rounds import replay
-from recursive_paths import GREEDY, check_path, check_rows, commit_stamps, histories
+from recursive_paths import GREEDY, check_path, check_rows, commit_stamps, decode_costs, histories
 
 
 # EVD-109 includes the discarded target rows, not just the answer.
@@ -64,6 +64,20 @@ def check_delivery(policy, stream, rc, output, stderr):
         raise AssertionError(dict(policy=policy, stream=stream, rc=rc, reports_read=len(rows),
                                   stderr=stderr)) from reason
     return rows
+
+
+def check_intervals(decode_ns, received, commits):
+    """Bound decoding by the final publish, never by the gap between reads."""
+    if commits:
+        ends = [stamp for end, stamp in commits if end % len(GREEDY) == 0]
+        assert len(ends) == 2, commits
+        bounds = [ends[0], ends[1] - ends[0]]
+    else:
+        # Both lines may arrive together. The first read is not a lower
+        # bound on when the second request started. Charge only known work.
+        bounds = [received[0], received[len(GREEDY)] - decode_ns[0]]
+    for i, cost in enumerate(decode_ns):
+        assert 0 <= cost <= bounds[i], dict(request=i, decode_ns=cost, bound_ns=bounds[i])
 
 
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):
@@ -140,6 +154,8 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         assert 'keeps' not in row
         try:
             observed = list(map(int, row['depths'].removesuffix(',').split(',')))
+            if not cpu_trace:
+                decode_costs(row)
             check_path(row, observed, replay(row) if cpu_trace else None, previous_stamp)
             if cpu_trace and stream:
                 previous_stamp = commit_stamps(row)[-1]
@@ -176,6 +192,9 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
                 begin = 12 * i + end
                 commits.append([begin, offset])
                 last = offset
+    decode_ns = [int(r['decode_ns']) for r in rows]
+    if rows:
+        check_intervals(decode_ns, received, commits)
     if trace:
         rows_per_answer, expected = TRACES['answer' if policy == 'off' else policy]
         size = rows_per_answer * ROW_BYTES
@@ -188,7 +207,7 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         print('PASS trace', policy, rows_per_answer, expected, flush=True)
     return dict(policy=policy, stream=stream, pid=child.pid, ppid=os.getpid(), start_ns=start,
                 elapsed_ns=elapsed, events=events, commits=commits,
-                decode_ns=[int(r['decode_ns']) for r in rows],
+                decode_ns=decode_ns,
                 decision_ns=[int(r['decision_ns']) for r in rows])
 
 

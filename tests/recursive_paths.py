@@ -68,16 +68,26 @@ def commit_stamps(row):
     return [int(pair.split(':')[1]) for pair in row['commits'].removesuffix(',').split(',')]
 
 
+def decode_costs(row):
+    """Check the non-overlapping totals even when per-round tracing is off."""
+    def ns(name):
+        value = row[name + '_ns']
+        assert value.isascii() and value.isdecimal(), (name, value)
+        return int(value)
+
+    elapsed, decision = ns('decode'), ns('decision')
+    draft, verify = (0, 0) if row['policy'] == 'off' else (ns('draft'), ns('verify'))
+    assert decision + draft + verify <= elapsed, (decision, draft, verify, elapsed)
+    return draft, verify, decision, elapsed
+
+
 def check_costs(row, rounds, previous_stamp=None):
     # For live, nonempty proposals replay_policy measures before..verified
     # per round. Only the leading decision is outside draft + verification.
     # decision_ns also counts observe() and decisions on ordinary rounds.
-    draft, verify, decision, elapsed = (
-        int(row[k + '_ns']) for k in ('draft', 'verify', 'decision', 'decode'))
+    draft, verify, decision, _ = decode_costs(row)
     trial = sum(ns for _, _, proposed, _, _, ns in rounds if proposed)
-    assert min(draft, verify, decision) >= 0, (draft, verify, decision)
     assert 0 <= trial - draft - verify <= decision, (trial, draft, verify, decision)
-    assert decision + draft + verify <= elapsed, (decision, draft, verify, elapsed)
     if 'commits' in row:
         stamps = commit_stamps(row)
         assert len(stamps) == len(rounds)

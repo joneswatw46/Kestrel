@@ -3,8 +3,35 @@ import os
 import subprocess
 import sys
 
-from commit_stream import check_delivery
-from recursive_paths import GREEDY, WINDOWS
+from commit_stream import check_delivery, check_intervals
+from recursive_paths import GREEDY, WINDOWS, decode_costs
+
+
+def timing():
+    # Paired runs have no cpu_rounds. Include simultaneous reads of both
+    # lines and an earlier final commit followed by a delayed read.
+    received = [200] * 24
+    for commits in ([], [(1, 10), (12, 100), (13, 110), (24, 200)]):
+        check_intervals([100, 100], received, commits)
+        for costs, request in (([100, 101], 1), ([201, 0], 0)):
+            try:
+                check_intervals(costs, received, commits)
+            except AssertionError as error:
+                assert error.args[0]['request'] == request
+            else:
+                raise AssertionError(('missed interval', commits, costs))
+    off = dict(policy='off', decode_ns='100', decision_ns='0')
+    assert decode_costs(off) == (0, 0, 0, 100)
+    cpu = dict(off, policy='cpu', decision_ns='10', draft_ns='50', verify_ns='40')
+    assert decode_costs(cpu) == (50, 40, 10, 100)
+    for row in (dict(off, decode_ns='-1'), dict(off, decode_ns='1_00'),
+                dict(off, decision_ns='101'), dict(off, policy='fixed'),
+                dict(cpu, draft_ns='-1'), dict(cpu, verify_ns='41')):
+        try:
+            decode_costs(row)
+        except (AssertionError, KeyError):
+            continue
+        raise AssertionError(('missed cost', row))
 
 
 def offline(exe):
@@ -59,4 +86,5 @@ def offline(exe):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('assertions are required')
+    timing()
     offline(sys.argv[1])
