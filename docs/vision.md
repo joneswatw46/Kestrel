@@ -253,6 +253,21 @@ CPU 從原始張量與主機像素重算，僅分批處理 query，每列一次�
 
 2026-12-21，RTX PRO 5000 72GB、300 W、SM120，`basalt-ouxdjgip` 0/0。13 次圖像輸入共 12,856 個 patch，三組 78,987,264 值逐位相同，最大絕對與相對差皆零，無非有限值。五次重複雜湊全符。若誤加 attention_norm 的結果，18,220,286 值會改變。Linux CTest 9/9、原六組 QKV、動態載入、24 位置文字存續、圖文前處理、96 位置與重置均通過。核對 95 份輸入、配方與五類證據。報告 SHA-256 為 `8bb45d9fc1522aea7e90f469e12c0880ea6b7fe7d312f77eab2715ba93953a51`。此處尚未涵蓋 FFN 或後續層。
 
+### TASK-008 第 0 層 FFN 與第二條殘差
+
+依[固定版權重映射](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L761-L774)及[FFN 次序](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/model_executor/models/pixtral.py#L979-L1014)，以第一條殘差為輸入。複製後套用 ffn_norm，ε 為 1e-5。分別以 w1、w3 將 2048 維投影到 6144 維。w1 用於 SiLU，w3 直接相乘。再以 w2 降回 2048 維，最後加回第一條殘差。
+
+兩個上行投影共讀同一列輸入，各自用 FP64 累加並捨入 BF16。SiLU 和乘法在 FP64 完成後合併捨入一次。w2 投影與殘差各捨入一次。沿用前節的六組工作空間，正規化佔一組，閘控乘積佔三組，降維佔一組。數值驗證使用上述算術，未量測正式後端速度。
+
+```sh
+python -B tests/vision_attention.py build/gpu/kestrel-pixels-test "$CHECKPOINT" \
+  --exe build/gpu/kestrel-patch-test --ffn
+```
+
+保留前節所有測例與門檻。CPU 參考直接從獨立的 attention 殘差重算，逐位核對正規化、閘控乘積、降維及第二條殘差。兩個反例分別交換 w1 與 w3，以及在 SiLU 後先捨入至 BF16，再乘以 w3。重複圖的整組輸出雜湊也須一致。
+
+2026-12-21，RTX PRO 5000 72GB、300 W、SM120，`basalt-q3f6ic2g` 0/0。13 次輸入共 12,856 個 patch，157,974,528 個 FFN 追蹤值逐位一致，最大絕對與相對差皆零，無非有限值。對調 w1、w3 改變 77,541,731 個閘控值，提早捨入改變 20,653,890 個。前節 13 組 attention 雜湊完全不變。Linux CTest 9/9、原影像與動態載入、24 位置文字存續、96 位置及重置全過。95 份輸入、配方和五類證據已核實，報告 SHA-256 為 `1bf18aeb99dceef255af030deaa770fdb0d3376134a89d637ad88aeed7c9355f`。此段只驗到第 0 層。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。

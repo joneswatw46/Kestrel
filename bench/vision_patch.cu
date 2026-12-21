@@ -5,6 +5,15 @@
 namespace vision {
 namespace {
 constexpr int side = 14, plane = side * side, inputs = 3 * plane, channels = 2048;
+constexpr int hidden = 6144;
+
+text::Weight layer_weight(const Views& weights, const char* suffix, std::size_t count) {
+    auto name = std::string("vision_encoder.transformer.layers.0.") + suffix + ".weight";
+    auto view = weights.at(name);
+    if (!view.data || view.bytes != count * sizeof(std::uint16_t))
+        throw std::invalid_argument("invalid vision weight: " + name);
+    return reinterpret_cast<text::Weight>(view.data);
+}
 
 __device__ float rounded(float value) {
     return __bfloat162float(__float2bfloat16_rn(value));
@@ -40,13 +49,28 @@ __global__ void pre_norm_kernel(text::Weight scale, float* features) {
         row[i] = rounded(rounded(row[i] * inv) * text::bf(scale, i));
 }
 
+template<int width = channels>
 __global__ void projection_kernel(text::Weight matrix, const float* norm, float* result) {
     const int patch = blockIdx.y, row = blockIdx.x;
     double dot = 0;
-    for (int i = threadIdx.x; i < channels; i += 128)
-        dot += double(text::bf(matrix, row * channels + i)) * norm[patch * channels + i];
+    for (int i = threadIdx.x; i < width; i += 128)
+        dot += double(text::bf(matrix, row * width + i)) * norm[patch * width + i];
     dot = text::sum(dot);
     if (!threadIdx.x) result[patch * channels + row] = rounded(float(dot));
+}
+
+__global__ void gated_kernel(text::Weight w1, text::Weight w3, const float* norm, float* product) {
+    const int patch = blockIdx.y, row = blockIdx.x;
+    double gate = 0, up = 0;
+    for (int i = threadIdx.x; i < channels; i += 128) {
+        const double x = norm[patch * channels + i];
+        gate += double(text::bf(w1, row * channels + i)) * x;
+        up += double(text::bf(w3, row * channels + i)) * x;
+    }
+    gate = rounded(float(text::sum(gate)));
+    up = rounded(float(text::sum(up)));
+    if (!threadIdx.x)
+        product[patch * hidden + row] = rounded(float(gate * text::sigmoid(gate) * up));
 }
 
 __global__ void rotate_kernel(const float* source, int columns, float* result) {
@@ -145,17 +169,10 @@ void first_attention_inputs(const Views& weights, const float* features, int row
     if (!features || !planes || rows < 1 || rows > 110 || columns < 1 || columns > 110)
         throw std::invalid_argument("invalid Nano attention input");
     const int patches = rows * columns, stride = patches * channels;
-    auto tensor = [&](const char* suffix, std::size_t count) {
-        auto name = std::string("vision_encoder.transformer.layers.0.") + suffix + ".weight";
-        auto view = weights.at(name);
-        if (!view.data || view.bytes != count * sizeof(std::uint16_t))
-            throw std::invalid_argument("invalid vision weight: " + name);
-        return reinterpret_cast<text::Weight>(view.data);
-    };
-    auto scale = tensor("attention_norm", channels);
-    const text::Weight matrices[] = {tensor("attention.wq", channels * channels),
-                                     tensor("attention.wk", channels * channels),
-                                     tensor("attention.wv", channels * channels)};
+    auto scale = layer_weight(weights, "attention_norm", channels);
+    const text::Weight matrices[] = {layer_weight(weights, "attention.wq", channels * channels),
+                                     layer_weight(weights, "attention.wk", channels * channels),
+                                     layer_weight(weights, "attention.wv", channels * channels)};
     device::check(cudaMemcpyAsync(planes, features, stride * sizeof(float),
                                   cudaMemcpyDeviceToDevice, stream));
     pre_norm_kernel<<<patches, 128, 0, stream>>>(scale, planes);
@@ -174,18 +191,39 @@ void first_attention_inputs(const Views& weights, const float* features, int row
 
 void first_attention_output(const Views& weights, float* features, int patches,
                             float* planes, cudaStream_t stream) {
-    auto wo = weights.at("vision_encoder.transformer.layers.0.attention.wo.weight");
-    if (!features || !planes || patches < 1 || patches > 110 * 110 ||
-        !wo.data || wo.bytes != channels * channels * sizeof(std::uint16_t))
+    if (!features || !planes || patches < 1 || patches > 110 * 110)
         throw std::invalid_argument("invalid Nano attention output arguments");
+    auto wo = layer_weight(weights, "attention.wo", channels * channels);
     const int stride = patches * channels;
     float* context = planes;
     float* projected = planes + stride;
     attention_kernel<<<dim3(16, patches), 128, 0, stream>>>(
         planes + 4 * stride, planes + 5 * stride, planes + 3 * stride, patches, context);
     device::check(cudaGetLastError());
-    projection_kernel<<<dim3(channels, patches), 128, 0, stream>>>(
-        reinterpret_cast<text::Weight>(wo.data), context, projected);
+    projection_kernel<<<dim3(channels, patches), 128, 0, stream>>>(wo, context, projected);
+    device::check(cudaGetLastError());
+    residual_kernel<<<stride / 128, 128, 0, stream>>>(features, projected);
+    device::check(cudaGetLastError());
+}
+
+void first_ffn(const Views& weights, float* features, int patches,
+               float* planes, cudaStream_t stream) {
+    if (!features || !planes || patches < 1 || patches > 110 * 110)
+        throw std::invalid_argument("invalid Nano FFN input");
+    auto scale = layer_weight(weights, "ffn_norm", channels);
+    auto gate = layer_weight(weights, "feed_forward.w1", hidden * channels);
+    auto up = layer_weight(weights, "feed_forward.w3", hidden * channels);
+    auto down = layer_weight(weights, "feed_forward.w2", channels * hidden);
+    const int stride = patches * channels;
+    float* product = planes + stride;
+    float* projected = product + patches * hidden;
+    device::check(cudaMemcpyAsync(planes, features, stride * sizeof(float),
+                                  cudaMemcpyDeviceToDevice, stream));
+    pre_norm_kernel<<<patches, 128, 0, stream>>>(scale, planes);
+    device::check(cudaGetLastError());
+    gated_kernel<<<dim3(hidden, patches), 128, 0, stream>>>(gate, up, planes, product);
+    device::check(cudaGetLastError());
+    projection_kernel<hidden><<<dim3(channels, patches), 128, 0, stream>>>(down, product, projected);
     device::check(cudaGetLastError());
     residual_kernel<<<stride / 128, 128, 0, stream>>>(features, projected);
     device::check(cudaGetLastError());

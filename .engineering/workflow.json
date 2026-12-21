@@ -271,8 +271,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T00:08:14+00:00",
-    "checked_revision": 637,
+    "checked_at": "2026-12-21T00:14:31+00:00",
+    "checked_revision": 642,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -999,6 +999,16 @@
       "summary": "12,856 patch 的加權、WO 與殘差共 78,987,264 值逐位相同，錯用正規化後殘差差 18,220,286 值。尚缺 FFN 與後續層。",
       "title": "TASK-008 第 0 層分圖雙向 attention 與殘差",
       "updated_revision": 634
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 639,
+      "id": "EVD-061",
+      "method": "basalt-q3f6ic2g 0/0，95 份輸入、配方及五類證據核實，tests/vision_attention.py --exe 搭配 --ffn。",
+      "status": "not_run",
+      "summary": "157,974,528 值逐位全符。w1／w3 對調差 77,541,731，SiLU 提早捨入差 20,653,890。原 96 位置及重置通過。尚缺 1 至 29 層。",
+      "title": "TASK-008 第 0 層 FFN 與第二條殘差",
+      "updated_revision": 639
     }
   ],
   "findings": [],
@@ -7295,6 +7305,57 @@
       "operation": "activity.update",
       "revision": 637,
       "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-21T00:09:20+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 638,
+      "summary": "更新 ACT-017"
+    },
+    {
+      "at": "2026-12-21T00:14:31+00:00",
+      "changed_ids": [
+        "EVD-061"
+      ],
+      "operation": "evidence.add",
+      "revision": 639,
+      "summary": "新增 EVD-061 TASK-008 第 0 層 FFN 與第二條殘差"
+    },
+    {
+      "at": "2026-12-21T00:14:31+00:00",
+      "changed_ids": [
+        "EVD-061",
+        "LINK-207",
+        "TASK-008"
+      ],
+      "operation": "link.add",
+      "revision": 640,
+      "summary": "新增 produced_by：TASK-008 → EVD-061"
+    },
+    {
+      "at": "2026-12-21T00:14:31+00:00",
+      "changed_ids": [
+        "AC-016",
+        "EVD-061",
+        "LINK-208"
+      ],
+      "operation": "link.add",
+      "revision": 641,
+      "summary": "新增 validates：AC-016 → EVD-061"
+    },
+    {
+      "at": "2026-12-21T00:14:31+00:00",
+      "changed_ids": [
+        "ACT-017",
+        "TASK-008"
+      ],
+      "operation": "activity.update",
+      "revision": 642,
+      "summary": "更新 ACT-017"
     }
   ],
   "links": [
@@ -9151,6 +9212,24 @@
       "to": "EVD-060",
       "type": "validates",
       "updated_revision": 636
+    },
+    {
+      "created_revision": 640,
+      "from": "TASK-008",
+      "id": "LINK-207",
+      "label": "",
+      "to": "EVD-061",
+      "type": "produced_by",
+      "updated_revision": 640
+    },
+    {
+      "created_revision": 641,
+      "from": "AC-016",
+      "id": "LINK-208",
+      "label": "",
+      "to": "EVD-061",
+      "type": "validates",
+      "updated_revision": 641
     }
   ],
   "phase": "implementation_validation",
@@ -9286,7 +9365,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 637,
+  "revision": 642,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -9298,9 +9377,9 @@
         "stage": "implementation",
         "started_at": "2026-12-20T23:43:13+00:00",
         "state": "running",
-        "summary": "第 0 層 attention 已通過逐位比對，核對合併後接 FFN gate、up、down 與第二條殘差。",
-        "updated_at": "2026-12-21T00:08:14+00:00",
-        "updated_revision": 637
+        "summary": "第 0 層已核實，續驗 30 層逐圖輸出、錯用層號反例與原有回歸。",
+        "updated_at": "2026-12-21T00:14:31+00:00",
+        "updated_revision": 642
       }
     ],
     "primary_activity_id": "ACT-017"
@@ -9622,6 +9701,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T00:08:14+00:00",
+  "updated_at": "2026-12-21T00:14:31+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
