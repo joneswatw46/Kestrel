@@ -7,6 +7,7 @@
 #include "round.cuh"
 #include "image_prompt.hpp"
 #ifdef KESTREL_IMAGE_CHAT
+#include "draft_replay.hpp"
 #include "vision_prefill.hpp"
 #endif
 #ifdef KESTREL_TEKKEN
@@ -889,7 +890,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const bool through = mode == "--through-stage";
     const bool stepped = mode == "--step";
     const bool rewind = mode == "--image-rewind";
-    const bool trial = mode == "--image-trial";
+    const bool policy = mode == "--image-policy";
+    const bool trial = mode == "--image-trial" || policy;
     const bool stop_at_eos = mode == "--image-answer" || rewind || trial;
     const bool greedy = stepped || mode == "--greedy" || !prompts.empty();
     const bool text_output = greedy || mode == "--logits";
@@ -919,7 +921,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     // The first prediction seeds MTP. The last one has no following input.
     std::vector<int> proposals;
     if (trial) {
-        std::string_view spec(argv[4]);
+        std::string_view spec(argv[policy ? 6 : 4]);
         for (;;) {
             const auto comma = spec.find(',');
             const int id = parse(spec.substr(0, comma));
@@ -1170,6 +1172,18 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         if (!greedy) {
             readout->next(s);
         } else if (prefix || i + 1 == tokens.size() || tokens[i+1] == -1) {
+#ifdef KESTREL_IMAGE_CHAT
+            if (policy) {
+                int consumed = int(prompts.at(request).tokens.size());
+                bench::ReplayTarget target{readout->next(s), vocab,
+                    [&](int id) { advance(s, id, nullptr); return readout->next(s); },
+                    [&] { save_branch(consumed); }, [&] { restore_branch(consumed); }};
+                kestrel::CpuController controller;
+                bench::replay_policy(target, controller, proposals, argv[4], parse(argv[5]), count,
+                                     bench::image_eos, consumed);
+                continue;
+            }
+#endif
             const int limit = prefix ? branch_limit : count;
             if (prefix) save_branch(prefix);
             bool cancelled = false;
@@ -1242,6 +1256,14 @@ int main(int argc, char** argv) try {
         run<double>(argc, argv, prompts, cuts);
         return 0;
     }
+    if (mode == "--image-policy") {
+        if (argc < 8 || (std::string_view(argv[4]) != "off" && std::string_view(argv[4]) != "fixed" &&
+                         std::string_view(argv[4]) != "cpu") || !parse(argv[5]))
+            throw std::invalid_argument("usage: kestrel-prefix --image-policy N CHECKPOINT off|fixed|cpu DEPTH IDS png:PATH ...");
+        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(7),
+                                                      top_k, true));
+        return 0;
+    }
     if (mode == "--image-trial") {
         if (argc < 6)
             throw std::invalid_argument("usage: kestrel-prefix --image-trial N CHECKPOINT ID[,ID...] png:PATH [text:TEXT|png:PATH|reset ...]");
@@ -1264,7 +1286,8 @@ int main(int argc, char** argv) try {
         return 0;
     }
 #else
-    if (mode == "--image-rewind" || mode == "--image-answer" || mode == "--image-trial")
+    if (mode == "--image-rewind" || mode == "--image-answer" || mode == "--image-trial" ||
+        mode == "--image-policy")
         throw std::invalid_argument("image generation requires KESTREL_TEKKEN and KESTREL_PNG");
 #endif
 #ifdef KESTREL_TEKKEN
