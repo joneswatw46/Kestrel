@@ -185,6 +185,45 @@ def swap_images(exe, fp8, root, tmp):
     paired_drafts(exe, root, images, single)
 
 
+def consecutive(native, seed, fixed, tokens, baseline, windows):
+    """Exercise two draft rounds against an independently verified target history."""
+    first = 18
+    for depth, pos in [(2, 21), (3, 22), (3, 23)]:
+        # At 18 every proposal matches. The target also commits a bonus.
+        # The last case adds one ordinary step before requesting drafts again.
+        one = windows[first][:depth]
+        assert one['output'].argmax(axis=1).tolist() == tokens[first+1:first+1+depth]
+        ordinary = pos - (first + depth + 1)
+        assert ordinary in (0, 1)
+        two = windows[pos]
+        proposed = two['output'].argmax(axis=1).tolist()
+        keep = next(i for i, token in enumerate(proposed) if token != tokens[pos+1+i])
+        resume = pos + keep + 1
+        assert resume == 24
+        start = fixed[:first] + [seed(first, depth)]
+
+        # Negative control: keep the draft hidden states for matching IDs.
+        # Fill all missing positions with correct target inputs before round two.
+        end = first + depth
+        stale = native(b''.join(start + fixed[end:pos] + [seed(pos, 3)]), pos+3)
+        assert stale[first:end].tobytes() == one.tobytes()
+        wrong, ref = stale['output'][-3:], two['output']
+        assert changed(wrong[:1], ref[:1]).all()
+
+        # Only the seed used the target hidden state. Rewrite even matching
+        # successors. After the second round overwrite through the correction.
+        stream = start + fixed[first+1:pos] + [seed(pos, 3)] + fixed[pos+1:resume+1]
+        expected = np.concatenate([baseline[:first], one, baseline[first+1:pos],
+                                   two, baseline[pos+1:resume+1]])
+        rows = native(b''.join(stream) * 2, 2*len(expected)).reshape(2, -1)
+        for replay in rows:
+            assert replay.tobytes() == expected.tobytes()
+        print('PASS consecutive depth', depth, 'ordinary', ordinary, 'next', pos,
+              'accepted', keep, 'resume', resume, 'bitwise', len(expected),
+              'stale_top1_equal', int((wrong.argmax(1) == ref.argmax(1)).sum()),
+              'stale_first_max_abs', np.abs(wrong[0] - ref[0]).max(), flush=True)
+
+
 def drafts(exe, root, clean):
     seq, ids, trace = clean
     tokens = seq[1:] + [ids[-1]]
@@ -236,6 +275,7 @@ def drafts(exe, root, clean):
               'repaired=bitwise', n-p-1, 'reset=bitwise', flush=True)
     windows = np.stack(windows)
     check_reference(root, tokens, states, windows)
+    consecutive(native, seed, fixed, tokens, baseline, dict(zip(ANCHORS, windows)))
     return windows['output'].argmax(axis=2).tolist()
 
 
