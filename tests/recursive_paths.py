@@ -219,7 +219,7 @@ def check_costs(row, rounds, previous_stamp=None):
     # For live, nonempty proposals replay_policy measures before..verified
     # per round. Only the leading decision is outside draft + verification.
     # decision_ns also counts observe() and decisions on ordinary rounds.
-    draft, verify, decision, _ = decode_costs(row)
+    draft, verify, decision, elapsed = decode_costs(row)
     trial = sum(ns for _, _, proposed, _, _, ns in rounds if proposed)
     assert 0 <= trial - draft - verify <= decision, (trial, draft, verify, decision)
     if 'commits' in row:
@@ -230,6 +230,12 @@ def check_costs(row, rounds, previous_stamp=None):
                 gap = stamp - previous_stamp
                 assert gap >= rounds[i][-1], (i, gap, rounds[i][-1])
             previous_stamp = stamp
+        # The first round finishes before the first publication. The last
+        # starts after the penultimate publication and ends before elapsed
+        # is captured. Its final synchronization is outside the timer.
+        if len(rounds) >= 2:
+            minimum = rounds[0][-1] + (stamps[-2] - stamps[0]) + rounds[-1][-1]
+            assert elapsed >= minimum, dict(decode_ns=elapsed, minimum_ns=minimum)
 
 
 def check_path(row, depths, rounds=None, previous_stamp=None):
@@ -345,6 +351,25 @@ def timing_faults(row, depths, rounds):
     verify = int(row['verify_ns'])
     check_costs(dict(row, decision_ns='1', draft_ns='1', verify_ns=str(verify - 2)), rounds)
     stamps = row['commits'].split(',')
+    # Delay an interior publication and all that follow by 17 ns. A slow
+    # terminal sync must not raise the bound. Charging only round costs
+    # or only publication gaps would miss the one-tick undercount.
+    delayed = []
+    for i, pair in enumerate(stamps[:-1]):
+        end, stamp = map(int, pair.split(':'))
+        extra = (17 if i else 0) + (1_000_000 if i == len(rounds) - 1 else 0)
+        delayed.append(f'{end}:{stamp + extra},')
+    bound = int(row['decode_ns']) + 17
+    control = dict(row, commits=''.join(delayed), decode_ns=str(bound))
+    check_path(control, depths, replay(control))
+    cheap = dict(control, decode_ns=str(bound - 1))
+    try:
+        check_path(cheap, depths, replay(cheap))
+    except AssertionError as error:
+        assert error.args == (dict(decode_ns=bound - 1, minimum_ns=bound),)
+        faults += 1
+    else:
+        raise AssertionError(('missed CPU stream undercount', cheap))
     end, stamp = stamps[1].split(':')
     stamps[1] = f'{end}:{int(stamp) - 1}'
     for bad in (dict(row, draft_ns=str(int(row['decode_ns']) + 1)),
