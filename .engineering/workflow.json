@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T07:12:24+00:00",
-    "checked_revision": 780,
+    "checked_at": "2026-12-21T07:21:19+00:00",
+    "checked_revision": 785,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1229,6 +1229,16 @@
       "summary": "兩圖 46 列、23552 分數、460 項有序專家及權重通過。三個錯接專家集合各 46/46 改變，shared 提早 46/46 超界。routed、shared、末端差 2.66149e-5、0、8.08725e-6，重置逐位。文字 38 位置 72 階段全詞表、專家 12、A/B/A 24、無圖 6/6、CTest 9/9 過。官方草稿等價、拒絕與跨槽待驗。",
       "title": "TASK-009 MTP 單路 MoE 與同形 gate 換接",
       "updated_revision": 777
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 782,
+      "id": "EVD-085",
+      "method": "SM120 basalt-460mob9p 0/0。tests/mtp_moe.py，核對官方七檔、實機 manifest、五類證據與原維護交接。報告 SHA-256 7063b69ea2eaf6d41ef1108309a0ed678c343fa666fe89780135ca0673984810。",
+      "status": "not_run",
+      "summary": "兩圖 46 列 12058624 logits 最大差 1.58127e-6，首名與重置皆符。錯留一列路由逐位不變、兩方向各 8/8 同首名卻全詞表超界，退回 14 各 9 列逐位恢復。主幹 38 位置 72 階段與全詞表、專家 12、文字 24、無圖 6/6、CTest 9/9 通過。正式草稿、拒絕與跨槽仍待驗。",
+      "title": "TASK-009 MTP 全詞表與錯圖回退",
+      "updated_revision": 782
     }
   ],
   "findings": [],
@@ -8971,6 +8981,57 @@
       "operation": "activity.update",
       "revision": 780,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T07:13:11+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 781,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T07:21:18+00:00",
+      "changed_ids": [
+        "EVD-085"
+      ],
+      "operation": "evidence.add",
+      "revision": 782,
+      "summary": "新增 EVD-085 TASK-009 MTP 全詞表與錯圖回退"
+    },
+    {
+      "at": "2026-12-21T07:21:18+00:00",
+      "changed_ids": [
+        "EVD-085",
+        "LINK-255",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 783,
+      "summary": "新增 produced_by：TASK-009 → EVD-085"
+    },
+    {
+      "at": "2026-12-21T07:21:19+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-085",
+        "LINK-256"
+      ],
+      "operation": "link.add",
+      "revision": 784,
+      "summary": "新增 validates：AC-017 → EVD-085"
+    },
+    {
+      "at": "2026-12-21T07:21:19+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 785,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -11259,6 +11320,24 @@
       "to": "EVD-084",
       "type": "validates",
       "updated_revision": 779
+    },
+    {
+      "created_revision": 783,
+      "from": "TASK-009",
+      "id": "LINK-255",
+      "label": "",
+      "to": "EVD-085",
+      "type": "produced_by",
+      "updated_revision": 783
+    },
+    {
+      "created_revision": 784,
+      "from": "AC-017",
+      "id": "LINK-256",
+      "label": "",
+      "to": "EVD-085",
+      "type": "validates",
+      "updated_revision": 784
     }
   ],
   "phase": "implementation_validation",
@@ -11394,7 +11473,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 780,
+  "revision": 785,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11406,9 +11485,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
         "state": "running",
-        "summary": "TASK-009 草稿 MoE 分支比對通過，接續核對草稿全詞表、同長換圖錯留與恢復。",
-        "updated_at": "2026-12-21T07:12:24+00:00",
-        "updated_revision": 780
+        "summary": "TASK-009 草稿全詞表與換圖回退已驗，接續單步提議對齊及錯誤提議覆寫。",
+        "updated_at": "2026-12-21T07:21:19+00:00",
+        "updated_revision": 785
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11730,6 +11809,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T07:12:24+00:00",
+  "updated_at": "2026-12-21T07:21:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

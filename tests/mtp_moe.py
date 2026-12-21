@@ -15,6 +15,7 @@ from mtp_attention import WIDTHS, audit as attention, reference
 from mtp_map import layout, source
 from prefix import rms, sigmoid, unpack
 from shared_fp8 import activation
+from text_logits import output_weights
 from vision_project import digest
 
 
@@ -125,7 +126,53 @@ def audit(exe, binary, root, tmp):
     compare('hidden', hidden)
     print('PASS draft MoE rows', len(base), 'picks', ids.size, 'distinct', np.unique(ids).size,
           'reset=bitwise', hashlib.sha256(base.tobytes()).hexdigest())
-    return base, a, b, run
+    return base, a, b, hidden
+
+
+def check_head(exe, binary, root, tmp):
+    base, a, b, hidden = audit(exe, binary, root, tmp)
+    record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
+
+    def run(payload, count):
+        raw = subprocess.check_output([exe, '--mtp-logits', root], input=payload, timeout=180)
+        rows = np.frombuffer(raw, record)
+        assert len(rows) == count and np.isfinite(rows['output']).all()
+        return rows
+
+    left, right = run(a, 23), run(b, 23)
+    full = np.concatenate([left, right])
+    assert full['block'].tobytes() == base.tobytes()
+    assert run(a + b + a, 69).tobytes() == full.tobytes() + left.tobytes()
+    weights = output_weights(root)
+    expected = np.empty((46, 262144), dtype=np.float64)
+    for start in range(0, 262144, 4096):
+        block = slice(start, start + 4096)
+        expected[:, block] = hidden @ unpack(weights['output.weight'][block]).T
+    assert not changed(full['output'], expected).any()
+    best = np.argmax(expected.astype('<f4'), axis=1)
+    np.testing.assert_array_equal(full['output'].argmax(axis=1), best)
+    tied = hidden @ unpack(weights['tok_embeddings.weight'][:128]).T
+    assert changed(tied, expected[:, :128]).all()
+    print('PASS draft vocabulary rows', len(full), 'values', expected.size,
+          'max_abs', np.abs(full['output'] - expected).max(), 'top1', len(best),
+          'last five per image', best.reshape(2, 23)[:, -5:].tolist(),
+          'reset=bitwise', digest(full['output']))
+
+    # Keep one stale image row, then repair the prefix in the same process.
+    size = 4 * (3072 + 2)
+    for first, second, target in [(a, b, right), (b, a, left)]:
+        rows = run(first + second[15*size:] + second[14*size:], 23 + 8 + 9)
+        stale, want = rows[23:31], target[15:]
+        assert rows[31:].tobytes() == target[14:].tobytes()
+        for name in ('logits', 'ids', 'weights', 'routed'):
+            assert stale['block'][name].tobytes() == want['block'][name].tobytes(), name
+        for name in ('shared', 'hidden'):
+            assert changed(stale['block'][name], want['block'][name]).all(), name
+        delta = changed(stale['output'], want['output'])
+        assert delta.all()
+        same = stale['output'].argmax(axis=1) == want['output'].argmax(axis=1)
+        print('stale draft output changed', delta.sum(), 'top1 unchanged', same.sum(),
+              'max_abs', np.max(np.abs(stale['output'] - want['output'])), 'repaired=bitwise', 9)
 
 
 if __name__ == '__main__':
@@ -135,4 +182,4 @@ if __name__ == '__main__':
     parser.add_argument('checkpoint', type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        audit(args.prefix, args.fp8, args.checkpoint, Path(tmp))
+        check_head(args.prefix, args.fp8, args.checkpoint, Path(tmp))
