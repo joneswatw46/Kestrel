@@ -715,6 +715,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool through = mode == "--through-stage";
     const bool stepped = mode == "--step";
+    const bool rewind = mode == "--image-rewind";
+    const bool stop_at_eos = mode == "--image-answer" || rewind;
     const bool greedy = stepped || mode == "--greedy" || !prompts.empty();
     const bool text_output = greedy || mode == "--logits";
     const bool block12 = text_output || through || (argc > 1 && std::string_view(argv[1]) == "--block12");
@@ -745,12 +747,27 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                      with_attention ? 5 : 4;
     if (through && (last < 14 || last >= 72))
         throw std::invalid_argument("expected a stage from 14 to 71");
+    const int branch_limit = rewind ? parse(argv[4]) : 0;
+    if (rewind && (branch_limit < 1 || branch_limit > top_k))
+        throw std::invalid_argument("invalid branch length");
     std::vector<int> tokens;
+    std::vector<int> branch_prefixes;
+    int branch_capacity = 0;
     int length = 0, capacity = 1;
     for (const auto& prompt : prompts) {
         const auto& row = prompt.tokens;
         if (row.empty() || row.size() > top_k) throw std::invalid_argument("invalid chat length");
         if (!tokens.empty()) tokens.push_back(-1);
+        if (rewind) {
+            // Only the pinned encoder emits user-end ID 4. Both branches
+            // share this exact prompt and its projected image rows.
+            auto end = std::find(row.begin(), row.end(), 4);
+            if (end == row.end() || end + 1 == row.end())
+                throw std::invalid_argument("rewind requires a reply and another user turn");
+            const int prefix = static_cast<int>(end - row.begin()) + 1;
+            branch_prefixes.push_back(prefix);
+            branch_capacity = std::max(branch_capacity, prefix + branch_limit - 1);
+        }
         tokens.insert(tokens.end(), row.begin(), row.end());
         capacity = std::max(capacity, static_cast<int>(row.size()));
     }
@@ -770,7 +787,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     // The final prediction is returned without consuming another KV slot.
     if (greedy) {
-        capacity += count - 1;
+        capacity = std::max(capacity + count - 1, branch_capacity);
         if (capacity > top_k) throw std::invalid_argument("generation exceeds attention capacity");
     }
     std::optional<kestrel::Lora> lora;
@@ -844,6 +861,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         else ffn.step<float>(s, e);
     };
     s.reset();
+    // Each mixer stores both the recurrent matrix and convolution history.
+    // KV rows are append-only. A rewound suffix is overwritten before use.
+    const size_t state_bytes = size_t(s.delta_slots) * Session<T>::state_size * sizeof(T);
+    std::optional<Buffer> saved;
+    if (rewind) saved.emplace(state_bytes);
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     auto advance = [&](Session<T>& s, int token, const float* image) {
         if (image)
@@ -943,14 +965,26 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 #endif
         if (!advance_request(tokens[i], i, image)) continue;
         if (!readout) continue;
+        int prefix = 0;
+#ifdef KESTREL_IMAGE_CHAT
+        if (rewind && i - begin + 1 == size_t(branch_prefixes.at(request)))
+            prefix = branch_prefixes[request];
+#endif
         if (!greedy) {
             readout->next(s);
-        } else if (i + 1 == tokens.size() || tokens[i+1] == -1) {
+        } else if (prefix || i + 1 == tokens.size() || tokens[i+1] == -1) {
+            const int limit = prefix ? branch_limit : count;
+            if (prefix) {
+                for (const auto& kv : s.attention_cache)
+                    if (kv->position != prefix) throw std::runtime_error("inconsistent KV positions");
+                check(cudaMemcpy(saved->ptr, s.cache.ptr, state_bytes, cudaMemcpyDeviceToDevice));
+            }
             bool cancelled = false;
-            for (int n = 0; n < count; ++n) {
+            for (int n = 0; n < limit; ++n) {
                 int id = readout->next(s);
-                std::cout << id << (stepped || n + 1 == count ? '\n' : ' ') << std::flush;
-                if (n + 1 == count) break;
+                const bool last_id = n + 1 == limit || (stop_at_eos && id == bench::image_eos);
+                std::cout << id << (stepped || last_id ? '\n' : ' ') << std::flush;
+                if (last_id) break;
                 if (stepped) {
                     std::string action;
                     if (!std::getline(std::cin, action) || std::cin.eof() ||
@@ -965,6 +999,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 #endif
                 }
                 if (!advance_request(id, i)) break;
+            }
+            if (prefix) {
+                check(cudaMemcpy(s.cache.ptr, saved->ptr, state_bytes, cudaMemcpyDeviceToDevice));
+                for (auto& kv : s.attention_cache) kv->position = prefix;
+                // The next advance embeds the supplied reply, replacing the
+                // residual. The prefix's last readout was already traced.
             }
             if (stepped && tokens[i] != -1) {
                 s.finish_request(cancelled);
@@ -992,13 +1032,23 @@ int main(int argc, char** argv) try {
         run<double>(argc, argv, prompts, cuts);
         return 0;
     }
-    if (mode == "--image-chat" || mode == "--image-history") {
-        if (argc < 5)
-            throw std::invalid_argument("usage: kestrel-prefix --image-chat|--image-history N CHECKPOINT png:PATH [text:TEXT|png:PATH|reset ...] (reply:TEXT in history only)");
-        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(4),
-                                                      top_k, mode == "--image-history"));
+    if (mode == "--image-rewind") {
+        if (argc < 6)
+            throw std::invalid_argument("usage: kestrel-prefix --image-rewind N CHECKPOINT BRANCH_LIMIT png:PATH reply:TEXT text:TEXT ...");
+        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(5),
+                                                      top_k, true));
         return 0;
     }
+    if (mode == "--image-chat" || mode == "--image-history" || mode == "--image-answer") {
+        if (argc < 5)
+            throw std::invalid_argument("usage: kestrel-prefix --image-chat|--image-history|--image-answer N CHECKPOINT png:PATH [text:TEXT|png:PATH|reset ...] (reply:TEXT in history or answer)");
+        run<double>(argc, argv, bench::image_requests(argv[3], std::span(argv, argc).subspan(4),
+                                                      top_k, mode != "--image-chat"));
+        return 0;
+    }
+#else
+    if (mode == "--image-rewind" || mode == "--image-answer")
+        throw std::invalid_argument("image generation requires KESTREL_TEKKEN and KESTREL_PNG");
 #endif
 #ifdef KESTREL_TEKKEN
     if (mode == "--chat" || mode == "--encode" || mode == "--encode-chat") {

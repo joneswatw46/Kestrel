@@ -217,7 +217,7 @@ ImagePrompt encode_image_prompt(const fs::path& root, std::span<const Content> c
             flush();
             ids.push_back(4);  // End user message.
             encoder.append(reply->text, ids);
-            ids.insert(ids.end(), {2, 3});  // EOS and next user, without BOS or settings.
+            ids.insert(ids.end(), {image_eos, 3});  // EOS and next user, without BOS or settings.
             if (ids.size() >= limits.tokens) throw std::length_error("image prompt too long");
             continue;
         }

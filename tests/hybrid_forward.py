@@ -8,7 +8,7 @@ import numpy as np
 from attention12_ref import Attention12
 from delta7_ref import layer_weights, step
 from dense_cuda import make_dense
-from experts import index, load
+from experts import index, load, matrix
 from hybrid_map import stages
 from moe7_ref import MoE7
 from prefix import tensors, unpack
@@ -47,7 +47,7 @@ def compare(actual, expected, name):
     return float(np.max(np.abs(actual - expected)))
 
 
-def suffix(root, plan, trace, states, starts, eps=1e-6):
+def suffix(root, plan, trace, states, starts, eps=1e-6, *, cache_experts=False):
     offset = 49
     shortcut = None
     for stage, kind, layer, slot in plan[14:]:
@@ -59,7 +59,7 @@ def suffix(root, plan, trace, states, starts, eps=1e-6):
             shortcut = states
         elif kind == 'E':
             assert shortcut is not None and plan[stage-1][2] == layer
-            moe = MoE7(root, layer, eps)
+            moe = MoE7(root, layer, eps, cache_experts=cache_experts)
         else:
             assert kind == '-'
             data = index(root, layer)
@@ -99,13 +99,21 @@ def suffix(root, plan, trace, states, starts, eps=1e-6):
             shortcut = None
         print(f'PASS stage={stage} source={layer} kind={kind} slot={slot} max_abs={error:.9g} '
               f'shared_max_abs={shared_error:.9g} controls={moe.controls if kind == "E" else fresh}', flush=True)
+        if kind == 'E' and cache_experts:
+            # Bound the long replay to one layer (512 pairs, 24 GiB).
+            # Cross-check the first expert against a fresh source decode.
+            assert 0 < len(moe.decoded) <= 1024
+            for name in list(moe.decoded)[:2]:
+                assert np.array_equal(moe.weight(name), matrix(moe.data, name))
+            print('PASS decoded layer', layer, 'matrices', len(moe.decoded), flush=True)
+            del moe
         states = outputs
         offset += 3 + int(kind == 'E')
     assert offset == trace.shape[1]
     return states
 
 
-def compare_prefix(root, plan, trace, sequences, eps, image_rows=None):
+def compare_prefix(root, plan, trace, sequences, eps, image_rows=None, *, cache_experts=False):
     run = make_replay(root, tensors(root), block12=True, eps=eps)
     states, starts = [], set()
     if image_rows is not None:
@@ -116,7 +124,7 @@ def compare_prefix(root, plan, trace, sequences, eps, image_rows=None):
         run(seq, trace[begin:begin+len(seq), :49], check=True, reference_out=states,
             image_rows=None if image_rows is None else image_rows[index])
     assert len(states) == len(trace)
-    return suffix(root, plan, trace, states, starts, eps)
+    return suffix(root, plan, trace, states, starts, eps, cache_experts=cache_experts)
 
 
 def validate(exe, root, last):

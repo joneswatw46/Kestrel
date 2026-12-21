@@ -8,6 +8,8 @@
 #include <variant>
 
 namespace bench {
+inline constexpr int image_eos = 2;  // Pinned Tekken v15.
+
 struct DecodedImage {
     int width, height, channels;
     std::span<const std::uint8_t> bytes;
