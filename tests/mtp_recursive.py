@@ -330,6 +330,7 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
         assert [list(map(int, line.split())) for line in process.stdout.splitlines()] == [ids] * 2
         assert process.stderr.count(f'proposed=3 accepted={keep} ') == 2
         if live_scores is not None:
+            assert process.stdout == (' '.join(map(str, ids)) + '\n') * 2
             assert Path(env['KESTREL_DRAFT_TRACE']).read_bytes() == live_scores[j].tobytes() * 2
             print('PASS live draft', p, 'bitwise scores', live_scores[j].size,
                   'reset=bitwise', digest(live_scores[j]), flush=True)

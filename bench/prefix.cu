@@ -594,11 +594,11 @@ struct DraftMoE {
     }
 
     template<class Emit>
-    const float* step(const float* fused, float* residual, Emit emit) {
+    const float* step(const float* fused, float* residual, Emit emit, bool trace_gate) {
         // Single stream: the shortcut bypasses attention, only the shared
         // expert sees its update. WO has already been emitted.
         draft_norm<<<1, 128>>>(fused, shortcut, shortcut_input.data());
-        gate.select<double>(shortcut_input.data(), true);
+        gate.select<double>(shortcut_input.data(), trace_gate);
         routed.trace<double>(gate, shortcut_input.data(), 1e-5);
         emit(routed.result.data(), width);
         add_routed<<<width / 128, 128>>>(residual, fused);
@@ -657,7 +657,7 @@ struct DraftDecoder {
 
     template<class Emit>
     unsigned step(float* k_base, float* v_base, unsigned position, unsigned token,
-                  const float* state, Emit emit) {
+                  const float* state, Emit emit, bool trace_gate) {
         append(k_base, v_base, position, token, state);
         auto key_row = k_base + position * head_dim;
         auto value_row = v_base + position * head_dim;
@@ -675,7 +675,8 @@ struct DraftDecoder {
         check(cudaGetLastError());
         emit(output.data(), width);
         if (!moe) return 0u;
-        const float* hidden = moe->step(fused.data(), output.data(), emit);
+        // Gate writes its own binary record, independently of the row emitter.
+        const float* hidden = moe->step(fused.data(), output.data(), emit, trace_gate);
         if (head) {
             project<double><<<vocab, 128>>>(head, hidden, width, logits->data());
             check(cudaGetLastError());
@@ -761,7 +762,7 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
             // The next fusion consumes the normalized draft state before the
             // next MoE call reuses that buffer on the same stream.
             token = decoder.step(k_base, v_base, r.position + i, token,
-                                 i ? decoder.moe->x.data() : target.data(), emit);
+                                 i ? decoder.moe->x.data() : target.data(), emit, true);
         }
     }
 }
@@ -948,7 +949,7 @@ struct LiveDraft {
         int token = tokens.back();
         for (size_t i = 0; i < depth; ++i) {
             const float* state = i ? decoder.moe->x.data() : hidden.data() + seed * width;
-            token = decoder.step(keys.data(), values.data(), seed + i, token, state, scores);
+            token = decoder.step(keys.data(), values.data(), seed + i, token, state, scores, false);
             ids.push_back(token);
             if (token == bench::image_eos) break;
         }

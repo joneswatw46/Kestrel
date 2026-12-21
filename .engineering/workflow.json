@@ -285,11 +285,11 @@
       {
         "code": "acceptance",
         "id": "AC-025",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 failed"
       }
     ],
-    "checked_at": "2026-12-21T11:46:50+00:00",
-    "checked_revision": 934,
+    "checked_at": "2026-12-21T11:56:21+00:00",
+    "checked_revision": 939,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1452,6 +1452,16 @@
       "summary": "EVD-100 30 列主模型全追蹤相符。三組首輪深度 2、3、3 加普通步，錯留草稿 KV 時 9 個第一名相同，次輪首步分數最大差 1.450746、2.8248596、2.0351183。從 19 覆寫後在 21/22/23 接受 2/1/0 並補正到 24，含重置 172 列逐位相同。僅驗已知主模型歷史下的兩輪原生草稿。即時生成、批次及三策略配對未驗。",
       "title": "TASK-017 命中後的跨輪草稿 KV 重建對照（AC-025 尚未整體執行）",
       "updated_revision": 930
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 935,
+      "id": "EVD-102",
+      "method": "SM120 9fdbeda，basalt-_ur7ju9w，118 輸入、25 份證據與交接核實。報告 e7efd892a7972a2bf110bf78072c73b67d1bbf982c48e90fe0d48a58680f2488。",
+      "status": "failed",
+      "summary": "建置 0 測試 1。CTest 10/10，原 30 列和四錨點獨立對照通過。即時起點 18 的 stdout 位元組 0 為 0xb1，路由二進位追蹤混入文字，後續未跑。保留診斷格式，拆開路由輸出。",
+      "title": "TASK-017 即時草稿首測輸出污染",
+      "updated_revision": 938
     }
   ],
   "findings": [],
@@ -10722,6 +10732,56 @@
       "operation": "activity.update",
       "revision": 934,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T11:56:19+00:00",
+      "changed_ids": [
+        "EVD-102"
+      ],
+      "operation": "evidence.add",
+      "revision": 935,
+      "summary": "新增 EVD-102 TASK-017 即時草稿首測輸出污染"
+    },
+    {
+      "at": "2026-12-21T11:56:19+00:00",
+      "changed_ids": [
+        "EVD-102",
+        "LINK-309",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 936,
+      "summary": "新增 produced_by：TASK-017 → EVD-102"
+    },
+    {
+      "at": "2026-12-21T11:56:20+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-102",
+        "LINK-310"
+      ],
+      "operation": "link.add",
+      "revision": 937,
+      "summary": "新增 validates：AC-025 → EVD-102"
+    },
+    {
+      "at": "2026-12-21T11:56:20+00:00",
+      "changed_ids": [
+        "EVD-102"
+      ],
+      "operation": "evidence.status",
+      "revision": 938,
+      "summary": "EVD-102：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T11:56:20+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 939,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13496,6 +13556,24 @@
       "to": "EVD-101",
       "type": "validates",
       "updated_revision": 932
+    },
+    {
+      "created_revision": 936,
+      "from": "TASK-017",
+      "id": "LINK-309",
+      "label": "",
+      "to": "EVD-102",
+      "type": "produced_by",
+      "updated_revision": 936
+    },
+    {
+      "created_revision": 937,
+      "from": "AC-025",
+      "id": "LINK-310",
+      "label": "",
+      "to": "EVD-102",
+      "type": "validates",
+      "updated_revision": 937
     }
   ],
   "phase": "implementation_validation",
@@ -13667,7 +13745,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 934,
+  "revision": 939,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -13676,12 +13754,12 @@
         "created_revision": 929,
         "id": "ACT-020",
         "node_id": "TASK-017",
-        "stage": "implementation",
+        "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "running",
-        "summary": "承接 EVD-101。把原生 MTP 接到已提交的主模型輸入，先驗圖 A 四個錨點和跨輪重建，再驗 CPU 選深。",
-        "updated_at": "2026-12-21T11:46:50+00:00",
-        "updated_revision": 934
+        "summary": "EVD-102 首測失敗，分離即時文字與診斷路由輸出，保留嚴格解析和四錨點驗收。",
+        "updated_at": "2026-12-21T11:56:20+00:00",
+        "updated_revision": 939
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14080,6 +14158,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T11:46:50+00:00",
+  "updated_at": "2026-12-21T11:56:20+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
