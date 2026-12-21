@@ -4,6 +4,7 @@
 
 #include <array>
 #include <iostream>
+#include <sstream>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -287,6 +288,37 @@ void batch_boundaries() {
     std::cout << "batch 18->22 predictions=1073,2731,14852,1376 next=3236 errors=3 retry=ok\n";
 }
 
+void answer_boundary() {
+    struct Capture : std::stringbuf {
+        std::string delivered;
+        int sync() override {
+            delivered = str();
+            return 0;
+        }
+    } buffer;
+    struct Redirect {
+        std::streambuf* original;
+        ~Redirect() { std::cout.rdbuf(original); }
+    } redirect{std::cout.rdbuf(&buffer)};
+    kestrel::CpuController controller;
+    int consumed = 0;
+    bench::ReplayTarget target{1, 10, [](int id) { return id + 1; }, [] {}, [] {}};
+    bench::replay_policy(target, controller, {}, "off", 3, 3, -1, consumed);
+    check(buffer.delivered == "1 2 3\n", "answer still buffered at request boundary");
+
+    struct Cancelled {};
+    target.consume = [](int id) {
+        if (id == 4) throw Cancelled{};
+        return id + 1;
+    };
+    try {
+        bench::replay_policy(target, controller, {}, "off", 3, 3, -1, consumed);
+        check(false, "missing cancellation");
+    } catch (const Cancelled&) {
+        check(buffer.str() == "1 2 3\n", "partial answer after cancellation");
+    }
+}
+
 void timing_boundaries() {
     for (int keep = 0; keep <= 3; ++keep) {
         for (int remaining : {3, 4}) {
@@ -397,6 +429,7 @@ int main(int argc, char** argv) try {
     replay_failures();
     batch_boundaries();
     timing_boundaries();
+    answer_boundary();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

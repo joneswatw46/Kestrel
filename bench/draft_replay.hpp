@@ -263,5 +263,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
     std::cerr << '\n';
     for (std::size_t i = 0; i < answer.size(); ++i)
         std::cout << answer[i] << (i + 1 == answer.size() ? '\n' : ' ');
+    // A pipe may otherwise hold this answer until the next request's diagnostics.
+    std::cout.flush();
 }
 } // namespace bench
