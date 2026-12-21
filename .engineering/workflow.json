@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T19:41:45+00:00",
-    "checked_revision": 1165,
+    "checked_at": "2026-12-21T19:57:03+00:00",
+    "checked_revision": 1171,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1840,6 +1840,16 @@
       "summary": "主機兩輪各 114 個故障全拒，正常 14 例。無逐輪追蹤的簡版測速漏檢 72→0，封存 36 答上限複核相符，舊報告缺草稿與驗證分項。合成追蹤 100 對，36 對補查起點 23，原深度僅過 1 對。Release、ASan／UBSan 各 16/16、長答各兩組 2992 筆。保留 EVD-114 failed，SM120 390 列、四種中止、重置串流與配對效能容量待驗，維持一般解碼。",
       "title": "T-37 兩答接收與未開逐輪追蹤的配對計時，裝置待驗",
       "updated_revision": 1164
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1167,
+      "id": "EVD-123",
+      "method": "aa25148、eef4611。主機 CTest speculative-stream_delivery、程序替身，重播 EVD-087 與 c6130ac7。T37-0345-986y0zea，d6ae7b31、fcacbc28、3f443c9c、f7f7f225、4e52a771、63bc1ee4、a55e6cc4。",
+      "status": "unknown",
+      "summary": "固定與 CPU 策略雙答分項 24/24 符合，12 組成本交換皆可辨。提前 1 ns 讀到首位數的 162 例從誤收改為全拒，同時到達全過。封存 432 個 ID、162 組時序與原表相符，副本 1352 例全拒，舊資料無分項。雙建置各 16/16，長答各兩組 2992 筆。CPU 百對僅原深度過。保留 EVD-114 failed。未重測 SM120 長答、完整前綴、取消、配對性能與容量，仍採一般解碼。",
+      "title": "T-37 雙答成本分項、提交首位元組及三輪配對回核，實機待驗",
+      "updated_revision": 1170
     }
   ],
   "findings": [],
@@ -13420,6 +13430,66 @@
       "operation": "activity.update",
       "revision": 1165,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T19:47:28+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1166,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T19:56:41+00:00",
+      "changed_ids": [
+        "EVD-123"
+      ],
+      "operation": "evidence.add",
+      "revision": 1167,
+      "summary": "新增 EVD-123 T-37 雙答成本分項、提交首位元組及三輪配對回核，實機待驗"
+    },
+    {
+      "at": "2026-12-21T19:57:01+00:00",
+      "changed_ids": [
+        "EVD-123",
+        "LINK-400",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1168,
+      "summary": "新增 produced_by：TASK-017 → EVD-123"
+    },
+    {
+      "at": "2026-12-21T19:57:01+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-123",
+        "LINK-401"
+      ],
+      "operation": "link.add",
+      "revision": 1169,
+      "summary": "新增 validates：AC-025 → EVD-123"
+    },
+    {
+      "at": "2026-12-21T19:57:02+00:00",
+      "changed_ids": [
+        "EVD-123"
+      ],
+      "operation": "evidence.status",
+      "revision": 1170,
+      "summary": "EVD-123：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T19:57:02+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1171,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -17013,6 +17083,24 @@
       "to": "EVD-122",
       "type": "validates",
       "updated_revision": 1163
+    },
+    {
+      "created_revision": 1168,
+      "from": "TASK-017",
+      "id": "LINK-400",
+      "label": "",
+      "to": "EVD-123",
+      "type": "produced_by",
+      "updated_revision": 1168
+    },
+    {
+      "created_revision": 1169,
+      "from": "AC-025",
+      "id": "LINK-401",
+      "label": "",
+      "to": "EVD-123",
+      "type": "validates",
+      "updated_revision": 1169
     }
   ],
   "phase": "implementation_validation",
@@ -17252,7 +17340,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1165,
+  "revision": 1171,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -17264,9 +17352,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 57c41cc 主機雙答接收與配對計時檢查通過，EVD-122 unknown，EVD-114 保留。SM120 僅 T-48 統排。若無新結果，沿 tests/commit_stream.py 核對 PAIR 封存能否獨立重算草稿及驗證分項，保留原格式、深度及完整前綴門檻。",
-        "updated_at": "2026-12-21T19:41:45+00:00",
-        "updated_revision": 1165
+        "summary": "TASK-017 eef4611 核對雙答分項與 18 筆接收時序。EVD-123 unknown，EVD-114 保留。實機僅 T-48 統排。若無新結果，以已核對的 PAIR 逐筆獨立重算首個一般 ID、重置延遲與吞吐，查跨行合併讀取時計時是否可辨。保留深度與完整前綴門檻。",
+        "updated_at": "2026-12-21T19:57:02+00:00",
+        "updated_revision": 1171
       },
       {
         "actor": "T-47",
@@ -17809,6 +17897,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T19:41:45+00:00",
+  "updated_at": "2026-12-21T19:57:02+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
