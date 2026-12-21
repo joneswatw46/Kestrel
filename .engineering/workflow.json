@@ -285,11 +285,11 @@
       {
         "code": "acceptance",
         "id": "AC-025",
-        "message": "最新 Evidence 為 failed"
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T11:56:21+00:00",
-    "checked_revision": 939,
+    "checked_at": "2026-12-21T12:31:34+00:00",
+    "checked_revision": 946,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1462,6 +1462,16 @@
       "summary": "建置 0 測試 1。CTest 10/10，原 30 列和四錨點獨立對照通過。即時起點 18 的 stdout 位元組 0 為 0xb1，路由二進位追蹤混入文字，後續未跑。保留診斷格式，拆開路由輸出。",
       "title": "TASK-017 即時草稿首測輸出污染",
       "updated_revision": 938
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 943,
+      "id": "EVD-103",
+      "method": "8b7a832，SM120 basalt-5osmg9cq，tests/mtp_live.py，docs/results/t37-live-policy.csv。建置測試 0/0，CTest 10/10，118 輸入及 25 證據核實。報告 SHA-256 29aa4f6cf959e36f1f931c3bc0b40fd01a7eb7d06c2e6c68c1f6ed66938b7ebe。",
+      "status": "not_run",
+      "summary": "EVD-102 已修。四起點 3/2/1/0、19 處中止及重置 394 列、跨輪開關追蹤逐位相同。197 位置 72 階段與 51,642,368 logits 第一名全符，連拒 115、文字 38、雙槽回歸過。9/9 輸出相同，關閉、固定 3、CPU 中位 9.204、11.195、9.448 秒。全窗最高 13,730 MiB。CPU 慢 2.65%，預設維持一般解碼。單次 stage 仍逐列，未驗 GPU 多列、分策略容量或長文。",
+      "title": "TASK-017 即時三步、分支和逐列目標配對（AC-025 GPU 批次與容量待驗）",
+      "updated_revision": 943
     }
   ],
   "findings": [],
@@ -10782,6 +10792,77 @@
       "operation": "activity.update",
       "revision": 939,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T12:02:27+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 940,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T12:13:03+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 941,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T12:26:25+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 942,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T12:31:32+00:00",
+      "changed_ids": [
+        "EVD-103"
+      ],
+      "operation": "evidence.add",
+      "revision": 943,
+      "summary": "新增 EVD-103 TASK-017 即時三步、分支和逐列目標配對（AC-025 GPU 批次與容量待驗）"
+    },
+    {
+      "at": "2026-12-21T12:31:33+00:00",
+      "changed_ids": [
+        "EVD-103",
+        "LINK-311",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 944,
+      "summary": "新增 produced_by：TASK-017 → EVD-103"
+    },
+    {
+      "at": "2026-12-21T12:31:33+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-103",
+        "LINK-312"
+      ],
+      "operation": "link.add",
+      "revision": 945,
+      "summary": "新增 validates：AC-025 → EVD-103"
+    },
+    {
+      "at": "2026-12-21T12:31:34+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 946,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -13574,6 +13655,24 @@
       "to": "EVD-102",
       "type": "validates",
       "updated_revision": 937
+    },
+    {
+      "created_revision": 944,
+      "from": "TASK-017",
+      "id": "LINK-311",
+      "label": "",
+      "to": "EVD-103",
+      "type": "produced_by",
+      "updated_revision": 944
+    },
+    {
+      "created_revision": 945,
+      "from": "AC-025",
+      "id": "LINK-312",
+      "label": "",
+      "to": "EVD-103",
+      "type": "validates",
+      "updated_revision": 945
     }
   ],
   "phase": "implementation_validation",
@@ -13745,7 +13844,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 939,
+  "revision": 946,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -13754,12 +13853,12 @@
         "created_revision": 929,
         "id": "ACT-020",
         "node_id": "TASK-017",
-        "stage": "rework",
+        "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "running",
-        "summary": "EVD-102 首測失敗，分離即時文字與診斷路由輸出，保留嚴格解析和四錨點驗收。",
-        "updated_at": "2026-12-21T11:56:20+00:00",
-        "updated_revision": 939
+        "state": "waiting",
+        "summary": "EVD-103 即時來源和逐列三策略通過正確性，CPU 慢 2.65%，維持停用。下一段用實測深度核對驗證、重播、補正列數，設計主模型多列批次，保留 197/115/38 完整前綴。",
+        "updated_at": "2026-12-21T12:31:34+00:00",
+        "updated_revision": 946
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14158,6 +14257,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T11:56:20+00:00",
+  "updated_at": "2026-12-21T12:31:34+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
