@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T15:34:09+00:00",
-    "checked_revision": 1090,
+    "checked_at": "2026-12-21T15:47:10+00:00",
+    "checked_revision": 1101,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -562,6 +562,19 @@
       "tradeoffs": "先在 72 GB RTX 上用可容納模型驗完整 BF16、NVFP4，EXL3 先驗算子和布局。延後通訊實測以隔離單卡與網路變因，完整 DeepSeek 不得由分片或其他引擎成績替代。",
       "updated_revision": 1090,
       "verification": "AC-027 至 029 驗核心、功能及格式。AC-030 納入 AC-018、019、022、023、025 同版驗收。AC-031 驗移植，AC-032 驗小例、通訊與故障，AC-033 驗完整大模型，AC-034 三配置同版回歸。"
+    },
+    {
+      "created_revision": 1091,
+      "id": "DES-010",
+      "impact": "B 負責 bench/decode.cu、fp8.cu 和 prefix 的 SM 檢查，C 負責 bench/full.cpp 索引，D 僅 prefix 容量計算。A 管 startup.cpp 及 full.cpp 預算。各線獨立 header 與單測，F 管 CMakeLists.txt。",
+      "reuse": "沿用 Checkpoint、單卡全載與 prefix、既有驗證腳本、T-37 EOS 原實驗及 ACT-020。",
+      "risks": "同檔按區段序列套用，衝突或失敗退原線。不啟動分散式後端。統測鎖與服務由 RTX5000 管理員獨占，無收據不判實機通過。",
+      "solution": "在 DES-009 的 TP1 契約下，A 管拓撲、集合運算恆等及啟動預算，B 管 SM120 kernel 准入，C 管全量索引且不動預算，D 僅管單請求 KV 位置上限。E 延續 TASK-017 原線，F 管 CTest 與統測。只由整合者更新 workflow。",
+      "status": "converged",
+      "title": "TASK-019 第一批平行邊界與單卡集中驗收",
+      "tradeoffs": "依函式劃界，保留既有 CLI 與精度，先集中小批回歸。TASK-020 排程、021 格式及 DGX 仍依 DAG 等待。",
+      "updated_revision": 1098,
+      "verification": "AC-027 先離線拒絕錯誤硬體、拓撲、索引、額度及 KV 邊界。統一 SHA 再測官方七檔、實機載入到首答與回復。AC-025 仍獨立驗長答及 EOS。"
     }
   ],
   "evidence": [
@@ -12549,6 +12562,112 @@
       "operation": "design.status",
       "revision": 1090,
       "summary": "DES-009：in_review → converged"
+    },
+    {
+      "at": "2026-12-21T15:47:07+00:00",
+      "changed_ids": [
+        "DES-010"
+      ],
+      "operation": "design.add",
+      "revision": 1091,
+      "summary": "新增 DES-010 TASK-019 第一批平行邊界與單卡集中驗收"
+    },
+    {
+      "at": "2026-12-21T15:47:07+00:00",
+      "changed_ids": [
+        "DES-010",
+        "LINK-375",
+        "REQ-010"
+      ],
+      "operation": "link.add",
+      "revision": 1092,
+      "summary": "新增 designed_by：REQ-010 → DES-010"
+    },
+    {
+      "at": "2026-12-21T15:47:07+00:00",
+      "changed_ids": [
+        "DES-010",
+        "LINK-376",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1093,
+      "summary": "新增 implements：DES-010 → TASK-019"
+    },
+    {
+      "at": "2026-12-21T15:47:08+00:00",
+      "changed_ids": [
+        "DES-010"
+      ],
+      "operation": "design.status",
+      "revision": 1094,
+      "summary": "DES-010：draft → in_review"
+    },
+    {
+      "at": "2026-12-21T15:47:08+00:00",
+      "changed_ids": [
+        "REV-010"
+      ],
+      "operation": "review.add",
+      "revision": 1095,
+      "summary": "新增 REV-010 分線介面與實機排程自審"
+    },
+    {
+      "at": "2026-12-21T15:47:08+00:00",
+      "changed_ids": [
+        "DES-010",
+        "LINK-377",
+        "REV-010"
+      ],
+      "operation": "link.add",
+      "revision": 1096,
+      "summary": "新增 reviews：DES-010 → REV-010"
+    },
+    {
+      "at": "2026-12-21T15:47:09+00:00",
+      "changed_ids": [
+        "REV-010"
+      ],
+      "operation": "review.status",
+      "revision": 1097,
+      "summary": "REV-010：changes_required → converged"
+    },
+    {
+      "at": "2026-12-21T15:47:09+00:00",
+      "changed_ids": [
+        "DES-010"
+      ],
+      "operation": "design.status",
+      "revision": 1098,
+      "summary": "DES-010：in_review → converged"
+    },
+    {
+      "at": "2026-12-21T15:47:09+00:00",
+      "changed_ids": [
+        "TASK-019"
+      ],
+      "operation": "task.status",
+      "revision": 1099,
+      "summary": "TASK-019：planned → ready"
+    },
+    {
+      "at": "2026-12-21T15:47:10+00:00",
+      "changed_ids": [
+        "TASK-019"
+      ],
+      "operation": "task.status",
+      "revision": 1100,
+      "summary": "TASK-019：ready → in_progress"
+    },
+    {
+      "at": "2026-12-21T15:47:10+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.start",
+      "revision": 1101,
+      "summary": "啟動 ACT-021：TASK-019 implementation"
     }
   ],
   "links": [
@@ -15917,6 +16036,33 @@
       "to": "REV-009",
       "type": "reviews",
       "updated_revision": 1088
+    },
+    {
+      "created_revision": 1092,
+      "from": "REQ-010",
+      "id": "LINK-375",
+      "label": "",
+      "to": "DES-010",
+      "type": "designed_by",
+      "updated_revision": 1092
+    },
+    {
+      "created_revision": 1093,
+      "from": "DES-010",
+      "id": "LINK-376",
+      "label": "",
+      "to": "TASK-019",
+      "type": "implements",
+      "updated_revision": 1093
+    },
+    {
+      "created_revision": 1096,
+      "from": "DES-010",
+      "id": "LINK-377",
+      "label": "",
+      "to": "REV-010",
+      "type": "reviews",
+      "updated_revision": 1096
     }
   ],
   "phase": "implementation_validation",
@@ -16144,9 +16290,19 @@
       "summary": "原先雙機並行與新順序衝突，移除並行放行。實查 022 的傳遞前置涵蓋 001 至 021，023 至 026 無旁路。017 沿用原活動，022 須在新核心重驗，錄製與局部證據不得取代六路、整模或雙機驗收。保留兩批精度範圍，區分 72 GB 單卡局部 EXL3 與完整 DeepSeek。已核對 TP1 無通訊依賴、切分及尺度對應、共用記憶體不重算、正常取消的槽位隔離與失聯後有界清理。核對原 993 筆歷史與 111 筆證據未改。無未解必要設計修正，實作與硬體結果待驗。",
       "title": "六階段相依、TP1 相容與容量證據審查",
       "updated_revision": 1089
+    },
+    {
+      "basis_revision": 1094,
+      "created_revision": 1095,
+      "id": "REV-010",
+      "reviewer": "技術負責人自審",
+      "status": "converged",
+      "summary": "核對 TASK-009 已 verified。既有 017 原線保留，019 僅按 AC-027 開發可獨立離線驗的核心。檢查 CUDA include 可用性、同檔區段分工、權重格式與計數邊界。避免將 host、GPU 重複計帳或把離線結果當實機。沒有待決的介面衝突。",
+      "title": "分線介面與實機排程自審",
+      "updated_revision": 1097
     }
   ],
-  "revision": 1090,
+  "revision": 1101,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -16161,6 +16317,18 @@
         "summary": "TASK-017 短序列三策略逐輪輸出與九對實測完成，維持一般解碼。依 SM120 優先順序續驗正文和 EOS 末列、取消及重置，新序列維持完整前綴門檻。",
         "updated_at": "2026-12-21T15:30:53+00:00",
         "updated_revision": 993
+      },
+      {
+        "actor": "T-47",
+        "created_revision": 1101,
+        "id": "ACT-021",
+        "node_id": "TASK-019",
+        "stage": "implementation",
+        "started_at": "2026-12-21T15:47:10+00:00",
+        "state": "running",
+        "summary": "SM120 TP1 共用核心首批分線與離線整合，實機由 RTX5000 管理員統測。",
+        "updated_at": "2026-12-21T15:47:10+00:00",
+        "updated_revision": 1101
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -16585,9 +16753,9 @@
       "impact": [
         "載入、模型執行、dispatch、記憶體與布局"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "SM120 TP1 原生載入至首答整合",
-      "updated_revision": 1068,
+      "updated_revision": 1100,
       "validation_intent": [
         "AC-027 無通訊依賴的整模冷暖首答、精度、佔用與錯誤回復，依 docs/validation-plan.md 留存證據。"
       ]
@@ -16691,6 +16859,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T15:34:09+00:00",
+  "updated_at": "2026-12-21T15:47:10+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
