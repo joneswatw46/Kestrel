@@ -64,11 +64,36 @@ def check_rows(src, row_bytes, paths, reference, *, record=False):
     return sizes
 
 
-def check_path(row, depths, rounds=None):
+def commit_stamps(row):
+    return [int(pair.split(':')[1]) for pair in row['commits'].removesuffix(',').split(',')]
+
+
+def check_costs(row, rounds, previous_stamp=None):
+    # For live, nonempty proposals replay_policy measures before..verified
+    # per round. Only the leading decision is outside draft + verification.
+    # decision_ns also counts observe() and decisions on ordinary rounds.
+    draft, verify, decision, elapsed = (
+        int(row[k + '_ns']) for k in ('draft', 'verify', 'decision', 'decode'))
+    trial = sum(ns for _, _, proposed, _, _, ns in rounds if proposed)
+    assert min(draft, verify, decision) >= 0, (draft, verify, decision)
+    assert 0 <= trial - draft - verify <= decision, (trial, draft, verify, decision)
+    assert decision + draft + verify <= elapsed, (decision, draft, verify, elapsed)
+    if 'commits' in row:
+        stamps = commit_stamps(row)
+        assert len(stamps) == len(rounds)
+        for i, stamp in enumerate(stamps):
+            if previous_stamp is not None:
+                gap = stamp - previous_stamp
+                assert gap >= rounds[i][-1], (i, gap, rounds[i][-1])
+            previous_stamp = stamp
+
+
+def check_path(row, depths, rounds=None, previous_stamp=None):
     """Validate the observed path even when it differs from the timing panel."""
     assert len(depths) == int(row['calls'])
     if rounds is not None:
         assert len(rounds) == len(depths)
+        check_costs(row, rounds, previous_stamp)
     pos = hits = discarded = restores = 0
     ends = []
     for i, depth in enumerate(depths):
@@ -170,13 +195,35 @@ def run_panel(exe, mode, cases):
         yield row, depths, rounds, layout, n, r
 
 
+def timing_faults(row, depths, rounds):
+    faults = 0
+    # A real clock may charge time to both decisions and drafting.
+    verify = int(row['verify_ns'])
+    check_costs(dict(row, decision_ns='1', draft_ns='1', verify_ns=str(verify - 2)), rounds)
+    stamps = row['commits'].split(',')
+    end, stamp = stamps[1].split(':')
+    stamps[1] = f'{end}:{int(stamp) - 1}'
+    for bad in (dict(row, draft_ns=str(int(row['decode_ns']) + 1)),
+                dict(row, verify_ns='0'), dict(row, decision_ns=row['decode_ns']),
+                dict(row, draft_ns='-1', verify_ns=str(verify + 1)),
+                dict(row, commits=','.join(stamps))):
+        try:
+            check_path(bad, depths, rounds)
+        except AssertionError:
+            faults += 1
+        else:
+            raise AssertionError(('missed CPU timing fault', bad))
+    return faults
+
+
 def adaptive(exe):
     # Ordinary writes cost 100 ns. Straddle the 95% growth and 100% backoff
     # thresholds. Include cheap replay and a late stall after fast proposals.
     costs = list(product((47, 94, 95, 99, 100, 153), repeat=4))
     cases = [' '.join(map(str, c)) for c in costs]
     observed = {}
-    writes = restores = decisions = 0
+    writes = restores = decisions = faults = 0
+    previous = 0
     for i, (row, depths, rounds, layout, n, r) in enumerate(run_panel(exe, '--recursive-cpu', cases)):
         assert replay(row) == rounds
         rates = iter(costs[i])
@@ -185,6 +232,9 @@ def adaptive(exe):
             trial = proposed if keep < proposed else 0
             assert ns == per_write * (trial + committed), (costs[i], depths, ns)
         assert int(row['decode_ns']) == sum(t[-1] for t in rounds)
+        check_costs(row, rounds, previous)
+        previous = commit_stamps(row)[-1]
+        faults += timing_faults(row, depths, rounds)
         path = ''.join(map(str, depths))
         assert observed.setdefault(path, layout) == layout
         writes += n
@@ -199,7 +249,8 @@ def adaptive(exe):
     assert {p: k for p, k in missing.items() if k} == {'01220000': 2, '01230000': 3}
     assert len(set(observed.values())) == 7
     print('PASS recursive CPU costs', len(cases), 'rounds', decisions, 'paths', len(observed),
-          'layouts', len(set(observed.values())), 'writes', writes, 'restores', restores)
+          'layouts', len(set(observed.values())), 'writes', writes, 'restores', restores,
+          'timing faults', faults)
 
 
 def offline(exe):

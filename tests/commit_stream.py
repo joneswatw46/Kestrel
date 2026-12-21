@@ -13,7 +13,7 @@ from PIL import Image
 
 from cpu_rounds import replay
 from mtp_recursive import COLORS, GREEDY
-from recursive_paths import check_path, check_rows, histories
+from recursive_paths import check_path, check_rows, commit_stamps, histories
 from text_recovery import drain
 
 
@@ -103,13 +103,16 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         assert all('cpu_rounds' not in row for row in rows)
     # Check both sides of reset before comparing either to the fixed panel.
     paths = []
+    previous_stamp = start
     for i, row in enumerate(rows):
         assert row['policy'] == policy and 'keeps' not in row
         try:
             observed = list(map(int, row['depths'].removesuffix(',').split(',')))
-            check_path(row, observed, replay(row) if cpu_trace else None)
+            check_path(row, observed, replay(row) if cpu_trace else None, previous_stamp)
+            if cpu_trace and stream:
+                previous_stamp = commit_stamps(row)[-1]
             paths.append(observed)
-        except (AssertionError, KeyError, ValueError) as reason:
+        except (AssertionError, IndexError, KeyError, ValueError) as reason:
             raise AssertionError(dict(request=i, stream=stream, reports=rows)) from reason
     if cpu_trace:
         # A timing change may move the rollback point or the reset boundary.
