@@ -64,7 +64,36 @@ def paired_panel():
                 if policy != 'off':
                     row.update(draft_ns=[10, 50], verify_ns=[80, 50])
                 records.append(row)
-    check_pairs(records)
+    together = check_pairs(records)
+    assert len(together) == 6
+    for sample in together:
+        for name in ('first_ns', 'ordinary_ns', 'line_ns'):
+            assert sample[name] == 250 and sample['reset_' + name] is None
+        assert sample['tok_s'] == 80_000_000
+
+    # Read up to the first digit of 1073, split the line at reset,
+    # and receive the two delimiters in the second answer separately.
+    size = len(ANSWER)
+    separate = []
+    for row in records:
+        delay = (9, 3, 6)[row['rotation'] - 1]
+        events = [[95, 4, 1], [110, 4, 1], [150, size - 8, 10],
+                  [191, 3, 1], [200 + delay, 5, 1], [250, size - 8, 10]]
+        separate.append(dict(row, events=events, elapsed_ns=280 + delay))
+    for sample in check_pairs(separate):
+        assert (sample['first_ns'], sample['ordinary_ns'], sample['line_ns']) == (95, 110, 150)
+        assert (sample['reset_first_ns'], sample['reset_ordinary_ns'],
+                sample['reset_line_ns']) == (41, 56, 100)
+        assert sample['elapsed_ns'] == 286 and sample['tok_s'] == 24_000_000_000 / 286
+
+    # One ambiguous repetition invalidates only the affected median.
+    for count, width in ((1, 3), (2, 8)):
+        events = [[190, size + width, 12 + count], [250, size - width, 12 - count]]
+        mixed = check_pairs([dict(separate[0], events=events), *separate[1:]])
+        assert mixed[0]['reset_first_ns'] is None
+        assert mixed[0]['reset_ordinary_ns'] == (56 if count == 1 else None)
+        assert mixed[0]['reset_line_ns'] == 100
+        assert mixed[1]['reset_first_ns'] == 41
 
     def reject(rows):
         try:

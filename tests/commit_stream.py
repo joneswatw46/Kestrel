@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+from statistics import median
 import subprocess
 import tempfile
 from time import monotonic_ns
@@ -120,11 +121,28 @@ def check_events(policy, stream, elapsed, events, commits, decode_ns):
     else:
         assert not commits
     check_intervals(decode_ns, first, commits)
+    # A read can end mid-ID, finish several groups, or span the reset.
+    return [stamp for stamp, byte in zip(stamps, expected) if byte in b' \n']
+
+
+def delivery_metrics(received, elapsed_ns):
+    """Receiver gaps for this fixed prompt, not GPU reset or generation time."""
+    n = len(GREEDY)
+    assert len(received) == 2 * n and GREEDY[:2] == [34, 1073]
+    boundary = received[n - 1]
+    metrics = dict(elapsed_ns=elapsed_ns, tok_s=len(received) * 1_000_000_000 / elapsed_ns)
+    # ID 34 is a control token. 1073 is ordinary but still precedes the answer.
+    for name, index in (('first_ns', 0), ('ordinary_ns', 1), ('line_ns', n - 1)):
+        metrics[name] = received[index]
+        gap = received[n + index] - boundary
+        metrics['reset_' + name] = gap if gap > 0 else None
+    return metrics
 
 
 def check_pairs(records):
     """Require the full interleaved panel before comparing paired costs."""
     assert len(records) == 18, len(records)
+    samples = {}
     previous_end = 0
     for index, row in enumerate(records):
         rotation, slot = divmod(index, 6)
@@ -144,7 +162,20 @@ def check_pairs(records):
             assert all(type(n) is int and n >= 0 for n in values), (index, field)
         for i in range(2):
             assert sum(row[key][i] for key in fields[1:]) <= row['decode_ns'][i], (index, i)
-        check_events(policy, stream, elapsed, row['events'], row['commits'], row['decode_ns'])
+        received = check_events(policy, stream, elapsed, row['events'], row['commits'],
+                                row['decode_ns'])
+        samples.setdefault((policy, stream), []).append(delivery_metrics(received, elapsed))
+
+    # Never silently select only the runs with resolvable delivery gaps.
+    summaries = []
+    for (policy, stream), group in samples.items():
+        assert len(group) == 3
+        summary = dict(policy=policy, stream=stream)
+        for key in group[0]:
+            values = [sample[key] for sample in group]
+            summary[key] = median(values) if None not in values else None
+        summaries.append(summary)
+    return summaries
 
 
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):
@@ -288,7 +319,7 @@ def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
                 record = json.dumps(dict(rotation=shift + 1, **row))
                 print('PAIR', record, flush=True)
                 records.append(json.loads(record))
-    check_pairs(records)
+    print('PAIR_SUMMARY', json.dumps(check_pairs(records)), flush=True)
 
 
 if __name__ == '__main__':
