@@ -167,6 +167,49 @@ def check_proposals(run, payload, fresh):
           'injected', accepted.count(True), 'repaired=bitwise', 10)
 
 
+def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_digest=None):
+    """Rebuild the full teacher-forced history independently of native draft state."""
+    count = len(tokens)
+    assert len(hidden) == count and len(payload) == count * (8 + 3072 * 4)
+    fresh = run(payload, count)
+    reset = run(payload * 2, 2 * count)
+    for replay in np.split(reset, 2):
+        np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
+    del reset, replay
+
+    # Dense causal reference with no reuse of native KV, routing or hidden outputs.
+    weights = output_weights(root)
+    embed = unpack(weights['tok_embeddings.weight'][tokens])
+    x = np.hstack([rms(embed, 1e-5) * read('mtp_norm_e.weight'),
+                   rms(hidden.astype(np.float64), 1e-5) * read('mtp_norm_h.weight')])
+    proj = scaled(read('mtp_linear.weight'), read('mtp_linear.qscale_weight'))
+    fused = (activation(x) @ proj.astype(np.float64).T).astype('<f4')
+    expected = reference(read, list(zip(tokens, hidden, fused)), count)
+    parts = np.split(fresh['block']['attention'], np.cumsum(WIDTHS)[:-1], axis=1)
+    for name, actual, ref in zip(NAMES, parts, expected):
+        np.testing.assert_allclose(actual, ref, atol=2e-4, rtol=2e-4, equal_nan=False,
+                                   err_msg=name)
+    state = verify_block(root, read, fresh['block'], expected)
+    logits = fresh['output']
+    cpu = np.empty_like(logits)
+    maximum = 0.
+    for start in range(0, logits.shape[1], 4096):
+        block = slice(start, start + 4096)
+        ref = state @ unpack(weights['output.weight'][block]).T
+        bad = changed(logits[:, block], ref)
+        assert not bad.any(), (start, np.flatnonzero(bad))
+        maximum = max(maximum, np.abs(logits[:, block] - ref).max())
+        cpu[:, block] = ref
+    best = logits.argmax(axis=1)
+    np.testing.assert_array_equal(best, cpu.argmax(axis=1))
+    actual = digest(logits)
+    if expected_digest is not None:
+        assert actual == expected_digest, (actual, expected_digest)
+    print('PASS long draft rows', count, 'values', logits.size, 'max_abs', maximum,
+          'top1', len(best), 'reset=bitwise', actual, flush=True)
+    return fresh
+
+
 def check_natural(exe, root, tmp, read, run):
     """Score adjacent predictions on the complete, previously verified first answer."""
     path = tmp / 'first.png'
@@ -185,40 +228,9 @@ def check_natural(exe, root, tmp, read, run):
     hidden = trace[:, 247*3072:248*3072]
     rows = [struct.pack('<II', p, token) + h.tobytes()
             for p, (token, h) in enumerate(zip(tokens, hidden))]
-    payload = b''.join(rows)
-    fresh = run(payload, len(rows))
-    reset = run(payload * 2, 2 * len(rows))
-    for replay in np.split(reset, 2):
-        np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
-    del reset, replay
-
-    # Dense causal reference with no reuse of native KV, routing or hidden outputs.
-    weights = output_weights(root)
-    embed = unpack(weights['tok_embeddings.weight'][tokens])
-    x = np.hstack([rms(embed, 1e-5) * read('mtp_norm_e.weight'),
-                   rms(hidden.astype(np.float64), 1e-5) * read('mtp_norm_h.weight')])
-    proj = scaled(read('mtp_linear.weight'), read('mtp_linear.qscale_weight'))
-    fused = (activation(x) @ proj.astype(np.float64).T).astype('<f4')
-    expected = reference(read, list(zip(tokens, hidden, fused)), len(rows))
-    parts = np.split(fresh['block']['attention'], np.cumsum(WIDTHS)[:-1], axis=1)
-    for name, actual, ref in zip(NAMES, parts, expected):
-        np.testing.assert_allclose(actual, ref, atol=2e-4, rtol=2e-4, equal_nan=False,
-                                   err_msg=name)
-    state = verify_block(root, read, fresh['block'], expected)
+    fresh = verify_long_draft(root, read, tokens, hidden, b''.join(rows), run)
     logits = fresh['output']
-    cpu = np.empty_like(logits)
-    maximum = 0.
-    for start in range(0, logits.shape[1], 4096):
-        block = slice(start, start + 4096)
-        ref = state @ unpack(weights['output.weight'][block]).T
-        bad = changed(logits[:, block], ref)
-        assert not bad.any(), (start, np.flatnonzero(bad))
-        maximum = max(maximum, np.abs(logits[:, block] - ref).max())
-        cpu[:, block] = ref
     best = logits.argmax(axis=1)
-    np.testing.assert_array_equal(best, cpu.argmax(axis=1))
-    print('PASS long draft rows', len(rows), 'values', logits.size, 'max_abs', maximum,
-          'top1', len(best), 'reset=bitwise', digest(logits), flush=True)
 
     # Row p consumes target prediction p. Its proposal is for p+1. Never
     # compare beyond EOS or use the next prompt as a successor.

@@ -67,7 +67,11 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None):
     for i, row in enumerate(rows):
         depths, accepted, ends = POLICIES[policy]
         assert row['policy'] == policy and 'keeps' not in row
-        assert list(map(int, row['depths'].rstrip(',').split(','))) == depths
+        observed = list(map(int, row['depths'].rstrip(',').split(',')))
+        # Adaptive decisions depend on elapsed time. Preserve both reports
+        # on failure, including which side of the reset diverged.
+        assert observed == depths, dict(request=i, stream=stream, expected=depths,
+                                        observed=observed, reports=rows)
         assert (int(row['proposed']), int(row['accepted'])) == (sum(depths), accepted)
         assert ('commits' in row) == stream
         if stream:

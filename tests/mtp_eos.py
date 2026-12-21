@@ -1,5 +1,6 @@
 """Replay the end of EVD-087 on the existing SM120 --image-policy entry."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import struct
@@ -33,16 +34,28 @@ def check_trace(clean, actual, start, depth, writes, replay):
 
 
 def draft_scores(exe, root, seq, ids, trace):
+    from mtp_input import reader
+    from mtp_moe import verify_long_draft
     from mtp_recursive import check_reference, recursive_rows
     from text_recovery import drain
-    from vision_project import digest
 
     tokens = seq[1:] + [ids[-1]]
     states = trace[:, 247*3072:248*3072]
     rows = [struct.pack('<II', i, token) + states[i].tobytes() for i, token in enumerate(tokens)]
-    drain()
-    single = recursive_rows(exe, root, b''.join(rows), len(rows), '--mtp-logits')['output']
-    assert digest(single) == '3613458fd144dd17cefaa0bbd1914648f6bf80f79330379eeba220df7c502dd9'
+    payload = b''.join(rows)
+    identity = hashlib.sha256(payload).hexdigest()
+    assert identity == '61373ad9a49773a5e8d1510b5f333a461bdc64535409d0cbad576345b10125e2', identity
+
+    def run(data, count):
+        drain()
+        return recursive_rows(exe, root, data, count, '--mtp-logits')
+
+    # EVD-087 predates the wider draft expert path in 021b8bd. Validate
+    # every score independently before checking the exact 33eb81f trace.
+    single = verify_long_draft(
+        root, reader(root), tokens, states, payload, run,
+        expected_digest='5d574323d1c44d50a1cc133f6b7c284a10bcc41a16a86e3b3bee719f527e5cc6',
+    )['output']
     # At 388 the target already predicts EOS, so the policy loop never
     # asks for a draft there. Rebuild both earlier windows recursively.
     assert single[386:389].argmax(1).tolist() == [1732, 1063, 2]

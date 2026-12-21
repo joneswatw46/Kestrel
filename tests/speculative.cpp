@@ -96,6 +96,16 @@ void controller() {
     check(cpu.suggest(4) == 1, "probe after cooldown");
     cpu.observe({1, 0, 1, 20ns});
     check(!cpu.suggest(8), "low acceptance overrides apparent savings");
+    // Same accepted token and bonus, different time per committed ID.
+    // Check both strict boundaries used before the next streamed group.
+    for (auto [elapsed, next] : {std::pair{189ns, 2u}, {190ns, 1u},
+                                 {199ns, 1u}, {200ns, 0u}}) {
+        kestrel::CpuController probe;
+        probe.observe({0, 0, 1, 100ns});
+        check(probe.suggest(3) == 1, "seed adaptive stream");
+        probe.observe({1, 1, 2, elapsed});
+        check(probe.suggest(3) == next, "adaptive stream cost boundary");
+    }
     struct Oversized final : kestrel::DepthController {
         void observe(kestrel::RoundCost) noexcept override {}
         std::size_t suggest(std::size_t) const noexcept override { return 42; }
