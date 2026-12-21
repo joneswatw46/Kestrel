@@ -129,6 +129,35 @@ def audit(exe, binary, root, tmp):
     return base, a, b, hidden
 
 
+def check_proposals(run, payload, fresh):
+    # At position p the input already contains the target's greedy token at p.
+    # Only the next target prediction can grade this proposal. No reference
+    # exists after the last row, even if another prompt follows in the stream.
+    size = 4 * (2 + 3072)
+    tokens = [struct.unpack_from('<I', payload, pos * size + 4)[0] for pos in range(18, 23)]
+    proposed = fresh['output'][18:22].argmax(axis=1).tolist()
+    assert tokens[0] == 34 and 10 not in proposed
+    accepted = [p == t for p, t in zip(proposed, tokens[1:])]
+    shifted = [p == t for p, t in zip(proposed, tokens[:-1])]
+    assert accepted != shifted
+    # Inject an alternate ID for every accepted proposal as well. Only the
+    # draft consumes these probes. Keep the target hidden fixed at that row.
+    records = []
+    for pos, candidate, target in zip(range(19, 23), proposed, tokens[1:]):
+        start = pos * size
+        wrong = candidate if candidate != target else (1001 if target == 1000 else 1000)
+        records.append(payload[:start] + struct.pack('<II', pos, wrong)
+                       + payload[start+8:start+size] + payload[start:])
+    rows = run(b''.join(records), 4 * 24).reshape(4, 24)
+    for pos, trial in enumerate(rows, start=19):
+        assert trial[:pos].tobytes() == fresh[:pos].tobytes()
+        assert changed(trial['output'][pos:pos+1], fresh['output'][pos:pos+1]).all()
+        assert trial[pos+1:].tobytes() == fresh[pos:].tobytes()
+    print('PASS one-step proposals', proposed, 'targets', tokens[1:], 'accepted', accepted,
+          'shifted', shifted, 'natural_rejections', accepted.count(False),
+          'injected', accepted.count(True), 'repaired=bitwise', 10)
+
+
 def check_head(exe, binary, root, tmp):
     base, a, b, hidden = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
@@ -173,6 +202,8 @@ def check_head(exe, binary, root, tmp):
         same = stale['output'].argmax(axis=1) == want['output'].argmax(axis=1)
         print('stale draft output changed', delta.sum(), 'top1 unchanged', same.sum(),
               'max_abs', np.max(np.abs(stale['output'] - want['output'])), 'repaired=bitwise', 9)
+    check_proposals(run, a, left)
+    check_proposals(run, b, right)
 
 
 if __name__ == '__main__':

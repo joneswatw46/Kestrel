@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T07:21:19+00:00",
-    "checked_revision": 785,
+    "checked_at": "2026-12-21T07:29:48+00:00",
+    "checked_revision": 790,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1239,6 +1239,16 @@
       "summary": "兩圖 46 列 12058624 logits 最大差 1.58127e-6，首名與重置皆符。錯留一列路由逐位不變、兩方向各 8/8 同首名卻全詞表超界，退回 14 各 9 列逐位恢復。主幹 38 位置 72 階段與全詞表、專家 12、文字 24、無圖 6/6、CTest 9/9 通過。正式草稿、拒絕與跨槽仍待驗。",
       "title": "TASK-009 MTP 全詞表與錯圖回退",
       "updated_revision": 782
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 787,
+      "id": "EVD-086",
+      "method": "SM120 basalt-yvcmydm9 0/0。tests/mtp_moe.py，核對官方七檔、實機 manifest、五類證據與原維護交接。報告 SHA-256 e85886b46f74a81ca4c6cd318cad1d95756c77c232dd7f55a8907505e8b7510e。",
+      "status": "not_run",
+      "summary": "兩圖單步提議對下一列 8/8 命中，錯比當列 0/8。自然拒絕為零，另注入 8 個錯誤 ID，覆寫後 20 列逐位。維持原主幹和草稿全詞表、專家 12、文字 38/24、無圖 6/6、CTest 9/9。長首答自然拒絕、主幹接受回退及跨槽待驗。",
+      "title": "TASK-009 單步草稿對齊與錯誤提議後覆寫",
+      "updated_revision": 787
     }
   ],
   "findings": [],
@@ -9032,6 +9042,57 @@
       "operation": "activity.update",
       "revision": 785,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T07:21:56+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 786,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T07:29:47+00:00",
+      "changed_ids": [
+        "EVD-086"
+      ],
+      "operation": "evidence.add",
+      "revision": 787,
+      "summary": "新增 EVD-086 TASK-009 單步草稿對齊與錯誤提議後覆寫"
+    },
+    {
+      "at": "2026-12-21T07:29:48+00:00",
+      "changed_ids": [
+        "EVD-086",
+        "LINK-257",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 788,
+      "summary": "新增 produced_by：TASK-009 → EVD-086"
+    },
+    {
+      "at": "2026-12-21T07:29:48+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-086",
+        "LINK-258"
+      ],
+      "operation": "link.add",
+      "revision": 789,
+      "summary": "新增 validates：AC-017 → EVD-086"
+    },
+    {
+      "at": "2026-12-21T07:29:48+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 790,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -11338,6 +11399,24 @@
       "to": "EVD-085",
       "type": "validates",
       "updated_revision": 784
+    },
+    {
+      "created_revision": 788,
+      "from": "TASK-009",
+      "id": "LINK-257",
+      "label": "",
+      "to": "EVD-086",
+      "type": "produced_by",
+      "updated_revision": 788
+    },
+    {
+      "created_revision": 789,
+      "from": "AC-017",
+      "id": "LINK-258",
+      "label": "",
+      "to": "EVD-086",
+      "type": "validates",
+      "updated_revision": 789
     }
   ],
   "phase": "implementation_validation",
@@ -11473,7 +11552,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 785,
+  "revision": 790,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11484,10 +11563,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "running",
-        "summary": "TASK-009 草稿全詞表與換圖回退已驗，接續單步提議對齊及錯誤提議覆寫。",
-        "updated_at": "2026-12-21T07:21:19+00:00",
-        "updated_revision": 785
+        "state": "waiting",
+        "summary": "TASK-009 短提議 8/8 同開頭，僅驗注入拒絕。續驗既有 390 位置首答的 371 個單步提議與自然分歧，重置與完整前綴門檻不變。",
+        "updated_at": "2026-12-21T07:29:48+00:00",
+        "updated_revision": 790
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11809,6 +11888,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T07:21:19+00:00",
+  "updated_at": "2026-12-21T07:29:48+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
