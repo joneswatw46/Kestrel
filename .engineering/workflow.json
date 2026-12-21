@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T23:41:54+00:00",
-    "checked_revision": 1316,
+    "checked_at": "2026-12-21T23:58:03+00:00",
+    "checked_revision": 1330,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2130,6 +2130,36 @@
       "summary": "同批同模式逐對比較，CPU 減關閉再扣決策成本，三輪整行及串流差值中位數仍為 +549.215、+585.856 ms。6/6 組及分別核對的 12/12 答解碼差距為正。只估固定路徑的記帳影響。",
       "title": "同輪兩答扣除決策成本的延遲差距",
       "updated_revision": 1315
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1318,
+      "id": "EVD-152",
+      "method": "T37-0745-gfk43cn4 archive.py 對 ae2de72，收據 ccf37392、報告 3748faf2、CSV 0424b988 全 18 筆逐欄相同，兩次 b566f00c。隔離 SAMPLE、PROFILE，不用 c6130ac7 補欄。",
+      "status": "unknown",
+      "summary": "CPU 三輪扣草稿與決策後 SAMPLE 端到端仍差 +179.178 至 +356.722 ms。PROFILE 少三個普通步但驗證 761.339–777.550 ms，扣兩項後解碼仍慢 168.997–208.763 ms。第 2 輪再扣補正仍慢 15.394 ms。固定路徑推算，未驗 T-48 同版，不啟用。",
+      "title": "單答逐輪比較驗證支出與少做的一般步",
+      "updated_revision": 1321
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1322,
+      "id": "EVD-153",
+      "method": "1bee550，tests/stream_delivery.py。T37-0745-gfk43cn4 兩次 967f856e。完整檢查 PAIR 及摘要後再逐答相減。",
+      "status": "unknown",
+      "summary": "固定及 CPU 共 12 組配對。兩答草稿、驗證各反向移動 1、5、10、20 ns，摘要和總額相同，48/48 組逐答差值可區別。僅合成主機驗證，c6130ac7 缺欄，待同版配對。",
+      "title": "先按同輪及輸出模式匹配關閉對照，分開重置兩答",
+      "updated_revision": 1325
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1326,
+      "id": "EVD-154",
+      "method": "9f4cab9，T37-0745-gfk43cn4。錄製 f5e64124、獨立推算 3e87520c、首敗 5940e2b7、修正後 610e9e48、注入 035e6a9e、預設 48901940。",
+      "status": "unknown",
+      "summary": "試算為零時首投影失敗仍先寫主模型一列，修正錯判。2,220 窗中 642 首拒，免試算 1,284 列，保留原 6,566 中止，新增 5,282 中止及 2,220 投影失敗後重試。純 KV 48/48，故障 6/6 檢出。雙建置各 16/16，預設 14/14。只開主機測試。整答、實機前綴與效能待驗，EVD-114 保留。",
+      "title": "首個 ID 錯誤時以零列試算交易補正，保留中止與重試",
+      "updated_revision": 1329
     }
   ],
   "findings": [],
@@ -15220,6 +15250,146 @@
       "operation": "activity.update",
       "revision": 1316,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T23:47:16+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1317,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T23:49:54+00:00",
+      "changed_ids": [
+        "EVD-152"
+      ],
+      "operation": "evidence.add",
+      "revision": 1318,
+      "summary": "新增 EVD-152 單答逐輪比較驗證支出與少做的一般步"
+    },
+    {
+      "at": "2026-12-21T23:49:54+00:00",
+      "changed_ids": [
+        "EVD-152",
+        "LINK-458",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1319,
+      "summary": "新增 produced_by：TASK-017 → EVD-152"
+    },
+    {
+      "at": "2026-12-21T23:49:55+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-152",
+        "LINK-459"
+      ],
+      "operation": "link.add",
+      "revision": 1320,
+      "summary": "新增 validates：AC-025 → EVD-152"
+    },
+    {
+      "at": "2026-12-21T23:49:55+00:00",
+      "changed_ids": [
+        "EVD-152"
+      ],
+      "operation": "evidence.status",
+      "revision": 1321,
+      "summary": "EVD-152：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T23:56:39+00:00",
+      "changed_ids": [
+        "EVD-153"
+      ],
+      "operation": "evidence.add",
+      "revision": 1322,
+      "summary": "新增 EVD-153 先按同輪及輸出模式匹配關閉對照，分開重置兩答"
+    },
+    {
+      "at": "2026-12-21T23:56:40+00:00",
+      "changed_ids": [
+        "EVD-153",
+        "LINK-460",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1323,
+      "summary": "新增 produced_by：TASK-017 → EVD-153"
+    },
+    {
+      "at": "2026-12-21T23:56:40+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-153",
+        "LINK-461"
+      ],
+      "operation": "link.add",
+      "revision": 1324,
+      "summary": "新增 validates：AC-025 → EVD-153"
+    },
+    {
+      "at": "2026-12-21T23:56:40+00:00",
+      "changed_ids": [
+        "EVD-153"
+      ],
+      "operation": "evidence.status",
+      "revision": 1325,
+      "summary": "EVD-153：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T23:56:41+00:00",
+      "changed_ids": [
+        "EVD-154"
+      ],
+      "operation": "evidence.add",
+      "revision": 1326,
+      "summary": "新增 EVD-154 首個 ID 錯誤時以零列試算交易補正，保留中止與重試"
+    },
+    {
+      "at": "2026-12-21T23:56:41+00:00",
+      "changed_ids": [
+        "EVD-154",
+        "LINK-462",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1327,
+      "summary": "新增 produced_by：TASK-017 → EVD-154"
+    },
+    {
+      "at": "2026-12-21T23:56:41+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-154",
+        "LINK-463"
+      ],
+      "operation": "link.add",
+      "revision": 1328,
+      "summary": "新增 validates：AC-025 → EVD-154"
+    },
+    {
+      "at": "2026-12-21T23:56:42+00:00",
+      "changed_ids": [
+        "EVD-154"
+      ],
+      "operation": "evidence.status",
+      "revision": 1329,
+      "summary": "EVD-154：not_run → unknown"
+    },
+    {
+      "at": "2026-12-21T23:58:03+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1330,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -19335,6 +19505,60 @@
       "to": "EVD-151",
       "type": "validates",
       "updated_revision": 1314
+    },
+    {
+      "created_revision": 1319,
+      "from": "TASK-017",
+      "id": "LINK-458",
+      "label": "",
+      "to": "EVD-152",
+      "type": "produced_by",
+      "updated_revision": 1319
+    },
+    {
+      "created_revision": 1320,
+      "from": "AC-025",
+      "id": "LINK-459",
+      "label": "",
+      "to": "EVD-152",
+      "type": "validates",
+      "updated_revision": 1320
+    },
+    {
+      "created_revision": 1323,
+      "from": "TASK-017",
+      "id": "LINK-460",
+      "label": "",
+      "to": "EVD-153",
+      "type": "produced_by",
+      "updated_revision": 1323
+    },
+    {
+      "created_revision": 1324,
+      "from": "AC-025",
+      "id": "LINK-461",
+      "label": "",
+      "to": "EVD-153",
+      "type": "validates",
+      "updated_revision": 1324
+    },
+    {
+      "created_revision": 1327,
+      "from": "TASK-017",
+      "id": "LINK-462",
+      "label": "",
+      "to": "EVD-154",
+      "type": "produced_by",
+      "updated_revision": 1327
+    },
+    {
+      "created_revision": 1328,
+      "from": "AC-025",
+      "id": "LINK-463",
+      "label": "",
+      "to": "EVD-154",
+      "type": "validates",
+      "updated_revision": 1328
     }
   ],
   "phase": "implementation_validation",
@@ -19574,7 +19798,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1316,
+  "revision": 1330,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -19586,9 +19810,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 PR #82 a4e1b23，EVD-149–151。首末輪 1,296 組、短答重置 8、末組取消 7、反例 15。等待 T-48 同版完整實測，保留 EVD-114 首敗、390 列、重置、四分支、10 換圖、10 EOS、2 length、串流配對及一般解碼。07:45 核活動，空閒以同輪分項檢驗草稿與驗證成本可解釋的延遲差距。依 ~/Default-Workspace/task-closeout/README.md 先記基線，逐輪附收據。",
-        "updated_at": "2026-12-21T23:41:54+00:00",
-        "updated_revision": 1316
+        "summary": "T-37 TASK-017。PR #82 1bee550、9f4cab9，EVD-152–154。首拒僅開主機視窗，下一輪 08:00 先核活躍任務及 T-48，同版尚待實測。以十組真實遞迴提議對照整答首拒開關、草稿歷史、CPU 選深及重置，避免假設省下試算必定加速。原路徑、EVD-114 首敗、390 列與完整前綴、四分支、10 換圖、10 EOS、2 length、短答和串流配對全保留。一般解碼。依 ~/Default-Workspace/task-closeout/README.md 留前後資源及殘留收據。",
+        "updated_at": "2026-12-21T23:58:03+00:00",
+        "updated_revision": 1330
       },
       {
         "actor": "T-47",
@@ -20131,6 +20355,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T23:41:54+00:00",
+  "updated_at": "2026-12-21T23:58:03+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
