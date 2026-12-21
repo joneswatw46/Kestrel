@@ -542,6 +542,20 @@ python3 -B tests/mtp_map.py build/cpu/kestrel-inspect "$CHECKPOINT"
 
 這項檢查止於原生讀取。融合投影的兩半順序、hidden state 的取值位置、草稿生成與拒絕後的狀態回復仍須單獨驗證。
 
+### TASK-009 MTP 融合輸入對照
+
+以 Basalt v0.10.0（`a4cfc94`）的 `src/models/mistral5/session_mtp.cpp`、`session_forward.cpp` 與 `kernels/ops.cu` 作為待驗假設。每個位置取主幹最終正規化後的 hidden state 及該位置預測的下一個 ID。兩者分別套用自己的 RMSNorm，依 embedding、hidden 的順序串成 6144 維。這個順序來自對照引擎，仍須用獨立的草稿輸出驗證其與官方模型的相容性。
+
+```sh
+python3 -B tests/mtp_input.py build/gpu/kestrel-prefix build/gpu/kestrel-fp8 "$CHECKPOINT"
+```
+
+沿用 EVD-079 兩張首圖的 23 位置追蹤，各自從空狀態執行兩次。必須重現先前通過 72 階段和全詞表的全部 FP32 位元，且所用 ID 必須對應同一列的第一名。只取每張圖的最後提示位置及其後四個回饋位置。先以三路殘差重算主幹末端，再用固定的 `mtp_norm_e`、`mtp_norm_h` 及 `mtp_linear` 原始權重與尺度。以 CPU 查表捨入及 FP64 內積對照 SM120 的 `--project`。每次處理完整的 6144 欄，輸出依列分兩批各 1536 列，保留驗證器的 16,777,216 元素上限。
+
+四個錯接對照依序為當前 ID 取代下一 ID、交換輸入兩半、互換兩組正規化權重、使用主幹最後正規化前的向量。每個錯接都須至少有一個位置超出 `atol=rtol=2e-4`。只比較不同輸入造成的差異，無法據此認定哪一組候選是官方推論結果。此測試尚未串接草稿 attention、MoE、接受或拒絕。
+
+2026-12-21，RTX5000 SM120，`basalt-n_kotqi1` 0/0。兩條完整前綴的追蹤與 EVD-079 逐位相同。10 個位置的 30,720 個輸出與 CPU 參考最大絕對差 7.36117363e-6，重複執行逐位相同。四項錯接對照分別有 10、10、10、10 個位置超界。首個預測都是 ID 34，換圖後該位置的融合輸出最大絕對差 2.494646。文字 A/B/A 24 位置和原紀錄逐位相同，無圖編譯拒絕 6/6、CTest 9/9 通過。108 份輸入、官方七檔與 19 份實機證據已核對。報告 SHA-256 為 `e3e3de3ccf10c52e5e2edc72b29851139cafb83286d4e27467c06547389959ab`。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。
