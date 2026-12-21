@@ -1,10 +1,46 @@
 """Negative control for the two actual Nano projections and adjacent image layouts."""
 import sys
+from bisect import bisect_left
 from pathlib import Path
 import numpy as np
 from vision_project import encode, reference_tensor, pack, normalized, gelu, bf16, digest
 from vision_patch import rgb
 from image_pixels import compute
+
+
+def check_cuts(order, layouts, vectors, stream):
+    # The tested v15 prompt around two adjacent images and the caption aab.
+    header = [1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3]
+    caption = [1097, 1419, 4]
+    length = len(header) + len(stream) + len(caption)
+    assert length == 55
+    # Non-image positions stay zero here. The full prefill test covers their embeddings.
+    expected = np.zeros((length, 3072))
+    expected[len(header):length-len(caption)] = stream
+    positions = {}
+    cursor = len(header)
+    sensitive = set()
+    for key in order:
+        slots = [cursor + i for i, token in enumerate(layouts[key]) if token == 10]
+        positions[key] = slots
+        sensitive.update(range(slots[0] + 1, slots[-1] + 1))
+        cursor += len(layouts[key])
+    detected = set()
+    for cut in range(1, length):
+        correct = np.zeros_like(expected)
+        restarted = np.zeros_like(expected)
+        for start, end in ((0, cut), (cut, length)):
+            for key, slots in positions.items():
+                lo, hi = bisect_left(slots, start), bisect_left(slots, end)
+                correct[slots[lo:hi]] = vectors[key][lo:hi]
+                restarted[slots[lo:hi]] = vectors[key][:hi-lo]
+        assert np.array_equal(correct, expected), (order, cut)
+        if not np.array_equal(restarted, expected):
+            detected.add(cut)
+    assert detected == sensitive and len(detected) == 34, (order, detected)
+    print('cuts', order, length - 1, 'detected', len(detected),
+          'blind', sorted(set(range(1, length)) - detected))
+
 
 pixels, root = sys.argv[1], Path(sys.argv[2])
 images = encode(root, pixels, {size: [] for size in [(123,57), (57,123)]})
@@ -38,3 +74,4 @@ for a,b in [tuple(images),tuple(reversed(images))]:
     wrong=np.concatenate([vectors[b],vectors[a]])
     assert np.count_nonzero(np.any(correct!=wrong,axis=1))==30
     print(a,b,'control',len(ids)-len(slots),'swapped_rows',len(slots),'swapped_values',np.count_nonzero(correct!=wrong))
+    check_cuts((a, b), layouts, vectors, stream)
