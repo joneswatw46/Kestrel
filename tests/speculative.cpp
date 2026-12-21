@@ -239,6 +239,54 @@ void replay_failures() {
     std::cout << "replay discard/cancel+retry=7 restore failures=3\n";
 }
 
+void batch_boundaries() {
+    using bench::ReplayTarget;
+    struct Cancelled {};
+    const Ids prefix{34}, candidates{1073, 2731, 14852};
+    const Ids expected{1073, 2731, 14852, 1376};
+    Ids cache = prefix;
+    ReplayTarget target{1073, 262144, [&](int id) {
+        cache.push_back(id);
+        return 3236;
+    }, [] {}, [&] { cache = prefix; }};
+    for (int fault = 0; fault <= 3; ++fault) {
+        target.batch = [&](auto ids, auto emit) {
+            cache.insert(cache.end(), ids.begin(), ids.end());
+            if (fault == 1) throw Cancelled{};
+            emit(2731);
+            if (fault == 2) return;
+            emit(14852);
+            emit(1376);
+            if (fault == 3) emit(3236);
+        };
+        try {
+            auto trial = target.stage(candidates);
+            check(fault == 0 && trial.predictions() == expected, "batch alignment");
+        } catch (const Cancelled&) {
+            check(fault == 1, "unexpected abort");
+        } catch (const std::logic_error&) {
+            check(fault == 2 || fault == 3, "unexpected length");
+        }
+        target.require_ready();
+        check(cache == prefix && target.prediction == 1073, "batch restore");
+    }
+    target.batch = [&](auto ids, auto emit) {
+        cache.insert(cache.end(), ids.begin(), ids.end());
+        for (std::size_t i = 1; i <= ids.size(); ++i) emit(expected[i]);
+    };
+    for (std::size_t n : {2, 3}) {
+        auto trial = target.stage(std::span(candidates).first(n));
+        check(trial.predictions() == Ids(expected.begin(), expected.begin()+n+1), "short batch");
+    }
+    const kestrel::DraftSource source = [&](auto) { return candidates; };
+    bench::interrupt_trials(target, source, 3, 4, -1);
+    check(cache == prefix && target.prediction == 1073, "batch interruption");
+    const auto result = decode_round(target, source, 4, 3);
+    check(result.tokens == expected && cache == Ids{34, 1073, 2731, 14852, 1376} &&
+          target.prediction == 3236, "batch bonus or next seed");
+    std::cout << "batch 18->22 predictions=1073,2731,14852,1376 next=3236 errors=3 retry=ok\n";
+}
+
 // A recorded row can verify the next ID up to the first mismatch. No
 // measured target state exists for the suffix of a wrong proposal here.
 struct NanoReplay {
@@ -318,6 +366,7 @@ int main(int argc, char** argv) try {
     boundaries();
     failures();
     replay_failures();
+    batch_boundaries();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

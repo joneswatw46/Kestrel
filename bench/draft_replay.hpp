@@ -10,7 +10,7 @@
 #include <utility>
 
 namespace bench {
-// Single-request diagnostic. GPU rows are evaluated serially inside one trial.
+// One request. Batch and ordinary steps share the same rollback boundary.
 struct ReplayTarget {
     int prediction, vocabulary;
     std::function<int(int)> consume;
@@ -19,6 +19,14 @@ struct ReplayTarget {
     // or reuse a cache whose restoration failed during stack unwinding.
     bool active = false;
     std::exception_ptr restore_error{};
+    using Emit = std::function<void(int)>;
+    std::function<void(std::span<const int>, const Emit&)> batch{};
+    std::size_t batch_calls = 0, batch_rows = 0;
+    struct Interrupted {};
+    std::size_t interrupt_after = 0;
+    void wrote() {
+        if (interrupt_after && !--interrupt_after) throw Interrupted{};
+    }
     void require_ready() const {
         if (restore_error) std::rethrow_exception(restore_error);
         if (active) throw std::logic_error("trial already active");
@@ -67,7 +75,19 @@ struct ReplayTarget {
             target.save();
             target.active = true;
             try {
-                for (int id : input) output.push_back(target.consume(id));
+                const auto emit = [&](int next) {
+                    output.push_back(next);
+                    target.wrote();
+                };
+                if (target.batch && input.size() > 1) {
+                    target.batch(input, emit);
+                    if (output.size() != input.size() + 1)
+                        throw std::logic_error("incomplete target batch");
+                    ++target.batch_calls;
+                    target.batch_rows += input.size();
+                } else {
+                    for (int id : input) emit(target.consume(id));
+                }
             } catch (...) {
                 discard(); // A failed constructor has no Trial destructor.
                 throw;
@@ -83,9 +103,14 @@ struct ReplayTarget {
                 if (keep > input.size()) throw std::out_of_range("trial prefix");
                 if (keep < input.size()) {
                     rewind();
-                    for (int id : input.first(keep)) target.consume(id);
+                    for (int id : input.first(keep)) {
+                        target.consume(id);
+                        target.wrote();
+                    }
                 }
-                target.prediction = extra ? target.consume(*extra) : output[keep];
+                const auto next = extra ? target.consume(*extra) : output[keep];
+                if (extra) target.wrote();
+                target.prediction = next;
                 finish();
             } catch (...) {
                 discard();
@@ -111,22 +136,15 @@ inline void interrupt_trials(ReplayTarget& target, const kestrel::DraftSource& s
         if (keep < remaining && (!keep || draft[keep - 1] != eos)) ++writes;
     } // Discard without committing.
     target.require_ready();
-    struct Interrupted {};
     for (std::size_t stop = 1; stop <= writes; ++stop) {
-        auto original = target.consume;
-        target.consume = [original, stop](int id) mutable {
-            const int next = original(id);
-            if (--stop == 0) throw Interrupted{};
-            return next;
-        };
+        target.interrupt_after = stop;
         try {
             kestrel::decode_round(target, source, remaining, depth, eos);
             throw std::runtime_error("trial interruption not reached");
-        } catch (const Interrupted&) {
-            target.consume = std::move(original);
+        } catch (const ReplayTarget::Interrupted&) {
             target.require_ready();
         } catch (...) {
-            target.consume = std::move(original);
+            target.interrupt_after = 0;
             throw;
         }
     }
@@ -145,7 +163,7 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
     const auto start = Clock::now();
     std::vector<int> answer;
     answer.reserve(count);
-    Ns decisions{}, drafting{};
+    Ns decisions{}, drafting{}, verification{};
     std::size_t proposed = 0, accepted = 0;
     std::vector<std::size_t> depths;
     // The first target prediction seeds MTP. The last ID, as in --image-answer,
@@ -175,8 +193,11 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
         };
         if (anchor && depth && std::getenv("KESTREL_INTERRUPT_TRIALS"))
             interrupt_trials(target, source, depth, remaining, eos);
+        const auto previous_draft = drafting;
         const auto round = kestrel::decode_round(target, source, remaining, depth, eos);
         const auto verified = Clock::now();
+        if (round.proposed)
+            verification += std::chrono::duration_cast<Ns>(verified - decided) - (drafting - previous_draft);
         if (policy == "cpu") {
             controller.observe({round.proposed, round.accepted, round.tokens.size(),
                                 std::chrono::duration_cast<Ns>(verified - before)});
@@ -195,7 +216,10 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
               << " decision_ns=" << decisions.count() << " calls=" << depths.size()
               << " proposed=" << proposed << " accepted=" << accepted << " depths=";
     for (auto depth : depths) std::cerr << depth << ',';
-    if (live) std::cerr << " draft_ns=" << drafting.count();
+    if (live) std::cerr << " draft_ns=" << drafting.count()
+                        << " verify_ns=" << verification.count()
+                        << " batch_calls=" << target.batch_calls
+                        << " batch_rows=" << target.batch_rows;
     std::cerr << '\n';
     for (std::size_t i = 0; i < answer.size(); ++i)
         std::cout << answer[i] << (i + 1 == answer.size() ? '\n' : ' ');

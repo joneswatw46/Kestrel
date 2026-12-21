@@ -48,6 +48,9 @@ class Panel:
 
     def check(self, policy, clean, actual, draft, result):
         np.testing.assert_array_equal(clean, self.trace.view('<u4'))
+        batches = [d for d in result['depths'] if d > 1]
+        assert result.get('batch_calls', 0) == len(batches)
+        assert result.get('batch_rows', 0) == sum(batches)
         index = list(range(19))
         cursor, hits = 19, 0
         scores = []

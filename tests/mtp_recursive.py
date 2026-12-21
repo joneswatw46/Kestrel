@@ -327,10 +327,18 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
             env['KESTREL_DRAFT_TRACE'] = str(tmp / f'draft-{p}')
         process = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
                                  capture_output=True, env=env)
+        if live_scores is not None and p == 18:
+            # A skipped dense activation in the second row can still accept
+            # both proposals. Locate the first differing stage before argmax.
+            first = np.memmap(path, '<u4', 'r', shape=(start+3, trace.shape[1]))
+            for i in range(start, start+3):
+                diff = np.flatnonzero(first[i] != trace[i].view('<u4'))
+                assert not len(diff), ('batch row', i, 'first differing float', int(diff[0]))
         assert [list(map(int, line.split())) for line in process.stdout.splitlines()] == [ids] * 2
         assert process.stderr.count(f'proposed=3 accepted={keep} ') == 2
         if live_scores is not None:
             assert process.stdout == (' '.join(map(str, ids)) + '\n') * 2
+            assert process.stderr.count(' batch_calls=1 batch_rows=3\n') == 2
             assert Path(env['KESTREL_DRAFT_TRACE']).read_bytes() == live_scores[j].tobytes() * 2
             print('PASS live draft', p, 'bitwise scores', live_scores[j].size,
                   'reset=bitwise', digest(live_scores[j]), flush=True)
@@ -347,6 +355,28 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
             runs.append(((seq[:start] + draft, [best], branch), 'A'))
         committed = rows[0, size-len(seq)+start:]
         np.testing.assert_array_equal(committed.view('<u4'), trace[start:].view('<u4'))
+        if live_scores is not None:
+            # The first prediction belongs to the seed, the final one to the
+            # last proposed row. Even a discarded suffix must be causal.
+            predicted = branch[start-1:, -262144:].argmax(1).tolist()
+            assert len(predicted) == 4 and predicted[:keep+1] == ids[index+1:index+keep+2]
+            print('PASS batch anchor', p, 'K+1', predicted, 'rows', digest(branch), flush=True)
+            if p in (18, 22):
+                # Shorten the same branch, retaining exactly the same prefix.
+                short = tmp / f'short-{p}'
+                cmd = [*command, f'at={index}', '2', 'live', *parts, 'reset', *parts]
+                retry = subprocess.run(cmd, check=True, capture_output=True, text=True,
+                                       env=dict(os.environ, KESTREL_STEP_TRACE=str(short)))
+                assert retry.stdout == process.stdout
+                assert retry.stderr.count(' batch_calls=1 batch_rows=2\n') == 2
+                hits = min(keep, 2)
+                assert retry.stderr.count(f'proposed=2 accepted={hits} ') == 2
+                expected = trace if hits == 2 else np.vstack([branch[:start+2], trace[start:]])
+                actual = np.memmap(short, '<u4', 'r').reshape(2, *expected.shape)
+                for request in actual:
+                    np.testing.assert_array_equal(request, expected.view('<u4'))
+                print('PASS short batch', p, 'accepted', hits, 'rows', len(expected),
+                      'reset=bitwise', digest(expected), flush=True)
         print('PASS target anchor', p, 'accepted', keep, 'discarded', 3-keep,
               'committed=bitwise', len(seq), 'reset=bitwise', flush=True)
         interrupted(args, parts, tmp / f'interrupted-{p}', ids, start, keep, rows[0])

@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <type_traits>
 
-// Single-token reference kernels for the fixed 8b1fcd46 text geometry.
+// Fixed 8b1fcd46 text geometry. The y grid indexes independent target rows.
 namespace text {
 using Weight = const std::uint16_t*;
 constexpr int width = 3072, heads = 24, steps = 3, key = 128, value = 64;
@@ -47,6 +47,8 @@ __global__ void embed(Weight table, int token, T* residual) {
 
 template<class Acc = float, class T>
 __global__ void read_mix(const T* residual, Weight gates, Weight norm, T* x, double eps) {
+    residual += blockIdx.y * streams * width;
+    x += blockIdx.y * width;
     Acc* mixed;
     if constexpr (std::is_same_v<Acc, double>) {
         __shared__ double extended[width];
@@ -75,6 +77,8 @@ __global__ void read_mix(const T* residual, Weight gates, Weight norm, T* x, dou
 
 template<class Acc = float, class T>
 __global__ void write_mix(T* residual, Weight retain, Weight write, const T* update) {
+    residual += blockIdx.y * streams * width;
+    update += blockIdx.y * width;
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= streams * width) return;
     const int s = i / width;
@@ -88,6 +92,8 @@ __global__ void write_mix(T* residual, Weight retain, Weight write, const T* upd
 
 template<class Acc = float, class T>
 __global__ void project(Weight matrix, const T* x, int cols, T* y) {
+    x += blockIdx.y * cols;
+    y += blockIdx.y * gridDim.x;
     int row = blockIdx.x;
     Acc a = 0;
     for (int i = threadIdx.x; i < cols; i += 128)
@@ -100,6 +106,7 @@ template<class T>
 __global__ void activation(T* data) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= hidden) return;
+    data += blockIdx.y * hidden;
     T t = 16 * tanh(data[i] / 16);
     data[i] = t > 0 ? t * t : 0;
 }

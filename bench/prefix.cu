@@ -25,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -352,8 +353,8 @@ struct Session {
     };
     std::unique_ptr<Adapter> adapter;
     static constexpr int state_size = out * key + channels * 3;
-    Values<T> cache, residual{streams * width}, input{width}, update{width};
-    Values<T> scratch{channels}, gates{out}, ab{heads * (1 + steps)}, mixed{out};
+    Values<T> cache, residual, input, update, scratch;
+    Values<T> gates{out}, ab{heads * (1 + steps)}, mixed{out};
     std::vector<std::unique_ptr<KV>> attention_cache;
 
     bool wide;
@@ -362,9 +363,12 @@ struct Session {
     std::ofstream mixer_trace;
     std::ofstream conv_trace;
     std::unique_ptr<Floats> conv_probe;
-    int delta_slots;
-    Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out)
-        : cache(slots * state_size), wide(wide), eps(eps), trace_out(trace_out), delta_slots(slots) {
+    const int delta_slots, max_rows;
+    Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out,
+            int rows = 1)
+        : cache(slots * state_size), residual(rows * streams * width), input(rows * width),
+          update(rows * width), scratch(std::max(channels, rows * hidden)),
+          wide(wide), eps(eps), trace_out(trace_out), delta_slots(slots), max_rows(rows) {
         for (int i = 0; i < attentions; ++i) attention_cache.push_back(std::make_unique<KV>(capacity));
         if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
             mixer_trace.open(path, std::ios::binary | std::ios::out);
@@ -413,21 +417,21 @@ struct Session {
         if (trace_out) trace_out->flush();
     }
 
-    void mixer(const Layer& w, int slot) {
+    void mixer(const Layer& w, int slot, T* x, T* y) {
         if (slot < 0 || slot >= delta_slots) throw std::runtime_error("invalid DeltaProduct slot");
         T* state = cache.data() + slot * state_size;
         T* history = state + out * key;
         T* qkv = scratch.data();
-        observe(input.data(), width, slot);
-        linear(qdim, w.wq, input.data(), width, qkv);
+        observe(x, width, slot);
+        linear(qdim, w.wq, x, width, qkv);
         if constexpr (std::is_same_v<T, float>) {
-            if (slot == 0 && adapter) adapter->apply(input.data(), qkv);
+            if (slot == 0 && adapter) adapter->apply(x, qkv);
         }
-        linear(kdim, w.wk, input.data(), width, qkv + qdim);
-        linear(vdim, w.wv, input.data(), width, qkv + qdim + kdim);
-        linear(out, w.gate, input.data(), width, gates.data());
-        linear(heads, w.decay, input.data(), width, ab.data());
-        linear(heads * steps, w.beta, input.data(), width, ab.data() + heads);
+        linear(kdim, w.wk, x, width, qkv + qdim);
+        linear(vdim, w.wv, x, width, qkv + qdim + kdim);
+        linear(out, w.gate, x, width, gates.data());
+        linear(heads, w.decay, x, width, ab.data());
+        linear(heads * steps, w.beta, x, width, ab.data() + heads);
         observe(qkv, channels, slot);
         observe(gates.data(), out, slot);
         observe(ab.data(), heads * (1 + steps), slot);
@@ -454,11 +458,11 @@ struct Session {
         observe(mixed.data(), out, slot);
         gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm, eps);
         observe(mixed.data(), out, slot);
-        linear(width, w.wo, mixed.data(), out, update.data());
-        observe(update.data(), width, slot);
+        linear(width, w.wo, mixed.data(), out, y);
+        observe(y, width, slot);
     }
 
-    void attention(const Layer& w) {
+    void attention(const Layer& w, T* x, T* y) {
         if (w.state_slot < 0 || size_t(w.state_slot) >= attention_cache.size())
             throw std::runtime_error("invalid attention slot");
         auto& kv = *attention_cache[w.state_slot];
@@ -469,55 +473,64 @@ struct Session {
         T* q = scratch.data();
         T* context = q + query_width;
         if (w.qscale) {
-            dynamic_round<<<1, 128>>>(input.data(), nullptr, input.data(), width / 32);
-            scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale->data(), input.data(), width, q);
-            scaled_project<double><<<head_dim, 128>>>(w.wk, w.kscale->data(), input.data(), width, keys.data() + position * head_dim);
-            scaled_project<double><<<head_dim, 128>>>(w.wv, w.vscale->data(), input.data(), width, values.data() + position * head_dim);
+            dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
+            scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale->data(), x, width, q);
+            scaled_project<double><<<head_dim, 128>>>(w.wk, w.kscale->data(), x, width, keys.data() + position * head_dim);
+            scaled_project<double><<<head_dim, 128>>>(w.wv, w.vscale->data(), x, width, values.data() + position * head_dim);
         } else {
-            linear(query_width, w.wq, input.data(), width, q);
-            linear(head_dim, w.wk, input.data(), width, keys.data() + position * head_dim);
-            linear(head_dim, w.wv, input.data(), width, values.data() + position * head_dim);
+            linear(query_width, w.wq, x, width, q);
+            linear(head_dim, w.wk, x, width, keys.data() + position * head_dim);
+            linear(head_dim, w.wv, x, width, values.data() + position * head_dim);
         }
         ++position;
         if (w.qscale) {
             attend<double><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
             dynamic_round<<<1, 128>>>(context, nullptr, context, query_width / 32);
-            scaled_project<double><<<width, 128>>>(w.wo, w.oscale->data(), context, query_width, update.data());
+            scaled_project<double><<<width, 128>>>(w.wo, w.oscale->data(), context, query_width, y);
         } else {
             attend<><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
-            linear(width, w.wo, context, query_width, update.data());
+            linear(width, w.wo, context, query_width, y);
         }
     }
 
-    void step(const Layer& w) {
-        if (wide) read_mix<double><<<1, 128>>>(residual.data(), w.read, w.norm, input.data(), eps);
+    void step(const Layer& w, int rows = 1) {
+        if (rows < 1 || rows > max_rows || (rows > 1 && !wide))
+            throw std::logic_error("invalid target batch");
+        if (wide) read_mix<double><<<dim3(1, rows), 128>>>(residual.data(), w.read, w.norm, input.data(), eps);
         else read_mix<T><<<1, 128>>>(residual.data(), w.read, w.norm, input.data(), eps);
-        if (w.kind == Layer::Kind::attention) {
-            attention(w);
-        } else if (w.kind == Layer::Kind::dense) {
+        if (w.kind == Layer::Kind::dense) {
+            if (rows > 1 && (!w.qscale || !w.oscale))
+                throw std::logic_error("missing batch projection scales");
             if (w.qscale) {
-                dynamic_round<<<(width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), width / 32);
-                scaled_project<double><<<hidden, 128>>>(w.up, w.qscale->data(), input.data(), width, scratch.data());
+                dynamic_round<<<(rows * width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), rows * width / 32);
+                scaled_project<double><<<dim3(hidden, rows), 128>>>(w.up, w.qscale->data(), input.data(), width, scratch.data());
             } else linear(hidden, w.up, input.data(), width, scratch.data());
-            activation<<<hidden / 128, 128>>>(scratch.data());
+            activation<<<dim3(hidden / 128, rows), 128>>>(scratch.data());
             if (w.oscale) {
-                dynamic_round<<<(hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), hidden / 32);
-                scaled_project<double><<<width, 128>>>(w.down, w.oscale->data(), scratch.data(), hidden, update.data());
+                dynamic_round<<<(rows * hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), rows * hidden / 32);
+                scaled_project<double><<<dim3(width, rows), 128>>>(w.down, w.oscale->data(), scratch.data(), hidden, update.data());
             } else linear(width, w.down, scratch.data(), hidden, update.data());
         } else {
-            mixer(w, w.state_slot);
+            // A layer owns one causal history. Advance its rows in order before
+            // the next layer sees any of them, including on a rejected suffix.
+            for (int i = 0; i < rows; ++i) {
+                auto* x = input.data() + i * width;
+                auto* y = update.data() + i * width;
+                if (w.kind == Layer::Kind::attention) attention(w, x, y);
+                else mixer(w, w.state_slot, x, y);
+            }
         }
-        if (wide) write_mix<double><<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
+        if (wide) write_mix<double><<<dim3(streams * width / 128, rows), 128>>>(residual.data(), w.retain, w.write, update.data());
         else write_mix<T><<<streams * width / 128, 128>>>(residual.data(), w.retain, w.write, update.data());
         check(cudaGetLastError());
     }
 
-    void trace() {
-        if (!trace_out) return;
-        auto row = trace_values(residual.data(), streams * width);
+    void trace(std::ostream* sink, int i = 0) {
+        if (!sink) return;
+        auto row = trace_values(residual.data() + i * streams * width, streams * width);
         for (float x : row)
             if (!std::isfinite(x)) throw std::runtime_error("nonfinite residual");
-        trace_out->write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
+        sink->write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
     }
 };
 
@@ -525,6 +538,8 @@ struct Session {
 // accumulator until activation rounding or the residual update.
 template<class Acc, bool keep, class T>
 __global__ void scaled_project(Weight w, const float* scale, const T* x, int cols, T* y) {
+    x += blockIdx.y * cols;
+    y += blockIdx.y * gridDim.x;
     int row = blockIdx.x;
     Acc dot = 0;
     for (int i = threadIdx.x; i < cols; i += 128) {
@@ -810,20 +825,20 @@ struct Shared {
         scaled_project<Acc, true><<<rows, 128>>>(w, scale->data(), input, cols, output);
     }
     template<class Acc, class T>
-    void step(Session<T>& s, Experts<T>& routed) {
-        if (up_scale) read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
-        else read_mix<T><<<1, 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
+    void step(Session<T>& s, T* residual, T* routed, std::ostream* sink) {
+        if (up_scale) read_mix<double><<<1, 128>>>(residual, read, norm, s.input.data(), s.eps);
+        else read_mix<T><<<1, 128>>>(residual, read, norm, s.input.data(), s.eps);
         apply<Acc>(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
         expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
         apply<Acc>(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
-        if (down_scale && s.trace_out) {
+        if (down_scale && sink) {
             auto row = trace_values(s.update.data(), width);
             for (float x : row)
                 if (!std::isfinite(x)) throw std::runtime_error("nonfinite shared output");
-            s.trace_out->write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
+            sink->write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float));
         }
-        add_routed<<<width / 128, 128>>>(s.update.data(), routed.result.data());
-        write_mix<Acc><<<streams * width / 128, 128>>>(s.residual.data(), retain, write, s.update.data());
+        add_routed<<<width / 128, 128>>>(s.update.data(), routed);
+        write_mix<Acc><<<streams * width / 128, 128>>>(residual, retain, write, s.update.data());
         check(cudaGetLastError());
     }
 };
@@ -851,31 +866,39 @@ struct Stage {
 template<class T>
 struct Readout {
     Weight read, norm, output;
-    Values<T> scores{vocab};
+    Values<T> scores;
 
-    explicit Readout(Weights& w)
+    explicit Readout(Weights& w, int rows)
         : read(w.load("wide_residual_readout.read_logit", {streams})),
           norm(w.load("norm.weight", {width})),
-          output(w.load("output.weight", {vocab, width})) {}
+          output(w.load("output.weight", {vocab, width})), scores(rows * vocab) {}
 
-    void mix(Session<T>& s) {
-        read_mix<double><<<1, 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
+    void mix(Session<T>& s, int rows = 1) {
+        read_mix<double><<<dim3(1, rows), 128>>>(s.residual.data(), read, norm, s.input.data(), s.eps);
         check(cudaGetLastError());
     }
 
-    int next(Session<T>& s) {
-        mix(s);
-        project<double><<<vocab, 128>>>(output, s.input.data(), width, scores.data());
+    void project_rows(Session<T>& s, int rows) {
+        mix(s, rows);
+        project<double><<<dim3(vocab, rows), 128>>>(output, s.input.data(), width, scores.data());
         check(cudaGetLastError());
-        auto logits = trace_values(scores.data(), vocab);
+    }
+
+    int prediction(Session<T>& s, int i) {
+        auto logits = trace_values(scores.data() + i * vocab, vocab);
         for (float v : logits)
             if (!std::isfinite(v)) throw std::runtime_error("nonfinite logit");
         if (s.trace_out) {
-            auto hidden_row = trace_values(s.input.data(), width);
+            auto hidden_row = trace_values(s.input.data() + i * width, width);
             s.trace_out->write(reinterpret_cast<const char*>(hidden_row.data()), width * sizeof(float));
             s.trace_out->write(reinterpret_cast<const char*>(logits.data()), vocab * sizeof(float));
         }
         return int(std::max_element(logits.begin(), logits.end()) - logits.begin());
+    }
+
+    int next(Session<T>& s) {
+        project_rows(s, 1);
+        return prediction(s, 0);
     }
 };
 
@@ -1155,7 +1178,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         upload = startup::configure(options, argv[root], cp, prop, lora, work);
     }
     Weights weights{cp, {}, upload ? &*upload : nullptr};
-    auto readout = text_output ? std::make_unique<Readout<T>>(weights) : nullptr;
+    // Keep the original serial diagnostic outside the validated live depth range.
+    const int cap = live && std::string_view(argv[4]) != "off" ? parse(argv[5]) : 0;
+    const int max_rows = cap >= 2 && cap <= 3 && count > 3 ? cap : 1;
+    auto readout = text_output ? std::make_unique<Readout<T>>(weights, max_rows) : nullptr;
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
@@ -1184,7 +1210,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
     }
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, std::max(1, kv_slots),
-                 text_output ? 1e-5 : 1e-6, trace_out);
+                 text_output ? 1e-5 : 1e-6, trace_out, max_rows);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -1198,19 +1224,17 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
     if (with_block) moe->reporting = false;
     // Match the wide prefix's projection accumulators at the MoE boundaries.
-    auto run_routed = [&](Session<T>& s, Router<T>& r, Experts<T>& e) {
+    auto run_routed = [&](Session<T>& s, Router<T>& r, Experts<T>& e, T* residual) {
         if (attention12) {
-            r.template trace<double>(s.residual.data(), s.input.data(), s.eps, false);
+            r.template trace<double>(residual, s.input.data(), s.eps, false);
             e.template trace<double>(r, s.input.data(), s.eps);
         } else {
-            r.template trace<T>(s.residual.data(), s.input.data(), s.eps, false);
+            r.template trace<T>(residual, s.input.data(), s.eps, false);
             e.template trace<T>(r, s.input.data(), s.eps);
         }
     };
-    auto run_shared = [&](Session<T>& s, Shared& ffn, Experts<T>& e) {
-        if (attention12) ffn.step<double>(s, e);
-        else ffn.step<float>(s, e);
-    };
+    std::unique_ptr<Values<T>> shortcuts;
+    if (max_rows > 1) shortcuts = std::make_unique<Values<T>>(max_rows * width);
     s.reset();
     // Each mixer stores both the recurrent matrix and convolution history.
     // KV rows are append-only. A rewound suffix is overwritten before use.
@@ -1227,36 +1251,62 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         for (auto& kv : s.attention_cache) kv->position = keep;
     };
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    auto advance = [&](Session<T>& s, int token, const float* image) {
-        if (image)
-            embed_image<<<streams * width / 128, 128>>>(image, s.residual.data());
-        else
-            embed<<<streams * width / 128, 128>>>(table, token, s.residual.data());
-        check(cudaGetLastError());
-        if (!router || with_block) s.trace();
-        for (int i = 0; i < depth; ++i) {
-            if (with_block && i == 5) {
-                run_routed(s, *router, *moe);
-            }
-            s.step(layers[i]);
-            if (!router || with_block) s.trace();
+    auto advance_rows = [&](Session<T>& s, std::span<const int> ids, const float* image,
+                            std::span<std::ostringstream> traces) {
+        if (ids.empty() || ids.size() > size_t(s.max_rows) || (image && ids.size() != 1))
+            throw std::logic_error("invalid target rows");
+        const int rows = int(ids.size());
+        auto residual = [&](int i) { return s.residual.data() + i * streams * width; };
+        auto sink = [&](int i) -> std::ostream* {
+            return traces.empty() ? s.trace_out : &traces[i];
+        };
+        for (int i = 0; i < rows; ++i) {
+            if (image)
+                embed_image<<<streams * width / 128, 128>>>(image, residual(i));
+            else
+                embed<<<streams * width / 128, 128>>>(table, ids[i], residual(i));
         }
-        if (with_block) {
-            run_shared(s, *shared, *moe);
-            s.trace();
-            for (auto& stage : tail) {
-                if (stage.router) run_routed(s, *stage.router, *stage.moe);
-                s.step(stage.layer);
-                s.trace();
-                if (stage.shared) {
-                    run_shared(s, *stage.shared, *stage.moe);
-                    s.trace();
+        check(cudaGetLastError());
+        auto trace = [&] {
+            if (!router || with_block)
+                for (int i = 0; i < rows; ++i) s.trace(sink(i), i);
+        };
+        auto block = [&](const Layer& layer, Router<T>* r, Experts<T>* e, Shared* ffn) {
+            // A routed shortcut reads the pre-mixer residual. Save it before
+            // the next row reuses the same expert workspace.
+            if (r) {
+                for (int i = 0; i < rows; ++i) {
+                    run_routed(s, *r, *e, residual(i));
+                    if (rows > 1)
+                        check(cudaMemcpy(shortcuts->data() + i * width, e->result.data(),
+                                         width * sizeof(T), cudaMemcpyDeviceToDevice));
                 }
             }
+            s.step(layer, rows);
+            trace();
+            if (!ffn) return;
+            for (int i = 0; i < rows; ++i) {
+                T* routed = rows > 1 ? shortcuts->data() + i * width : e->result.data();
+                if (attention12) ffn->step<double>(s, residual(i), routed, sink(i));
+                else ffn->step<float>(s, residual(i), routed, sink(i));
+            }
+            trace();
+        };
+        trace();
+        for (int i = 0; i < depth; ++i) {
+            if (with_block && i == 5) block(layers[i], router.get(), moe.get(), shared.get());
+            else block(layers[i], nullptr, nullptr, nullptr);
+        }
+        if (with_block) {
+            for (auto& stage : tail)
+                block(stage.layer, stage.router.get(), stage.moe.get(), stage.shared.get());
         } else {
             if (router) router->template trace<T>(s.residual.data(), s.input.data(), s.eps);
             if (moe) moe->template trace<T>(*router, s.input.data(), s.eps);
         }
+    };
+    auto advance = [&](Session<T>& s, int token, const float* image) {
+        advance_rows(s, std::span<const int>(&token, 1), image, {});
     };
 #ifdef KESTREL_IMAGE_CHAT
     if (!cuts.empty()) {
@@ -1352,6 +1402,22 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                         restore_branch(consumed);
                         if (draft) draft->rewind(consumed);
                     }};
+                if (draft && max_rows > 1) {
+                    target.batch = [&](std::span<const int> ids, const bench::ReplayTarget::Emit& emit) {
+                        // Compute layer-major, but keep the diagnostic format token-major.
+                        std::vector<std::ostringstream> traces(s.trace_out ? ids.size() : 0);
+                        for (auto& stream : traces)
+                            stream.exceptions(std::ios::badbit | std::ios::failbit);
+                        advance_rows(s, ids, nullptr, traces);
+                        readout->project_rows(s, int(ids.size()));
+                        for (size_t j = 0; j < ids.size(); ++j) {
+                            if (s.trace_out) *s.trace_out << traces[j].view();
+                            const int next = readout->prediction(s, int(j));
+                            draft->record(ids[j], s.input.data() + j * width);
+                            emit(next);
+                        }
+                    };
+                }
                 kestrel::DraftSource source;
                 if (draft) source = [&](size_t n) {
                     if (draft->tokens.size() != size_t(consumed))
