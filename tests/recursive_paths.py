@@ -598,6 +598,70 @@ def adaptive_reset(exe):
     print('PASS adaptive cancel and reset', cases)
 
 
+def cooldown_panels():
+    # Reject the first ID at depth one or two. At depth two also
+    # distinguish a clipped EOS from a discarded two-row trial.
+    target = GREEDY[:10] + [2]
+    for pos, draft in ((1, (1418,)), (3, (1418, 1097)), (3, (2,))):
+        windows = WINDOWS.copy()
+        windows[pos - 1] = draft + (-1,) * (3 - len(draft))
+        data = [str(len(target)), ' '.join(map(str, target))]
+        data.extend(' '.join(map(str, row)) for row in windows)
+        yield target, windows, data, pos, draft
+
+
+def adaptive_cooldown(exe):
+    cases = 0
+    for target, windows, header, pos, draft in cooldown_panels():
+        fresh = '0 2000 100 40 40 40 40'
+        data = [*header, fresh]
+        trials = list(product((80, 100, 120), range(5)))
+        output = answer = ' '.join(map(str, target)) + '\n'
+        for seed, plain in trials:
+            stop = pos + 1 + plain
+            data.extend((f'{stop} 1000 {seed} 40 40 40 40', fresh))
+            output += ' '.join(map(str, target[:stop - 1])) + ' ' + answer
+        result = subprocess.run([exe, '--recursive-cooldown'], input='\n'.join(data) + '\n',
+                                capture_output=True, text=True, check=True,
+                                env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        assert result.stdout == output
+        lines = result.stderr.splitlines()
+        assert len(lines) == 2 + 3 * len(trials)
+        start = 0
+        for i in range(len(trials) + 1):
+            if i:
+                seed, plain = trials[i - 1]
+                stop = pos + 1 + plain
+                # One correction follows the rollback. Only the next
+                # four ordinary steps count towards ending the cooldown.
+                charge = 10 * len(draft) + 40 * (len(draft) + 1)
+                observed = f'0:0:1:{seed},'
+                requests = ''
+                if pos == 3:
+                    observed += '1:1:2:90,'
+                    requests += '1:1:1,'
+                observed += f'{len(draft)}:0:1:{charge},' + '0:0:1:100,' * plain
+                requests += f'{pos}:{1 if pos == 1 else 2}:{len(draft)},'
+                writes = [*enumerate(target[:pos]), *enumerate(draft, pos),
+                          *enumerate(target[pos:stop], pos)]
+                physical = ''.join(f'{p}:{t},' for p, t in writes)
+                assert lines[3*i-1] == (
+                    f'next={int(plain == 4)} cancelled={stop} observed={observed} '
+                    f'requests={requests} writes={len(writes)} restores=1 physical={physical}')
+                start += seed + (90 if pos == 3 else 0) + charge + 100 * plain
+            row = dict(f.split('=', 1) for f in lines[3*i].split())
+            path = check_eos(row, lines[3*i+1], target, windows, (40,) * 4, start)
+            before = [0, 1] if pos == 1 else [0, 1, 2]
+            assert path[:len(before) + 5] == before + [0, 0, 0, 0, 1]
+            if i:
+                assert row['cpu_rounds'] == cold
+                cases += 1
+            else:
+                cold = row['cpu_rounds']
+            start = commit_stamps(row)[-1] + 100
+    print('PASS adaptive cooldown reset', cases)
+
+
 def offline(exe):
     scripts = [[0, *tail] for tail in paths()]
     assert len(scripts) == 3760
@@ -628,3 +692,4 @@ if __name__ == '__main__':
     adaptive_eos(sys.argv[1])
     adaptive_retry(sys.argv[1])
     adaptive_reset(sys.argv[1])
+    adaptive_cooldown(sys.argv[1])

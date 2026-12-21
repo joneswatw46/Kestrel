@@ -1025,7 +1025,8 @@ struct TaggedDraft : bench::DraftHistory {
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
 void recursive_paths(std::string_view mode) {
-    const bool reset = mode == "--recursive-reset";
+    const bool cooldown = mode == "--recursive-cooldown";
+    const bool reset = cooldown || mode == "--recursive-reset";
     const bool retry = reset || mode == "--recursive-retry";
     const bool early_eos = retry || mode == "--recursive-eos";
     const bool adaptive = mode != "--recursive-paths";
@@ -1139,6 +1140,15 @@ void recursive_paths(std::string_view mode) {
             check(!model.active && !wrong && consumed == 19 + int(cache.size()) &&
                   model.prediction == ids.at(cache.size()) &&
                   std::equal(cache.begin(), cache.end(), ids.begin()), "recursive commit");
+            // The rejection has been charged, but the current group has
+            // not reached the caller. Cancel here or after a plain step.
+            if (cooldown) {
+                if (stop && cache.size() == stop) {
+                    std::cerr << "next=" << cpu.suggest(3) << ' ';
+                    throw Cancelled{};
+                }
+                return;
+            }
             // Probe between groups, before replay_policy times its next
             // decision. The interrupted work must not train the controller.
             if (stop && cache.size() == 6) {
@@ -1266,6 +1276,7 @@ int main(int argc, char** argv) try {
                       std::string_view(argv[1]) == "--recursive-cpu" ||
                       std::string_view(argv[1]) == "--recursive-eos" ||
                       std::string_view(argv[1]) == "--recursive-retry" ||
+                      std::string_view(argv[1]) == "--recursive-cooldown" ||
                       std::string_view(argv[1]) == "--recursive-reset")) {
         recursive_paths(argv[1]);
         return 0;
