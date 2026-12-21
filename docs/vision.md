@@ -385,6 +385,28 @@ printf 'next\nnext\nnext\n' | build/gpu/kestrel-prefix --image-chunks 2 "$CHECKP
 
 同次建置和測試均退出 0。Linux CTest 9/9、原文字 38 位置參考與 24 位置動態載入回歸通過，96 位置連同重置仍符合既有雜湊。已核對 101 份輸入、兩份配方、五類證據與維護交接。報告 SHA-256 為 `1deebf809d06184af6fd8985874148b62756d73549c4718705509503994dd027`。
 
+### TASK-009 雙槽交錯與取消隔離
+
+`--image-pair` 沿用 `--image-chunks` 的命令格式，依 `reset` 分隔獨立請求，兩筆一組，奇數筆會在裝置工作開始前拒絕。每組先備妥兩份圖像投影，每一塊依序執行槽 0、槽 1，並在各自的切點檢查 KV 位置。每行標出 `slot 0` 或 `slot 1`。只在收到 `prefilled` 後送入一行 `next` 或 `cancel`。取消只對剛回報的槽生效。兩槽各自保有 KV、卷積歷史與 DeltaProduct 狀態，共用權重及依序使用的路由與專家工作區。最後一塊和固定長度生成依槽完成。
+
+```sh
+printf 'next\nnext\nnext\ncancel\nnext\n' | build/gpu/kestrel-prefix --image-pair 2 "$CHECKPOINT" 15,31,33 \
+  png:wide.png png:tall.png text:aab reset png:tall.png png:wide.png text:aab
+```
+
+這個例子在位置 31 取消槽 1，槽 0 繼續至 33 再完成生成。兩槽共用同一個 `KESTREL_STEP_TRACE` 檔，按實際執行順序排列，含首個生成 ID 的回饋位置。單槽診斷檔 `KESTREL_MIXER_TRACE` 和 `KESTREL_CONV_TRACE` 不支援雙槽同時寫入。
+
+在雙圖與單圖的原驗證命令加入 `--chunks --pair`。先重跑完整 CPU 對照和單槽切點，再以 A/B、B/A 交換槽位。第一組測試四筆都完成，第二組測試在首對的第二個切點取消槽 1，在次對的第三個切點取消槽 0。檢查每行回覆與順序，將交錯軌跡對回各自從空狀態起算的完整提示，逐位核對每個已執行位置，包含被取消的前綴。兩槽在同一裝置輪流執行，此測試無法證明 GPU 並行吞吐或六路容量。
+
+2026-12-21，RTX5000 `basalt-b56lrabl`。每個位置都核對三路輸入、72 階段、末端及全詞表。單槽參考在本次重新通過獨立 CPU 比對、重置和既有雜湊。雙槽交錯的 551 個位置與相應單槽參考逐位相同。相同 ID 單圖在位置 14 才出現第一處差異，兩圖輸出仍為 34 1073。
+
+| 輸入 | A/B、B/A 四筆全跑 | A/B 取消 B，B/A 取消 B | 合計 |
+| --- | --- | --- | --- |
+| 雙圖換序 | 224 | 56 + 31 + 33 + 56 = 176 | 400 |
+| 相同 ID 換單圖 | 80 | 20 + 15 + 16 + 20 = 71 | 151 |
+
+建置與測試均退出 0。原單槽分塊、取消、無追蹤生成、文字 38、24、96 位置與 Linux CTest 9/9 全過。已核對 101 份輸入、兩份配方、五類證據與維護交接。報告 SHA-256 為 `1abf70d4602cdb710c0ac62fc0429a5f5fa39e207814957237fff0c4df4deabf`。實測是在兩個不同槽位取消同一筆 B，A 保留歷史並完成，尚未涵蓋跨輪重用和 MTP。
+
 ## 4. RTX5000 顯存對帳
 
 依 tensor 名稱首段互斥分組，逐一累加 header 的 `data_offsets[1] - data_offsets[0]`。每項均已包含在[九次全量傳送](results/t37-sm120.csv)內。

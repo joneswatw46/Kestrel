@@ -648,6 +648,63 @@ std::vector<size_t> image_cuts(std::string_view spec, const std::vector<bench::I
             throw std::invalid_argument("image cut outside prompt");
     return cuts;
 }
+
+// Alternate complete chunks, never individual kernels. A slot owns its history
+// and projections until completion or cancellation. Only scratch and weights
+// used by advance/readout can be shared across the two synchronized calls.
+template<class T, class Advance>
+void image_chunks(const kestrel::Checkpoint& cp, const std::vector<bench::ImagePrompt>& prompts,
+                  std::span<const size_t> cuts, Session<T>& first, Session<T>* second,
+                  Readout<T>& readout, int count, Advance advance) {
+    const size_t lanes = second ? 2 : 1;
+    for (size_t base = 0; base < prompts.size(); base += lanes) {
+        std::optional<bench::ImageRows> images[2];
+        for (size_t lane = 0; lane < lanes; ++lane) {
+            images[lane].emplace(cp, prompts[base + lane]);
+            (lane ? *second : first).reset();
+        }
+        for (size_t part = 0; part <= cuts.size(); ++part) {
+            const bool final = part == cuts.size();
+            const size_t start = part ? cuts[part - 1] : 0;
+            for (size_t lane = 0; lane < lanes; ++lane) {
+                if (!images[lane]) continue;
+                auto& slot = lane ? *second : first;
+                const auto& tokens = prompts[base + lane].tokens;
+                const size_t end = final ? tokens.size() : cuts[part];
+                for (size_t pos = start; pos < end; ++pos) {
+                    advance(slot, tokens[pos], images[lane]->at(pos));
+                    if (slot.trace_out && pos + 1 < tokens.size()) readout.next(slot);
+                }
+                check(cudaDeviceSynchronize());
+                for (const auto& kv : slot.attention_cache)
+                    if (size_t(kv->position) != end)
+                        throw std::runtime_error("image prefill KV position mismatch");
+                if (final) {
+                    if (second) std::cout << "slot " << lane << ' ';
+                    for (int n = 0; n < count; ++n) {
+                        int id = readout.next(slot);
+                        std::cout << id << (n + 1 == count ? '\n' : ' ') << std::flush;
+                        if (n + 1 < count) advance(slot, id, nullptr);
+                    }
+                    continue;
+                }
+                if (slot.trace_out) slot.trace_out->flush();
+                if (second) std::cout << "slot " << lane << ' ';
+                std::cout << "prefilled " << end << '\n' << std::flush;
+                std::string action;
+                if (!std::getline(std::cin, action) || std::cin.eof() ||
+                    (action != "next" && action != "cancel"))
+                    throw std::invalid_argument("expected next or cancel followed by newline");
+                if (action == "cancel") {
+                    slot.finish_request(true);
+                    images[lane].reset();
+                    if (second) std::cout << "slot " << lane << ' ';
+                    std::cout << "cancelled\n" << std::flush;
+                }
+            }
+        }
+    }
+}
 #endif
 } // namespace
 
@@ -773,7 +830,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
     if (with_block) moe->reporting = false;
     // Match the wide prefix's projection accumulators at the MoE boundaries.
-    auto run_routed = [&](Router<T>& r, Experts<T>& e) {
+    auto run_routed = [&](Session<T>& s, Router<T>& r, Experts<T>& e) {
         if (attention12) {
             r.template trace<double>(s.residual.data(), s.input.data(), s.eps, false);
             e.template trace<double>(r, s.input.data(), s.eps);
@@ -782,13 +839,13 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             e.template trace<T>(r, s.input.data(), s.eps);
         }
     };
-    auto run_shared = [&](Shared& ffn, Experts<T>& e) {
+    auto run_shared = [&](Session<T>& s, Shared& ffn, Experts<T>& e) {
         if (attention12) ffn.step<double>(s, e);
         else ffn.step<float>(s, e);
     };
     s.reset();
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    auto advance = [&](int token, const float* image) {
+    auto advance = [&](Session<T>& s, int token, const float* image) {
         if (image)
             embed_image<<<streams * width / 128, 128>>>(image, s.residual.data());
         else
@@ -797,20 +854,20 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         if (!router || with_block) s.trace();
         for (int i = 0; i < depth; ++i) {
             if (with_block && i == 5) {
-                run_routed(*router, *moe);
+                run_routed(s, *router, *moe);
             }
             s.step(layers[i]);
             if (!router || with_block) s.trace();
         }
         if (with_block) {
-            run_shared(*shared, *moe);
+            run_shared(s, *shared, *moe);
             s.trace();
             for (auto& stage : tail) {
-                if (stage.router) run_routed(*stage.router, *stage.moe);
+                if (stage.router) run_routed(s, *stage.router, *stage.moe);
                 s.step(stage.layer);
                 s.trace();
                 if (stage.shared) {
-                    run_shared(*stage.shared, *stage.moe);
+                    run_shared(s, *stage.shared, *stage.moe);
                     s.trace();
                 }
             }
@@ -819,6 +876,16 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             if (moe) moe->template trace<T>(*router, s.input.data(), s.eps);
         }
     };
+#ifdef KESTREL_IMAGE_CHAT
+    if (!cuts.empty()) {
+        std::unique_ptr<Session<T>> peer;
+        if (mode == "--image-pair")
+            peer = std::make_unique<Session<T>>(capacity, s.wide, slots, std::max(1, kv_slots),
+                                                s.eps, trace_out);
+        image_chunks(cp, prompts, cuts, s, peer.get(), *readout, count, advance);
+        return;
+    }
+#endif
     // Only the stepped caller can acknowledge a failed request before the next
     // prompt. Other modes and the last request keep their fatal error contract.
     auto advance_request = [&](int token, size_t& i, const float* image = nullptr) {
@@ -835,7 +902,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 if (::close(fd) < 0)
                     throw std::runtime_error("cannot release step descriptor");
             }
-            advance(token, image);
+            advance(s, token, image);
             return true;
         } catch (const std::system_error& error) {
             if (!stepped || error.code() != std::errc::too_many_files_open) throw;
@@ -857,25 +924,6 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 #ifdef KESTREL_IMAGE_CHAT
     std::optional<bench::ImageRows> images;
     size_t request = 0, begin = 0;
-    // Only non-final chunks yield. The final suffix uses the ordinary greedy loop.
-    auto prefill_chunk = [&](std::span<const int> chunk, size_t start) {
-        for (size_t offset = 0; offset < chunk.size(); ++offset) {
-            advance(chunk[offset], images->at(start + offset));
-            if (s.trace_out) readout->next(s);
-        }
-        const size_t end = start + chunk.size();
-        check(cudaDeviceSynchronize());
-        for (const auto& kv : s.attention_cache)
-            if (size_t(kv->position) != end)
-                throw std::runtime_error("image prefill KV position mismatch");
-        if (s.trace_out) s.trace_out->flush();
-        std::cout << "prefilled " << end << '\n' << std::flush;
-        std::string action;
-        if (!std::getline(std::cin, action) || std::cin.eof() ||
-            (action != "next" && action != "cancel"))
-            throw std::invalid_argument("expected next or cancel followed by newline");
-        return action == "next";
-    };
 #endif
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i] == -1) {
@@ -889,24 +937,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
         const float* image = nullptr;
 #ifdef KESTREL_IMAGE_CHAT
-        if (i == begin && !prompts.empty() && !prompts.at(request).images.empty()) {
+        if (i == begin && !prompts.empty() && !prompts.at(request).images.empty())
             images.emplace(cp, prompts[request]);
-            const std::span<const int> prompt(prompts[request].tokens);
-            for (size_t end : cuts) {
-                const size_t start = i - begin;
-                if (!prefill_chunk(prompt.subspan(start, end - start), start)) {
-                    s.finish_request(true);
-                    images.reset();
-                    std::cout << "cancelled\n" << std::flush;
-                    break;
-                }
-                i = begin + end;
-            }
-            if (!images) {
-                i = begin + prompt.size() - 1;
-                continue;
-            }
-        }
         if (images) image = images->at(i - begin);
 #endif
         if (!advance_request(tokens[i], i, image)) continue;
@@ -948,10 +980,14 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
 #ifdef KESTREL_IMAGE_CHAT
-    if (mode == "--image-chunks") {
+    if (mode == "--image-chunks" || mode == "--image-pair") {
         if (argc < 6)
-            throw std::invalid_argument("usage: kestrel-prefix --image-chunks N CHECKPOINT CUTS png:PATH [text:TEXT|png:PATH|reset ...]");
+            throw std::invalid_argument("usage: kestrel-prefix --image-chunks|--image-pair N CHECKPOINT CUTS png:PATH [text:TEXT|png:PATH|reset ...]");
         auto prompts = bench::image_requests(argv[3], std::span(argv, argc).subspan(5), top_k);
+        if (mode == "--image-pair" && prompts.size() % 2)
+            throw std::invalid_argument("image pair requires an even number of prompts");
+        if (mode == "--image-pair" && (std::getenv("KESTREL_MIXER_TRACE") || std::getenv("KESTREL_CONV_TRACE")))
+            throw std::invalid_argument("single-session mixer diagnostics cannot trace an image pair");
         auto cuts = image_cuts(argv[4], prompts);
         run<double>(argc, argv, prompts, cuts);
         return 0;
