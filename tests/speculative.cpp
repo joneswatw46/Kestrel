@@ -614,6 +614,102 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
     }
 }
 
+// In prefix.cu the target advances a whole batch before the draft records
+// the first row. Interrupt each emit, replay and extra write, then retry
+// immediately on the same target. Only the canonical prefix has known logits.
+void recorded_interruptions(const Ids& draft, const Ids& ids) {
+    std::size_t windows = 0, stops = 0, split = 0;
+    auto exercise = [&](std::size_t pos, const Ids& proposal, std::size_t remaining) {
+        const auto depth = proposal.size();
+        std::size_t keep = 0;
+        while (keep < depth && proposal[keep] == ids.at(pos + keep)) ++keep;
+        const auto count = std::min({remaining, keep + 1, ids.size() - pos});
+        const auto committed = std::min(count, ids.size() - pos - 1);
+        const bool rewind = keep < depth || pos + keep == ids.size();
+        const auto writes = committed + (rewind ? depth : 0);
+        const Ids prefix(ids.begin(), ids.begin() + pos);
+        const Ids answer(ids.begin() + pos, ids.begin() + pos + count);
+        ++windows;
+        for (std::size_t stop = 1; stop <= writes; ++stop) {
+            Ids target = prefix, history = prefix;
+            bool wrong = false;
+            auto advance = [&](int id) {
+                wrong |= id != ids.at(target.size());
+                target.push_back(id);
+                if (wrong) return -1;
+                return target.size() < ids.size() ? ids[target.size()] : 777;
+            };
+            using Sizes = std::pair<std::size_t, std::size_t>;
+            std::vector<Sizes> rollbacks;
+            bench::ReplayTarget model{ids[pos], 262144, [&](int id) {
+                history.push_back(id);
+                return advance(id);
+            }, [&] {
+                check(target == prefix && history == prefix, "dirty snapshot");
+            }, [&] {
+                rollbacks.emplace_back(target.size() - pos, history.size() - pos);
+                target.resize(pos);
+                history.resize(pos);
+                wrong = false;
+            }};
+            model.batch = [&](auto tokens, auto emit) {
+                Ids predictions;
+                for (int token : tokens) predictions.push_back(advance(token));
+                for (std::size_t i = 0; i < tokens.size(); ++i) {
+                    history.push_back(tokens[i]);
+                    emit(predictions[i]);
+                }
+            };
+            bench::PolicyTarget policy{model, 2};
+            auto step = [&] {
+                return decode_round(policy, [&](auto) { return proposal; }, remaining, depth, 2);
+            };
+            model.interrupt_after = stop;
+            try {
+                step();
+                check(false, "missed recorded interruption");
+            } catch (const bench::ReplayTarget::Interrupted&) {
+                model.require_ready();
+            }
+            check(!model.interrupt_after && !wrong && model.prediction == ids[pos] &&
+                  target == prefix && history == prefix, "dirty interrupted history");
+            std::vector<Sizes> expected;
+            if (rewind && stop > depth) expected.emplace_back(depth, depth);
+            const auto rows = expected.empty() ? stop : stop - depth;
+            expected.emplace_back(stop < depth ? depth : rows, rows);
+            check(rollbacks == expected, "wrong interrupted cursors");
+            ++stops;
+            split += stop < depth;
+
+            const auto retry = step();
+            if (rewind) expected.emplace_back(depth, depth);
+            check(rollbacks == expected && retry.tokens == answer && retry.accepted == keep &&
+                  retry.proposed == depth && target.size() == pos + committed &&
+                  target == history && model.prediction == ids.at(target.size()),
+                  "wrong recorded retry");
+            check(model.ordinary() == ids[pos + committed] && target.size() == pos + committed + 1 &&
+                  history == target && std::equal(target.begin(), target.end(), ids.begin()),
+                  "wrong interrupted continuation");
+        }
+    };
+    // No trial starts from a prediction that is already EOS.
+    for (std::size_t pos = 1; pos + 1 < ids.size(); ++pos) {
+        for (std::size_t depth = 1; depth <= 3 && pos + depth <= ids.size(); ++depth) {
+            const auto first = draft.begin() + pos - 1;
+            const Ids proposal(first, first + depth);
+            exercise(pos, proposal, depth);
+            exercise(pos, proposal, ids.size() + 1 - pos);
+        }
+    }
+    // The recorded triple starts with a mismatch. Also cover correction
+    // and bonus EOS at the same position with controlled ordinary IDs.
+    const auto tail = ids.size() - 3;
+    exercise(tail, {ids[tail], ids[tail + 1], 1073}, 4);
+    exercise(tail, {ids[tail], ids[tail + 1]}, 4);
+    std::cout << "recorded retry windows=" << windows << " stops=" << stops
+              << " split=" << split << " continuation=ok\n";
+}
+
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
 void recursive_paths(bool adaptive) {
@@ -765,6 +861,7 @@ int main(int argc, char** argv) try {
         check(std::cin.eof(), "extra panel data");
         nano_windows(draft, target);
         recorded_boundaries(draft, target, adaptive);
+        if (!adaptive) recorded_interruptions(draft, target);
         std::cout << "recorded budgets=1..373,1024 "
                   << (adaptive ? "CPU" : "depths=0..3") << " line+stream continuation=ok\n";
         return 0;
@@ -783,6 +880,7 @@ int main(int argc, char** argv) try {
     commit_stream();
     cpu_stream();
     replay_eos();
+    recorded_interruptions({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
     recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2}, false);
     // At depth two the last trial accepts both 35 and EOS, then replays 35.
     recorded_boundaries({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
