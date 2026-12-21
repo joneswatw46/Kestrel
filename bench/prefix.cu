@@ -580,7 +580,7 @@ struct DraftMoE {
     }
 
     template<class Emit>
-    void step(const float* fused, float* residual, Emit emit) {
+    const float* step(const float* fused, float* residual, Emit emit) {
         // Single stream: the shortcut bypasses attention, only the shared
         // expert sees its update. WO has already been emitted.
         draft_norm<<<1, 128>>>(fused, shortcut, x.data());
@@ -601,10 +601,11 @@ struct DraftMoE {
         draft_norm<<<1, 128>>>(residual, final_norm, x.data());
         check(cudaGetLastError());
         emit(x.data(), width);
+        return x.data();
     }
 };
 
-void draft_attention(const std::filesystem::path& root, bool with_moe) {
+void draft_attention(const std::filesystem::path& root, std::string_view mode) {
     struct Row {
         uint32_t position, token;
         float hidden[width];
@@ -639,7 +640,9 @@ void draft_attention(const std::filesystem::path& root, bool with_moe) {
     DraftProjection k(w, a + "wk.weight", head_dim, width);
     DraftProjection v(w, a + "wv.weight", head_dim, width);
     DraftProjection o(w, a + "wo.weight", width, query_width);
-    auto moe = with_moe ? std::make_unique<DraftMoE>(w) : nullptr;
+    auto moe = mode != "--mtp-attention" ? std::make_unique<DraftMoE>(w) : nullptr;
+    Weight head = mode == "--mtp-logits" ? w.load("output.weight", {vocab, width}) : nullptr;
+    auto logits = head ? std::make_unique<Floats>(vocab) : nullptr;
     Floats input(2 * width), target(width), fused(width), query(query_width), context(query_width);
     Floats keys(capacity * head_dim), values(capacity * head_dim), output(width);
     auto emit = [](const float* data, int size) {
@@ -675,7 +678,13 @@ void draft_attention(const std::filesystem::path& root, bool with_moe) {
         o.apply(context.data(), output.data());
         check(cudaGetLastError());
         emit(output.data(), width);
-        if (moe) moe->step(fused.data(), output.data(), emit);
+        if (!moe) continue;
+        const float* hidden = moe->step(fused.data(), output.data(), emit);
+        if (head) {
+            project<double><<<vocab, 128>>>(head, hidden, width, logits->data());
+            check(cudaGetLastError());
+            emit(logits->data(), vocab);
+        }
     }
 }
 
@@ -1183,9 +1192,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    if (mode == "--mtp-attention" || mode == "--mtp-moe") {
-        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe CHECKPOINT");
-        draft_attention(argv[2], mode == "--mtp-moe");
+    if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits") {
+        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe|--mtp-logits CHECKPOINT");
+        draft_attention(argv[2], mode);
         std::cout.flush();
         if (!std::cout) throw std::runtime_error("draft trace write failed");
         return 0;
