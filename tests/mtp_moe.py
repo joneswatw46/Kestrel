@@ -8,14 +8,18 @@ import subprocess
 import tempfile
 
 import numpy as np
+from PIL import Image
 
 from experts import index, load, matrix
 from fp8_weights import scaled
-from mtp_attention import WIDTHS, audit as attention, reference
+from mtp_attention import NAMES, WIDTHS, audit as attention, reference
+from mtp_input import PINS
 from mtp_map import layout, source
 from prefix import rms, sigmoid, unpack
 from shared_fp8 import activation
 from text_logits import output_weights
+from vision_answer import run as answer
+from vision_history import COLORS, audit as histories
 from vision_project import digest
 
 
@@ -105,7 +109,12 @@ def audit(exe, binary, root, tmp):
     base = np.concatenate([run(a, 23), run(b, 23)])
     assert base['attention'].tobytes() == full.tobytes()
     assert run(a + b + a, 69).tobytes() == base.tobytes() + base[:23].tobytes()
-    fused, *_, wo = reference(read, samples, 23)
+    hidden = verify_block(root, read, base, reference(read, samples, 23))
+    return base, a, b, hidden, read
+
+
+def verify_block(root, read, base, expected):
+    fused, *_, wo = expected
     residual = fused + wo
     x, logits, ids, weights = routing(root, read, fused, residual)
     np.testing.assert_array_equal(base['ids'], ids)
@@ -126,7 +135,7 @@ def audit(exe, binary, root, tmp):
     compare('hidden', hidden)
     print('PASS draft MoE rows', len(base), 'picks', ids.size, 'distinct', np.unique(ids).size,
           'reset=bitwise', hashlib.sha256(base.tobytes()).hexdigest())
-    return base, a, b, hidden
+    return hidden
 
 
 def check_proposals(run, payload, fresh):
@@ -158,8 +167,97 @@ def check_proposals(run, payload, fresh):
           'injected', accepted.count(True), 'repaired=bitwise', 10)
 
 
-def check_head(exe, binary, root, tmp):
-    base, a, b, hidden = audit(exe, binary, root, tmp)
+def check_natural(exe, root, tmp, read, run):
+    """Score adjacent predictions on the complete, previously verified first answer."""
+    path = tmp / 'first.png'
+    Image.new('RGB', (28, 28), COLORS['A']).save(path)
+    prompt = histories(root)['A', None][:19]
+    seq, ids, trace = answer(exe, root, tmp / 'first', ['text:aab', 'png:' + str(path)],
+                             prompt, 1024)
+    # EVD-077 includes all 72 target stages, the whole vocabulary and EOS.
+    assert len(seq) == 390 and len(ids) == 372 and ids[-1] == 2
+    assert digest(trace) == 'cc08f3cc5b9a5d10f7e85a8d36cc7e002406ac49aafbd75972e627667c999356'
+    assert digest(trace[:23]) == PINS['A']
+    first = len(prompt) - 1
+    np.testing.assert_array_equal(trace[first:, -262144:].argmax(axis=1), ids)
+    tokens = seq[1:] + [ids[-1]]
+    assert tokens[first:] == ids
+    hidden = trace[:, 247*3072:248*3072]
+    rows = [struct.pack('<II', p, token) + h.tobytes()
+            for p, (token, h) in enumerate(zip(tokens, hidden))]
+    payload = b''.join(rows)
+    fresh = run(payload, len(rows))
+    reset = run(payload * 2, 2 * len(rows))
+    for replay in np.split(reset, 2):
+        np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
+    del reset, replay
+
+    # Dense causal reference with no reuse of native KV, routing or hidden outputs.
+    weights = output_weights(root)
+    embed = unpack(weights['tok_embeddings.weight'][tokens])
+    x = np.hstack([rms(embed, 1e-5) * read('mtp_norm_e.weight'),
+                   rms(hidden.astype(np.float64), 1e-5) * read('mtp_norm_h.weight')])
+    proj = scaled(read('mtp_linear.weight'), read('mtp_linear.qscale_weight'))
+    fused = (activation(x) @ proj.astype(np.float64).T).astype('<f4')
+    expected = reference(read, list(zip(tokens, hidden, fused)), len(rows))
+    parts = np.split(fresh['block']['attention'], np.cumsum(WIDTHS)[:-1], axis=1)
+    for name, actual, ref in zip(NAMES, parts, expected):
+        np.testing.assert_allclose(actual, ref, atol=2e-4, rtol=2e-4, equal_nan=False,
+                                   err_msg=name)
+    state = verify_block(root, read, fresh['block'], expected)
+    logits = fresh['output']
+    cpu = np.empty_like(logits)
+    maximum = 0.
+    for start in range(0, logits.shape[1], 4096):
+        block = slice(start, start + 4096)
+        ref = state @ unpack(weights['output.weight'][block]).T
+        bad = changed(logits[:, block], ref)
+        assert not bad.any(), (start, np.flatnonzero(bad))
+        maximum = max(maximum, np.abs(logits[:, block] - ref).max())
+        cpu[:, block] = ref
+    best = logits.argmax(axis=1)
+    np.testing.assert_array_equal(best, cpu.argmax(axis=1))
+    print('PASS long draft rows', len(rows), 'values', logits.size, 'max_abs', maximum,
+          'top1', len(best), 'reset=bitwise', digest(logits), flush=True)
+
+    # Row p consumes target prediction p. Its proposal is for p+1. Never
+    # compare beyond EOS or use the next prompt as a successor.
+    proposed = best[first:-1].tolist()
+    assert len(proposed) == 371 and proposed[:4] == [1073, 2731, 14852, 1376]
+    misses = {p: candidate for p, candidate in enumerate(proposed, first + 1)
+              if candidate != tokens[p]}
+    shifted = sum(a == b for a, b in zip(proposed, ids[:-1]))
+    print('long proposals', proposed, 'targets', ids, flush=True)
+    print('PASS natural pairs', len(proposed), 'accepted', len(proposed) - len(misses),
+          'rejected', len(misses), 'shifted', shifted, 'first_rejected_target',
+          min(misses, default=None), flush=True)
+    if not misses:
+        return
+
+    # Keep the true target hidden fixed. Insert each rejected draft token
+    # immediately before the corrected row at the same cursor, in one stream.
+    trial, wrong = [], {}
+    for p, row in enumerate(rows):
+        if p in misses:
+            wrong[len(trial)] = p
+            trial.append(struct.pack('<II', p, misses[p]) + row[8:])
+        trial.append(row)
+    replay = run(b''.join(trial), len(trial))
+    pos = 0
+    for i, row in enumerate(replay):
+        if i in wrong:
+            assert pos == wrong[i]
+            assert changed(replay['output'][i:i+1], logits[pos:pos+1]).all(), pos
+        else:
+            assert row.tobytes() == fresh[pos].tobytes(), pos
+            pos += 1
+    assert pos == len(rows)
+    print('PASS natural overwrite', len(wrong), 'committed=bitwise', pos,
+          'suffix', pos - min(misses), flush=True)
+
+
+def check_head(exe, binary, root, tmp, *, natural=False):
+    base, a, b, hidden, read = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
 
     def run(payload, count):
@@ -204,6 +302,8 @@ def check_head(exe, binary, root, tmp):
               'max_abs', np.max(np.abs(stale['output'] - want['output'])), 'repaired=bitwise', 9)
     check_proposals(run, a, left)
     check_proposals(run, b, right)
+    if natural:
+        check_natural(exe, root, tmp, read, run)
 
 
 if __name__ == '__main__':
@@ -211,6 +311,7 @@ if __name__ == '__main__':
     parser.add_argument('prefix')
     parser.add_argument('fp8')
     parser.add_argument('checkpoint', type=Path)
+    parser.add_argument('--natural', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        check_head(args.prefix, args.fp8, args.checkpoint, Path(tmp))
+        check_head(args.prefix, args.fp8, args.checkpoint, Path(tmp), natural=args.natural)
