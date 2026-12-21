@@ -288,8 +288,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T14:40:51+00:00",
-    "checked_revision": 974,
+    "checked_at": "2026-12-21T15:04:16+00:00",
+    "checked_revision": 984,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1512,6 +1512,26 @@
       "summary": "18/18 輸出相同。關閉／固定／CPU 未加同步的端到端中位 9.333／11.185／9.566 秒。另加同步後固定試算 13 列 2467.63 ms 已超過關閉整段 2122.19 ms，3 次回退僅 0.188 ms，重播兩列 386.92 ms，未達啟用條件。",
       "title": "TASK-017 主模型分段計時及同版控制（AC-025 首字、長文和併發待驗）",
       "updated_revision": 971
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 976,
+      "id": "EVD-108",
+      "method": "f11ae88，basalt-5st2dh5w，docs/results/t37-id-arrival.csv。四種路徑單筆及重置，三輪，固定與 CPU 含拒絕的 39、31 列重播逐位，CTest 10/10。118 份輸入、18 份產物，交接核對。報告 SHA-256 7beb8176372052a529f1657f492945ec6b6655dd76e2aef106f4c6c3e5be7dcf。",
+      "status": "failed",
+      "summary": "24 個程序 36 答 432 ID 相同。一般新程序首 ID 中位 6.932 秒，同程序重置後 4.466 秒。策略 off 兩筆的第一行卻到 15.649 秒才收到，兩行隔約 15 μs，不能量重置後的生成時間。主機在請求返回時仍未送出整行，8ba0aca4。",
+      "title": "TASK-017 同程序策略輸出遭緩衝的反例（AC-025 尚待修正與容量驗證）",
+      "updated_revision": 980
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 981,
+      "id": "EVD-109",
+      "method": "2f9f132，basalt-yycx4rzz，docs/results/t37-id-flush.csv。用相同腳本 4052d82d 核對 24 程序 36 答 432 ID、四種追蹤含拒絕列與重置、CTest 10/10、主機取消與 ASan/UBSan，118 份輸入和 18 份證據交接完成。無新序列，197／115／38 位置沿用 EVD-107。報告 SHA-256 2451e089ed041309527c038c7721130ec2911a0ac0445182bcc932aefc8e6228。",
+      "status": "not_run",
+      "summary": "EVD-108 的反例修正後，三輪連跑首行中位由關閉 15.649、固定 19.440、CPU 16.069 秒降到 9.176、11.117、9.384 秒。兩行間隔 6.611、8.467、6.775 秒，總時長未降。策略整行送出，不代表串流或可見正文首字。",
+      "title": "TASK-017 每筆成功即送出，已核對策略整行與一般逐 ID 到達（AC-025 長序列和容量仍待驗）",
+      "updated_revision": 981
     }
   ],
   "findings": [],
@@ -11186,6 +11206,107 @@
       "operation": "activity.update",
       "revision": 974,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:45:42+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 975,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:53:03+00:00",
+      "changed_ids": [
+        "EVD-108"
+      ],
+      "operation": "evidence.add",
+      "revision": 976,
+      "summary": "新增 EVD-108 TASK-017 同程序策略輸出遭緩衝的反例（AC-025 尚待修正與容量驗證）"
+    },
+    {
+      "at": "2026-12-21T14:53:04+00:00",
+      "changed_ids": [
+        "EVD-108",
+        "LINK-321",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 977,
+      "summary": "新增 produced_by：TASK-017 → EVD-108"
+    },
+    {
+      "at": "2026-12-21T14:53:04+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-108",
+        "LINK-322"
+      ],
+      "operation": "link.add",
+      "revision": 978,
+      "summary": "新增 validates：AC-025 → EVD-108"
+    },
+    {
+      "at": "2026-12-21T14:53:04+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 979,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T14:55:13+00:00",
+      "changed_ids": [
+        "EVD-108"
+      ],
+      "operation": "evidence.status",
+      "revision": 980,
+      "summary": "EVD-108：not_run → failed"
+    },
+    {
+      "at": "2026-12-21T15:04:15+00:00",
+      "changed_ids": [
+        "EVD-109"
+      ],
+      "operation": "evidence.add",
+      "revision": 981,
+      "summary": "新增 EVD-109 TASK-017 每筆成功即送出，已核對策略整行與一般逐 ID 到達（AC-025 長序列和容量仍待驗）"
+    },
+    {
+      "at": "2026-12-21T15:04:15+00:00",
+      "changed_ids": [
+        "EVD-109",
+        "LINK-323",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 982,
+      "summary": "新增 produced_by：TASK-017 → EVD-109"
+    },
+    {
+      "at": "2026-12-21T15:04:16+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-109",
+        "LINK-324"
+      ],
+      "operation": "link.add",
+      "revision": 983,
+      "summary": "新增 validates：AC-025 → EVD-109"
+    },
+    {
+      "at": "2026-12-21T15:04:16+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 984,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -14068,6 +14189,42 @@
       "to": "EVD-107",
       "type": "validates",
       "updated_revision": 973
+    },
+    {
+      "created_revision": 977,
+      "from": "TASK-017",
+      "id": "LINK-321",
+      "label": "",
+      "to": "EVD-108",
+      "type": "produced_by",
+      "updated_revision": 977
+    },
+    {
+      "created_revision": 978,
+      "from": "AC-025",
+      "id": "LINK-322",
+      "label": "",
+      "to": "EVD-108",
+      "type": "validates",
+      "updated_revision": 978
+    },
+    {
+      "created_revision": 982,
+      "from": "TASK-017",
+      "id": "LINK-323",
+      "label": "",
+      "to": "EVD-109",
+      "type": "produced_by",
+      "updated_revision": 982
+    },
+    {
+      "created_revision": 983,
+      "from": "AC-025",
+      "id": "LINK-324",
+      "label": "",
+      "to": "EVD-109",
+      "type": "validates",
+      "updated_revision": 983
     }
   ],
   "phase": "implementation_validation",
@@ -14239,7 +14396,7 @@
       "updated_revision": 857
     }
   ],
-  "revision": 974,
+  "revision": 984,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -14250,10 +14407,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "running",
-        "summary": "EVD-107 實測固定策略試算成本超過一般解碼。續量單圖接收端首個 ID、同程序重置、分批輸出和逐字間隔。",
-        "updated_at": "2026-12-21T14:40:51+00:00",
-        "updated_revision": 974
+        "state": "waiting",
+        "summary": "TASK-017 已驗整行送達，保留一般解碼。接續比對逐輪提交與管線接收，拒絕、取消、EOS 不得外洩。長序列、容量及採樣仍待驗，新序列須完整過前綴。",
+        "updated_at": "2026-12-21T15:04:16+00:00",
+        "updated_revision": 984
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -14652,6 +14809,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T14:40:51+00:00",
+  "updated_at": "2026-12-21T15:04:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
