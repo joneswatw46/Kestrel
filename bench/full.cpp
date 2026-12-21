@@ -1,5 +1,6 @@
 // Fixed-revision, single-rank device loader. No inference or weight conversion.
 #include "device.hpp"
+#include "tp1.hpp"
 #include "plan.hpp"
 
 #include <algorithm>
@@ -273,7 +274,10 @@ void run(const fs::path& root, const fs::path& dir, const string& mode) {
     device::init();
     size_t free, capacity;
     device::check(cudaMemGetInfo(&free, &capacity));
-    require(free > total + staging, "insufficient VRAM");
+    // Preserve the original strict headroom independently of pinned host staging.
+    constexpr size_t device_reserve = 64 << 20;
+    const kestrel::DeviceBudget budget{total, 0, 0, device_reserve};
+    require(free > budget.required(), "insufficient VRAM");
     device::Buffer gpu(total);
     uint8_t* pinned = nullptr;
     device::check(cudaMallocHost(&pinned, staging));
