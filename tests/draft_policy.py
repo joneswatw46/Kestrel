@@ -34,6 +34,7 @@ def experiment(exe, root, tmp, live=None, *, round_timing=False):
         env.pop('KESTREL_DRAFT_TRACE', None)
         env.pop('KESTREL_INTERRUPT_TRIALS', None)
         env.pop('KESTREL_ROUND_TIMING', None)
+        env.pop('KESTREL_COMMIT_STREAM', None)
         if timed:
             env['KESTREL_ROUND_TIMING'] = '1'
         if trace:
