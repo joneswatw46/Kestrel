@@ -1,9 +1,11 @@
 #include "speculative.hpp"
 #include "draft_controller.hpp"
+#include "draft_replay.hpp"
 
 #include <array>
 #include <iostream>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -174,6 +176,69 @@ void failures() {
     }
 }
 
+void replay_failures() {
+    using bench::ReplayTarget;
+    static_assert(!std::is_copy_constructible_v<ReplayTarget::Trial>);
+    static_assert(!std::is_move_constructible_v<ReplayTarget::Trial>);
+    const Ids prefix{34, 1073, 2731, 14852}, draft{1376, 3236, 1046};
+    const Ids predictions{3236, 6040, 3515};
+    struct Cancelled {};
+    struct RestoreError {};
+    for (int stop = 0; stop <= 6; ++stop) {
+        Ids cache = prefix, saved;
+        int writes = 0;
+        ReplayTarget target{1376, 262144, [&](int id) {
+            cache.push_back(id);
+            if (++writes == stop) throw Cancelled{};
+            return predictions.at(cache.size() - prefix.size() - 1);
+        }, [&] { saved = cache; }, [&] { cache = saved; }};
+        try {
+            auto trial = target.stage(draft);
+            if (stop) trial.commit(2, 6040);
+            check(!stop, "missing cancellation");
+            try {
+                target.stage(draft);
+                check(false, "overwrote snapshot");
+            } catch (const std::logic_error&) {}
+        } catch (const Cancelled&) {
+            check(stop && writes == stop, "unexpected cancellation");
+        }
+        check(cache == prefix && target.prediction == 1376, "uncommitted replay");
+        const auto round = decode_round(target, [&](auto) { return draft; }, 4, 3);
+        check(round.accepted == 2 && round.tokens == Ids{1376, 3236, 6040} &&
+              cache == Ids{34, 1073, 2731, 14852, 1376, 3236, 6040} &&
+              target.prediction == 3515, "dirty replay retry");
+    }
+    // Restoration may fail explicitly, on discard, or while unwinding a write.
+    for (int failure = 0; failure < 3; ++failure) {
+        int writes = 0, saves = 0, restores = 0;
+        ReplayTarget target{1376, 262144, [&](int) {
+            if (++writes == 2 && failure == 2) throw Cancelled{};
+            return 3236;
+        }, [&] { ++saves; }, [&] { ++restores; throw RestoreError{}; }};
+        try {
+            auto trial = target.stage(draft);
+            if (!failure) trial.commit(2, 6040);
+            check(failure == 1, "expected failure");
+        } catch (const RestoreError&) {
+            check(failure == 0, "masked cancellation");
+        } catch (const Cancelled&) {
+            check(failure == 2, "unexpected cancellation");
+        }
+        try {
+            target.ordinary();
+            check(false, "continued after failed restore");
+        } catch (const RestoreError&) {}
+        try {
+            target.stage(draft);
+            check(false, "reused failed snapshot");
+        } catch (const RestoreError&) {}
+        check(saves == 1 && restores == 1 && writes == (failure == 2 ? 2 : 3),
+              "mutated failed target");
+    }
+    std::cout << "replay discard/cancel+retry=7 restore failures=3\n";
+}
+
 // A recorded row can verify the next ID up to the first mismatch. No
 // measured target state exists for the suffix of a wrong proposal here.
 struct NanoReplay {
@@ -252,6 +317,7 @@ int main(int argc, char** argv) try {
     controller();
     boundaries();
     failures();
+    replay_failures();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
