@@ -261,8 +261,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T06:30:54+00:00",
-    "checked_revision": 765,
+    "checked_at": "2026-12-21T06:53:32+00:00",
+    "checked_revision": 770,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1199,6 +1199,16 @@
       "summary": "兩條 23 位置前綴與先前 72 階段及全詞表追蹤逐位相同。10 個位置 30720 值最大差 7.36117363e-6，重播逐位相符。詞元錯位、半部互換、同形 norm 錯接、主幹讀出前後差異各 10/10。相同 ID 34 換圖首列差 2.494646。文字 24、無圖拒絕 6/6 與 CTest 9/9 通過。輸入契約仍是假設，未驗 MTP attention、生成、拒絕、跨槽。",
       "title": "TASK-009 既有兩條完整追蹤的 MTP 融合投影對照",
       "updated_revision": 762
+    },
+    {
+      "artifact": "docs/vision.md",
+      "created_revision": 767,
+      "id": "EVD-082",
+      "method": "SM120 basalt-c2t5z0cb 0/0。tests/mtp_attention.py，核對官方七檔、實機 manifest、五類證據與原維護交接。報告 SHA-256 dbf6b06d4700d5ef7cd831f83c8de779651fb5de63691b27adca5717032c5bd9。",
+      "status": "not_run",
+      "summary": "10 位置 148480 值與 FP32 參考相同，9 組非法輸入拒絕，回退 30 列逐位相同。三類 K/V 錯接各 10/10，漏歷史和跨圖各 8/10，兩張圖首列均漏。文字 A/B/A 24、無圖拒絕 6/6、CTest 9/9 通過。完整提示、草稿生成及拒絕待驗。",
+      "title": "TASK-009 草稿短序列原生融合與因果 attention",
+      "updated_revision": 767
     }
   ],
   "findings": [],
@@ -8788,6 +8798,57 @@
       "operation": "activity.update",
       "revision": 765,
       "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:47:18+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 766,
+      "summary": "更新 ACT-019"
+    },
+    {
+      "at": "2026-12-21T06:53:32+00:00",
+      "changed_ids": [
+        "EVD-082"
+      ],
+      "operation": "evidence.add",
+      "revision": 767,
+      "summary": "新增 EVD-082 TASK-009 草稿短序列原生融合與因果 attention"
+    },
+    {
+      "at": "2026-12-21T06:53:32+00:00",
+      "changed_ids": [
+        "EVD-082",
+        "LINK-249",
+        "TASK-009"
+      ],
+      "operation": "link.add",
+      "revision": 768,
+      "summary": "新增 produced_by：TASK-009 → EVD-082"
+    },
+    {
+      "at": "2026-12-21T06:53:32+00:00",
+      "changed_ids": [
+        "AC-017",
+        "EVD-082",
+        "LINK-250"
+      ],
+      "operation": "link.add",
+      "revision": 769,
+      "summary": "新增 validates：AC-017 → EVD-082"
+    },
+    {
+      "at": "2026-12-21T06:53:32+00:00",
+      "changed_ids": [
+        "ACT-019",
+        "TASK-009"
+      ],
+      "operation": "activity.update",
+      "revision": 770,
+      "summary": "更新 ACT-019"
     }
   ],
   "links": [
@@ -11022,6 +11083,24 @@
       "to": "EVD-081",
       "type": "validates",
       "updated_revision": 764
+    },
+    {
+      "created_revision": 768,
+      "from": "TASK-009",
+      "id": "LINK-249",
+      "label": "",
+      "to": "EVD-082",
+      "type": "produced_by",
+      "updated_revision": 768
+    },
+    {
+      "created_revision": 769,
+      "from": "AC-017",
+      "id": "LINK-250",
+      "label": "",
+      "to": "EVD-082",
+      "type": "validates",
+      "updated_revision": 769
     }
   ],
   "phase": "implementation_validation",
@@ -11157,7 +11236,7 @@
       "updated_revision": 336
     }
   ],
-  "revision": 765,
+  "revision": 770,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -11168,10 +11247,10 @@
         "node_id": "TASK-009",
         "stage": "implementation",
         "started_at": "2026-12-21T00:35:10+00:00",
-        "state": "waiting",
-        "summary": "TASK-009 EVD-081 融合輸入對照已完成。下一輪沿用兩條已驗前綴，區分 MTP K/V 同形誤接及索引器，驗投影與因果歷史。官方草稿等價、拒絕回復與跨槽多輪待驗。",
-        "updated_at": "2026-12-21T06:30:54+00:00",
-        "updated_revision": 765
+        "state": "running",
+        "summary": "TASK-009 原生草稿 attention 10 列通過，下一段接完整提示的 18 列歷史，檢驗漏填前綴與跨圖殘留。",
+        "updated_at": "2026-12-21T06:53:32+00:00",
+        "updated_revision": 770
       }
     ],
     "primary_activity_id": "ACT-019"
@@ -11493,6 +11572,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T06:30:54+00:00",
+  "updated_at": "2026-12-21T06:53:32+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

@@ -515,6 +515,109 @@ __global__ void scaled_project(Weight w, const float* scale, const T* x, int col
     if (threadIdx.x == 0) y[row] = keep ? result : float(result);
 }
 
+// The draft has one residual stream and its own KV. Its inputs are the next
+// token's embedding and the target readout, never the target attention cache.
+template<class T>
+__global__ void draft_norm(const T* x, Weight norm, float* y) {
+    double ss = 0;
+    for (int i = threadIdx.x; i < width; i += 128) {
+        double v;
+        if constexpr (std::is_same_v<T, float>) v = x[i];
+        else v = bf(x, i);
+        y[i] = v;
+        ss += v * v;
+    }
+    const double scale = 1. / sqrt(sum(ss) / width + 1e-5);
+    for (int i = threadIdx.x; i < width; i += 128) y[i] = y[i] * scale * bf(norm, i);
+}
+
+struct DraftProjection {
+    int rows, cols;
+    Weight weight;
+    std::unique_ptr<Floats> scales;
+
+    DraftProjection(Weights& w, const std::string& name, int m, int n)
+        : rows(m), cols(n), weight(w.load(name, {uint64_t(m), uint64_t(n)})),
+          scales(w.scales(name, m * n / 32)) {}
+
+    void apply(const float* rounded, float* out) {
+        scaled_project<double><<<rows, 128>>>(weight, scales->data(), rounded, cols, out);
+    }
+};
+
+void draft_attention(const std::filesystem::path& root) {
+    struct Row {
+        uint32_t position, token;
+        float hidden[width];
+    };
+    static_assert(sizeof(Row) == (width + 2) * 4);
+    std::vector<Row> rows;
+    unsigned length = 0, capacity = 0;
+    while (std::cin.peek() != std::char_traits<char>::eof()) {
+        auto& r = rows.emplace_back();
+        if (rows.size() > top_k || !std::cin.read(reinterpret_cast<char*>(&r), sizeof(r)) ||
+            r.position > length || r.token >= vocab)
+            throw std::invalid_argument("invalid draft row");
+        for (float v : r.hidden)
+            if (!std::isfinite(v)) throw std::invalid_argument("nonfinite draft input");
+        length = r.position + 1;
+        capacity = std::max(capacity, length);
+    }
+    if (rows.empty() || std::cin.bad()) throw std::invalid_argument("invalid draft stream");
+    verify_metadata(root);
+    cudaDeviceProp prop{};
+    check(cudaGetDeviceProperties(&prop, 0));
+    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    kestrel::Checkpoint cp(root);
+    Weights w{cp, {}, nullptr};
+    auto table = w.load("tok_embeddings.weight", {vocab, width});
+    auto e = w.load("mtp_norm_e.weight", {width});
+    auto h = w.load("mtp_norm_h.weight", {width});
+    auto norm = w.load("mtp_layers.0.attention_norm.weight", {width});
+    const std::string a = "mtp_layers.0.attention.";
+    DraftProjection fuse(w, "mtp_linear.weight", width, 2 * width);
+    DraftProjection q(w, a + "wq.weight", query_width, width);
+    DraftProjection k(w, a + "wk.weight", head_dim, width);
+    DraftProjection v(w, a + "wv.weight", head_dim, width);
+    DraftProjection o(w, a + "wo.weight", width, query_width);
+    Floats input(2 * width), target(width), fused(width), query(query_width), context(query_width);
+    Floats keys(capacity * head_dim), values(capacity * head_dim), output(width);
+    auto emit = [](const float* data, int size) {
+        auto host = trace_values(data, size);
+        for (float x : host)
+            if (!std::isfinite(x)) throw std::runtime_error("nonfinite draft output");
+        if (!std::cout.write(reinterpret_cast<const char*>(host.data()), size * sizeof(float)))
+            throw std::runtime_error("draft trace write failed");
+    };
+    for (const auto& r : rows) {
+        check(cudaMemcpy(target.ptr, r.hidden, sizeof(r.hidden), cudaMemcpyHostToDevice));
+        draft_norm<<<1, 128>>>(table + r.token * width, e, input.data());
+        draft_norm<<<1, 128>>>(target.data(), h, input.data() + width);
+        dynamic_round<<<2, 128>>>(input.data(), nullptr, input.data(), 2 * width / 32);
+        fuse.apply(input.data(), fused.data());
+        draft_norm<<<1, 128>>>(fused.data(), norm, input.data());
+        dynamic_round<<<1, 128>>>(input.data(), nullptr, input.data(), width / 32);
+        // Rewinding invalidates the suffix. Overwrite this row before the inclusive read.
+        auto key_row = keys.data() + r.position * head_dim;
+        auto value_row = values.data() + r.position * head_dim;
+        q.apply(input.data(), query.data());
+        k.apply(input.data(), key_row);
+        v.apply(input.data(), value_row);
+        attend<double><<<query_heads, 128>>>(query.data(), keys.data(), values.data(),
+                                            r.position + 1, context.data());
+        check(cudaGetLastError());
+        emit(fused.data(), width);
+        emit(query.data(), query_width);
+        emit(key_row, head_dim);
+        emit(value_row, head_dim);
+        emit(context.data(), query_width);
+        dynamic_round<<<1, 128>>>(context.data(), nullptr, context.data(), query_width / 32);
+        o.apply(context.data(), output.data());
+        check(cudaGetLastError());
+        emit(output.data(), width);
+    }
+}
+
 struct Shared {
     Weight read, norm, up, down, write, retain;
     std::unique_ptr<Floats> up_scale, down_scale;
@@ -1019,6 +1122,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+    if (mode == "--mtp-attention") {
+        if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention CHECKPOINT");
+        draft_attention(argv[2]);
+        return 0;
+    }
 #ifdef KESTREL_IMAGE_CHAT
     if (mode == "--image-chunks" || mode == "--image-pair") {
         if (argc < 6)

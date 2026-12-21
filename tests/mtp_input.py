@@ -50,7 +50,7 @@ def audit(prefix, binary, root, tmp):
                                for s in (slice(0, 1536), slice(1536, 3072))])
 
     controls = np.zeros(4, dtype=int)
-    outputs = []
+    outputs, samples = [], []
     maximum = 0.
     for tag, pin in PINS.items():
         path = tmp / (tag + '.png')
@@ -74,6 +74,7 @@ def audit(prefix, binary, root, tmp):
             np.testing.assert_array_equal(actual.view('<u4'), device(x).view('<u4'))
             maximum = max(maximum, float(np.max(np.abs(actual - expected))))
             outputs.append(actual)
+            samples.append((token, hidden.astype('<f4'), expected.astype('<f4')))
             for i, pair in enumerate([(rms(current, eps) * we, h * wh), (h * wh, e * we),
                                       (e * wh, h * we), (e * we, rms(before, eps) * wh)]):
                 other = quant @ activation(np.concatenate(pair))
@@ -85,6 +86,7 @@ def audit(prefix, binary, root, tmp):
     print('PASS MTP input positions', len(outputs), 'values', np.size(outputs), 'max_abs', maximum,
           'controls', controls.tolist(), 'first_image_delta', delta,
           'repeat=bitwise draft_forward=not_tested', digest(np.stack(outputs)))
+    return read, samples
 
 
 if __name__ == '__main__':
