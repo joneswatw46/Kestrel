@@ -369,6 +369,69 @@ def switched_pairs(exe):
           'target rows', target_rows, 'draft rows', draft_rows, 'faults', faults)
 
 
+def image_pairs(exe):
+    """EVD-097 has identical winners for both images. Tag nonwinning bytes."""
+    ids = GREEDY[:5]
+    # Physical positions after the 19-row prompt, before the final retry.
+    # At the limit, (0,3) and (1,2) must not append a bonus row.
+    positions = {(0, 3): [19, 20, 21, 22, 20, 20, 21, 20, 21, 22],
+                 (0, 2): [19, 20, 21, 20, 20, 21, 20, 21, 22],
+                 (1, 2): [19, 20, 21, 22, 21, 21, 22]}
+    faults = cases = targets = drafts = 0
+    for a, b, depth in [(0, 0, 3), (0, 1, 2), (1, 0, 2)]:
+        cancel = a != b
+        panel = [len(ids), a, depth, 1, *ids, *WINDOWS[a][:depth]]
+        if cancel:
+            panel.extend([b, *WINDOWS[b][:depth]])
+        mode = '--switch-pairs' if cancel else '--interrupted-pairs'
+        result = subprocess.run([exe, mode], input=' '.join(map(str, panel))+'\n',
+                                text=True, check=True, capture_output=True,
+                                env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
+        log = result.stderr.splitlines()
+
+        def fixture(tag, offset, retry):
+            rows = [struct.pack('<II', i, tag if i >= 14 else 0) for i in range(23)]
+            scores = [struct.pack('<II', token, tag) for token in WINDOWS[offset][:depth]]
+            indices = list(range(19)) + positions[offset, depth]
+            if retry:
+                indices.extend(range(20 + offset, 23))
+            attempts = (3 if offset else 4) + retry
+            if cancel:
+                # The cross-seed host fixture also records the physical IDs.
+                for label, expected in [('writes', [ids[i-19] for i in indices[19:]]),
+                                        ('drafts', list(WINDOWS[offset][:depth]) * attempts)]:
+                    lines = [line.split()[1:] for line in log if line.startswith(label+' ')]
+                    assert len(lines) == 2 and list(map(int, lines[int(retry)])) == expected
+            ref = offset, depth, 20 + offset, rows, scores
+            return ref, b''.join(rows[i] for i in indices), b''.join(scores) * attempts
+
+        for old, new in [(1, 2), (2, 1)]:
+            left, t0, d0 = fixture(old, a, not cancel)
+            right, t1, d1 = fixture(new, b, True)
+            _, stale_t, stale_d = fixture(old, b, True)
+
+            def check(t, d):
+                check_switched(result, ids, io.BytesIO(t0+t), io.BytesIO(d0+d), left, right,
+                               depth=depth, cancel=cancel)
+
+            check(t1, d1)
+            cases += 1
+            targets += (len(t0) + len(t1)) // 8
+            drafts += (len(d0) + len(d1)) // 8
+            for t, d, first in [(stale_t, d1, ('target', 1, 0, 14)),
+                                (t1, stale_d, ('draft', 1, 0, 0))]:
+                try:
+                    check(t, d)
+                except AssertionError as error:
+                    assert error.args == (first,), error
+                    faults += 1
+                else:
+                    raise AssertionError(('accepted old image', a, b, depth, first))
+    assert (cases, targets, drafts, faults) == (6, 354, 124, 12)
+    print('PASS image reset pairs', cases, 'target rows', targets, 'draft rows', drafts,
+          'stale traces located', faults)
+
+
 def offline(exe):
     inputs = [GREEDY, *WINDOWS, [100] * 4, [94] * 4]
     panel = ''.join(' '.join(map(str, row)) + '\n' for row in inputs)
@@ -431,4 +494,5 @@ if __name__ == '__main__':
     eos_costs(sys.argv[1])
     interrupted_pairs(sys.argv[1])
     switched_pairs(sys.argv[1])
+    image_pairs(sys.argv[1])
     offline(sys.argv[1])

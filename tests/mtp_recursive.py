@@ -12,7 +12,7 @@ from PIL import Image
 
 from fp8_weights import scaled
 from mtp_attention import NAMES, WIDTHS, reference
-from mtp_input import audit as inputs, reader
+from mtp_input import PINS, audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
@@ -185,6 +185,40 @@ def swap_images(exe, fp8, root, tmp):
         check_reference(root, [s[0] for s in group], np.stack([s[1] for s in group]),
                         np.stack(windows[tag]), anchors)
     paired_drafts(exe, root, images, single)
+    live_image_reset(exe, root, tmp, windows, anchors, first)
+
+
+def live_image_reset(exe, root, tmp, windows, anchors, first):
+    """Reuse the pinned ordinary targets and independently checked MTP windows."""
+    ids = GREEDY[:5]
+    parts, traces = {}, {}
+    for tag in ('A', 'B'):
+        # inputs() saved two ordinary passes, including reset, for each PNG.
+        parts[tag] = ['text:aab', 'png:' + str(tmp / (tag + '.png'))]
+        rows = np.memmap(tmp / tag, '<f4', 'r').reshape(2, 23, 248*3072+262144)[0]
+        assert digest(rows) == PINS[tag]
+        assert rows[18:, -262144:].argmax(1).tolist() == ids
+        traces[tag] = rows
+    assert next(i for i, (a, b) in enumerate(zip(traces['A'], traces['B']))
+                if a.tobytes() != b.tobytes()) == first == 14
+
+    def reference(tag, offset, depth):
+        scores = windows[tag][anchors.index(18 + offset)]['output'][:depth]
+        assert scores.argmax(1).tolist() == ids[offset+1:offset+1+depth]
+        return offset, depth, 20 + offset, traces[tag], scores
+
+    command = [exe, '--image-policy', str(len(ids)), root]
+    for old, new in [('A', 'B'), ('B', 'A')]:
+        # Change just the image at depth three. At depth two also cancel
+        # directly from rollback, in both orders of the two legal anchors.
+        for a, b, depth in [(0, 0, 3), (0, 1, 2), (1, 0, 2)]:
+            left, right = reference(old, a, depth), reference(new, b, depth)
+            stale = reference(old, b, depth)[-1]
+            assert all(x.tobytes() != y.tobytes() for x, y in zip(stale, right[-1]))
+            switched_run(command, parts[old], parts[new], tmp, ids, left, right,
+                         depth=depth, cancel=a != b)
+            print('PASS live image reset', old, new, 'anchors', a, b, 'depth', depth,
+                  'first', first, 'target and draft bitwise', flush=True)
 
 
 def consecutive(native, seed, fixed, tokens, baseline, windows):
@@ -319,17 +353,22 @@ def interrupted(args, parts, path, ids, start, keep, reference, *, anchor, score
 def switched(command, parts, tmp, ids, references):
     """Reset before the interrupted request can finish, then change its seed."""
     for first, second in permutations(references, 2):
-        offsets = f'at={first[0]},{second[0]}'
-        with tempfile.TemporaryDirectory(dir=tmp) as directory:
-            target = Path(directory) / 'target'
-            draft = Path(directory) / 'draft'
-            env = dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed',
-                       KESTREL_STEP_TRACE=str(target), KESTREL_DRAFT_TRACE=str(draft))
-            result = subprocess.run([*command, offsets, '3', 'live', *parts, 'reset', *parts],
-                                    check=True, text=True, capture_output=True, env=env)
-            with target.open('rb') as rows, draft.open('rb') as scores:
-                check_switched(result, ids, rows, scores, first, second)
-            print('PASS interrupted switch', offsets, 'target and draft bitwise', flush=True)
+        offsets = switched_run(command, parts, parts, tmp, ids, first, second)
+        print('PASS interrupted switch', offsets, 'target and draft bitwise', flush=True)
+
+
+def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, cancel=True):
+    offsets = f'at={first[0]},{second[0]}' if cancel else f'at={first[0]}'
+    with tempfile.TemporaryDirectory(dir=tmp) as directory:
+        target = Path(directory) / 'target'
+        draft = Path(directory) / 'draft'
+        env = dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed',
+                   KESTREL_STEP_TRACE=str(target), KESTREL_DRAFT_TRACE=str(draft))
+        result = subprocess.run([*command, offsets, str(depth), 'live', *left, 'reset', *right],
+                                check=True, text=True, capture_output=True, env=env)
+        with target.open('rb') as rows, draft.open('rb') as scores:
+            check_switched(result, ids, rows, scores, first, second, depth=depth, cancel=cancel)
+    return offsets
 
 
 def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):

@@ -130,39 +130,47 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, ca
         decode_costs(row, live=live)
 
 
-def check_switched(result, ids, target, draft, first, second):
-    """Compare two different live seeds to their respective normal traces.
+def check_switched(result, ids, target, draft, first, second, *, depth=3, cancel=True):
+    """Compare two live requests to their own non-EOS reference traces.
 
-    Request zero ends at the last rollback. Only request one may publish.
+    Different anchors cancel request zero immediately after the last rollback.
+    With the same anchor both images complete and publish identical IDs.
     Each reference row is a byte buffer, from a file mapping or a host fixture.
     """
-    assert result.stdout == ' '.join(map(str, ids)) + '\n', result.stdout
-    assert first[0] != second[0]
+    assert (first[0] != second[0]) == cancel
+    if not cancel:
+        assert first[:2] == second[:2]
+    assert result.stdout == (' '.join(map(str, ids)) + '\n') * (1 if cancel else 2), result.stdout
     stops = []
     for request, (anchor, keep, start, rows, scores) in enumerate((first, second)):
-        assert len(scores) == 3 and 0 <= keep <= 3
-        writes = 4 + (keep if keep < 3 else 0)
+        remaining = len(ids) - anchor - 2  # Last output is never consumed.
+        assert len(scores) == depth <= remaining and 0 <= keep <= depth
+        # Rejected trials replay their accepted prefix. A full hit at
+        # the length limit has no room to consume a bonus token.
+        writes = depth + (keep if keep < depth else 0) + int(keep < remaining)
         stops.append(writes)
         assert len(rows) >= start + writes
         # Prefill and ordinary inputs, discarded trial, interrupted prefixes,
-        # then (only after reset) a full retry and the ordinary continuation.
-        segments = [rows[:start], rows[start:start+3]]
+        # then a full retry and continuation unless this answer is cancelled.
+        retry = not cancel or request == 1
+        segments = [rows[:start], rows[start:start+depth]]
         segments.extend(rows[start:start+n] for n in range(1, writes+1))
-        if request:
+        if retry:
             segments.append(rows[start:])
         for segment, block in enumerate(segments):
             for i, row in enumerate(block):
                 expected = bytes(row)
                 assert target.read(len(expected)) == expected, ('target', request, segment, i)
-        for attempt in range(1 + writes + request):
+        for attempt in range(1 + writes + retry):
             for step, row in enumerate(scores):
                 expected = bytes(row)
                 assert draft.read(len(expected)) == expected, ('draft', request, attempt, step)
     assert not target.read(1), 'extra target bytes'
     assert not draft.read(1), 'extra draft bytes'
     anchor, keep = second[:2]
-    check_interrupted(result.stderr, anchor, 3, keep, stops[1], True,
-                      len(ids) - anchor - keep - 3, cancelled_writes=stops[0])
+    check_interrupted(result.stderr, anchor, depth, keep, stops[1], True,
+                      max(0, len(ids) - anchor - keep - 3),
+                      cancelled_writes=stops[0] if cancel else None)
 
 
 def check_costs(row, rounds, previous_stamp=None):
