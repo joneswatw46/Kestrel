@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T15:50:11+00:00",
-    "checked_revision": 1102,
+    "checked_at": "2026-12-21T15:52:17+00:00",
+    "checked_revision": 1110,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1730,6 +1730,26 @@
       "summary": "兩筆重置 18 程序共 432 ID 全同。162 組送達分界全符，同步後到接收末 ID 的 p95 為 34.625 μs。逐輪關閉、固定、CPU 首 ID 7.311、7.328、7.364 秒，組間 p95 192、994、399 ms。兩筆中位 15.883、19.680、16.467 秒，未達啟用條件。維持一般解碼。",
       "title": "TASK-017 逐輪與整行九對接收端對照，AC-025 全量驗收仍待實測",
       "updated_revision": 990
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1103,
+      "id": "EVD-112",
+      "method": "基底 b243a01。A 1706da6、B d70dc71、C 6ae3c46、D 0d18f3b，F 4bfd6b0。Mac AppleClang C++20，Release PNG+LOAD_BENCH CTest，整合 eec3918 加 ASan/UBSan。",
+      "status": "not_run",
+      "summary": "F 首批 Release 13/13，加入 E 後 sanitizer 13/13。覆蓋 TP1 恆等與錯誤拓撲、預算溢位、拒絕非 SM120、合成索引與單請求 KV。D 另比對 2450 組。未驗 CUDA、同程序全量駐留至首答與冷暖峰值。",
+      "title": "SM120 TP1 首批離線檢查，尚待整模實機",
+      "updated_revision": 1103
+    },
+    {
+      "artifact": "tests/speculative.cpp",
+      "created_revision": 1106,
+      "id": "EVD-113",
+      "method": "E 線 48e4bf3，整合 eec3918。tests/speculative.cpp replay_eos，C++20 Release 與 ASan/UBSan。",
+      "status": "not_run",
+      "summary": "修正前可重現 EOS consumed as a KV row。修正後接受、補正、追加在整行與串流六例，四個輸出只消耗三列，續算 EOS 一次，24 次中斷回復。尚缺 SM120 完整前綴、品質、長序列、容量與效能證據，維持一般解碼。",
+      "title": "Nano EOS 末列離線重現及修復，長答實機仍待驗",
+      "updated_revision": 1106
     }
   ],
   "findings": [],
@@ -12678,6 +12698,88 @@
       "operation": "activity.update",
       "revision": 1102,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T15:52:02+00:00",
+      "changed_ids": [
+        "EVD-112"
+      ],
+      "operation": "evidence.add",
+      "revision": 1103,
+      "summary": "新增 EVD-112 SM120 TP1 首批離線檢查，尚待整模實機"
+    },
+    {
+      "at": "2026-12-21T15:52:02+00:00",
+      "changed_ids": [
+        "EVD-112",
+        "LINK-378",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1104,
+      "summary": "新增 produced_by：TASK-019 → EVD-112"
+    },
+    {
+      "at": "2026-12-21T15:52:02+00:00",
+      "changed_ids": [
+        "AC-027",
+        "EVD-112",
+        "LINK-379"
+      ],
+      "operation": "link.add",
+      "revision": 1105,
+      "summary": "新增 validates：AC-027 → EVD-112"
+    },
+    {
+      "at": "2026-12-21T15:52:02+00:00",
+      "changed_ids": [
+        "EVD-113"
+      ],
+      "operation": "evidence.add",
+      "revision": 1106,
+      "summary": "新增 EVD-113 Nano EOS 末列離線重現及修復，長答實機仍待驗"
+    },
+    {
+      "at": "2026-12-21T15:52:03+00:00",
+      "changed_ids": [
+        "EVD-113",
+        "LINK-380",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1107,
+      "summary": "新增 produced_by：TASK-017 → EVD-113"
+    },
+    {
+      "at": "2026-12-21T15:52:03+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-113",
+        "LINK-381"
+      ],
+      "operation": "link.add",
+      "revision": 1108,
+      "summary": "新增 validates：AC-025 → EVD-113"
+    },
+    {
+      "at": "2026-12-21T15:52:16+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1109,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-21T15:52:17+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1110,
+      "summary": "更新 ACT-021"
     }
   ],
   "links": [
@@ -16073,6 +16175,42 @@
       "to": "REV-010",
       "type": "reviews",
       "updated_revision": 1096
+    },
+    {
+      "created_revision": 1104,
+      "from": "TASK-019",
+      "id": "LINK-378",
+      "label": "",
+      "to": "EVD-112",
+      "type": "produced_by",
+      "updated_revision": 1104
+    },
+    {
+      "created_revision": 1105,
+      "from": "AC-027",
+      "id": "LINK-379",
+      "label": "",
+      "to": "EVD-112",
+      "type": "validates",
+      "updated_revision": 1105
+    },
+    {
+      "created_revision": 1107,
+      "from": "TASK-017",
+      "id": "LINK-380",
+      "label": "",
+      "to": "EVD-113",
+      "type": "produced_by",
+      "updated_revision": 1107
+    },
+    {
+      "created_revision": 1108,
+      "from": "AC-025",
+      "id": "LINK-381",
+      "label": "",
+      "to": "EVD-113",
+      "type": "validates",
+      "updated_revision": 1108
     }
   ],
   "phase": "implementation_validation",
@@ -16312,7 +16450,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1102,
+  "revision": 1110,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -16323,10 +16461,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "running",
-        "summary": "T-37 原題接至 E 線 feat/2746-e，已重現 Nano replay_policy EOS 多一列，驗取消與續算。保持一般解碼，完整 GPU 前綴待管理員統測。",
-        "updated_at": "2026-12-21T15:50:11+00:00",
-        "updated_revision": 1102
+        "state": "waiting",
+        "summary": "E 線 48e4bf3 已納入 eec3918，EVD-113 僅離線。待 RTX5000 管理員統測 EOS、長答、取消與重置，避免 T-37 重工，不更改預設解碼。",
+        "updated_at": "2026-12-21T15:52:16+00:00",
+        "updated_revision": 1109
       },
       {
         "actor": "T-47",
@@ -16335,10 +16473,10 @@
         "node_id": "TASK-019",
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
-        "state": "running",
-        "summary": "SM120 TP1 共用核心首批分線與離線整合，實機由 RTX5000 管理員統測。",
-        "updated_at": "2026-12-21T15:47:10+00:00",
-        "updated_revision": 1101
+        "state": "waiting",
+        "summary": "A–D、F 首批整合 eec3918，EVD-112 已驗離線。管理員尚未接單，待固定版本實機重播。單程序原生全量載入到首答尚未整合，維持 TASK-020、021 前置。",
+        "updated_at": "2026-12-21T15:52:17+00:00",
+        "updated_revision": 1110
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -16869,6 +17007,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T15:50:11+00:00",
+  "updated_at": "2026-12-21T15:52:17+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
