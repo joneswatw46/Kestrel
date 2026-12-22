@@ -1,6 +1,8 @@
 #include "dsa_select.hpp"
+#include "dsa_select.cuh"
 
 #include <array>
+#include <bit>
 #include <limits>
 
 namespace {
@@ -9,6 +11,25 @@ using kestrel::select_dsa_positions;
 
 void check(bool ok) {
     if (!ok) throw std::runtime_error("DSA selection mismatch");
+}
+
+struct SerialBlock {
+    static constexpr unsigned lane = 0, size = 1;
+    void wait() const {}
+    bool any(bool value) const { return value; }
+    unsigned bits(float score) const { return std::bit_cast<std::uint32_t>(score); }
+};
+
+void compare_network(std::span<const float> scores, unsigned visible,
+                     const std::vector<std::uint32_t>& expected) {
+    std::array<std::uint64_t, 2 * kestrel::kDsaTopK> keys;
+    std::vector<std::uint32_t> out(std::min(visible, 2048u), 0xdeadbeefu);
+    const auto initial = out;
+    int accepted = -1;
+    device::dsa_detail::rank(SerialBlock{}, keys.data(), scores.data(), visible,
+                             out.data(), &accepted);
+    check(accepted == (expected.empty() ? 0 : 1));
+    check(out == (expected.empty() ? initial : expected));
 }
 
 template<class Error, class F>
@@ -29,6 +50,11 @@ void boundaries() {
     check(select_dsa_positions(scores, 3) == std::vector<std::uint32_t>{3, 1, 2, 0});
     check(select_dsa_positions(scores, 3, 2) == std::vector<std::uint32_t>{3, 1});
     check(select_dsa_positions(scores, 4, 1) == std::vector<std::uint32_t>{4});
+    compare_network(scores, 1, {0});
+    compare_network(scores, 4, {3, 1, 2, 0});
+    const std::array extremes{limits::lowest(), -limits::denorm_min(), -0.f, 0.f,
+                              limits::denorm_min(), limits::max()};
+    compare_network(extremes, 6, {5, 4, 2, 3, 1, 0});
     rejects<std::out_of_range>([] { select_dsa_positions({}, 0); });
     rejects<std::out_of_range>([&] { select_dsa_positions(scores, scores.size()); });
     rejects<std::out_of_range>([&] {
@@ -39,6 +65,7 @@ void boundaries() {
     for (float bad : {limits::quiet_NaN(), limits::infinity(), -limits::infinity()}) {
         scores.back() = bad;
         rejects<std::invalid_argument>([&] { select_dsa_positions(scores, 5, 1); });
+        compare_network(scores, 6, {});
     }
     std::vector<float> long_scores(262145);
     rejects<std::out_of_range>([&] { select_dsa_positions(long_scores, 0); });
@@ -46,8 +73,10 @@ void boundaries() {
     const auto ties = select_dsa_positions(long_scores, 262143);
     check(ties.size() == 2048);
     for (std::size_t i = 0; i < ties.size(); ++i) check(ties[i] == i);
+    compare_network(long_scores, 262144, ties);
     long_scores.back() = -limits::infinity();
     rejects<std::invalid_argument>([&] { select_dsa_positions(long_scores, 262143); });
+    compare_network(long_scores, 262144, {});
 }
 
 void compare_history(std::uint32_t length) {
@@ -70,6 +99,7 @@ void compare_history(std::uint32_t length) {
                      [&](auto a, auto b) { return scores[a] > scores[b]; });
     expected.resize(std::min(length, 2048u));
     check(ranked == expected);
+    compare_network(scores, length, expected);
     check(select_dsa_positions(scores, length / 2, 2) ==
           std::vector<std::uint32_t>{length / 2, 0});
 }
@@ -78,6 +108,7 @@ void compare_history(std::uint32_t length) {
 
 int main() {
     boundaries();
-    for (auto n : {15u, 16u, 17u, 2047u, 2048u, 2049u, 8192u, 32768u, 131072u, 262144u})
+    for (auto n : {15u, 16u, 17u, 2047u, 2048u, 2049u, 4095u, 4096u, 4097u,
+                   8192u, 32768u, 131072u, 262144u})
         compare_history(n);
 }
