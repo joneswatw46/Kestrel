@@ -166,6 +166,19 @@ def check_draft_switch(actual, first, second):
 def score_test():
     actual = np.zeros((390, 4), dtype='<f4')
     ref = np.zeros_like(actual, dtype='<f8')
+    # Broadcasting a single row or column of zeros would otherwise pass
+    # both the tolerance and the top-token comparison.
+    for got, expected in ((actual[:1], ref), (actual[:, :1], ref),
+                          (actual, ref[:1]), (actual, ref[:, :1])):
+        for check, args, label in (
+                (first_score_error, (None, got, expected, 4096), ('draft score shape', 4096)),
+                (check_draft_top1, (got, expected), ('draft top1 shape',))):
+            try:
+                check(*args)
+            except AssertionError as error:
+                assert error.args[0] == (*label, got.shape, expected.shape)
+            else:
+                raise AssertionError(('accepted broadcast', label, got.shape, expected.shape))
     actual[0, 0] = 1e-4
     assert first_score_error(None, actual, ref, 0) is None
     # A later vocabulary block contains the earlier history error.
