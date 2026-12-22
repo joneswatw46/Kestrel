@@ -455,6 +455,19 @@ def self_test():
     a, b = 13421773 / 2**27, 13421774 / 2**27
     if precise['paired_speedup_shared_tree_ms_over_warp_ms'][0] != a / b:
         raise AssertionError(precise)
+    # Put the same one-ulp delay on the second launch of AB and BA.
+    # Both reductions then spend exactly the same total time, but two
+    # pairs genuinely differ and the local order effect must survive.
+    neighbor = tied.copy()
+    for i, source in enumerate((fractional, adjacent, fractional, adjacent), 2):
+        neighbor[i] = neighbor[i].split('event_ms=')[0] + 'event_ms=' + source.split('event_ms=')[1]
+    observed = report('\n'.join(neighbor + [PASS]))
+    close = observed['full']
+    if (close[wins] != {'shared_tree': 1, 'warp': 1, 'tie': 8} or
+            close[aggregate_key] != 1 or close[diagnostic]['by_block'] != [1.] * 5 or
+            close[order_key]['by_block'] != [a / b, 1., 1., 1., 1.] or
+            observed['dense'] != equal['dense']):
+        raise AssertionError(observed)
     for name, elapsed, remaining in [('shared_tree', a, 54), ('warp', b, 14)]:
         sample_data = precise[name]
         if (sample_data['event_ms_by_pair'][0] != elapsed or
