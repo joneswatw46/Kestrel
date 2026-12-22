@@ -212,6 +212,46 @@ class ReportTests(unittest.TestCase):
 
         self.assertEqual(ROWS, original_rows)
 
+    def test_offsetting_cache_errors(self):
+        mode_col = HEADER.index("mode")
+        stage_col = HEADER.index("stage")
+        cache_col = HEADER.index("cache_read")
+        original_summary = summarize(self.write(ROWS))
+
+        for mode in ("B", "C"):
+            for reverse in (False, True):
+                rows = [row[:] for row in (reversed(ROWS) if reverse else ROWS)]
+                cold = next(row for row in rows if row[mode_col] == mode and row[stage_col] == "cold")
+                warm = next(row for row in rows if row[mode_col] == mode and row[stage_col] == "warm")
+                cold_value = cold[cache_col]
+                warm_value = warm[cache_col]
+
+                cold[cache_col] = str(int(cold_value) + 1)
+                warm[cache_col] = str(int(warm_value) - 1)
+                path = self.write(rows)
+                with self.assertRaises(ValueError) as caught:
+                    summarize(path)
+                error = str(caught.exception)
+                self.assertIn(f"mode={mode} stage=cold cache_read=", error)
+                result = self.cli(path)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr.strip(), error)
+
+                cold[cache_col] = cold_value
+                path = self.write(rows)
+                with self.assertRaises(ValueError) as caught:
+                    summarize(path)
+                error = str(caught.exception)
+                self.assertIn(f"mode={mode} stage=warm cache_read=", error)
+                result = self.cli(path)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr.strip(), error)
+
+                warm[cache_col] = warm_value
+                self.assertEqual(summarize(self.write(rows)), original_summary)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
