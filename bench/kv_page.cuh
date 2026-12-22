@@ -8,20 +8,24 @@
 
 namespace device {
 namespace kv_detail {
+template<class T>
 struct Plane {
-    const float* input;
+    const T* input;
     std::uint8_t* codes;
     float* scale;
 };
 
 // One block owns a complete row. Inactive DSA lanes still vote at each barrier.
-static __global__ void encode_row(Plane k, Plane v, Plane dsa, int* accepted) {
+template<int N, class T>
+static __global__ void encode_row(Plane<T> k, Plane<T> v, Plane<T> dsa, int* accepted) {
+    static_assert(N == 2 || N == 3);
     const unsigned i = threadIdx.x;
-    const Plane planes[3] = {k, v, dsa};
-    const float values[3] = {k.input[i], v.input[i], i < 128 ? dsa.input[i] : 0.f};
-    __shared__ float peaks[3][256];
+    const Plane<T> planes[3] = {k, v, dsa};
+    float values[N];
+    __shared__ float peaks[N][256];
     bool failed = false;
-    for (int p = 0; p < 3; ++p) {
+    for (int p = 0; p < N; ++p) {
+        values[p] = p == 2 && i >= 128 ? 0.f : float(planes[p].input[i]);
         failed |= !isfinite(values[p]);
         peaks[p][i] = fabsf(values[p]);
     }
@@ -31,14 +35,14 @@ static __global__ void encode_row(Plane k, Plane v, Plane dsa, int* accepted) {
     }
     for (unsigned stride = 128; stride; stride /= 2) {
         if (i < stride) {
-            for (int p = 0; p < 3; ++p)
+            for (int p = 0; p < N; ++p)
                 peaks[p][i] = fmaxf(peaks[p][i], peaks[p][i + stride]);
         }
         __syncthreads();
     }
 
-    float scales[3], normalized[3];
-    for (int p = 0; p < 3; ++p) {
+    float scales[N], normalized[N];
+    for (int p = 0; p < N; ++p) {
         const float peak = peaks[p][0];
         const float scale = peak == 0 ? 1.f : __fdiv_rn(peak, 448.f);
         scales[p] = scale;
@@ -51,12 +55,31 @@ static __global__ void encode_row(Plane k, Plane v, Plane dsa, int* accepted) {
         if (i == 0) *accepted = 0;
         return;
     }
-    for (int p = 0; p < 3; ++p) {
+    for (int p = 0; p < N; ++p) {
         if (p < 2 || i < 128)
             planes[p].codes[i] = __nv_cvt_float_to_fp8(normalized[p], __NV_SATFINITE, __NV_E4M3);
         if (i == 0) *planes[p].scale = scales[p];
     }
     if (i == 0) *accepted = 1;
+}
+
+template<int N, class T>
+inline void store(std::span<std::uint8_t> page, std::size_t page_no,
+                  std::size_t layer, std::size_t token, std::size_t length,
+                  const T* k, const T* v, const T* dsa, int* accepted, cudaStream_t stream) {
+    static_assert(kestrel::kVecBytes == std::array<std::size_t, 6>{256, 256, 128, 4, 4, 4});
+    if (page.size() != kestrel::kPageBytes || !page.data() ||
+        reinterpret_cast<std::uintptr_t>(page.data()) % kestrel::kAlign ||
+        !k || !v || (N == 3 && !dsa) || !accepted)
+        throw std::invalid_argument("invalid GPU KV storage");
+    const auto loc = kestrel::locate(layer, token, length);
+    if (loc.page != page_no) throw std::invalid_argument("wrong GPU KV page");
+    auto plane = [&](int p, const T* input) {
+        return Plane<T>{input, page.data() + loc.offsets[p],
+                        reinterpret_cast<float*>(page.data() + loc.offsets[p + 3])};
+    };
+    encode_row<N, T><<<1, 256, 0, stream>>>(plane(0, k), plane(1, v), plane(2, dsa), accepted);
+    check(cudaGetLastError());
 }
 } // namespace kv_detail
 
@@ -66,18 +89,16 @@ inline void store_kv_row(std::span<std::uint8_t> page, std::size_t page_no,
                          std::size_t layer, std::size_t token, std::size_t length,
                          const float* k, const float* v, const float* dsa,
                          int* accepted, cudaStream_t stream = nullptr) {
-    static_assert(kestrel::kVecBytes == std::array<std::size_t, 6>{256, 256, 128, 4, 4, 4});
-    if (page.size() != kestrel::kPageBytes || !page.data() ||
-        reinterpret_cast<std::uintptr_t>(page.data()) % kestrel::kAlign ||
-        !k || !v || !dsa || !accepted)
-        throw std::invalid_argument("invalid GPU KV storage");
-    const auto loc = kestrel::locate(layer, token, length);
-    if (loc.page != page_no) throw std::invalid_argument("wrong GPU KV page");
-    auto plane = [&](int p, const float* input) {
-        return kv_detail::Plane{input, page.data() + loc.offsets[p],
-                                reinterpret_cast<float*>(page.data() + loc.offsets[p + 3])};
-    };
-    kv_detail::encode_row<<<1, 256, 0, stream>>>(plane(0, k), plane(1, v), plane(2, dsa), accepted);
-    check(cudaGetLastError());
+    kv_detail::store<3>(page, page_no, layer, token, length, k, v, dsa, accepted, stream);
+}
+
+// The dense reference never selects with DSA. Leave index bytes and scales
+// untouched. Such a prefix must be rebuilt before switching to sparse attention.
+inline void store_short_kv(std::span<std::uint8_t> page, std::size_t page_no,
+                           std::size_t layer, std::size_t token, std::size_t length,
+                           const double* k, const double* v,
+                           int* accepted, cudaStream_t stream = nullptr) {
+    if (length > 2048) throw std::out_of_range("short KV exceeds dense prefix");
+    kv_detail::store<2, double>(page, page_no, layer, token, length, k, v, nullptr, accepted, stream);
 }
 } // namespace device
