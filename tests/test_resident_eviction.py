@@ -269,6 +269,37 @@ class Eviction(unittest.TestCase):
                                        check_reset, rows, 0, output, damaged, (0, 262143))
             check_reset(rows, 0, output, log, (0, 262143))
 
+    def test_cli_retrieval_record_before_output(self):
+        # Both records predict red. A valid digest for the wrong record
+        # must be caught before a missing or partial prediction is parsed.
+        prompt, red = retrieval_prompt(8190, 0, 0)
+        self.assertEqual(red, retrieval_prompt(8190, 1, 1)[1])
+        cli = Path(__file__).resolve().with_name('resident_eviction.py')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'prompt').write_bytes(prompt)
+
+            def audit(code, slot, variant):
+                return subprocess.run(
+                    [sys.executable, '-B', cli, '8191', str(code), 'out', 'log',
+                     '--prompt', 'prompt', '--prompt-sha256', hashlib.sha256(prompt).hexdigest(),
+                     '--retrieval', str(slot), str(variant)], cwd=root, capture_output=True)
+
+            for code, raw in ((137, None), (0, None), (0, b''), (0, b'6309'), (0, b'6309 1\n')):
+                with self.subTest(code=code, raw=raw):
+                    if raw is not None:
+                        (root / 'out').write_bytes(raw)
+                    result = audit(code, 1, 1)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b'')
+                    self.assertIn(b'retrieval prompt does not match', result.stderr)
+            self.assertIn(b'resident exit 137', audit(137, 0, 0).stderr)
+            log = self.capture(8191, 512, 42731520, 112486564, 268402688)
+            (root / 'log').write_bytes(log.replace(b'token=0 ', b'token=6309 '))
+            result = audit(0, 0, 0)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'PASS retrieval slot=0 variant=0 first=6309', result.stdout)
+
     def test_cli_does_not_replace_failed_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
