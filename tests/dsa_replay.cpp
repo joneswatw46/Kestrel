@@ -896,6 +896,12 @@ void replay_layer_evictions() {
                 const auto token = i + (count == capacity && i >= losers[layer]);
                 if (ids[i] != token || rows.at(i).page != table.at(token / kPageTokens))
                     throw std::runtime_error("wrong causal selection after layer retry");
+                // load_row recomputes its own offsets. Check the actual
+                // addresses supplied by dsa_rows before decoding the data.
+                const auto lane = layer * kPageTokens + token % kPageTokens;
+                for (std::size_t part = 0; part < kPartOffsets.size(); ++part)
+                    if (rows[i].offsets[part] != kPartOffsets[part] + lane * kVecBytes[part])
+                        throw std::runtime_error("selected FP8 plane pointed to a different lane");
                 const auto row = load_row(page(rows[i].page), token / kPageTokens,
                                           layer, token, count);
                 const auto expected = marker(token * kLayers + layer);
@@ -909,6 +915,15 @@ void replay_layer_evictions() {
     abort = true;
     if (slot.append(key, kDsaTopK, 1, capacity, write))
         throw std::runtime_error("aborted layer eviction accepted");
+    // Inspect the backing page directly, outside the published reader.
+    // An earlier rejection would otherwise leave a vacuous retry test.
+    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+        const auto staged = load_row(page(table.back()), kDsaTopK / kPageTokens,
+                                     layer, kDsaTopK, capacity);
+        const auto dirty = marker((kDsaTopK + capacity) * kLayers + layer);
+        if (staged.k != dirty.k || staged.v != dirty.v || staged.dsa != dirty.dsa)
+            throw std::runtime_error("aborted decode did not stage all FP8 layers");
+    }
     verify(kDsaTopK);
     abort = false;
     if (!slot.append(key, kDsaTopK, 1, capacity, write))
