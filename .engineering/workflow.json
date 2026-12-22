@@ -332,6 +332,24 @@
       "status": "ready",
       "title": "單路自用替代驗收",
       "updated_revision": 1504
+    },
+    {
+      "created_revision": 1536,
+      "id": "AC-038",
+      "oracle": "C++ 主機重播 E4M3 有限值、最近偶數、零值尺度與異常拒絕。八層 K/V、DSA 與三組尺度分區不得重疊，驗 16 位置頁界、2048 前後、262144 上限與錯誤索引。",
+      "required": true,
+      "status": "ready",
+      "title": "離線驗證 Nano FP8 KV 頁面與逐向量量化",
+      "updated_revision": 1543
+    },
+    {
+      "created_revision": 1546,
+      "id": "AC-039",
+      "oracle": "以固定事件重組非串流及 SSE 的內容、工具索引、ID、名稱、分段參數和結束原因。涵蓋跳脫、多位元文字、取消、重複終止拒絕與下一次隔離。",
+      "required": true,
+      "status": "ready",
+      "title": "離線驗證單路文字與工具回應格式",
+      "updated_revision": 1553
     }
   ],
   "completion": {
@@ -417,6 +435,16 @@
         "message": "Task 尚未 verified"
       },
       {
+        "code": "task",
+        "id": "TASK-030",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-031",
+        "message": "Task 尚未 verified"
+      },
+      {
         "code": "acceptance",
         "id": "AC-018",
         "message": "最新 Evidence 為 not_run"
@@ -495,10 +523,20 @@
         "code": "acceptance",
         "id": "AC-037",
         "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-038",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-039",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T03:16:37+00:00",
-    "checked_revision": 1532,
+    "checked_at": "2026-12-22T03:26:52+00:00",
+    "checked_revision": 1573,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -645,6 +683,19 @@
       "tradeoffs": "FP16／BF16 KV 只作對照與明確備援，FP32／FP64 KV 離線保留，不動高精度累加。FP4 KV 延後，不做通用多租戶。先單路日用，再驗六路及全部既有格式。",
       "updated_revision": 1530,
       "verification": "AC-035 單路真實長文、位元布局與高精度對照。036 驗串流與功能，037 驗 Basalt 替代。AC-028 多槽隔離、AC-019 六路硬門檻、AC-030 同版重播所有舊新項。"
+    },
+    {
+      "created_revision": 1557,
+      "id": "DES-012",
+      "impact": "src 的獨立標頭與 tests、CMake。030 及 031 不改動在測 CUDA 路徑。",
+      "reuse": "沿用 DES-011，TASK-016 單路序列與結束語意、現有 C++20 及 CTest。",
+      "risks": "越界、無效尺度、狀態串線、JSON 換行注入。先檢查後寫，非法序列拒絕，逐請求隔離。",
+      "solution": "FP8 頁共 16 個位置，以層及位置索引 K、V、DSA 向量和對應 FP32 尺度共六區，逐區 256 B 對齊。先驗輸入再寫值。API 從單一請求的文字或工具增量產出 JSON 或 SSE，終止一次，取消不發布尾幀。",
+      "status": "converged",
+      "title": "主機端分頁編碼和請求內串流狀態",
+      "tradeoffs": "先用 CPU 固定樣本重播，實際生成、HTTP、256K 精度和效能保留給原本任務。",
+      "updated_revision": 1565,
+      "verification": "AC-038、039，Release 與 sanitizer 測試。保留 AC-035、036。"
     }
   ],
   "evidence": [
@@ -17754,6 +17805,408 @@
       "operation": "activity.update",
       "revision": 1532,
       "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T03:18:57+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1533,
+      "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T03:26:23+00:00",
+      "changed_ids": [
+        "SPEC-011"
+      ],
+      "operation": "spec.add",
+      "revision": 1534,
+      "summary": "新增 SPEC-011 SM120 整合前平行驗證 FP8 分頁與串流輸出"
+    },
+    {
+      "at": "2026-12-22T03:26:24+00:00",
+      "changed_ids": [
+        "REQ-019"
+      ],
+      "operation": "requirement.add",
+      "revision": 1535,
+      "summary": "新增 REQ-019 離線驗證 Nano FP8 KV 頁面與逐向量量化"
+    },
+    {
+      "at": "2026-12-22T03:26:24+00:00",
+      "changed_ids": [
+        "AC-038"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1536,
+      "summary": "新增 AC-038 離線驗證 Nano FP8 KV 頁面與逐向量量化"
+    },
+    {
+      "at": "2026-12-22T03:26:24+00:00",
+      "changed_ids": [
+        "TASK-030"
+      ],
+      "operation": "task.add",
+      "revision": 1537,
+      "summary": "新增 TASK-030 離線驗證 Nano FP8 KV 頁面與逐向量量化"
+    },
+    {
+      "at": "2026-12-22T03:26:25+00:00",
+      "changed_ids": [
+        "LINK-543",
+        "REQ-019",
+        "SPEC-011"
+      ],
+      "operation": "link.add",
+      "revision": 1538,
+      "summary": "新增 contains：SPEC-011 → REQ-019"
+    },
+    {
+      "at": "2026-12-22T03:26:25+00:00",
+      "changed_ids": [
+        "AC-038",
+        "LINK-544",
+        "REQ-019"
+      ],
+      "operation": "link.add",
+      "revision": 1539,
+      "summary": "新增 contains：REQ-019 → AC-038"
+    },
+    {
+      "at": "2026-12-22T03:26:25+00:00",
+      "changed_ids": [
+        "AC-038",
+        "LINK-545",
+        "TASK-030"
+      ],
+      "operation": "link.add",
+      "revision": 1540,
+      "summary": "新增 implements：AC-038 → TASK-030"
+    },
+    {
+      "at": "2026-12-22T03:26:26+00:00",
+      "changed_ids": [
+        "LINK-546",
+        "TASK-016",
+        "TASK-030"
+      ],
+      "operation": "link.add",
+      "revision": 1541,
+      "summary": "新增 depends_on：TASK-016 → TASK-030"
+    },
+    {
+      "at": "2026-12-22T03:26:26+00:00",
+      "changed_ids": [
+        "LINK-547",
+        "TASK-027",
+        "TASK-030"
+      ],
+      "operation": "link.add",
+      "revision": 1542,
+      "summary": "新增 depends_on：TASK-030 → TASK-027"
+    },
+    {
+      "at": "2026-12-22T03:26:27+00:00",
+      "changed_ids": [
+        "AC-038"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1543,
+      "summary": "AC-038：draft → ready"
+    },
+    {
+      "at": "2026-12-22T03:26:27+00:00",
+      "changed_ids": [
+        "REQ-019"
+      ],
+      "operation": "requirement.status",
+      "revision": 1544,
+      "summary": "REQ-019：draft → converged"
+    },
+    {
+      "at": "2026-12-22T03:26:27+00:00",
+      "changed_ids": [
+        "REQ-020"
+      ],
+      "operation": "requirement.add",
+      "revision": 1545,
+      "summary": "新增 REQ-020 離線驗證單路文字與工具回應格式"
+    },
+    {
+      "at": "2026-12-22T03:26:28+00:00",
+      "changed_ids": [
+        "AC-039"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1546,
+      "summary": "新增 AC-039 離線驗證單路文字與工具回應格式"
+    },
+    {
+      "at": "2026-12-22T03:26:28+00:00",
+      "changed_ids": [
+        "TASK-031"
+      ],
+      "operation": "task.add",
+      "revision": 1547,
+      "summary": "新增 TASK-031 離線驗證單路文字與工具回應格式"
+    },
+    {
+      "at": "2026-12-22T03:26:28+00:00",
+      "changed_ids": [
+        "LINK-548",
+        "REQ-020",
+        "SPEC-011"
+      ],
+      "operation": "link.add",
+      "revision": 1548,
+      "summary": "新增 contains：SPEC-011 → REQ-020"
+    },
+    {
+      "at": "2026-12-22T03:26:29+00:00",
+      "changed_ids": [
+        "AC-039",
+        "LINK-549",
+        "REQ-020"
+      ],
+      "operation": "link.add",
+      "revision": 1549,
+      "summary": "新增 contains：REQ-020 → AC-039"
+    },
+    {
+      "at": "2026-12-22T03:26:29+00:00",
+      "changed_ids": [
+        "AC-039",
+        "LINK-550",
+        "TASK-031"
+      ],
+      "operation": "link.add",
+      "revision": 1550,
+      "summary": "新增 implements：AC-039 → TASK-031"
+    },
+    {
+      "at": "2026-12-22T03:26:30+00:00",
+      "changed_ids": [
+        "LINK-551",
+        "TASK-016",
+        "TASK-031"
+      ],
+      "operation": "link.add",
+      "revision": 1551,
+      "summary": "新增 depends_on：TASK-016 → TASK-031"
+    },
+    {
+      "at": "2026-12-22T03:26:30+00:00",
+      "changed_ids": [
+        "LINK-552",
+        "TASK-028",
+        "TASK-031"
+      ],
+      "operation": "link.add",
+      "revision": 1552,
+      "summary": "新增 depends_on：TASK-031 → TASK-028"
+    },
+    {
+      "at": "2026-12-22T03:26:30+00:00",
+      "changed_ids": [
+        "AC-039"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1553,
+      "summary": "AC-039：draft → ready"
+    },
+    {
+      "at": "2026-12-22T03:26:31+00:00",
+      "changed_ids": [
+        "REQ-020"
+      ],
+      "operation": "requirement.status",
+      "revision": 1554,
+      "summary": "REQ-020：draft → converged"
+    },
+    {
+      "at": "2026-12-22T03:26:31+00:00",
+      "changed_ids": [
+        "SPEC-011"
+      ],
+      "operation": "spec.status",
+      "revision": 1555,
+      "summary": "SPEC-011：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T03:26:31+00:00",
+      "changed_ids": [
+        "SPEC-011"
+      ],
+      "operation": "spec.status",
+      "revision": 1556,
+      "summary": "SPEC-011：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T03:26:32+00:00",
+      "changed_ids": [
+        "DES-012"
+      ],
+      "operation": "design.add",
+      "revision": 1557,
+      "summary": "新增 DES-012 主機端分頁編碼和請求內串流狀態"
+    },
+    {
+      "at": "2026-12-22T03:26:32+00:00",
+      "changed_ids": [
+        "DES-012",
+        "LINK-553",
+        "SPEC-011"
+      ],
+      "operation": "link.add",
+      "revision": 1558,
+      "summary": "新增 designed_by：SPEC-011 → DES-012"
+    },
+    {
+      "at": "2026-12-22T03:26:33+00:00",
+      "changed_ids": [
+        "DES-012",
+        "LINK-554",
+        "TASK-030"
+      ],
+      "operation": "link.add",
+      "revision": 1559,
+      "summary": "新增 implements：DES-012 → TASK-030"
+    },
+    {
+      "at": "2026-12-22T03:26:33+00:00",
+      "changed_ids": [
+        "DES-012",
+        "LINK-555",
+        "TASK-031"
+      ],
+      "operation": "link.add",
+      "revision": 1560,
+      "summary": "新增 implements：DES-012 → TASK-031"
+    },
+    {
+      "at": "2026-12-22T03:26:33+00:00",
+      "changed_ids": [
+        "DES-012"
+      ],
+      "operation": "design.status",
+      "revision": 1561,
+      "summary": "DES-012：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T03:26:47+00:00",
+      "changed_ids": [
+        "REV-012"
+      ],
+      "operation": "review.add",
+      "revision": 1562,
+      "summary": "新增 REV-012 獨立開發與整合邊界審查"
+    },
+    {
+      "at": "2026-12-22T03:26:48+00:00",
+      "changed_ids": [
+        "DES-012",
+        "LINK-556",
+        "REV-012"
+      ],
+      "operation": "link.add",
+      "revision": 1563,
+      "summary": "新增 reviews：DES-012 → REV-012"
+    },
+    {
+      "at": "2026-12-22T03:26:48+00:00",
+      "changed_ids": [
+        "REV-012"
+      ],
+      "operation": "review.status",
+      "revision": 1564,
+      "summary": "REV-012：changes_required → converged"
+    },
+    {
+      "at": "2026-12-22T03:26:48+00:00",
+      "changed_ids": [
+        "DES-012"
+      ],
+      "operation": "design.status",
+      "revision": 1565,
+      "summary": "DES-012：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T03:26:49+00:00",
+      "changed_ids": [
+        "TASK-030"
+      ],
+      "operation": "task.status",
+      "revision": 1566,
+      "summary": "TASK-030：planned → ready"
+    },
+    {
+      "at": "2026-12-22T03:26:49+00:00",
+      "changed_ids": [
+        "TASK-030"
+      ],
+      "operation": "task.status",
+      "revision": 1567,
+      "summary": "TASK-030：ready → in_progress"
+    },
+    {
+      "at": "2026-12-22T03:26:50+00:00",
+      "changed_ids": [
+        "ACT-023",
+        "TASK-030"
+      ],
+      "operation": "activity.start",
+      "revision": 1568,
+      "summary": "啟動 ACT-023：TASK-030 implementation"
+    },
+    {
+      "at": "2026-12-22T03:26:50+00:00",
+      "changed_ids": [
+        "TASK-031"
+      ],
+      "operation": "task.status",
+      "revision": 1569,
+      "summary": "TASK-031：planned → ready"
+    },
+    {
+      "at": "2026-12-22T03:26:50+00:00",
+      "changed_ids": [
+        "TASK-031"
+      ],
+      "operation": "task.status",
+      "revision": 1570,
+      "summary": "TASK-031：ready → in_progress"
+    },
+    {
+      "at": "2026-12-22T03:26:51+00:00",
+      "changed_ids": [
+        "ACT-024",
+        "TASK-031"
+      ],
+      "operation": "activity.start",
+      "revision": 1571,
+      "summary": "啟動 ACT-024：TASK-031 implementation"
+    },
+    {
+      "at": "2026-12-22T03:26:51+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1572,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T03:26:52+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1573,
+      "summary": "更新 ACT-021"
     }
   ],
   "links": [
@@ -22634,6 +23087,132 @@
       "to": "REV-011",
       "type": "reviews",
       "updated_revision": 1528
+    },
+    {
+      "created_revision": 1538,
+      "from": "SPEC-011",
+      "id": "LINK-543",
+      "label": "",
+      "to": "REQ-019",
+      "type": "contains",
+      "updated_revision": 1538
+    },
+    {
+      "created_revision": 1539,
+      "from": "REQ-019",
+      "id": "LINK-544",
+      "label": "",
+      "to": "AC-038",
+      "type": "contains",
+      "updated_revision": 1539
+    },
+    {
+      "created_revision": 1540,
+      "from": "AC-038",
+      "id": "LINK-545",
+      "label": "",
+      "to": "TASK-030",
+      "type": "implements",
+      "updated_revision": 1540
+    },
+    {
+      "created_revision": 1541,
+      "from": "TASK-016",
+      "id": "LINK-546",
+      "label": "",
+      "to": "TASK-030",
+      "type": "depends_on",
+      "updated_revision": 1541
+    },
+    {
+      "created_revision": 1542,
+      "from": "TASK-030",
+      "id": "LINK-547",
+      "label": "",
+      "to": "TASK-027",
+      "type": "depends_on",
+      "updated_revision": 1542
+    },
+    {
+      "created_revision": 1548,
+      "from": "SPEC-011",
+      "id": "LINK-548",
+      "label": "",
+      "to": "REQ-020",
+      "type": "contains",
+      "updated_revision": 1548
+    },
+    {
+      "created_revision": 1549,
+      "from": "REQ-020",
+      "id": "LINK-549",
+      "label": "",
+      "to": "AC-039",
+      "type": "contains",
+      "updated_revision": 1549
+    },
+    {
+      "created_revision": 1550,
+      "from": "AC-039",
+      "id": "LINK-550",
+      "label": "",
+      "to": "TASK-031",
+      "type": "implements",
+      "updated_revision": 1550
+    },
+    {
+      "created_revision": 1551,
+      "from": "TASK-016",
+      "id": "LINK-551",
+      "label": "",
+      "to": "TASK-031",
+      "type": "depends_on",
+      "updated_revision": 1551
+    },
+    {
+      "created_revision": 1552,
+      "from": "TASK-031",
+      "id": "LINK-552",
+      "label": "",
+      "to": "TASK-028",
+      "type": "depends_on",
+      "updated_revision": 1552
+    },
+    {
+      "created_revision": 1558,
+      "from": "SPEC-011",
+      "id": "LINK-553",
+      "label": "",
+      "to": "DES-012",
+      "type": "designed_by",
+      "updated_revision": 1558
+    },
+    {
+      "created_revision": 1559,
+      "from": "DES-012",
+      "id": "LINK-554",
+      "label": "",
+      "to": "TASK-030",
+      "type": "implements",
+      "updated_revision": 1559
+    },
+    {
+      "created_revision": 1560,
+      "from": "DES-012",
+      "id": "LINK-555",
+      "label": "",
+      "to": "TASK-031",
+      "type": "implements",
+      "updated_revision": 1560
+    },
+    {
+      "created_revision": 1563,
+      "from": "DES-012",
+      "id": "LINK-556",
+      "label": "",
+      "to": "REV-012",
+      "type": "reviews",
+      "updated_revision": 1563
     }
   ],
   "phase": "implementation_validation",
@@ -22796,6 +23375,24 @@
       "summary": "對照自製 Basalt 配方，分開判定自用里程碑與完整單卡放行。",
       "title": "自用版以實際工作負載驗證替代能力",
       "updated_revision": 1507
+    },
+    {
+      "created_revision": 1535,
+      "id": "REQ-019",
+      "required": true,
+      "status": "converged",
+      "summary": "C++ 主機重播 E4M3 有限值、最近偶數、零值尺度與異常拒絕。八層 K/V、DSA 與三組尺度分區不得重疊，驗 16 位置頁界、2048 前後、262144 上限與錯誤索引。",
+      "title": "離線驗證 Nano FP8 KV 頁面與逐向量量化",
+      "updated_revision": 1544
+    },
+    {
+      "created_revision": 1545,
+      "id": "REQ-020",
+      "required": true,
+      "status": "converged",
+      "summary": "以固定事件重組非串流及 SSE 的內容、工具索引、ID、名稱、分段參數和結束原因。涵蓋跳脫、多位元文字、取消、重複終止拒絕與下一次隔離。",
+      "title": "離線驗證單路文字與工具回應格式",
+      "updated_revision": 1554
     }
   ],
   "reviews": [
@@ -22908,9 +23505,19 @@
       "summary": "確認 8 個單 KV 頭 attention、32 Delta、8 組索引鍵與 MTP 分算。已修正純 KV 漏算尺度、索引、對齊與工作區，現有 2048 上限須另驗。核對 API 與長文可並行，單路不阻塞於六路，022 仍涵蓋全部原前置與新增 029。保留精度、工具、重置、未通過紀錄及 DGX 順序。無待解設計阻塞，未將假設視為實測。",
       "title": "FP8 KV 與單卡雙里程碑收斂",
       "updated_revision": 1529
+    },
+    {
+      "basis_revision": 1561,
+      "created_revision": 1562,
+      "id": "REV-012",
+      "reviewer": "T-47 技術自審",
+      "status": "converged",
+      "summary": "核對 TASK-016 已驗及兩條純 CPU 工作無需 019。030 位移與量化分工分檔，031 無全域狀態。拒絕用權重尺度冒充 KV 尺度、或用 SSE 樣本代替生成。保留 019→027、028 及 029→022 收斂鏈。無必修缺口。",
+      "title": "獨立開發與整合邊界審查",
+      "updated_revision": 1564
     }
   ],
-  "revision": 1532,
+  "revision": 1573,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -22922,9 +23529,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-47 承接 TASK-017。T-37 歸檔，434683f、收據 3599539b 25/25，T-48 三次 test_exit=1。EVD-114 與完整數值復原門檻列入 docs/sm120.md，保護解除前不送測。",
-        "updated_at": "2026-12-22T02:29:06+00:00",
-        "updated_revision": 1460
+        "summary": "續辦 MTP AC-025，保留 EVD-114 首敗，待 T-48 同版修正與配對數值。",
+        "updated_at": "2026-12-22T03:26:51+00:00",
+        "updated_revision": 1572
       },
       {
         "actor": "T-47",
@@ -22933,10 +23540,34 @@
         "node_id": "TASK-019",
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
-        "state": "waiting",
-        "summary": "T-47 TASK-019，3d09634 主機兩版各 18/18。外部首詞、峰值、拒絕後重啟及 T-48 同版驗收未完，停工保護有效。依 SPEC-010 通過 019 後分 027 和 028，再驗 029。交接續辦依 ~/Default-Workspace/task-closeout/README.md 先記基線並附磁碟、記憶體與殘留收據。",
-        "updated_at": "2026-12-22T03:16:37+00:00",
-        "updated_revision": 1532
+        "state": "running",
+        "summary": "T-48 依 #3224、#3231 全天接續。3a2532d 首批通過，核對冷暖、峰值及 AC-027。",
+        "updated_at": "2026-12-22T03:26:52+00:00",
+        "updated_revision": 1573
+      },
+      {
+        "actor": "T-47",
+        "created_revision": 1568,
+        "id": "ACT-023",
+        "node_id": "TASK-030",
+        "stage": "implementation",
+        "started_at": "2026-12-22T03:26:50+00:00",
+        "state": "running",
+        "summary": "離線 FP8 頁面與逐向量編碼",
+        "updated_at": "2026-12-22T03:26:50+00:00",
+        "updated_revision": 1568
+      },
+      {
+        "actor": "T-47",
+        "created_revision": 1571,
+        "id": "ACT-024",
+        "node_id": "TASK-031",
+        "stage": "implementation",
+        "started_at": "2026-12-22T03:26:51+00:00",
+        "state": "running",
+        "summary": "離線工具及串流輸出",
+        "updated_at": "2026-12-22T03:26:51+00:00",
+        "updated_revision": 1571
       }
     ],
     "primary_activity_id": "ACT-021"
@@ -23122,6 +23753,24 @@
       "status": "converged",
       "title": "個人自用優先的 RTX5000 FP8 KV 與 OpenAI 相容入口",
       "updated_revision": 1510
+    },
+    {
+      "created_revision": 1534,
+      "goal": "隔離純資料處理，與 TASK-019 實測並行，縮短回饋時間。",
+      "id": "SPEC-011",
+      "out_of_scope": [
+        "GPU 全載、網路監聽及服務切換"
+      ],
+      "preserved_behaviors": [
+        "027、028 各自保留 019 前置，維持完整端到端驗收及原 CLI，不變更 MTP 草稿。"
+      ],
+      "scope": [
+        "主幹 FP8 KV 編碼與頁位移",
+        "Chat Completions 回應與工具串流組裝"
+      ],
+      "status": "converged",
+      "title": "SM120 整合前平行驗證 FP8 分頁與串流輸出",
+      "updated_revision": 1556
     }
   ],
   "tasks": [
@@ -23531,8 +24180,36 @@
       "validation_intent": [
         "AC-037 驗收單路 256K 與實際使用案例，完整放行仍依 TASK-022，依 docs/validation-plan.md 留證。"
       ]
+    },
+    {
+      "created_revision": 1537,
+      "expected_outcome": "可供長文路徑使用的位移及 FP8 CPU 參考",
+      "id": "TASK-030",
+      "impact": [
+        "FP8 頁內資料及尺度"
+      ],
+      "status": "in_progress",
+      "title": "離線驗證 Nano FP8 KV 頁面與逐向量量化",
+      "updated_revision": 1567,
+      "validation_intent": [
+        "C++ 主機重播 E4M3 有限值、最近偶數、零值尺度與異常拒絕。八層 K/V、DSA 與三組尺度分區不得重疊，驗 16 位置頁界、2048 前後、262144 上限與錯誤索引。"
+      ]
+    },
+    {
+      "created_revision": 1547,
+      "expected_outcome": "可供 API 使用的回應編碼器及狀態機",
+      "id": "TASK-031",
+      "impact": [
+        "API 回應"
+      ],
+      "status": "in_progress",
+      "title": "離線驗證單路文字與工具回應格式",
+      "updated_revision": 1570,
+      "validation_intent": [
+        "以固定事件重組非串流及 SSE 的內容、工具索引、ID、名稱、分段參數和結束原因。涵蓋跳脫、多位元文字、取消、重複終止拒絕與下一次隔離。"
+      ]
     }
   ],
-  "updated_at": "2026-12-22T03:16:37+00:00",
+  "updated_at": "2026-12-22T03:26:52+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
