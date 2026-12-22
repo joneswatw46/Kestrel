@@ -109,6 +109,27 @@ def check_projection_reset(raw, lengths):
     raise ValueError
 
 
+def strip_selected_counts(stderr, rows):
+    if type(stderr) is not bytes or type(rows) is not int or not (1 <= rows <= 4096):
+        raise ValueError
+    calls = rows * 8
+    line = (
+        b"resident_selected rows "
+        + str(rows).encode("ascii")
+        + b" calls "
+        + str(calls).encode("ascii")
+        + b"\n"
+    )
+    if not stderr.endswith(line):
+        raise ValueError
+    prefix = stderr[:-len(line)]
+    if prefix and not prefix.endswith(b"\n"):
+        raise ValueError
+    if b"resident_selected" in prefix:
+        raise ValueError
+    return prefix
+
+
 def strip_index_ranks(stderr, lengths):
     if type(stderr) is not bytes or type(lengths) is not tuple or not lengths:
         raise ValueError("invalid argument")
