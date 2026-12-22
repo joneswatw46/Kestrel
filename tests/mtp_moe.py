@@ -172,6 +172,11 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
     """Rebuild the full teacher-forced history independently of native draft state."""
     count = len(tokens)
     assert len(hidden) == count and len(payload) == count * (8 + 3072 * 4)
+    if following is not None:
+        from mtp_eos import check_draft_switch, check_switch_inputs
+        other, baseline = following
+        assert count == 390 and len(baseline) == 23
+        check_switch_inputs(payload, other)
     fresh = run(payload, count)
     if following is None:
         reset = run(payload * 2, 2 * count)
@@ -179,9 +184,6 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
             np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
         del reset, replay
     else:
-        from mtp_eos import check_draft_switch
-        other, baseline = following
-        assert count == 390 and len(baseline) == 23
         reset = run(payload * 2 + other * 2, 2 * (count + len(baseline)))
         check_draft_switch(reset, fresh, baseline)
         print('PASS draft A/A/B/B rows', len(reset), 'route and output bitwise', flush=True)
