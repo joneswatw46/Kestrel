@@ -791,6 +791,34 @@ void pinned_tools(const bench::ChatCodec& codec) {
         const auto answer = body(first);
         check(prompt.size() == 76 && answer == expected_calls(false, true) && worker.slot.ready());
         verify_actions(calls.size(), answer);
+        // EOS before the closing bytes of call B is invalid JSON, unlike
+        // a length stop at the same prefix. Never publish the first call
+        // as a successful group, or append a second HTTP status line.
+        auto incomplete = calls;
+        incomplete.erase(incomplete.end() - 2);
+        for (auto budget : {incomplete.size(), calls.size()}) {
+            const auto bad = transcript(incomplete, budget == incomplete.size() ? "done" : "cancelled");
+            std::istringstream replies(bad + transcript(calls, "done"));
+            std::ostringstream sent;
+            ResidentChatStep engine(replies, sent);
+            Pair rejected, retry;
+            rejected.send_request(request_wire);
+            const ChatEndpoint turn{"Nano", 128, budget, 4096};
+            bool failed = false;
+            try { bench::serve_resident_http(rejected.fd[0], turn, "id", 1, engine, codec); }
+            catch (const std::invalid_argument& e) {
+                check(std::string_view(e.what()) == "expected a tool argument object");
+                failed = true;
+            }
+            const auto commands = prompt_line(budget) + action_lines(incomplete.size(), budget);
+            check(failed && engine.slot.ready() && !engine.slot.active());
+            check(body(rejected) == expected_calls(false, false, 2));
+            check(sent.str() == commands && replies.tellg() == std::streamoff(bad.size()));
+            retry.send_request(request_wire);
+            bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
+            check(body(retry) == answer && engine.slot.ready() && sent.str() == commands + launch(calls.size()));
+            check(replies.peek() == std::char_traits<char>::eof());
+        }
         if (!stream) {
             simdjson::dom::parser parser;
             const auto message = parser.parse(answer).value()["choices"].at(0)["message"].value();
