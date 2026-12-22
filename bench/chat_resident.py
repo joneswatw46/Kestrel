@@ -41,8 +41,8 @@ def serve_http(codec, prefix, checkpoint, fd):
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
             ack = b'done\n'
             for step in range(int(count)):
-                token = worker.stdout.readline(8)
-                if not token.endswith(b'\n') or not token[:-1].isdigit():
+                token = worker.stdout.readline(len(b'262143\n'))
+                if not token.endswith(b'\n') or not nano_id(token[:-1]):
                     raise ValueError('missing resident token')
                 api.stdin.write(token)
                 api.stdin.flush()
