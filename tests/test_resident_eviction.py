@@ -175,6 +175,41 @@ class Eviction(unittest.TestCase):
                                 549751619592, capacity=262143)
         check_reset(262143, 0, output, long_log, ids)
 
+    def test_reset_score_width(self):
+        R = 32767
+        rows = 2 * R - 1
+        pages = 2048
+        storage = 170926080
+        workspace = 240779428
+        # Combined reset score is one cancelled prefix plus its retry: 8 * R * R.
+        score = 8589410312
+        log = self.capture(
+            rows, pages, storage, workspace, score, capacity=R
+        )
+        check_reset(
+            R,
+            0,
+            b'0\ncancelled\n0\n262143\ndone\n',
+            log,
+            (0, 262143),
+        )
+        truncated_log = self.capture(
+            rows,
+            pages,
+            storage,
+            workspace,
+            score & 0xffffffff,
+            capacity=R,
+        )
+        with self.assertRaisesRegex(ValueError, 'resident_index_ranked'):
+            check_reset(
+                R,
+                0,
+                b'0\ncancelled\n0\n262143\ndone\n',
+                truncated_log,
+                (0, 262143),
+            )
+
     def test_total_bytes(self):
         for fixture in ((2049, 129, 10766592, 80497068, 16801800),
                         (262143, 16384, 1367408640, 1438179492, 274876858368)):
