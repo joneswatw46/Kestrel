@@ -55,7 +55,8 @@ def worker():
         print('cancelled', flush=True)
         print('fixture disconnect cancelled', file=sys.stderr)
 
-    disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13}.get(case)
+    disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
+                       'arg-disconnect': 8, 'second-arg-disconnect': 17}.get(case)
     if disconnect_step or case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json'):
         history = TOOL_HISTORY if case in ('followup', 'split-name') else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
@@ -76,7 +77,7 @@ def worker():
             tokens = [9, 3010, 32, 1097, 2]
         for step, token in enumerate(tokens, 1):
             if step == disconnect_step:
-                # [TOOL_CALLS] read [ARGS] emitted the selected call ID.
+                # The client has the ID or the opening quote of the path.
                 return lost_connection(token)
             print(token, flush=True)
             if input() != ('cancel' if step == len(tokens) else 'next'):
@@ -373,6 +374,24 @@ def http_replay(command, root, tool_body, tool_sse):
         if data != tool_sse or prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
             raise AssertionError((prefix, data))
     print('PASS isolated SSE disconnect after each read ID, confirmed cancellation and exact two-call retry')
+    for index, (case, count) in enumerate([('arg-disconnect', 6), ('second-arg-disconnect', 13)]):
+        prefix = disconnect(case, 20, tool_body, count)
+        if prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
+            raise AssertionError(prefix)
+        # The last four deltas open a path string but omit its value.
+        pieces = []
+        for frame in frames[count - 4:count]:
+            piece, = json.loads(frame.removeprefix(b'data: '))['choices'][0]['delta']['tool_calls']
+            if piece['index'] != index or 'id' in piece:
+                raise AssertionError(piece)
+            pieces.append(piece['function']['arguments'])
+        if ''.join(pieces) != '{"path": "':
+            raise AssertionError(pieces)
+        result, data = exchange('calls', 20, True, tool_body)
+        result.check_returncode()
+        if data != tool_sse:
+            raise AssertionError(data)
+    print('PASS isolated SSE disconnect inside each read path and exact two-call retry (2)')
 
 
 def tool_replay(command, root):
