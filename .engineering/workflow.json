@@ -557,8 +557,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:08:15+00:00",
-    "checked_revision": 2234,
+    "checked_at": "2026-12-22T13:14:07+00:00",
+    "checked_revision": 2240,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3779,6 +3779,16 @@
       "summary": "九項主機報表測試通過。仍缺同版裝置冷暖首答配對及完整載入證據。",
       "title": "冷暖快取讀取量不可互抵",
       "updated_revision": 2234
+    },
+    {
+      "artifact": "bench/prefix.cu",
+      "created_revision": 2236,
+      "id": "EVD-300",
+      "method": "Mac 以單獨參數傳送 131070、262142 筆時收到 E2BIG。改用 --stdin-ids 後，抽取同一準入程式，O2 及 ASan/UBSan 各 16 組，核對完整 ID、容量、上限、錯模式、原 reset 與步進。",
+      "status": "unknown",
+      "summary": "CPU 邊界通過。限定單路選列 greedy，CUDA 尚未編譯，實際生成和長文取回需管理員同版實測。",
+      "title": "長提示越過程序參數限制",
+      "updated_revision": 2239
     }
   ],
   "findings": [],
@@ -26002,6 +26012,66 @@
       "operation": "evidence.status",
       "revision": 2234,
       "summary": "EVD-299：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T13:11:27+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2235,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T13:14:04+00:00",
+      "changed_ids": [
+        "EVD-300"
+      ],
+      "operation": "evidence.add",
+      "revision": 2236,
+      "summary": "新增 EVD-300 長提示越過程序參數限制"
+    },
+    {
+      "at": "2026-12-22T13:14:04+00:00",
+      "changed_ids": [
+        "EVD-300",
+        "LINK-812",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2237,
+      "summary": "新增 produced_by：TASK-027 → EVD-300"
+    },
+    {
+      "at": "2026-12-22T13:14:05+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-300",
+        "LINK-813"
+      ],
+      "operation": "link.add",
+      "revision": 2238,
+      "summary": "新增 validates：AC-035 → EVD-300"
+    },
+    {
+      "at": "2026-12-22T13:14:06+00:00",
+      "changed_ids": [
+        "EVD-300"
+      ],
+      "operation": "evidence.status",
+      "revision": 2239,
+      "summary": "EVD-300：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T13:14:06+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2240,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -33303,6 +33373,24 @@
       "to": "EVD-299",
       "type": "validates",
       "updated_revision": 2233
+    },
+    {
+      "created_revision": 2237,
+      "from": "TASK-027",
+      "id": "LINK-812",
+      "label": "",
+      "to": "EVD-300",
+      "type": "produced_by",
+      "updated_revision": 2237
+    },
+    {
+      "created_revision": 2238,
+      "from": "AC-035",
+      "id": "LINK-813",
+      "label": "",
+      "to": "EVD-300",
+      "type": "validates",
+      "updated_revision": 2238
     }
   ],
   "phase": "implementation_validation",
@@ -33645,7 +33733,7 @@
       "updated_revision": 2215
     }
   ],
-  "revision": 2234,
+  "revision": 2240,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -33669,9 +33757,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "已驗合成單序列輸出及重置。#3622 同版實機未見接手，仍缺逐層、長文和取回驗證。",
-        "updated_at": "2026-12-22T13:07:46+00:00",
-        "updated_revision": 2230
+        "summary": "選列 greedy 已支援有界 stdin，待 SM120 原佇列驗收。仍未證明真實長文品質。",
+        "updated_at": "2026-12-22T13:14:06+00:00",
+        "updated_revision": 2240
       },
       {
         "actor": "T-47",
@@ -34400,6 +34488,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:08:15+00:00",
+  "updated_at": "2026-12-22T13:14:06+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

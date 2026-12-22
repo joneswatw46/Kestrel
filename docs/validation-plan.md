@@ -463,6 +463,8 @@ python3 -B tests/resident_fp8.py build/gpu/kestrel-prefix "$CHECKPOINT" --index-
 
 主機只模擬不同長度的末列、分頁及重試。裝置首個淘汰位置通過後再逐級驗 8K、32K、128K、256K，含輸出預留、真實取回、逐層與詞表對照、取消及重用。診斷每列會讀回全部分數，不能據此推論一般服務吞吐。
 
+選列模式的長提示可用 `"$PREFIX" --resident-greedy 2 "$CHECKPOINT" --stdin-ids < "$PROMPT"`，沿用上述五個開關。輸入為單一序列的十進位 ID 0 至 262143，以一個 ASCII 空格分隔，禁止前置零，結尾一個 LF 後即 EOF。不要混用位置參數或 `reset`。`--resident-step` 保留 stdin 供步進控制。每次核對完整輸入的長度及摘要。兩個預測時，256K 上限為 262142 個提示 ID，一個回填位置，末個預測不寫入。主機只驗解析、順序和容量，不能藉此放行裝置長文驗收。
+
 原管理員交回單序列 `--resident-greedy 2` 的退出碼、原始 stdout 與 stderr 後，以 `python3 -B tests/resident_eviction.py 2049 "$exit_code" "$stdout_path" "$stderr_path"` 離線核對。第一個參數是寫入列數，等於提示長度加一。核對兩個詞表 ID、首答 ID、記憶體、時間、八層讀回、選列和分數計數。保留原始位元組及換行，另核版本、權重、輸入與五個開關。此工具不啟動模型，不判定取回品質。主機回歸為 `python3 -B tests/test_resident_eviction.py`。
 
 ### 12 月 22 日 17:35 HTTP 斷線與權重回讀
