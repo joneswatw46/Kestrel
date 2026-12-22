@@ -1183,15 +1183,26 @@ void replay_reset_boundary() {
     const auto saved = page;
     struct LaunchFailure {};
     unsigned polls = 0;
+    // The completion owns the only remaining copy of the selection
+    // buffer after submission unwinds. Its lifetime ends at drain, not
+    // at the next reset of the (longer-lived) backing page.
+    auto pending = std::make_shared<std::vector<std::uint32_t>>();
+    std::weak_ptr<std::vector<std::uint32_t>> scratch = pending;
     try {
         slot.submit_read(key, [&](const KvSlot::Reader& active) {
-            if (active.size() != prompt || active.select(scores, prompt - 1) != order)
+            const auto selected = scratch.lock();
+            if (!selected) throw std::runtime_error("missing launch scratch");
+            *selected = active.select(scores, prompt - 1);
+            if (active.size() != prompt || *selected != order)
                 throw std::runtime_error("partial launch saw the cancelled decode");
             throw LaunchFailure{};
-        }, [&] { return ++polls == 2; }, kLayers / 2);
+        }, [&, held = std::move(pending)] {
+            if (*held != order) throw std::runtime_error("pending selection changed");
+            return ++polls == 2;
+        }, kLayers / 2);
         throw std::runtime_error("partial launch failure lost");
     } catch (const LaunchFailure&) {}
-    if (slot.drain_read(key, kLayers / 2))
+    if (scratch.expired() || slot.drain_read(key, kLayers / 2) || scratch.expired())
         throw std::runtime_error("cancelled page drained before completion");
     try {
         (void)slot.append(key, prompt, 1, capacity, write);
@@ -1204,7 +1215,7 @@ void replay_reset_boundary() {
     if (page != saved || polls != 1)
         throw std::runtime_error("blocked retry changed the pending page or completion");
     verify(prompt);
-    if (!slot.drain_read(key, kLayers / 2) || polls != 2)
+    if (!slot.drain_read(key, kLayers / 2) || polls != 2 || !scratch.expired())
         throw std::runtime_error("partial launch completion lost");
     // Now that the stream is idle, only the generation prevents a late
     // submission from pinning this same page on behalf of the old prompt.
