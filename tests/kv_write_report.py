@@ -829,6 +829,25 @@ def self_test():
             expect_diagnostic(case, f'inconsistent event conversion: payload_B_per_s expected {expected:.9g}, '
                                     f'got {rate.split("=")[1]} in {case[index]}')
             case[index] = capture[index]
+    # A rate or latency attached to the wrong event can leave every
+    # aggregate intact, even grouped by path, reduction and launch order.
+    # Move only one derived column between a spike and a normal event
+    # with the same AB/BA parity. Repair the earlier row in isolation.
+    for source, pair in ((early, 0), (asymmetric, 9)):
+        for base in (2, 2 + 2 * PAIRS):
+            for order in (0, 1):
+                i = base + 2 * (pair % 2) + order
+                j = i + 2 * (PAIRS - 2)
+                for field in ('mean_us_per_row', 'payload_B_per_s'):
+                    case = source + [PASS]
+                    a, b = (row.split(field + '=')[1].split()[0] for row in (case[i], case[j]))
+                    swaps = ((i, a, b), (j, b, a))
+                    for index, value, other in swaps:
+                        case[index] = case[index].replace(field + '=' + value, field + '=' + other)
+                    for index, value, other in swaps:
+                        expect_diagnostic(case, f'inconsistent event conversion: {field} expected {value}, '
+                                          f'got {other} in {case[index]}')
+                        case[index] = source[index]
     # Repeated complete pairs can mask a lost last launch and PASS in
     # the line count. Keep the expected AB/BA parity of the duplicate.
     for start in (2, 2 + 2 * PAIRS):
