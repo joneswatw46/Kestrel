@@ -61,17 +61,21 @@ def codec(http):
             print('codec EOF after next', file=sys.stderr)
         return
     case = os.environ['TOKEN'].removeprefix('tail:')
-    if case == 'split' or case.startswith('partial:'):
+    if case in ('split', 'paired') or case.startswith('partial:'):
         if token != b'42\n':
             raise ValueError('missing initial ID')
-        split_command(b'next\n')
+        if case == 'paired':
+            os.write(1, b'next\ncancel\n')
+        else:
+            split_command(b'next\n')
         if sys.stdin.buffer.readline() != b'2\n':
             raise ValueError('missing second EOS')
         if case.startswith('partial:') and case != 'partial:response':
             os.write(1, case.removeprefix('partial:').encode())
             print('partial action sent', file=sys.stderr)
             return
-        split_command(b'cancel\n')
+        if case != 'paired':
+            split_command(b'cancel\n')
         ack = b'cancelled\n'
     elif case == 'eos':
         if token != b'2\n':
@@ -132,7 +136,7 @@ def worker():
             raise ValueError('action after invalid ID')
         print('worker EOF after invalid ID', file=sys.stderr)
         return
-    if token == 'split' or token.startswith('partial:'):
+    if token in ('split', 'paired') or token.startswith('partial:'):
         print(42, flush=True)
         if sys.stdin.buffer.readline() != b'next\n':
             raise ValueError('missing next')
@@ -231,6 +235,9 @@ def replay():
     for http in (False, True):
         check_prompt(http, '3 0\n', True, 'split')
     print('PASS split commands CLI/HTTP next=2 cancel=2 CLI_response=1')
+    for http in (False, True):
+        check_prompt(http, '3 0\n', True, 'paired')
+    print('PASS single-write next then cancel in token order CLI/HTTP (2)')
     for http in (False, True):
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
         for partial in ('ne', 'next', 'can', 'cancel'):
