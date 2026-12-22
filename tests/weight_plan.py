@@ -13,7 +13,7 @@ from unittest.mock import patch
 import fixture
 import official
 from budget_fixture import (duplicate_fields, inconsistent_budgets, invalid_gpu_rows,
-                            invalid_memory_readings, invalid_preloads)
+                            invalid_memory_fields, invalid_memory_readings, invalid_preloads)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import weights as w
@@ -270,7 +270,8 @@ class WeightPlan(unittest.TestCase):
             self.invoke("verify")
 
     def test_gpu_result(self):
-        ready = f"mode=A ready_ms=7 sent={self.total}"
+        ready = (f"mode=A ready_ms=7 sent={self.total} "
+                 "free_before=900000000 free_after=100000000 capacity=1000000000")
         check = f"exact_values={w.EXACT} verified_bytes={self.total}"
         with patch.object(w, "hardware", return_value=GPU):
             self.invoke("prepare")
@@ -293,16 +294,35 @@ class WeightPlan(unittest.TestCase):
                     self.invoke("verify", "--reuse")
 
     def test_preload_numbers(self):
+        memory = "free_before=900000000 free_after=100000000 capacity=1000000000"
         for transcript in invalid_preloads(self.total, w.EXACT):
+            transcript = transcript.replace("\n", f" {memory}\n", 1)
             with self.subTest(transcript=transcript), patch.object(
                     subprocess, "check_output", return_value=transcript), self.assertRaises(ValueError):
                 w.preload(self.binary, self.root, self.cache, "A")
         for timing in ("7.25", "1.5e-05", "2E+06"):
-            raw = (f"mode=A ready_ms={timing} sent={self.total}\n"
+            raw = (f"mode=A ready_ms={timing} sent={self.total} {memory}\n"
                    f"exact_values={w.EXACT} verified_bytes={self.total}\n")
             with patch.object(subprocess, "check_output", return_value=raw):
                 result = w.preload(self.binary, self.root, self.cache, "A")
                 self.assertEqual(result["ready"]["ready_ms"], timing)
+
+    def test_preload_memory(self):
+        def read(fields):
+            raw = (f"mode=A ready_ms=7 sent={self.total} {fields}\n"
+                   f"exact_values={w.EXACT} verified_bytes={self.total}\n")
+            with patch.object(subprocess, "check_output", return_value=raw):
+                return w.preload(self.binary, self.root, self.cache, "A")
+
+        before = self.total + (64 << 20)
+        after = (1 << 30) - self.total
+        for fields in ["", *invalid_memory_fields(),
+                       f"free_before={before} free_after=0 capacity={1 << 30}",
+                       f"free_before={before+1} free_after={after+1} capacity={1 << 30}",
+                       f"free_before={before+1} free_after=0 capacity={before}"]:
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "device memory"):
+                read(fields)
+        read(f"free_before={before+1} free_after={after} capacity={1 << 30}")
 
     def test_changed_during_load(self):
         self.invoke("prepare")
