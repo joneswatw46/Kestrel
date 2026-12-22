@@ -138,10 +138,10 @@ def trace_input(trace, logits, norm):
     return x
 
 
-def reader_difference(capture, reconstructed):
+def reader_difference(capture, reconstructed, *, width=3072, start=0):
     """Distinguish the first changed FP32 bit pattern from peak numeric error."""
     require(capture.shape == reconstructed.shape and capture.ndim == 2
-            and capture.shape[1] == 3072 and len(capture)
+            and capture.shape[1] == width and len(capture)
             and capture.dtype == reconstructed.dtype == np.dtype('<f4')
             and np.isfinite(capture).all() and np.isfinite(reconstructed).all(),
             'unpaired indexer capture')
@@ -150,8 +150,8 @@ def reader_difference(capture, reconstructed):
     diff = np.abs(capture.astype(np.float64) - reconstructed)
 
     def point(flat):
-        row, col = divmod(int(flat), 3072)
-        return dict(row=row, col=col, captured=hex(int(actual[row, col])),
+        row, col = divmod(int(flat), width)
+        return dict(row=start + row, col=col, captured=hex(int(actual[row, col])),
                     reconstructed=hex(int(ref[row, col])))
 
     return dict(max_abs=float(diff.max()), changed=int(np.count_nonzero(diff)),
@@ -160,9 +160,56 @@ def reader_difference(capture, reconstructed):
                 peak=point(diff.argmax()) if diff.any() else None)
 
 
-def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=None):
+class DeviceKeys:
+    """Compare pre-quantization K while the reference projection is resident."""
+    def __init__(self, path, count):
+        require(path.stat().st_size == count * 128 * 4, 'invalid device key length')
+        self.rows = np.memmap(path, mode='r', dtype='<f4', shape=(count, 128))
+        self.report = dict(rows=count, first=None, peak=None, max_abs=0., changed=0,
+                           bit_changes=0, scale_first={'pow2': None, 'page': None})
+
+    def compare(self, tile, keys, scales):
+        actual = self.rows[tile]
+        require(np.isfinite(actual).all(), 'nonfinite device key')
+        diff = reader_difference(actual, keys.astype('<f4'), width=128, start=tile.start)
+        report = self.report
+        report['changed'] += diff['changed']
+        report['bit_changes'] += diff['bit_changes']
+        if report['first'] is None:
+            report['first'] = diff['first']
+        if diff['max_abs'] > report['max_abs']:
+            report['max_abs'], report['peak'] = diff['max_abs'], diff['peak']
+        # These are scales derived from captured K, not an on-device
+        # scale receipt. Device scale files retain their separate gate.
+        for label, fmt, expected in zip(('pow2', 'page'), (dynamic, page_keys), scales):
+            if report['scale_first'][label] is not None:
+                continue
+            try:
+                recorded = fmt(actual)[0].view('<u4')
+            except ValueError as error:
+                # Even an unencodable capture must retain the first
+                # differing key and the global error peak.
+                report['scale_first'][label] = dict(tile_start=tile.start, error=str(error))
+                continue
+            reference = expected.view('<u4')
+            mismatch = recorded != reference
+            if mismatch.any():
+                i = int(mismatch.argmax())
+                report['scale_first'][label] = dict(row=tile.start + i,
+                    captured=hex(int(recorded[i])), expected=hex(int(reference[i])))
+
+    def finish(self):
+        self.report['sha256'] = hashlib.sha256(self.rows).hexdigest()
+        print('device_keys', json.dumps(self.report, allow_nan=False), flush=True)
+        require(not self.report['bit_changes'], 'device key bit mismatch')
+        require(not any(self.report['scale_first'].values()), 'derived key scale mismatch')
+
+
+def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=None,
+                device_keys=None):
     """Publish optional diagnostics only after both formats rank the full prefix."""
     require(0 < len(rows) <= 262144, 'invalid prefix length')
+    capture = DeviceKeys(device_keys, len(rows)) if device_keys is not None else None
     values = np.empty((2, len(rows)), dtype=np.float64)
     for output, label in ((key_scales, 'key scale'), (head_scores, 'head score')):
         if output is None:
@@ -173,8 +220,9 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
         require((len(rows) == 1 or abs(output.strides[1]) >= output.itemsize)
                 and not np.shares_memory(output[0], output[1]),
                 'overlapping diagnostic elements')
-    if key_scales is not None:
-        staged_scales = np.empty_like(key_scales)
+    staged_scales = None
+    if key_scales is not None or capture is not None:
+        staged_scales = np.empty(values.shape, dtype='<f4')
     if head_scores is not None:
         # Publishing head scores must not overwrite any committed key scale.
         # Disjoint strided views of one allocation are valid.
@@ -191,10 +239,14 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
         require(keys.shape == (len(block), 128), 'key projection shape')
         tile = slice(start, start + len(block))
         for i, fmt in enumerate((dynamic, page_keys)):
-            scales = None if key_scales is None else staged_scales[i, tile]
+            scales = None if staged_scales is None else staged_scales[i, tile]
             values[i, tile] = scores(q, keys, weights, key_format=fmt, key_scales=scales)
             if head_scores is not None:
                 staged_scores[i, tile] = scores(q, keys, heads, key_format=fmt)
+        if capture is not None:
+            capture.compare(tile, keys, staged_scales[:, tile])
+    if capture is not None:
+        capture.finish()
     order = np.argsort(-values, axis=1, kind='stable')[:, :2048]
     if key_scales is not None:
         key_scales[:] = staged_scales
@@ -334,7 +386,7 @@ def normalized_keys(block, wk, gain, bias):
 
 
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
-              device_order=None, device_scores=None, device_key_scales=None):
+              device_order=None, device_scores=None, device_key_scales=None, device_keys=None):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -390,7 +442,7 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
         scales = np.empty((2, len(x)), dtype=np.float32)
         heads = np.empty_like(scales) if device_scores else None
         values, order = rank_prefix(q[0], weights[0], x, project_keys,
-                                    key_scales=scales, head_scores=heads)
+                                    key_scales=scales, head_scores=heads, device_keys=device_keys)
         row, page = values
         a, b = order
         difference = key_difference(values, order, scales)
@@ -572,6 +624,64 @@ def test_capture_files(root):
     with np.testing.assert_raises_regex(ValueError, 'unpaired indexer capture'):
         reader_difference(history_rows(history), actual)
     print('PASS synthetic capture_files rows=2 invalid=7 hardlinks=2')
+
+
+def test_device_keys(root):
+    path = root/'normalized_keys'
+    keys = np.zeros((513, 128), dtype='<f4')
+    keys[:, 0] = 1
+    keys[-1, 0] = 2
+    scales = np.full((2, len(keys)), -1, dtype='<f4')
+
+    def verify():
+        return rank_prefix(np.eye(4, 128), np.ones(4), keys, lambda b: b,
+                           key_scales=scales, device_keys=path)
+
+    raw = keys.tobytes()
+    for invalid in (raw[:-1], raw + b'x'):
+        path.write_bytes(invalid)
+        with np.testing.assert_raises_regex(ValueError, 'invalid device key length'):
+            verify()
+    actual = keys.copy()
+    for bad in (np.inf, -np.inf, np.nan):
+        actual[-1, -1] = bad
+        actual.tofile(path)
+        with np.testing.assert_raises_regex(ValueError, 'nonfinite device key'):
+            verify()
+
+    actual[-1, -1] = 0.
+    actual[511, 127] = -0.
+    for value in (2., 8., np.nextafter(np.float32(0), np.float32(1))):
+        actual[-1, 0] = value
+        actual.tofile(path)
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'device key bit mismatch'):
+                verify()
+        report = json.loads(log.getvalue().removeprefix('device_keys '))
+        require(report['first'] == dict(row=511, col=127, captured='0x80000000', reconstructed='0x0')
+                and report['sha256'] == hashlib.sha256(actual).hexdigest(), 'lost signed-zero change')
+        if value == 2:
+            require(report['bit_changes'] == 1 and report['peak'] is None
+                    and not any(report['scale_first'].values()), 'signed-zero key diagnosis')
+        elif value == 8:
+            require(report['bit_changes'] == 2 and report['changed'] == 1
+                    and report['peak']['row'] == 512 and report['max_abs'] == 6
+                    and all(v['row'] == 512 for v in report['scale_first'].values()),
+                    'key peak or derived scale mismatch')
+        else:
+            require(report['scale_first']['page']['error'] == 'page scale underflow',
+                    'lost derived scale error')
+    require((scales == -1).all(), 'published scales after device key failure')
+    path.write_bytes(raw)
+    with redirect_stdout(io.StringIO()) as log:
+        _, order = verify()
+    report = json.loads(log.getvalue().removeprefix('device_keys '))
+    require(not report['bit_changes'] and report['first'] is None and report['rows'] == len(keys),
+            'invalid matching key report')
+    np.testing.assert_array_equal(order, [[512, *range(512)]] * 2)
+    for i, fmt in enumerate((dynamic, page_keys)):
+        np.testing.assert_array_equal(scales[i], fmt(keys)[0])
+    print('PASS synthetic device_keys rows=513 invalid=8 retry=1 formats=2')
 
 
 def test_device_files(root):
@@ -1104,9 +1214,14 @@ if __name__ == '__main__':
                         help='with --device-order: little-endian FP32 scores in position order')
     parser.add_argument('--device-key-scales', type=Path,
                         help='with --device-order: little-endian FP32 key scales in position order')
+    parser.add_argument('--device-keys', type=Path,
+                        help='with --history: normalized layer 12 keys before quantization, '
+                             'little-endian FP32 rows of width 128')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
+    if args.device_keys and not args.history:
+        parser.error('--device-keys requires --history')
     if args.logits_trace and not args.checkpoint:
         parser.error('--logits-trace requires --checkpoint')
     if args.logits_baseline and not (args.history and args.logits_trace):
@@ -1121,6 +1236,7 @@ if __name__ == '__main__':
     if args.self_test:
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
+            test_device_keys(Path(tmp))
             test_device_files(Path(tmp))
             test_mixed_device_files(Path(tmp))
     if not args.self_test:
@@ -1136,7 +1252,8 @@ if __name__ == '__main__':
             x = history_rows(args.history) if args.history else None
             reference(root, x, history=True, logits_trace=args.logits_trace,
                       logits_baseline=args.logits_baseline, device_order=args.device_order,
-                      device_scores=args.device_scores, device_key_scales=args.device_key_scales)
+                      device_scores=args.device_scores, device_key_scales=args.device_key_scales,
+                      device_keys=args.device_keys)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
