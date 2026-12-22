@@ -151,9 +151,34 @@ int main() {
                 prefix.select(scores, prompt - 1) != view.select(scores, prompt - 1))
                 fail("reserved decode rows exposed");
         }
-        for (size_t token = prompt; token < len; ++token)
+        for (size_t token = prompt; token < len; ++token) {
+            // Interrupt just before and after allocating the final logical
+            // page. A partially written high score must not become visible.
+            if (token == prompt || token == resume || token == len - 1) {
+                const float old = scores[token];
+                if (split.append(split_key, token, 1, token + 1,
+                                 [&](size_t layer, size_t pos, kestrel::Placement) {
+                                     scores.at(pos) = 100.f;
+                                     return layer != 6;
+                                 }))
+                    fail("cancelled decode committed");
+                auto pending = split.read(split_key);
+                if (pending.size() != token || pending.delta() != token ||
+                    pending.table().size() != kestrel::pageCount(token) ||
+                    pending.select(scores, token - 1) != view.select(scores, token - 1))
+                    fail("decode cancellation changed history");
+                try {
+                    (void)pending.select(scores, token);
+                    fail("uncommitted decode score visible");
+                } catch (const out_of_range&) {}
+                scores[token] = old;
+            }
             if (!split.append(split_key, token, 1, token + 1, write))
                 fail("reserved decode append rejected");
+            auto step = split.read(split_key);
+            if (step.delta() != token + 1 || step.select(scores, token) != view.select(scores, token))
+                fail("per-step ranked history mismatch");
+        }
         auto decoded = split.read(split_key);
         if (written != len * kestrel::kLayers || decoded.delta() != len ||
             decoded.table().size() != pages || decoded.select(scores, len - 1) != want)
