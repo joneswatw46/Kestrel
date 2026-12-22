@@ -6,7 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from budget_fixture import impossible_trials, inverted_timings, undersized_cache_trials
+from budget_fixture import (impossible_trials, inverted_timings, tight_memory_trials,
+                            undersized_cache_trials)
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "tools/weight_benchmark.py"
@@ -103,6 +104,14 @@ class ReportTests(unittest.TestCase):
                 rows[0][HEADER.index(name)] = sample[name]
             with self.subTest(sample=sample), self.assertRaisesRegex(ValueError, "ready_ms"):
                 summarize(self.write(rows))
+
+    def test_exact_upload_headroom(self):
+        expected = summarize(CSV)
+        trials = list(tight_memory_trials(HEADER, ROWS))
+        self.assertEqual(len(trials), len(ROWS))
+        for i, rows in enumerate(trials):
+            with self.subTest(row=i):
+                self.assertEqual(summarize(self.write(rows)), expected)
 
     def test_upload_headroom(self):
         for i, rows in enumerate(impossible_trials(HEADER, ROWS)):
