@@ -120,15 +120,17 @@ def _check_reuse_pages(trials):
     per_file, remainder = divmod(c - b, trials[("C", "cold")]["pages"])
     if not a < b < c or remainder:
         raise ValueError("inconsistent total_pages across A/B/C cold and warm trials")
-    # The same host page size must fit all source payload in A's pages
-    # and each scale blob in per_file pages. Larger pages only reduce
-    # the possible page counts for the scale blobs and the single index.
+    # Try the smallest integer page size that fits all three byte counts.
+    # Each cache file must occupy exactly its recorded pages at that size:
+    # larger pages could only reduce those counts.
+    index_bytes = trials[("B", "cold")]["cache_read"]
+    index_pages = b - a
     minimum = max((PAYLOAD_BASE + a - 1) // a,
+                  (index_bytes + index_pages - 1) // index_pages,
                   (SCALE_BLOB_BYTES + per_file - 1) // per_file)
-    if (SCALE_BLOB_BYTES + minimum - 1) // minimum != per_file:
-        raise ValueError("incompatible total_pages for A sources and C scale files")
-    if b - a > (INDEX_BLOB_LIMIT + minimum - 1) // minimum:
-        raise ValueError("impossible total_pages for B index")
+    if ((SCALE_BLOB_BYTES + minimum - 1) // minimum != per_file
+            or (index_bytes + minimum - 1) // minimum != index_pages):
+        raise ValueError("incompatible total_pages for sources, index and scale files")
 
 
 def summarize(path):
