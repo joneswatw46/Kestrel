@@ -527,6 +527,14 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
+    # Keep the request direction open at the first text delta, then use
+    # a fresh socket with only the request direction closed for the retry.
+    half = disconnect('followup-disconnect', 20, followup_body, end_response=True)
+    result, retry = exchange('followup', 20, True, followup_body, end_request=True)
+    result.check_returncode()
+    if half != prefix or retry != data:
+        raise AssertionError((half, retry))
+    print('PASS isolated reverse-result follow-up half-close and exact text-only retry')
     # [TOOL_CALLS], four name bytes, [ARGS], nine ASCII bytes, two
     # incomplete UTF-8 bytes. Only role, call ID and ASCII may be visible.
     body = json.dumps(dict(json.loads(followup_body), max_tokens=32)).encode()
