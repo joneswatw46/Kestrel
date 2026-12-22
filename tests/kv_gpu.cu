@@ -164,30 +164,68 @@ struct Ranking {
 // Rank the last captured query directly against the newly written pages.
 // Do not feed host-decoded keys or host scores back into the device.
 Ranking rank_pages(device::KvStorage& pool, std::size_t layer, const indexer_test::Query& query) {
-    const auto n = pool.capacity(); // bounded by the capture reader to 1..top_k
+    const auto n = pool.capacity(); // every row in this fixture has been written
+    const auto selected = std::min(n, kDsaTopK);
     device::Buffer q(query.size() * sizeof(float)), scores(n * sizeof(float)),
-                   ids(n * sizeof(std::uint32_t)), status(sizeof(int));
+                   ids(selected * sizeof(std::uint32_t)), status(sizeof(int));
     check(cudaMemcpy(q.ptr, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
     check(cudaMemset(scores.ptr, 0xff, n * sizeof(float)));
-    check(cudaMemset(ids.ptr, 0xff, n * sizeof(std::uint32_t)));
+    check(cudaMemset(ids.ptr, 0xff, selected * sizeof(std::uint32_t)));
     check(cudaMemset(status.ptr, 0, sizeof(int)));
     auto* heads = reinterpret_cast<const float*>(q.ptr);
     std::span<float> values{reinterpret_cast<float*>(scores.ptr), n};
     device::score_dsa(pool.pages(), layer, n - 1, pool.table(),
                       {heads, 512}, {heads + 512, 4}, values);
-    device::select_dsa(values, n - 1, {reinterpret_cast<std::uint32_t*>(ids.ptr), n},
+    device::select_dsa(values, n - 1, {reinterpret_cast<std::uint32_t*>(ids.ptr), selected},
                        reinterpret_cast<int*>(status.ptr));
     int accepted = 0;
     check(cudaMemcpy(&accepted, status.ptr, sizeof(int), cudaMemcpyDeviceToHost));
     if (accepted != 1) throw std::runtime_error("invalid indexer scores");
     Ranking result;
     result.scores.resize(n);
-    result.order.resize(n);
+    result.order.resize(selected);
     check(cudaMemcpy(result.scores.data(), scores.ptr, n * sizeof(float), cudaMemcpyDeviceToHost));
-    check(cudaMemcpy(result.order.data(), ids.ptr, n * sizeof(std::uint32_t), cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(result.order.data(), ids.ptr, selected * sizeof(std::uint32_t), cudaMemcpyDeviceToHost));
     if (result.order != select_dsa_positions(result.scores, n - 1))
         throw std::runtime_error("indexer device order disagrees with device scores");
     return result;
+}
+
+// Unlike the short capture, the first row on the 129th page must
+// displace an older row. Check a tie, a failed overwrite and a retry
+// on the same device allocation without uploading a host page image.
+template<KvReduction Reduction>
+void exercise_cutoff() {
+    constexpr std::size_t layer = 1;
+    Fixture<Reduction> f(kDsaTopK + 1);
+    for (std::size_t t = 0; t <= kDsaTopK; ++t) {
+        if (t % kPageTokens == 0) {
+            f.expected.clear();
+            f.seed(t / kPageTokens);
+        }
+        KvRow row;
+        row.dsa[0] = t == kDsaTopK ? 1.f : indexer_test::cutoff_peak(t);
+        f.write(layer, t, row);
+    }
+    indexer_test::Query q{};
+    q[0] = q[512] = 2.f;
+    auto verify = [&](bool replaced) {
+        f.verify_table();
+        auto ranked = rank_pages(f.pool, layer, q);
+        indexer_test::check_cutoff(ranked.scores, ranked.order, replaced);
+    };
+    verify(false);
+    KvRow last;
+    last.dsa[0] = indexer_test::cutoff_peak(kDsaTopK);
+    last.dsa.back() = std::numeric_limits<float>::quiet_NaN();
+    f.write(layer, kDsaTopK, last, false);
+    verify(false);
+    last.dsa.back() = 0.f;
+    f.write(layer, kDsaTopK, last);
+    verify(true);
+    f.verify_table();
+    std::cout << "PASS indexer12 synthetic cutoff rows=2049 last=2047,2047,2048 reduction="
+              << (Reduction == KvReduction::warp ? "warp" : "shared_tree") << '\n';
 }
 
 // The independent Python projection oracle still has to check both files.
@@ -438,11 +476,17 @@ void benchmark() {
 
 int main(int argc, char** argv) try {
     const bool replay = (argc == 5 || argc == 7) && std::string_view(argv[1]) == "--indexer12";
-    if (!replay && (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--benchmark")))
-        throw std::invalid_argument("usage: kestrel-kv-gpu-test [--benchmark | --indexer12 ROWS K S [Q NEW_DIR]]");
+    const bool cutoff = argc == 2 && std::string_view(argv[1]) == "--indexer-cutoff";
+    if (!replay && !cutoff && (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--benchmark")))
+        throw std::invalid_argument("usage: kestrel-kv-gpu-test [--benchmark | --indexer-cutoff | --indexer12 ROWS K S [Q NEW_DIR]]");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     device::require_sm120(prop.major, prop.minor);
+    if (cutoff) {
+        exercise_cutoff<KvReduction::shared_tree>();
+        exercise_cutoff<KvReduction::warp>();
+        return 0;
+    }
     if (replay) {
         std::ifstream keys(argv[3], std::ios::binary), scales(argv[4], std::ios::binary);
         const auto rows = indexer_test::read_keys(keys, scales, argv[2]);
