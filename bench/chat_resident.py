@@ -89,14 +89,15 @@ def generate(codec, prefix, checkpoint, body):
         # The model writes IDs and reset acknowledgments directly to the
         # codec. Drop the duplicate write end so a failed model produces EOF.
         args = [prefix, '--resident-step', count, checkpoint, *ids]
+        marker = b'response\n'
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
             api.stdin.close()
             # The first ID needs no action. Each next consumes one more
             # step, and cancel ends the exchange before the last step.
             remaining = int(count) - 1
             while True:
-                action = api.stdout.readline(len(b'response\n'))
-                if action == b'response\n':
+                action = api.stdout.readline(len(marker))
+                if action == marker:
                     break
                 if not remaining or action not in (b'next\n', b'cancel\n'):
                     raise ValueError('incomplete resident exchange')
@@ -109,8 +110,8 @@ def generate(codec, prefix, checkpoint, body):
             if remaining:
                 raise ValueError('incomplete resident exchange')
         response = api.stdout.read()
-        # A second protocol marker cannot begin a JSON or SSE body.
-        if api.wait() or not response or response.startswith(b'response\n'):
+        # Neither a second marker nor its truncated prefix is a JSON or SSE body.
+        if api.wait() or not response or response.startswith(marker) or marker.startswith(response):
             raise RuntimeError('resident response failed')
         return response
 
