@@ -93,8 +93,11 @@ def first_score_error(first, actual, reference, start):
     """Track the earliest (position, token) across vocabulary blocks."""
     if actual.shape != reference.shape:
         raise AssertionError(('draft score shape', start, actual.shape, reference.shape))
-    bad = (~np.isfinite(actual) | ~np.isfinite(reference)
-           | ~np.isclose(actual, reference, atol=2e-4, rtol=2e-4))
+    # A finite FP64 oracle can be within tolerance of FLT_MAX yet
+    # overflow when rounded for the native winner comparison.
+    with np.errstate(over='ignore'):
+        bad = ~np.isfinite(reference.astype('<f4', copy=False))
+    bad |= ~np.isfinite(actual) | ~np.isclose(actual, reference, atol=2e-4, rtol=2e-4)
     if bad.any():
         row, col = divmod(int(bad.argmax()), bad.shape[1])
         if first is None or (row, start + col) < first[:2]:
@@ -762,6 +765,25 @@ def score_test():
         else:
             raise AssertionError(('missed short image mismatch', row, token))
         short[row, token] = short_ref[row, token]
+    # The last FP64 value that rounds to max finite is legal. Its
+    # successor rounds to infinity, even for a losing negative token.
+    limit = 2.**128 - 2.**103
+    for sign in (-1, 1):
+        scores = np.zeros((2, 4097), dtype='<f4')
+        scores[0, -1] = sign * np.finfo(np.float32).max
+        ref = scores.astype('<f8')
+        ref[0, -1] = sign * np.nextafter(limit, 0.)
+        best, _ = check_draft_scores(scores, lambda block: ref[:, block])
+        assert best[0] == (4096 if sign > 0 else 0)
+        ref[0, -1] = sign * limit
+        scores[1, 0] = 1.  # A later row fails in the earlier tile.
+        try:
+            check_draft_scores(scores, lambda block: ref[:, block])
+        except AssertionError as error:
+            assert error.args[0] == ('draft score mismatch', 0, 4096, 'float32',
+                                     float(scores[0, -1]), 'float64', sign * limit)
+        else:
+            raise AssertionError(('accepted nonfinite rounded oracle', sign))
     # Exercise the production tile loop with strided rows, a short final
     # tile and FP64 differences that vanish when rounded to FP32.
     for shape in ((0, 4096), (390, 0)):
