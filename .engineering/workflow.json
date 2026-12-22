@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T03:58:18+00:00",
-    "checked_revision": 1627,
+    "checked_at": "2026-12-22T04:06:09+00:00",
+    "checked_revision": 1633,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -18784,6 +18784,62 @@
       "operation": "evidence.status",
       "revision": 1627,
       "summary": "EVD-190：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:06:07+00:00",
+      "changed_ids": [
+        "TASK-027"
+      ],
+      "operation": "task.update",
+      "revision": 1628,
+      "summary": "更新 TASK-027"
+    },
+    {
+      "at": "2026-12-22T04:06:07+00:00",
+      "changed_ids": [
+        "TASK-028"
+      ],
+      "operation": "task.update",
+      "revision": 1629,
+      "summary": "更新 TASK-028"
+    },
+    {
+      "at": "2026-12-22T04:06:08+00:00",
+      "changed_ids": [
+        "TASK-017"
+      ],
+      "operation": "task.update",
+      "revision": 1630,
+      "summary": "更新 TASK-017"
+    },
+    {
+      "at": "2026-12-22T04:06:08+00:00",
+      "changed_ids": [
+        "TASK-029"
+      ],
+      "operation": "task.update",
+      "revision": 1631,
+      "summary": "更新 TASK-029"
+    },
+    {
+      "at": "2026-12-22T04:06:09+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1632,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T04:06:09+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1633,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -24238,7 +24294,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1627,
+  "revision": 1633,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -24262,9 +24318,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "單槽 FP8 頁池、容量預檢與 SM120 數值對照。",
-        "updated_at": "2026-12-22T03:48:16+00:00",
-        "updated_revision": 1611
+        "summary": "TASK-027 A/B 裝置頁池及短文 attention 接入中，D/F 完整歷史排序與位址主機驗證，GPU 待 T-48。",
+        "updated_at": "2026-12-22T04:06:09+00:00",
+        "updated_revision": 1632
       },
       {
         "actor": "T-47",
@@ -24274,9 +24330,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "以既有 ChatResponse 接入請求驗證及取消隔離。",
-        "updated_at": "2026-12-22T03:48:18+00:00",
-        "updated_revision": 1614
+        "summary": "TASK-028 已接統一文字與工具事件路徑，進行准入、斷線與生成器例外隔離回歸。",
+        "updated_at": "2026-12-22T04:06:09+00:00",
+        "updated_revision": 1633
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -24716,9 +24772,10 @@
       ],
       "status": "in_progress",
       "title": "原生 Nano 遞迴草稿和批次實測",
-      "updated_revision": 928,
+      "updated_revision": 1630,
       "validation_intent": [
-        "保留 TASK-009 全前綴及原測，AC-025 使用獨立分支、取消、重置與相同條件效能驗證"
+        "保留 TASK-009 全前綴及原測，AC-025 使用獨立分支、取消、重置與相同條件效能驗證",
+        "E 核對配對來源、逐對核算首 ID/重置與吞吐、缺項拒絕。維持普通解碼可試用，保留原完整啟用判定。"
       ]
     },
     {
@@ -24857,9 +24914,10 @@
       ],
       "status": "in_progress",
       "title": "實作 SM120 FP8 KV 與單槽長文",
-      "updated_revision": 1610,
+      "updated_revision": 1628,
       "validation_intent": [
-        "AC-035 單槽實填、數值對照、回收與峰值，依 docs/validation-plan.md 留證。"
+        "AC-035 單槽實填、數值對照、回收與峰值，依 docs/validation-plan.md 留證。",
+        "A 裝置頁池、預算回復與駐留生成，B FP8 讀寫、異常拒絕與短文 attention，D 因果排名、同分與長度階梯，F 選中位置、頁界拒絕及亂序重播。先 SM120 真實短文，8/32/128/256K 逐級核對，32K 僅試用。"
       ]
     },
     {
@@ -24871,9 +24929,10 @@
       ],
       "status": "in_progress",
       "title": "接入 OpenAI 相容 API、工具與串流",
-      "updated_revision": 1613,
+      "updated_revision": 1629,
       "validation_intent": [
-        "AC-036 短例可與長文線並行，流式與非流式、錯誤復原，依 docs/validation-plan.md 留證。"
+        "AC-036 短例可與長文線並行，流式與非流式、錯誤復原，依 docs/validation-plan.md 留證。",
+        "C 從短寫回收、編碼長度准入到 HTTP/SSE 工具整合。12/25 目標為獨立測試端點 Nano 95B FP8 KV 32K 寫碼，對照產物、工具回填、取消、重試和初步持續負載，不自動上線。"
       ]
     },
     {
@@ -24885,9 +24944,10 @@
       ],
       "status": "planned",
       "title": "對照 Basalt 驗收單人自用版",
-      "updated_revision": 1486,
+      "updated_revision": 1631,
       "validation_intent": [
-        "AC-037 驗收單路 256K 與實際使用案例，完整放行仍依 TASK-022，依 docs/validation-plan.md 留證。"
+        "AC-037 驗收單路 256K 與實際使用案例，完整放行仍依 TASK-022，依 docs/validation-plan.md 留證。",
+        "32K 試用與本項分開，單路 256K 含穩定性及工具全驗。依 docs/validation-plan.md 衝刺目標追蹤。"
       ]
     },
     {
@@ -24919,6 +24979,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T03:58:18+00:00",
+  "updated_at": "2026-12-22T04:06:09+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
