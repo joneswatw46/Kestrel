@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T22:24:26+00:00",
-    "checked_revision": 2792,
+    "checked_at": "2026-12-22T22:24:52+00:00",
+    "checked_revision": 2796,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4760,6 +4760,16 @@
       "summary": "仍待同版 SM120 實際生成、圖文、工具與取消重試。",
       "title": "拒絕沒有完成選項的正式請求回覆",
       "updated_revision": 2792
+    },
+    {
+      "artifact": "tests/test_retrieval_tier.py",
+      "created_revision": 2793,
+      "id": "EVD-391",
+      "method": "29693a0 → 1febed1。第一次 qwen38 產出中一般 assert 在最佳化模式漏 6/6，原模型重產後故障注入 12/12 全拒，正常 4/4。獨立真 CLI 30 種替換、6 種缺筆全拒，反序輪轉 6/6。分樹 6/6、Release 49/49，未改裝置路徑。 收據 T47-0610-zla8w8u9。",
+      "status": "unknown",
+      "summary": "仍待 SM120 同版取回、容量、首差與重置實測。",
+      "title": "確認六筆取回命令拒絕替換缺筆並可反序重試",
+      "updated_revision": 2796
     }
   ],
   "findings": [],
@@ -32594,6 +32604,46 @@
       "operation": "evidence.status",
       "revision": 2792,
       "summary": "EVD-390：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:24:49+00:00",
+      "changed_ids": [
+        "EVD-391"
+      ],
+      "operation": "evidence.add",
+      "revision": 2793,
+      "summary": "新增 EVD-391 確認六筆取回命令拒絕替換缺筆並可反序重試"
+    },
+    {
+      "at": "2026-12-22T22:24:49+00:00",
+      "changed_ids": [
+        "EVD-391",
+        "LINK-1053",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2794,
+      "summary": "新增 produced_by：TASK-027 → EVD-391"
+    },
+    {
+      "at": "2026-12-22T22:24:50+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-391",
+        "LINK-1054"
+      ],
+      "operation": "link.add",
+      "revision": 2795,
+      "summary": "新增 validates：AC-035 → EVD-391"
+    },
+    {
+      "at": "2026-12-22T22:24:51+00:00",
+      "changed_ids": [
+        "EVD-391"
+      ],
+      "operation": "evidence.status",
+      "revision": 2796,
+      "summary": "EVD-391：not_run → unknown"
     }
   ],
   "links": [
@@ -42064,6 +42114,24 @@
       "to": "EVD-390",
       "type": "validates",
       "updated_revision": 2791
+    },
+    {
+      "created_revision": 2794,
+      "from": "TASK-027",
+      "id": "LINK-1053",
+      "label": "",
+      "to": "EVD-391",
+      "type": "produced_by",
+      "updated_revision": 2794
+    },
+    {
+      "created_revision": 2795,
+      "from": "AC-035",
+      "id": "LINK-1054",
+      "label": "",
+      "to": "EVD-391",
+      "type": "validates",
+      "updated_revision": 2795
     }
   ],
   "phase": "implementation_validation",
@@ -42435,7 +42503,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2792,
+  "revision": 2796,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -43230,6 +43298,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T22:24:25+00:00",
+  "updated_at": "2026-12-22T22:24:51+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
