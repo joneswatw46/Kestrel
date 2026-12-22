@@ -170,10 +170,11 @@ def check_proposals(run, payload, fresh):
 def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_digest=None,
                       following=None):
     """Rebuild the full teacher-forced history independently of native draft state."""
+    from mtp_eos import check_draft_switch, check_switch_inputs, first_score_error
+
     count = len(tokens)
     assert len(hidden) == count and len(payload) == count * (8 + 3072 * 4)
     if following is not None:
-        from mtp_eos import check_draft_switch, check_switch_inputs
         other, baseline = following
         assert count == 390 and len(baseline) == 23
         check_switch_inputs(payload, other)
@@ -205,13 +206,16 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
     logits = fresh['output']
     cpu = np.empty_like(logits)
     maximum = 0.
+    first = None
     for start in range(0, logits.shape[1], 4096):
         block = slice(start, start + 4096)
         ref = state @ unpack(weights['output.weight'][block]).T
-        bad = changed(logits[:, block], ref)
-        assert not bad.any(), (start, np.flatnonzero(bad))
-        maximum = max(maximum, np.abs(logits[:, block] - ref).max())
+        first = first_score_error(first, logits[:, block], ref, start)
+        if first is None:
+            maximum = max(maximum, np.abs(logits[:, block] - ref).max())
         cpu[:, block] = ref
+    if first is not None:
+        raise AssertionError(('draft score mismatch', *first))
     best = logits.argmax(axis=1)
     np.testing.assert_array_equal(best, cpu.argmax(axis=1))
     actual = digest(logits)

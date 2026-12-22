@@ -55,6 +55,20 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
     return rows[0, trial:trial+depth].view('<f4')
 
 
+def first_score_error(first, actual, reference, start):
+    """Track the earliest (position, token) across vocabulary blocks."""
+    if actual.shape != reference.shape:
+        raise AssertionError(('draft score shape', start, actual.shape, reference.shape))
+    bad = (~np.isfinite(actual) | ~np.isfinite(reference)
+           | ~np.isclose(actual, reference, atol=2e-4, rtol=2e-4))
+    if bad.any():
+        row, col = divmod(int(bad.argmax()), bad.shape[1])
+        if first is None or (row, start + col) < first[:2]:
+            return (row, start + col, str(actual.dtype), float(actual[row, col]),
+                    str(reference.dtype), float(reference[row, col]))
+    return first
+
+
 def check_switch_inputs(first, second):
     """The A/B replay changes the image, not the 23 teacher-forced IDs."""
     width = 2 + 3072  # position, next token, target hidden words
@@ -106,6 +120,26 @@ def check_draft_switch(actual, first, second):
                                           hex(int(got[col])), hex(int(ref[col]))))
             raise AssertionError(('draft replay', phase, i))
         start += len(reference)
+
+
+def score_test():
+    actual = np.zeros((390, 4), dtype='<f4')
+    ref = np.zeros_like(actual, dtype='<f8')
+    actual[0, 0] = 1e-4
+    assert first_score_error(None, actual, ref, 0) is None
+    # A later vocabulary block contains the earlier history error.
+    actual[389, 1] = 1.
+    first = first_score_error(None, actual, ref, 0)
+    assert first == (389, 1, 'float32', 1., 'float64', 0.)
+    actual[14, 2:] = -1.
+    first = first_score_error(first, actual, ref, 4096)
+    assert first == (14, 4098, 'float32', -1., 'float64', 0.)
+    assert first_score_error(first, actual, ref, 8192) == first
+    actual[2, 0] = ref[2, 0] = np.inf
+    assert first_score_error(first, actual, ref, 12288)[:2] == (2, 12288)
+    ref[0, 1] = np.nan
+    assert first_score_error(first, actual, ref, 16384)[:2] == (0, 16385)
+    print('PASS synthetic draft score ordering and nonfinite rejection')
 
 
 def switch_input_test():
@@ -311,6 +345,7 @@ def self_test():
                 raise AssertionError(('mixed EOS traces accepted', name, request))
             faults += 1
     print('PASS EOS synthetic layouts', len(cases), 'trace faults', faults)
+    score_test()
     switch_input_test()
     switch_test()
 
