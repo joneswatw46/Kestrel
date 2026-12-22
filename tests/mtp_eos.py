@@ -360,6 +360,21 @@ def switch_test():
             faults += 1
     for phase, start, count in (('initial', 0, 390), ('reset', 390, 390),
                                 ('new', 780, 23), ('new-reset', 803, 23)):
+        # A field-major scan would hide an earlier bad output behind a
+        # later route error. At the same position the route comes first.
+        for output_row, route_row in ((14, count - 1), (count - 1, 14), (14, 14)):
+            mixed = rows.copy()
+            mixed['output'][start + output_row, 1] = -2.
+            ids = mixed['block']['ids'][start + route_row]
+            ids[:2] = ids[1::-1].copy()
+            location = (output_row, 'output', 1) if output_row < route_row else (route_row, 'ids', 0)
+            try:
+                check_draft_switch(mixed, first, second)
+            except AssertionError as error:
+                assert error.args[0][:5] == ('draft replay', phase, *location)
+            else:
+                raise AssertionError(('missed output and route errors', phase, output_row, route_row))
+            faults += 1
         for field in (*block.names, 'output'):
             data = rows[field] if field == 'output' else rows['block'][field]
             row = 14 if field == 'ids' else count - 1
