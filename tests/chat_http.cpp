@@ -170,6 +170,9 @@ void replay(bool stream) {
     }
     for (const auto& bad : {request(stream, "Content-Length: 1\r\n"),
                             request(stream, "Transfer-Encoding: chunked\r\n"),
+                            request(stream, "cOnTeNt-EnCoDiNg: gzip\r\n"),
+                            request(stream, "eXpEcT: 100-continue\r\n"),
+                            request(stream, "CONTENT-TYPE: application/json\r\n"),
                             request(stream, "Bad Name: x\r\n"),
                             request(stream, "Content-Length : 9\r\n"),
                             request(stream, "hOsT: another\r\n"),
