@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T22:08:12+00:00",
-    "checked_revision": 2776,
+    "checked_at": "2026-12-22T22:18:32+00:00",
+    "checked_revision": 2784,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4720,6 +4720,26 @@
       "summary": "待同版冷暖實測、來源核對與配方驗收。",
       "title": "核對九列載入報表末欄損壞及原路徑重試",
       "updated_revision": 2776
+    },
+    {
+      "artifact": "tests/resident_eviction.py",
+      "created_revision": 2777,
+      "id": "EVD-387",
+      "method": "733efa0 → 6702271、8b66294 → 5211220。四級各六組取回、同答錯槽及重置，獨驗 144 組。tests/resident_fp8.py 依原生輸出順序驗選列、排名、讀回、鍵數，6 正 6342 反判定一致，另驗 12 正 1411 反。bacb1bb 雙版各 49/49，已交 #3787。 收據 T47-0610-zla8w8u9。",
+      "status": "unknown",
+      "summary": "仍待 SM120 同版短文、首淘汰、四級取回、取消重置及完整 256K 實填。",
+      "title": "核對短文逐項首差與取回提示身分",
+      "updated_revision": 2780
+    },
+    {
+      "artifact": "tests/weight_plan.py",
+      "created_revision": 2781,
+      "id": "EVD-388",
+      "method": "37d0d50 → a8690da。首派漏列 budget 必填參數，qwen38 重產完整測例後 31/31，分樹 49/49，獨驗 2 正與 14 故障。快取內容保持、未提前查硬體，解鎖後可重試。 收據 T47-0610-zla8w8u9。",
+      "status": "unknown",
+      "summary": "尚待同版實機預載、來源與數值核對。",
+      "title": "驗證載入與容量查詢遇快取占用後可重試",
+      "updated_revision": 2784
     }
   ],
   "findings": [],
@@ -32394,6 +32414,86 @@
       "operation": "evidence.status",
       "revision": 2776,
       "summary": "EVD-386：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:18:26+00:00",
+      "changed_ids": [
+        "EVD-387"
+      ],
+      "operation": "evidence.add",
+      "revision": 2777,
+      "summary": "新增 EVD-387 核對短文逐項首差與取回提示身分"
+    },
+    {
+      "at": "2026-12-22T22:18:27+00:00",
+      "changed_ids": [
+        "EVD-387",
+        "LINK-1045",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2778,
+      "summary": "新增 produced_by：TASK-027 → EVD-387"
+    },
+    {
+      "at": "2026-12-22T22:18:27+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-387",
+        "LINK-1046"
+      ],
+      "operation": "link.add",
+      "revision": 2779,
+      "summary": "新增 validates：AC-035 → EVD-387"
+    },
+    {
+      "at": "2026-12-22T22:18:28+00:00",
+      "changed_ids": [
+        "EVD-387"
+      ],
+      "operation": "evidence.status",
+      "revision": 2780,
+      "summary": "EVD-387：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:18:29+00:00",
+      "changed_ids": [
+        "EVD-388"
+      ],
+      "operation": "evidence.add",
+      "revision": 2781,
+      "summary": "新增 EVD-388 驗證載入與容量查詢遇快取占用後可重試"
+    },
+    {
+      "at": "2026-12-22T22:18:30+00:00",
+      "changed_ids": [
+        "EVD-388",
+        "LINK-1047",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2782,
+      "summary": "新增 produced_by：TASK-032 → EVD-388"
+    },
+    {
+      "at": "2026-12-22T22:18:31+00:00",
+      "changed_ids": [
+        "AC-040",
+        "EVD-388",
+        "LINK-1048"
+      ],
+      "operation": "link.add",
+      "revision": 2783,
+      "summary": "新增 validates：AC-040 → EVD-388"
+    },
+    {
+      "at": "2026-12-22T22:18:32+00:00",
+      "changed_ids": [
+        "EVD-388"
+      ],
+      "operation": "evidence.status",
+      "revision": 2784,
+      "summary": "EVD-388：not_run → unknown"
     }
   ],
   "links": [
@@ -41792,6 +41892,42 @@
       "to": "EVD-386",
       "type": "validates",
       "updated_revision": 2775
+    },
+    {
+      "created_revision": 2778,
+      "from": "TASK-027",
+      "id": "LINK-1045",
+      "label": "",
+      "to": "EVD-387",
+      "type": "produced_by",
+      "updated_revision": 2778
+    },
+    {
+      "created_revision": 2779,
+      "from": "AC-035",
+      "id": "LINK-1046",
+      "label": "",
+      "to": "EVD-387",
+      "type": "validates",
+      "updated_revision": 2779
+    },
+    {
+      "created_revision": 2782,
+      "from": "TASK-032",
+      "id": "LINK-1047",
+      "label": "",
+      "to": "EVD-388",
+      "type": "produced_by",
+      "updated_revision": 2782
+    },
+    {
+      "created_revision": 2783,
+      "from": "AC-040",
+      "id": "LINK-1048",
+      "label": "",
+      "to": "EVD-388",
+      "type": "validates",
+      "updated_revision": 2783
     }
   ],
   "phase": "implementation_validation",
@@ -42163,7 +42299,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2776,
+  "revision": 2784,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -42958,6 +43094,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T22:08:12+00:00",
+  "updated_at": "2026-12-22T22:18:32+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
