@@ -1148,7 +1148,19 @@ def test_index_slot_exchange(root):
         for row, ranked in zip(values, order):
             np.testing.assert_array_equal(row, 16 / math.sqrt(512))
             np.testing.assert_array_equal(ranked, np.arange(17))
-    print('PASS synthetic index_slot_exchange matched=8 rejected=56 rows=17 formats=2')
+        # A page-boundary swap within the same slot also preserves scales,
+        # scores and ranking. Only the independent K projection can see it.
+        swapped = expected.copy()
+        swapped[[15, 16]] = expected[[16, 15]]
+        swapped.tofile(path)
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'device key bit mismatch'):
+                rank_prefix(q, weights, expected, lambda b: b, device_keys=path)
+        report = json.loads(log.getvalue().removeprefix('device_keys '))
+        require(report['first']['row'] == 15 and report['first']['col'] == 4 + 2*slot
+                and report['bit_changes'] == 4 and not any(report['scale_first'].values()),
+                'lost within-slot page exchange')
+    print('PASS synthetic index_slot_exchange matched=8 rejected=56 page_swaps=8 rows=17 formats=2')
 
 
 def test_device_files(root):
