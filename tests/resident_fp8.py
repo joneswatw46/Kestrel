@@ -170,17 +170,22 @@ def strip_selected_counts(stderr, rows):
     return prefix
 
 
-def strip_index_ranks(stderr, lengths):
-    if type(stderr) is not bytes or type(lengths) is not tuple or not lengths:
+def rank_scores(lengths):
+    if type(lengths) is not tuple or not lengths:
         raise ValueError("invalid argument")
-    rows = 0
     scores = 0
     for n in lengths:
         if type(n) is not int or n < 1 or n > 2048:
             raise ValueError("invalid argument")
-        rows += n
         scores += 8 * (n * (n + 1) // 2)
-    line = ("resident_index_ranked rows %d scores %d\n" % (rows, scores)).encode("ascii")
+    return scores
+
+
+def strip_index_ranks(stderr, lengths):
+    if type(stderr) is not bytes:
+        raise ValueError("invalid argument")
+    scores = rank_scores(lengths)
+    line = ("resident_index_ranked rows %d scores %d\n" % (sum(lengths), scores)).encode("ascii")
     if not stderr.endswith(line):
         raise ValueError("invalid receipt")
     prefix = stderr[:-len(line)]
@@ -211,7 +216,7 @@ def strip_index_counts(stderr, rows):
     return prefix
 
 
-def check_run(output, err, expected, fp8, *, selected=False):
+def check_run(output, err, expected, fp8, *, selected=False, lengths=None, ranked=False):
     if not fp8:
         check(output, err, expected)
         if not err.startswith(LAYOUT):
@@ -222,7 +227,10 @@ def check_run(output, err, expected, fp8, *, selected=False):
     if not err.startswith(MARKER + LAYOUT):
         raise ValueError(f'missing FP8 dispatch: {err!r}')
     workspace = SELECTED_WORKSPACE if selected else WORKSPACE
-    if check_resident_header(err[len(MARKER):], workspace, 13125):
+    tail = check_resident_header(err[len(MARKER):], workspace, 13125)
+    if lengths is not None:
+        check_short_counters(tail, lengths, ranked=ranked, selected=selected)
+    elif tail:
         raise ValueError('unexpected FP8 diagnostics')
 
 
@@ -398,14 +406,40 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
 
 
 def checked_index_report(stderr, rows):
-    prefix = strip_index_counts(stderr, rows)
-    verified = f'resident_index_verified rows {rows}\n'.encode('ascii')
-    if not prefix.endswith(verified):
-        raise ValueError('missing resident index readback')
-    prefix = prefix[:-len(verified)]
-    if b'resident_index_verified' in prefix or (prefix and not prefix.endswith(b'\n')):
+    if type(stderr) is not bytes or type(rows) is not int or rows <= 0:
+        raise ValueError
+    prefix, marker, rest = stderr.partition(b'resident_index_verified')
+    if not marker or b'resident_index_keys' in prefix or (prefix and not prefix.endswith(b'\n')):
         raise ValueError('ambiguous resident index readback')
+    line, lf, keys = rest.partition(b'\n')
+    if line != f' rows {rows}'.encode('ascii') or not lf:
+        raise ValueError(f'resident_index_verified expected rows={rows} got={line[:48]!r}')
+    if strip_index_counts(keys, rows):
+        raise ValueError('unexpected data before resident_index_keys')
     return prefix
+
+
+def check_short_counters(tail, lengths, *, ranked, selected):
+    # prefix.cu publishes counters in this order. A truncated key record
+    # must not mask an earlier wrong attention count or reset score.
+    rows = sum(lengths)
+    if selected:
+        line, lf, tail = tail.partition(b'\n')
+        try:
+            strip_selected_counts(line + lf, rows)
+        except ValueError as exc:
+            raise ValueError(f'resident_selected expected rows={rows} calls={8 * rows} '
+                             f'got={line[:64]!r}') from exc
+    if ranked:
+        line, lf, tail = tail.partition(b'\n')
+        try:
+            strip_index_ranks(line + lf, lengths)
+        except ValueError as exc:
+            scores = rank_scores(lengths)
+            raise ValueError(f'resident_index_ranked expected rows={rows} scores={scores} '
+                             f'got={line[:64]!r}') from exc
+    if checked_index_report(tail, rows):
+        raise ValueError('unexpected data before resident_index_verified')
 
 
 def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, selected=False):
@@ -470,12 +504,6 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
             bad = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_CHECK=flag))
             if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
                 raise ValueError(f'invalid readback not rejected: {bad!r}')
-        def report(err, lengths):
-            prefix = checked_index_report(err, sum(lengths))
-            if index_rank:
-                prefix = strip_index_ranks(prefix, lengths)
-            return strip_selected_counts(prefix, sum(lengths)) if selected else prefix
-
         with tempfile.TemporaryDirectory() as td:
             plain, indexed = (Path(td) / name for name in ('plain', 'indexed'))
             for flag, path in [('0', plain), ('1', indexed)]:
@@ -487,9 +515,7 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                              KESTREL_STEP_TRACE=str(path), **trace), b'cancel\nnext\nnext\nnext\n')
                 print(path.name, result.stderr, result.stdout, flush=True)
                 result.check_returncode()
-                err = result.stderr
                 if flag == '1':
-                    err = report(err, (len(prompt), CAPACITY))
                     # Record the first differing word before a changed output
                     # ID ends the probe and the temporary traces disappear.
                     raw = projections.read_bytes() if projections else None
@@ -497,7 +523,8 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                                if projections else None)
                     compare_index_traces(plain, indexed, len(prompt), embeddings=embeddings(),
                                          projections=raw, pattern=pattern)
-                check_run(result.stdout, err, STEP, True, selected=selected and flag == '1')
+                check_run(result.stdout, result.stderr, STEP, True, selected=selected and flag == '1',
+                          lengths=(len(prompt), CAPACITY) if flag == '1' else None, ranked=index_rank)
             if projections:
                 from resident_projections import verify_projections
                 verify_projections(root, raw, len(prompt) + CAPACITY)
@@ -507,8 +534,8 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                                                 KESTREL_FP8_INDEX_RANK='1' if index_rank else '0'))
         print('indexed greedy', result.stderr, result.stdout, flush=True)
         result.check_returncode()
-        check_run(result.stdout, report(result.stderr, (CAPACITY, CAPACITY)), GREEDY * 2, True,
-                  selected=selected)
+        check_run(result.stdout, result.stderr, GREEDY * 2, True, selected=selected,
+                  lengths=(CAPACITY, CAPACITY), ranked=index_rank)
         print('PASS eight resident index writers, page readback, identical FP8 traces and reset')
         if index_rank:
             print('PASS resident DSA ranking step=528 greedy=720')
@@ -803,6 +830,28 @@ def test_index_counts():
         rejects(pre + line(r + 1), r)
 
 
+def test_short_counter_order():
+    for lengths, rows, calls, scores in (((6, 9), 15, 120, 528), ((9, 9), 18, 144, 720)):
+        records = (f'resident_selected rows {rows} calls {calls}\n'.encode(),
+                   f'resident_index_ranked rows {rows} scores {scores}\n'.encode(),
+                   f'resident_index_verified rows {rows}\n'.encode())
+        keys = b'resident_index_keys rows' + f' {rows}'.encode() * 8 + b'\n'
+        wrong_keys = keys.replace(f' {rows}'.encode(), b' 0', 1)
+        for start in range(3):
+            settings = dict(ranked=start <= 1, selected=start == 0)
+            check_short_counters(b''.join(records[start:]) + keys, lengths, **settings)
+            for i in range(start, 3):
+                head = b''.join(records[start:i])
+                bad = records[i].rsplit(b' ', 1)[0] + b' 0\n'
+                for later in (b'', b''.join(records[i+1:]) + wrong_keys):
+                    try:
+                        check_short_counters(head + bad + later, lengths, **settings)
+                    except ValueError as exc:
+                        assert str(exc).startswith(records[i].split()[0].decode() + ' expected '), str(exc)
+                    else:
+                        raise AssertionError('lost first short counter mismatch')
+
+
 def test_trace_capacity():
     words = 2
     with tempfile.TemporaryFile() as plain, tempfile.TemporaryFile() as indexed:
@@ -1037,6 +1086,7 @@ def self_test():
     test_projection_trace_order()
     test_index_ranks()
     test_index_counts()
+    test_short_counter_order()
     def rejects(fn, *args):
         try:
             fn(*args)
