@@ -81,11 +81,20 @@ def check_recorded(row, draft, ids, budget, trial_ns, stream, *, cap=None, rejec
     while pos < min(budget, len(ids)) - 1:
         remaining = budget - 1 - pos
         available = min(remaining, len(ids) - pos) if pos else 0
-        proposed = min(3 if cap is None else cap, available)
+        requested = min(3 if cap is None else cap, available)
         if cap is None:
-            limit, requested, actual, accepted, committed, ns = rounds[index]
-            assert limit == proposed and actual == requested
-            proposed = requested
+            limit, chosen, actual, accepted, committed, ns = rounds[index]
+            assert limit == requested
+            requested = chosen
+        # A draft EOS ends this proposal, even when the target rejects
+        # it. A later round may request a new window on the same answer.
+        proposed = requested
+        for offset in range(requested):
+            if draft[pos - 1 + offset] == 2:
+                proposed = offset + 1
+                break
+        if cap is None:
+            assert actual == proposed
         keep = 0
         while keep < proposed and draft[pos - 1 + keep] == ids[pos + keep]:
             keep += 1
@@ -119,7 +128,7 @@ def check_recorded(row, draft, ids, budget, trial_ns, stream, *, cap=None, rejec
         if cap is None:
             assert (accepted, committed, ns) == (keep, end - pos, cost)
         else:
-            rounds.append((proposed, proposed, proposed, keep, end - pos, cost))
+            rounds.append((requested, requested, proposed, keep, end - pos, cost))
         index += 1
         elapsed += cost
         pos = end
@@ -196,10 +205,13 @@ def recorded(rows, draft, ids):
           'terminal faults', faults, 'order faults', order_faults)
 
 
-def paired(rows, draft, ids, controls, tail):
+def paired(rows, draft, ids, controls, tail, premature=False):
     """Pair by budget and price, never by elapsed time or output IDs alone."""
     assert len(draft) + 1 == len(ids) and ids[-1] == 2
-    assert 2 not in draft[:-1] + ids[:-1]
+    if premature:
+        assert tail and draft[-2:] == [2, 3] and 2 not in draft[:-2] + ids[:-1]
+    else:
+        assert 2 not in draft[:-1] + ids[:-1]
     rows = iter(rows)
     boundary = {}
     for adaptive in (False, True):
@@ -253,7 +265,7 @@ def paired(rows, draft, ids, controls, tail):
     return boundary
 
 
-def run_paired(exe, draft, ids, controls=None, *, tail=False):
+def run_paired(exe, draft, ids, controls=None, *, tail=False, premature=False):
     # Stream one trace at a time. The full panel includes discarded writes
     # and phase counts for both paths, with and without synchronous flushes.
     mode = '--replay-tail' if tail else '--replay-paired'
@@ -262,7 +274,7 @@ def run_paired(exe, draft, ids, controls=None, *, tail=False):
                           env=dict(os.environ, KESTREL_CPU_TRACE='1')) as proc:
         print(len(ids), *draft, *ids, file=proc.stdin)
         proc.stdin.close()
-        boundary = paired(proc.stderr, draft, ids, controls, tail)
+        boundary = paired(proc.stderr, draft, ids, controls, tail, premature)
         assert proc.wait() == 0
     return boundary
 
@@ -318,6 +330,43 @@ def check_tail(exe, draft, ids, baseline):
     assert (changes, repeated, discarded, rejected) == (24, 4, 4, 148)
     print('PASS tail pairs', len(corrected), 'corrected', changes, 'repeated', repeated,
           'discarded only', discarded, 'faults', rejected)
+
+
+def check_premature(exe, draft, ids, baseline):
+    """The same target can correct a premature EOS or accept the normal tail."""
+    assert ids[-2:] == [1063, 2] and draft[-2:] == ids[-2:]
+    early = draft[:-2] + [2, 3]
+    clipped = run_paired(exe, early, ids, tail=True, premature=True)
+    # An ordinary wrong ID has the same mismatch position, but allows
+    # the verifier to evaluate the suffix. Relabel just its trial writes
+    # to construct an internally consistent, untrimmed EOS report.
+    full = run_paired(exe, draft[:-2] + [4, 3], ids, tail=True)
+    assert clipped.keys() == full.keys() == baseline.keys() and len(clipped) == 96
+    untrimmed = stale = 0
+    for key, (row, path) in clipped.items():
+        budget, trial, stream, cap, skip = key
+        old, original = baseline[key]
+        other, _ = full[key]
+        if stream:
+            def ends(trace):
+                return [v.split(':')[0] for v in trace['commits'].rstrip(',').split(',')]
+            assert ends(row) == ends(old)
+        assert row['physical'].endswith('371:2,') and '371:3,' not in row['physical']
+        faults = []
+        if any(r[1] > r[2] for r in path):
+            faults.append(dict(other, physical=other['physical'].replace('370:4,', '370:2,')))
+            untrimmed += 1
+        if path != original or row['physical'] != old['physical']:
+            faults.append(old)
+            stale += 1
+        for bad in faults:
+            try:
+                check_recorded(bad, early, ids, budget, trial, stream, cap=cap, reject_first=skip)
+            except AssertionError:
+                continue
+            raise AssertionError(('missed premature EOS report', key))
+    assert (untrimmed, stale) == (32, 58)
+    print('PASS premature EOS traces', len(clipped), 'untrimmed', untrimmed, 'stale', stale)
 
 
 def offline(exe):
@@ -386,6 +435,7 @@ if __name__ == '__main__':
                   for line in run.stderr.decode().splitlines()), values[:371], values[371:])
         boundary = run_paired(sys.argv[1], values[:371], values[371:])
         check_tail(sys.argv[1], values[:371], values[371:], boundary)
+        check_premature(sys.argv[1], values[:371], values[371:], boundary)
     else:
         assert len(sys.argv) == 2
         offline(sys.argv[1])
