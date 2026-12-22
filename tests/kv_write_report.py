@@ -325,6 +325,21 @@ def self_test():
                                   a.replace('order=0', 'order=1')] + lines[i+2:])
         cases.append(lines[:i] + [a.replace('order=0', 'order=1'), b] + lines[i+2:])
         cases.append(lines[:i] + [a, b.replace('order=1', 'order=0')] + lines[i+2:])
+    # Exchange complete full/dense headers on one or both launches and
+    # across both entire blocks. Also swap matching timing triplets, so
+    # even perfectly self-consistent records must fail on the wrong path.
+    width = 2 * PAIRS
+    for start, count in [(0, width)] + [(i, n) for i in range(width)
+                                        for n in range(1, 3) if n == 1 or i % 2 == 0]:
+        headers, records = lines.copy(), lines.copy()
+        for i in range(2 + start, 2 + start + count):
+            j = i + width
+            full_header, full_time = lines[i].split('event_ms=')
+            dense_header, dense_time = lines[j].split('event_ms=')
+            headers[i] = dense_header + 'event_ms=' + full_time
+            headers[j] = full_header + 'event_ms=' + dense_time
+            records[i], records[j] = lines[j], lines[i]
+        cases.extend((headers, records))
     # Losing the same pair on both paths can leave their index sets equal.
     # Also pad the missing slots with samples from a pair of the same parity:
     # this preserves line counts, launch order, reductions and valid timings.
