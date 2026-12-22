@@ -338,9 +338,9 @@
       "id": "AC-038",
       "oracle": "C++ 主機重播 E4M3 有限值、最近偶數、零值尺度與異常拒絕。八層 K/V、DSA 與三組尺度分區不得重疊，驗 16 位置頁界、2048 前後、262144 上限與錯誤索引。",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "離線驗證 Nano FP8 KV 頁面與逐向量量化",
-      "updated_revision": 1543
+      "updated_revision": 1595
     },
     {
       "created_revision": 1546,
@@ -435,11 +435,6 @@
         "message": "Task 尚未 verified"
       },
       {
-        "code": "task",
-        "id": "TASK-030",
-        "message": "Task 尚未 verified"
-      },
-      {
         "code": "acceptance",
         "id": "AC-018",
         "message": "最新 Evidence 為 not_run"
@@ -518,15 +513,10 @@
         "code": "acceptance",
         "id": "AC-037",
         "message": "最新 Evidence 為 not_run"
-      },
-      {
-        "code": "acceptance",
-        "id": "AC-038",
-        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T03:32:01+00:00",
-    "checked_revision": 1586,
+    "checked_at": "2026-12-22T03:43:51+00:00",
+    "checked_revision": 1600,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2571,6 +2561,26 @@
       "summary": "建置和測試退出碼均 0。60,861 張量全載、容量拒絕後重播、15 位置逐位及重置通過，首批採樣尖峰 60,784 MiB。三對首 ID 中位冷 32.035 s、暖 6.161 s。整項仍待核對全量回讀、尺度、預算、索引回復與同版啟動。",
       "title": "SM120 同版原生載入至首 ID 及冷暖對照",
       "updated_revision": 1585
+    },
+    {
+      "artifact": "tests/fp8_kv.cpp",
+      "created_revision": 1589,
+      "id": "EVD-185",
+      "method": "5570b34、d3e8945、b5dec14、fba7e9f。local/qwen38 單路 219f9f4、74f4fd1。Release 和 ASan／UBSan 單測，整合 ASan／UBSan 22/22、TP1 10/10。",
+      "status": "passed",
+      "summary": "254 個有限碼、正負中點及相鄰值、零與非有限拒絕。八層六區 83,456 B 全覆蓋，測上限、頁界及 2048 前後。最後一頁 128 列逐位元組與尺度核對，錯頁、短頁、損壞尺度、第三向量 NaN 拒絕與原頁不變。僅 CPU，未驗 GPU 頁池或 256K 生成。",
+      "title": "Nano FP8 KV 量化、位移與單列寫入",
+      "updated_revision": 1592
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1597,
+      "id": "EVD-186",
+      "method": "3a2532d、Nano 8b1fcd46。檢查 T48-3224-evidence/load.json、loadtest 與管理員收據。basalt-b6lbuit0 build/test 0/0，報告 SHA-256 8b0b43f02fd625d666c2b8dedd8cd9d213add3fed0a61cf8175a1f1658373c33。",
+      "status": "unknown",
+      "summary": "承接 EVD-184。9/9 全量回讀、逐輪 9,437,184 專家解碼數值、錯誤索引重建再命中、卷積追蹤開關工作區與輸出通過。待同版 startup 啟動及設定重用證據。",
+      "title": "T-48 全量回讀與異常索引重建",
+      "updated_revision": 1600
     }
   ],
   "findings": [],
@@ -18344,6 +18354,143 @@
       "operation": "activity.update",
       "revision": 1586,
       "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T03:41:57+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1587,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T03:41:57+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1588,
+      "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T03:43:46+00:00",
+      "changed_ids": [
+        "EVD-185"
+      ],
+      "operation": "evidence.add",
+      "revision": 1589,
+      "summary": "新增 EVD-185 Nano FP8 KV 量化、位移與單列寫入"
+    },
+    {
+      "at": "2026-12-22T03:43:46+00:00",
+      "changed_ids": [
+        "EVD-185",
+        "LINK-561",
+        "TASK-030"
+      ],
+      "operation": "link.add",
+      "revision": 1590,
+      "summary": "新增 produced_by：TASK-030 → EVD-185"
+    },
+    {
+      "at": "2026-12-22T03:43:47+00:00",
+      "changed_ids": [
+        "AC-038",
+        "EVD-185",
+        "LINK-562"
+      ],
+      "operation": "link.add",
+      "revision": 1591,
+      "summary": "新增 validates：AC-038 → EVD-185"
+    },
+    {
+      "at": "2026-12-22T03:43:47+00:00",
+      "changed_ids": [
+        "EVD-185"
+      ],
+      "operation": "evidence.status",
+      "revision": 1592,
+      "summary": "EVD-185：not_run → passed"
+    },
+    {
+      "at": "2026-12-22T03:43:48+00:00",
+      "changed_ids": [
+        "ACT-023",
+        "TASK-030"
+      ],
+      "operation": "activity.stop",
+      "revision": 1593,
+      "summary": "停止 ACT-023（completed）"
+    },
+    {
+      "at": "2026-12-22T03:43:48+00:00",
+      "changed_ids": [
+        "TASK-030"
+      ],
+      "operation": "task.status",
+      "revision": 1594,
+      "summary": "TASK-030：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-22T03:43:48+00:00",
+      "changed_ids": [
+        "AC-038"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1595,
+      "summary": "AC-038：ready → passed"
+    },
+    {
+      "at": "2026-12-22T03:43:49+00:00",
+      "changed_ids": [
+        "TASK-030"
+      ],
+      "operation": "task.status",
+      "revision": 1596,
+      "summary": "TASK-030：implemented → verified"
+    },
+    {
+      "at": "2026-12-22T03:43:49+00:00",
+      "changed_ids": [
+        "EVD-186"
+      ],
+      "operation": "evidence.add",
+      "revision": 1597,
+      "summary": "新增 EVD-186 T-48 全量回讀與異常索引重建"
+    },
+    {
+      "at": "2026-12-22T03:43:50+00:00",
+      "changed_ids": [
+        "EVD-186",
+        "LINK-563",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1598,
+      "summary": "新增 produced_by：TASK-019 → EVD-186"
+    },
+    {
+      "at": "2026-12-22T03:43:50+00:00",
+      "changed_ids": [
+        "AC-027",
+        "EVD-186",
+        "LINK-564"
+      ],
+      "operation": "link.add",
+      "revision": 1599,
+      "summary": "新增 validates：AC-027 → EVD-186"
+    },
+    {
+      "at": "2026-12-22T03:43:51+00:00",
+      "changed_ids": [
+        "EVD-186"
+      ],
+      "operation": "evidence.status",
+      "revision": 1600,
+      "summary": "EVD-186：not_run → unknown"
     }
   ],
   "links": [
@@ -23386,6 +23533,42 @@
       "to": "EVD-184",
       "type": "validates",
       "updated_revision": 1584
+    },
+    {
+      "created_revision": 1590,
+      "from": "TASK-030",
+      "id": "LINK-561",
+      "label": "",
+      "to": "EVD-185",
+      "type": "produced_by",
+      "updated_revision": 1590
+    },
+    {
+      "created_revision": 1591,
+      "from": "AC-038",
+      "id": "LINK-562",
+      "label": "",
+      "to": "EVD-185",
+      "type": "validates",
+      "updated_revision": 1591
+    },
+    {
+      "created_revision": 1598,
+      "from": "TASK-019",
+      "id": "LINK-563",
+      "label": "",
+      "to": "EVD-186",
+      "type": "produced_by",
+      "updated_revision": 1598
+    },
+    {
+      "created_revision": 1599,
+      "from": "AC-027",
+      "id": "LINK-564",
+      "label": "",
+      "to": "EVD-186",
+      "type": "validates",
+      "updated_revision": 1599
     }
   ],
   "phase": "implementation_validation",
@@ -23690,7 +23873,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1586,
+  "revision": 1600,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -23701,10 +23884,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "waiting",
-        "summary": "續辦 MTP AC-025，保留 EVD-114 首敗，待 T-48 同版修正與配對數值。",
-        "updated_at": "2026-12-22T03:26:51+00:00",
-        "updated_revision": 1572
+        "state": "running",
+        "summary": "T-48 11:40:44 已啟動同版第四批 basalt-1d2l5hq0，依序驗 startup、MTP 390 列及串流，保留 EVD-114，未完成前維持普通解碼。",
+        "updated_at": "2026-12-22T03:41:57+00:00",
+        "updated_revision": 1587
       },
       {
         "actor": "T-47",
@@ -23714,21 +23897,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
         "state": "waiting",
-        "summary": "首答與冷暖已通過，沿 T-48 3a2532d 續查同版補驗，無時段與批次限制。",
-        "updated_at": "2026-12-22T03:32:01+00:00",
-        "updated_revision": 1586
-      },
-      {
-        "actor": "T-47",
-        "created_revision": 1568,
-        "id": "ACT-023",
-        "node_id": "TASK-030",
-        "stage": "implementation",
-        "started_at": "2026-12-22T03:26:50+00:00",
-        "state": "running",
-        "summary": "離線 FP8 頁面與逐向量編碼",
-        "updated_at": "2026-12-22T03:26:50+00:00",
-        "updated_revision": 1568
+        "summary": "已核對 3a2532d 的全載、冷暖三對、全量回讀與解碼 9/9、索引重建再命中和追蹤預算。核對第四批 startup。",
+        "updated_at": "2026-12-22T03:41:57+00:00",
+        "updated_revision": 1588
       }
     ],
     "primary_activity_id": "ACT-021"
@@ -24349,9 +24520,9 @@
       "impact": [
         "FP8 頁內資料及尺度"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "離線驗證 Nano FP8 KV 頁面與逐向量量化",
-      "updated_revision": 1567,
+      "updated_revision": 1596,
       "validation_intent": [
         "C++ 主機重播 E4M3 有限值、最近偶數、零值尺度與異常拒絕。八層 K/V、DSA 與三組尺度分區不得重疊，驗 16 位置頁界、2048 前後、262144 上限與錯誤索引。"
       ]
@@ -24371,6 +24542,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T03:32:01+00:00",
+  "updated_at": "2026-12-22T03:43:51+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
