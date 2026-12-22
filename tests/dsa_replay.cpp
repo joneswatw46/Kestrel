@@ -179,10 +179,36 @@ int main() {
             if (step.delta() != token + 1 || step.select(scores, token) != view.select(scores, token))
                 fail("per-step ranked history mismatch");
         }
-        auto decoded = split.read(split_key);
-        if (written != len * kestrel::kLayers || decoded.delta() != len ||
-            decoded.table().size() != pages || decoded.select(scores, len - 1) != want)
-            fail("decode ranking differs from resumed prefill");
+        {
+            auto decoded = split.read(split_key);
+            if (written != len * kestrel::kLayers || decoded.delta() != len ||
+                decoded.table().size() != pages || decoded.select(scores, len - 1) != want)
+                fail("decode ranking differs from resumed prefill");
+        }
+        // Reuse the full slot for a shorter prompt with a different winner.
+        // The former middle and final pages still carry higher scores.
+        const auto next = split.reset(split_key.identity);
+        try {
+            (void)split.read(split_key);
+            fail("previous generation still readable");
+        } catch (const invalid_argument&) {}
+        constexpr size_t shorter = kestrel::kDsaTopK + 1;
+        auto reused = scores;
+        if (!split.prefill(next, 0, shorter, 1, 5,
+                [](kestrel::PrefillChunk c, uint64_t delta) { return delta + c.count; },
+                [&](size_t layer, size_t token, kestrel::Placement) {
+                    if (layer == 7) reused.at(token) = token == shorter - 1 ? 0.5f : -1.f;
+                    return true;
+                }))
+            fail("shorter prompt rejected after reset");
+        auto fresh = split.read(next);
+        vector<uint32_t> reset_order(kestrel::kDsaTopK);
+        reset_order[0] = shorter - 1;
+        iota(reset_order.begin() + 1, reset_order.end(), 0u);
+        if (fresh.size() != shorter || fresh.delta() != shorter ||
+            fresh.table().size() != kestrel::pageCount(shorter) ||
+            fresh.select(reused, shorter - 1) != reset_order)
+            fail("long prompt leaked into the next ranking");
         for (size_t rank = 0; order_ok && map_ok && rank < want.size(); ++rank) {
             const auto token = selected[rank];
             const auto logical = kestrel::locate(7, token, len);
