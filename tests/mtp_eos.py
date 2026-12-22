@@ -24,13 +24,16 @@ def compare_bits(got, expected, request, phase, offset):
                                   hex(int(row[col])), hex(int(ref[col]))))
 
 
-def check_trace(clean, actual, start, depth, writes, replay):
+def check_trace(clean, actual, start, depth, writes, replay, keep):
     """Reconstruct physical rows for a discard, each interruption and the retry.
 
     start is the count before staging. replay is the first canonical row
-    written after staging (the end of clean for a bonus EOS).
+    written after staging (the end of clean for a bonus EOS). An accepted
+    terminal EOS is never a canonical input, so exclude it from common.
     """
     assert 0 < start <= replay <= len(clean)
+    assert 0 <= keep <= depth
+    common = min(keep, len(clean) - start)
     prefix = [depth, *range(1, writes + 1)]
     trial = start + sum(prefix)
     size = trial + depth + len(clean) - replay
@@ -40,6 +43,9 @@ def check_trace(clean, actual, start, depth, writes, replay):
     clean = clean.view('<u4')
     for request, row in enumerate(rows):
         compare_bits(row[:start], clean[:start], request, 'prefix', 0)
+        # Both reset runs can repeat stale staged rows consistently. Check
+        # their first occurrence against the canonical input, then all retries.
+        compare_bits(row[start:start+common], clean[start:start+common], request, 'accepted', start)
         offset = start
         for n in prefix:
             compare_bits(row[offset:offset+n], row[trial:trial+n], request, 'retry', offset)
@@ -50,7 +56,7 @@ def check_trace(clean, actual, start, depth, writes, replay):
 
 
 def self_test():
-    """Replay the four EOS layouts without weights, CUDA or external trace files."""
+    """Replay the EOS layouts without weights, CUDA or external trace files."""
     # Row numbers distinguish causal histories. Negative IDs stand for
     # noncanonical staged rows. The second column exposes +0/-0 mismatches.
     def trace(ids):
@@ -61,15 +67,16 @@ def self_test():
     clean = trace(range(390))
     cases = (
         # A correction rewrites two rows. A bonus EOS writes neither.
-        ('correction', 388, [388, 389, -1], 5, 388),
-        ('bonus', 388, [388, 389], 2, 390),
+        ('correction', 388, [388, 389, -1], 5, 388, 2),
+        ('bonus', 388, [388, 389], 2, 390, 2),
         # A live draft can stop at EOS before its third proposal.
-        ('first-reject', 388, [-1, -2], 3, 388),
-        ('first-reject', 388, [-1, -2, -3], 4, 388),
-        ('accepted', 389, [389, -1], 3, 389),
+        ('first-reject', 388, [-1, -2], 3, 388, 0),
+        ('first-reject', 388, [-1, -2, -3], 4, 388, 0),
+        ('accepted', 389, [389, -1], 3, 389, 2),
     )
     faults = 0
-    for name, start, draft, writes, replay in cases:
+    equal_length = {}
+    for name, start, draft, writes, replay, keep in cases:
         retry = draft + list(range(replay, 390))
         history = list(range(start)) + draft  # initial discard
         attempts = [start]
@@ -79,8 +86,10 @@ def self_test():
         attempts.append(len(history))
         history.extend(retry)
         pair = np.stack([trace(history)] * 2)
-        args = clean, pair.ravel(), start, len(draft), writes, replay
+        args = clean, pair.ravel(), start, len(draft), writes, replay, keep
         assert check_trace(*args).tobytes() == trace(draft).tobytes()
+        if len(history) == 400:
+            equal_length[name] = pair, args[2:]
         for incomplete in (pair.ravel()[:-1], pair.ravel()[:-clean.shape[1]]):
             try:
                 check_trace(clean, incomplete, *args[2:])
@@ -98,12 +107,13 @@ def self_test():
             raise AssertionError('missing first prefix mismatch')
         pair[1, 7, 1] = 0.0
 
-        def reject(request, row):
+        def reject(request, row, phase=None):
             pair[request, row, 1] = -0.0
             try:
                 check_trace(*args)
-            except AssertionError:
-                pass
+            except AssertionError as error:
+                if phase:
+                    assert error.args[0][:5] == ('EOS mismatch', 0, phase, start, 1)
             else:
                 raise AssertionError(('missed EOS trace fault', name, len(draft), request, row))
             finally:
@@ -117,6 +127,41 @@ def self_test():
         # Internally consistent retries, but a stale first row after reset.
         reject(1, attempts)
         faults += 1
+        if keep:
+            # Corrupt the same accepted row in every attempt in both runs.
+            # Neither retry consistency nor reset consistency can detect it.
+            reject(slice(None), attempts, 'accepted')
+            faults += 1
+
+        # A new input can have identical IDs but different hidden states.
+        # Its own pair is valid. Reusing the old second request is not.
+        fresh, reference = pair.copy(), clean.copy()
+        fresh[:, 14:, 1] = reference[14:, 1] = -0.0
+        check_trace(reference, fresh.ravel(), *args[2:])
+        fresh[1] = pair[1]
+        try:
+            check_trace(reference, fresh.ravel(), *args[2:])
+        except AssertionError as error:
+            assert error.args[0][:5] == ('EOS mismatch', 1, 'prefix', 14, 1)
+        else:
+            raise AssertionError(('stale EOS history accepted', name))
+        faults += 1
+
+    # The two live layouts have identical physical lengths and the same final
+    # answer. Substituting either request must fail before the reset check.
+    for name, other, phase in [('accepted', 'first-reject', 'prefix'),
+                               ('first-reject', 'accepted', 'retry')]:
+        pair, layout = equal_length[name]
+        for request in (0, 1):
+            mixed = pair.copy()
+            mixed[request] = equal_length[other][0][request]
+            try:
+                check_trace(clean, mixed.ravel(), *layout)
+            except AssertionError as error:
+                assert error.args[0][:5] == ('EOS mismatch', request, phase, 388, 0)
+            else:
+                raise AssertionError(('mixed EOS traces accepted', name, request))
+            faults += 1
     print('PASS EOS synthetic layouts', len(cases), 'trace faults', faults)
 
 
@@ -224,11 +269,10 @@ def audit(exe, pixels, root, tmp):
                 with score.open('rb') as src:
                     check_retry_scores(src, [row.tobytes() for row in scores], writes)
             actual = np.memmap(path, '<f4', 'r')
-            staged = check_trace(trace, actual, start, len(draft), writes, replay).copy()
+            staged = check_trace(trace, actual, start, len(draft), writes, replay, keep).copy()
             del actual
             assert np.isfinite(staged).all()
             common = min(keep, len(trace)-start)
-            assert staged[:common].tobytes() == trace[start:start+common].tobytes()
             if common < len(draft):
                 branch = np.vstack([trace[:start], staged])
                 best = int(branch[-1, -262144:].argmax())
