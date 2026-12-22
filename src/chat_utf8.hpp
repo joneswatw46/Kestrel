@@ -7,7 +7,7 @@
 namespace kestrel {
 class ChatUtf8 {
     std::string pending_;
-    static void bad() { throw std::invalid_argument("invalid UTF-8"); }
+    [[noreturn]] static void bad() { throw std::invalid_argument("invalid UTF-8"); }
     static void check(const std::string& s, size_t i, size_t n) {
         unsigned char b = (unsigned char)s[i];
         for (size_t k = 1; k < n && i + k < s.size(); ++k) {
