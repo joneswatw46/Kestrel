@@ -109,7 +109,7 @@ def codec(http):
         if case != 'paired':
             split_command(b'cancel\n')
         ack = b'cancelled\n'
-    elif case in ('eos', 'double-response', 'response-content'):
+    elif case in ('eos', 'double-response', 'response-content') or case.startswith('second:'):
         if token != b'2\n':
             raise ValueError('missing EOS')
         print('cancel', flush=True)
@@ -130,6 +130,9 @@ def codec(http):
                     os.write(1, b'x' * 8192)
             except BrokenPipeError:
                 print('codec closed after reset', file=sys.stderr)
+        elif case.startswith('second:'):
+            os.write(1, b'response\n' + case.partition(':')[2].encode())
+            print('partial second marker after reset', file=sys.stderr)
         elif http:
             os.write(int(sys.argv[3]), b'ok')
         elif case == 'split':
@@ -201,7 +204,7 @@ def worker():
                 print('worker EOF after next', file=sys.stderr)
             return
         token = 'eos'
-    if token in ('eos', 'double-response', 'response-content'):
+    if token in ('eos', 'double-response', 'response-content') or token.startswith('second:'):
         print(2, flush=True)
         if sys.stdin.buffer.readline() != b'cancel\n':
             raise ValueError('missing early cancel')
@@ -358,6 +361,15 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((case, result, data))
     print('PASS CLI duplicate response marker after cancel or done rejected, JSON content preserved')
+    for http in (False, True):
+        reason = b'resident HTTP delivery failed' if http else b'resident response failed'
+        for partial in ('r', 'resp', 'response'):
+            result, data = launch(http, '2 0\n', 'second:' + partial)
+            if (result.returncode != 1 or result.stdout or data or
+                    b'partial second marker after reset' not in result.stderr or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: ' + reason)):
+                raise AssertionError((http, partial, result, data))
+    print('PASS incomplete duplicate marker after cancel withheld on CLI and HTTP (6)')
     # A partial control line fails before worker validation. Once the
     # marker is complete, the worker exit must be checked before the body.
     for case, marker, error in [
