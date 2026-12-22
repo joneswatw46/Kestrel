@@ -38,6 +38,12 @@ struct Pair {
     }
 
     void send_request(std::string_view data) {
+        if (data.size() > 8192) {
+            // The 16 KiB header boundary exceeds a default macOS socketpair.
+            const int space = 32768;
+            check(::setsockopt(fd[1], SOL_SOCKET, SO_SNDBUF, &space, sizeof(space)) == 0);
+            check(::setsockopt(fd[0], SOL_SOCKET, SO_RCVBUF, &space, sizeof(space)) == 0);
+        }
         timeval limit{2, 0};
         for (int s : fd) {
             check(::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) == 0);
@@ -147,6 +153,13 @@ void replay(bool stream) {
     // fits in the initial 4096-byte read of the connection.
     reject(wire + wire);
     reject(request(stream, "", endpoint.body_limit) + wire);
+    // The terminating CRLF pair counts toward the 16 KiB limit.
+    auto full = request(stream, "X-Pad: \r\n");
+    const auto head_size = full.find("\r\n\r\n") + 4;
+    const auto fill = full.find("X-Pad: ") + 7;
+    full.insert(fill, 16384 - head_size, 'x');
+    check(full.find("\r\n\r\n") + 4 == 16384);
+    reject(std::string(full).insert(fill, 1, 'x'));
     auto no_host = request(stream);
     constexpr std::string_view host = "Host: local\r\n";
     no_host.erase(no_host.find(host), host.size());
@@ -204,6 +217,11 @@ void replay(bool stream) {
     expected += ref.finish();
     check(reply.substr(end + 4) == expected);
     check(encoded == 3 && submitted == 2 && cancelled == 1 && completed == 1 && slot.ready());
+    Pair exact;
+    exact.send_request(full);
+    serve(exact, false);
+    check(exact.read_until() == reply);
+    check(encoded == 4 && submitted == 3 && cancelled == 1 && completed == 2 && slot.ready());
 }
 
 // Feed the first connection's actual assistant message back into the next
