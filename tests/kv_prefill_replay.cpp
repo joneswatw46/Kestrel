@@ -156,6 +156,21 @@ int main() {
         check(prefix.size() == 2048 && prefix.delta() == 2048);
         check(prefix.table().size() == 128);
         check(scores.back() == -448);
+        // The unpublished page was reused from the inverted request.
+        // Layers 0..6 were staged, but layer 7 must still be the old row.
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const auto row = load_row(page(128), 128, layer, 2048, capacity);
+            auto expected = fixture(layer, layer == 7 ? 2 * prompt - 2048 : 2048);
+            if (layer < 7) {
+                expected.k.fill(-448);
+                expected.dsa.fill(-448);
+            }
+            check(row.k == expected.k && row.v == expected.v && row.dsa == expected.dsa);
+            try {
+                (void)prefix.row(layer, 2048);
+                check(false);
+            } catch (const std::out_of_range&) {}
+        }
         check(prefix.select(scores, 2047) == uninterrupted.select(reference, 2047));
     }
     // A failed Delta update after the last KV write must not publish the
