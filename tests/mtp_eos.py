@@ -1120,6 +1120,24 @@ def switch_test():
         history[0] = 1.
         history[1:] = 0.
         check_image_repair(repair, source, target, local_width=1)
+        # The stale and repaired runs reuse the original cursor numbers.
+        # Flip only the routed sign bit, leaving every output unchanged.
+        # Physical capture order must win over the repeated positions.
+        words = repair['block']['routed'].view('<u4')
+        flips = ((22, ('draft repair', 'prefix', 22)),
+                 (23, ('stale route mismatch', 15)),
+                 (31, ('draft repair', 'repaired', 14)))
+        for index, _ in flips:
+            words[index, -1] ^= 0x80000000
+        for index, label in flips:
+            try:
+                check_image_repair(repair, source, target, local_width=1)
+            except AssertionError as error:
+                assert error.args[0] == (*label, 'routed', 1, '0x80000000', '0x0'), error.args[0]
+            else:
+                raise AssertionError(('missed routed bit flip', label))
+            words[index, -1] ^= 0x80000000
+        check_image_repair(repair, source, target, local_width=1)
         for i in range(23, 31):
             attention = repair['block']['attention'][i]
             for col, fault, expected in (
@@ -1176,7 +1194,7 @@ def switch_test():
                 else:
                     raise AssertionError(('missed stale draft field', field, col))
             bits[:] = saved
-    print('PASS synthetic image repair rows 40 directions 2 faults 144')
+    print('PASS synthetic image repair rows 40 directions 2 faults 150')
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
     check_draft_switch(rows[:780], first)
