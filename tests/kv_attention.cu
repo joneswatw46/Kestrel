@@ -1,6 +1,7 @@
 #include "kv_attention.cuh"
 #include "kv_page.cuh"
 #include "kv_page_codec.hpp"
+#include "kv_storage.cuh"
 #include "sm120.hpp"
 #include <algorithm>
 #include <array>
@@ -155,6 +156,52 @@ struct Fixture {
         compare(count, valid, [&] { launch(count, totalPageBytes(count), layer); });
     }
 
+    void committed_cases() {
+        // Two real rows share the last visible page. Preload even the
+        // cancelled row so reading past the committed cursor would succeed.
+        constexpr std::uint32_t first = text::top_k;
+        constexpr std::array<std::uint32_t, 2> selected{first, first + 1};
+        device::Buffer ids{sizeof(selected)}, scratch{sizeof(device::SelectedKvScratch)};
+        auto storage = std::make_shared<device::KvStorage>(history, DeviceBudget{0, 0, 0, 256u << 20});
+        check(cudaMemcpy(storage->pages().data(), pages.data(), pages.size(), cudaMemcpyHostToDevice));
+        check(cudaMemcpy(ids.ptr, selected.data(), sizeof(selected), cudaMemcpyHostToDevice));
+        KvSlot slot(history);
+        const auto key = slot.reset({1, 0, 1, 1});
+        auto loaded = [](auto, auto, auto) { return true; };
+        if (!slot.append(key, 0, first + 1, 1, loaded) ||
+            slot.append(key, first + 1, 1, 2, [](auto, auto, auto) { return false; }))
+            throw std::runtime_error("unexpected KV commit boundary");
+        auto launch_selected = [&](device::CommittedKv view) {
+            if (view.length != first + view.delta || view.table.size() != 129 ||
+                view.pages.size() != 129 * kPageBytes)
+                throw std::runtime_error("wrong committed KV view");
+            device::attend_selected_kv(view.pages, layer, view.length, view.length - 1,
+                {reinterpret_cast<std::uint32_t*>(ids.ptr), selected.size()}, view.table,
+                {reinterpret_cast<double*>(query.ptr), q.size()},
+                {reinterpret_cast<double*>(result.ptr), q.size()},
+                reinterpret_cast<device::SelectedKvScratch*>(scratch.ptr),
+                reinterpret_cast<int*>(accepted.ptr));
+        };
+        auto run = [&] {
+            device::submit_kv_read(slot, key, storage, launch_selected, [] {
+                check(cudaStreamSynchronize(nullptr));
+                return true;
+            });
+            if (!slot.drain_read(key)) throw std::runtime_error("pending selected KV read");
+        };
+        compare(int(selected.size()), false, run);
+        if (!slot.append(key, first + 1, 1, 2, loaded))
+            throw std::runtime_error("failed to commit retried KV row");
+        // The dense oracle takes the same two consecutive rows in rank order.
+        auto gather = [&](const auto& rows, device::Buffer& dst) {
+            check(cudaMemcpy(dst.ptr, rows.data() + first * text::head_dim,
+                             selected.size() * text::head_dim * sizeof(double), cudaMemcpyHostToDevice));
+        };
+        gather(keys, dense_k);
+        gather(values, dense_v);
+        compare(int(selected.size()), true, run);
+    }
+
     void selected_cases() {
         std::vector<std::uint32_t> table(pageCount(history));
         std::iota(table.begin(), table.end(), 0);
@@ -260,6 +307,7 @@ int main() try {
     }
     f.upload();
     f.test(17);
+    f.committed_cases();
     f.selected_cases();
     std::cout << "PASS dense and selected FP8 attention, mapped pages, bounds and retry\n";
 } catch (const std::exception& e) {
