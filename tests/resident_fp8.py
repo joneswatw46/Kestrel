@@ -85,6 +85,30 @@ def check_index_sources(plain, indexed, prompt, words, feedback):
     return None
 
 
+def check_projection_reset(raw, lengths):
+    if type(raw) is not bytes or type(lengths) is not tuple or len(lengths) != 2:
+        raise ValueError
+    l0, l1 = lengths
+    if type(l0) is not int or type(l1) is not int or not (1 <= l0 <= 9 and 1 <= l1 <= 9):
+        raise ValueError
+    bytes_per_slot = 3716 * 4
+    bytes_per_token = 8 * bytes_per_slot
+    second_start = l0 * bytes_per_token
+    if len(raw) != (l0 + l1) * bytes_per_token:
+        raise ValueError
+    shared_bytes = min(l0, l1) * bytes_per_token
+    second_shared = raw[second_start:second_start + shared_bytes]
+    if raw[:shared_bytes] == second_shared:
+        return None
+    for offset, (left_byte, right_byte) in enumerate(zip(raw, second_shared)):
+        if left_byte != right_byte:
+            token, remainder = divmod(offset, bytes_per_token)
+            slot, word_offset = divmod(remainder, bytes_per_slot)
+            word = word_offset // 4
+            raise ValueError(f"projection reset mismatch token={token} slot={slot} word={word}")
+    raise ValueError
+
+
 def strip_index_ranks(stderr, lengths):
     if type(stderr) is not bytes or type(lengths) is not tuple or not lengths:
         raise ValueError("invalid argument")
