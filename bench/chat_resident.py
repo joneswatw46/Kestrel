@@ -151,6 +151,7 @@ def check_argument_values(value):
 class ToolBindings:
     def __init__(self):
         self.completion = {}
+        self.standalone_payload = False
         self.index_by_id = {}
         self.id_by_index = {}
         self.arguments = {}
@@ -195,11 +196,15 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     # even if the codec also supplied a finish event and [DONE].
     if obj.get('error') is not None:
         raise ValueError('resident error response')
+    payload_fields = {'content', 'tool_calls', 'function', 'arguments'}
+    has_payload = not payload_fields.isdisjoint(obj) or 'delta' in obj or 'message' in obj
     if 'choices' not in obj:
         # A declared completion is never standalone metadata. Otherwise
         # an omitted choices field silently drops even a middle delta.
         if obj.get('object') in ('chat.completion', 'chat.completion.chunk'):
             raise ValueError('missing chat choices')
+        if has_payload and tool_bindings is not None:
+            tool_bindings.standalone_payload = True
         return None
     streaming = tool_bindings is not None
     if not streaming:
@@ -207,8 +212,7 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     tool_bindings.check_completion(obj, streaming=streaming)
     # Never skip a misplaced fragment, even if the remaining arguments
     # still parse. Keep unrelated metadata and finish-only choices legal.
-    payload_fields = {'content', 'tool_calls', 'function', 'arguments'}
-    if payload_fields.intersection(obj) or 'delta' in obj or 'message' in obj:
+    if has_payload:
         raise ValueError('misplaced completion payload')
     if allow_usage and obj['choices'] == [] and 'usage' in obj:
         return None
@@ -386,6 +390,10 @@ def valid_stream(response, require_done):
             if finished:
                 return False
             finished = state
+        # Legacy payload-only streams are valid on their own. Mixing the two
+        # formats would silently drop unwrapped fragments from a chat choice.
+        if finished is not None and tool_bindings.standalone_payload:
+            return False
         seen = True
     return seen and finished is not False and not fields and (done or not require_done)
 
