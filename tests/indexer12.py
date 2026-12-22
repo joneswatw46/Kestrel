@@ -1479,6 +1479,41 @@ def test_first_eviction_widths():
     print('PASS synthetic signed_zero_reset lengths=2049,2065 stale_last_seat=2')
 
 
+def test_wide_key_cutoff():
+    # Rows 0 and 65536 have the same low bits. Only the last position
+    # falls in a singleton tile. Run both quantizers and four-head scoring,
+    # not just the order checker on a precomputed vector.
+    peaks = np.zeros(65537, dtype='<f4')
+    peaks[1:2048] = 2
+    peaks[[0, -1]] = [1, 1.05]
+
+    def project(block):
+        keys = np.zeros((len(block), 128), dtype='<f4')
+        keys[:, -1] = block
+        return keys
+
+    query = np.zeros((4, 128), dtype='<f4')
+    query[3, -1] = 2
+    scales = np.empty((2, len(peaks)), dtype='<f4')
+    values, order = rank_prefix(query, np.array([0., 0., 0., 2.]), peaks, project,
+                                key_scales=scales)
+    for fmt, winner in enumerate((0, 65536)):
+        expected = np.array([*range(1, 2048), winner], dtype='<u4')
+        np.testing.assert_array_equal(order[fmt], expected)
+        restored = peaks.copy()
+        if fmt == 0:
+            restored[-1] = 1
+        else:
+            restored = (peaks / np.float32(448)) * np.float32(448)
+        scores = 4 * restored.astype(np.float64) / math.sqrt(512)
+        np.testing.assert_array_equal(values[fmt], scores)
+        check_device_scores(scores.astype('<f4').tobytes(), expected.tobytes(), values[fmt])
+    delta = key_difference(values, order, scales)
+    require(delta['first_score']['position'] == 65536 and delta['first_rank'] == 2047 and
+            [v['position'] for v in delta['positions']] == [0, 65536], 'wide cutoff mismatch')
+    print('PASS synthetic wide_key_cutoff rows=65537 pow2=0 page=65536')
+
+
 def test_long_device_order():
     # The resident path reserves one logical token for the last prediction.
     # Full-page standalone rankings remain separate controls at every tier.
@@ -2642,6 +2677,7 @@ if __name__ == '__main__':
             test_evicted_capture(Path(tmp))
             test_device_files(Path(tmp))
             test_first_eviction_widths()
+            test_wide_key_cutoff()
             test_long_device_order()
             test_rank_aliases(Path(tmp))
             test_mapped_alias(Path(tmp))
