@@ -506,9 +506,59 @@ void short_write_drain_failure(bool stream) {
     fails([&] { slot.start(sink, "id", "Nano", 1, stream); });
 }
 
+void interleaved_length(bool stream) {
+    int drains = 0, cancels = 0;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (cancel) ++cancels;
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+    const std::string_view tail("\xE4\xB8", 2);
+    for (std::size_t bad = 0; bad < 2; ++bad) {
+        out.clear();
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("a", "read");
+        slot.tool("b", "write");
+        slot.argument_bytes(bad, tail);
+        slot.argument_bytes(1 - bad, "{}");
+        const auto before = out.size();
+        fails([&] { slot.finish(true); });
+        check(out.size() == before);
+        check(out.find("[DONE]") == std::string::npos);
+        check(drains == static_cast<int>(bad * 2 + 1));
+        check(cancels == static_cast<int>(bad + 1));
+        check(slot.ready() && !slot.active());
+        out.clear();
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("a", "read");
+        slot.tool("b", "write");
+        slot.argument_bytes(0, "{}");
+        slot.argument_bytes(1, "{}");
+        slot.finish();
+        std::string expected;
+        kestrel::ChatResponse ref("id", "Nano", 1, stream);
+        expected += ref.start();
+        expected += ref.tool("a", "read");
+        expected += ref.tool("b", "write");
+        expected += ref.arguments(0, "{}");
+        expected += ref.arguments(1, "{}");
+        expected += ref.finish();
+        check(out == expected);
+        check(drains == static_cast<int>(bad * 2 + 2));
+        check(cancels == static_cast<int>(bad + 1));
+    }
+}
+
 } // namespace
 
 int main() {
+    interleaved_length(false);
+    interleaved_length(true);
     short_write_drain_failure(false);
     short_write_drain_failure(true);
     repeated_tool_id(false);
