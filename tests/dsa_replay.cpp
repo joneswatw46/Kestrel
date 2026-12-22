@@ -221,11 +221,27 @@ void replay_shorter_reservation(std::size_t capacity) {
     };
     if (!slot.prefill(key, base, 4, capacity - boundary, 2, finish, rewrite))
         throw std::runtime_error("smaller reservation rejected");
+    auto verify = [&](std::size_t count) {
+        const auto view = slot.read(key);
+        if (view.size() != count || view.delta() != count ||
+            view.table().size() != pageCount(count) ||
+            view.select(scores, count - 1).front() != count - 1)
+            throw std::runtime_error("retry kept aborted scores or exposed reserved rows");
+    };
+    verify(boundary);
+    // Keep one decode row. For a single-lane tail only the decode opens
+    // the next page, while longer tails publish it during extended prefill.
+    const auto last = capacity - 1;
+    if (!slot.prefill(key, boundary, last - boundary, 1, 3, finish, rewrite))
+        throw std::runtime_error("extending into reserved page failed");
+    verify(last);
+    if (!slot.append(key, last, 1, capacity, rewrite))
+        throw std::runtime_error("remaining decode reservation lost");
+    verify(capacity);
     const auto view = slot.read(key);
-    if (view.size() != boundary || view.delta() != boundary ||
-        view.table().size() != pageCount(boundary) ||
-        view.select(scores, boundary - 1).front() != boundary - 1)
-        throw std::runtime_error("retry kept aborted scores or exposed reserved rows");
+    if (view.select(scores, boundary - 1).front() != boundary - 1 ||
+        view.row(kLayers - 1, last).page != pageCount(capacity) - 1)
+        throw std::runtime_error("cross-page reuse changed earlier selection or final placement");
 }
 
 // Reuse the last page of a 2,049-token prompt plus its reserved decode
