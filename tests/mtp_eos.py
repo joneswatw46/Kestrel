@@ -343,6 +343,11 @@ def check_image_repair(actual, first, second, *, local_width):
         compare_bits(attention[None, :local_width].view('<u4'),
                      clean[None, :local_width].view('<u4'), 1, 'stale local', pos)
         check_finite_row(attention, ('nonfinite stale draft', pos, 'attention'))
+        # Match the independent --mtp-attention history control. Only
+        # row 15 is guaranteed to expose the retained image in context/WO.
+        if pos == 15 and np.isclose(attention[local_width:], clean[local_width:],
+                                    atol=2e-4, rtol=2e-4).all():
+            raise AssertionError(('unchanged stale draft', pos, 'attention'))
         for field in ('logits', 'ids', 'weights', 'routed'):
             if row['block'][field].tobytes() != expected['block'][field].tobytes():
                 raise AssertionError(('stale route mismatch', pos, field))
@@ -998,6 +1003,20 @@ def switch_test():
         repair['output'][23:31, 0] += 1.
         repair['block']['attention'][23:31, 1] = 1.
         check_image_repair(repair, source, target, local_width=1)
+        # Correct downstream differences cannot excuse a stale control
+        # that changed only later rows, or just the sign bit of zero.
+        history = repair['block']['attention'][23:31, 1]
+        for value in (-0., 1e-4):
+            history[0] = value
+            try:
+                check_image_repair(repair, source, target, local_width=1)
+            except AssertionError as error:
+                assert error.args[0] == ('unchanged stale draft', 15, 'attention')
+            else:
+                raise AssertionError(('accepted unchanged stale attention', value))
+        history[0] = 1.
+        history[1:] = 0.
+        check_image_repair(repair, source, target, local_width=1)
         for i in range(23, 31):
             attention = repair['block']['attention'][i]
             for col, fault, expected in (
@@ -1049,7 +1068,7 @@ def switch_test():
             else:
                 raise AssertionError(('missed stale draft field', field))
             values[30, 0] = saved
-    print('PASS synthetic image repair rows 40 directions 2 faults 126')
+    print('PASS synthetic image repair rows 40 directions 2 faults 130')
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
     check_draft_switch(rows[:780], first)
