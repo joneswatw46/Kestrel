@@ -556,6 +556,35 @@ def paired_panel():
             bad = dict(records[index], decision_ns=decision, decode_ns=[91, 101])
             reject([*records[:index], bad, *records[index + 1:]])
 
+    # CPU cooldown requires a 2 ns hit, four timed ordinary rounds and
+    # a timed miss. A leading decision can contribute to the hit.
+    for index, row in enumerate(records):
+        if row['policy'] != 'cpu':
+            continue
+        if row['stream']:
+            # The second proposal still has ample time. Shrinking the
+            # first window alone must fail even if both together fit.
+            commits = [pair.copy() for pair in row['commits']]
+            for start in (0, len(POLICIES['cpu'][0])):
+                commits[start + 1][1] = commits[start][1] + 2
+            edge = dict(row, commits=commits, draft_ns=[2, 2], verify_ns=[6, 6])
+        else:
+            edge = dict(row, decode_ns=[8, 15], draft_ns=[0, 2],
+                        verify_ns=[2, 8], decision_ns=[1, 0])
+        check_pairs([*records[:index], edge, *records[index + 1:]])
+        for side in range(2):
+            if row['stream']:
+                commits = [pair.copy() for pair in edge['commits']]
+                commits[side * len(POLICIES['cpu'][0]) + 1][1] -= 1
+                bad = dict(edge, commits=commits)
+            else:
+                costs = edge['decode_ns'].copy()
+                costs[side] -= 1
+                bad = dict(edge, decode_ns=costs)
+            reject([*records[:index], bad, *records[index + 1:]])
+        if not row['stream']:
+            reject([*records[:index], dict(edge, decision_ns=[0, 0]), *records[index + 1:]])
+
     # All three policies end at IDs 10 and 12. Delay just the penultimate
     # group of answer two to make the two lower bounds distinct. Keep
     # components below even the invalid duration to isolate this check.

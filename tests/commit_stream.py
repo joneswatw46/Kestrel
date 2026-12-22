@@ -214,6 +214,20 @@ def check_pair_events(row, index=None):
                          for k, depth in enumerate(depths, start_group) if depth)
             spent = row['draft_ns'][i] + row['verify_ns'][i]
             assert spent <= budget, dict(index=index, request=i, spent=spent, budget=budget, row=row)
+    if policy == 'cpu':
+        # In this panel the first hit commits two IDs and triggers cooldown.
+        # Its cost per ID must reach the seed cost (at least 1 ns). The
+        # second proposal misses and must also be observed to stop drafting.
+        # Decision time includes the leading part of each observation.
+        for i in range(2):
+            spent = row['draft_ns'][i] + row['verify_ns'][i]
+            assert spent + row['decision_ns'][i] >= 3, (index, i, row)
+            # The seed and four ordinary observations that clear cooldown
+            # each take at least 1 ns, separate from draft + verification.
+            assert row['decode_ns'][i] >= 5 + max(3, spent), (index, i, row)
+            if stream:
+                first = i * len(POLICIES['cpu'][0])
+                assert commits[first + 1][1] - commits[first][1] >= 2, (index, i, row)
     return received
 
 
