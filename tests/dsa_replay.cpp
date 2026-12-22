@@ -151,6 +151,11 @@ int main() {
                 prefix.select(scores, prompt - 1) != view.select(scores, prompt - 1))
                 fail("reserved decode rows exposed");
         }
+        // Force a different winner on every decode step. The full prefill
+        // already carries all future winners, including those on a new page.
+        vector<float> rising(len, 0.f);
+        for (size_t token = prompt; token < len; ++token)
+            rising[token] = float(token - prompt + 1);
         for (size_t token = prompt; token < len; ++token) {
             // Interrupt just before and after allocating the final logical
             // page. A partially written high score must not become visible.
@@ -178,6 +183,20 @@ int main() {
             auto step = split.read(split_key);
             if (step.delta() != token + 1 || step.select(scores, token) != view.select(scores, token))
                 fail("per-step ranked history mismatch");
+            const auto ranks = step.select(rising, token);
+            if (ranks.size() != kestrel::kDsaTopK || ranks != view.select(rising, token))
+                fail("decode and chunked prefill disagree on rising scores");
+            const auto rows = kestrel::dsa_rows(7, step.size(), ranks, step.table(), pages);
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto winners = token - prompt + 1;
+                const auto expected = i < winners ? token - i : i - winners;
+                const auto row = view.row(7, expected);
+                if (ranks[i] != expected || rows[i].page != row.page ||
+                    rows[i].offsets != row.offsets) {
+                    fail("decode evicted the wrong ranked row or read the wrong page");
+                    break;
+                }
+            }
         }
         {
             auto decoded = split.read(split_key);
