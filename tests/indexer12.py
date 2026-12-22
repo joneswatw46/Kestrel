@@ -478,6 +478,8 @@ def layer_norm(y, weight, bias):
 
 
 def normalized_keys(block, wk, gain, bias):
+    require(block.ndim == 2 and block.shape[1] == 3072 and wk.shape == (128, 3072)
+            and gain.shape == bias.shape == (128,), 'invalid index key projection layout')
     return layer_norm(block.astype(np.float64, copy=False) @ wk.T, gain, bias)
 
 
@@ -1614,6 +1616,13 @@ def test_normalized_keys():
     x[1, -1] = step
     gain = np.linspace(.5, 1.5, 128)
     bias = np.linspace(-1, 1, 128)
+    # A scalar norm or a per-token (rows, 1) gain silently broadcasts
+    # to a plausible 128-column key, even for a constant projection.
+    for matrix, scale, offset in ((wk[:1], gain, bias), (wk, gain[:1], bias),
+                                  (wk, gain[:2, None], bias), (wk, gain, bias[None, :])):
+        with np.testing.assert_raises_regex(ValueError, 'invalid index key projection layout'):
+            normalized_keys(x, matrix, scale, offset)
+    print('PASS synthetic key_projection_layout rejected=4')
     keys = normalized_keys(x, wk, gain, bias)
     np.testing.assert_array_equal(keys[0], bias)
     expected = gain * (step / math.sqrt(step**2 + 1e-6)) * wk[:, -1] + bias
