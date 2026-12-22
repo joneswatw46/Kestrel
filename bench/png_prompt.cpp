@@ -1,6 +1,7 @@
 #include "png_prompt.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "chat_encode.hpp"
+#include "dsa_select.hpp"
 #include "resident_options.hpp"
 #endif
 
@@ -40,10 +41,13 @@ std::vector<ImagePrompt> resident_image_prompts(std::istream& input, int argc, c
     if (std::string_view(argv[root + 1]) != "--stdin-image") return {};
     if (std::string_view(argv[1]) != "--resident-step" || argc != root + 3)
         throw std::invalid_argument("--stdin-image requires resident step and a single byte count");
-    constexpr unsigned context = 2048;
+    constexpr auto context = kestrel::kDsaTopK;
     constexpr std::size_t max_bytes = 1U << 20;
-    const auto count = token_id(argv[2], context + 1);
-    if (!count) throw std::invalid_argument("invalid generation length");
+    // Match the launcher's canonical count and leave room for a prompt
+    // before reading any bytes from the shared command pipe.
+    const std::string_view steps(argv[2]);
+    const auto count = token_id(steps, context);
+    if (!count || steps.front() == '0') throw std::invalid_argument("invalid generation length");
     const std::string_view length(argv[root + 2]);
     std::size_t bytes{};
     const auto end = length.data() + length.size();
