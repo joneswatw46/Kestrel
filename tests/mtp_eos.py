@@ -1,6 +1,7 @@
 """Replay the end of EVD-087 on the existing SM120 --image-policy entry."""
 import argparse
 import hashlib
+import io
 from itertools import combinations, permutations
 import os
 from pathlib import Path
@@ -220,6 +221,28 @@ def check_draft_switch(actual, first, second):
 
 
 def score_test():
+    # Corrupt a retry after a clean discard. Include damage on either
+    # side of a vocabulary tile and a short final float on reset.
+    scores = bytes(4 * 262144)
+    for token in (0, 4095, 4096, 262143):
+        for request in range(2):
+            payload = bytearray(scores * 6)
+            pos = (3 * request + 2) * len(scores) + token * 4
+            payload[pos + 3] = 128
+            try:
+                check_retry_scores(io.BytesIO(payload[:-1] if token < 262143 else payload), [scores], 1)
+            except AssertionError as error:
+                assert error.args[0][:4] == ('draft mismatch', request, 2, 0)
+                assert error.args[0][5:] == ('token', token, '00000080', '00000000')
+            else:
+                raise AssertionError(('retry score sign accepted', request, token))
+    try:
+        check_retry_scores(io.BytesIO((scores * 6)[:-1]), [scores], 1)
+    except AssertionError as error:
+        assert error.args[0] == ('draft mismatch', 1, 2, 0, len(scores) - 1,
+                                 'token', 262143, '000000', '00000000')
+    else:
+        raise AssertionError('partial retry score accepted')
     actual = np.zeros((390, 4), dtype='<f4')
     ref = np.zeros_like(actual, dtype='<f8')
     # Broadcasting a single row or column of zeros would otherwise pass
