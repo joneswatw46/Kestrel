@@ -1,5 +1,6 @@
 #pragma once
 
+#include "chat_request.hpp"
 #include <simdjson.h>
 
 #include <cstddef>
@@ -133,6 +134,9 @@ public:
                 auto parsed = parser.parse(call.args);
                 if (parsed.error() || !parsed.value().is_object())
                     throw std::invalid_argument("expected a tool argument object");
+                // Completed calls must survive the same duplicate-key
+                // check as tool history on the following request.
+                chat_input::fields(parsed.value());
             }
         }
         const std::string reason = length_limit ? R"("length")" :

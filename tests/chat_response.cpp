@@ -127,6 +127,18 @@ void boundaries(bool stream) {
     short_call.tool("fn1", "fn");
     short_call.arguments(0, "[");
     check(short_call.finish(true).find(R"("finish_reason":"length")") != std::string::npos);
+
+    // The second call must also be valid when played back in the next turn.
+    for (auto args : {R"({"x":1,"x":2})", R"({"items":[{"x":1,"\u0078":2}]})"}) {
+        ChatResponse ambiguous("dup", "model", 3, stream);
+        ambiguous.start();
+        ambiguous.tool("fn1", "fn");
+        ambiguous.arguments(0, R"({"x":1})");
+        ambiguous.tool("fn2", "fn");
+        ambiguous.arguments(1, args);
+        rejects([&]{ ambiguous.finish(); });
+        ambiguous.cancel();
+    }
 }
 
 } // namespace
