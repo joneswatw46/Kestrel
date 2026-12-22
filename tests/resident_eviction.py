@@ -160,10 +160,18 @@ class StoreOnce(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+def parse_exit(value):
+    # Validate the pinned input before reporting a missing process status.
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(f'resident exit {value[:24]!r}') from None
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('rows', type=int)
-    parser.add_argument('exit_code', type=int)
+    parser.add_argument('exit_code')
     parser.add_argument('stdout', type=Path)
     parser.add_argument('stderr', type=Path)
     parser.add_argument('--prompt', action=StoreOnce, type=Path, help='original --stdin-ids bytes')
@@ -184,11 +192,11 @@ if __name__ == '__main__':
         if args.retrieval:
             verify_first = retrieval_verifier(args.rows, *args.retrieval, args.prompt_sha256)
 
-        pair = check_capture_readers(args.rows, args.exit_code, args.stdout.read_bytes,
+        pair = check_capture_readers(args.rows, parse_exit(args.exit_code), args.stdout.read_bytes,
                                      args.stderr.read_bytes, verify_first=verify_first)
         if args.reset:
             code, output, log = args.reset
-            check_reset_readers(args.rows, int(code), Path(output).read_bytes, Path(log).read_bytes, pair)
+            check_reset_readers(args.rows, parse_exit(code), Path(output).read_bytes, Path(log).read_bytes, pair)
     except (ValueError, OSError) as exc:
         parser.error(str(exc) or 'invalid greedy ID pair')
     print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')
