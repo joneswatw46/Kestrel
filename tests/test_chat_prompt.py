@@ -825,6 +825,21 @@ def replay():
             if result.returncode or data or result.stdout != good.encode():
                 raise AssertionError((good, result, data))
     print('PASS reject partial tool ID bindings (6), preserve late IDs and length truncation (4)')
+    # The outer reply can be entirely ASCII while the ID itself is
+    # impossible to encode for the next tool result.
+    for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
+                                      (separate, 'stream:', b'{"stream":true}', '2 0\n')):
+        for invalid_id in (r'"x\ud83d"', r'"x\ude80"'):
+            bad = good.replace('"b"', invalid_id)
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        valid = good.replace('"b"', r'"x\u0000\ud83d\ude80"')
+        result, data = launch(False, prompt, token + valid, body=body)
+        if result.returncode or data or result.stdout != valid.encode():
+            raise AssertionError((valid, result, data))
+    print('PASS reject lone surrogates in tool IDs (4), preserve NUL and surrogate pair (2)')
     # A leading keepalive or metadata field must not disable SSE validation
     # when the request omitted stream.
     for prefix in (': keepalive\n\n', 'event: message\n', 'id: 1\n', 'retry: 30\n',

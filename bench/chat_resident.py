@@ -170,6 +170,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             call_id = call.get('id')
             if not isinstance(call_id, str) or not call_id:
                 raise ValueError('invalid tool call ID')
+            # json.loads accepts escaped lone surrogates. The next turn's
+            # UTF-8 request parser cannot read those IDs back.
+            call_id.encode('utf-8')
             if (index_by_id.setdefault(call_id, owner) != owner or
                     id_by_index.get(owner) not in (None, call_id)):
                 raise ValueError('conflicting tool call ID')
