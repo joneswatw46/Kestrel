@@ -43,7 +43,9 @@ def sample(line, path, pair, order, reduction, size):
     if not 0 < ms < math.inf:
         raise ValueError(f'event outside float range: {line}')
     expected = (ms, ms * 1000 / ROWS, ROWS * size * 1000 / ms)
-    if (event, micros, rate) != tuple(float(f'{x:.9g}') for x in expected):
+    # Compare the actual setprecision(9) fields. Parsing both sides as
+    # binary64 would silently discard a corrupt decimal suffix.
+    if match.groups() != tuple(f'{x:.9g}' for x in expected):
         raise ValueError(f'inconsistent event conversion: {line}')
     return expected
 
@@ -226,6 +228,14 @@ def self_test():
              [lines[0], lines[1].replace('64', '64.0')] + lines[2:],
              [lines[0], lines[1].replace('dense_static', 'full_static')] + lines[2:],
              lines[:2] + [lines[2].replace('rows=1024', 'rows=1024 rows=1024')] + lines[3:]]
+    # These changed decimal values all round back to the original binary64.
+    # Cover the event, per-row latency and rate in fixed and exponent form.
+    for original, old, new in [
+            (lines[2], 'event_ms=1', 'event_ms=1.00000000000000001'),
+            (lines[2], '0.9765625', '0.97656250000000001'),
+            (lines[2], '667648000', '667648000.00000001'),
+            (fractional, '6.6764799e+09', '6.67647990000000001e+09')]:
+        cases.append(lines[:2] + [original.replace(old, new)] + lines[3:])
     # Recalculating either field from the rounded event text must fail.
     for invalid in [fractional.replace('0.0976562515', '0.097656251'),
                     fractional.replace('6.6764799e+09', '6.67647993e+09')]:
