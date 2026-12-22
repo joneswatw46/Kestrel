@@ -119,8 +119,22 @@ void replay(bool stream) {
                 return false;
             });
     };
-    auto truncated = request(stream);
-    truncated.pop_back();
+    auto reject = [&](std::string_view bad) {
+        Pair pair;
+        pair.send_request(bad);
+        check(::shutdown(pair.fd[1], SHUT_WR) == 0);
+        serve(pair, false);
+        check(pair.read_until() == "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        check(!encoded && !submitted && !completed && !cancelled && slot.ready());
+    };
+    // Half-close at every byte boundary, including inside a UTF-8 character
+    // and after valid JSON that is still shorter than Content-Length.
+    const auto wire = request(stream);
+    for (std::size_t n = 0; n < wire.size(); ++n)
+        reject(std::string_view(wire).substr(0, n));
+    auto padded = frame(wire.substr(wire.find("\r\n\r\n") + 4) + " ");
+    padded.pop_back();
+    reject(padded);
     auto no_host = request(stream);
     constexpr std::string_view host = "Host: local\r\n";
     no_host.erase(no_host.find(host), host.size());
@@ -129,15 +143,8 @@ void replay(bool stream) {
                             request(stream, "Bad Name: x\r\n"),
                             request(stream, "Content-Length : 9\r\n"),
                             request(stream, "hOsT: another\r\n"),
-                            request(stream, "", endpoint.body_limit + 1), no_host, truncated}) {
-        Pair pair;
-        pair.send_request(bad);
-        check(::shutdown(pair.fd[1], SHUT_WR) == 0);
-        serve(pair, false);
-        const auto reply = pair.read_until();
-        check(reply == "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-        check(!encoded && !submitted && !completed && !cancelled && slot.ready());
-    }
+                            request(stream, "", endpoint.body_limit + 1), no_host})
+        reject(bad);
     {
         // A valid frame can still exceed the prompt + completion budget.
         Pair pair;
