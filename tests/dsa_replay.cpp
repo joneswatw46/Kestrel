@@ -85,6 +85,47 @@ void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
     if (!fill(mid + 6, 5, end, end)) throw std::runtime_error("tied prefill retry failed");
     verify(end);
 }
+
+// Scatter more than 2,048 contenders across the entire context without
+// allocating a full 256K page pool. Equal scores span unrelated pages.
+void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uint32_t> table) {
+    using namespace kestrel;
+    constexpr std::size_t samples = 160;
+    std::vector<float> scores(view.size(), -1.f);
+    std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> pages;
+    for (std::size_t i = 0; i < samples; ++i) {
+        const auto logical = i * (table.size() - 1) / (samples - 1);
+        auto& page = pages[table[logical]];
+        page.resize(kPageBytes);
+        for (std::size_t lane = 0; lane < kPageTokens; ++lane) {
+            const auto token = logical * kPageTokens + lane;
+            scores[token] = float((13 * i + 5 * lane) % 17);
+            store_row(page, logical, 5, token, view.size(), marker(token));
+        }
+    }
+    std::vector<std::uint32_t> order(view.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::stable_sort(order.begin(), order.end(),
+        [&](auto a, auto b) { return scores[a] > scores[b]; });
+    if (scores[order[kDsaTopK - 1]] != scores[order[kDsaTopK]])
+        throw std::runtime_error("sparse fixture lost its cutoff tie");
+    order.resize(kDsaTopK);
+    const auto ranked = view.select(scores, view.size() - 1);
+    if (ranked != order) throw std::runtime_error("sparse ranking differs from full sort");
+    const auto rows = dsa_rows(5, view.size(), ranked, table, table.size());
+    if (rows.size() != order.size()) throw std::runtime_error("sparse rank count changed");
+    for (std::size_t rank = 0; rank < order.size(); ++rank) {
+        const auto token = order[rank];
+        const auto logical = view.row(5, token);
+        const auto& physical = rows[rank];
+        if (physical.page != table[logical.page] || physical.offsets != logical.offsets)
+            throw std::runtime_error("sparse rank mapped to the wrong row");
+        const auto row = load_row(pages.at(physical.page), logical.page, 5, token, view.size());
+        const auto expected = marker(token);
+        if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+            throw std::runtime_error("sparse FP8 row differs from full sort");
+    }
+}
 }
 
 int main() {
@@ -244,6 +285,7 @@ int main() {
                 fail("retried FP8 row differs from sequential recomputation");
         }
         replay_cutoff(len, table);
+        replay_sparse(view, table);
         // Reserve the last position of the penultimate page and all of
         // the final page for decode. Reserved rows must stay unpublished.
         const size_t output = kestrel::kPageTokens + 1;
