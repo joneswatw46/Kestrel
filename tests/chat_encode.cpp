@@ -298,7 +298,11 @@ void tool_prompt(const bench::ChatCodec& codec) {
     sparse.messages[1].tool_calls[0].id = sparse.messages[3].tool_call_id = "000000001";
     sparse.messages[1].tool_calls[1].id = sparse.messages[2].tool_call_id = "000000003";
     check(codec.encode(sparse) == expected);
-    ChatDelivery slot([](bool cancel) { return !cancel; });
+    unsigned cancellations = 0;
+    ChatDelivery slot([&](bool cancel) {
+        if (cancel) ++cancellations;
+        return true;
+    });
     // Both names are declared. Seeing "read" is not enough to emit the
     // ID because the next pieces can still complete "read_all".
     auto extended = sparse;
@@ -314,6 +318,21 @@ void tool_prompt(const bench::ChatCodec& codec) {
     check(codec.encode(extended) == mixed_history);
     for (bool stream : {false, true}) {
         std::string bytes;
+        // Cancel in the middle of the first UTF-8 argument. Retry on the
+        // same slot in the opposite format with both ID holes available.
+        const auto before = cancellations;
+        slot.start([&](std::string_view data) { bytes += data; return data.size(); },
+                   "id", "Nano", 1, !stream);
+        auto interrupted = codec.decoder(slot, &sparse);
+        for (unsigned token : {9, 3010, 32, 1123, 1034, 1228, 1189}) check(!interrupted(token));
+        ChatResponse partial("id", "Nano", 1, !stream);
+        auto visible = partial.start();
+        visible += partial.tool("000000002", "read");
+        visible += partial.arguments(0, "{");
+        visible += partial.arguments(0, "\"");
+        slot.cancel();
+        check(slot.ready() && cancellations == before + 1 && bytes == visible);
+        bytes.clear();
         slot.start([&](std::string_view data) { bytes += data; return data.size(); },
                    "id", "Nano", 1, stream);
         auto emit = codec.decoder(slot, &sparse);
@@ -356,7 +375,7 @@ void tool_prompt(const bench::ChatCodec& codec) {
         }
         check(choose(2));
         slot.finish();
-        check(slot.ready() && bytes == wire + mixed.finish());
+        check(slot.ready() && cancellations == before + 1 && bytes == wire + mixed.finish());
     }
 
     // Result text can itself contain template spellings and NUL bytes.
