@@ -94,6 +94,9 @@ def _check_reuse_bytes(trials):
         pages = trials[(mode, 'cold')]['pages']
         if expected < 128 + pages * scale_blob_bytes:
             raise ValueError(f"mode={mode} written={expected} below minimum cache size")
+        # plan.cpp caps individual blobs, not the sum of all C pages.
+        if expected - pages * scale_blob_bytes > 64 << 20:
+            raise ValueError(f"mode={mode} written={expected} exceeds index blob limit")
     # full.cpp serializes the same tensor rows and a fixed-width identity
     # in B and C. Only C adds the scale blobs to its first publication.
     scale_bytes = trials[('C', 'cold')]['pages'] * scale_blob_bytes

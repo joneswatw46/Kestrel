@@ -111,6 +111,22 @@ class ReportTests(unittest.TestCase):
             with self.subTest(), self.assertRaisesRegex(ValueError, "written"):
                 summarize(self.write(rows))
 
+    def test_matching_index_blob_limit(self):
+        for extra in (0, 1):
+            rows = [row[:] for row in ROWS]
+            for row in rows:
+                mode = row[HEADER.index("mode")]
+                if mode == "A":
+                    continue
+                field = "written" if row[HEADER.index("stage")] == "first" else "cache_read"
+                scales = 116 * 25165952 if mode == "C" else 0
+                row[HEADER.index(field)] = str((64 << 20) + extra + scales)
+            if extra:
+                with self.assertRaisesRegex(ValueError, "index blob limit"):
+                    summarize(self.write(rows))
+            else:
+                summarize(self.write(rows))
+
     def test_index_size_matches_across_modes(self):
         for size, rows in alternate_index_trials(HEADER, ROWS):
             result = summarize(self.write(rows))
