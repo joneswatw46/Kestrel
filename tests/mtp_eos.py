@@ -80,9 +80,14 @@ def check_switch_inputs(first, second):
         if mismatch.any():
             i = int(mismatch.argmax())
             raise AssertionError(('draft input position', name, i, int(rows[i, 0])))
+        invalid = ~np.isfinite(rows[:, 2:].view('<f4'))
+        if invalid.any():
+            i, j = divmod(int(invalid.argmax()), invalid.shape[1])
+            raise AssertionError(('nonfinite draft input', name, i, j))
     compare_bits(b[:, 1:2], a[:23, 1:2], 1, 'input token', 0)
     compare_bits(b[:14, 2:], a[:14, 2:], 1, 'input hidden', 0)
-    if np.array_equal(b[14, 2:], a[14, 2:]):
+    # A sign change on zero alone cannot establish a different image.
+    if np.array_equal(b[14, 2:].view('<f4'), a[14, 2:].view('<f4')):
         raise AssertionError('stale input image row')
 
 
@@ -151,25 +156,32 @@ def switch_input_test():
     first, second = a.tobytes(), b.tobytes()
     check_switch_inputs(first, second)
     faults = 0
-    for rows, i, j, expected in (
-        (a, 389, 0, ('draft input position', 'initial', 389)),
-        (b, 0, 0, ('draft input position', 'new', 0)),
-        (b, 22, 1, ('EOS mismatch', 1, 'input token', 22, 0)),
-        (b, 13, -1, ('EOS mismatch', 1, 'input hidden', 13, 3071)),
+    for rows, i, j, bits, expected in (
+        (a, 389, 0, 388, ('draft input position', 'initial', 389)),
+        (b, 0, 0, 1, ('draft input position', 'new', 0)),
+        (b, 22, 1, 123, ('EOS mismatch', 1, 'input token', 22, 0)),
+        (b, 13, -1, 1, ('EOS mismatch', 1, 'input hidden', 13, 3071)),
+        (a, 389, -1, 0xff800000, ('nonfinite draft input', 'initial', 389, 3071)),
+        (b, 14, -1, 0x7fc00000, ('nonfinite draft input', 'new', 14, 3071)),
+        (b, 22, -1, 0x7f800000, ('nonfinite draft input', 'new', 22, 3071)),
     ):
-        rows[i, j] ^= 1
+        saved = rows[i, j]
+        rows[i, j] = bits
         try:
             check_switch_inputs(a.tobytes(), b.tobytes())
         except AssertionError as error:
             assert error.args[0][:len(expected)] == expected
         else:
             raise AssertionError(('missed input fault', i, j))
-        rows[i, j] ^= 1
+        rows[i, j] = saved
         faults += 1
+    signed_zero = a[:23].copy()
+    signed_zero[14, -1] = 0x80000000
     for left, right, expected in (
         (first[:-1], second, 'draft input length'),
         (first, second + b'x', 'draft input length'),
         (first, a[:23].tobytes(), 'stale input image row'),
+        (first, signed_zero.tobytes(), 'stale input image row'),
     ):
         try:
             check_switch_inputs(left, right)
