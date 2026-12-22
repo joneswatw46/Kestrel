@@ -893,6 +893,20 @@ void replay_split_delta() {
             expected.pop_back();
             expected.insert(expected.begin(), len - 1);
         }
+        // A retry whose prompt alone fits but whose output no longer
+        // does must fail before touching any of the dirty tail rows.
+        for (auto output : {std::size_t{1}, std::numeric_limits<std::size_t>::max()}) {
+            try {
+                slot.prefill(key, count, len - count, output, 1,
+                    [](PrefillChunk, std::uint64_t) -> std::uint64_t {
+                        throw std::runtime_error("oversized retry staged Delta");
+                    },
+                    [](auto, auto, Placement) -> bool {
+                        throw std::runtime_error("oversized retry wrote KV");
+                    });
+                throw std::runtime_error("oversized split retry accepted");
+            } catch (const std::out_of_range&) {}
+        }
         const auto view = slot.read(key);
         if (view.size() != count || view.delta() != 71 + count - kDsaTopK ||
             view.table().size() != pageCount(count) || view.select(scores, count - 1) != expected)
