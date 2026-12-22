@@ -30,10 +30,21 @@ class Eviction(unittest.TestCase):
             log = self.capture(*fixture)
             self.assertEqual(check_capture(fixture[0], 0, b'0 262143\n', log), (0, 262143))
             prefix = log[:log.rindex(b'resident_index_keys rows ')]
-            for line in shifted_key_counts(fixture[0]):
-                self.assertRaises(ValueError, check_capture, fixture[0], 0, b'0 262143\n', prefix + line)
+            for slot, line in enumerate(shifted_key_counts(fixture[0])):
+                first = 0 if slot == 7 else slot
+                self.assertRaisesRegex(ValueError, f'resident_index_keys slot={first} ',
+                                       check_capture, fixture[0], 0, b'0 262143\n', prefix + line)
             with self.assertRaises(ValueError):
                 check_capture(fixture[0] + 1, 0, b'0 262143\n', log)
+
+    def test_first_counter_difference(self):
+        log = self.capture().replace(b'16801800', b'16801799')
+        self.assertRaisesRegex(ValueError, 'ranked scores expected=16801800',
+                               check_capture, 2049, 0, b'0 1\n', log)
+        self.assertRaisesRegex(ValueError, 'selected calls expected=16392',
+                               check_capture, 2049, 0, b'0 1\n', log.replace(b'16392', b'16391'))
+        for extra in (b'\n', b'\x00', self.capture()):
+            self.assertRaises(ValueError, check_capture, 2049, 0, b'0 1\n', self.capture() + extra)
 
     def test_prompt_receipt(self):
         digest = 'ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4'
