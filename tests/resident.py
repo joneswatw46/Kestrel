@@ -5,7 +5,7 @@ from pathlib import Path
 GREEDY=b'13125 1046 3339 1460\n'
 STEP=b'13125\ncancelled\n13125\n1046\n3339\n1460\ndone\n'
 
-def check_resident_header(err, workspace, token):
+def check_resident_header(err, workspace, token, *, verify_first=None):
     """Check both resident records and return the remaining audit bytes."""
     timing = rb'([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
     # The ready record precedes the first prediction. Preserve its failure
@@ -33,6 +33,8 @@ def check_resident_header(err, workspace, token):
         raise ValueError("free_after below reserve")
     if not 0 < float(load) < math.inf:
         raise ValueError("invalid resident timing")
+    if verify_first is not None:
+        verify_first()
     echo = re.compile(f'resident_first token={token} elapsed_ms='.encode() +
                       timing + b'\n').match(err, ready.end())
     if not echo:
@@ -46,10 +48,21 @@ def check_resident_header(err, workspace, token):
     return err[echo.end():]
 
 
-def check(output, err, expected):
+def check_short_output(output, err, expected, workspace, mismatch):
+    # prefix.cu flushes the first ID and its separator (space or LF)
+    # between resident_ready and resident_first, then writes the rest.
+    def verify_first():
+        if output[:6] != expected[:6]:
+            raise ValueError(mismatch)
+
+    tail = check_resident_header(err, workspace, 13125, verify_first=verify_first)
     if output != expected:
-        raise ValueError("stdout mismatch")
-    if check_resident_header(err, 69_943_328, 13125):
+        raise ValueError(mismatch)
+    return tail
+
+
+def check(output, err, expected):
+    if check_short_output(output, err, expected, 69_943_328, "stdout mismatch"):
         raise ValueError("unexpected resident diagnostics")
 
 def timed_greedy(cmd, env, timeout=600):
