@@ -739,6 +739,31 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     if [event['delta'] for event in events[2:-1]] != deltas:
         raise AssertionError(events)
     print('PASS isolated split UTF-8 tool write failure and complete single-character replay')
+    # Reassign the second historical ID and its reverse-order result.
+    # The worker still sees the exact same 108 tokens. A failed SSE write
+    # must not consume the only hole before the next occupied ID.
+    sparse = json.loads(body)
+    sparse['messages'][1]['tool_calls'][1]['id'] = '000000003'
+    sparse['messages'][2]['tool_call_id'] = '000000003'
+    wire = json.dumps(sparse).encode()
+    partial = disconnect('split-disconnect', 32, wire, 11, end_response=True)
+    result, retry = exchange('split-name', 32, True, wire, end_request=True)
+    result.check_returncode()
+    expected = dict(id='000000002', type='function', function=dict(name='read', arguments=''))
+    actual = retry.split(b'\n\n')
+    if (partial != b'\n\n'.join(actual[:11]) + b'\n\n' or actual[:1] != frames[:1] or
+            actual[2:] != frames[2:] or not actual[1].startswith(b'data: ') or
+            json.loads(actual[1][6:])['choices'] != [dict(index=0, finish_reason=None, delta=dict(
+                tool_calls=[dict(expected, index=0)]))]):
+        raise AssertionError((partial, retry))
+    buffered = json.dumps(dict(sparse, stream=False)).encode()
+    result, data = exchange('split-name', 32, False, buffered, end_request=True)
+    result.check_returncode()
+    expected['function']['arguments'] = '{"path":"你"}'
+    if json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+            role='assistant', content=None, tool_calls=[expected]))]:
+        raise AssertionError(data)
+    print('PASS sparse history preserves free tool ID after half-close and SSE/JSON retries')
 
 
 def tool_replay(command, root):
