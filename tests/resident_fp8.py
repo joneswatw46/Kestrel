@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from resident import GREEDY, STEP, check, check_resident_header
+from resident import GREEDY, STEP, check, check_resident_header, resident_environment
 
 
 IDS = tuple(map(int, GREEDY.split()))
@@ -305,10 +305,7 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
     prompt, _ = fixture(root)
     if len(prompt) + len(IDS) - 1 != CAPACITY:
         raise ValueError('unexpected prompt geometry')
-    env = {k: v for k, v in os.environ.items()
-           if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS', 'KESTREL_FP8_INDEX_CHECK',
-                        'KESTREL_FP8_INDEX_RANK', 'KESTREL_FP8_SELECTED')
-           and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
+    env = resident_environment(os.environ)
 
     def run(mode, settings, data=None):
         drain()
