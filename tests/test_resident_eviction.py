@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from resident_eviction import check_capture, check_prompt
+from eviction_counter_fixture import shifted_key_counts
 
 
 class Eviction(unittest.TestCase):
@@ -28,6 +29,9 @@ class Eviction(unittest.TestCase):
                         (262143, 16384, 1367408640, 1438179492, 274876858368)):
             log = self.capture(*fixture)
             self.assertEqual(check_capture(fixture[0], 0, b'0 262143\n', log), (0, 262143))
+            prefix = log[:log.rindex(b'resident_index_keys rows ')]
+            for line in shifted_key_counts(fixture[0]):
+                self.assertRaises(ValueError, check_capture, fixture[0], 0, b'0 262143\n', prefix + line)
             with self.assertRaises(ValueError):
                 check_capture(fixture[0] + 1, 0, b'0 262143\n', log)
 
