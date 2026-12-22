@@ -1,0 +1,97 @@
+import os, re, sys, math, subprocess, tempfile
+from pathlib import Path
+
+GREEDY=b'13125 1046 3339 1460\n'
+STEP=b'13125\ncancelled\n13125\n1046\n3339\n1460\ndone\n'
+
+def check(output, err, expected):
+    if output != expected:
+        raise ValueError("stdout mismatch")
+    m = re.fullmatch(
+        rb'resident_ready tensors=60861 bytes=(\d+) workspace=(\d+) reserve=268435456 '
+        rb'free_after=(\d+) load_ms=([0-9eE+\-.]+)\n'
+        rb'resident_first token=13125 elapsed_ms=([0-9eE+\-.]+)\n', err)
+    if not m:
+        raise ValueError("stderr format mismatch")
+    b, w, fa = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    load, el = float(m.group(4)), float(m.group(5))
+    if not (63283851710 <= b <= 63283851710 + 3 * 60861):
+        raise ValueError("bytes out of budget")
+    if w <= 0:
+        raise ValueError("workspace must be positive")
+    if fa < 268435456:
+        raise ValueError("free_after below reserve")
+    if not math.isfinite(el) or el <= 0:
+        raise ValueError("bad elapsed")
+    if not (0 < load <= el):
+        raise ValueError("bad load_ms")
+
+def self_test():
+    valid = (b'resident_ready tensors=60861 bytes=63283851710 workspace=1 reserve=268435456 '
+             b'free_after=268435456 load_ms=1.5\nresident_first token=13125 elapsed_ms=2.0\n')
+    check(STEP, valid, STEP)
+    check(GREEDY, valid, GREEDY)
+    cases = [
+        (STEP, valid.replace(b'token=13125', b'token=13126')),
+        (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283851710' + b'0')),
+        (STEP, valid.replace(b'tensors=60861', b'tensors=60862')),
+        (STEP, valid.replace(b'load_ms=1.5', b'load_ms=9.0')),
+        (STEP, valid.replace(b'elapsed_ms=2.0', b'elapsed_ms=0')),
+        (STEP, valid.replace(b'load_ms=1.5', b'load_ms=-1')),
+        (STEP, valid.replace(b'\nresident_first', b'resident_first')),
+        (STEP, valid.replace(b'\n', b'\n\n', 1)),
+        (b'', valid),
+        (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283851709')),
+        (STEP, valid.replace(b'free_after=268435456', b'free_after=268435455')),
+        (STEP, valid.replace(b'workspace=1', b'workspace=0')),
+    ]
+    cases.append((STEP, valid[:-1]))
+    for out, err in cases:
+        try:
+            check(out, err, STEP)
+        except ValueError:
+            continue
+        raise RuntimeError("expected ValueError")
+
+
+def gpu(exe, root):
+    from text_recovery import fixture, drain
+    from text_logits import arguments
+    root = Path(root)
+    p, _ = fixture(root)
+    env = {k: v for k, v in os.environ.items() if not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
+
+    def run(cmd, data=None, env=env):
+        drain()
+        return subprocess.run(cmd, input=data, check=True, capture_output=True, timeout=600, env=env)
+
+    r = run([exe, '--greedy', '4', root, *arguments([p])])
+    if r.stdout != GREEDY:
+        raise ValueError('greedy stdout mismatch')
+    r = run([exe, '--resident-greedy', '4', root, *arguments([p, p])])
+    check(r.stdout, r.stderr, GREEDY * 2)
+    print(r.stderr.decode(errors='replace'))
+
+    with tempfile.TemporaryDirectory() as td:
+        trace_path = Path(td) / 'step_trace.bin'
+        env2 = dict(env, KESTREL_STEP_TRACE=str(trace_path))
+        r = run([exe, '--resident-step', '4', root, *arguments([p, p])],
+                data=b'cancel\nnext\nnext\nnext\n', env=env2)
+        check(r.stdout, r.stderr, STEP)
+        want = trace_path.read_bytes()
+        print(r.stderr.decode(errors='replace'))
+
+    lp = p + [13125, 1046, 3339]
+    r = run([exe, '--logits', root, *arguments([p, lp])])
+    expected_len = (2 * len(p) + 3) * (248 * 3072 + 262144) * 4
+    if len(r.stdout) != expected_len:
+        raise ValueError(f'logits length {len(r.stdout)} != {expected_len}')
+    if r.stdout != want:
+        raise ValueError('logits bytes mismatch')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+    else:
+        gpu(sys.argv[1], sys.argv[2])
