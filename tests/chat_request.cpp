@@ -79,6 +79,19 @@ void tools() {
     for (const auto& invalid : {turn, turn + b, turn + a + a, turn + b + "," + user + a,
                                 user + b, turn + a + b + "," + turn + a + b})
         rejects(request(invalid));
+    // IDs are decoded strings. A surrogate pair and its literal UTF-8
+    // spelling refer to the same call, including after an embedded NUL.
+    const auto unicode = user + R"(,{"role":"assistant","tool_calls":[
+        {"id":"x\u0000🚀","type":"function","function":{"name":"read","arguments":"{}"}},
+        {"id":"x\u0000🌕","type":"function","function":{"name":"read","arguments":"{}"}}]})";
+    const std::string rocket = R"(,{"role":"tool","tool_call_id":"x\u0000\ud83d\ude80","content":"a"})";
+    const std::string moon = R"(,{"role":"tool","tool_call_id":"x\u0000\ud83c\udf15","content":"b"})";
+    const auto matched = parse_chat_request(request(unicode + moon + rocket), 17);
+    const auto& messages = matched.messages;
+    check(messages[2].tool_call_id == messages[1].tool_calls[1].id &&
+          messages[3].tool_call_id == messages[1].tool_calls[0].id);
+    rejects(request(unicode + moon + R"(,{"role":"tool","tool_call_id":"x\u0000🌕","content":"a"})"));
+    rejects(request(unicode + rocket + R"(,{"role":"tool","tool_call_id":"x","content":"b"})"));
     for (const auto* args : {"[]", "{", "null", R"({\"list\":[{\"x\":1,\"x\":2}]})",
                              R"({\"list\":[{\"x\":1,\"\\u0078\":2}]})"})
         rejects(request(user + R"(,{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"x","arguments":")" +
