@@ -376,7 +376,14 @@ def self_test():
                 candidate[i] = prefix + field + value + space + rest
                 if value != '0':
                     cases.append(candidate)
-                elif report('\n'.join(candidate))[path][reduction]['compiled_static_shared_B'] != 0:
+                    continue
+                stats = report('\n'.join(candidate))[path]
+                # Zeroing the tree leaves a negative delta, zeroing the
+                # warp leaves a positive one. Keep the opposite size intact.
+                delta = {'full': (-96, 3072), 'dense': (-64, 2048)}[path][i]
+                if (stats[reduction]['compiled_static_shared_B'] != 0 or
+                        stats[REDUCTIONS[1 - i]]['compiled_static_shared_B'] != abs(delta) or
+                        stats['compiled_static_shared_tree_minus_warp_B'] != delta):
                     raise AssertionError(candidate[i])
     # These changed decimal values all round back to the original binary64.
     # Cover the event, per-row latency and rate in fixed and exponent form.
