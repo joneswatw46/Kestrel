@@ -200,17 +200,26 @@ int main() {
             });
     };
     check(!decode(true));
+    // The backend score buffer includes the cancelled candidate. It would
+    // outrank every prompt row if the reader trusted buffer length alone.
+    scores.push_back(load_row(tail, 128, 0, prompt, capacity).dsa[prompt % 128]);
+    check(scores.back() > reference.back());
     {
         auto prefix = slot.read(key);
         check(prefix.size() == prompt && prefix.delta() == prompt);
         check(prefix.select(scores, prompt - 1) == uninterrupted.select(reference, prompt - 1));
+        try {
+            (void)prefix.select(scores, prompt);
+            check(false);
+        } catch (const std::out_of_range&) {}
         try {
             (void)prefix.row(0, prompt);
             check(false);
         } catch (const std::out_of_range&) {}
     }
     check(decode(false));
-    scores.push_back(load_row(tail, 128, 0, prompt, capacity).dsa[prompt % 128]);
+    scores.back() = load_row(tail, 128, 0, prompt, capacity).dsa[prompt % 128];
+    check(scores.back() == fixture(0, prompt).dsa[prompt % 128]);
     auto view = slot.read(key);
     check(view.size() == capacity && view.delta() == capacity && view.table().size() == 129);
     auto decoded = view.select(scores, prompt);
