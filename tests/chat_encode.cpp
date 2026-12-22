@@ -192,7 +192,7 @@ void tool_recovery(const bench::ChatCodec& codec) {
     // after visible text, then switch to a plain text request.
     const ChatEndpoint endpoint{"Nano", kDsaTopK, 8, 1024};
     enum class Failure { argument, split_utf8, mixed_text };
-    enum class Retry { none, failed_write, short_write };
+    enum class Retry { none, failed_write, short_write, buffered_mixed };
     auto exercise = [&](bool stream, int limit, bool swapped, Failure failure, Retry retry = Retry::none) {
         const bool repeat = retry != Retry::none;
         const bool partial = retry == Retry::short_write;
@@ -227,7 +227,7 @@ void tool_recovery(const bench::ChatCodec& codec) {
         // write must resume at the first unsent byte of this same event.
         const auto event = partial ? call.arguments(0, split ? "你" : "{") : std::string{};
         constexpr std::size_t sent = 6; // "data: "
-        const auto expected = prefix + event.substr(0, sent);
+        const auto expected = retry == Retry::buffered_mixed ? std::string{} : prefix + event.substr(0, sent);
         bool resumed = false;
         unsigned opened = 0;
         std::string wire;
@@ -253,26 +253,35 @@ void tool_recovery(const bench::ChatCodec& codec) {
                     }, generate);
             });
         };
-        if (mixed && swapped) {
+        auto fail = [&](const std::string& request, bool bad_reset) {
+            if (!mixed) {
+                reject<std::runtime_error>([&] { run(request); });
+                return;
+            }
+            if (!bad_reset) {
+                reject<std::invalid_argument>([&] { run(request); });
+                return;
+            }
             // Keep the original decoder error available to typed callers,
             // as well as the reset failure reported to the launcher.
             try {
-                run(body);
+                run(request);
                 check(false);
             } catch (const std::runtime_error& error) {
                 check(std::string_view(error.what()) ==
                       "unexpected Tekken chat token; cancellation unconfirmed");
                 reject<std::invalid_argument>([&] { std::rethrow_if_nested(error); });
             }
-        } else if (mixed) {
-            reject<std::invalid_argument>([&] { run(body); });
-        } else {
-            reject<std::runtime_error>([&] { run(body); });
-        }
+        };
+        fail(body, swapped && !repeat);
         if (repeat) {
             check(opened == 1 && worker.slot.ready() && wire == prefix && commands.str() == launch &&
                   replies.tellg() == std::streampos(first.size()));
-            reject<std::runtime_error>([&] { run(body); });
+            // A second illegal tool marker after visible text must not
+            // publish even that text when the retry uses buffered JSON.
+            auto second = body;
+            if (retry == Retry::buffered_mixed) second.replace(body.find("true"), 4, "false");
+            fail(second, swapped);
             launch += launch;
         }
         auto check_pending = [&] {
@@ -312,7 +321,10 @@ void tool_recovery(const bench::ChatCodec& codec) {
         for (bool stream : {false, true}) for (int limit : {final_step, 8}) {
             exercise(stream, limit, true, failure);
             exercise(stream, limit, false, failure);
-            if (failure != Failure::mixed_text) {
+            if (failure == Failure::mixed_text) {
+                exercise(stream, limit, false, failure, Retry::buffered_mixed);
+                exercise(stream, limit, true, failure, Retry::buffered_mixed);
+            } else {
                 for (auto retry : {Retry::failed_write, Retry::short_write}) {
                     exercise(stream, limit, false, failure, retry);
                     exercise(stream, limit, true, failure, retry);
