@@ -6,7 +6,53 @@
 
 using namespace kestrel;
 
+static bool check_dsa_rewrite() {
+    KvRow row{};
+    std::vector<std::uint8_t> page(kPageBytes, 0xa5);
+    const auto layer = 1;
+    const auto token = 16;
+    const std::size_t len = 17;
+    const auto loc = locate(layer, token, len);
+    const std::size_t dsaOff = static_cast<std::size_t>(loc.offsets[2]);
+    const std::size_t scaleOff = static_cast<std::size_t>(loc.offsets[5]);
+    const float scales[3] = {0.75f, 0.25f, 1.f};
+
+    for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t j = 0; j < 128; ++j) row.dsa[j] = 0.f;
+        row.dsa[63] = -0.f;
+        if (i == 0) row.dsa[127] = -336.f;
+        else if (i == 1) row.dsa[0] = 112.f;
+
+        const auto expectedDsa = row.dsa;
+        store_row(page, loc.page, layer, token, len, row);
+
+        float scale;
+        std::memcpy(&scale, page.data() + scaleOff, sizeof(scale));
+        if (scale != scales[i]) return false;
+
+        const std::uint8_t* raw = page.data() + dsaOff;
+        for (std::size_t j = 0; j < 128; ++j) {
+            std::uint8_t expectedByte = 0;
+            if (j == 63) expectedByte = 0x80;
+            if (i == 0 && j == 127) expectedByte = 0xfe;
+            else if (i == 1 && j == 0) expectedByte = 0x7e;
+            if (raw[j] != expectedByte) return false;
+        }
+
+        const KvRow decoded = load_row(page, loc.page, layer, token, len);
+        for (std::size_t j = 0; j < 128; ++j) {
+            std::uint32_t actualBits;
+            std::uint32_t expectedBits;
+            std::memcpy(&actualBits, &decoded.dsa[j], sizeof(actualBits));
+            std::memcpy(&expectedBits, &expectedDsa[j], sizeof(expectedBits));
+            if (actualBits != expectedBits) return false;
+        }
+    }
+    return true;
+}
+
 int main() {
+    if (!check_dsa_rewrite()) { std::cerr << "DSA rewrite failed\n"; return 1; }
     const std::size_t len = kPageBytes;
     std::vector<std::uint8_t> page(kPageBytes, 0);
     const std::size_t p0 = locate(0, 0, len).page;
