@@ -1017,8 +1017,9 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                     // Pin the two distinct snapshots from the independent
                     // recorded trace, including the discarded CPU suffix.
                     if (answer.size() == 372) {
-                        const bool discarded = price == 50ns ||
-                            (policy == "fixed" && !reject_first && !counts.terminal);
+                        const bool discarded = policy == "fixed"
+                            ? !reject_first && !counts.terminal
+                            : price == 50ns;
                         check(snapshot == (discarded ? 369 : 370), "wrong terminal snapshot");
                     }
                     ++counts.terminal;
@@ -1229,6 +1230,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         // No policy may stage the suffix. The last target ID remains pending.
         auto premature = draft;
         premature[premature.size() - 2] = 2;
+        std::size_t early_stops = 0, normal_stops = 0;
         for (std::string_view policy : {"fixed", "cpu"}) {
             for (auto price : {50ns, 94ns}) {
                 Counts expected;
@@ -1242,9 +1244,40 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                     request(other_draft, other, "cpu");
                     check(run() == expected, "early EOS retry");
                 }
+
+                // Change only the proposal suffix, in both directions.
+                // Neither the printed answer nor the prefix after a reset
+                // distinguishes an accepted EOS from a premature one.
+                const Counts normal = policy == "fixed"
+                    ? Counts{reject_first ? 531u : 660u, 149, 1971, reject_first ? 1u : 2u}
+                    : (price == 50ns ? backoff : hit);
+                check(request(accepted, ids, policy, Fault::none, 0, price) == normal,
+                      "normal EOS control");
+                auto switch_after = [&](const Ids& first, Counts before,
+                                        const Ids& second, Counts after) {
+                    auto sweep = [&](Fault fault, std::size_t end) {
+                        for (std::size_t i = 1; i <= end; ++i) {
+                            request(first, ids, policy, fault, i, price);
+                            check(request(second, ids, policy, Fault::none, 0, price) == after,
+                                  "wrong work after EOS switch");
+                            check(request(first, ids, policy, Fault::none, 0, price) == before,
+                                  "wrong work after EOS retry");
+                        }
+                    };
+                    sweep(Fault::advance, before.writes);
+                    sweep(Fault::trial, before.writes);
+                    sweep(Fault::sync, before.groups);
+                    sweep(Fault::write, before.bytes);
+                    sweep(Fault::flush, before.groups);
+                    return 2 * (before.writes + before.groups) + before.bytes;
+                };
+                early_stops += switch_after(premature, expected, accepted, normal);
+                normal_stops += switch_after(accepted, normal, premature, expected);
             }
         }
         std::cout << "early EOS first_reject=" << reject_first << " controls=4 last-write retries=8\n";
+        std::cout << "EOS switch first_reject=" << reject_first << " early stops=" << early_stops
+                  << " normal stops=" << normal_stops << '\n';
     }
 }
 
