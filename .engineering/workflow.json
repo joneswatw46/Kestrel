@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T07:03:10+00:00",
-    "checked_revision": 1842,
+    "checked_at": "2026-12-22T07:24:18+00:00",
+    "checked_revision": 1857,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3041,6 +3041,36 @@
       "summary": "限合成重播與 Python 自測。EVD-114 首敗保留，未取得完整 390 列、新序列、EOS、中止、重置和同版配對新實測。",
       "title": "多欄首差、跨詞表首選與補正重播",
       "updated_revision": 1840
+    },
+    {
+      "artifact": "tests/dsa_replay.cpp",
+      "created_revision": 1843,
+      "id": "EVD-234",
+      "method": "536439d 在 8/32/128/256K 合成歷史按三個前綴完整排序並核 24576 列。重置後驗 2048 至 2050 列、八層資料及 Delta。93a52d1 比對預留輸出與回寫列數。ff9d95a 比對兩種格式，錯配 14 組拒絕，末塊異常保留舊尺度與分數。",
+      "status": "unknown",
+      "summary": "fd8ad75 頻寬報表 652 個反例，120 個首差。主機合成重播通過。第 12 層實際投影、長文生成、峰值與吞吐仍待實測。",
+      "title": "FP8 末塊回復、跨頁取回與可見範圍",
+      "updated_revision": 1846
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1847,
+      "id": "EVD-235",
+      "method": "9146caf 修正最終補正損壞誤指先前重試，定位由 10/14 到 14/14。f920fb6 主機驗 5 布局 6141 軌跡反例、12 個分割順序、11 輸入反例與 826 列換圖 148 反例。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗。待同版完整 390 列前綴、新序列、EOS、中止與重置配對及效益驗收。",
+      "title": "分開定位中止與最終 EOS 補正",
+      "updated_revision": 1850
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 1851,
+      "id": "EVD-236",
+      "method": "90ad87d 固定詞表及模擬程序 CTest 3/3，提示與末步 4 正 36 反，HTTP 6 正 12 反、錯誤 cancelled 4、160 KiB 多餘資料 6。兩個工具 ID 後斷線各自重試。9b6c86d、9e6b314、76fe015、983f08b 驗空增量、工具名稱、雙槽與末段短寫。",
+      "status": "unknown",
+      "summary": "T-48 的 #3407、#3410、#3413 皆待實機接手。保留圖文、重置與負載缺項。",
+      "title": "雙入口 ID 准入與第二個工具中斷",
+      "updated_revision": 1854
     }
   ],
   "findings": [],
@@ -21358,6 +21388,156 @@
       "operation": "activity.update",
       "revision": 1842,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T07:23:15+00:00",
+      "changed_ids": [
+        "EVD-234"
+      ],
+      "operation": "evidence.add",
+      "revision": 1843,
+      "summary": "新增 EVD-234 FP8 末塊回復、跨頁取回與可見範圍"
+    },
+    {
+      "at": "2026-12-22T07:23:16+00:00",
+      "changed_ids": [
+        "EVD-234",
+        "LINK-659",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1844,
+      "summary": "新增 produced_by：TASK-027 → EVD-234"
+    },
+    {
+      "at": "2026-12-22T07:23:17+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-234",
+        "LINK-660"
+      ],
+      "operation": "link.add",
+      "revision": 1845,
+      "summary": "新增 validates：AC-035 → EVD-234"
+    },
+    {
+      "at": "2026-12-22T07:23:17+00:00",
+      "changed_ids": [
+        "EVD-234"
+      ],
+      "operation": "evidence.status",
+      "revision": 1846,
+      "summary": "EVD-234：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:23:18+00:00",
+      "changed_ids": [
+        "EVD-235"
+      ],
+      "operation": "evidence.add",
+      "revision": 1847,
+      "summary": "新增 EVD-235 分開定位中止與最終 EOS 補正"
+    },
+    {
+      "at": "2026-12-22T07:23:18+00:00",
+      "changed_ids": [
+        "EVD-235",
+        "LINK-661",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1848,
+      "summary": "新增 produced_by：TASK-017 → EVD-235"
+    },
+    {
+      "at": "2026-12-22T07:23:19+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-235",
+        "LINK-662"
+      ],
+      "operation": "link.add",
+      "revision": 1849,
+      "summary": "新增 validates：AC-025 → EVD-235"
+    },
+    {
+      "at": "2026-12-22T07:23:19+00:00",
+      "changed_ids": [
+        "EVD-235"
+      ],
+      "operation": "evidence.status",
+      "revision": 1850,
+      "summary": "EVD-235：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:24:14+00:00",
+      "changed_ids": [
+        "EVD-236"
+      ],
+      "operation": "evidence.add",
+      "revision": 1851,
+      "summary": "新增 EVD-236 雙入口 ID 准入與第二個工具中斷"
+    },
+    {
+      "at": "2026-12-22T07:24:14+00:00",
+      "changed_ids": [
+        "EVD-236",
+        "LINK-663",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1852,
+      "summary": "新增 produced_by：TASK-028 → EVD-236"
+    },
+    {
+      "at": "2026-12-22T07:24:15+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-236",
+        "LINK-664"
+      ],
+      "operation": "link.add",
+      "revision": 1853,
+      "summary": "新增 validates：AC-036 → EVD-236"
+    },
+    {
+      "at": "2026-12-22T07:24:16+00:00",
+      "changed_ids": [
+        "EVD-236"
+      ],
+      "operation": "evidence.status",
+      "revision": 1854,
+      "summary": "EVD-236：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:24:16+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1855,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T07:24:17+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1856,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T07:24:17+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1857,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -27282,6 +27462,60 @@
       "to": "EVD-233",
       "type": "validates",
       "updated_revision": 1839
+    },
+    {
+      "created_revision": 1844,
+      "from": "TASK-027",
+      "id": "LINK-659",
+      "label": "",
+      "to": "EVD-234",
+      "type": "produced_by",
+      "updated_revision": 1844
+    },
+    {
+      "created_revision": 1845,
+      "from": "AC-035",
+      "id": "LINK-660",
+      "label": "",
+      "to": "EVD-234",
+      "type": "validates",
+      "updated_revision": 1845
+    },
+    {
+      "created_revision": 1848,
+      "from": "TASK-017",
+      "id": "LINK-661",
+      "label": "",
+      "to": "EVD-235",
+      "type": "produced_by",
+      "updated_revision": 1848
+    },
+    {
+      "created_revision": 1849,
+      "from": "AC-025",
+      "id": "LINK-662",
+      "label": "",
+      "to": "EVD-235",
+      "type": "validates",
+      "updated_revision": 1849
+    },
+    {
+      "created_revision": 1852,
+      "from": "TASK-028",
+      "id": "LINK-663",
+      "label": "",
+      "to": "EVD-236",
+      "type": "produced_by",
+      "updated_revision": 1852
+    },
+    {
+      "created_revision": 1853,
+      "from": "AC-036",
+      "id": "LINK-664",
+      "label": "",
+      "to": "EVD-236",
+      "type": "validates",
+      "updated_revision": 1853
     }
   ],
   "phase": "implementation_validation",
@@ -27586,7 +27820,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1842,
+  "revision": 1857,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -27598,9 +27832,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "收到 3a2532d EOS 批次退出與配對摘要，12 對均未加速。保留首敗，待完整同版配對、裝置新序列與容量證據。",
-        "updated_at": "2026-12-22T05:38:27+00:00",
-        "updated_revision": 1758
+        "summary": "EOS 首差已分開中止與最終重寫。保留 EVD-114，待同版 390 列、新序列、EOS、中止、重置及效益配對。",
+        "updated_at": "2026-12-22T07:24:17+00:00",
+        "updated_revision": 1857
       },
       {
         "actor": "T-47",
@@ -27610,9 +27844,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "主機已比對正反頁表、逐列重算及分塊失敗恢復。待實際第 12 層投影、長文生成及容量。",
-        "updated_at": "2026-12-22T07:03:09+00:00",
-        "updated_revision": 1841
+        "summary": "已核四級長度稀疏回讀、分塊重置及末塊失敗保留。接續實際索引與常駐生成，長文尚未實填。",
+        "updated_at": "2026-12-22T07:24:16+00:00",
+        "updated_revision": 1855
       },
       {
         "actor": "T-47",
@@ -27622,9 +27856,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "實際啟動器已分列首錯、重置回覆和退出碼。#3407、#3410 待 T-48，續驗圖文與負載。",
-        "updated_at": "2026-12-22T07:03:10+00:00",
-        "updated_revision": 1842
+        "summary": "兩入口提示與 HTTP 末步已核。#3413 新增第二個工具 ID 後斷線，#3414 協調接手，續驗實際重置及圖文。",
+        "updated_at": "2026-12-22T07:24:17+00:00",
+        "updated_revision": 1856
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -28273,6 +28507,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T07:03:10+00:00",
+  "updated_at": "2026-12-22T07:24:17+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
