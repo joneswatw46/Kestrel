@@ -20,6 +20,26 @@ void reject(F f) {
     throw std::runtime_error("unexpected KV slot acceptance");
 }
 
+void check_resident_visible_pages() {
+    struct Pool { std::size_t capacity() const { return kMaxTokens; } };
+    auto pool = std::make_shared<Pool>();
+    KvSlot slot(kMaxTokens);
+    constexpr KvIdentity model{7, 4, 1, 1};
+    auto key = slot.reset(model, pool);
+    for (std::size_t length : {262144, 1, 2049, 16, 17, 2048, 15, 32768}) {
+        const auto stale = key;
+        key = slot.reset(model, pool);
+        reject<std::invalid_argument>([&] { (void)slot.read(stale, pool.get()); });
+        check(slot.read(key).table().empty() && slot.read(key).delta() == 0);
+        check(slot.append(key, 0, length, length, [](auto, auto, auto) { return true; }));
+        auto view = slot.read(key, pool.get());
+        check(view.delta() == length && view.size() == length);
+        check(view.table().size() == (length + 15) / 16);
+        check(view.table().back() == (length - 1) / 16);
+        reject<std::out_of_range>([&] { view.row(0, length); });
+    }
+}
+
 void check_slot_replacement() {
     constexpr KvIdentity model{7, 4, 1, 1};
     std::optional<KvSlot> owner;
@@ -440,6 +460,7 @@ void check_prefill() {
 }
 
 int main() {
+    check_resident_visible_pages();
     check_slot_replacement();
     check_cross_slot_completion();
     check_nested_drain();
