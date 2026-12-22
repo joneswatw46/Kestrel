@@ -1991,7 +1991,52 @@ void final_sink_and_drain_throw(bool stream) {
     check(cancels == 1);
 }
 
+void partial_to_complete_retry(bool stream) {
+    using kestrel::ChatDelivery;
+    using kestrel::ChatResponse;
+    std::vector<int> drains;
+    std::string out;
+    ChatDelivery slot([&](bool cancel) {
+        drains.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("a", "tool_a");
+    slot.tool("b", "tool_b");
+    slot.argument_bytes(1, "\xE4\xB8");
+    slot.arguments(0, R"({"first":true})");
+    const std::string written = out;
+    fails([&] { slot.arguments(1, R"({"second":true})"); });
+    check(out == written);
+    check(drains == std::vector<int>{1});
+    check(!slot.active());
+    check(slot.ready());
+    out.clear();
+    slot.start(sink, "req", "model", 42, !stream);
+    slot.tool("a", "tool_a");
+    slot.tool("b", "tool_b");
+    slot.arguments(0, R"({"first":true})");
+    slot.arguments(1, R"({"second":true})");
+    slot.finish();
+    check(drains == std::vector<int>{1, 0});
+    ChatResponse ref("req", "model", 42, !stream);
+    std::string expected;
+    expected += ref.start();
+    expected += ref.tool("a", "tool_a");
+    expected += ref.tool("b", "tool_b");
+    expected += ref.arguments(0, R"({"first":true})");
+    expected += ref.arguments(1, R"({"second":true})");
+    expected += ref.finish();
+    check(out == expected);
+}
+
 int main() {
+    partial_to_complete_retry(false);
+    partial_to_complete_retry(true);
     final_sink_and_drain_throw(false);
     final_sink_and_drain_throw(true);
     interleave_short_sinks(false);
