@@ -1,4 +1,7 @@
 #include "kv_attention.cuh"
+#include "dsa_score.cuh"
+#include "dsa_select.cuh"
+#include "dsa_select.hpp"
 #include "kv_page.cuh"
 #include "kv_page_codec.hpp"
 #include "kv_storage.cuh"
@@ -210,10 +213,11 @@ struct Fixture {
                        ids{(text::top_k + 1) * sizeof(std::uint32_t)},
                        scratch{sizeof(device::SelectedKvScratch)};
         constexpr unsigned position = 2054;
-        auto run = [&](std::span<const std::uint32_t> selected, std::size_t table_size) {
+        auto run = [&](std::span<const std::uint32_t> selected, std::size_t table_size,
+                       bool ranked = false) {
             check(cudaMemcpy(map.ptr, table.data(), table.size() * sizeof(std::uint32_t),
                              cudaMemcpyHostToDevice));
-            if (!selected.empty())
+            if (!ranked && !selected.empty())
                 check(cudaMemcpy(ids.ptr, selected.data(), selected.size_bytes(), cudaMemcpyHostToDevice));
             device::attend_selected_kv({pool.ptr, pages.size()}, layer, history, position,
                 {reinterpret_cast<std::uint32_t*>(ids.ptr), selected.size()},
@@ -223,7 +227,7 @@ struct Fixture {
                 reinterpret_cast<device::SelectedKvScratch*>(scratch.ptr),
                 reinterpret_cast<int*>(accepted.ptr));
         };
-        auto trial = [&](const std::vector<std::uint32_t>& selected, bool valid) {
+        auto trial = [&](const std::vector<std::uint32_t>& selected, bool valid, bool ranked = false) {
             // Gather the CPU oracle in ranking order, not chronological order.
             if (valid) {
                 auto gather = [&](const auto& rows, device::Buffer& dst) {
@@ -240,7 +244,7 @@ struct Fixture {
                 gather(keys, dense_k);
                 gather(values, dense_v);
             }
-            compare(int(selected.size()), valid, [&] { run(selected, table.size()); });
+            compare(int(selected.size()), valid, [&] { run(selected, table.size(), ranked); });
         };
         auto reject = [&](std::size_t count, std::size_t size) {
             try {
@@ -254,6 +258,61 @@ struct Fixture {
         reject(1, table.size() - 1);
         reject(text::top_k + 1, table.size());
         trial({position, 14, 2048, 0, 2047, 16}, true);
+        // The stored DSA vector is constant within each row. Four signed
+        // heads reduce to (4 + 0 - 2 + 1) times its first component.
+        std::array<float, 4 * 128> heads{};
+        heads[0] = 2; heads[128] = -1; heads[256] = heads[384] = 1;
+        const std::array<float, 4> weights{2, 5, -2, 1};
+        device::Buffer dq{sizeof(heads)}, dw{sizeof(weights)}, ds{history * sizeof(float)};
+        check(cudaMemcpy(map.ptr, table.data(), table.size() * sizeof(std::uint32_t),
+                         cudaMemcpyHostToDevice));
+        check(cudaMemcpy(dq.ptr, heads.data(), sizeof(heads), cudaMemcpyHostToDevice));
+        check(cudaMemcpy(dw.ptr, weights.data(), sizeof(weights), cudaMemcpyHostToDevice));
+        auto scored = [&](unsigned last, bool valid) {
+            const size_t visible = last + 1, count = std::min(visible, kDsaTopK);
+            std::vector<std::uint32_t> actual(count, UINT32_MAX);
+            check(cudaMemcpy(ids.ptr, actual.data(), count * sizeof(std::uint32_t), cudaMemcpyHostToDevice));
+            check(cudaMemset(accepted.ptr, 0xff, sizeof(int)));
+            std::span<float> scores{reinterpret_cast<float*>(ds.ptr), visible};
+            device::score_dsa({pool.ptr, pages.size()}, layer, last,
+                {reinterpret_cast<std::uint32_t*>(map.ptr), table.size()},
+                {reinterpret_cast<float*>(dq.ptr), heads.size()},
+                {reinterpret_cast<float*>(dw.ptr), weights.size()}, scores);
+            device::select_dsa(scores, last, {reinterpret_cast<std::uint32_t*>(ids.ptr), count},
+                               reinterpret_cast<int*>(accepted.ptr));
+            int verdict = -1;
+            check(cudaMemcpy(&verdict, accepted.ptr, sizeof(verdict), cudaMemcpyDeviceToHost));
+            check(cudaMemcpy(actual.data(), ids.ptr, count * sizeof(std::uint32_t), cudaMemcpyDeviceToHost));
+            if (verdict != int(valid)) throw std::runtime_error("wrong DSA ranking verdict");
+            if (!valid) {
+                for (auto id : actual)
+                    if (id != UINT32_MAX) throw std::runtime_error("partial DSA ranking published");
+                return;
+            }
+            std::vector<float> host(visible), gpu(visible);
+            check(cudaMemcpy(gpu.data(), ds.ptr, visible * sizeof(float), cudaMemcpyDeviceToHost));
+            for (size_t t = 0; t < visible; ++t) {
+                const auto p = table.at(t / kPageTokens);
+                auto page = std::span(pages).subspan(p * kPageBytes, kPageBytes);
+                const auto physical = p * kPageTokens + t % kPageTokens;
+                const auto key = load_row(page, p, layer, physical, history).dsa[0];
+                host[t] = float(3.0 * key / std::sqrt(512.0));
+                if (!std::isfinite(gpu[t]) || std::abs(gpu[t] - host[t]) > 1e-6f)
+                    throw std::runtime_error("DSA row score mismatch");
+            }
+            if (actual != select_dsa_positions(host, last))
+                throw std::runtime_error("DSA order mismatch");
+            // Leave the device positions in place for selected attention.
+            if (last == position) trial(actual, true, true);
+        };
+        for (unsigned last : {0u, 15u, 16u, 2046u, 2047u, 2048u}) scored(last, true);
+        // Corrupt physical page zero, mapped to logical position 2048.
+        const auto key_at = locate(layer, 0, history).offsets[2];
+        check(cudaMemset(pool.ptr + key_at, 0x7f, 1));
+        scored(2047, true);
+        scored(2048, false);
+        upload();
+        scored(position, true);
         std::vector<std::uint32_t> full(text::top_k);
         std::iota(full.rbegin(), full.rend(), 7);
         trial(full, true);
