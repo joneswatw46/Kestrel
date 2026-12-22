@@ -311,7 +311,27 @@ void committed_read() {
     check(!observer.expired() && !state.releases);
     rejects<std::logic_error>([&] { slot.reset(model); });
     pool = observer.lock();
-    check(slot.drain_read(key));
+    rejects<std::logic_error>([&] { slot.append(key, 15, 2, 13, write); });
+    check(slot.read(key).size() == 15 && slot.read(key).delta() == 11);
+    check(slot.drain_read(key) && polls == 3);
+
+    // Resume the same generation after the failed launch and failed poll.
+    // Replace the dirty tail on both sides of the page boundary before reset.
+    row.k[0] = 56;
+    check(slot.append(key, 15, 2, 13, write));
+    device::submit_kv_read(slot, key, pool, [&](device::CommittedKv view) {
+        check(view.length == 17 && view.delta == 13 && view.table.size() == 2);
+        check(view.pages.size() == 2 * kPageBytes);
+        for (std::size_t token = 14; token < view.length; ++token) {
+            const auto n = view.table[token / kPageTokens];
+            check(n == token / kPageTokens);
+            const auto page = view.pages.subspan(n * kPageBytes, kPageBytes);
+            for (std::size_t layer = 0; layer < kLayers; ++layer)
+                check(load_row(page, n, layer, token, view.length).k[0] == (token == 14 ? 448 : 56));
+        }
+    }, done, kLayers - 1);
+    rejects<std::invalid_argument>([&] { (void)slot.drain_read(key); });
+    check(slot.drain_read(key, kLayers - 1) && polls == 3);
 
     key = slot.reset(model);
     row.k[0] = 112;
