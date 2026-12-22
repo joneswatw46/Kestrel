@@ -8,6 +8,38 @@ from retrieval_tier import check_tier
 
 
 class TestRetrievalTier(unittest.TestCase):
+    def test_late_counter_retry(self):
+        count = 32766
+        cases = []
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for slot in range(3):
+                for variant in range(2):
+                    prompt, answer = retrieval_prompt(count, slot, variant)
+                    p = root / f"prompt_{slot}_{variant}.bin"
+                    out = root / f"out_{slot}_{variant}.txt"
+                    err = root / f"err_{slot}_{variant}.txt"
+                    p.write_bytes(prompt)
+                    out.write_bytes(f"{answer} 1\n".encode())
+                    captured = fixtures.Eviction.capture(
+                        32767, 2048, 170926080, 240779428, 4294836224
+                    ).replace(b"token=0 ", f"token={answer} ".encode())
+                    err.write_bytes(captured)
+                    cases.append((slot, variant, 0, p, out, err))
+            last_err = cases[-1][5]
+            original_err = last_err.read_bytes()
+            last_err.write_bytes(
+                original_err.replace(b"4294836224", b"4294836223")
+            )
+            with self.assertRaises(ValueError) as cm:
+                check_tier(count, cases)
+            self.assertEqual(
+                str(cm.exception),
+                "record (2, 1): resident_index_ranked scores expected=4294836224 got=b'4294836223'",
+            )
+            last_err.write_bytes(original_err)
+            self.assertIsNone(check_tier(count, cases))
+
     def test_tier(self):
         count = 8190
         base_stderr = fixtures.Eviction.capture(
