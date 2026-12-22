@@ -1,5 +1,6 @@
 """Short resident FP8 KV diagnostic. No long-context or quality sign-off."""
 import argparse
+import json
 import math
 import mmap
 import os
@@ -101,6 +102,12 @@ def check_index_sources(plain, indexed, prompt, words, feedback):
     return None
 
 
+class ProjectionResetMismatch(ValueError):
+    def __init__(self, token, slot, word):
+        self.slot = slot
+        super().__init__(f"projection reset mismatch token={token} slot={slot} word={word}")
+
+
 def check_projection_reset(raw, lengths, *, token=None):
     if type(raw) is not bytes or type(lengths) is not tuple or len(lengths) != 2:
         raise ValueError
@@ -127,7 +134,7 @@ def check_projection_reset(raw, lengths, *, token=None):
             token, remainder = divmod(offset, bytes_per_token)
             slot, word_offset = divmod(remainder, bytes_per_slot)
             word = word_offset // 4
-            raise ValueError(f"projection reset mismatch token={token} slot={slot} word={word}")
+            raise ProjectionResetMismatch(token, slot, word)
     raise ValueError
 
 
@@ -319,7 +326,7 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
 
 def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                          feedback=len(IDS) - 1, ids=IDS, vocab=262144, embeddings=None,
-                         projections=None):
+                         projections=None, pattern=None):
     stride = words * 4
     rows = 2 * prompt + feedback
     with plain.open('rb') as a, indexed.open('rb') as b:
@@ -337,15 +344,23 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 before = a.read(stride)
                 a.seek(stride * prompt, os.SEEK_CUR)
             embedding = embeddings[i] if embeddings is not None else None
-            # The readout runs after all eight projections. A changed logit
-            # can be a consequence of a projection reset error on this row.
+            # An attention projection precedes its stage's residual write,
+            # as well as all later stages, the final norm and the logits.
             if projections is not None and before is not None:
                 try:
                     check_projection_reset(projections, (prompt, prompt + feedback), token=i - prompt)
-                except ValueError:
-                    # Still preserve any shared embedding or hidden trace error.
-                    end = 4 * (words - vocab)
-                    compare_index_row(left[:end], right[:end], i, words - vocab,
+                except ValueError as error:
+                    prefix = words - vocab
+                    if pattern is not None and isinstance(error, ProjectionResetMismatch):
+                        layers = [j for j, kind in enumerate(pattern) if kind == '*']
+                        if len(layers) != 8:
+                            raise ValueError('indexer layer count') from error
+                        layer = layers[error.slot]
+                        # Three embedding/residual streams, plus one shared
+                        # expert vector per completed E stage (hybrid_forward).
+                        prefix = (3 * (layer + 1) + pattern[:layer].count('E')) * 3072
+                    end = 4 * prefix
+                    compare_index_row(left[:end], right[:end], i, prefix,
                                       before=before[:end], embedding=embedding)
                     raise
             compare_index_row(left, right, i, words, before=before, embedding=embedding)
@@ -457,8 +472,10 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                     # Record the first differing word before a changed output
                     # ID ends the probe and the temporary traces disappear.
                     raw = projections.read_bytes() if projections else None
+                    pattern = (json.loads((root / 'params.json').read_bytes())['hybrid_layer_pattern']
+                               if projections else None)
                     compare_index_traces(plain, indexed, len(prompt), embeddings=embeddings(),
-                                         projections=raw)
+                                         projections=raw, pattern=pattern)
                 check_run(result.stdout, err, STEP, True, selected=selected and flag == '1')
             if projections:
                 from resident_projections import verify_projections
@@ -639,6 +656,35 @@ def test_projection_reset():
         (6, 9),
         "projection reset mismatch token=1 slot=2 word=3200",
     )
+
+
+def test_projection_trace_order():
+    # Five initial stages, then eight attention/expert pairs. The first
+    # projection follows 18 vectors. Each subsequent pair adds 3 + 1 + 3.
+    pattern = 'M-M-M' + '*E' * 8
+    words = 75 * 3072 + 2
+    with tempfile.TemporaryDirectory() as td:
+        plain, indexed = Path(td) / 'plain', Path(td) / 'indexed'
+        plain.write_bytes(bytes(2 * words * 4))
+        for slot in range(8):
+            projections = bytearray(2 * 8 * 3716 * 4)
+            projections[(8 + slot) * 3716 * 4 + 3] = 0x80
+            boundary = (18 + slot * 7) * 3072
+            for col, expected in (
+                (boundary - 1, f'index trace mismatch row=1 word={boundary - 1} '),
+                (boundary, f'projection reset mismatch token=0 slot={slot} word=0'),
+            ):
+                raw = bytearray(2 * words * 4)
+                raw[(words + col) * 4 + 3] = 0x80
+                indexed.write_bytes(raw)
+                try:
+                    compare_index_traces(plain, indexed, 1, words=words, feedback=0,
+                                         ids=(0,), vocab=2, projections=bytes(projections),
+                                         pattern=pattern)
+                except ValueError as exc:
+                    assert str(exc).startswith(expected), str(exc)
+                else:
+                    raise AssertionError('missed projection and residual reset errors')
 
 
 def test_index_ranks():
@@ -967,6 +1013,7 @@ def self_test():
     test_selected_trace_boundary()
     test_selected_counts()
     test_projection_reset()
+    test_projection_trace_order()
     test_index_ranks()
     test_index_counts()
     def rejects(fn, *args):
