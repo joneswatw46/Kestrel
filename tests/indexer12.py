@@ -28,13 +28,22 @@ from official import RANGES, SHARDS, require
 from prefix import rms, sigmoid, unpack
 
 
+def finite_fp32(values, label):
+    """Guard the FP32 boundary even when the FP64 source is finite."""
+    with np.errstate(over='ignore'):
+        result = values.astype(np.float32, copy=False)
+    require(np.isfinite(result).all(), f'nonfinite FP32 {label}')
+    return result
+
+
 def queries(x, weight, scales):
     """Cross-check scaled GEMV against unscaled 32-column partial sums."""
     require(weight.shape == (512, 3072) and scales.shape == (512, 96), 'query layout')
     require(x.ndim == 2 and x.shape[1] == 3072 and len(x) and np.isfinite(x).all(),
             'query input')
+    x = finite_fp32(x, 'query input')
     matrix = scaled(weight, scales).astype(np.float64)
-    sx, rows = dynamic(x.astype(np.float32).reshape(-1, 32))
+    sx, rows = dynamic(x.reshape(-1, 32))
     actual = rows.reshape(x.shape).astype(np.float64) @ matrix.T
 
     # Apply both scales after each block dot, not to individual terms.
@@ -42,15 +51,16 @@ def queries(x, weight, scales):
     codes = round_e4m3(groups / scales[:, :, None]).astype(np.float64)
     sx = sx.reshape(len(x), 96)
     norm = np.zeros((len(x), 96, 32), dtype=np.float32)
-    np.divide(x.astype(np.float32).reshape(norm.shape), sx[..., None],
+    np.divide(x.reshape(norm.shape), sx[..., None],
               where=sx[..., None] != 0, out=norm)
     partial = np.einsum('rgi,tgi->trg', codes, round_e4m3(norm).astype(np.float64))
     grouped = (partial * scales[None, :, :] * sx[:, None, :]).sum(axis=2)
     require(np.isfinite(actual).all(), 'nonfinite projection')
     np.testing.assert_allclose(actual, grouped, rtol=1e-11, atol=1e-11)
+    projected = finite_fp32(actual, 'query projection')
     print(f'query rows={len(x)} values={actual.size} scale_groups={scales.size} '
           f'max_abs={np.abs(actual - grouped).max():.9g}')
-    return actual.astype(np.float32).reshape(-1, 4, 128)
+    return projected.reshape(-1, 4, 128)
 
 
 def page_keys(k):
@@ -1762,6 +1772,22 @@ def test_last_tile_failure():
     print('PASS synthetic projection_regrowth rows=513 retry=2049 formats=2')
 
 
+def test_projection_range():
+    x = np.zeros((2, 3072))
+    w = np.zeros((512, 3072), dtype=np.float32)
+    scales = np.ones((512, 96), dtype=np.float32)
+    w[-1, -1] = scales[-1, -1] = 2.**80
+    for power, label in ((128, 'input'), (48, 'projection')):
+        x[-1, -1] = 2.**power
+        with np.testing.assert_raises_regex(ValueError, f'nonfinite FP32 query {label}'):
+            queries(x, w, scales)
+    x[-1, -1] = 2.**47
+    expected = np.zeros((2, 4, 128), dtype=np.float32)
+    expected[-1, -1, -1] = 2.**127
+    np.testing.assert_array_equal(queries(x, w, scales), expected)
+    print('PASS synthetic query FP32 input_and_projection_overflow retry=1')
+
+
 def test_projected_cutoff():
     # The last two candidates straddle a page. Fix the peak independently
     # of the dot product so an early FP64 -> E4M3 conversion changes rank.
@@ -1848,6 +1874,7 @@ def test_normalized_keys():
 
 
 def self_test():
+    test_projection_range()
     test_projected_cutoff()
     test_normalized_keys()
     # Distinguish the three source streams, output rows and both epsilons.
