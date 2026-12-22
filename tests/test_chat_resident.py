@@ -89,6 +89,7 @@ def worker():
 
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'before-first-id': 3, 'before-second-id': 12,
+                       'followup-pair-first': 3, 'followup-pair-second': 12,
                        'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'second-byte-disconnect': 19, 'second-byte-reset': 19,
@@ -114,7 +115,7 @@ def worker():
             tokens = [34, 3010, 9]  # [THINK], read, [TOOL_CALLS] before [/THINK]
         elif case == 'followup-mixed-call':
             tokens = [1097, 9]  # [TOOL_CALLS] after visible text
-        elif followup and case != 'followup-pair':
+        elif followup and not case.startswith('followup-pair'):
             tokens = [1097, 2]
         elif split:
             # Reuse the full prompt, but emit a new call. Spell each name
@@ -845,6 +846,18 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     role='assistant', content=None, tool_calls=pair))]:
                 raise AssertionError(data)
     print('PASS two new tool IDs skip occupied IDs in reverse-result history at final or early EOS (4)')
+    # Stop just before a new ID would be published after reverse-order
+    # results. A fresh text-only reply must not inherit either pending call.
+    for case, step, count in [('followup-pair-first', 3, 1), ('followup-pair-second', 12, 8)]:
+        expected = b'\n\n'.join(expected_wire.split(b'\n\n')[:count]) + b'\n\n'
+        for limit, ack in [(step, b'done'), (20, b'cancelled')]:
+            payload = json.dumps(dict(sparse, max_tokens=limit)).encode()
+            partial = disconnect(case, limit, payload, count, ack, end_response=True)
+            if partial != expected:
+                raise AssertionError((case, limit, partial))
+            retry_followup(json.dumps(dict(sparse, max_tokens=limit, stream=False)).encode(),
+                           limit, False, end_request=True)
+    print('PASS sparse follow-up interrupted before either tool ID then clean JSON text retry (4)')
 
 
 def tool_replay(command, root):
