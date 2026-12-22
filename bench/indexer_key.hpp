@@ -2,7 +2,10 @@
 
 #include "checkpoint.hpp"
 #include "dsa_select.hpp"
+#include "kv_page.hpp"
 #include "tp1.hpp"
+
+#include <string_view>
 
 namespace bench {
 // The diagnostic capture follows the prefix limit, independently of KV capacity.
@@ -41,6 +44,22 @@ inline std::uint64_t indexer_key_bytes(const std::map<std::string, kestrel::Tens
     return kestrel::sum_device_bytes({bytes("wk.weight", {128, 3072}),
                                       bytes("k_norm.weight", {128}),
                                       bytes("k_norm.bias", {128})});
+}
+
+// Map the page's compact attention slots back to original checkpoint
+// layers. These are views of already resident weights, not new allocations.
+inline auto resident_key_prefixes(const std::map<std::string, kestrel::Tensor>& tensors,
+                                  std::string_view pattern) {
+    std::array<std::string, kestrel::kLayers> prefixes;
+    std::size_t slot = 0;
+    for (std::size_t source = 0; source < pattern.size(); ++source) {
+        if (pattern[source] != '*') continue;
+        auto& prefix = prefixes.at(slot++);
+        prefix = "layers." + std::to_string(source) + ".attention.indexer.";
+        indexer_key_bytes(tensors, prefix);
+    }
+    if (slot != prefixes.size()) throw std::invalid_argument("missing resident indexer slots");
+    return prefixes;
 }
 
 inline std::uint64_t indexer_query_bytes(const std::map<std::string, kestrel::Tensor>& tensors,
