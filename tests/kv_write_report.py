@@ -171,6 +171,11 @@ def report(stdout):
                 'median_us_per_row': median(v[1] for v in values),
                 'median_payload_B_per_s': median(v[2] for v in values),
             }
+        # Equal timed payload per reduction makes the ratio of total
+        # elapsed times the aggregate warp / shared-tree throughput.
+        stats = summary[path]
+        stats['aggregate_speedup_shared_tree_ms_over_warp_ms'] = (
+            stats['shared_tree']['total_event_ms'] / stats['warp']['total_event_ms'])
     end = next(samples, None)
     if end is None:
         raise ValueError('missing final PASS after dense launches')
@@ -291,6 +296,7 @@ def self_test():
                                         'median_absolute_deviation': deviation}:
                 raise AssertionError(path[by_order])
     key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
+    aggregate_key = 'aggregate_speedup_shared_tree_ms_over_warp_ms'
     # One long outlier reverses the winner by total throughput, but not by
     # median paired speedup. Reverse the reductions on dense as a sign check.
     skewed = report('\n'.join(asymmetric + [PASS]))
@@ -303,7 +309,7 @@ def self_test():
     swapped = report('\n'.join(exchanged + [PASS]))
     for path, source in (('full', dense), ('dense', full)):
         stats = swapped[path]
-        for field in (key, by_order, diagnostic, 'paired_speedup_median_absolute_deviation'):
+        for field in (key, aggregate_key, by_order, diagnostic, 'paired_speedup_median_absolute_deviation'):
             if stats[field] != source[field]:
                 raise AssertionError((path, field, stats[field]))
         for name in REDUCTIONS:
@@ -324,6 +330,7 @@ def self_test():
             rate = 'aggregate_payload_B_per_s'
             if (stats['paired_speedup_shared_tree_ms_over_warp_ms'] != ratios or
                     stats[diagnostic]['by_block'] != blocks or stats[key] != typical or
+                    stats[aggregate_key] != aggregate or
                     not math.isclose(stats['warp'][rate] / stats['shared_tree'][rate], aggregate,
                                      rel_tol=1e-15)):
                 raise AssertionError(stats)
@@ -361,7 +368,8 @@ def self_test():
                     values['median_payload_B_per_s'] != (payload * 8 + payload / 12.5) / 2 or
                     values['aggregate_payload_B_per_s'] != payload / 6.3125):
                 raise AssertionError(values)
-        if stats[key] != (100 + .01) / 2 or stats[diagnostic]['by_block'] != [1.] * 5:
+        if (stats[key] != (100 + .01) / 2 or stats[aggregate_key] != 1 or
+                stats[diagnostic]['by_block'] != [1.] * 5):
             raise AssertionError(stats)
     # Delay just the first launch of one AB and one BA by the same
     # factor (4 / .125). They cancel only inside the same balanced block.
