@@ -149,7 +149,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     # complete message.tool_calls whose order is given by the array.
     # The next request pairs results by ID. Keep a one-to-one mapping
     # throughout this response, including frames that repeat an ID.
-    index_by_id, id_by_index = ({}, {}) if tool_bindings is None else tool_bindings
+    if tool_bindings is None:
+        tool_bindings = ({}, {}, {})
+    index_by_id, id_by_index, arguments = tool_bindings
     for field in ('delta', 'message'):
         part = choices[0].get(field)
         if not isinstance(part, dict) or 'tool_calls' not in part:
@@ -163,6 +165,16 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             owner = call.get('index') if field == 'delta' else position
             if type(owner) is not int or owner < 0:
                 raise ValueError('invalid tool call index')
+            if 'function' in call:
+                function = call['function']
+                if not isinstance(function, dict):
+                    raise ValueError('invalid tool function')
+                parts = arguments.setdefault(owner, [])
+                if 'arguments' in function:
+                    fragment = function['arguments']
+                    if not isinstance(fragment, str):
+                        raise ValueError('invalid tool argument fragment')
+                    parts.append(fragment)
             if field == 'delta' and 'id' not in call:
                 # Arguments can precede their ID or resume after it.
                 id_by_index.setdefault(owner, None)
@@ -189,6 +201,13 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         # completed call needs one for the next turn's result lookup.
         if index_by_id and None in id_by_index.values():
             raise ValueError('missing tool call ID')
+        # Match ChatResponse::finish and the next request's parser.
+        # Only complete calls need a JSON object, not length truncations.
+        for parts in arguments.values():
+            args = json.loads(''.join(parts), parse_constant=invalid_number,
+                              object_pairs_hook=unique_fields)
+            if not isinstance(args, dict):
+                raise ValueError('expected a tool argument object')
     elif reason == 'stop' and id_by_index:
         raise ValueError('unexpected tool call before stop')
     return reason is not None
@@ -204,7 +223,7 @@ def valid_json_object(payload):
 def valid_stream(response, require_done):
     """Check complete SSE events without rewriting the original wire bytes."""
     fields = []
-    tool_bindings = ({}, {})
+    tool_bindings = ({}, {}, {})
     seen = done = False
     finished = None
     for line in response.splitlines():
