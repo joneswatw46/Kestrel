@@ -354,6 +354,12 @@ class ReportTests(unittest.TestCase):
         # Alternate 16 KiB host pages, with each cache file rounded separately.
         self.assertEqual(summarize(paired_totals(3863270, 3863628, 3863628 + 116 * 1537)),
                          summarize(CSV))
+        # Each file has a 128-byte header and 24 MiB of scales.
+        # At 4096 bytes per page it needs 6145 pages. At 4097 it needs
+        # 6143, so no integer page size produces exactly 6144 pages.
+        for count in (6144, 6147, 25165953):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "total_pages"):
+                summarize(paired_totals(a, b, b + 116 * count))
 
     def test_offsetting_cache_errors(self):
         mode_col = HEADER.index("mode")
