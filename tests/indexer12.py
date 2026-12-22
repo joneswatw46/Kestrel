@@ -1,0 +1,196 @@
+"""Layer 12 indexer diagnostic, never a full-model or CUDA acceptance test.
+
+The DSA arithmetic under test follows Basalt 39810ffd9 tools/mistral5_reference.py
+(sdsa). Use original Nano tensors, Kestrel's group-32 projection oracle and
+independent row reductions. Only the query projection is in the range cache.
+"""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from experts import index, load
+from fp8_activation import reference as dynamic
+from fp8_weights import scaled, round_e4m3
+from official import RANGES, SHARDS, require
+from prefix import unpack
+
+
+def queries(x, weight, scales):
+    """Cross-check scaled GEMV against unscaled 32-column partial sums."""
+    require(weight.shape == (512, 3072) and scales.shape == (512, 96), 'query layout')
+    require(x.ndim == 2 and x.shape[1] == 3072 and len(x) and np.isfinite(x).all(),
+            'query input')
+    matrix = scaled(weight, scales).astype(np.float64)
+    sx, rows = dynamic(x.astype(np.float32).reshape(-1, 32))
+    actual = rows.reshape(x.shape).astype(np.float64) @ matrix.T
+
+    # Apply both scales after each block dot, not to individual terms.
+    groups = weight.reshape(512, 96, 32).astype(np.float32)
+    codes = round_e4m3(groups / scales[:, :, None]).astype(np.float64)
+    sx = sx.reshape(len(x), 96)
+    norm = np.zeros((len(x), 96, 32), dtype=np.float32)
+    np.divide(x.astype(np.float32).reshape(norm.shape), sx[..., None],
+              where=sx[..., None] != 0, out=norm)
+    partial = np.einsum('rgi,tgi->trg', codes, round_e4m3(norm).astype(np.float64))
+    grouped = (partial * scales[None, :, :] * sx[:, None, :]).sum(axis=2)
+    require(np.isfinite(actual).all(), 'nonfinite projection')
+    np.testing.assert_allclose(actual, grouped, rtol=1e-11, atol=1e-11)
+    print(f'query rows={len(x)} values={actual.size} scale_groups={scales.size} '
+          f'max_abs={np.abs(actual - grouped).max():.9g}')
+    return actual.astype(np.float32).reshape(-1, 4, 128)
+
+
+def page_keys(k):
+    """Mirror bench/kv_page.cuh's direct peak/448 key scale."""
+    peak = np.max(np.abs(k), axis=1)
+    scale = np.where(peak == 0, np.float32(1), peak / np.float32(448))
+    require((scale > 0).all(), 'page scale underflow')
+    normalized = k / scale[:, None]
+    require((np.abs(normalized) <= 464).all(), 'page scale saturation')
+    return scale, round_e4m3(normalized) * scale[:, None]
+
+
+def scores(q, k, weights, *, key_format=dynamic):
+    """Last query vs its visible prefix, without constructing a T x T matrix."""
+    require(q.shape == (4, 128) and weights.shape == (4,), 'query heads')
+    require(k.ndim == 2 and k.shape[1] == 128 and 0 < len(k) <= 262144, 'history')
+    require(all(np.isfinite(v).all() for v in (q, k, weights)), 'nonfinite indexer')
+    qs, qd = dynamic(q.astype(np.float32))
+    ks, kd = key_format(k.astype(np.float32))
+    qd, kd = qd.astype(np.float64), kd.astype(np.float64)
+    actual = np.maximum(kd @ qd.T, 0) @ weights / math.sqrt(512)
+    # Independent reduction: integer-like FP8 levels then head and key scales.
+    qc = np.divide(qd, qs[:, None], out=np.zeros_like(qd), where=qs[:, None] != 0)
+    kc = np.divide(kd, ks[:, None], out=np.zeros_like(kd), where=ks[:, None] != 0)
+    expected = np.zeros(len(k))
+    for head in range(4):
+        dots = np.einsum('ij,j->i', kc, qc[head])
+        expected += np.maximum(dots, 0) * (float(weights[head]) * qs[head].item())
+    expected *= ks.astype(np.float64) / (math.sqrt(128) * 2)
+    require(np.isfinite(actual).all(), 'nonfinite score')
+    np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
+    return actual
+
+
+def reference(root, x):
+    # Check the pinned headers before mapping any tensors. The caller must
+    # separately verify full shard payloads, as for the other CPU oracles.
+    for i, (base, size, digest) in enumerate(SHARDS, 1):
+        shard = root / f'consolidated-{i:05}-of-00004.safetensors'
+        with shard.open('rb') as f:
+            require(shard.stat().st_size == size and
+                    hashlib.sha256(f.read(base)).hexdigest() == digest, shard.name)
+    tensors = index(root, 12)
+
+    def tensor(name, shape, dtype='<u2'):
+        key = 'layers.12.attention.indexer.' + name
+        require(tensors[key][1] == dtype and tensors[key][3] == shape, key)
+        raw = load(tensors, key)
+        if name.startswith('wq_b.'):
+            digest = RANGES[0 if dtype == '<f4' else 1][2]
+            require(hashlib.sha256(raw.tobytes()).hexdigest() == digest, key)
+        value = raw if dtype == '<f4' else unpack(raw)
+        require(np.isfinite(value).all(), key)
+        if name.endswith('.weight'):
+            require(np.any(value), 'empty ' + key)
+        return value
+
+    def layer_norm(y, name):
+        centered = y - y.mean(axis=1, keepdims=True)
+        z = centered / np.sqrt((centered**2).mean(axis=1, keepdims=True) + 1e-6)
+        shape = (y.shape[1],)
+        return z * tensor(name+'.weight', shape) + tensor(name+'.bias', shape)
+
+    q = queries(layer_norm(x, 'q_input_norm'), tensor('wq_b.weight', (512, 3072)),
+                tensor('wq_b.qscale_weight', (512, 96), '<f4'))
+    k = layer_norm(x @ tensor('wk.weight', (128, 3072)).T, 'k_norm')
+    weights = x @ tensor('weights_proj.weight', (4, 3072)).T
+    changed = 0
+    for t in range(len(x)):
+        row = scores(q[t], k[:t+1], weights[t])
+        page = scores(q[t], k[:t+1], weights[t], key_format=page_keys)
+        changed += np.count_nonzero(row != page)
+        print(f'position={t} pow2={row.tolist()} page={page.tolist()}')
+    print(f'layer12 synthetic_input real_projections positions={len(x)} '
+          f'key_scale_score_differences={changed} long_context=not_tested')
+
+
+def sample(root, x):
+    def read(i, dtype, shape):
+        a, b, digest = RANGES[i]
+        buf = (root/f'{a}-{b}.bin').read_bytes()
+        require(hashlib.sha256(buf).hexdigest() == digest, 'query range digest')
+        return np.frombuffer(buf, dtype=dtype).reshape(shape)
+    w = unpack(read(1, '<u2', (512, 3072)))
+    s = read(0, '<f4', (512, 96))
+    q = queries(x, w, s)
+    # Omitting E4M3 rounding or permuting the block scales must be observable.
+    activation = dynamic(x.reshape(-1, 32))[1].reshape(x.shape).astype(np.float64)
+    for values in (activation @ w.T, activation @ scaled(w, np.roll(s, 1, axis=1)).T,
+                   x.astype(np.float64) @ scaled(w, s).T):
+        require(not np.allclose(q.reshape(values.shape), values), 'insensitive query control')
+    print(f'PASS real_wq_b synthetic_input max_query={np.abs(q).max():.9g} controls=3 '
+          'real_keys=not_tested')
+
+
+def self_test():
+    q = np.zeros((4, 128))
+    q[0, 0], q[1, 1], q[2, 0] = 2, 4, -8
+    k = np.zeros((2049, 128))
+    k[0, 0], k[1, 1], k[2, 0], k[-1, 0] = 2, 8, -1, 2
+    weights = np.array([2., -1., 4., 0.])
+    result = scores(q, k, weights)
+    expected = np.zeros(len(k))
+    expected[[0, 1, 2, -1]] = [8, -32, 32, 8]
+    np.testing.assert_allclose(result, expected / math.sqrt(512))
+    order = np.argsort(-result, kind='stable')[:2048]
+    require(list(order[:3]) == [2, 0, 2048] and 1 not in order, 'ranking')
+    k[0, 0] = np.nan
+    for bad in (k, k[:, :-1], k[:0]):
+        try:
+            scores(q, bad, weights)
+        except ValueError:
+            continue
+        raise AssertionError('invalid history accepted')
+    print('PASS synthetic scores=2049 signed_weights causal_prefix_ties invalid_history=3')
+
+    # Only change the stored key scale. At the 2048th cutoff, pow2
+    # rounding ties 1 and 1.05. The page format resolves the larger key.
+    k.fill(0)
+    k[:, 0] = 2
+    k[-2:, 0] = [1, 1.05]
+    baseline = scores(q, k, weights)
+    page = scores(q, k, weights, key_format=page_keys)
+    require(baseline[-1] == baseline[-2] and page[-1] > page[-2], 'missed scale effect')
+    for values, last in ((baseline, 2047), (page, 2048)):
+        require(np.argsort(-values, kind='stable')[2047] == last, 'wrong boundary row')
+    print('PASS synthetic key_scale_counterexample top2048_final_row pow2=2047 page=2048')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--sample', type=Path)
+    mode.add_argument('--checkpoint', type=Path, help='verified full official checkpoint only')
+    mode.add_argument('--self-test', action='store_true')
+    args = parser.parse_args()
+    self_test()
+    if not args.self_test:
+        root = args.checkpoint or args.sample
+        params = (root/'params.json').read_bytes()
+        require(hashlib.sha256(params).hexdigest() ==
+                '71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297', 'params')
+        dsa = json.loads(params)['dsa']
+        require((dsa['n_heads'], dsa['head_dim'], dsa['topk'], dsa['norm_eps'],
+                 dsa['fp8_indexer'], dsa['rope_head_dim']) == (4, 128, 2048, 1e-6, True, 0),
+                'unexpected DSA configuration')
+        x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
+        x[0] = 0
+        if args.sample:
+            sample(root, x)
+        else:
+            reference(root, x.astype(np.float64))
