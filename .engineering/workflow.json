@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T16:28:14+00:00",
-    "checked_revision": 2444,
+    "checked_at": "2026-12-22T16:48:17+00:00",
+    "checked_revision": 2459,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4070,6 +4070,36 @@
       "summary": "六筆重用反例均拒絕。待同版單路長文、逐層首差、首中尾取回及重置實測。",
       "title": "長文重播計數與重用原始收據反例",
       "updated_revision": 2443
+    },
+    {
+      "artifact": "tests/test_chat_prompt.py",
+      "created_revision": 2445,
+      "id": "EVD-322",
+      "method": "f0fbdc5 → e0f1f53。原版 10/10 誤收。新版 14 反 2 正，獨立 24 反 6 正，明送 stream:false 才強制 JSON 物件。省略欄位及 HTTP 保持相容。 6ccb2925e033b4e8e7e192ae4503960f69d104c8，T47-0040-4_sl2twc，Mac Release 及 ASan/UBSan 各 49/49。",
+      "status": "unknown",
+      "summary": "已交 #2773 的 #3756，只補未跑 CLI。圖文、工具及取消後重試待 SM120。",
+      "title": "明示非串流的交付格式與取消重試",
+      "updated_revision": 2448
+    },
+    {
+      "artifact": "tests/test_retrieval_tier.py",
+      "created_revision": 2450,
+      "id": "EVD-323",
+      "method": "7d5837d → d58b12b，3a43c5b → 9d81442。舊版 Python 誤收等值異型索引 34/34，新版全拒。另核 48 個異型鍵和四級 24 組合成取回。F 首測載到舊相依，指定同版後六筆舊敗新過。 6ccb2925e033b4e8e7e192ae4503960f69d104c8，T47-0040-4_sl2twc，Mac Release 及 ASan/UBSan 各 49/49。",
+      "status": "unknown",
+      "summary": "已依測資契約辨識 slot 及 variant。單路長文、逐層首差、首中尾取回及重置待同版實測。",
+      "title": "六筆長文取回收據的整數索引",
+      "updated_revision": 2453
+    },
+    {
+      "artifact": "tests/resident.py",
+      "created_revision": 2455,
+      "id": "EVD-324",
+      "method": "4199811 → 2f51c02 的通用檢查誤收 4/4，5d55f92 → 6ccb292 已退修重驗。非專家 BF16/F32 且起點對齊 4 B，最多補 2938 B。D 掃描 182586/182586，B 獨立重驗 4441/4441，A 配置及溢位 4413+4410。 6ccb2925e033b4e8e7e192ae4503960f69d104c8，T47-0040-4_sl2twc，Mac Release 及 ASan/UBSan 各 49/49。",
+      "status": "unknown",
+      "summary": "通用配置只接受 63283851710 至 63283854648 B 的偶數，固定 FP8 與長文仍須 63283852200 B。裝置配置及峰值待實測。",
+      "title": "修正 EVD-320 常駐配置量上界及奇偶性",
+      "updated_revision": 2458
     }
   ],
   "findings": [],
@@ -28422,6 +28452,156 @@
       "operation": "activity.update",
       "revision": 2444,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T16:48:06+00:00",
+      "changed_ids": [
+        "EVD-322"
+      ],
+      "operation": "evidence.add",
+      "revision": 2445,
+      "summary": "新增 EVD-322 明示非串流的交付格式與取消重試"
+    },
+    {
+      "at": "2026-12-22T16:48:07+00:00",
+      "changed_ids": [
+        "EVD-322",
+        "LINK-913",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2446,
+      "summary": "新增 produced_by：TASK-028 → EVD-322"
+    },
+    {
+      "at": "2026-12-22T16:48:08+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-322",
+        "LINK-914"
+      ],
+      "operation": "link.add",
+      "revision": 2447,
+      "summary": "新增 validates：AC-036 → EVD-322"
+    },
+    {
+      "at": "2026-12-22T16:48:08+00:00",
+      "changed_ids": [
+        "EVD-322"
+      ],
+      "operation": "evidence.status",
+      "revision": 2448,
+      "summary": "EVD-322：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T16:48:09+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2449,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T16:48:10+00:00",
+      "changed_ids": [
+        "EVD-323"
+      ],
+      "operation": "evidence.add",
+      "revision": 2450,
+      "summary": "新增 EVD-323 六筆長文取回收據的整數索引"
+    },
+    {
+      "at": "2026-12-22T16:48:11+00:00",
+      "changed_ids": [
+        "EVD-323",
+        "LINK-915",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2451,
+      "summary": "新增 produced_by：TASK-027 → EVD-323"
+    },
+    {
+      "at": "2026-12-22T16:48:11+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-323",
+        "LINK-916"
+      ],
+      "operation": "link.add",
+      "revision": 2452,
+      "summary": "新增 validates：AC-035 → EVD-323"
+    },
+    {
+      "at": "2026-12-22T16:48:12+00:00",
+      "changed_ids": [
+        "EVD-323"
+      ],
+      "operation": "evidence.status",
+      "revision": 2453,
+      "summary": "EVD-323：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T16:48:13+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2454,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T16:48:13+00:00",
+      "changed_ids": [
+        "EVD-324"
+      ],
+      "operation": "evidence.add",
+      "revision": 2455,
+      "summary": "新增 EVD-324 修正 EVD-320 常駐配置量上界及奇偶性"
+    },
+    {
+      "at": "2026-12-22T16:48:14+00:00",
+      "changed_ids": [
+        "EVD-324",
+        "LINK-917",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2456,
+      "summary": "新增 produced_by：TASK-032 → EVD-324"
+    },
+    {
+      "at": "2026-12-22T16:48:15+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-324",
+        "LINK-918"
+      ],
+      "operation": "link.add",
+      "revision": 2457,
+      "summary": "新增 validates：AC-043 → EVD-324"
+    },
+    {
+      "at": "2026-12-22T16:48:16+00:00",
+      "changed_ids": [
+        "EVD-324"
+      ],
+      "operation": "evidence.status",
+      "revision": 2458,
+      "summary": "EVD-324：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T16:48:16+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2459,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -36632,6 +36812,60 @@
       "to": "EVD-321",
       "type": "validates",
       "updated_revision": 2442
+    },
+    {
+      "created_revision": 2446,
+      "from": "TASK-028",
+      "id": "LINK-913",
+      "label": "",
+      "to": "EVD-322",
+      "type": "produced_by",
+      "updated_revision": 2446
+    },
+    {
+      "created_revision": 2447,
+      "from": "AC-036",
+      "id": "LINK-914",
+      "label": "",
+      "to": "EVD-322",
+      "type": "validates",
+      "updated_revision": 2447
+    },
+    {
+      "created_revision": 2451,
+      "from": "TASK-027",
+      "id": "LINK-915",
+      "label": "",
+      "to": "EVD-323",
+      "type": "produced_by",
+      "updated_revision": 2451
+    },
+    {
+      "created_revision": 2452,
+      "from": "AC-035",
+      "id": "LINK-916",
+      "label": "",
+      "to": "EVD-323",
+      "type": "validates",
+      "updated_revision": 2452
+    },
+    {
+      "created_revision": 2456,
+      "from": "TASK-032",
+      "id": "LINK-917",
+      "label": "",
+      "to": "EVD-324",
+      "type": "produced_by",
+      "updated_revision": 2456
+    },
+    {
+      "created_revision": 2457,
+      "from": "AC-043",
+      "id": "LINK-918",
+      "label": "",
+      "to": "EVD-324",
+      "type": "validates",
+      "updated_revision": 2457
     }
   ],
   "phase": "implementation_validation",
@@ -37003,7 +37237,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2444,
+  "revision": 2459,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -37027,9 +37261,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "六筆重用反例均拒絕。待同版單路長文、逐層首差、首中尾取回及重置實測。",
-        "updated_at": "2026-12-22T16:28:14+00:00",
-        "updated_revision": 2444
+        "summary": "已依測資契約辨識 slot 及 variant。單路長文、逐層首差、首中尾取回及重置待同版實測。",
+        "updated_at": "2026-12-22T16:48:13+00:00",
+        "updated_revision": 2454
       },
       {
         "actor": "T-47",
@@ -37039,9 +37273,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "完整重置仍須核單一物件後才交付原始位元組。#2773 的 #3754 僅補未跑 CLI，圖文、工具及重試待實機。",
-        "updated_at": "2026-12-22T16:28:07+00:00",
-        "updated_revision": 2434
+        "summary": "已交 #2773 的 #3756，只補未跑 CLI。圖文、工具及取消後重試待 SM120。",
+        "updated_at": "2026-12-22T16:48:09+00:00",
+        "updated_revision": 2449
       },
       {
         "actor": "T-47",
@@ -37051,9 +37285,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "縮緊主機基線上界，長文仍核固定值。SM120 配置與實測峰值待原管理員驗證。",
-        "updated_at": "2026-12-22T16:28:10+00:00",
-        "updated_revision": 2439
+        "summary": "通用配置只接受 63283851710 至 63283854648 B 的偶數，固定 FP8 與長文仍須 63283852200 B。裝置配置及峰值待實測。",
+        "updated_at": "2026-12-22T16:48:16+00:00",
+        "updated_revision": 2459
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -37798,6 +38032,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T16:28:14+00:00",
+  "updated_at": "2026-12-22T16:48:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
