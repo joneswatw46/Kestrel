@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -416,11 +417,16 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
     std::vector<std::uint32_t> mapping(table.begin(), table.end());
     int full_reads = 0;
     std::uint32_t promote = 0, displaced = 0;
+    std::vector<std::uint32_t> original;
     for (auto visible : {view.size() / 2, partial, view.size(), boundary + kPageTokens,
                          partial, boundary + 1, boundary, partial,
-                         view.size(), view.size(), view.size()}) {
+                         view.size(), view.size(), view.size(), view.size(), view.size()}) {
         const int pass = visible == view.size() ? ++full_reads : 0;
         if (pass == 3) scores[promote] = 18.f;  // outrank even a partial tail
+        // With the original mapping restored, the repaired challenger
+        // must still win by one FP32 step, then lose on an exact tie.
+        if (pass == 5) scores[promote] = std::nextafter(scores[displaced], 18.f);
+        if (pass == 6) scores[promote] = scores[displaced];
         std::vector<std::uint32_t> order(visible);
         std::iota(order.begin(), order.end(), 0u);
         std::stable_sort(order.begin(), order.end(),
@@ -470,6 +476,12 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
         order.resize(kDsaTopK);
         const auto ranked = view.select(scores, visible - 1);
         if (ranked != order) throw std::runtime_error("sparse ranking differs from full sort");
+        if (pass == 1) original = ranked;
+        if (pass == 5 && (std::find(ranked.begin(), ranked.end(), promote) == ranked.end() ||
+                          std::find(ranked.begin(), ranked.end(), displaced) != ranked.end()))
+            throw std::runtime_error("lost one-step advantage after page recovery");
+        if (pass == 6 && (ranked != original || ranked.back() != displaced))
+            throw std::runtime_error("cutoff tie did not restore original ranking");
         if (pass == 4) {
             // Move both valid pages back after verifying the whole
             // repaired ranking. Reusing the previous address would now
