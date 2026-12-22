@@ -294,6 +294,71 @@ def gpu(exe, root):
     print('Short FP8 KV IDs, reset and Top-1 matched. Numerical review pending.')
 
 
+def test_selected_counts():
+    def line(r):
+        return b"resident_selected rows %d calls %d\n" % (r, r * 8)
+
+    def bad(stderr, rows):
+        try:
+            strip_selected_counts(stderr, rows)
+        except ValueError:
+            return
+        raise AssertionError("expected ValueError")
+
+    prefixes = (b"", b"\n", b"\xff\x00\n", b"\x80\x81\n\n")
+    for r in (1, 15, 18, 4096):
+        expected_line = line(r)
+        for prefix in prefixes:
+            assert strip_selected_counts(prefix + expected_line, r) == prefix
+
+    valid15 = line(15)
+    bad(b"abc" + valid15, 15)
+    bad(b"\xff" + valid15, 15)
+
+    bad(valid15 + valid15, 15)
+    bad(b"resident_selected\n" + valid15, 15)
+    bad(b"xxresident_selectedyy\n" + valid15, 15)
+    bad(b"resident_selected resident_selected rows 15 calls 120\n", 15)
+    bad(b"resident_selected rows 15 calls 120 resident_selected\n", 15)
+
+    bad(valid15[:-1], 15)
+    bad(valid15[:-2], 15)
+    bad(b"resident_selected rows 15 calls\n", 15)
+    bad(b"resident_selected rows 15\n", 15)
+    bad(b"resident_selected rows\n", 15)
+    bad(b"", 15)
+
+    bad(b"resident_selected rows 15 calls 119\n", 15)
+    bad(b"resident_selected rows 15 calls 121\n", 15)
+    bad(b"resident_selected rows 16 calls 120\n", 15)
+    bad(b"resident_selected rows 15 calls 128\n", 15)
+    bad(b"resident_selected rows 015 calls 120\n", 15)
+    bad(b"resident_selected rows 15 calls 0120\n", 15)
+    bad(b"resident_selected rows +15 calls +120\n", 15)
+    bad(b"resident_selected rows 15 calls -120\n", 15)
+    bad(b"resident_selected rows 15 calls 120\r\n", 15)
+    bad(b"resident_selected rows 15 calls 120 \n", 15)
+    bad(b" resident_selected rows 15 calls 120\n", 15)
+    bad(b"resident_selected rows 15 calls 120 x\n", 15)
+
+    line1 = line(1)
+    bad(line1.decode(), 1)
+    bad(bytearray(line1), 1)
+    bad(None, 1)
+    bad(123, 1)
+
+    bad(line1, True)
+    bad(line1, False)
+    bad(line1, "1")
+    bad(line1, 1.0)
+    bad(line1, None)
+    bad(line(0), 0)
+    bad(line(4097), 4097)
+    bad(valid15, "15")
+    bad(valid15, 15.0)
+    bad(valid15, -1)
+
+
 def test_projection_reset():
     slot_bytes = 3716 * 4
     block_bytes = 8 * slot_bytes
@@ -411,6 +476,7 @@ def test_index_counts():
 
 
 def self_test():
+    test_selected_counts()
     test_projection_reset()
     test_index_ranks()
     test_index_counts()
