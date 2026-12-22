@@ -353,7 +353,8 @@ class Eviction(unittest.TestCase):
                      '--prompt', 'prompt', '--prompt-sha256', hashlib.sha256(prompt).hexdigest(),
                      '--retrieval', str(slot), str(variant)], cwd=root, capture_output=True)
 
-            for code, raw in ((137, None), (0, None), (0, b''), (0, b'6309'), (0, b'6309 1\n')):
+            for code, raw in (('unknown', None), (137, None), (0, None),
+                              (0, b''), (0, b'6309'), (0, b'6309 1\n')):
                 with self.subTest(code=code, raw=raw):
                     if raw is not None:
                         (root / 'out').write_bytes(raw)
@@ -361,6 +362,10 @@ class Eviction(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertEqual(result.stdout, b'')
                     self.assertIn(b'retrieval prompt does not match', result.stderr)
+            self.assertIn(b"resident exit 'unknown'", audit('unknown', 0, 0).stderr)
+            (root / 'prompt').write_bytes(retrieval_prompt(8190, 1, 1)[0])
+            self.assertIn(b'prompt digest mismatch', audit('unknown', 0, 0).stderr)
+            (root / 'prompt').write_bytes(prompt)
             self.assertIn(b'resident exit 137', audit(137, 0, 0).stderr)
             log = self.capture(8191, 512, 42731520, 112486564, 268402688)
             (root / 'log').write_bytes(log.replace(b'token=0 ', b'token=6309 '))
@@ -380,16 +385,17 @@ class Eviction(unittest.TestCase):
                 (root / name).write_bytes(log.replace(b'token=0 ', f'token={answer} '.encode()))
             cli = Path(__file__).resolve().with_name('resident_eviction.py')
 
-            def audit(*prefix):
+            def audit(*prefix, reset_code='0'):
                 return subprocess.run(
                     [sys.executable, '-B', cli, '8191', '0', 'out', 'log', *prefix,
                      '--prompt', 'prompt', '--prompt-sha256', hashlib.sha256(prompt).hexdigest(),
-                     '--retrieval', '0', '0', '--reset', '0', 'step', 'retry'],
+                     '--retrieval', '0', '0', '--reset', reset_code, 'step', 'retry'],
                     cwd=root, capture_output=True)
 
             valid = audit()
             self.assertEqual(valid.returncode, 0, valid.stderr)
             self.assertIn(b'PASS selected reset', valid.stdout)
+            self.assertIn(b"resident exit 'unknown'", audit(reset_code='unknown').stderr)
             for prefix in (('--reset', '1', 'step', 'retry'), ('--rese', '1', 'step', 'retry'),
                            ('--retrieval', '1', '0'), ('--prompt', 'out'),
                            ('--prompt-sha256', '0' * 64)):
@@ -401,6 +407,7 @@ class Eviction(unittest.TestCase):
 
             # A stale resident_first echo must not obscure the actual answer.
             (root / 'out').write_bytes(b'2 1\n')
+            self.assertIn(b'expected=6309 got=2', audit(reset_code='unknown').stderr)
             result = audit()
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout, b'')
