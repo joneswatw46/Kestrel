@@ -595,6 +595,30 @@ void pinned_tools(const bench::ChatCodec& codec) {
         text += ref.finish();
         check(prompt == expected && body(follow) == text && worker.slot.ready());
         verify_actions(2, text);
+        {
+            // Early EOS still requires cancelled. A stray done cannot
+            // authorize the final text event or consume a queued tool turn.
+            const auto malformed = transcript({1097, 2}, "done");
+            std::istringstream replies(malformed + transcript(split, "cancelled"));
+            std::ostringstream sent;
+            ResidentChatStep engine(replies, sent);
+            Pair rejected, blocked;
+            rejected.send_request(request_wire);
+            bool failed = false;
+            try { bench::serve_resident_http(rejected.fd[0], endpoint, "id", 1, engine, codec); }
+            catch (const std::runtime_error&) { failed = true; }
+            check(failed && !engine.slot.ready() && !engine.slot.active());
+            ChatResponse unfinished("id", "Nano", 1, stream);
+            auto prefix = unfinished.start();
+            prefix += unfinished.text("a");
+            check(body(rejected) == prefix);
+            blocked.send_request(request_wire);
+            bool refused = false;
+            try { bench::serve_resident_http(blocked.fd[0], endpoint, "id", 1, engine, codec); }
+            catch (const std::logic_error&) { refused = true; }
+            check(refused && blocked.read_until().empty() && sent.str() == launch(2));
+            check(replies.tellg() == std::streamoff(malformed.size()));
+        }
         if (stream) {
             // After the reversed tool results the answer is plain text.
             // Disconnect between two visible pieces and replay the same
