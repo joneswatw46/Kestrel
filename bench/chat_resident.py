@@ -233,6 +233,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                     id_by_index.get(owner) not in (None, call_id)):
                 raise ValueError('conflicting tool call ID')
             id_by_index[owner] = call_id
+        # Untyped shorthand is supported, but a typed message must carry
+        # type=function on every complete call for chat_input::read_call.
+        if whole and tool_bindings.declared and any('type' not in call for call in calls):
+            raise ValueError('missing tool type')
     if reason is not None and (not isinstance(reason, str) or not reason):
         raise ValueError('invalid finish reason')
     # Completed deltas must reconstruct a nonempty message.tool_calls
