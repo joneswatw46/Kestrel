@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T22:59:20+00:00",
-    "checked_revision": 2834,
+    "checked_at": "2026-12-22T23:03:42+00:00",
+    "checked_revision": 2840,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4850,6 +4850,16 @@
       "summary": "只驗預載前估算，未驗 SM120 配置後餘額、持續解碼與六路實填。",
       "title": "雙槽評分暫存與頁表的 2048 前後邊界",
       "updated_revision": 2831
+    },
+    {
+      "artifact": "tests/test_chat_prompt.py",
+      "created_revision": 2836,
+      "id": "EVD-400",
+      "method": "1dce0f3。qwen38 產出函式，整合者接入 replay。CRLF、UTF-8、角色遲到或遺失、合法重試與無原生宣告的相容性。842abf4 和 7de8e60 均攔出舊失敗，6fe5c55 及 45408e6 正常，5/5 刻意反轉判定均檢出，分樹 Release 49/49。收據 T47-0650-zq4i7phu。",
+      "status": "unknown",
+      "summary": "只驗緩衝串流。HTTP 直寫 socket，仍需 T-48 同版生成與斷線重試。",
+      "title": "把延後到用量事件的原生類型宣告納入日常 CTest",
+      "updated_revision": 2839
     }
   ],
   "findings": [],
@@ -33104,6 +33114,66 @@
       "operation": "activity.update",
       "revision": 2834,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T23:02:40+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2835,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T23:03:38+00:00",
+      "changed_ids": [
+        "EVD-400"
+      ],
+      "operation": "evidence.add",
+      "revision": 2836,
+      "summary": "新增 EVD-400 把延後到用量事件的原生類型宣告納入日常 CTest"
+    },
+    {
+      "at": "2026-12-22T23:03:39+00:00",
+      "changed_ids": [
+        "EVD-400",
+        "LINK-1071",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2837,
+      "summary": "新增 produced_by：TASK-028 → EVD-400"
+    },
+    {
+      "at": "2026-12-22T23:03:39+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-400",
+        "LINK-1072"
+      ],
+      "operation": "link.add",
+      "revision": 2838,
+      "summary": "新增 validates：AC-036 → EVD-400"
+    },
+    {
+      "at": "2026-12-22T23:03:40+00:00",
+      "changed_ids": [
+        "EVD-400"
+      ],
+      "operation": "evidence.status",
+      "revision": 2839,
+      "summary": "EVD-400：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:03:41+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2840,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -42736,6 +42806,24 @@
       "to": "EVD-399",
       "type": "validates",
       "updated_revision": 2830
+    },
+    {
+      "created_revision": 2837,
+      "from": "TASK-028",
+      "id": "LINK-1071",
+      "label": "",
+      "to": "EVD-400",
+      "type": "produced_by",
+      "updated_revision": 2837
+    },
+    {
+      "created_revision": 2838,
+      "from": "AC-036",
+      "id": "LINK-1072",
+      "label": "",
+      "to": "EVD-400",
+      "type": "validates",
+      "updated_revision": 2838
     }
   ],
   "phase": "implementation_validation",
@@ -43107,7 +43195,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2834,
+  "revision": 2840,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -43143,9 +43231,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "原生角色已重驗，待同版圖文、工具回填及斷線重試。",
-        "updated_at": "2026-12-22T22:59:19+00:00",
-        "updated_revision": 2833
+        "summary": "緩衝回覆及延後宣告已離線驗證，待同版原生圖文生成、HTTP 串流雙工具與取消重試。",
+        "updated_at": "2026-12-22T23:03:41+00:00",
+        "updated_revision": 2840
       },
       {
         "actor": "T-47",
@@ -43902,6 +43990,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T22:59:19+00:00",
+  "updated_at": "2026-12-22T23:03:41+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
