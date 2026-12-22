@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:50:11+00:00",
-    "checked_revision": 1777,
+    "checked_at": "2026-12-22T05:55:19+00:00",
+    "checked_revision": 1781,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2901,6 +2901,16 @@
       "summary": "FP64 最後入選列 2048，在 FP32 同分後變成 2047，兩種比較仍拒絕與 FP64 相異的輸出。另驗 2049 至 262144 六種長度的同分和後段錯序共 12 例。此為合成反例，尚無證據證明真實模型觸發或已知裝置錯因。",
       "title": "FP32 同分造成末位選列差異的獨立診斷",
       "updated_revision": 1777
+    },
+    {
+      "artifact": "tests/chat_http.cpp",
+      "created_revision": 1778,
+      "id": "EVD-220",
+      "method": "793d6ff 使用固定詞表與模擬程序驗反序結果回填後再呼叫，拆分 read 與三位元組參數，確認新 ID 跳過既有請求。22d6798 在 JSON 與 SSE 各四條 socketpair 連線使用整合版 codec 重播，核對 76、108 個提示 ID、末位 EOS 與重置錯誤。",
+      "status": "unknown",
+      "summary": "固定詞表分線重播通過，重置未確認時不送結束事件、[DONE] 或完整 JSON。保留 85e7b7b 實機收據。主機測試使用重播 token，HTTP 即時模型串接、圖文及完整工作負載仍待驗。",
+      "title": "工具名稱逐位元組重播與 HTTP 工具傳輸隔離",
+      "updated_revision": 1781
     }
   ],
   "findings": [],
@@ -20568,6 +20578,46 @@
       "operation": "evidence.status",
       "revision": 1777,
       "summary": "EVD-219：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:55:17+00:00",
+      "changed_ids": [
+        "EVD-220"
+      ],
+      "operation": "evidence.add",
+      "revision": 1778,
+      "summary": "新增 EVD-220 工具名稱逐位元組重播與 HTTP 工具傳輸隔離"
+    },
+    {
+      "at": "2026-12-22T05:55:17+00:00",
+      "changed_ids": [
+        "EVD-220",
+        "LINK-631",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1779,
+      "summary": "新增 produced_by：TASK-028 → EVD-220"
+    },
+    {
+      "at": "2026-12-22T05:55:18+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-220",
+        "LINK-632"
+      ],
+      "operation": "link.add",
+      "revision": 1780,
+      "summary": "新增 validates：AC-036 → EVD-220"
+    },
+    {
+      "at": "2026-12-22T05:55:19+00:00",
+      "changed_ids": [
+        "EVD-220"
+      ],
+      "operation": "evidence.status",
+      "revision": 1781,
+      "summary": "EVD-220：not_run → unknown"
     }
   ],
   "links": [
@@ -26240,6 +26290,24 @@
       "to": "EVD-219",
       "type": "validates",
       "updated_revision": 1776
+    },
+    {
+      "created_revision": 1779,
+      "from": "TASK-028",
+      "id": "LINK-631",
+      "label": "",
+      "to": "EVD-220",
+      "type": "produced_by",
+      "updated_revision": 1779
+    },
+    {
+      "created_revision": 1780,
+      "from": "AC-036",
+      "id": "LINK-632",
+      "label": "",
+      "to": "EVD-220",
+      "type": "validates",
+      "updated_revision": 1780
     }
   ],
   "phase": "implementation_validation",
@@ -26544,7 +26612,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1777,
+  "revision": 1781,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -27231,6 +27299,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:50:11+00:00",
+  "updated_at": "2026-12-22T05:55:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
