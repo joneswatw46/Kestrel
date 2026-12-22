@@ -1,0 +1,99 @@
+#include "chat_request.hpp"
+#include "chat_response.hpp"
+
+namespace {
+
+using kestrel::parse_chat_request;
+
+void check(bool ok) {
+    if (!ok) throw std::runtime_error("chat request mismatch");
+}
+
+void rejects(const std::string& body, std::uint64_t cap = 17) {
+    try {
+        (void)parse_chat_request(body, cap);
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("invalid request accepted: " + body);
+}
+
+std::string request(const std::string& messages, const std::string& extra = "") {
+    return R"({"model":"Nano","messages":[)" + messages + "]" + extra + "}";
+}
+
+const std::string user = R"({"role":"user","content":"測試\u0000\n"})";
+
+void text() {
+    auto first = parse_chat_request(request(user), 17);
+    auto next = parse_chat_request(request(
+        R"({"role":"system","content":""},{"role":"user","content":"xyz"})",
+        R"(,"stream":true,"max_completion_tokens":5)"), 17);
+    check(first.model == "Nano" && !first.stream && first.max_tokens == 17);
+    check(first.messages.size() == 1 && first.messages[0].role == "user");
+    check(first.messages[0].content == std::string("測試\0\n", 8));
+    check(next.stream && next.max_tokens == 5 && next.messages.size() == 2);
+    check(next.messages[0].content == "" && next.messages[1].content == "xyz");
+    check(parse_chat_request(request(user, R"(,"max_tokens":17)"), 17).max_tokens == 17);
+    rejects(request(user), 0);
+    for (const std::string s : {"0", "-1", "1.5", "true", "18", "18446744073709551616"})
+        rejects(request(user, R"(,"max_tokens":)" + s));
+    for (const auto* extra : {R"(,"stream":0)", R"(,"stream":false,"stream":true)",
+                              R"(,"max_tokens":1,"max_completion_tokens":1)",
+                              R"(,"top_p":0.5)", R"(,"model":"extra")"})
+        rejects(request(user, extra));
+    for (const auto* msg : {"", "null", R"({"role":"user","content":null})",
+                             R"({"role":"other","content":"x"})", R"({"role":"user"})",
+                             R"({"role":"user","role":"tool","content":"x"})",
+                             R"({"role":"user","content":"x","tool_calls":[]})"})
+        rejects(request(msg));
+    rejects(request(user) + " trailing");
+    rejects(request(R"({"role":"user","content":")" + std::string("\xff") + R"("})"));
+    rejects(R"({"messages":[{"role":"user","content":"x"}]})");
+}
+
+void tools() {
+    // Use the actual response encoder. Tool results correlate by ID, not order.
+    kestrel::ChatResponse r("id", "Nano", 1, false);
+    r.start();
+    r.tool("a", "read");
+    r.tool("b", "read");
+    r.arguments(1, R"({"page":2})");
+    r.arguments(0, R"({"page":1})");
+    simdjson::dom::parser parser;
+    auto reply = parser.parse(r.finish()).value();
+    const auto turn = user + "," + simdjson::minify(reply["choices"].at(0)["message"].value());
+    const std::string a = R"(,{"role":"tool","content":"一","tool_call_id":"a"})";
+    const std::string b = R"(,{"role":"tool","content":"二","tool_call_id":"b"})";
+    const std::string schema = R"({"type":"function","function":{"name":"read","parameters":{"type":"object"}}})";
+    auto parse = [&] {
+        return parse_chat_request(request(turn + b + a, R"(,"tools":[)" + schema + "]"), 17);
+    };
+    auto result = parse();
+    check(result.tools.size() == 1 && result.tools[0] == schema);
+    check(result.messages.size() == 4 && !result.messages[1].content);
+    auto& calls = result.messages[1].tool_calls;
+    check(calls.size() == 2 && calls[0].id == "a" && calls[1].name == "read");
+    check(calls[0].arguments == R"({"page":1})" && calls[1].arguments == R"({"page":2})");
+    check(result.messages[2].tool_call_id == "b" && result.messages[3].content == "一");
+    for (const auto& invalid : {turn, turn + b, turn + a + a, turn + b + "," + user + a,
+                                user + b, turn + a + b + "," + turn + a + b})
+        rejects(request(invalid));
+    for (const auto* args : {"[]", "{", "null", R"({\"list\":[{\"x\":1,\"x\":2}]})"})
+        rejects(request(user + R"(,{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"x","arguments":")" +
+                        args + R"("}}]})" + a));
+    rejects(request(user + R"(,{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"read"}}]})" + a));
+    rejects(request(user + R"(,{"role":"assistant","content":null,"tool_calls":[]})"));
+    rejects(request(user, R"(,"tools":[)" + schema + "," + schema + "]"));
+    rejects(request(user, R"(,"tools":[{"type":"function","function":{"name":"x","parameters":[]}}])"));
+    rejects(request(user, R"(,"tools":[{"type":"function","function":{"name":"x","parameters":{"x":0,"\u0078":1}}}])"));
+    check(parse().messages[1].tool_calls.size() == 2);
+    check(parse_chat_request(request(user), 17).tools.empty());
+}
+
+} // namespace
+
+int main() {
+    text();
+    tools();
+}

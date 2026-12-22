@@ -1,0 +1,166 @@
+#pragma once
+
+#include <simdjson.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace kestrel {
+
+struct ChatMessage {
+    struct Call {
+        std::string id, name, arguments;
+    };
+    std::string role;
+    std::optional<std::string> content;
+    std::vector<Call> tool_calls;
+    std::string tool_call_id;
+};
+
+struct ChatRequest {
+    std::string model;
+    bool stream = false;
+    std::uint64_t max_tokens = 0;
+    std::vector<ChatMessage> messages;
+    std::vector<std::string> tools; // JSON function definitions for the prompt template
+};
+
+namespace chat_input {
+using simdjson::dom::element;
+
+// Schemas and argument objects have user-defined fields. Still reject
+// ambiguous keys at every level, including objects inside arrays.
+inline void fields(element value, std::initializer_list<std::string_view> allowed = {}) {
+    if (!allowed.size() && !value.is_object()) {
+        if (value.is_array())
+            for (auto list = value.get_array().value(); auto child : list) fields(child);
+        return;
+    }
+    std::set<std::string_view> seen;
+    for (auto object = value.get_object().value(); auto [key, child] : object) {
+        if (allowed.size() && std::find(allowed.begin(), allowed.end(), key) == allowed.end())
+            throw std::invalid_argument("unsupported chat field");
+        if (!seen.insert(key).second) throw std::invalid_argument("duplicate chat field");
+        if (!allowed.size()) fields(child);
+    }
+}
+
+inline std::string identifier(element value) {
+    const auto text = value.get_string().value();
+    if (text.empty()) throw std::invalid_argument("empty chat identifier");
+    return std::string(text);
+}
+
+inline element function(element tool) {
+    if (tool["type"].get_string().value() != "function")
+        throw std::invalid_argument("unsupported tool type");
+    return tool["function"].value();
+}
+
+inline void read_tools(element tools, ChatRequest& request) {
+    std::set<std::string> names;
+    for (auto list = tools.get_array().value(); auto tool : list) {
+        fields(tool, {"type", "function"});
+        const auto fn = function(tool);
+        fields(fn, {"name", "description", "parameters"});
+        if (!names.insert(identifier(fn["name"].value())).second)
+            throw std::invalid_argument("duplicate tool name");
+        if (auto desc = fn["description"]; !desc.error()) (void)desc.get_string().value();
+        if (auto params = fn["parameters"]; !params.error()) {
+            if (!params.value().is_object())
+                throw std::invalid_argument("expected a tool parameter schema");
+            fields(params.value());
+        }
+        request.tools.push_back(simdjson::minify(tool));
+    }
+}
+
+inline ChatMessage::Call read_call(element call, simdjson::dom::parser& parser) {
+    fields(call, {"id", "type", "function"});
+    const auto fn = function(call);
+    fields(fn, {"name", "arguments"});
+    std::string args(fn["arguments"].get_string().value());
+    auto parsed = parser.parse(args).value();
+    if (!parsed.is_object()) throw std::invalid_argument("expected a tool argument object");
+    fields(parsed);
+    return {identifier(call["id"].value()), identifier(fn["name"].value()), std::move(args)};
+}
+
+inline void read_messages(element messages, ChatRequest& request) {
+    std::set<std::string> pending, seen;
+    simdjson::dom::parser arguments;
+    for (auto list = messages.get_array().value(); auto item : list) {
+        ChatMessage msg;
+        msg.role = item["role"].get_string().value();
+        if (msg.role != "tool" && !pending.empty())
+            throw std::invalid_argument("missing tool result");
+        if (msg.role == "tool") {
+            fields(item, {"role", "content", "tool_call_id"});
+            msg.tool_call_id = identifier(item["tool_call_id"].value());
+            if (!pending.erase(msg.tool_call_id))
+                throw std::invalid_argument("unmatched tool result");
+        } else if (msg.role == "assistant") {
+            fields(item, {"role", "content", "tool_calls"});
+            if (auto calls = item["tool_calls"]; !calls.error()) {
+                for (auto group = calls.get_array().value(); auto call : group) {
+                    auto entry = read_call(call, arguments);
+                    if (!seen.insert(entry.id).second)
+                        throw std::invalid_argument("duplicate tool ID");
+                    pending.insert(entry.id);
+                    msg.tool_calls.push_back(std::move(entry));
+                }
+                if (msg.tool_calls.empty()) throw std::invalid_argument("empty tool calls");
+            }
+        } else if (msg.role == "user" || msg.role == "system") {
+            fields(item, {"role", "content"});
+        } else {
+            throw std::invalid_argument("unsupported chat role");
+        }
+        auto content = item["content"];
+        if (msg.tool_calls.empty() || (!content.error() && !content.is_null()))
+            msg.content.emplace(content.get_string().value());
+        request.messages.push_back(std::move(msg));
+    }
+    if (request.messages.empty()) throw std::invalid_argument("empty messages");
+    if (!pending.empty()) throw std::invalid_argument("missing tool result");
+}
+} // namespace chat_input
+
+// The caller supplies the output ceiling and must still check the encoded
+// prompt plus completion against the engine context before allocating a slot.
+inline ChatRequest parse_chat_request(const std::string& body, std::uint64_t output_limit) {
+    try {
+        simdjson::dom::parser parser;
+        auto root = parser.parse(body).value();
+        chat_input::fields(root, {"model", "messages", "stream", "max_tokens",
+                                  "max_completion_tokens", "tools"});
+        ChatRequest request;
+        request.model = chat_input::identifier(root["model"].value());
+        if (auto stream = root["stream"]; !stream.error())
+            request.stream = stream.get_bool().value();
+        auto limit = root["max_completion_tokens"];
+        if (auto legacy = root["max_tokens"]; !legacy.error()) {
+            if (!limit.error()) throw std::invalid_argument("conflicting output limits");
+            limit = legacy;
+        }
+        request.max_tokens = limit.error() ? output_limit : limit.get_uint64().value();
+        if (!request.max_tokens || request.max_tokens > output_limit)
+            throw std::invalid_argument("invalid output limit");
+        if (auto tools = root["tools"]; !tools.error())
+            chat_input::read_tools(tools.value(), request);
+        chat_input::read_messages(root["messages"].value(), request);
+        return request;
+    } catch (const simdjson::simdjson_error&) {
+        throw std::invalid_argument("malformed chat request or invalid field type");
+    }
+}
+
+} // namespace kestrel
