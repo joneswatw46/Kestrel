@@ -127,7 +127,10 @@ void check_pool_replacement() {
 }
 
 void check_pool_alias() {
-    struct Pool { std::size_t capacity() const { return 1; } };
+    struct Pool {
+        unsigned probes = 0;
+        std::size_t capacity() { ++probes; return 1; }
+    };
     struct Backend { Pool pool; };
     constexpr KvIdentity model{7, 4, 1, 1};
     KvSlot slot(1);
@@ -143,7 +146,7 @@ void check_pool_alias() {
     // alias would release the backing storage during the reset itself.
     std::shared_ptr<Pool> borrowed(std::shared_ptr<Backend>{}, address);
     reject<std::invalid_argument>([&] { slot.reset(model, borrowed); });
-    check(!held.expired() && slot.read(key, address).delta() == 13);
+    check(!held.expired() && address->probes == 1 && slot.read(key, address).delta() == 13);
     slot.submit_read(key, [](const auto& r) { check(r.size() == 1); },
                      [&] { return !held.expired(); }, 0);
     check(slot.drain_read(key, 0));

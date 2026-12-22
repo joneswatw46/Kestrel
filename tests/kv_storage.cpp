@@ -225,7 +225,14 @@ void committed_read() {
     using namespace kestrel;
     constexpr KvIdentity model{1, 2, 3, 4};
     State state{pending.required() + totalPageBytes(33) + pageTableBytes(33)};
-    auto pool = std::make_shared<Storage>(33, pending, Host{state});
+    // Pin a subobject of a larger backend allocation through its owning alias.
+    struct Resident {
+        Storage pool;
+        explicit Resident(State& s) : pool(33, pending, Host{s}) {}
+    };
+    auto owner = std::make_shared<Resident>(state);
+    std::shared_ptr<Storage> pool(owner, &owner->pool);
+    owner.reset();
     std::weak_ptr<Storage> observer = pool;
     KvSlot slot(33);
     auto key = slot.reset(model);
@@ -245,6 +252,13 @@ void committed_read() {
         return token != 16 || layer != 3;
     }));
     rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, key, pool, unexpected, {}); });
+    // This slot has no bound pool. Only the completion callback will keep
+    // storage alive, so a non-null address without an owner cannot launch.
+    std::shared_ptr<Storage> borrowed(std::shared_ptr<Resident>{}, pool.get());
+    rejects<std::invalid_argument>([&] {
+        device::submit_kv_read(slot, key, borrowed, unexpected, done, 0);
+    });
+    rejects<std::logic_error>([&] { (void)slot.drain_read(key, 0); });
     struct LaunchError {};
     struct PollError {};
     int polls = 0;
