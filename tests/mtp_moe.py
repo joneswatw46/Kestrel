@@ -265,7 +265,7 @@ def check_natural(exe, root, tmp, read, run, following=None):
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
-    from mtp_eos import capture_draft_rows, check_finite_scores, check_short_switch
+    from mtp_eos import capture_draft_rows, check_draft_scores, check_finite_scores, check_short_switch
 
     base, a, b, hidden, read = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
@@ -284,17 +284,21 @@ def check_head(exe, binary, root, tmp, *, natural=False):
     # Both independent references already passed the finite score check.
     check_short_switch(capture(a + b + a, 69), left, right)
     weights = output_weights(root)
-    expected = np.empty((46, 262144), dtype=np.float64)
-    for start in range(0, 262144, 4096):
-        block = slice(start, start + 4096)
-        expected[:, block] = hidden @ unpack(weights['output.weight'][block]).T
-    assert not changed(full['output'], expected).any()
-    best = np.argmax(expected.astype('<f4'), axis=1)
-    np.testing.assert_array_equal(full['output'].argmax(axis=1), best)
+    # The tied-embedding control needs only the first 128 FP64 scores.
+    # Keep the original 4096-column GEMM for those scores as well.
+    untied = np.empty((len(full), 128), dtype=np.float64)
+
+    def output_tile(block):
+        scores = hidden @ unpack(weights['output.weight'][block]).T
+        if block.start == 0:
+            untied[:] = scores[:, :128]
+        return scores
+
+    best, maximum = check_draft_scores(full['output'], output_tile)
     tied = hidden @ unpack(weights['tok_embeddings.weight'][:128]).T
-    assert changed(tied, expected[:, :128]).all()
-    print('PASS draft vocabulary rows', len(full), 'values', expected.size,
-          'max_abs', np.abs(full['output'] - expected).max(), 'top1', len(best),
+    assert changed(tied, untied).all()
+    print('PASS draft vocabulary rows', len(full), 'values', full['output'].size,
+          'max_abs', maximum, 'top1', len(best),
           'last five per image', best.reshape(2, 23)[:, -5:].tolist(),
           'reset=bitwise', digest(full['output']))
 
