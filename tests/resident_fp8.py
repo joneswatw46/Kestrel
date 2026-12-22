@@ -819,7 +819,68 @@ def test_projection_shorter_retry():
         assert False
 
 
+def test_feedback_first_error():
+    v0 = struct.pack('<f', 0.25) * 3072
+    v1 = struct.pack('<f', 1.25) * 3072
+    v4 = struct.pack('<f', 4.25) * 3072
+    v5 = struct.pack('<f', 5.25) * 3072
+    vectors = [v0, v1, v0, v1, v4, v5]
+
+    def make_payload(tops, trial_hidden_row5, corrupt_row5):
+        rows = []
+        for row, top1 in enumerate(tops):
+            emb = vectors[row] * 3
+            if corrupt_row5 and row == 5:
+                off = 2 * len(vectors[row]) + 3071 * 4
+                emb = emb[:off] + struct.pack('<f', -7.75) + emb[off + 4:]
+            logit0, logit1 = (-2.0, 2.0) if top1 else (2.0, -2.0)
+            hidden_delta = 1.0 if trial_hidden_row5 and row == 5 else 0.0
+            rows.append(emb + struct.pack('<fff', hidden_delta, logit0, logit1))
+        return b''.join(rows)
+
+    base_tops = (0, 1, 0, 1, 0, 1)
+    clean_base = make_payload(base_tops, False, False)
+    clean_trial = make_payload(base_tops, True, False)
+
+    compare(
+        clean_base,
+        clean_trial,
+        2,
+        hidden=3 * 3072 + 1,
+        pre_kv=3 * 3072,
+        vocab=2,
+        ids=(1, 0, 1),
+        embeddings=vectors,
+        emit=lambda _: None,
+    )
+
+    bad_base = make_payload(base_tops, False, True)
+    bad_trial_tops = (1, 1, 1, 1, 0, 1)
+    bad_trial = make_payload(bad_trial_tops, True, True)
+
+    try:
+        compare(
+            bad_base,
+            bad_trial,
+            2,
+            hidden=3 * 3072 + 1,
+            pre_kv=3 * 3072,
+            vocab=2,
+            ids=(1, 0, 1),
+            embeddings=vectors,
+            emit=lambda _: None,
+        )
+    except ValueError as exc:
+        lines = str(exc).splitlines()
+        assert len(lines) == 2
+        assert lines[0] == 'Top-1 mismatch row=0 top1=[0, 1] expected=None'
+        assert lines[1].startswith('base embedding mismatch row=5 stream=2 word=3071 ')
+    else:
+        raise AssertionError('compare did not raise ValueError')
+
+
 def self_test():
+    test_feedback_first_error()
     test_projection_shorter_retry()
     test_rank_reset_limit()
     test_rank_three_sequences()
