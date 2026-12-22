@@ -472,12 +472,15 @@ def audit(exe, pixels, root, tmp):
 
 
 if __name__ == '__main__':
+    from mtp_eos import clear_replay_traces
+
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix')
     parser.add_argument('pixels')
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--swap-fp8', help='also test adjacent image seeds using kestrel-fp8')
     args = parser.parse_args()
+    clear_replay_traces()
     with tempfile.TemporaryDirectory() as tmp:
         if args.swap_fp8:
             swap_images(args.prefix, args.swap_fp8, args.checkpoint, Path(tmp))

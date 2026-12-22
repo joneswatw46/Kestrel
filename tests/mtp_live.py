@@ -124,12 +124,15 @@ class Panel:
 
 
 if __name__ == '__main__':
+    from mtp_eos import clear_replay_traces
+
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix')
     parser.add_argument('pixels')
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--round-timing', action='store_true')
     args = parser.parse_args()
+    clear_replay_traces()
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         panel = Panel(args.prefix, args.pixels, args.checkpoint, tmp)
