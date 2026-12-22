@@ -78,10 +78,10 @@ def scores(q, k, weights, *, key_format=dynamic, key_scales=None):
     require(q.shape == (4, 128) and weights.shape == (4,), 'query heads')
     require(k.ndim == 2 and k.shape[1] == 128 and 0 < len(k) <= 262144, 'history')
     require(all(np.isfinite(v).all() for v in (q, k, weights)), 'nonfinite indexer')
-    qs, qd = dynamic(finite_fp32(q, 'score query'))
-    ks, kd = key_format(finite_fp32(k, 'score key'))
-    if key_scales is not None:
-        key_scales[:] = ks
+    with np.errstate(over='ignore'):
+        qs, qd = dynamic(finite_fp32(q, 'score query'))
+        ks, kd = key_format(finite_fp32(k, 'score key'))
+    require(np.isfinite(qd).all() and np.isfinite(kd).all(), 'nonfinite restored score input')
     qd, kd = qd.astype(np.float64), kd.astype(np.float64)
     actual = np.maximum(kd @ qd.T, 0) @ weights / math.sqrt(512)
     # Independent reduction: integer-like FP8 levels then head and key scales.
@@ -94,6 +94,8 @@ def scores(q, k, weights, *, key_format=dynamic, key_scales=None):
     expected *= ks.astype(np.float64) / (math.sqrt(128) * 2)
     require(np.isfinite(actual).all(), 'nonfinite score')
     np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
+    if key_scales is not None:
+        key_scales[:] = ks
     return actual
 
 
@@ -1784,6 +1786,26 @@ def test_last_tile_failure():
     print('PASS synthetic projection_regrowth rows=513 retry=2049 formats=2')
 
 
+def test_restored_score_range():
+    # FP32 max rounds up to 256 * 2**120 in the dynamic format.
+    # A direct page scale still restores the same key exactly.
+    q = np.eye(4, 128, dtype=np.float32)
+    k = np.zeros((2, 128), dtype=np.float32)
+    scales = np.full(2, -1, dtype=np.float32)
+    peak = np.finfo(np.float32).max
+    for operand in (q, k):
+        operand[-1, -1] = peak
+        with np.testing.assert_raises_regex(ValueError, 'nonfinite restored score input'):
+            scores(q, k, np.ones(4), key_scales=scales)
+        np.testing.assert_array_equal(scales, -1)
+        operand[-1, -1] = 0
+    k[-1, 0] = peak
+    actual = scores(q, k, np.ones(4), key_format=page_keys, key_scales=scales)
+    np.testing.assert_array_equal(actual, [0, float(peak) / math.sqrt(512)])
+    np.testing.assert_array_equal(scales, [1, peak / np.float32(448)])
+    print('PASS synthetic score_restore_overflow rejected=2 preserved_scales=2 page_retry=1')
+
+
 def test_group_projection():
     # One independent dot per output. A fixed peak pins the group
     # scale while the two endpoints exercise both halfway directions.
@@ -2166,6 +2188,7 @@ if __name__ == '__main__':
         parser.error('--device-key-scales requires --device-order')
     self_test()
     if args.self_test:
+        test_restored_score_range()
         test_group_projection()
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
