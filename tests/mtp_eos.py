@@ -104,12 +104,18 @@ def check_draft_switch(actual, first, second):
     # Repeated NaNs or infinities can match bitwise. Check each independent
     # reference once, omitting the shared prefix already matched above.
     for name, offset, reference in (('initial', 0, first), ('new', 14, second)):
+        # Report the earliest affected history row across all route fields.
+        # Keep native field order when several columns fail on the same row.
+        earliest = None
         for field in ('logits', 'weights', 'routed'):
             values = reference['block'][field][offset:]
             invalid = ~np.isfinite(values)
             if invalid.any():
                 row, col = divmod(int(invalid.argmax()), values.shape[1])
-                raise AssertionError(('nonfinite draft route', name, offset + row, field, col))
+                if earliest is None or offset + row < earliest[0]:
+                    earliest = offset + row, field, col
+        if earliest is not None:
+            raise AssertionError(('nonfinite draft route', name, *earliest))
     # A signed-zero change is observable in a bitwise replay but does not
     # establish a different route.
     if all(np.array_equal(first['block'][field][14], second['block'][field][14])
@@ -249,6 +255,21 @@ def switch_test():
                 assert error.args[0] == expected
             else:
                 raise AssertionError(('accepted invalid route', field, phase, value))
+            faults += 1
+    for phase in ('initial', 'new'):
+        for tie in (False, True):
+            a, b = first.copy(), second.copy()
+            target = (a if phase == 'initial' else b)['block']
+            target['logits'][-1, 0] = np.nan
+            target['routed'][14, 1] = np.inf
+            target['weights'][14 if tie else 15, 2:] = -np.inf
+            location = ('weights', 2) if tie else ('routed', 1)
+            try:
+                check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+            except AssertionError as error:
+                assert error.args[0] == ('nonfinite draft route', phase, 14, *location)
+            else:
+                raise AssertionError(('missed multiple route errors', phase, tie))
             faults += 1
     for phase, start, count in (('initial', 0, 390), ('reset', 390, 390),
                                 ('new', 780, 23), ('new-reset', 803, 23)):
