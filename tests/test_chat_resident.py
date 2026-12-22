@@ -76,7 +76,7 @@ def worker():
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
-            'calls', 'calls-reset', 'duplicate-cancel-ack', 'followup', 'split-name', 'wrong-name', 'bad-json'):
+            'calls', 'calls-reset', 'duplicate-ack', 'followup', 'split-name', 'wrong-name', 'bad-json'):
         followup = case in ('followup', 'followup-disconnect')
         split = case in ('split-name', 'split-disconnect')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
@@ -116,9 +116,9 @@ def worker():
         ack = 'cancelled' if len(tokens) < limit else 'done'
         if case == 'calls-reset':
             ack = 'done' if ack == 'cancelled' else 'cancelled'
-        elif case == 'duplicate-cancel-ack':
-            if ack != 'cancelled' or sys.stdin.read():
-                raise ValueError('expected exactly one cancel')
+        elif case == 'duplicate-ack':
+            if ack == 'cancelled' and sys.stdin.read():
+                raise ValueError('unexpected action after cancel')
             print(ack, flush=True)
         print(ack, flush=True)
         return
@@ -492,7 +492,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if disconnect('finish-reset', limit, body, 0, ack, end_response=True):
             raise AssertionError('published tool JSON before reset')
     print('PASS isolated JSON half-close plus wrong reset prevents any body write (2)')
-    for limit, case in [(19, 'calls-reset'), (20, 'calls-reset'), (20, 'duplicate-cancel-ack')]:
+    for limit, case in [(19, 'calls-reset'), (20, 'calls-reset'), (19, 'duplicate-ack'), (20, 'duplicate-ack')]:
         for stream in (False, True):
             body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=stream)).encode()
             result, data = exchange(case, limit, stream, body)
@@ -501,7 +501,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     not result.stderr.rstrip().endswith(failure) or
                     data != (complete_arguments if stream else b'')):
                 raise AssertionError((case, limit, data, result.stderr))
-    print('PASS isolated wrong or duplicate reset withholds JSON and SSE completion after both read arguments (6)')
+    print('PASS isolated wrong or duplicate reset withholds JSON and SSE completion after both read arguments (8)')
     # The worker confirms an early stop. A truncated JSON argument must
     # still fail, even if a previous call in the same response is valid.
     for case, count in [('first-path-eos', 7), ('second-path-eos', 14),
