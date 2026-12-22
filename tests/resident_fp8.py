@@ -648,7 +648,29 @@ def test_trace_capacity():
             assert indexed.tell() == indexed_pos
 
 
+def test_trace_nonfinite_boundary():
+    words = 248 * 3072 + 262144
+    buf = bytearray(words * 4)
+    data = bytes(buf)
+    assert compare_index_row(data, data, 14, words) is None
+
+    for index in (248 * 3072 - 1, words - 1):
+        pos = index * 4
+        for bits in (0x7fc00001, 0xff800000, 0x7f800000):
+            struct.pack_into("<I", buf, pos, bits)
+            try:
+                data = bytes(buf)
+                compare_index_row(data, data, 14, words)
+            except ValueError as exc:
+                assert str(exc) == "nonfinite index trace row 14"
+            else:
+                assert False
+            finally:
+                buf[pos:pos + 4] = b"\x00\x00\x00\x00"
+
+
 def self_test():
+    test_trace_nonfinite_boundary()
     test_trace_capacity()
     test_selected_trace_boundary()
     test_selected_counts()
