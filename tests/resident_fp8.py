@@ -110,8 +110,9 @@ def check_projection_reset(raw, lengths, *, token=None):
     bytes_per_slot = 3716 * 4
     bytes_per_token = 8 * bytes_per_slot
     second_start = l0 * bytes_per_token
-    if len(raw) != (l0 + l1) * bytes_per_token:
-        raise ValueError
+    expected = (l0 + l1) * bytes_per_token
+    if len(raw) != expected:
+        raise ValueError(f"projection trace bytes={len(raw)} expected={expected}")
     start, end = 0, min(l0, l1) * bytes_per_token
     if token is not None:
         if type(token) is not int or not 0 <= token < min(l0, l1):
@@ -335,12 +336,19 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 a.seek(-stride * (prompt + 1), os.SEEK_CUR)
                 before = a.read(stride)
                 a.seek(stride * prompt, os.SEEK_CUR)
-            compare_index_row(left, right, i, words, before=before,
-                              embedding=embeddings[i] if embeddings is not None else None)
-            # Check each replayed projection before a later token's trace
-            # can mask its first changed K, Q or mixing weight.
+            embedding = embeddings[i] if embeddings is not None else None
+            # The readout runs after all eight projections. A changed logit
+            # can be a consequence of a projection reset error on this row.
             if projections is not None and before is not None:
-                check_projection_reset(projections, (prompt, prompt + feedback), token=i - prompt)
+                try:
+                    check_projection_reset(projections, (prompt, prompt + feedback), token=i - prompt)
+                except ValueError:
+                    # Still preserve any shared embedding or hidden trace error.
+                    end = 4 * (words - vocab)
+                    compare_index_row(left[:end], right[:end], i, words - vocab,
+                                      before=before[:end], embedding=embedding)
+                    raise
+            compare_index_row(left, right, i, words, before=before, embedding=embedding)
             expected = step_prediction(i, prompt, ids)
             if expected is not None:
                 # Both traces are bit-identical. The producer's max_element
@@ -609,8 +617,8 @@ def test_projection_reset():
 
     assert check_projection_reset(raw, (6, 9)) is None
     raises(bytearray(raw), (6, 9))
-    raises(raw[:-1], (6, 9))
-    raises(raw + b"\x00", (6, 9))
+    raises(raw[:-1], (6, 9), "projection trace bytes=1783679 expected=1783680")
+    raises(raw + b"\x00", (6, 9), "projection trace bytes=1783681 expected=1783680")
 
     raises(bytes(10 * block_bytes), (True, 9))
     raises(bytes(9 * block_bytes), (0, 9))
@@ -1024,6 +1032,10 @@ def self_test():
              'index trace mismatch row=3 word=0 '),
             (record, record[:64] + row(7, 8, 10), bytes(projections),
              'projection reset mismatch token=1 slot=7 word=3715'),
+            (record, record[:48] + row(4, 7, 6) + record[64:], bytes(projections),
+             'projection reset mismatch token=1 slot=7 word=3715'),
+            (record, record[:48] + row(4, 7, 6, 41) + record[64:], bytes(projections),
+             'index trace mismatch row=3 word=0 '),
             (record, row(1, 2, 4) + record[16:], bytes(projections),
              'index trace mismatch row=0 word=3 '),
         ):
