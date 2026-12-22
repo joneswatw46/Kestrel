@@ -1986,6 +1986,33 @@ def test_projection_range():
     print('PASS synthetic query FP32 input_and_projection_overflow retry=1')
 
 
+def test_subnormal_cutoff():
+    # One FP32 step in a column invisible to Q changes how the smallest
+    # E4M3 subnormal in the dot product is rounded. A doubled scale
+    # rounds it to zero; peak/448 instead slightly increases its value.
+    keys = np.zeros((2049, 128), dtype='<f4')
+    keys[:, 0], keys[:, -1] = 1, 448
+    keys[-2:, 0] = 1/512
+    scales = np.empty((2, len(keys)), dtype='<f4')
+    heads = np.empty_like(scales)
+    step = np.nextafter(np.float32(1), np.float32(2))
+    for changed, unchanged in ((2047, 2048), (2048, 2047)):
+        keys[changed, -1] = np.nextafter(np.float32(448), np.float32(449))
+        values, order = rank_prefix(np.eye(4, 128), np.ones(4), keys, lambda block: block,
+                                    key_scales=scales, head_scores=heads)
+        expected = np.ones_like(values)
+        expected[:, -2:] = 1/512
+        expected[:, changed] = [0, float(step)/512]
+        expected /= math.sqrt(512)
+        np.testing.assert_array_equal(values, expected)
+        np.testing.assert_array_equal(heads, expected.astype('<f4'))
+        np.testing.assert_array_equal(scales[:, changed], [2, step])
+        for i, last in enumerate((unchanged, changed)):
+            np.testing.assert_array_equal(order[i], [*range(2047), last])
+        keys[changed, -1] = 448
+    print('PASS synthetic subnormal_cutoff rows=2049 formats=2 winner_reversals=2')
+
+
 def test_projected_cutoff():
     # The last two candidates straddle a page. Fix the peak independently
     # of the dot product so an early FP64 -> E4M3 conversion changes rank.
@@ -2326,6 +2353,7 @@ if __name__ == '__main__':
     self_test()
     if args.self_test:
         test_restored_score_range()
+        test_subnormal_cutoff()
         test_group_projection()
         test_projected_head_scales()
         with tempfile.TemporaryDirectory() as tmp:
