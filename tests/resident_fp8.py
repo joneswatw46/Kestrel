@@ -25,6 +25,21 @@ PRE_KV = 6 * 3 * 3072
 WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
 
 
+def strip_index_counts(stderr, rows):
+    if type(stderr) is not bytes or type(rows) is not int or rows <= 0:
+        raise ValueError
+    value = str(rows).encode("ascii")
+    expected = b"resident_index_keys rows " + b" ".join([value] * 8) + b"\n"
+    if not stderr.endswith(expected):
+        raise ValueError
+    prefix = stderr[:-len(expected)]
+    if prefix and not prefix.endswith(b"\n"):
+        raise ValueError
+    if b"resident_index_keys" in prefix:
+        raise ValueError
+    return prefix
+
+
 def check_run(output, err, expected, fp8):
     if not fp8:
         check(output, err, expected)
