@@ -973,14 +973,22 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         std::string bytes;
         std::size_t flushed = 0, reject_byte = 0;
         bool reject_flush = false;
+        // Two rejected attempts can leave exactly the same byte prefix as one.
+        // Observe the streambuf calls even if the caller clears the stream state.
+        bool failed = false, retried = false;
+        bool reject(bool fault) {
+            retried |= failed;
+            failed |= fault;
+            return failed;
+        }
         int_type overflow(int_type c) override {
             if (traits_type::eq_int_type(c, traits_type::eof())) return traits_type::not_eof(c);
-            if (bytes.size() + 1 == reject_byte) return traits_type::eof();
+            if (reject(bytes.size() + 1 == reject_byte)) return traits_type::eof();
             bytes.push_back(traits_type::to_char_type(c));
             return c;
         }
         int sync() override {
-            if (reject_flush) return -1;
+            if (reject(reject_flush)) return -1;
             flushed = bytes.size();
             return 0;
         }
@@ -1158,6 +1166,8 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         check(controller.count == (policy == "cpu" ? counts.groups : 0),
               "interrupted work trained the controller");
         if (fault != Fault::none) check(log.str().empty(), "failed request reported completion");
+        check(out.failed == (fault == Fault::write || fault == Fault::flush), "wrong output failure");
+        check(!out.retried, "reused failed stream");
         check(std::equal(cache.begin(), cache.end(), answer.begin()), "wrong stream prefix");
         check(out.bytes == expected, "wrong published bytes");
         if (fault != Fault::write && fault != Fault::flush)
