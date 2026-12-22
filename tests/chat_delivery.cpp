@@ -1880,7 +1880,80 @@ void two_tool_retry(bool stream) {
 
 } // namespace
 
+void interleave_short_sinks(bool stream) {
+    auto require = [](bool ok) { if (!ok) throw std::runtime_error("interleave mismatch"); };
+    int drainA = 0, drainB = 0;
+    bool cancelA = false, cancelB = false;
+    std::string outA, outB;
+    kestrel::ChatDelivery a([&](bool cancel) {
+        ++drainA;
+        cancelA = cancel;
+        return true;
+    });
+    kestrel::ChatDelivery b([&](bool cancel) {
+        ++drainB;
+        cancelB = cancel;
+        return true;
+    });
+    bool armed = false, accepted = false;
+    auto sinkA = [&](std::string_view bytes) -> std::size_t {
+        if (!armed) {
+            outA.push_back(bytes.front());
+            return 1;
+        }
+        if (!accepted) {
+            accepted = true;
+            outA.push_back(bytes.front());
+            return 1;
+        }
+        return 0;
+    };
+    auto sinkB = [&](std::string_view bytes) -> std::size_t {
+        outB.push_back(bytes.front());
+        return 1;
+    };
+    a.start(sinkA, "a", "m", 1, stream);
+    b.start(sinkB, "b", "m", 1, stream);
+    a.tool("call", "read");
+    b.tool("call", "read");
+    armed = true;
+    accepted = false;
+    bool argFailed = false;
+    try { a.arguments(0, "{}"); } catch (...) { argFailed = true; }
+    require(argFailed == stream);
+    b.arguments(0, "{}");
+    b.finish();
+    if (!stream) {
+        bool finishFailed = false;
+        try { a.finish(); } catch (...) { finishFailed = true; }
+        require(finishFailed);
+    }
+    require(drainA == 1);
+    require(drainB == 1);
+    require(cancelA && !cancelB);
+    require(a.ready() && !a.active());
+    require(b.ready() && !b.active());
+    kestrel::ChatResponse ra("a", "m", 1, stream);
+    std::string prefix;
+    prefix += ra.start();
+    prefix += ra.tool("call", "read");
+    std::string arg = ra.arguments(0, "{}");
+    if (stream) prefix += arg.substr(0, 1);
+    std::string fin = ra.finish();
+    if (!stream) prefix += fin.substr(0, 1);
+    require(outA == prefix);
+    kestrel::ChatResponse rb("b", "m", 1, stream);
+    std::string full;
+    full += rb.start();
+    full += rb.tool("call", "read");
+    full += rb.arguments(0, "{}");
+    full += rb.finish();
+    require(outB == full);
+}
+
 int main() {
+    interleave_short_sinks(false);
+    interleave_short_sinks(true);
     two_tool_retry(false);
     two_tool_retry(true);
     short_argument_throw(false);
