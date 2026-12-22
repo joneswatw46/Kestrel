@@ -1618,9 +1618,82 @@ void partial_final_write(bool stream) {
     check(!slot.active());
 }
 
+void failed_cancel_peer(bool stream) {
+    std::vector<int> firstDrain, secondDrain;
+    std::string firstOut, secondOut;
+
+    kestrel::ChatDelivery first([&](bool cancel) {
+        firstDrain.push_back(cancel ? 1 : 0);
+        return false;
+    });
+    kestrel::ChatDelivery second([&](bool cancel) {
+        secondDrain.push_back(cancel ? 1 : 0);
+        return true;
+    });
+
+    auto firstSink = [&](std::string_view bytes) -> std::size_t {
+        firstOut.append(bytes);
+        return bytes.size();
+    };
+    auto secondSink = [&](std::string_view bytes) -> std::size_t {
+        secondOut.append(bytes);
+        return bytes.size();
+    };
+
+    first.start(firstSink, "id", "Nano", 1, stream);
+    second.start(secondSink, "id", "Nano", 1, !stream);
+    first.tool("call", "read");
+    second.tool("call", "read");
+
+    const std::string_view prefix = "{\"q\":\"";
+    const std::string_view partial = "\xF0\x9F";
+
+    first.argument_bytes(0, prefix);
+    second.argument_bytes(0, prefix);
+    first.argument_bytes(0, partial);
+    second.argument_bytes(0, partial);
+
+    const std::string firstBefore = firstOut;
+    const std::string secondBefore = secondOut;
+
+    fails([&] { first.cancel(); });
+    check(!first.active() && !first.ready());
+    check(firstDrain == std::vector<int>{1});
+    fails([&] { first.start(firstSink, "id", "Nano", 1, stream); });
+    check(!first.active() && !first.ready());
+
+    check(second.active() && !second.ready());
+    check(secondDrain.empty());
+    check(firstOut == firstBefore && secondOut == secondBefore);
+    check(firstDrain == std::vector<int>{1});
+
+    second.argument_bytes(0, "\x98\x80");
+    second.argument_bytes(0, "\"}");
+    second.finish();
+
+    std::string expected;
+    kestrel::ChatResponse reference("id", "Nano", 1, !stream);
+    expected += reference.start();
+    expected += reference.tool("call", "read");
+    expected += reference.arguments(0, prefix);
+    expected += reference.arguments(0, "\xF0\x9F\x98\x80");
+    expected += reference.arguments(0, "\"}");
+    expected += reference.finish();
+
+    check(firstOut == firstBefore);
+    check(firstOut != secondOut);
+    check(secondOut == expected);
+    check(firstDrain == std::vector<int>{1});
+    check(secondDrain == std::vector<int>{0});
+    check(first.ready() == false && !first.active());
+    check(second.ready() && !second.active());
+}
+
 } // namespace
 
 int main() {
+    failed_cancel_peer(false);
+    failed_cancel_peer(true);
     partial_final_write(false);
     partial_final_write(true);
     interleaved_slot_cancel(false);
