@@ -48,6 +48,14 @@ def check_delivery(policy, stream, rc, output, stderr):
                                   complete_lines=complete, pending_ids=line[:pending].count(b' '),
                                   output=output, stderr=stderr))
     rows = []
+    # Ordinary paired runs never enable indexed interruptions or phase
+    # timing. Only the CPU diagnostic may add a per-round trace, on both
+    # answers. Do not silently drop conflicting fields before comparison.
+    fields = {'policy', 'calls', 'depths', 'proposed', 'accepted', 'decode_ns', 'decision_ns'}
+    if policy != 'off':
+        fields.update(('draft_ns', 'verify_ns', 'batch_calls', 'batch_rows'))
+    if stream:
+        fields.add('commits')
     try:
         for report in ordinary_reports(stderr.decode()):
             row = {}
@@ -57,7 +65,10 @@ def check_delivery(policy, stream, rc, output, stderr):
                 if key in ('depths', 'commits', 'cpu_rounds'):
                     assert value.endswith(',') and ',,' not in value, field
                 row[key] = value
-            assert row['policy'] == policy and ('commits' in row) == stream
+            if not rows and policy == 'cpu' and 'cpu_rounds' in row:
+                fields.add('cpu_rounds')
+            assert row.keys() == fields, row.keys() ^ fields
+            assert row['policy'] == policy
             rows.append(row)
         assert len(rows) == (0 if policy == 'answer' else 2), 'policy report count'
     except (AssertionError, ValueError) as reason:

@@ -47,6 +47,12 @@ def single_samples():
             result = check(line, policy, live, timed)
             assert result['depths'] == depths and result['elapsed_ns'] == 100
             assert all(result[k] == v for k, v in fields.items() if isinstance(v, int))
+            if live and not timed:
+                # The same panel runs in line and synchronized group mode.
+                commits = ''.join(f'{end}:{10 * end},' for end in POLICIES[policy][2])
+                for stream, report in ((False, line), (True, line[:-1] + f' commits={commits}\n')):
+                    pair = check_delivery(policy, stream, 0, ANSWER * 2, report.encode() * 2)
+                    assert len(pair) == 2 and pair[0] == pair[1]
             if timed:
                 assert result['keeps'] == keeps
             if not live:
@@ -578,6 +584,11 @@ def reset_pairs(exe):
                 check_reset_pair(run, GREEDY, anchor, depth, keep, live)
 
             check(result.stdout, result.stderr)
+            if live and anchor == 5:
+                # complete_reference replays this anchor without interruption.
+                pair = check_delivery('at=5', False, result.returncode,
+                                      result.stdout.encode(), result.stderr.encode())
+                assert [row['accepted'] for row in pair] == ['0', '0']
             cases += 1
             rows = result.stderr.splitlines(keepends=True)
             fields = f'proposed={depth} accepted={keep} '
@@ -1109,6 +1120,13 @@ def offline(exe):
     first, second = [line for line in log.splitlines(keepends=True) if line.startswith(b'policy=')]
     for marker in (b'discarded=1 interrupted=2 request=0\n', b'draft_requests=0 limits=2,\n'):
         assert reject(reports=first + marker + second)['reports_read'] == 1
+    for extra in (b'request=0', b'interrupted=1', b'draft_requests=0', b'rollback_ns=1'):
+        assert reject(reports=first + second[:-1] + b' ' + extra + b'\n')['reports_read'] == 1
+    plain = [b' '.join(f for f in line.split() if not f.startswith(b'cpu_rounds=')) + b'\n'
+             for line in (first, second)]
+    assert len(check_delivery('cpu', True, 0, output, b''.join(plain))) == 2
+    for mixed in (plain[0] + second, first + plain[1]):
+        assert reject(reports=mixed)['reports_read'] == 1
     for end in (b'\r', b'\r\n'):
         assert reject(reports=first[:-1] + end + second)['reports_read'] == 0
         assert reject(reports=first + second[:-1] + end)['reports_read'] == 1
