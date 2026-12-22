@@ -170,16 +170,22 @@ def update_capture(report, actual, expected, start):
         report['max_abs'], report['peak'] = diff['max_abs'], diff['peak']
 
 
-def check_finite_tile(actual, start, label, report):
+def check_finite_tile(actual, start, label, report, expected=None):
     bad = ~np.isfinite(actual)
     if bad.any():
         row, col = divmod(int(bad.argmax()), actual.shape[1])
         error = f'nonfinite device {label} row={start + row} col={col}'
-        # A later invalid tile prevents the final JSON report. Retain the
-        # first bit difference already found in a completed tile.
+        # A later invalid value prevents the final report. Prefer an
+        # earlier completed tile, then the finite prefix of this tile.
         first = report['first']
         if first is not None:
             error += f" prior mismatch row={first['row']} col={first['col']}"
+        elif expected is not None:
+            diff = actual.view('<u4') != expected.view('<u4')
+            prior = diff.ravel()[:bad.argmax()]
+            if prior.any():
+                r, c = divmod(int(prior.argmax()), actual.shape[1])
+                error += f" prior mismatch row={start + r} col={c}"
         raise ValueError(error)
 
 
@@ -196,12 +202,12 @@ def check_device_queries(path, rows, project, *, device_keys=None):
     # queries() forms 512 x 96 FP64 partial sums per row.
     for start in range(0, count, 64):
         actual = data[start:start + 64]
-        check_finite_tile(actual, start, 'query', report)
         block = rows[start:start + 64].astype(np.float64)
         q, weights = project(block)
         expected = np.empty(actual.shape, dtype='<f4')
         expected[:, :512] = q.reshape(len(block), 512)
         expected[:, 512:] = weights
+        check_finite_tile(actual, start, 'query', report, expected)
         update_capture(report, actual, expected, start)
     report['sha256'] = hashlib.sha256(data).hexdigest()
     print('device_queries', json.dumps(report, allow_nan=False), flush=True)
@@ -221,15 +227,17 @@ def check_device_scales(path, rows, q_gain, q_bias, key_scales, *, sources):
     report = dict(rows=count, first=None, peak=None, max_abs=0., changed=0, bit_changes=0)
     for start in range(0, count, 64):
         actual = data[start:start + 64]
-        check_finite_tile(actual, start, 'scale', report)
         block = rows[start:start + 64].astype(np.float64)
-        require(np.isfinite(block).all(), 'nonfinite scale history')
+        if not np.isfinite(block).all():
+            check_finite_tile(actual, start, 'scale', report)
+            raise ValueError('nonfinite scale history')
         x = layer_norm(block, q_gain, q_bias).astype(np.float32)
         require(np.isfinite(x).all(), 'nonfinite query input')
         expected = np.empty_like(actual, subok=False)
         expected[:, :96] = dynamic(x.reshape(-1, 32))[0].reshape(len(block), 96)
         # rank_prefix already computed both formats from the reference K.
         expected[:, 96:] = key_scales[:, start:start + 64].T
+        check_finite_tile(actual, start, 'scale', report, expected)
         update_capture(report, actual, expected, start)
     report['sha256'] = hashlib.sha256(data).hexdigest()
     print('device_scales', json.dumps(report, allow_nan=False), flush=True)
@@ -246,9 +254,10 @@ class DeviceKeys:
 
     def compare(self, tile, keys, scales):
         actual = self.rows[tile]
-        check_finite_tile(actual, tile.start, 'key', self.report)
+        expected_keys = keys.astype('<f4')
+        check_finite_tile(actual, tile.start, 'key', self.report, expected_keys)
         report = self.report
-        update_capture(report, actual, keys.astype('<f4'), tile.start)
+        update_capture(report, actual, expected_keys, tile.start)
         # These are scales derived from captured K, not an on-device
         # scale receipt. Device scale files retain their separate gate.
         for label, fmt, expected in zip(('pow2', 'page'), (dynamic, page_keys), scales):
@@ -800,6 +809,12 @@ def test_device_queries(root):
         with np.testing.assert_raises_regex(ValueError, f'nonfinite device query row=64 col={col}'):
             check_device_queries(path, rows, project)
         actual[64, col] = expected[64, col]
+    actual[-1, 1], actual[-1, -1] = -0., np.inf
+    actual.tofile(path)
+    with np.testing.assert_raises_regex(ValueError,
+            'nonfinite device query row=64 col=515 prior mismatch row=64 col=1$'):
+        check_device_queries(path, rows, project)
+    actual[-1] = expected[-1]
     actual[63, 511] = -0.
     actual[64, 512] = np.inf
     actual.tofile(path)
@@ -823,7 +838,7 @@ def test_device_queries(root):
     report = json.loads(log.getvalue().removeprefix('device_queries '))
     require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
             'matching device projections rejected')
-    print('PASS synthetic device_queries rows=65 invalid=9 retry=1')
+    print('PASS synthetic device_queries rows=65 invalid=10 retry=1')
 
 
 def test_device_scales(root):
@@ -868,6 +883,12 @@ def test_device_scales(root):
         with np.testing.assert_raises_regex(ValueError, f'nonfinite device scale row=64 col={col}'):
             verify()
         actual[64, col] = expected[64, col]
+    actual[-1, 1], actual[-1, -1] = -0., np.inf
+    actual.tofile(path)
+    with np.testing.assert_raises_regex(ValueError,
+            'nonfinite device scale row=64 col=97 prior mismatch row=64 col=1$'):
+        verify()
+    actual[-1] = expected[-1]
     actual[63, 95] = np.nextafter(np.float32(2), np.float32(0))
     actual[64, 96:] = [np.inf, np.nan]
     actual.tofile(path)
@@ -1019,7 +1040,12 @@ def test_device_keys(root):
         with np.testing.assert_raises_regex(ValueError, 'nonfinite device key row=512 col=127'):
             verify()
 
-    actual[-1, -1] = 0.
+    actual[-1, 1], actual[-1, -1] = -0., np.inf
+    actual.tofile(path)
+    with np.testing.assert_raises_regex(ValueError,
+            'nonfinite device key row=512 col=127 prior mismatch row=512 col=1$'):
+        verify()
+    actual[-1] = keys[-1]
     actual[511, 127] = -0.
     actual[512, 0] = np.nan
     actual.tofile(path)
@@ -1057,7 +1083,7 @@ def test_device_keys(root):
     np.testing.assert_array_equal(order, [[512, *range(512)]] * 2)
     for i, fmt in enumerate((dynamic, page_keys)):
         np.testing.assert_array_equal(scales[i], fmt(keys)[0])
-    print('PASS synthetic device_keys rows=513 invalid=9 retry=1 formats=2')
+    print('PASS synthetic device_keys rows=513 invalid=10 retry=1 formats=2')
 
 
 def test_device_files(root):
