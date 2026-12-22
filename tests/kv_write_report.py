@@ -1065,6 +1065,19 @@ def self_test():
                 expected = {leader: rate, other: payload / ms}
                 if stats[name][rate_by_order] != expected:
                     raise AssertionError((path, name, stats[name][rate_by_order], expected))
+        # One common outlier plus four 1 and four 4 ms events gives a
+        # ratio one double below unity. Dividing either rounded totals
+        # or rounded payload rates instead loses at least another ulp.
+        boundary = capture.copy()
+        for start, payload in ((2, 667648000), (22, 532480000)):
+            for i in range(start, start + 20):
+                if 'reduction=warp' in boundary[i] and ' event_ms=2 ' in boundary[i]:
+                    boundary[i] = boundary[i].split('event_ms=')[0] + (
+                        f'event_ms=4 mean_us_per_row=3.90625 payload_B_per_s={payload // 4}')
+        for path, stats in report('\n'.join(boundary + [PASS])).items():
+            expected = {leader: math.nextafter(1., 0.), other: .25}
+            if stats[aggregate_by_order] != expected:
+                raise AssertionError((path, leader, stats[aggregate_by_order], expected))
     # Another parser boundary. The exact median and MAD of five short
     # and five long events are half their sum and difference respectively.
     spread = tied.copy()
