@@ -323,7 +323,7 @@ def replay(codec, root):
         http_replay(command, root, tool_body, tool_sse, followup_body)
 
 
-def tool_events(frames):
+def tool_choices(payload):
     def unique_fields(pairs):
         # JSON escapes are decoded before the hook. A later field must not
         # hide an earlier choice, call index or finish reason on replay.
@@ -332,13 +332,17 @@ def tool_events(frames):
             raise ValueError('duplicate tool event field')
         return obj
 
+    return json.loads(payload, object_pairs_hook=unique_fields)['choices']
+
+
+def tool_events(frames):
     if len(frames) < 5 or frames[-2:] != [b'data: [DONE]', b'']:
         raise ValueError('tool completion missing')
     events = []
     for frame in frames[:-2]:
         if not frame.startswith(b'data: '):
             raise ValueError('missing tool SSE data prefix')
-        event, = json.loads(frame[6:], object_pairs_hook=unique_fields)['choices']
+        event, = tool_choices(frame[6:])
         # Dict equality alone treats false and 0.0 as the integer index 0.
         if type(event['index']) is not int or event['index'] != 0:
             raise ValueError('wrong tool choice index')
@@ -373,6 +377,17 @@ def check_duplicate_tool_fields():
         else:
             raise AssertionError(f'accepted duplicate field in tool event {pos}')
     tool_events(frames)
+    # A conflicting ID in the buffered answer must not become the oracle
+    # for the SSE comparison or the subsequent reverse-order tool results.
+    reply = br'{"choices":[{"message":{"tool_calls":[{"id":"first","\u0069d":"second"}]}}]}'
+    try:
+        tool_choices(reply)
+    except ValueError as error:
+        if str(error) != 'duplicate tool event field':
+            raise
+    else:
+        raise AssertionError('accepted duplicate tool ID in JSON reply')
+    tool_choices(reply.replace(b'"id":"first",', b''))
 
 
 def http_replay(command, root, tool_body, tool_sse, followup_body):
@@ -630,7 +645,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     calls = [dict(id=f'{i:09d}', type='function', function=dict(
         name='read', arguments=json.dumps(dict(path=path), ensure_ascii=False)))
         for i, path in enumerate(('a', '你'), 1)]
-    if json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+    if tool_choices(data) != [dict(index=0, finish_reason='tool_calls', message=dict(
             role='assistant', content=None, tool_calls=calls))]:
         raise AssertionError(data)
     print('PASS final UTF-8 byte write failure with done and clean two-call JSON retry')
@@ -662,7 +677,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         prefix = disconnect('finish-disconnect', limit, body, 0, ack, end_response=True)
         result, data = exchange('calls', limit, False, body, end_request=True)
         result.check_returncode()
-        if prefix or json.loads(data)['choices'] != [
+        if prefix or tool_choices(data) != [
                 dict(index=0, message=answer, finish_reason='tool_calls')]:
             raise AssertionError((prefix, data))
     print('PASS isolated JSON header-only half-close and exact tool retry after done or cancelled (2)')
@@ -736,7 +751,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if stream:
             if retry != followup_sse:
                 raise AssertionError(retry)
-        elif json.loads(retry)['choices'] != [
+        elif tool_choices(retry) != [
                 dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
             raise AssertionError(retry)
 
@@ -933,7 +948,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     result, data = exchange('split-name', 32, False, buffered, end_request=True)
     result.check_returncode()
     expected['function']['arguments'] = '{"path":"你"}'
-    if json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+    if tool_choices(data) != [dict(index=0, finish_reason='tool_calls', message=dict(
             role='assistant', content=None, tool_calls=[expected]))]:
         raise AssertionError(data)
     print('PASS sparse history preserves free tool ID after half-close and SSE/JSON retries')
@@ -949,7 +964,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             if stream:
                 if data != expected_wire:
                     raise AssertionError(data)
-            elif json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+            elif tool_choices(data) != [dict(index=0, finish_reason='tool_calls', message=dict(
                     role='assistant', content=None, tool_calls=pair))]:
                 raise AssertionError(data)
     print('PASS two new tool IDs skip occupied IDs in reverse-result history at final or early EOS (4)')
@@ -1001,7 +1016,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if stream:
             if data != tool_sse.replace(b'"000000002"', b'"000000003"'):
                 raise AssertionError(data)
-        elif json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+        elif tool_choices(data) != [dict(index=0, finish_reason='tool_calls', message=dict(
                 role='assistant', content=None, tool_calls=next_pair))]:
             raise AssertionError(data)
     print('PASS delayed results for either previous sparse tool ID rejected before launch (4)')
@@ -1025,7 +1040,7 @@ def tool_replay(command, root):
 
     result = run('calls', [first], False)
     result.check_returncode()
-    choice, = json.loads(result.stdout)['choices']
+    choice, = tool_choices(result.stdout)
     answer = choice['message']
     calls = answer['tool_calls']
     if (choice['finish_reason'] != 'tool_calls' or answer['content'] is not None or
@@ -1055,12 +1070,12 @@ def tool_replay(command, root):
                dict(role='user', content='What was in a?')]
     result = run('followup', history, False)
     result.check_returncode()
-    if json.loads(result.stdout)['choices'] != [
+    if tool_choices(result.stdout) != [
             dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
         raise ValueError('tool history leaked into answer')
     result = run('split-name', history, False)
     result.check_returncode()
-    choice, = json.loads(result.stdout)['choices']
+    choice, = tool_choices(result.stdout)
     call, = choice['message']['tool_calls']
     if (choice['finish_reason'] != 'tool_calls' or call['id'] in {c['id'] for c in calls} or
             call['function'] != dict(name='read', arguments='{"path":"你"}')):
