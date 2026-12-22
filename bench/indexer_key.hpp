@@ -150,6 +150,23 @@ struct IndexerRows {
 // Capture the FP32 reader and unrounded K, Q and mixing weights in slot
 // order. Position here spans resets, since the verifier compares requests.
 constexpr std::size_t projection_words = 3072 + 128 + 516;
+
+// Unlike KV storage, projection rows are not reclaimed at reset. A stepped
+// request may cancel at its first prediction, so only its prompt is mandatory.
+// IndexerRows::append still checks every row actually fed back after "next".
+inline void check_projection_capacity(std::span<const int> tokens, std::size_t predictions,
+                                      bool stepped) {
+    constexpr auto limit = kestrel::kDsaTopK / kestrel::kLayers;
+    const auto feedback = stepped || !predictions ? 0 : predictions - 1;
+    auto required = feedback; // One sequence plus one more for each reset.
+    for (int token : tokens) {
+        const auto extra = token == -1 ? feedback : 1;
+        if (required > limit || extra > limit - required)
+            throw std::invalid_argument("projection capture exceeds row limit");
+        required += extra;
+    }
+}
+
 inline void append_projection(IndexerRows<projection_words>& trace, std::size_t slot,
                               std::vector<float> reader, std::span<const float> key,
                               std::span<const float> query) {
