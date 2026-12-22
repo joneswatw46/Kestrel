@@ -160,6 +160,9 @@ void replay(bool stream) {
     for (const auto& bad : {"+" + digits, digits + "x", digits + ", " + digits,
                             digits + "00000000000000000000"})
         reject(std::string(wire).replace(start, digits.size(), bad));
+    // Unknown extension headers still undergo line and byte validation.
+    for (char control : {'\0', '\r', '\n', '\x1f', '\x7f'})
+        reject(request(stream, std::string("X-Test: a") + control + "b\r\n"));
     // Only the UTF-8 spelling is supported. Field and value case and
     // surrounding horizontal whitespace must not change the JSON bytes.
     constexpr std::string_view media = "Content-Type: application/json\r\n";
