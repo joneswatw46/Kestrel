@@ -204,6 +204,8 @@ def check_device_queries(path, rows, project, *, device_keys=None):
         actual = data[start:start + 64]
         block = rows[start:start + 64].astype(np.float64)
         q, weights = project(block)
+        require(q.shape == (len(block), 4, 128) and weights.shape == (len(block), 4),
+                'invalid query projection layout')
         expected = np.empty(actual.shape, dtype='<f4')
         expected[:, :512] = q.reshape(len(block), 512)
         expected[:, 512:] = weights
@@ -840,6 +842,20 @@ def test_device_queries(root):
             'matching device projections rejected')
     print('PASS synthetic device_queries rows=65 invalid=10 retry=1')
 
+    # Identical captures would hide a one-row or one-head weight
+    # broadcast and a flattening of both projection dimensions.
+    np.zeros_like(expected).tofile(path)
+    for q_shape, w_shape in (((64, 512), (64, 4)), ((64, 4, 128), (1, 4)),
+                             ((64, 4, 128), (64, 1)), ((64, 4, 128), (4,))):
+        def wrong_shape(block):
+            if len(block) == 64:
+                return np.zeros(q_shape), np.zeros(w_shape)
+            return np.zeros((1, 4, 128)), np.zeros((1, 4))
+        with np.testing.assert_raises_regex(ValueError, 'invalid query projection layout'):
+            check_device_queries(path, rows, wrong_shape)
+    print('PASS synthetic query_projection_layout rejected=4')
+
+
 
 def test_device_scales(root):
     path, history = root/'qk_scales', root/'scale_input'
@@ -924,7 +940,7 @@ def test_device_scales(root):
     report = json.loads(log.getvalue().removeprefix('device_scales '))
     require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
             'matching device scales rejected')
-    print('PASS synthetic device_scales rows=65 width=98 invalid=11 retry=1')
+    print('PASS synthetic device_scales rows=65 width=98 invalid=12 retry=1')
 
 
 def test_scale_boundaries(root):
