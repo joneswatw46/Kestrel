@@ -16,7 +16,43 @@ struct ShortKvScratch {
     int valid[text::query_heads];
 };
 
+struct SelectedKvScratch {
+    ShortKvScratch attention;
+    std::uint32_t rows[text::top_k];
+    int valid;
+};
+
 namespace kv_detail {
+// Map the supplied ranking once for all query heads. Preserve its order.
+// A duplicate entry (including a physical alias) would change softmax mass.
+static __global__ void map_selected(const std::uint32_t* selected, unsigned count,
+                                    const std::uint32_t* table, unsigned physical_pages,
+                                    unsigned position, SelectedKvScratch* tmp) {
+    constexpr unsigned words = (kestrel::kMaxTokens + 31) / 32;
+    __shared__ unsigned seen[words];
+    for (unsigned j = threadIdx.x; j < words; j += blockDim.x) seen[j] = 0;
+    __syncthreads();
+    bool failed = false;
+    for (unsigned j = threadIdx.x; j < count; j += blockDim.x) {
+        const auto token = selected[j];
+        if (token > position) {
+            failed = true;
+            continue;
+        }
+        const auto page = table[token / kestrel::kPageTokens];
+        if (page >= physical_pages) {
+            failed = true;
+            continue;
+        }
+        const unsigned row = page * kestrel::kPageTokens + token % kestrel::kPageTokens;
+        const unsigned mask = 1u << (row % 32);
+        failed |= (atomicOr(seen + row / 32, mask) & mask) != 0;
+        tmp->rows[j] = row;
+    }
+    const int bad = __syncthreads_or(failed);
+    if (threadIdx.x == 0) tmp->valid = !bad;
+}
+
 struct PagedVector {
     const std::uint8_t* first;
     const std::uint8_t* scales;
@@ -36,17 +72,25 @@ struct PagedVector {
 };
 
 // Same accumulation order and output rounding as text::attend<double>.
-// Up to top_k every causal key participates. There is no indexer selection.
+// The dense specialization needs no indexer or position table.
+template<bool Indexed>
 static __global__ void short_context(PagedVector keys, PagedVector values,
-                                     const double* query, int count, ShortKvScratch* tmp) {
+                                     const double* query, int count, ShortKvScratch* tmp,
+                                     const SelectedKvScratch* selected) {
     __shared__ double scores[text::top_k];
     const int h = blockIdx.x, i = threadIdx.x;
+    if constexpr (Indexed) {
+        if (!selected->valid) {
+            if (i == 0) tmp->valid[h] = 0;
+            return;
+        }
+    }
     const int o = h * text::head_dim + i;
     bool failed = false;
     double maximum = -CUDART_INF_F;
     for (int t = 0; t < count; ++t) {
         double a, b;
-        keys.pair(t, i, a, b, failed);
+        keys.pair(Indexed ? selected->rows[t] : t, i, a, b, failed);
         double score = text::sum(query[o] * a + query[o + 128] * b)
                        * rsqrtf(float(text::head_dim));
         failed |= !isfinite(score);
@@ -58,7 +102,7 @@ static __global__ void short_context(PagedVector keys, PagedVector values,
     for (int t = 0; t < count; ++t) {
         const double weight = exp(scores[t] - maximum);
         double a, b;
-        values.pair(t, i, a, b, failed);
+        values.pair(Indexed ? selected->rows[t] : t, i, a, b, failed);
         lo += weight * a;
         hi += weight * b;
         total += weight;
@@ -101,10 +145,47 @@ inline void attend_short_kv(std::span<const std::uint8_t> pages, std::size_t lay
         return kv_detail::PagedVector{pages.data() + loc.offsets[p],
                                       pages.data() + loc.offsets[p + 3]};
     };
-    kv_detail::short_context<<<text::query_heads, 128, 0, stream>>>(
-        plane(0), plane(1), query.data(), int(count), tmp);
+    kv_detail::short_context<false><<<text::query_heads, 128, 0, stream>>>(
+        plane(0), plane(1), query.data(), int(count), tmp, nullptr);
     check(cudaGetLastError());
     kv_detail::publish_context<<<1, 256, 0, stream>>>(tmp, out.data(), accepted);
+    check(cudaGetLastError());
+}
+
+// selected and table are device arrays of absolute token positions and
+// physical page numbers respectively. length is the populated history, which
+// may include future rows in the current chunk. Hold all buffers until stream
+// completion. The caller supplies the ranking, this routine does not score it.
+inline void attend_selected_kv(std::span<const std::uint8_t> pages, std::size_t layer,
+                               std::size_t length, std::size_t position,
+                               std::span<const std::uint32_t> selected,
+                               std::span<const std::uint32_t> table,
+                               std::span<const double> query, std::span<double> out,
+                               SelectedKvScratch* tmp, int* accepted,
+                               cudaStream_t stream = nullptr) {
+    if (length > kestrel::kMaxTokens || position >= length || layer >= kestrel::kLayers ||
+        selected.empty() || selected.size() > text::top_k || selected.size() > position + 1)
+        throw std::out_of_range("invalid selected KV range");
+    if (!pages.data() || reinterpret_cast<std::uintptr_t>(pages.data()) % kestrel::kAlign ||
+        pages.size() % kestrel::kPageBytes || pages.size() < kestrel::totalPageBytes(length) ||
+        pages.size() > kestrel::totalPageBytes(kestrel::kMaxTokens) ||
+        !table.data() || table.size() < kestrel::pageCount(length) || !selected.data() ||
+        !query.data() || query.size() != text::query_width ||
+        !out.data() || out.size() != text::query_width || !tmp || !accepted)
+        throw std::invalid_argument("invalid selected KV storage");
+    const auto loc = kestrel::locate(layer, 0, length);
+    auto plane = [&](int p) {
+        return kv_detail::PagedVector{pages.data() + loc.offsets[p],
+                                      pages.data() + loc.offsets[p + 3]};
+    };
+    kv_detail::map_selected<<<1, 256, 0, stream>>>(
+        selected.data(), unsigned(selected.size()), table.data(),
+        unsigned(pages.size() / kestrel::kPageBytes), unsigned(position), tmp);
+    check(cudaGetLastError());
+    kv_detail::short_context<true><<<text::query_heads, 128, 0, stream>>>(
+        plane(0), plane(1), query.data(), int(selected.size()), &tmp->attention, tmp);
+    check(cudaGetLastError());
+    kv_detail::publish_context<<<1, 256, 0, stream>>>(&tmp->attention, out.data(), accepted);
     check(cudaGetLastError());
 }
 } // namespace device
