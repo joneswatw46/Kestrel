@@ -23,6 +23,7 @@ DECIMAL_RE = re.compile(
 INTEGER_RE = re.compile(r"[0-9]+", re.ASCII)
 PAYLOAD_BASE = 63283851710
 SCALE_BLOB_BYTES = 256 * 98304 + 128
+INDEX_BLOB_LIMIT = 64 << 20
 
 
 def _check_memory(values):
@@ -95,7 +96,7 @@ def _check_reuse_bytes(trials):
         if expected < 128 + pages * SCALE_BLOB_BYTES:
             raise ValueError(f"mode={mode} written={expected} below minimum cache size")
         # plan.cpp caps individual blobs, not the sum of all C pages.
-        if expected - pages * SCALE_BLOB_BYTES > 64 << 20:
+        if expected - pages * SCALE_BLOB_BYTES > INDEX_BLOB_LIMIT:
             raise ValueError(f"mode={mode} written={expected} exceeds index blob limit")
     # full.cpp serializes the same tensor rows and a fixed-width identity
     # in B and C. Only C adds the scale blobs to its first publication.
@@ -119,11 +120,15 @@ def _check_reuse_pages(trials):
     per_file, remainder = divmod(c - b, trials[("C", "cold")]["pages"])
     if not a < b < c or remainder:
         raise ValueError("inconsistent total_pages across A/B/C cold and warm trials")
-    # Try the smallest integer page size that can hold the file in
-    # per_file pages. Larger pages can only reduce the count further.
-    minimum = (SCALE_BLOB_BYTES + per_file - 1) // per_file
+    # The same host page size must fit all source payload in A's pages
+    # and each scale blob in per_file pages. Larger pages only reduce
+    # the possible page counts for the scale blobs and the single index.
+    minimum = max((PAYLOAD_BASE + a - 1) // a,
+                  (SCALE_BLOB_BYTES + per_file - 1) // per_file)
     if (SCALE_BLOB_BYTES + minimum - 1) // minimum != per_file:
-        raise ValueError("impossible total_pages for C scale files")
+        raise ValueError("incompatible total_pages for A sources and C scale files")
+    if b - a > (INDEX_BLOB_LIMIT + minimum - 1) // minimum:
+        raise ValueError("impossible total_pages for B index")
 
 
 def summarize(path):
