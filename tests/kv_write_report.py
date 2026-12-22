@@ -186,6 +186,16 @@ def self_test():
                 [values[r]['compiled_static_shared_B'] for r in REDUCTIONS] != sizes or
                 values['compiled_static_shared_tree_minus_warp_B'] != delta):
             raise AssertionError(values)
+    # Parser boundary only. Adjacent size_t values at the upper limit
+    # round to a tie in binary64. Retain the signed one-byte differences.
+    limit = 2**64 - 1
+    adjacent_sizes = [
+        f'reduction=shared_tree full_static_shared_bytes={limit - 1} dense_static_shared_bytes={limit}',
+        f'reduction=warp full_static_shared_bytes={limit} dense_static_shared_bytes={limit - 1}']
+    wide = report('\n'.join(adjacent_sizes + lines[2:]))
+    for path, delta in [('full', -1), ('dense', 1)]:
+        if wide[path]['compiled_static_shared_tree_minus_warp_B'] != delta:
+            raise AssertionError(wide[path])
     if (full['payload_B_per_sample'] != 667648 or dense['payload_B_per_sample'] != 532480 or
             full['preserved_page_B_per_sample'] != 0 or dense['preserved_page_B_per_sample'] != 135168 or
             any(v['untimed_page_readback_B_per_sample'] != 667648 for v in (full, dense))):
