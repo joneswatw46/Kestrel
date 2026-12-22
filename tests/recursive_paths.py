@@ -324,13 +324,17 @@ def trace_faults(layouts):
     return faults
 
 
+def recursive_run(exe, mode, inputs, reject_first):
+    args = [exe, mode] + (['--reject-first'] if reject_first else [])
+    return subprocess.run(args, input='\n'.join(inputs) + '\n',
+                          capture_output=True, text=True, check=True,
+                          env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+
+
 def run_panel(exe, mode, cases, *, reject_first=False):
     inputs = [' '.join(map(str, row)) for row in [GREEDY, *WINDOWS]]
     inputs.extend(cases)
-    args = [exe, mode] + (['--reject-first'] if reject_first else [])
-    result = subprocess.run(args, input='\n'.join(inputs) + '\n',
-                            capture_output=True, text=True, check=True,
-                            env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+    result = recursive_run(exe, mode, inputs, reject_first)
     assert result.stdout == (' '.join(map(str, GREEDY)) + '\n') * len(cases)
     lines = result.stderr.splitlines()
     assert len(lines) == len(cases) * 2
@@ -393,12 +397,12 @@ def timing_faults(row, depths, rounds):
     return faults
 
 
-def first_misses(exe, mode, cases):
+def paired_answers(exe, mode, cases):
     """Compare complete answers, including feedback received after a skipped batch."""
     baseline = run_panel(exe, mode, cases)
     candidate = run_panel(exe, mode, cases, reject_first=True)
     affected = skipped = restored = old_writes = new_writes = 0
-    old_time = new_time = 0
+    count = 0
     for case, control, fast in zip(cases, baseline, candidate):
         old, depths, reference, _, writes, rewinds = control
         row, actual, rounds, _, reduced, remaining = fast
@@ -407,13 +411,16 @@ def first_misses(exe, mode, cases):
             assert replay(row) == rounds
             rates = iter(map(int, case.split()))
         pos = removed = misses = elapsed = 0
+        assert len(reference) == len(rounds)
         for before, after in zip(reference, rounds):
             assert before[:-1] == after[:-1]
             _, _, proposed, accepted, committed, ns = after
             # Identify first misses from the original recording, independently
             # of the reported acceptance and physical-write counts.
             miss = proposed > 0 and WINDOWS[pos-1][0] != GREEDY[pos]
-            cost = 1 if mode == '--recursive-paths' else next(rates) if proposed else 100
+            cost = 1
+            if mode == '--recursive-cpu':
+                cost = next(rates) if proposed else 100
             assert before[-1] - ns == (cost * proposed if miss else 0)
             assert ns == cost * (committed + (proposed if 0 < accepted < proposed else 0))
             if miss:
@@ -428,12 +435,12 @@ def first_misses(exe, mode, cases):
         restored += misses
         old_writes += writes
         new_writes += reduced
-        old_time += int(old['decode_ns'])
-        new_time += elapsed
-    assert old_writes > new_writes and old_time > new_time
+        assert int(old['decode_ns']) == sum(r[-1] for r in reference)
+        count += 1
+        yield control
+    assert count == len(cases) and old_writes > new_writes
     print('PASS first miss', mode, 'answers', len(cases), 'affected', affected,
-          'writes', old_writes, new_writes, 'skipped', skipped, 'avoided restores', restored,
-          'simulated ns', old_time, new_time)
+          'writes', old_writes, new_writes, 'skipped', skipped, 'avoided restores', restored)
 
 
 def adaptive(exe):
@@ -444,7 +451,7 @@ def adaptive(exe):
     observed = {}
     writes = restores = decisions = faults = 0
     previous = 0
-    for i, (row, depths, rounds, layout, n, r) in enumerate(run_panel(exe, '--recursive-cpu', cases)):
+    for i, (row, depths, rounds, layout, n, r) in enumerate(paired_answers(exe, '--recursive-cpu', cases)):
         assert replay(row) == rounds
         rates = iter(costs[i])
         for _, _, proposed, keep, committed, ns in rounds:
@@ -471,10 +478,9 @@ def adaptive(exe):
     print('PASS recursive CPU costs', len(cases), 'rounds', decisions, 'paths', len(observed),
           'layouts', len(set(observed.values())), 'writes', writes, 'restores', restores,
           'timing faults', faults)
-    first_misses(exe, '--recursive-cpu', cases)
 
 
-def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
+def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100, *, reject_first=False):
     """Replay from the last committed seed, charging only generated draft rows."""
     rounds = read_rounds(row)
     if target == [2]:
@@ -498,8 +504,9 @@ def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
         assert proposed == len(window)
         if proposed:
             requests.append(f'{pos}:{requested}:{proposed},')
-        if proposed > 1:
-            batches.append(proposed)
+        staged = 0 if reject_first and proposed and window[0] != target[pos] else proposed
+        if staged > 1:
+            batches.append(staged)
         keep = 0
         while keep < proposed and window[keep] == target[pos + keep]:
             keep += 1
@@ -508,7 +515,7 @@ def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
         # A staged EOS is returned but never retained. Rejected suffixes
         # likewise require a full rewind before writing the committed prefix.
         before = len(writes)
-        rewind = keep < proposed or pos + keep == len(target)
+        rewind = keep < staged or pos + keep == len(target)
         if rewind:
             restores += 1
             writes.extend(enumerate(window, pos))
@@ -527,9 +534,9 @@ def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
                 requests.append(requests[-1])
                 # A stop during replay rolls back again, including when
                 # all IDs matched but the staged terminal row was removed.
-                restores += 1 + int(stop > proposed and rewind)
-                if proposed > 1 and stop > proposed:
-                    batches.append(proposed)
+                restores += 1 + int(stop > staged and rewind)
+                if staged > 1 and stop > staged:
+                    batches.append(staged)
                 interrupted = 10 * proposed + costs[2] * stop
                 start += interrupted
                 ends[-1] = pos, start
@@ -551,7 +558,7 @@ def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
     return [r[1] for r in rounds]
 
 
-def short_eos(exe):
+def short_eos(exe, reject_first=False):
     # Only the terminal publication is cancelled. A successful request also
     # performs a separate 100 ns continuation probe after returning EOS.
     cases = [(0, 1073), (1, 1073), *product((2, 3), (1073, 1418, 2))]
@@ -566,9 +573,7 @@ def short_eos(exe):
         if words:
             data.append(f'{words} 1000 100 40 40 40 40')
         data.append(fresh)
-        run = subprocess.run([exe, '--recursive-cooldown'], input='\n'.join(data) + '\n',
-                             capture_output=True, text=True, check=True,
-                             env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        run = recursive_run(exe, '--recursive-cooldown', data, reject_first)
         answer = ' '.join(map(str, target)) + '\n'
         # Only groups preceding the last one reach the reader. A rejected
         # first draft adds a separate correction group for the longest case.
@@ -577,19 +582,20 @@ def short_eos(exe):
         lines = run.stderr.splitlines()
         assert len(lines) == 4 + bool(words)
         row = dict(f.split('=', 1) for f in lines[0].split())
-        path = check_eos(row, lines[1], target, windows, (40,), 0)
+        path = check_eos(row, lines[1], target, windows, (40,), 0, reject_first=reject_first)
         assert len(path) == published + bool(words)
         elapsed = int(row['decode_ns'])
         if words:
             next_depth = 1 if words == 1 else 2 if draft == 1073 else 0
             assert lines[2] == f'next={next_depth} cancelled={words} {lines[1]}'
         retry = dict(f.split('=', 1) for f in lines[-2].split())
-        assert check_eos(retry, lines[-1], target, windows, (40,), 2 * elapsed + 100) == path
+        assert check_eos(retry, lines[-1], target, windows, (40,), 2 * elapsed + 100,
+                         reject_first=reject_first) == path
         assert retry['cpu_rounds'] == row['cpu_rounds'] and lines[-1] == lines[1]
     print('PASS short EOS resets', len(cases), 'terminal cancellations', len(cases) - 1)
 
 
-def adaptive_eos(exe):
+def adaptive_eos(exe, reject_first=False):
     # Synthetic EOS on the second or third live proposal. The 12-ID budget
     # stays fixed so a shorter answer cannot explain a shorter request.
     count = 0
@@ -603,16 +609,14 @@ def adaptive_eos(exe):
         costs = [(40, 40, ns, 40) for ns in (72, 73, 72)]
         data = [str(len(target)), ' '.join(map(str, target))]
         data.extend(' '.join(map(str, row)) for row in [*windows, *costs])
-        result = subprocess.run([exe, '--recursive-eos'], input='\n'.join(data) + '\n',
-                                capture_output=True, text=True, check=True,
-                                env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        result = recursive_run(exe, '--recursive-eos', data, reject_first)
         assert result.stdout == (' '.join(map(str, target)) + '\n') * len(costs)
         lines = result.stderr.splitlines()
         assert len(lines) == 2 * len(costs)
         start = 0
         for i, rates in enumerate(costs):
             row = dict(f.split('=', 1) for f in lines[2*i].split())
-            path = check_eos(row, lines[2*i+1], target, windows, rates, start)
+            path = check_eos(row, lines[2*i+1], target, windows, rates, start, reject_first=reject_first)
             assert path[:3] == [0, 1, 2]
             if seed == 3:
                 assert path[3:] == [0, 0, 0, 0, 1]
@@ -625,7 +629,7 @@ def adaptive_eos(exe):
     print('PASS adaptive early EOS cases', count)
 
 
-def retry_panels():
+def retry_panels(reject_first=False):
     # Two fully accepted windows bring the next request to three. Include
     # a short EOS proposal and a late rejection followed by a correction.
     for words, draft, writes in (
@@ -637,26 +641,28 @@ def retry_panels():
         target = GREEDY[:words] + [2]
         windows = WINDOWS.copy()
         windows[5] = draft + (-1,) * (3 - len(draft))
+        if reject_first and draft[0] != target[6]:
+            # No staged writes, but the single correction can still fail.
+            writes = 1
         data = [str(len(target)), ' '.join(map(str, target))]
         data.extend(' '.join(map(str, row)) for row in windows)
         yield target, windows, writes, data
 
 
-def adaptive_retry(exe):
+def adaptive_retry(exe, reject_first=False):
     cases = 0
-    for target, windows, writes, data in retry_panels():
+    for target, windows, writes, data in retry_panels(reject_first):
         trials = [(stop, (40, 40, rate, 40)) for rate in (72, 73) for stop in range(writes + 1)]
         data.extend(' '.join(map(str, (stop, *rates))) for stop, rates in trials)
-        result = subprocess.run([exe, '--recursive-retry'], input='\n'.join(data) + '\n',
-                                capture_output=True, text=True, check=True,
-                                env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        result = recursive_run(exe, '--recursive-retry', data, reject_first)
         assert result.stdout == (' '.join(map(str, target)) + '\n') * len(trials)
         lines = result.stderr.splitlines()
         assert len(lines) == 2 * len(trials)
         start = 0
         for i, (stop, rates) in enumerate(trials):
             row = dict(f.split('=', 1) for f in lines[2*i].split())
-            path = check_eos(row, lines[2*i+1], target, windows, rates, start, stop)
+            path = check_eos(row, lines[2*i+1], target, windows, rates, start, stop,
+                             reject_first=reject_first)
             assert path[:4] == [0, 1, 2, 3]
             if not stop:
                 control = row['cpu_rounds']
@@ -666,20 +672,21 @@ def adaptive_retry(exe):
     print('PASS adaptive retries', cases)
 
 
-def adaptive_reset(exe):
+def adaptive_reset(exe, reject_first=False):
     # Cancel instead of retrying. Only the first prompt ID changes, so
     # all shifted inputs to the draft are identical across the boundary.
     cases = 0
-    for target, windows, writes, header in retry_panels():
+    for target, windows, writes, header in retry_panels(reject_first):
         draft = tuple(t for t in windows[5] if t >= 0)
         # An accepted EOS must be removed, just like a rejected tail.
         keep = 0
         while keep < len(draft) and draft[keep] == target[6 + keep] != 2:
             keep += 1
-        rewind = keep != len(draft)
+        staged = () if reject_first and draft[0] != target[6] else draft
+        rewind = keep != len(staged)
         begin = 6 if rewind else 6 + keep
         end = min(6 + keep + 1, len(target) - 1)
-        trial = [*enumerate(draft, 6), *enumerate(target[begin:end], begin)]
+        trial = [*enumerate(staged, 6), *enumerate(target[begin:end], begin)]
         assert len(trial) == writes
         for first, seed, rate in ((120, 99, 72), (80, 101, 73)):
             costs = (40, 40, rate, 40)
@@ -687,9 +694,7 @@ def adaptive_reset(exe):
             data = [*header, fresh]
             for stop in range(1, writes + 1):
                 data.extend((f'{stop} 1000 {first} 40 40 {rate} 40', fresh))
-            result = subprocess.run([exe, '--recursive-reset'], input='\n'.join(data) + '\n',
-                                    capture_output=True, text=True, check=True,
-                                    env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+            result = recursive_run(exe, '--recursive-reset', data, reject_first)
             # The six-ID group's publication callback was interrupted. Only
             # the prior three IDs had reached the caller, without a newline.
             answer = ' '.join(map(str, target)) + '\n'
@@ -703,14 +708,15 @@ def adaptive_reset(exe):
                     # Unwind the trial, plus an earlier restore if replay
                     # had already begun. A fully accepted bonus needs none.
                     physical = ''.join(f'{i}:{t},' for i, t in [*enumerate(target[:6]), *trial[:stop]])
-                    restores = 1 + int(rewind and stop > len(draft))
+                    restores = 1 + int(rewind and stop > len(staged))
                     assert lines[3*stop-1] == (
                         f'cancelled={stop} observed=0:0:1:{first},1:1:2:90,2:2:3:140, '
                         f'requests=1:1:1,3:2:2,6:3:{len(draft)}, writes={6 + stop} '
                         f'restores={restores} physical={physical}')
                     start += first + 90 + 140 + 10 * len(draft) + rate * stop
                 row = dict(f.split('=', 1) for f in lines[3*stop].split())
-                path = check_eos(row, lines[3*stop+1], target, windows, costs, start, seed_ns=seed)
+                path = check_eos(row, lines[3*stop+1], target, windows, costs, start,
+                                 seed_ns=seed, reject_first=reject_first)
                 assert path[:4] == [0, 1, 2, 3]
                 if stop:
                     assert row['cpu_rounds'] == cold
@@ -733,7 +739,7 @@ def cooldown_panels():
         yield target, windows, data, pos, draft
 
 
-def adaptive_cooldown(exe):
+def adaptive_cooldown(exe, reject_first=False):
     cases = 0
     for target, windows, header, pos, draft in cooldown_panels():
         fresh = '0 2000 100 40 40 40 40'
@@ -747,9 +753,7 @@ def adaptive_cooldown(exe):
             stop = pos + 1 + plain
             data.extend((f'{stop} 1000 {seed} 40 40 40 40', fresh))
             output += ' '.join(map(str, target[:stop - 1])) + ' ' + answer
-        result = subprocess.run([exe, '--recursive-cooldown'], input='\n'.join(data) + '\n',
-                                capture_output=True, text=True, check=True,
-                                env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+        result = recursive_run(exe, '--recursive-cooldown', data, reject_first)
         assert result.stdout == output
         lines = result.stderr.splitlines()
         assert len(lines) == 2 + 3 * len(trials)
@@ -758,9 +762,10 @@ def adaptive_cooldown(exe):
             if i:
                 seed, plain = trials[i - 1]
                 stop = pos + 1 + plain
-                # One correction follows the rollback. Only the next
+                # One correction follows the rejection. Only the next
                 # four ordinary steps count towards ending the cooldown.
-                charge = 10 * len(draft) + 40 * (len(draft) + 1)
+                staged = () if reject_first else draft
+                charge = 10 * len(draft) + 40 * (len(staged) + 1)
                 observed = f'0:0:1:{seed},'
                 requests = ''
                 if pos == 3:
@@ -768,15 +773,16 @@ def adaptive_cooldown(exe):
                     requests += '1:1:1,'
                 observed += f'{len(draft)}:0:1:{charge},' + '0:0:1:100,' * plain
                 requests += f'{pos}:{1 if pos == 1 else 2}:{len(draft)},'
-                writes = [*enumerate(target[:pos]), *enumerate(draft, pos),
+                writes = [*enumerate(target[:pos]), *enumerate(staged, pos),
                           *enumerate(target[pos:stop], pos)]
                 physical = ''.join(f'{p}:{t},' for p, t in writes)
                 assert lines[3*i-1] == (
                     f'next={int(plain == 4)} cancelled={stop} observed={observed} '
-                    f'requests={requests} writes={len(writes)} restores=1 physical={physical}')
+                    f'requests={requests} writes={len(writes)} restores={int(bool(staged))} physical={physical}')
                 start += seed + (90 if pos == 3 else 0) + charge + 100 * plain
             row = dict(f.split('=', 1) for f in lines[3*i].split())
-            path = check_eos(row, lines[3*i+1], target, windows, (40,) * 4, start)
+            path = check_eos(row, lines[3*i+1], target, windows, (40,) * 4, start,
+                             reject_first=reject_first)
             before = [0, 1] if pos == 1 else [0, 1, 2]
             assert path[:len(before) + 5] == before + [0, 0, 0, 0, 1]
             if i:
@@ -794,7 +800,7 @@ def offline(exe):
     cases = [''.join(map(str, script)) for script in scripts]
     writes = restores = faults = 0
     layouts = {}
-    for i, (row, depths, rounds, layout, n, r) in enumerate(run_panel(exe, '--recursive-paths', cases)):
+    for i, (row, depths, rounds, layout, n, r) in enumerate(paired_answers(exe, '--recursive-paths', cases)):
         assert depths == scripts[i]
         layouts[layout] = depths
         writes += n
@@ -810,14 +816,15 @@ def offline(exe):
     print('PASS recursive paths', len(scripts), 'rounds', sum(map(len, scripts)),
           'physical layouts', len(layouts), 'trace faults', trace_faults(layouts.values()),
           'writes', writes, 'restores', restores, 'batch faults', faults)
-    first_misses(exe, '--recursive-paths', cases)
 
 
 if __name__ == '__main__':
     offline(sys.argv[1])
     adaptive(sys.argv[1])
-    short_eos(sys.argv[1])
-    adaptive_eos(sys.argv[1])
-    adaptive_retry(sys.argv[1])
-    adaptive_reset(sys.argv[1])
-    adaptive_cooldown(sys.argv[1])
+    for reject_first in (False, True):
+        print('First rejection shortcut:', reject_first)
+        short_eos(sys.argv[1], reject_first)
+        adaptive_eos(sys.argv[1], reject_first)
+        adaptive_retry(sys.argv[1], reject_first)
+        adaptive_reset(sys.argv[1], reject_first)
+        adaptive_cooldown(sys.argv[1], reject_first)
