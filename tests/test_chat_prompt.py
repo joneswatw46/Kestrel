@@ -871,6 +871,22 @@ def replay():
                     not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
                 raise AssertionError((bad, result, data))
     partial = prefix + argument_frame(1, '{"x":') + argument_frame(0, '}')
+    # A misspelled termination must not bypass argument validation.
+    for token, body, prompt, truncated in (
+            ('stream:', b'{"stream":true}', '2 0\n', partial + end + done),
+            ('nonstream:', b'{"stream":false}', '1 0\n', whole_calls('{"x":'))):
+        before, _, after = truncated.rpartition('"tool_calls"')
+        for reason in ('tool_call', 'tool_calls ', 'Length'):
+            bad = before + json.dumps(reason) + after
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        good = before + '"length"' + after
+        result, data = launch(False, prompt, token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject unsupported tool termination (6), preserve length retries (2)')
     bounds = r'[-9223372036854775808,18446744073709551615,"\ud83d\ude80",true,null]}'
     for token, body, prompt, good in (
             ('stream:', b'{"stream":true}', '2 0\n', partial + argument_frame(1, bounds) + end + done),

@@ -307,8 +307,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             if not isinstance(args, dict):
                 raise ValueError('expected a tool argument object')
             check_argument_values(args)
-    elif reason == 'stop' and id_by_index:
-        raise ValueError('unexpected tool call before stop')
+    elif id_by_index and reason is not None and reason != 'length':
+        # ChatResponse::finish only permits length to end incomplete calls.
+        raise ValueError('unexpected tool finish reason')
     return reason is not None
 
 
