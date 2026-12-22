@@ -913,7 +913,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(sent.str() == prompt_line(1) + launch(split.size()) &&
                   replies.peek() == std::char_traits<char>::eof());
         }
-        auto interrupted_argument = [&](unsigned index, bool final, bool confirmed) {
+        auto interrupted_argument = [&](unsigned index, bool final, bool confirmed, bool retry_stream) {
             // Disconnect after two bytes of 你 are pending. The third byte
             // triggers the failed write. At the last step only done can
             // clear the slot; with steps left we need cancel/cancelled.
@@ -956,7 +956,9 @@ void pinned_tools(const bench::ChatCodec& codec) {
             catch (const std::system_error&) { failed = true; }
             check(failed && lost.fd[1] == -1 && engine.slot.ready() == confirmed && !engine.slot.active());
             check(sent.str() == first_actions && replies.tellg() == std::streamoff(first_turn.size()));
-            retry.send_request(request_wire);
+            retry.send_request(retry_stream ? request_wire :
+                frame(R"({"model":"Nano","messages":[)" + history +
+                      R"(],"tools":)" + tools + R"(,"stream":false})"));
             if (!confirmed) {
                 bool refused = false;
                 try { bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec); }
@@ -966,7 +968,18 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 return;
             }
             bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
-            check(body(retry) == expected_calls(true, true) && engine.slot.ready());
+            if (retry_stream) {
+                check(body(retry) == expected_calls(true, true));
+            } else {
+                // No SSE bytes, partially sent argument or earlier ID may
+                // precede the single complete JSON response on the new socket.
+                ChatResponse json("id", "Nano", 1, false);
+                json.start();
+                json.tool("000000003", "read");
+                json.arguments(0, R"({"path": "你"})");
+                check(body(retry) == json.finish());
+            }
+            check(engine.slot.ready() && !engine.slot.active());
             check(sent.str() == first_actions + launch(split.size()));
             check(replies.peek() == std::char_traits<char>::eof());
         };
@@ -974,7 +987,8 @@ void pinned_tools(const bench::ChatCodec& codec) {
             for (unsigned index : {0u, 1u})
                 for (bool final : {false, true})
                     for (bool confirmed : {false, true})
-                        interrupted_argument(index, final, confirmed);
+                        for (bool retry_stream : {false, true})
+                            interrupted_argument(index, final, confirmed, retry_stream);
         }
         // A wrong reset cannot publish tool_calls, [DONE] or buffered JSON.
         bool rejected = false;
