@@ -39,6 +39,33 @@ void check_slot_replacement() {
     check(!polls && slot.drain_read(current, 0) && polls == 1);
 }
 
+void check_cross_slot_completion() {
+    constexpr KvIdentity model{7, 4, 1, 1};
+    constexpr auto layer = kLayers - 1;
+    KvSlot left(17), right(17);
+    const auto a = left.reset(model), b = right.reset(model);
+    check(a.generation == b.generation);
+    auto write = [](auto, auto, auto) { return true; };
+    check(left.append(a, 0, 16, 12, write) && right.append(b, 0, 16, 24, write));
+    check(!left.append(a, 16, 1, 13, [](auto l, auto, auto) { return l != 3; }));
+    unsigned first = 0, second = 0;
+    left.submit_read(a, [](const auto& r) { check(r.delta() == 12 && r.table().size() == 1); },
+                     [&] { return ++first == 2; }, layer);
+    right.submit_read(b, [](const auto& r) { check(r.delta() == 24); },
+                      [&] { ++second; return true; }, layer);
+    // Matching identity, generation and layer cannot authorize the peer's poll.
+    reject<std::invalid_argument>([&] { (void)left.drain_read(b, layer); });
+    reject<std::invalid_argument>([&] { (void)right.drain_read(a, layer); });
+    check(!first && !second && !left.drain_read(a, layer));
+    check(right.drain_read(b, layer) && second == 1);
+    const auto next = right.reset(model);
+    check(right.append(next, 0, 1, 25, write));
+    reject<std::logic_error>([&] { left.reset(model); });
+    check(left.drain_read(a, layer) && first == 2);
+    check(left.append(a, 16, 1, 13, write));
+    check(left.read(a).delta() == 13 && right.read(next).delta() == 25);
+}
+
 void check_stream_read() {
     constexpr KvIdentity model{7, 4, 1, 1};
     KvSlot slot(33);
@@ -170,6 +197,7 @@ void check_prefill() {
 
 int main() {
     check_slot_replacement();
+    check_cross_slot_completion();
     check_stream_read();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
