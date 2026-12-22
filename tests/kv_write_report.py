@@ -843,6 +843,21 @@ def self_test():
         expected = lines[i].split('event_ms=')[0]
         expect_diagnostic(lines[:i] + lines[i+1:], f'expected {expected!r}, got {lines[i+1]!r}')
         expect_diagnostic(lines[:i], f"expected {expected!r}, got '<end of capture>'")
+    # Losing the single 100 ms launch on each path reverses both
+    # aggregate winners. A same-parity duplicate hides the loss from
+    # sample counts and AB/BA balance. Restore the full path first.
+    boundary = 2 + 2 * PAIRS
+    for full_samples, dense_samples in ((early, asymmetric), (asymmetric, early)):
+        source = full_samples[:boundary] + dense_samples[boundary:] + [PASS]
+        case = source.copy()
+        spikes = [i for i, line in enumerate(source) if ' event_ms=100 ' in line]
+        assert len(spikes) == 2
+        for i in spikes:
+            case[i] = source[i + 4 if ' pair=0 ' in source[i] else i - 4]
+        for i in spikes:
+            expected = source[i].split('event_ms=')[0]
+            expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
+            case[i] = source[i]
     # Exchange adjacent complete launches across every boundary, including
     # the full/dense transition. Diagnose the first displaced record.
     for i in range(2, len(lines) - 2):
@@ -867,7 +882,6 @@ def self_test():
     # Keep both resource records, twenty complete pairs, and the proper
     # alternating order on each path. A 9/11 split still fails at the
     # boundary, even if the extra pair follows the correct local index.
-    boundary = 2 + 2 * PAIRS
     for short, long in ((0, 1), (1, 0)):
         paths = [lines[2:boundary], lines[boundary:-1]]
         del paths[short][-2:]
