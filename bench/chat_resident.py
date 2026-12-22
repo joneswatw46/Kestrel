@@ -231,7 +231,7 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             raise ValueError('unexpected response role')
         # read_messages accepts null or omitted assistant content only
         # with nonempty calls. A role-only SSE delta is still valid.
-        if field == 'message' and part.keys() - {'role', 'content', 'tool_calls'}:
+        if part.keys() - {'role', 'content', 'tool_calls'}:
             raise ValueError('unsupported assistant field')
         content = part.get('content')
         if content is not None:
@@ -263,15 +263,19 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                 tool_bindings.declared.add(owner)
             if whole and 'function' not in call:
                 raise ValueError('missing tool function')
-            # read_call rejects unknown fields in tool history, including
-            # the index used only to assemble deltas on the wire.
-            if whole and call.keys() - {'id', 'type', 'function'}:
+            # An ignored argument fragment can leave valid JSON with a
+            # different value. Only deltas may add an assembly index to
+            # the fields accepted by read_call on the following turn.
+            allowed = {'id', 'type', 'function'}
+            if streaming:
+                allowed.add('index')
+            if call.keys() - allowed:
                 raise ValueError('unsupported tool call field')
             if 'function' in call:
                 function = call['function']
                 if not isinstance(function, dict):
                     raise ValueError('invalid tool function')
-                if whole and function.keys() - {'name', 'arguments'}:
+                if function.keys() - {'name', 'arguments'}:
                     raise ValueError('unsupported tool function field')
                 if whole or 'name' in function:
                     name = tool_text(function.get('name'))

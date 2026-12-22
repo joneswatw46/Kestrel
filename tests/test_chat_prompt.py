@@ -1056,6 +1056,23 @@ def replay():
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
     print('PASS reject mismatched completion headers (12), preserve escaped metadata on retry (2)')
+    # Dropping a misplaced middle fragment would still leave {"file":""}.
+    # Reject it at each nesting level before releasing the buffered reply.
+    start = first + argument_frame(0, '{"file":"')
+    finish = argument_frame(0, '"}') + end + done
+    for token, body in (('stream:', b'{"stream":true}'), ('json:', b'{}')):
+        for misplaced in ({'arguments': 'a'}, {'tool_calls': [{'index': 0, 'arguments': 'a'}]},
+                          {'tool_calls': [{'index': 0, 'function': {'argument': 'a'}}]}):
+            middle = 'data: ' + json.dumps({'choices': [{'delta': misplaced}]}) + '\n\n'
+            result, data = launch(False, '2 0\n', token + start + middle + finish, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((misplaced, result, data))
+        good = start + argument_frame(0, 'a') + finish
+        result, data = launch(False, '2 0\n', token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject misplaced tool fragments (6), preserve complete argument retries (2)')
     # Tool history rejects delta indices and unknown fields. A message
     # cannot replace an SSE delta, nor can text resume after tool output.
     for token, body, prompt, invalid, good in (
