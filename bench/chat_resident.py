@@ -150,11 +150,27 @@ def check_argument_values(value):
 
 class ToolBindings:
     def __init__(self):
+        self.completion = {}
         self.index_by_id = {}
         self.id_by_index = {}
         self.arguments = {}
         self.names = {}
         self.declared = set()
+
+    def check_completion(self, frame):
+        # ChatResponse reuses one header for every delta. Bind each
+        # supplied field before appending any fragments to this request.
+        for key in ('id', 'model', 'created'):
+            if key not in frame:
+                continue
+            value = frame[key]
+            if key == 'created':
+                if type(value) is not int or not 0 <= value < (1 << 63):
+                    raise ValueError('invalid completion time')
+            else:
+                tool_text(value)
+            if self.completion.setdefault(key, value) != value:
+                raise ValueError('conflicting completion metadata')
 
 
 def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
@@ -172,7 +188,11 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                      object_pairs_hook=unique_fields)
     if not isinstance(obj, dict):
         raise ValueError('expected a JSON object')
-    if 'choices' not in obj or (allow_usage and obj['choices'] == [] and 'usage' in obj):
+    if 'choices' not in obj:
+        return None
+    if tool_bindings is not None:
+        tool_bindings.check_completion(obj)
+    if allow_usage and obj['choices'] == [] and 'usage' in obj:
         return None
     choices = obj['choices']
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
