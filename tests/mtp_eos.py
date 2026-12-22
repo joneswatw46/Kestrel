@@ -142,16 +142,18 @@ def check_draft_switch(actual, first, second):
     for name, offset, reference in (('initial', 0, first), ('new', 14, second)):
         if offset:
             compare_rows(reference[:offset], first[:offset], 'unexpected pre-image draft difference')
-        # Report the earliest affected history row across all route fields.
-        # Keep native field order when several columns fail on the same row.
+        # Every floating-point stage must be finite, even if both reset
+        # runs reproduce the same bits. Keep the native field order for ties.
         earliest = None
-        for field in ('logits', 'weights', 'routed'):
-            values = reference['block'][field][offset:]
+        for field in reference.dtype['block'].names:
+            if field == 'ids':
+                continue
+            stop = earliest[0] if earliest is not None else len(reference)
+            values = reference['block'][field][offset:stop]
             invalid = ~np.isfinite(values)
             if invalid.any():
                 row, col = divmod(int(invalid.argmax()), values.shape[1])
-                if earliest is None or offset + row < earliest[0]:
-                    earliest = offset + row, field, col
+                earliest = offset + row, field, col
         # The output follows all route fields on each row. Bound the
         # temporary mask to one vocabulary, even on the 390-row trace.
         stop = earliest[0] if earliest is not None else len(reference)
@@ -612,7 +614,7 @@ def switch_test():
         faults += 1
     # Repeat the same damage in both captures and their resets. A bitwise
     # replay alone cannot identify an invalid reference.
-    for field in ('logits', 'weights', 'routed'):
+    for field in ('attention', 'logits', 'weights', 'routed', 'shared', 'hidden'):
         for phase, row, value in (
             ('new', 14, -0.), ('initial', 14, np.inf), ('new', 14, np.nan),
             ('initial', 13, np.nan), ('initial', 389, -np.inf), ('new', 22, np.inf),
