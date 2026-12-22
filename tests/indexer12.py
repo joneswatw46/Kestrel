@@ -747,6 +747,23 @@ def test_last_tile_failure():
         np.testing.assert_array_equal(heads[i], values[i].astype('<f4'))
     print('PASS synthetic strided_retry prior_rows=2049 retained_formats=2 retry_formats=2')
 
+    # Corrupt two logical positions, including the first one outside top-k.
+    # Even an unranked NaN in the reversed head view must invalidate it.
+    for i, fmt in enumerate((dynamic, page_keys)):
+        expected = fmt(keys)[0]
+        scales[i, [512, 2047]] *= 2
+        with np.testing.assert_raises_regex(ValueError, 'key scale mismatch position=512 '):
+            check_key_scales(expected.tobytes(), scales[i])
+        scales[i] = expected
+        heads[i, 2047] = np.nan
+        raw = values[i].astype('<f4').tobytes()
+        ranked = order[i].astype('<u4').tobytes()
+        with np.testing.assert_raises_regex(ValueError, 'invalid FP32 head scores'):
+            check_device_scores(raw, ranked, values[i], head_scores=heads[i])
+        heads[i, 2047] = values[i, 2047]
+        check_device_scores(raw, ranked, values[i], head_scores=heads[i])
+    print('PASS synthetic strided_corruption rejected=4 formats=2')
+
     def fail_last(block):
         if len(block) == 1:
             raise RuntimeError('projection failed on final row')
