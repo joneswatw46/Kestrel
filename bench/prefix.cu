@@ -5,6 +5,7 @@
 #include "moe.cuh"
 #include "plan.hpp"
 #include "startup.hpp"
+#include "tp1.hpp"
 #include "round.cuh"
 #include "image_prompt.hpp"
 #include "kv_capacity.hpp"
@@ -355,6 +356,7 @@ struct Session {
     };
     std::unique_ptr<Adapter> adapter;
     static constexpr int state_size = out * key + channels * 3;
+    static constexpr size_t probe_size = 4 * channels;
     Values<T> cache, residual, input, update, scratch;
     Values<T> gates{out}, ab{heads * (1 + steps)}, mixed{out};
     std::vector<std::unique_ptr<KV>> attention_cache;
@@ -367,7 +369,7 @@ struct Session {
     std::unique_ptr<Floats> conv_probe;
     const int delta_slots, max_rows;
     Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out,
-            int rows = 1)
+            const std::optional<std::string>& conv_path, int rows = 1)
         : cache(slots * state_size), residual(rows * streams * width), input(rows * width),
           update(rows * width), scratch(std::max(channels, rows * hidden)),
           wide(wide), eps(eps), trace_out(trace_out), delta_slots(slots), max_rows(rows) {
@@ -376,10 +378,10 @@ struct Session {
             mixer_trace.open(path, std::ios::binary | std::ios::out);
             if (!mixer_trace) throw std::runtime_error("cannot open mixer trace");
         }
-        if (const char* path = std::getenv("KESTREL_CONV_TRACE")) {
-            conv_trace.open(path, std::ios::binary | std::ios::out);
+        if (conv_path) {
+            conv_trace.open(*conv_path, std::ios::binary | std::ios::out);
             if (!conv_trace) throw std::runtime_error("cannot open convolve trace");
-            conv_probe = std::make_unique<Floats>(4 * channels);
+            conv_probe = std::make_unique<Floats>(probe_size);
         }
     }
 
@@ -1165,11 +1167,22 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     check(cudaGetDeviceProperties(&prop, 0));
     device::require_sm120(prop.major, prop.minor);
     kestrel::Checkpoint cp(argv[root]);
+    const auto& pattern = cp.layer_pattern();
+    if (size_t(last) >= pattern.size()) throw std::invalid_argument("stage exceeds layer pattern");
+    const auto end = pattern.begin() + last + 1;
+    const int slots = std::count(pattern.begin(), end, 'M');
+    const int kv_slots = std::max(1, int(std::count(pattern.begin(), end, '*')));
+    std::optional<std::string> conv_path;
+    if (const char* path = std::getenv("KESTREL_CONV_TRACE")) conv_path = path;
     std::optional<startup::Upload> upload;
     if (options.enabled) {
-        const size_t work = sizeof(float) * (3 * Session<T>::state_size + streams * width +
-            2 * width + channels + 2 * out + heads * (1 + steps) + 2 * capacity * head_dim);
-        upload = startup::configure(options, argv[root], cp, prop, lora, work);
+        // Startup options are limited to the single-row prefix path.
+        const kestrel::PrefixWorkspace work{
+            Session<T>::state_size, head_dim,
+            streams * width + 2 * width + std::max(channels, hidden) + 2 * out + heads * (1 + steps),
+            conv_path ? Session<T>::probe_size : 0};
+        upload = startup::configure(options, argv[root], cp, prop, lora,
+                                    work.required<T>(slots, kv_slots, capacity));
     }
     Weights weights{cp, {}, upload ? &*upload : nullptr};
     // Keep the original serial diagnostic outside the validated live depth range.
@@ -1180,8 +1193,6 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
     for (int i = 0; i < depth; ++i) layers.emplace_back(weights, i, attention_fp8, dense_fp8);
-    const auto& pattern = cp.layer_pattern();
-    if (size_t(last) >= pattern.size()) throw std::invalid_argument("stage exceeds layer pattern");
     std::vector<Stage<T>> tail;
     for (int i = 7; i <= last; ++i) {
         const bool paired = i < last && pattern[i + 1] == 'E';
@@ -1190,9 +1201,6 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     upload.reset();
     weights.upload = nullptr;
-    const auto end = pattern.begin() + last + 1;
-    const int slots = std::count(pattern.begin(), end, 'M');
-    const int kv_slots = std::count(pattern.begin(), end, '*');
     // The pinned params.json uses 1e-5 for text RMSNorm. Preserve legacy probes.
     std::ofstream step_trace;
     std::ostream* trace_out = greedy ? nullptr : &std::cout;
@@ -1203,8 +1211,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             trace_out = &step_trace;
         }
     }
-    Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, std::max(1, kv_slots),
-                 text_output ? 1e-5 : 1e-6, trace_out, max_rows);
+    Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, kv_slots,
+                 text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -1306,8 +1314,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     if (!cuts.empty()) {
         std::unique_ptr<Session<T>> peer;
         if (mode == "--image-pair")
-            peer = std::make_unique<Session<T>>(capacity, s.wide, slots, std::max(1, kv_slots),
-                                                s.eps, trace_out);
+            peer = std::make_unique<Session<T>>(capacity, s.wide, slots, kv_slots,
+                                                s.eps, trace_out, conv_path);
         image_chunks(cp, prompts, cuts, s, peer.get(), *readout, count, advance);
         return;
     }
