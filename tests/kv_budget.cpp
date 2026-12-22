@@ -74,24 +74,25 @@ int main() {
     constexpr auto ids = kDsaTopK * sizeof(std::uint32_t);
     constexpr auto selected = sizeof(device::SelectedKvScratch);
     static_assert(sizeof(device::SelectedKvScratch::rows) == ids);
-    constexpr auto peak_scratch = ids + selected + sizeof(int);
+    static_assert(device::selected_kv_scratch_bytes == ids + selected + sizeof(int));
     check(paged_budget(resident, 9, attention + sizeof(int)).workspace == 69'781'348,
           "short resident FP8 control");
 
     // One shared table and one selected-attention workspace for all eight
-    // layers. These are allocation budgets, excluding any future indexer.
+    // layers. Keep the selected-only control and budget the extra live
+    // scorer arrays independently. Neither case includes indexer projection.
     struct Case {
         std::size_t tokens;
-        std::uint64_t pages, table, required;
+        std::uint64_t pages, table, required, scored_scratch, scored_required;
     };
     constexpr Case cases[] = {
-        {  8 * 1024,    42'729'472,  2'048, 63'664'733'200},
-        { 32 * 1024,   170'917'888,  8'192, 63'792'927'760},
-        {128 * 1024,   683'671'552, 32'768, 64'305'706'000},
-        {256 * 1024, 1'367'343'104, 65'536, 64'989'410'320},
+        {  8 * 1024,    42'729'472,  2'048, 63'664'733'200,    67'672, 63'664'768'032},
+        { 32 * 1024,   170'917'888,  8'192, 63'792'927'760,   165'976, 63'793'060'896},
+        {128 * 1024,   683'671'552, 32'768, 64'305'706'000,   559'192, 64'306'232'352},
+        {256 * 1024, 1'367'343'104, 65'536, 64'989'410'320, 1'083'480, 64'990'460'960},
     };
-    for (const auto& [tokens, pages, table, required] : cases) {
-        const auto got = paged_budget(resident, tokens, peak_scratch);
+    for (const auto& [tokens, pages, table, required, scored_scratch, scored_required] : cases) {
+        const auto got = paged_budget(resident, tokens, device::selected_kv_scratch_bytes);
         check(totalPageBytes(tokens) == pages && pageTableBytes(tokens) == table,
               "long KV page pool and aligned table");
         check(got.required() == required, "selected attention peak with reserve");
@@ -100,7 +101,20 @@ int main() {
         catch (const std::runtime_error&) { rejected = true; }
         check(rejected, "selected attention capacity minus one rejected");
         got.check_resident_capacity(required);
+
+        const auto scratch_bytes = device::scored_kv_scratch_bytes(tokens);
+        check(scratch_bytes == scored_scratch, "four-head query, signed weights and visible scores");
+        const auto scored = paged_budget(resident, tokens, scratch_bytes);
+        check(scored.required() == scored_required, "scored attention peak with reserve");
+        rejected = false;
+        try { scored.check_resident_capacity(scored_required - 1); }
+        catch (const std::runtime_error&) { rejected = true; }
+        check(rejected, "scored attention capacity minus one rejected");
+        scored.check_resident_capacity(scored_required);
     }
+    for (auto n : {std::size_t{0}, kMaxTokens + 1, std::numeric_limits<std::size_t>::max()})
+        check(oor([&] { device::scored_kv_scratch_bytes(n); }), "invalid score length rejected");
+    check(device::scored_kv_scratch_bytes(1) == 34'908, "one visible score after rejection");
 
     DeviceBudget empty{0ULL, 0ULL, 0ULL, 0ULL};
     check(oor([&] { paged_budget(empty, 0, scratch); }), "zero capacity rejected");
