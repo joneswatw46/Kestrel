@@ -33,7 +33,19 @@ def worker():
     signal.alarm(10)
     case = os.environ['CHAT_FIXTURE']
     limit = int(os.environ['CHAT_LIMIT'])
-    if case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json'):
+
+    def lost_connection(token):
+        # The client holds this lock until it receives the first delta
+        # and closes the socket. The alarm bounds missing/buffered deltas.
+        with open(os.environ['CHAT_GATE'], 'rb') as gate:
+            fcntl.flock(gate, fcntl.LOCK_SH)
+        print(token, flush=True)
+        if input() != 'cancel' or sys.stdin.read():
+            raise ValueError('expected one cancel after lost connection')
+        print('cancelled', flush=True)
+        print('fixture disconnect cancelled', file=sys.stderr)
+
+    if case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json', 'tool-disconnect'):
         history = TOOL_HISTORY if case in ('followup', 'split-name') else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
@@ -52,6 +64,9 @@ def worker():
         elif case == 'bad-json':
             tokens = [9, 3010, 32, 1097, 2]
         for step, token in enumerate(tokens, 1):
+            if case == 'tool-disconnect' and step == 4:
+                # [TOOL_CALLS] read [ARGS] emitted the first call ID.
+                return lost_connection(token)
             print(token, flush=True)
             if input() != ('cancel' if step == len(tokens) else 'next'):
                 raise ValueError('wrong tool action')
@@ -65,16 +80,7 @@ def worker():
         print(1097, flush=True)
         if input() != 'next':
             raise ValueError('expected next after first text')
-        # The client holds this lock until it receives "a" and closes the
-        # socket. The alarm also bounds a missing or buffered first delta.
-        with open(os.environ['CHAT_GATE'], 'rb') as gate:
-            fcntl.flock(gate, fcntl.LOCK_SH)
-        print(1098, flush=True)
-        if input() != 'cancel' or sys.stdin.read():
-            raise ValueError('expected one cancel after lost connection')
-        print('cancelled', flush=True)
-        print('fixture disconnect cancelled', file=sys.stderr)
-        return
+        return lost_connection(1098)
     tokens = {'tool': [9], 'mixed': [1097, 9], 'tool-reset': [1097, 9], 'utf8': [1097, 1228],
               'retry': [1097, 1098, 2],
               'bytes': [1228, 1189, 1160, 1000, 2]}.get(
@@ -189,24 +195,25 @@ def replay(codec, root):
                     dict(index=0, message=dict(role='assistant', content=''.join(parts)), finish_reason=reason)]:
                 raise ValueError('invalid byte-token message')
     print('PASS resident-step complete UTF-8, NUL and EOS (8), incomplete byte rejection (4)')
-    tool_replay(command, root)
+    tool_body, tool_sse = tool_replay(command, root)
     if os.name == 'posix':
-        http_replay(command, root)
+        http_replay(command, root, tool_body, tool_sse)
 
 
-def http_replay(command, root):
-    def request(limit, stream):
-        body = json.dumps(dict(model='Nano', messages=[dict(role='user', content='aab')],
-                               stream=stream, max_tokens=limit)).encode()
+def http_replay(command, root, tool_body, tool_sse):
+    def request(limit, stream, body=None):
+        if body is None:
+            body = json.dumps(dict(model='Nano', messages=[dict(role='user', content='aab')],
+                                   stream=stream, max_tokens=limit)).encode()
         return (b'POST /v1/chat/completions HTTP/1.1\r\nHost: local\r\n'
                 b'Content-Type: application/json\r\nContent-Length: ' +
                 str(len(body)).encode() + b'\r\n\r\n' + body)
 
-    def exchange(case, limit, stream):
+    def exchange(case, limit, stream, body=None):
         client, server = socket.socketpair()
         with client, server:
             client.settimeout(5)
-            client.sendall(request(limit, stream))
+            client.sendall(request(limit, stream, body))
             fd = server.fileno()
             result = subprocess.run([*command, '--http-fd', str(fd)], pass_fds=(fd,),
                                     timeout=20, capture_output=True,
@@ -247,36 +254,40 @@ def http_replay(command, root):
                 raise AssertionError((case, data, result.stderr))
     print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (8)')
 
-    client, server = socket.socketpair()
-    with client, server, tempfile.NamedTemporaryFile() as gate:
-        fcntl.flock(gate, fcntl.LOCK_EX)
-        client.settimeout(5)
-        client.sendall(request(6, True))
-        fd = server.fileno()
-        env = dict(os.environ, CHAT_FIXTURE='disconnect', CHAT_ROOT=root,
-                   CHAT_LIMIT='6', CHAT_GATE=gate.name)
-        with subprocess.Popen([*command, '--http-fd', str(fd)], pass_fds=(fd,), env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-            server.close()
-            wire = bytearray()
-            try:
-                while wire.count(b'\n\n') < 2:
-                    chunk = client.recv(4096)
-                    if not chunk:
-                        raise AssertionError('EOF before first SSE text')
-                    wire.extend(chunk)
-            finally:
-                client.close()
-                fcntl.flock(gate, fcntl.LOCK_UN)
-            out, err = proc.communicate(timeout=20)
-        # The launcher only checks delivery after one reset and worker exit 0.
-        if (proc.returncode != 1 or out or b'fixture disconnect cancelled' not in err or
-                b'chat write' not in err or
-                not err.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
-            raise AssertionError((proc.returncode, out, err))
-    head, sep, prefix = bytes(wire).partition(b'\r\n\r\n')
-    if not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or b'text/event-stream' not in head:
-        raise AssertionError(head)
+    def disconnect(case, limit, tool_body=None):
+        client, server = socket.socketpair()
+        with client, server, tempfile.NamedTemporaryFile() as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            client.settimeout(5)
+            client.sendall(request(limit, True, tool_body))
+            fd = server.fileno()
+            env = dict(os.environ, CHAT_FIXTURE=case, CHAT_ROOT=root,
+                       CHAT_LIMIT=str(limit), CHAT_GATE=gate.name)
+            with subprocess.Popen([*command, '--http-fd', str(fd)], pass_fds=(fd,), env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                server.close()
+                wire = bytearray()
+                try:
+                    while wire.count(b'\n\n') < 2:
+                        chunk = client.recv(4096)
+                        if not chunk:
+                            raise AssertionError('EOF before first SSE delta')
+                        wire.extend(chunk)
+                finally:
+                    client.close()
+                    fcntl.flock(gate, fcntl.LOCK_UN)
+                out, err = proc.communicate(timeout=20)
+            # The launcher only checks delivery after one reset and worker exit 0.
+            if (proc.returncode != 1 or out or b'fixture disconnect cancelled' not in err or
+                    b'chat write' not in err or
+                    not err.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
+                raise AssertionError((proc.returncode, out, err))
+        head, sep, prefix = bytes(wire).partition(b'\r\n\r\n')
+        if not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or b'text/event-stream' not in head:
+            raise AssertionError(head)
+        return prefix
+
+    prefix = disconnect('disconnect', 6)
     result, data = exchange('retry', 6, True)
     result.check_returncode()
     frames = data.split(b'\n\n')
@@ -289,6 +300,12 @@ def http_replay(command, root):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated SSE text disconnect, confirmed cancellation and clean retry')
+    prefix = disconnect('tool-disconnect', 20, tool_body)
+    result, data = exchange('calls', 20, True, tool_body)
+    result.check_returncode()
+    if data != tool_sse or prefix != b'\n\n'.join(tool_sse.split(b'\n\n')[:2]) + b'\n\n':
+        raise AssertionError((prefix, data))
+    print('PASS isolated SSE tool disconnect, confirmed cancellation and exact two-call retry')
 
 
 def tool_replay(command, root):
@@ -317,7 +334,8 @@ def tool_replay(command, root):
         raise ValueError('wrong generated calls')
     result = run('calls', [first], True)
     result.check_returncode()
-    frames = result.stdout.split(b'\n\n')
+    tool_sse = result.stdout
+    frames = tool_sse.split(b'\n\n')
     if frames[-2:] != [b'data: [DONE]', b'']:
         raise ValueError('tool completion missing')
     events = [json.loads(frame.removeprefix(b'data: '))['choices'][0] for frame in frames[:-2]]
@@ -357,6 +375,8 @@ def tool_replay(command, root):
             if not result.returncode or result.stdout:
                 raise ValueError('invalid tool generation accepted')
     print('PASS two same-name calls, JSON/SSE, reverse results and follow-up (3), rejection (4)')
+    body = dict(model='Nano', messages=[first], tools=[tool], stream=True, max_tokens=20)
+    return json.dumps(body).encode(), tool_sse
 
 
 if __name__ == '__main__':
