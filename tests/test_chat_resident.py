@@ -16,7 +16,8 @@ def worker():
     ids = '1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4'
     if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *ids.split()]:
         raise ValueError('wrong resident arguments')
-    tokens = {'tool': [9], 'mixed': [1097, 9], 'tool-reset': [1097, 9], 'utf8': [1097, 1228]}.get(
+    tokens = {'tool': [9], 'mixed': [1097, 9], 'tool-reset': [1097, 9], 'utf8': [1097, 1228],
+              'bytes': [1228, 1189, 1160, 1000, 2]}.get(
         case, [34, 1073, 35, 1097, 2])
     for step, token in enumerate(tokens[:limit], 1):
         print(token, flush=True)
@@ -101,6 +102,33 @@ def replay(codec, root):
         for limit, case in ((2, 'utf8'), (2, 'tool'), (2, 'mixed'), (3, 'mixed'), (3, 'tool-reset')):
             reject(limit, stream, case)
     print('PASS split UTF-8, tool rejection and failed drain without partial JSON/SSE (10)')
+    # Three byte tokens for 你, one NUL and an EOS. A limit inside
+    # the code point must not publish the buffered role or any text.
+    for stream in (False, True):
+        for limit in (1, 2):
+            reject(limit, stream, 'bytes')
+        for limit in (3, 4, 5, 6):
+            result = run(limit, stream, 'bytes')
+            result.check_returncode()
+            parts = ['你'] if limit == 3 else ['你', '\0']
+            reason = 'length' if limit < 5 else 'stop'
+            if stream:
+                frames = result.stdout.split(b'\n\n')
+                if frames[-2:] != [b'data: [DONE]', b'']:
+                    raise ValueError('incomplete byte-token response')
+                events = [({'role': 'assistant'}, None)]
+                events.extend(({'content': text}, None) for text in parts)
+                events.append(({}, reason))
+                if len(frames) != len(events) + 2:
+                    raise ValueError('unexpected byte-token frame count')
+                for frame, (delta, stop) in zip(frames, events):
+                    if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
+                            dict(index=0, delta=delta, finish_reason=stop)]:
+                        raise ValueError('invalid byte-token frame')
+            elif json.loads(result.stdout)['choices'] != [
+                    dict(index=0, message=dict(role='assistant', content=''.join(parts)), finish_reason=reason)]:
+                raise ValueError('invalid byte-token message')
+    print('PASS resident-step complete UTF-8, NUL and EOS (8), incomplete byte rejection (4)')
 
 
 if __name__ == '__main__':
