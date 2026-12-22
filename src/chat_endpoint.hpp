@@ -161,8 +161,20 @@ struct ChatEndpoint {
         const auto request = parse_chat_request(body, output_limit);
         if (request.model != model || id.empty() || created < 0)
             throw std::invalid_argument("invalid chat metadata");
-        const auto prompt = encode(request);
-        if (prompt.empty() || prompt.size() > context - request.max_tokens)
+        const auto prompt = [&] {
+            try { return encode(request); }
+            catch (const std::length_error& limit) {
+                // The PNG decoder checks aggregate budgets before admission.
+                throw std::invalid_argument(limit.what());
+            }
+        }();
+        // Image generation needs the original pixel and position mappings,
+        // but context admission counts only the expanded sequence.
+        const auto positions = [&] {
+            if constexpr (requires { prompt.tokens.size(); }) return prompt.tokens.size();
+            else return prompt.size();
+        }();
+        if (!positions || positions > context - request.max_tokens)
             throw std::invalid_argument("chat context exceeded");
         // A successful open returns a short-write-aware body sink. The
         // generator pushes complete UTF-8 events and reports length stops.
