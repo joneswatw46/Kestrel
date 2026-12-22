@@ -214,9 +214,13 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     index_by_id, id_by_index = tool_bindings.index_by_id, tool_bindings.id_by_index
     reason = choices[0].get('finish_reason')
     for field in ('delta', 'message'):
-        part = choices[0].get(field)
-        if not isinstance(part, dict):
+        # A finish-only choice may omit the payload. Never discard text
+        # carried in the wrong envelope or mistake null for an omission.
+        if field not in choices[0]:
             continue
+        part = choices[0][field]
+        if streaming != (field == 'delta') or not isinstance(part, dict):
+            raise ValueError('invalid chat choice framing')
         # The assistant prefix can arrive before the first tool delta.
         # Validate it even if no ID has been assigned yet.
         if part.get('role', 'assistant') != 'assistant':
@@ -230,8 +234,6 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                 raise ValueError('unexpected text after tool calls')
         if 'tool_calls' not in part:
             continue
-        if streaming != (field == 'delta'):
-            raise ValueError('wrong tool call framing')
         calls = part['tool_calls']
         if not isinstance(calls, list):
             raise ValueError('expected a list of tool calls')
