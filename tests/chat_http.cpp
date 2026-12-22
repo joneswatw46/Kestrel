@@ -183,6 +183,23 @@ void replay(bool stream) {
                             request(stream, "hOsT: another\r\n"),
                             request(stream, "", endpoint.body_limit + 1), no_host})
         reject(bad);
+    // Host must be a single URI host with an optional decimal port.
+    // Preserve brackets and percent-encoded bytes without resolving names.
+    auto with_host = [&](std::string_view value) {
+        auto input = wire;
+        input.replace(input.find(host), host.size(), "hOsT:\t" + std::string(value) + " \t\r\n");
+        return input;
+    };
+    for (auto value : {":80", "local:abc", "local:+42", "local:10:99", "local%2", "local%XX",
+                       "lo\\cal", "[]", "::1", "[::1", "[::1]x", "[::1]:bad", "[not-IP]",
+                       "[v.abc]", "[v1.]", "[v1.x%20]"})
+        reject(with_host(value));
+    for (auto value : {"local:", "127.0.0.1:8080", "n%61no.example", "[::1]", "[::1]:443",
+                       "[::ffff:192.0.2.1]:80", "[vA.chat:01]:8080"}) {
+        Pair pair;
+        pair.send_request(with_host(value));
+        check(chat_http::read_body(pair.fd[0], endpoint.body_limit) == wire.substr(wire.find("\r\n\r\n") + 4));
+    }
     // A complete JSON payload must not make a partial numeric parse valid.
     constexpr std::string_view length = "Content-Length: ";
     const auto start = wire.find(length) + length.size();

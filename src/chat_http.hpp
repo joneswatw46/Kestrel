@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chat_endpoint.hpp"
+#include <arpa/inet.h>
 #include <array>
 #include <cerrno>
 #include <sys/socket.h>
@@ -19,6 +20,46 @@ inline std::size_t write_some(int fd, std::string_view bytes) {
 
 inline void write_all(int fd, std::string_view bytes) {
     while (!bytes.empty()) bytes.remove_prefix(write_some(fd, bytes));
+}
+
+// Host is a URI host and optional port, never userinfo or a path. Only
+// validate the wire syntax here. No DNS lookup or percent decoding.
+inline bool valid_host(std::string_view value) {
+    constexpr std::string_view hex = "0123456789abcdefABCDEF";
+    constexpr std::string_view name_chars =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!$&'()*+,;=";
+    if (value.empty()) return false;
+    if (value.front() == '[') {
+        const auto end = value.find(']');
+        if (end == value.npos || end <= 1) return false;
+        auto literal = value.substr(1, end - 1);
+        if (literal.front() == 'v' || literal.front() == 'V') {
+            // IPvFuture: "v" 1*HEXDIG "." 1*(unreserved / sub-delims / ":").
+            const auto dot = literal.find('.');
+            if (dot == literal.npos || dot <= 1 || dot + 1 == literal.size() ||
+                literal.substr(1, dot - 1).find_first_not_of(hex) != literal.npos) return false;
+            for (char c : literal.substr(dot + 1))
+                if (c != ':' && name_chars.find(c) == name_chars.npos) return false;
+        } else {
+            in6_addr addr{};
+            if (::inet_pton(AF_INET6, std::string(literal).c_str(), &addr) != 1) return false;
+        }
+        value.remove_prefix(end + 1);
+    } else {
+        if (value.front() == ':') return false;
+        while (!value.empty() && value.front() != ':') {
+            if (value.front() == '%') {
+                if (value.size() < 3 || hex.find(value[1]) == hex.npos ||
+                    hex.find(value[2]) == hex.npos) return false;
+                value.remove_prefix(3);
+            } else {
+                if (name_chars.find(value.front()) == name_chars.npos) return false;
+                value.remove_prefix(1);
+            }
+        }
+    }
+    return value.empty() || (value.front() == ':' &&
+                             value.substr(1).find_first_not_of("0123456789") == value.npos);
 }
 
 inline std::string read_body(int fd, std::size_t limit) {
@@ -70,8 +111,7 @@ inline std::string read_body(int fd, std::size_t limit) {
         while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
         while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
         if (key == "host") {
-            // Host carries the authority only. OWS around it was trimmed above.
-            if (host || value.empty() || value.find_first_of(" \t/@?#") != value.npos)
+            if (host || !valid_host(value))
                 throw std::invalid_argument("bad host");
             host = true;
         } else if (key == "content-length") {
