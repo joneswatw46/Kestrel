@@ -389,9 +389,83 @@ void interrupted_arguments(bool stream) {
     check(drains == 2);
 }
 
+void repeated_tool_id(bool stream) {
+    int drains = 0;
+    int cancels = 0;
+    std::string out;
+
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (cancel) ++cancels;
+        return true;
+    });
+
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+
+    std::string expected;
+
+    out.clear();
+    kestrel::ChatResponse r1("req-1", "Nano-A", 101, stream);
+    slot.start(sink, "req-1", "Nano-A", 101, stream);
+    expected += r1.start();
+    slot.tool("shared", "read");
+    expected += r1.tool("shared", "read");
+    slot.tool("aux", "stat");
+    expected += r1.tool("aux", "stat");
+    slot.arguments(0, "{\"shared\":\"one\"}");
+    expected += r1.arguments(0, "{\"shared\":\"one\"}");
+    slot.arguments(1, "{\"aux\":2}");
+    expected += r1.arguments(1, "{\"aux\":2}");
+    slot.finish();
+    expected += r1.finish();
+    check(out == expected);
+    check(drains == 1 && cancels == 0);
+
+    out.clear();
+    expected.clear();
+    kestrel::ChatResponse r2("req-2", "Nano-B", 202, stream);
+    slot.start(sink, "req-2", "Nano-B", 202, stream);
+    expected += r2.start();
+    slot.tool("aux", "touch");
+    expected += r2.tool("aux", "touch");
+    slot.tool("shared", "write");
+    expected += r2.tool("shared", "write");
+    slot.arguments(0, "{\"aux\":true}");
+    expected += r2.arguments(0, "{\"aux\":true}");
+    slot.arguments(1, "{\"shared\":\"二\",\"n\":3}");
+    expected += r2.arguments(1, "{\"shared\":\"二\",\"n\":3}");
+    slot.finish();
+    expected += r2.finish();
+    check(out == expected);
+    check(drains == 2 && cancels == 0);
+
+    out.clear();
+    expected.clear();
+    kestrel::ChatResponse r3("req-3", "Nano-C", 303, stream);
+    slot.start(sink, "req-3", "Nano-C", 303, stream);
+    expected += r3.start();
+    slot.tool("shared", "exec");
+    expected += r3.tool("shared", "exec");
+    slot.tool("aux", "close");
+    expected += r3.tool("aux", "close");
+    slot.arguments(0, "{\"shared\":[4,5]}");
+    expected += r3.arguments(0, "{\"shared\":[4,5]}");
+    slot.arguments(1, "{\"aux\":null}");
+    expected += r3.arguments(1, "{\"aux\":null}");
+    slot.finish();
+    expected += r3.finish();
+    check(out == expected);
+    check(drains == 3 && cancels == 0);
+}
+
 } // namespace
 
 int main() {
+    repeated_tool_id(false);
+    repeated_tool_id(true);
     interrupted_arguments(false);
     interrupted_arguments(true);
     failed_argument_drain(false);
