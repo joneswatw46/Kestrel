@@ -1,4 +1,5 @@
 #include "tp1.hpp"
+#include "fp8_scales.hpp"
 
 #include <array>
 #include <stdexcept>
@@ -20,6 +21,21 @@ void rejects(F run) {
 } // namespace
 
 int main() {
+    {
+        std::array<std::uint8_t, 12> good{};
+        const float vals[] = {1.0f, 0.5f, 0.25f};
+        std::memcpy(good.data(), vals, sizeof(vals));
+        check(bench::valid_fp8_scales(good));
+        std::array<std::uint8_t, 4> bad{};
+        for (float v : {0.0f, -1.0f, 3.0f,
+                        std::numeric_limits<float>::quiet_NaN(),
+                        std::numeric_limits<float>::infinity()}) {
+            std::memcpy(bad.data(), &v, sizeof(v));
+            check(!bench::valid_fp8_scales(bad));
+        }
+        check(!bench::valid_fp8_scales(std::span<const std::uint8_t>(good).first(3)));
+        check(!bench::valid_fp8_scales(std::span<const std::uint8_t>{}));
+    }
     kestrel::Tp1 single;
     rejects<std::invalid_argument>([] { kestrel::Tp1{1, 1}; });
     rejects<std::invalid_argument>([] { kestrel::Tp1{-1, 1}; });
