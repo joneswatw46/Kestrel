@@ -1096,6 +1096,53 @@ def test_device_files(root):
     print('PASS synthetic device_files formats=2 rows=2050 valid=8 bad_ranks=8 swapped_pairs=8')
 
 
+def test_permuted_heads(root):
+    # The captured Q contains four 128-wide projections, then four weights.
+    # A coordinated swap leaves every score and rank intact, even at cutoff.
+    # It must still fail the independent bitwise projection check.
+    keys = np.zeros((2049, 128), dtype='<f4')
+    keys[:, 0] = 1
+    for row, col in ((511, 66), (512, 127), (2047, 33), (2048, 66)):
+        keys[row, 0] = 0
+        keys[row, col] = 1
+    q = np.eye(128, dtype='<f4')[[0, 33, 66, 127]]
+    weights = np.array([1, -1, 2, 4], dtype='<f4')
+    expected = np.ones(len(keys))
+    expected[[511, 512, 2047, 2048]] = [2, 4, -1, 2]
+    expected /= math.sqrt(512)
+    ranking = [512, 511, 2048, *range(511), *range(513, 2047)]
+    key_path, query_path = root/'head_keys', root/'head_queries'
+    keys.tofile(key_path)
+    capture = np.zeros((len(keys), 516), dtype='<f4')
+
+    def project(block):
+        heads = np.zeros((len(block), 4, 128), dtype='<f4')
+        coeff = np.zeros((len(block), 4), dtype='<f4')
+        last = block[:, 0] == len(keys) - 1
+        heads[last], coeff[last] = q, weights
+        return heads, coeff
+
+    rows = np.arange(len(keys))[:, None]
+    for i, j in ((0, 1), (1, 2), (2, 3), (0, 0)):
+        perm = np.arange(4)
+        perm[[i, j]] = perm[[j, i]]
+        capture[-1, :512] = q[perm].ravel()
+        capture[-1, 512:] = weights[perm]
+        capture.tofile(query_path)
+        with redirect_stdout(io.StringIO()):
+            values, order = rank_prefix(capture[-1, :512].reshape(4, 128), capture[-1, 512:],
+                                        keys, lambda block: block, device_keys=key_path)
+            for scores_by_position, ranked in zip(values, order):
+                np.testing.assert_array_equal(scores_by_position, expected)
+                np.testing.assert_array_equal(ranked, ranking)
+            if i == j:
+                check_device_queries(query_path, rows, project, device_keys=key_path)
+            else:
+                with np.testing.assert_raises_regex(ValueError, 'device query bit mismatch'):
+                    check_device_queries(query_path, rows, project, device_keys=key_path)
+    print('PASS synthetic permuted_heads rows=2049 formats=2 rejected=3 restored=1')
+
+
 def test_mixed_device_files(root):
     # Both captures are internally valid. Only the page scale breaks the
     # final tie, so the two files differ even at the 2048th selected ID.
@@ -1624,6 +1671,7 @@ if __name__ == '__main__':
             test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
             test_device_files(Path(tmp))
+            test_permuted_heads(Path(tmp))
             test_mixed_device_files(Path(tmp))
     if not args.self_test:
         root = args.checkpoint or args.sample
