@@ -219,8 +219,8 @@ def check_device_queries(path, rows, project, *, device_keys=None):
         require(q.shape == (len(block), 4, 128) and weights.shape == (len(block), 4),
                 'invalid query projection layout')
         expected = np.empty(actual.shape, dtype='<f4')
-        expected[:, :512] = q.reshape(len(block), 512)
-        expected[:, 512:] = weights
+        expected[:, :512] = finite_fp32(q, 'query projection').reshape(len(block), 512)
+        expected[:, 512:] = finite_fp32(weights, 'head weight')
         check_finite_tile(actual, start, 'query', report, expected)
         update_capture(report, actual, expected, start)
     report['sha256'] = hashlib.sha256(data).hexdigest()
@@ -902,6 +902,27 @@ def test_device_queries(root):
         with np.testing.assert_raises_regex(ValueError, 'invalid query projection layout'):
             check_device_queries(path, rows, wrong_shape)
     print('PASS synthetic query_projection_layout rejected=4')
+
+    # A finite FP64 head weight can exceed the range of the captured
+    # FP32 row. Do not turn this into an unrelated capture mismatch.
+    path.write_bytes(raw)
+    for label in ('query projection', 'head weight'):
+        for sign in (-1., 1.):
+            def overflow(block):
+                q, weights = project(block)
+                q = q.astype(np.float64)
+                if len(block) == 1:
+                    target = q if label == 'query projection' else weights
+                    target.flat[-1] = sign * 2.**128
+                return q, weights
+
+            with redirect_stdout(io.StringIO()) as log:
+                with np.testing.assert_raises_regex(ValueError, f'nonfinite FP32 {label}'):
+                    check_device_queries(path, rows, overflow)
+            require(not log.getvalue(), 'published invalid reference query')
+    with redirect_stdout(io.StringIO()):
+        check_device_queries(path, rows, project)
+    print('PASS synthetic query_capture_overflow rejected=4 retry=1')
 
 
 
