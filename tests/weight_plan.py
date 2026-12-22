@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import fixture
 import official
-from budget_fixture import (duplicate_fields, impossible_trials, inconsistent_budgets, invalid_gpu_rows,
+from budget_fixture import (duplicate_fields, excess_cache_writes, impossible_trials, inconsistent_budgets, invalid_gpu_rows,
                             invalid_memory_fields, invalid_memory_readings, invalid_preloads,
                             inactive_phase_trials, inverted_timings, scale_recovery_cases)
 
@@ -389,6 +389,21 @@ class HistoricalRecipe(unittest.TestCase):
                     subprocess, "check_output", return_value=ready+"\n"+check):
                 result = w.preload("binary", "root", "cache", "C")
                 self.assertEqual(result["ready"], {k: fields[k] for k in keys})
+
+    def test_excess_cache_writes(self):
+        with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
+            row = next(r for r in csv.DictReader(source) if r["mode"] == "C" and r["stage"] == "cold")
+        keys = list(row)[4:-2]
+        check = f"exact_values={w.EXACT} verified_bytes={w.TOTAL}"
+        trials = list(excess_cache_writes(scale_recovery_cases(w.TOTAL)))
+        self.assertEqual(len(trials), 8)
+        for trial in trials:
+            fields = {**row, **trial}
+            ready = " ".join(f"{k}={fields[k]}" for k in keys)
+            with self.subTest(trial=trial), patch.object(
+                    subprocess, "check_output", return_value=ready+"\n"+check), self.assertRaisesRegex(
+                    ValueError, "cache traffic"):
+                w.preload("binary", "root", "cache", "C")
 
     def test_inactive_phases(self):
         with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
