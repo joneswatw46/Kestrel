@@ -1517,14 +1517,33 @@ def test_long_device_order():
         scores = np.zeros(limit - 1, dtype='<f4')
         scores[:2047] = 2
         scores[boundary-1:boundary+1] = 1
+        scores[-1] = 1
         reference = scores.astype(np.float64)
         order = np.array([*range(2047), boundary - 1], dtype='<u4')
         check_device_scores(scores.tobytes(), order.tobytes(), reference)
-        order[-1] = boundary
+        wrong = order.copy()
+        wrong[-1] = boundary
         error = f'order mismatch rank=2047 captured={boundary} expected={boundary - 1}'
         with np.testing.assert_raises_regex(ValueError, error):
-            check_device_scores(scores.tobytes(), order.tobytes(), reference)
+            check_device_scores(scores.tobytes(), wrong.tobytes(), reference)
+
+        # A single FP32 step on the last committed row moves only the
+        # last seat. A matching but stale score/rank pair must also fail.
+        tail = len(scores) - 1
+        promoted = scores.copy()
+        promoted[tail] = np.nextafter(np.float32(1), np.float32(2))
+        updated = order.copy()
+        updated[-1] = tail
+        for current, rank, stale, old in ((promoted, updated, scores, order),
+                                           (scores, order, promoted, updated)):
+            reference = current.astype(np.float64)
+            check_device_scores(current.tobytes(), rank.tobytes(), reference)
+            with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=2047 '):
+                check_device_scores(current.tobytes(), old.tobytes(), reference)
+            with np.testing.assert_raises_regex(ValueError, f'device score mismatch position={tail} '):
+                check_device_scores(stale.tobytes(), old.tobytes(), reference)
     print('PASS synthetic final_page_tie reserved_prefixes=4 rejected=4')
+    print('PASS synthetic tail_score_step stale_rank=8 stale_pair=8 fresh=8')
 
 
 def test_mapped_alias(root):
