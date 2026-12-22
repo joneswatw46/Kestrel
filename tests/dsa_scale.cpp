@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -101,10 +102,31 @@ void capture_test() {
     std::swap(scale[96], scale[97]);
     reject(keys, scales.substr(0, scales.size() / 2) + bytes(scale), "2");
 }
+
+void query_overflow_retry() {
+    for (std::size_t last = 127; last < 512; last += 128) {
+        bench::IndexQuery q{};
+        q[0] = 1.0625f;
+        q[1] = -0.f;
+        q[last] = std::numeric_limits<float>::max();
+        q[515] = -1.0625f;
+        const auto raw = q;
+        try {
+            bench::round_index_query(q);
+            throw std::logic_error("accepted overflowing FP8 query");
+        } catch (const std::runtime_error&) {
+            check(std::memcmp(raw.data(), q.data(), q.size() * sizeof(float)) == 0);
+        }
+        q[last] = 0;
+        bench::round_index_query(q);
+        check(q[0] == 1.f && std::signbit(q[1]) && q[515] == raw[515]);
+    }
+}
 } // namespace
 
 int main() {
     capture_test();
+    query_overflow_retry();
     std::vector<std::uint8_t> storage(totalPageBytes(length));
     auto page = [&](std::size_t i) {
         return std::span(storage).subspan(i * kPageBytes, kPageBytes);
