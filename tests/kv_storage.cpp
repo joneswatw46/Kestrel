@@ -20,10 +20,11 @@ void rejects(F operation) {
     throw std::runtime_error("invalid KV allocation accepted");
 }
 
-enum class Fault { none, allocate, upload, query_after, lost_byte, unaligned };
+enum class Fault { none, allocate, upload, partial_upload, query_after, lost_byte, unaligned };
 
 struct State {
     std::size_t free, live = 0, attempts = 0, releases = 0;
+    std::size_t uploaded = 0;
     Fault fault = Fault::none;
 };
 
@@ -66,7 +67,13 @@ struct Host {
 
     void upload(std::uint8_t* destination, std::span<const std::uint32_t> table) const {
         if (state.fault == Fault::upload) throw std::runtime_error("upload failed");
+        if (state.fault == Fault::partial_upload) {
+            std::memcpy(destination, table.data(), table.size_bytes() / 2);
+            state.uploaded += table.size_bytes() / 2;
+            throw std::runtime_error("interrupted page table upload");
+        }
         std::memcpy(destination, table.data(), table.size_bytes());
+        state.uploaded += table.size_bytes();
     }
 };
 
@@ -89,12 +96,15 @@ void exercise(std::size_t capacity, Fault fault) {
     else rejects<std::runtime_error>(create);
     check(state.attempts == 1 && !state.live && state.free == needed);
     check(state.releases == (fault == Fault::allocate ? 0u : 1u));
+    if (fault == Fault::partial_upload) check(state.uploaded == count * 2);
 
     const auto before = state.releases;
+    const auto uploaded = state.uploaded;
     state.fault = Fault::none;
     {
         auto pool = create();
         check(pool.allocation_bytes() == bytes && state.live == bytes);
+        check(state.uploaded == uploaded + count * 4);
         check(state.free == pending.required());
         check(pool.pages().size() == count * 83456 && pool.table().size() == count);
         check(reinterpret_cast<std::uintptr_t>(pool.table().data()) % 256 == 0);
@@ -119,12 +129,18 @@ int main() {
     rejects<std::out_of_range>([&] { Storage(262145, pending, Host{state}); });
     rejects<std::overflow_error>([&] { Storage(1, {state.free, 0, 0, 0}, Host{state}); });
     check(!state.attempts);
-    // Verify full-capacity preflight without allocating a 1.27 GiB host buffer.
+    // Independently pin the maximum capacity and aligned table size.
     state.free = pending.required() + 16384u * 83456u + 65536u - 1;
     rejects<std::runtime_error>([&] { Storage(262144, pending, Host{state}); });
     check(!state.attempts);
     for (auto capacity : {1, 16, 17, 1024, 1025, 2049})
         for (auto fault : {Fault::allocate, Fault::upload, Fault::query_after,
                            Fault::lost_byte, Fault::unaligned})
+            exercise(capacity, fault);
+    // Reserve the real address range but touch only the table, never the
+    // 1.27 GiB payload. Interrupt a table upload or lose a byte of reserve
+    // after allocation, then retry each case at the exact budget.
+    for (auto capacity : {8192, 32768, 131072, 262144})
+        for (auto fault : {Fault::partial_upload, Fault::lost_byte})
             exercise(capacity, fault);
 }
