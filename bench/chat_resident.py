@@ -164,16 +164,23 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             if type(owner) is not int or owner < 0:
                 raise ValueError('invalid tool call index')
             if field == 'delta' and 'id' not in call:
+                # Arguments can precede their ID or resume after it.
+                id_by_index.setdefault(owner, None)
                 continue
             call_id = call.get('id')
             if not isinstance(call_id, str) or not call_id:
                 raise ValueError('invalid tool call ID')
             if (index_by_id.setdefault(call_id, owner) != owner or
-                    id_by_index.setdefault(owner, call_id) != call_id):
+                    id_by_index.get(owner) not in (None, call_id)):
                 raise ValueError('conflicting tool call ID')
+            id_by_index[owner] = call_id
     reason = choices[0].get('finish_reason')
     if reason is not None and (not isinstance(reason, str) or not reason):
         raise ValueError('invalid finish reason')
+    # Preserve argument-only streams. Once IDs are used, every completed
+    # call needs one for the next turn's reverse-order result lookup.
+    if reason == 'tool_calls' and index_by_id and None in id_by_index.values():
+        raise ValueError('missing tool call ID')
     return reason is not None
 
 
