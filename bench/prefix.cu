@@ -1244,8 +1244,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             options.reserve_mib * 1048576ULL);
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
-        if (free_bytes < budget.required())
-            throw std::runtime_error("insufficient VRAM for resident layout");
+        budget.check_resident_capacity(free_bytes);
         resident_device.emplace(cp, *layout);
     }
     Weights weights{cp, {}, upload ? &*upload : nullptr,
@@ -1294,8 +1293,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         check(cudaDeviceSynchronize());
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
-        if (free_bytes < budget.reserve)
-            throw std::runtime_error("insufficient VRAM to preserve resident reservation");
+        budget.check_resident_reserve(free_bytes);
         const double load_ms =
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - resident_start).count();
