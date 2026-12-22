@@ -1151,6 +1151,11 @@ def check_request_tools(buffered, streamed, request, history):
             if (valid(text + native_end, body) or valid(text + role + native_end, body) or
                     not valid(role + text + native_end, body) or not valid(text + end, body)):
                 raise AssertionError('late completion header lost track of the initial assistant role')
+            # A cancelled response can have the same headers as its retry.
+            # Never prepend old text to the retry's complete tool calls.
+            if (valid(role + text + reply, body) or valid(role + text + role + native_end, body)
+                    or not valid(reply, body) or not valid(role + text + reply, dict(stream=True))):
+                raise AssertionError('joined two assistant turns across a retry')
             partial = b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]}}]}\n\n'
             for call in (dict(index=0), dict(index=0, function={}),
                          dict(index=0, type='function', function=dict(arguments=''))):
