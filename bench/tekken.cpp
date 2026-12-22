@@ -114,6 +114,8 @@ public:
         }
     }
 
+    string_view piece(unsigned rank) const { return pieces.at(rank); }
+
     void append(string_view text, std::vector<int>& ids) const {
         std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)> match(
             pcre2_match_data_create_from_pattern(pattern.get(), nullptr), pcre2_match_data_free);
@@ -151,16 +153,44 @@ kestrel::ImageLayout checked_layout(const DecodedImage& image) {
 }
 } // namespace
 
-std::function<std::vector<int>(const kestrel::ChatRequest&)>
-make_chat_encoder(const fs::path& root) {
+std::function<bool(unsigned)> ChatCodec::decoder(kestrel::ChatDelivery& slot) const {
+    // Tekken v15 can start a reply with [THINK] ... [/THINK]. As in
+    // tests/vision_answer.py, only the visible body belongs to the user.
+    enum class Phase { start, thinking, body, text, done };
+    return [&slot, lookup = piece, phase = Phase::start](unsigned id) mutable {
+        if (phase == Phase::done) throw std::logic_error("token after EOS");
+        if (id == 34 && phase == Phase::start) {
+            phase = Phase::thinking;
+        } else if (id == 35 && phase == Phase::thinking) {
+            phase = Phase::body;
+        } else if (id == image_eos && phase == Phase::text) {
+            phase = Phase::done;
+            return true;
+        } else if (id < first_id || id >= vocabulary) {
+            throw std::invalid_argument("unexpected Tekken chat token");
+        } else if (phase != Phase::thinking) {
+            slot.token_bytes(lookup(id - first_id));
+            phase = Phase::text;
+        }
+        return false;
+    };
+}
+
+ChatCodec make_chat_codec(const fs::path& root) {
     auto encoder = std::make_shared<const Tekken>(root / "tekken.json");
-    return [encoder, prefix = prefix_tokens(*encoder, true)](const kestrel::ChatRequest& request) {
+    auto encode = [encoder, prefix = prefix_tokens(*encoder, true)](const kestrel::ChatRequest& request) {
         const auto text = single_user_content(request);
         auto ids = prefix;
         encoder->append(text, ids);  // JSON strings may contain embedded NULs.
         ids.push_back(4);
         return ids;
     };
+    return {std::move(encode), [encoder](unsigned rank) { return encoder->piece(rank); }};
+}
+
+std::function<std::vector<int>(const kestrel::ChatRequest&)>
+make_chat_encoder(const fs::path& root) {
+    return make_chat_codec(root).encode;
 }
 
 std::vector<std::vector<int>> encode_prompts(const fs::path& root, std::span<char*> prompts, bool chat) {
