@@ -158,11 +158,29 @@ void generation_reuse() {
     KvSlot slot(2);
     constexpr std::size_t layer = kLayers - 1;
     const auto old = slot.reset({1, 2, 3, 4}, pool);
-    auto write = [](auto, auto, auto) { return true; };
+    float value = 448;
+    auto write = [&](auto l, auto token, Placement p) {
+        KvRow row;
+        row.k[l] = value;
+        row.v[l] = -value;
+        row.dsa[l] = value / 2;
+        store_row(pool->page(p.page), p.page, l, token, 2, row);
+        return true;
+    };
+    auto verify = [](device::CommittedKv view, std::size_t token, float expected) {
+        for (std::size_t l = 0; l < kLayers; ++l) {
+            const auto row = load_row(view.pages, 0, l, token, view.length);
+            check(row.k[l] == expected && row.v[l] == -expected && row.dsa[l] == expected / 2);
+        }
+    };
     check(slot.append(old, 0, 1, 37, write));
+    // Leave a mix of stale and unpublished rows in the same physical page.
+    check(!slot.append(old, 1, 1, 38, [&](auto l, auto t, auto p) {
+        return write(l, t, p) && l != 3;
+    }));
     struct PollError {};
     bool fail = true;
-    device::submit_kv_read(slot, old, pool, [](auto) {}, [&] {
+    device::submit_kv_read(slot, old, pool, [&](auto view) { verify(view, 0, 448); }, [&] {
         if (fail) throw PollError{};
         return true;
     }, layer);
@@ -176,9 +194,15 @@ void generation_reuse() {
     // A delayed completion must not poll the new generation's stream.
     const auto next = slot.reset(old.identity, pool);
     check(next.generation == old.generation + 1 && slot.read(next).delta() == 0);
+    value = 224;
     check(slot.append(next, 0, 1, 41, write));
     unsigned launches = 0, polls = 0;
-    auto launch = [&](device::CommittedKv view) { ++launches; check(view.delta == 41); };
+    auto launch = [&](device::CommittedKv view) {
+        ++launches;
+        check(view.delta == 41 && view.length == 1);
+        verify(view, 0, 224);
+        rejects<std::out_of_range>([&] { (void)load_row(view.pages, 0, 0, 1, view.length); });
+    };
     auto done = [&] { ++polls; return true; };
     rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, old, pool, launch, done, layer); });
     rejects<std::invalid_argument>([&] { slot.append(old, 1, 1, 42, write); });
@@ -186,6 +210,14 @@ void generation_reuse() {
     rejects<std::invalid_argument>([&] { (void)slot.drain_read(old, layer); });
     check(launches == 1 && polls == 0 && slot.read(next).size() == 1);
     check(slot.drain_read(next, layer) && polls == 1);
+    value = 112;
+    check(slot.append(next, 1, 1, 42, write));
+    device::submit_kv_read(slot, next, pool, [&](auto view) {
+        check(view.delta == 42 && view.length == 2);
+        verify(view, 0, 224);
+        verify(view, 1, 112);
+    }, done, layer);
+    check(slot.drain_read(next, layer) && polls == 2);
 }
 
 void committed_read() {
