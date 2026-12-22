@@ -146,11 +146,16 @@ def check_draft_switch(actual, first, second):
         # runs reproduce the same bits. Keep the native field order for ties.
         earliest = None
         for field in reference.dtype['block'].names:
-            if field == 'ids':
-                continue
             stop = earliest[0] if earliest is not None else len(reference)
             values = reference['block'][field][offset:stop]
-            invalid = ~np.isfinite(values)
+            if field == 'ids':
+                # Top-k selects distinct experts. Mark the repeated rank,
+                # not its valid first occurrence, without reordering ties.
+                invalid = (values < 0) | (values >= reference['block']['logits'].shape[1])
+                for rank in range(1, values.shape[1]):
+                    invalid[:, rank] |= (values[:, :rank] == values[:, rank:rank+1]).any(axis=1)
+            else:
+                invalid = ~np.isfinite(values)
             if invalid.any():
                 row, col = divmod(int(invalid.argmax()), values.shape[1])
                 earliest = offset + row, field, col
@@ -162,6 +167,8 @@ def check_draft_switch(actual, first, second):
             if invalid.any():
                 raise AssertionError(('nonfinite draft output', name, i, int(invalid.argmax())))
         if earliest is not None:
+            if earliest[1] == 'ids':
+                raise AssertionError(('invalid draft expert', name, *earliest))
             raise AssertionError(('nonfinite draft route', name, *earliest))
     # A signed-zero change is observable in a bitwise replay but does not
     # establish a different route.
@@ -434,9 +441,9 @@ def switch_input_test():
 
 
 def switch_test():
-    # Keep the ten ordered IDs and the real request lengths. Abbreviate
-    # floating-point columns so the CPU fixture needs no model weights.
-    block = np.dtype([('attention', '<f4', 2), ('logits', '<f4', 32), ('ids', '<i4', 10),
+    # Keep all 512 experts, ten ordered IDs and the real request lengths.
+    # Abbreviate state and output widths so the fixture needs no weights.
+    block = np.dtype([('attention', '<f4', 2), ('logits', '<f4', 512), ('ids', '<i4', 10),
                       ('weights', '<f4', 10), ('routed', '<f4', 2),
                       ('shared', '<f4', 2), ('hidden', '<f4', 2)])
     first = np.zeros(390, dtype=[('block', block), ('output', '<f4', 2)])
@@ -635,6 +642,25 @@ def switch_test():
             else:
                 raise AssertionError(('accepted invalid route', field, phase, value))
             faults += 1
+    # A repeated expert can leave scores, weights and output unchanged.
+    # Check both ends of the ID range and the last rank on each tail.
+    for phase in ('initial', 'new'):
+        a, b = first.copy(), second.copy()
+        target = a if phase == 'initial' else b
+        ids = target['block']['ids'][-1]
+        ids[-1] = 511
+        check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+        for rank, bad in ((0, -1), (9, 512), (1, ids[0]), (9, ids[1])):
+            saved = ids[rank]
+            ids[rank] = bad
+            try:
+                check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+            except AssertionError as error:
+                assert error.args[0] == ('invalid draft expert', phase, len(target)-1, 'ids', rank)
+            else:
+                raise AssertionError(('accepted invalid expert', phase, rank, bad))
+            ids[rank] = saved
+            faults += 1
     # Identical output bits on both replays cannot validate a nonfinite
     # reference. A later route error must not hide an earlier output.
     for name, row, value in (('initial', 0, np.inf), ('initial', 389, -np.inf),
@@ -712,7 +738,7 @@ def switch_test():
         row['block']['logits'][-1] = -0.
         row['block']['ids'][:2] = row['block']['ids'][1::-1].copy()
         row['output'][0] = -0.
-        for field, col in (('logits', 31), ('ids', 0), ('output', 0)):
+        for field, col in (('logits', 511), ('ids', 0), ('output', 0)):
             expect_replay_error(mixed, phase, 22, field, col)
             if field != 'output':
                 row['block'][field] = rows['block'][field][start + 22]
