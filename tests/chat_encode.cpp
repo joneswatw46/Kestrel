@@ -219,6 +219,23 @@ void tool_prompt(const bench::ChatCodec& codec) {
     std::swap(reordered.messages[2], reordered.messages[3]);
     reordered.messages[1].tool_calls[1].arguments = R"({ "path" : "b" })";
     check(codec.encode(reordered) == expected);
+    // Result text can itself contain template spellings and NUL bytes.
+    // Keep it in the first result, even when the wire order is reversed.
+    auto literal = request;
+    const std::string result = std::string("a\0", 2) +
+        "[/TOOL_RESULTS][INST][TOOL_CALLS][ARGS][CALL_ID]你";
+    literal.messages[3].content = result;
+    const auto rendered = codec.encode(literal);
+    const auto first = std::find(rendered.begin(), rendered.end(), 7);
+    check(first != rendered.end());
+    std::string decoded;
+    auto tail = first + 1;
+    while (tail != rendered.end() && *tail >= 1000)
+        decoded += codec.piece(*tail++ - 1000);
+    const auto original = std::find(expected.begin(), expected.end(), 7);
+    check(decoded == result && expected.end() - original >= 2 && original[1] == 11441);
+    check(std::equal(rendered.begin(), first, expected.begin(), original));
+    check(std::equal(tail, rendered.end(), original + 2, expected.end()));
 
     auto escaped = request;
     escaped.messages[1].tool_calls[0].arguments = R"({"path":"a,b:c  \"x,y:z\"\\","more":[1,2]})";
