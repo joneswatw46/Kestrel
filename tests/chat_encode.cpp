@@ -110,6 +110,41 @@ void decode(const bench::ChatCodec& codec) {
     slot.finish();
 }
 
+// Tekken does not interleave calls. A second [TOOL_CALLS] closes the
+// previous argument object, even when this marker uses the last token.
+void tool_boundary() {
+    const bench::ChatCodec codec{{}, [](unsigned rank) -> std::string_view {
+        static constexpr std::string_view pieces[]{
+            "read", "{", "[]", R"({"a":1,"\u0061":2})", "{}", "\xe4"};
+        return pieces[rank];
+    }};
+    ChatRequest request;
+    request.tools = {R"({"type":"function","function":{"name":"read"}})"};
+    ChatDelivery slot([](bool) { return true; });
+    for (bool stream : {false, true}) {
+        for (auto args : std::vector<std::vector<unsigned>>{
+                 {}, {1001}, {1002}, {1003}, {1004, 1005}, {1004}}) {
+            std::string wire;
+            slot.start([&](std::string_view s) { wire += s; return s.size(); },
+                       "id", "Nano", 1, stream);
+            auto emit = codec.decoder(slot, &request);
+            for (unsigned id : {9, 1000, 32}) check(!emit(id));
+            for (auto id : args) check(!emit(id));
+            const auto prefix = wire;
+            if (args == std::vector<unsigned>{1004}) {
+                check(!emit(9) && !emit(1000) && !emit(32) && !emit(1001));
+                slot.finish(true);
+                check(wire.find(R"("finish_reason":"length")") != wire.npos);
+            } else {
+                reject<std::invalid_argument>([&] { emit(9); });
+                slot.cancel();
+                check(wire == prefix);
+            }
+            check(slot.ready());
+        }
+    }
+}
+
 void live_launcher() {
     // Unavailable or invalid inputs must not open a stream. For valid
     // prompts, the second lookup observes the first delta before EOS.
@@ -788,6 +823,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 2) throw std::invalid_argument("expected an optional checkpoint directory");
     subset();
+    tool_boundary();
     live_launcher();
     std::cout << "PASS single-user subset and missing vocabulary\n";
     decode({{}, [](unsigned rank) -> std::string_view {
