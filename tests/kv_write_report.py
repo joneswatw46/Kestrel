@@ -123,11 +123,16 @@ def report(stdout):
         # Adjacent AB/BA pairs put each reduction first once. Their geometric
         # mean cancels a common multiplicative first-launch penalty within
         # that block. This diagnostic does not replace the raw paired median.
-        balanced = [math.sqrt(ratios[i] * ratios[i + 1]) for i in range(0, PAIRS, 2)]
+        # The product of any two positive FP32 events is exact in
+        # binary64. Divide once so that equal products stay tied.
+        balanced, order_ratios = [], []
+        for i in range(0, PAIRS, 2):
+            ab_tree, ba_tree = (v[0] for v in times['shared_tree'][i:i+2])
+            ab_warp, ba_warp = (v[0] for v in times['warp'][i:i+2])
+            balanced.append(math.sqrt((ab_tree * ba_tree) / (ab_warp * ba_warp)))
+            # The first/second launch ratio reverses numerator on BA.
+            order_ratios.append(math.sqrt((ab_tree * ba_warp) / (ab_warp * ba_tree)))
         balanced_center, balanced_mad = center_and_mad(balanced)
-        # The first/second launch ratio reverses numerator on BA.
-        # Separate order effects from the reduction comparison above.
-        order_ratios = [math.sqrt(ratios[i] / ratios[i + 1]) for i in range(0, PAIRS, 2)]
         order_center, order_mad = center_and_mad(order_ratios)
         summary[path] = {
             'pairs': PAIRS, 'rows_per_sample': ROWS, 'payload_B_per_row': size,
@@ -433,6 +438,19 @@ def self_test():
         if (path[key] != 2.125 or path[diagnostic] != {
                 'by_block': [1.] * 5, 'median': 1., 'median_absolute_deviation': 0.}):
             raise AssertionError(path)
+    # With 11 and 3 ms, multiplying separately rounded reciprocal
+    # ratios yields a false sub-unit speedup for two identical kernels.
+    symmetric = tied.copy()
+    for i in range(2, len(symmetric)):
+        ms = 11 if i % 2 == 0 else 3
+        size = 652 if i < 22 else 520
+        symmetric[i] = symmetric[i].split('event_ms=')[0] + (
+            f'event_ms={ms} mean_us_per_row={ms * 1000 / 1024:.9g} '
+            f'payload_B_per_s={size * 1024000 / ms:.9g}')
+    for stats in report('\n'.join(symmetric + [PASS])).values():
+        if (stats[diagnostic]['by_block'] != [1.] * 5 or
+                stats[order_key]['by_block'] != [11 / 3] * 5):
+            raise AssertionError((stats[diagnostic], stats[order_key]))
     # Only the warp-first penalty drifts: 1, 2, 4, 8, 16. Unequal
     # penalties must leave a residual in the adjacent AB/BA ratios.
     for stats in report('\n'.join(drifting + [PASS])).values():
