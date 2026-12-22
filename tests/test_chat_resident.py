@@ -42,7 +42,8 @@ def worker():
         with open(os.environ['CHAT_GATE'], 'rb') as gate:
             fcntl.flock(gate, fcntl.LOCK_SH)
         print(token, flush=True)
-        if case in ('followup-short-ack', 'followup-double-ack', 'followup-ack-exit'):
+        if case in ('followup-short-ack', 'followup-double-ack', 'followup-ack-exit',
+                    'followup-pair-double-ack'):
             # A broken response direction does not relax reset framing.
             final = step == limit
             if (not final and input() != 'cancel') or sys.stdin.read():
@@ -50,7 +51,7 @@ def worker():
             ack = b'done\n' if final else b'cancelled\n'
             if case == 'followup-short-ack':
                 ack = ack[:-1]
-            elif case == 'followup-double-ack':
+            elif case in ('followup-double-ack', 'followup-pair-double-ack'):
                 ack *= 2
             sys.stdout.buffer.write(ack)
             sys.stdout.buffer.flush()
@@ -90,6 +91,7 @@ def worker():
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'before-first-id': 3, 'before-second-id': 12,
                        'followup-pair-first': 3, 'followup-pair-second': 12,
+                       'followup-pair-double-ack': 12,
                        'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'second-byte-disconnect': 19, 'second-byte-reset': 19,
@@ -429,7 +431,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             elif case == 'followup-ack-exit':
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=True, worker_exit=7)'
             elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset',
-                          'followup-short-ack', 'followup-double-ack',
+                          'followup-short-ack', 'followup-double-ack', 'followup-pair-double-ack',
                           'first-id-reset', 'second-id-reset', 'second-byte-reset', 'split-reset',
                           'followup-before-text-reset'):
                 if case == 'disconnect-reset-tail':
@@ -858,6 +860,15 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             retry_followup(json.dumps(dict(sparse, max_tokens=limit, stream=False)).encode(),
                            limit, False, end_request=True)
     print('PASS sparse follow-up interrupted before either tool ID then clean JSON text retry (4)')
+    # The first complete call is already visible. Two otherwise valid
+    # acknowledgements must not turn that prefix into a completed reply.
+    for limit in (12, 20):
+        payload = json.dumps(dict(sparse, max_tokens=limit)).encode()
+        partial = disconnect('followup-pair-double-ack', limit, payload, 8,
+                             b'followup-pair-double-ack', end_response=True)
+        if partial != b'\n\n'.join(expected_wire.split(b'\n\n')[:8]) + b'\n\n':
+            raise AssertionError((limit, partial))
+    print('PASS double reset at second sparse tool ID preserves half-close failure and first call (2)')
 
 
 def tool_replay(command, root):
