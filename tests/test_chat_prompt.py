@@ -768,6 +768,21 @@ def replay():
     if result.returncode or data or result.stdout != message.encode():
         raise AssertionError((result, data))
     print('PASS reject missing, repeated or out-of-order choice finish (9), JSON and SSE retry with usage (2)')
+    # A transport reset or a misspelled reason cannot complete a text answer.
+    for token, body, prompt, answer in (
+            ('nonstream:', b'{"stream":false}', '1 0\n', message),
+            ('stream:', b'{"stream":true}', '2 0\n', delta + final + done)):
+        for reason in ('cancelled', 'stop ', 'Length', 'tool_call'):
+            bad = answer.replace('"finish_reason":"stop"', f'"finish_reason":"{reason}"')
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        retry = answer.replace('"finish_reason":"stop"', '"finish_reason":"length"')
+        result, data = launch(False, prompt, token + retry, body=body)
+        if result.returncode or data or result.stdout != retry.encode():
+            raise AssertionError((retry, result, data))
+    print('PASS reject invalid text finishes (8), preserve length retries (2)')
     # A second tool may use index 1, but it still belongs to choice 0.
     tools = ('data: {"choices":[{"index":0,"delta":{"tool_calls":['
              '{"index":0,"function":{"arguments":"{}"}},'
