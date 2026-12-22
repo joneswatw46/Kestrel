@@ -12,7 +12,7 @@ import tempfile
 
 import numpy as np
 
-from recursive_paths import capture_policy, check_interrupted, check_retry_scores
+from recursive_paths import PROMPT, capture_policy, check_interrupted, check_retry_scores
 
 
 def clear_replay_traces():
@@ -251,6 +251,21 @@ def check_live_reset_scores(payload, scores, depth):
 def check_live_retry_scores(src, scores, depth, writes):
     check_live_reference(scores, depth)
     check_retry_scores(src, [row.tobytes() for row in scores], writes)
+
+
+def check_live_switch_reference(ids, count, depth, reference, proposals=None):
+    """Bind a live switch to the fixed image prompt before launching the trial."""
+    anchor, keep, start, _, scores = reference
+    if (not ids or len(ids) > count or (len(ids) < count and ids[-1] != 2)
+            or 2 in ids[:-1] or any(not 0 <= token < 262144 for token in ids)):
+        raise AssertionError(('switch target', len(ids), count))
+    # The seed has already been consumed. Only an early EOS may be
+    # staged where the last ordinary prediction would remain unconsumed.
+    if (not 0 <= anchor < len(ids) - 1 or start != PROMPT + anchor + 1
+            or not 1 <= depth <= min(3, count - anchor - 2)
+            or len(scores) > len(ids) - anchor - 2 + (ids[-1] == 2)):
+        raise AssertionError(('switch anchor', anchor, start, depth, len(scores)))
+    check_live_switch_scores(ids, anchor, keep, scores, depth, proposals)
 
 
 def check_live_switch_scores(ids, anchor, keep, scores, depth, proposals=None):
@@ -517,6 +532,22 @@ def score_test():
     live[0, 1063] = live[1, 2] = 1.
     check_live_switch_scores(ids, 0, 2, live, 3, [1063, 2])
     check_live_switch_scores(ids, 0, 1, live[:1], 1)
+    # A shorter prompt and equally shortened capture used to agree on
+    # every target byte. Keep the 19-token prompt independent of both.
+    first = (0, 2, 20, None, live)
+    check_live_switch_reference(ids, 5, 3, first, [1063, 2])
+    check_live_switch_reference(ids, 3, 1, (0, 1, 20, None, live[:1]))
+    for target, count, anchor, start in (
+            (ids, 5, 0, 19), (ids, 5, 0, 21), (ids, 5, -1, 19),
+            (ids, 5, 2, 22), (ids, 4, 0, 20), (ids[:-1], 5, 0, 20),
+            ([34, 2, 2], 5, 0, 20), ([-1, 1063, 2], 5, 0, 20),
+            ([262144, 1063, 2], 5, 0, 20), ([], 5, 0, 20)):
+        try:
+            check_live_switch_reference(target, count, 3, (anchor, 2, start, None, live), [1063, 2])
+        except AssertionError as error:
+            assert error.args[0][0] in ('switch target', 'switch anchor')
+        else:
+            raise AssertionError(('accepted invalid switch target', target, count, anchor, start))
     for scores, depth, proposals, keep, reason in (
             (live[:, :-1], 2, None, 2, 'retry reference layout'),
             (live[::-1], 2, None, 0, 'switch proposals'),

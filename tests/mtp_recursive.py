@@ -365,11 +365,12 @@ def switched(command, parts, tmp, ids, references):
 
 def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, cancel=True,
                  proposals=None):
-    from mtp_eos import check_live_switch_scores
+    from mtp_eos import check_live_switch_reference
 
-    for request, (anchor, keep, _, _, scores) in enumerate((first, second)):
-        check_live_switch_scores(ids, anchor, keep, scores, depth,
-                                 None if proposals is None else proposals[request])
+    count = int(command[2])
+    for request, reference in enumerate((first, second)):
+        check_live_switch_reference(ids, count, depth, reference,
+                                    None if proposals is None else proposals[request])
     offsets = f'at={first[0]},{second[0]}' if cancel else f'at={first[0]}'
     with tempfile.TemporaryDirectory(dir=tmp) as directory:
         target = Path(directory) / 'target'
@@ -378,7 +379,7 @@ def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, canc
                    KESTREL_STEP_TRACE=str(target), KESTREL_DRAFT_TRACE=str(draft))
         result = capture_policy([*command, offsets, str(depth), 'live', *left, 'reset', *right], env)
         with target.open('rb') as rows, draft.open('rb') as scores:
-            check_switched(result, ids, rows, scores, first, second, count=int(command[2]),
+            check_switched(result, ids, rows, scores, first, second, count=count,
                            depth=depth, cancel=cancel, proposals=proposals)
     return offsets
 
