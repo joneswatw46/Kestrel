@@ -1,0 +1,170 @@
+import csv
+import json
+import math
+import re
+import sys
+
+HEADERS = (
+    "stage", "present", "total_pages", "spawn_ms", "mode", "hit", "pages",
+    "index_ms", "init_ms", "io_ms", "cache_ms", "publish_ms", "layout_ms",
+    "h2d_ms", "ready_ms", "payload", "cache_read", "written", "sent",
+    "rss_kib", "free_before", "free_after", "capacity", "storage_read",
+    "exact_values", "verified_bytes",
+)
+MS_FIELDS = {
+    "spawn_ms", "index_ms", "init_ms", "io_ms", "cache_ms",
+    "publish_ms", "layout_ms", "h2d_ms", "ready_ms",
+}
+DECIMAL_RE = re.compile(
+    r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",
+    re.ASCII,
+)
+INTEGER_RE = re.compile(r"[0-9]+", re.ASCII)
+PAYLOAD_BASE = 63283851710
+
+
+def summarize(path):
+    with open(path, "r", encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle, strict=True)
+        try:
+            header = next(reader)
+            raw_rows = list(reader)
+        except StopIteration:
+            raise ValueError("empty CSV") from None
+        except csv.Error as exc:
+            raise ValueError(f"invalid CSV: {exc}") from None
+
+    expected_headers = set(HEADERS)
+    if len(header) != len(HEADERS) or len(set(header)) != len(HEADERS):
+        raise ValueError("invalid header")
+    if set(header) != expected_headers:
+        raise ValueError("invalid header")
+    if len(raw_rows) != 9:
+        raise ValueError("expected exactly 9 records")
+
+    result = {}
+    seen_pairs = set()
+    expected_pairs = {
+        (mode, stage)
+        for mode in ("A", "B", "C")
+        for stage in ("first", "cold", "warm")
+    }
+
+    for raw in raw_rows:
+        if len(raw) != len(HEADERS):
+            raise ValueError("invalid column count")
+        if any(value == "" for value in raw):
+            raise ValueError("empty field")
+
+        row = dict(zip(header, raw))
+        mode = row["mode"]
+        stage = row["stage"]
+
+        if mode not in ("A", "B", "C"):
+            raise ValueError("invalid mode")
+        if stage not in ("first", "cold", "warm"):
+            raise ValueError("invalid stage")
+
+        pair = (mode, stage)
+        if pair in seen_pairs:
+            raise ValueError("duplicate mode/stage")
+        seen_pairs.add(pair)
+
+        values = {}
+        for name in HEADERS:
+            if name in ("mode", "stage"):
+                continue
+
+            text = row[name]
+            if name in MS_FIELDS:
+                if DECIMAL_RE.fullmatch(text) is None:
+                    raise ValueError(f"invalid {name}")
+                try:
+                    number = float(text)
+                except ValueError:
+                    raise ValueError(f"invalid {name}") from None
+                if not math.isfinite(number) or number < 0:
+                    raise ValueError(f"invalid {name}")
+                values[name] = number
+            else:
+                if INTEGER_RE.fullmatch(text) is None:
+                    raise ValueError(f"invalid {name}")
+                try:
+                    values[name] = int(text)
+                except ValueError:
+                    raise ValueError(f"invalid {name}") from None
+
+        if values["spawn_ms"] <= 0 or values["ready_ms"] <= 0:
+            raise ValueError("spawn_ms and ready_ms must be positive")
+        if values["spawn_ms"] < values["ready_ms"]:
+            raise ValueError("spawn_ms must be >= ready_ms")
+
+        total_pages = values["total_pages"]
+        if total_pages <= 0:
+            raise ValueError("total_pages must be positive")
+
+        expected_present = total_pages if stage == "warm" else 0
+        if values["present"] != expected_present:
+            raise ValueError("invalid present")
+
+        expected_hit = 1 if mode in ("B", "C") and stage != "first" else 0
+        if values["hit"] != expected_hit:
+            raise ValueError("invalid hit")
+
+        expected_pages = 116 if mode == "C" and stage != "first" else 0
+        if values["pages"] != expected_pages:
+            raise ValueError("invalid pages")
+
+        expected_payload = PAYLOAD_BASE - values["pages"] * 256 * 98304
+        if values["payload"] != expected_payload:
+            raise ValueError("invalid payload")
+        if values["sent"] != PAYLOAD_BASE:
+            raise ValueError("invalid sent")
+        if values["verified_bytes"] != PAYLOAD_BASE:
+            raise ValueError("invalid verified_bytes")
+        if values["exact_values"] != 9437184:
+            raise ValueError("invalid exact_values")
+
+        result.setdefault(mode, {})[stage] = {
+            "spawn_ms": values["spawn_ms"],
+            "ready_ms": values["ready_ms"],
+            "index_ms": values["index_ms"],
+            "cache_ms": values["cache_ms"],
+            "publish_ms": values["publish_ms"],
+            "written": values["written"],
+        }
+
+    if seen_pairs != expected_pairs:
+        raise ValueError("missing mode/stage")
+
+    return result
+
+
+def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    if len(argv) != 2:
+        sys.stderr.write("usage: weight_benchmark.py CSV_PATH\n")
+        return 2
+
+    try:
+        result = summarize(argv[1])
+        json.dump(
+            result,
+            sys.stdout,
+            ensure_ascii=True,
+            allow_nan=False,
+            separators=(",", ":"),
+        )
+        sys.stdout.write("\n")
+    except Exception as exc:
+        message = str(exc).strip()
+        if not message:
+            message = exc.__class__.__name__
+        sys.stderr.write(message.splitlines()[0] + "\n")
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
