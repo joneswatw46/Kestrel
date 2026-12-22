@@ -318,6 +318,23 @@ def self_test():
     for invalid in [fractional.replace('0.0976562515', '0.097656251'),
                     fractional.replace('6.6764799e+09', '6.67647993e+09')]:
         cases.append(lines[:2] + [invalid, adjacent] + lines[4:])
+    # Numeric round-trip limits only, not physical CUDA event durations.
+    # Check subnormals, the transition to normal, neighbors of one and
+    # maximum finite FP32. Conversion to latency and rate stays in double.
+    for exact, ms, us, full_rate, dense_rate in [
+            (2**-149, '1.40129846e-45', '1.36845553e-45', '4.76449534e+53', '3.79990426e+53'),
+            (2**-126 - 2**-149, '1.17549421e-38', '1.14794357e-38', '5.67972172e+46', '4.52983941e+46'),
+            (2**-126, '1.17549435e-38', '1.1479437e-38', '5.67972104e+46', '4.52983887e+46'),
+            (1 - 2**-24, '0.99999994', '0.976562442', '667648040', '532480032'),
+            (1 + 2**-23, '1.00000012', '0.976562616', '667647920', '532479937'),
+            (2**128 - 2**104, '3.40282347e+38', '3.32306979e+38', '1.96204125e-30', '1.56481817e-30')]:
+        for i, path, rate, payload in [(2, 'full', full_rate, 667648), (22, 'dense', dense_rate, 532480)]:
+            candidate = lines.copy()
+            candidate[i] = lines[i].split('event_ms=')[0] + (
+                f'event_ms={ms} mean_us_per_row={us} payload_B_per_s={rate}')
+            first = report('\n'.join(candidate))[path]['shared_tree']
+            if first['event_ms_by_pair'][0] != exact or first['payload_B_per_s_by_pair'][0] != payload * 1000 / exact:
+                raise AssertionError(first)
     # Adjacent float events straddling defaultfloat's exponent switches.
     # The first three columns are literal C++ setprecision(9) output.
     # Reformatting just the boundary field retains its numeric value.
