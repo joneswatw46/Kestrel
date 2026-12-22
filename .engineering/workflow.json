@@ -347,9 +347,9 @@
       "id": "AC-039",
       "oracle": "以固定事件重組非串流及 SSE 的內容、工具索引、ID、名稱、分段參數和結束原因。涵蓋跳脫、多位元文字、取消、重複終止拒絕與下一次隔離。",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "離線驗證單路文字與工具回應格式",
-      "updated_revision": 1553
+      "updated_revision": 1580
     }
   ],
   "completion": {
@@ -440,11 +440,6 @@
         "message": "Task 尚未 verified"
       },
       {
-        "code": "task",
-        "id": "TASK-031",
-        "message": "Task 尚未 verified"
-      },
-      {
         "code": "acceptance",
         "id": "AC-018",
         "message": "最新 Evidence 為 not_run"
@@ -528,15 +523,10 @@
         "code": "acceptance",
         "id": "AC-038",
         "message": "最新 Evidence 為 not_run"
-      },
-      {
-        "code": "acceptance",
-        "id": "AC-039",
-        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T03:26:52+00:00",
-    "checked_revision": 1573,
+    "checked_at": "2026-12-22T03:32:01+00:00",
+    "checked_revision": 1586,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2561,6 +2551,26 @@
       "summary": "兩建置各 CTest 18/18、tp1 6/6。位置及對齊、工作區預算、原生分片上傳、首答報表拒絕與取消重播腳本已離線檢查。缺 nvcc 與 T-48 同版官方七檔實機收據，未證明 CUDA 編譯、全載首答、數值、復原、冷暖或峰值，AC-027 保留 unknown。",
       "title": "全載權重共用及首答、取消回復的離線檢核",
       "updated_revision": 1473
+    },
+    {
+      "artifact": "tests/chat_response.cpp",
+      "created_revision": 1574,
+      "id": "EVD-183",
+      "method": "088c487 → 857a57e、ce2c7fb。C++20 Release 與 ASan+UBSan 單測，整合 Release CTest 20/20、tp1 8/8，另用 Python json 對照 --sse 與 --json。",
+      "status": "passed",
+      "summary": "10 個事件、兩個交錯工具、一次 DONE。中文、CRLF、NUL、偽終止和異常 UTF-8、索引、重複終止、截斷與取消後新請求均通過。未驗 HTTP、模型或實際斷線回收。",
+      "title": "ChatResponse 單請求事件重播與隔離",
+      "updated_revision": 1577
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1582,
+      "id": "EVD-184",
+      "method": "T-48 3a2532d、Nano 8b1fcd46，basalt-cdpa2xu3 與 basalt-kjxl9rhx 隔離實測，檢查兩份 run 收據及 SHA-256。詳見 docs/sm120.md。",
+      "status": "unknown",
+      "summary": "建置和測試退出碼均 0。60,861 張量全載、容量拒絕後重播、15 位置逐位及重置通過，首批採樣尖峰 60,784 MiB。三對首 ID 中位冷 32.035 s、暖 6.161 s。整項仍待核對全量回讀、尺度、預算、索引回復與同版啟動。",
+      "title": "SM120 同版原生載入至首 ID 及冷暖對照",
+      "updated_revision": 1585
     }
   ],
   "findings": [],
@@ -18207,6 +18217,133 @@
       "operation": "activity.update",
       "revision": 1573,
       "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T03:31:13+00:00",
+      "changed_ids": [
+        "EVD-183"
+      ],
+      "operation": "evidence.add",
+      "revision": 1574,
+      "summary": "新增 EVD-183 ChatResponse 單請求事件重播與隔離"
+    },
+    {
+      "at": "2026-12-22T03:31:13+00:00",
+      "changed_ids": [
+        "EVD-183",
+        "LINK-557",
+        "TASK-031"
+      ],
+      "operation": "link.add",
+      "revision": 1575,
+      "summary": "新增 produced_by：TASK-031 → EVD-183"
+    },
+    {
+      "at": "2026-12-22T03:31:14+00:00",
+      "changed_ids": [
+        "AC-039",
+        "EVD-183",
+        "LINK-558"
+      ],
+      "operation": "link.add",
+      "revision": 1576,
+      "summary": "新增 validates：AC-039 → EVD-183"
+    },
+    {
+      "at": "2026-12-22T03:31:14+00:00",
+      "changed_ids": [
+        "EVD-183"
+      ],
+      "operation": "evidence.status",
+      "revision": 1577,
+      "summary": "EVD-183：not_run → passed"
+    },
+    {
+      "at": "2026-12-22T03:31:15+00:00",
+      "changed_ids": [
+        "ACT-024",
+        "TASK-031"
+      ],
+      "operation": "activity.stop",
+      "revision": 1578,
+      "summary": "停止 ACT-024（completed）"
+    },
+    {
+      "at": "2026-12-22T03:31:15+00:00",
+      "changed_ids": [
+        "TASK-031"
+      ],
+      "operation": "task.status",
+      "revision": 1579,
+      "summary": "TASK-031：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-22T03:31:15+00:00",
+      "changed_ids": [
+        "AC-039"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1580,
+      "summary": "AC-039：ready → passed"
+    },
+    {
+      "at": "2026-12-22T03:31:16+00:00",
+      "changed_ids": [
+        "TASK-031"
+      ],
+      "operation": "task.status",
+      "revision": 1581,
+      "summary": "TASK-031：implemented → verified"
+    },
+    {
+      "at": "2026-12-22T03:31:59+00:00",
+      "changed_ids": [
+        "EVD-184"
+      ],
+      "operation": "evidence.add",
+      "revision": 1582,
+      "summary": "新增 EVD-184 SM120 同版原生載入至首 ID 及冷暖對照"
+    },
+    {
+      "at": "2026-12-22T03:31:59+00:00",
+      "changed_ids": [
+        "EVD-184",
+        "LINK-559",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1583,
+      "summary": "新增 produced_by：TASK-019 → EVD-184"
+    },
+    {
+      "at": "2026-12-22T03:32:00+00:00",
+      "changed_ids": [
+        "AC-027",
+        "EVD-184",
+        "LINK-560"
+      ],
+      "operation": "link.add",
+      "revision": 1584,
+      "summary": "新增 validates：AC-027 → EVD-184"
+    },
+    {
+      "at": "2026-12-22T03:32:00+00:00",
+      "changed_ids": [
+        "EVD-184"
+      ],
+      "operation": "evidence.status",
+      "revision": 1585,
+      "summary": "EVD-184：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T03:32:01+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1586,
+      "summary": "更新 ACT-021"
     }
   ],
   "links": [
@@ -23213,6 +23350,42 @@
       "to": "REV-012",
       "type": "reviews",
       "updated_revision": 1563
+    },
+    {
+      "created_revision": 1575,
+      "from": "TASK-031",
+      "id": "LINK-557",
+      "label": "",
+      "to": "EVD-183",
+      "type": "produced_by",
+      "updated_revision": 1575
+    },
+    {
+      "created_revision": 1576,
+      "from": "AC-039",
+      "id": "LINK-558",
+      "label": "",
+      "to": "EVD-183",
+      "type": "validates",
+      "updated_revision": 1576
+    },
+    {
+      "created_revision": 1583,
+      "from": "TASK-019",
+      "id": "LINK-559",
+      "label": "",
+      "to": "EVD-184",
+      "type": "produced_by",
+      "updated_revision": 1583
+    },
+    {
+      "created_revision": 1584,
+      "from": "AC-027",
+      "id": "LINK-560",
+      "label": "",
+      "to": "EVD-184",
+      "type": "validates",
+      "updated_revision": 1584
     }
   ],
   "phase": "implementation_validation",
@@ -23517,7 +23690,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1573,
+  "revision": 1586,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -23540,10 +23713,10 @@
         "node_id": "TASK-019",
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
-        "state": "running",
-        "summary": "T-48 依 #3224、#3231 全天接續。3a2532d 首批通過，核對冷暖、峰值及 AC-027。",
-        "updated_at": "2026-12-22T03:26:52+00:00",
-        "updated_revision": 1573
+        "state": "waiting",
+        "summary": "首答與冷暖已通過，沿 T-48 3a2532d 續查同版補驗，無時段與批次限制。",
+        "updated_at": "2026-12-22T03:32:01+00:00",
+        "updated_revision": 1586
       },
       {
         "actor": "T-47",
@@ -23556,18 +23729,6 @@
         "summary": "離線 FP8 頁面與逐向量編碼",
         "updated_at": "2026-12-22T03:26:50+00:00",
         "updated_revision": 1568
-      },
-      {
-        "actor": "T-47",
-        "created_revision": 1571,
-        "id": "ACT-024",
-        "node_id": "TASK-031",
-        "stage": "implementation",
-        "started_at": "2026-12-22T03:26:51+00:00",
-        "state": "running",
-        "summary": "離線工具及串流輸出",
-        "updated_at": "2026-12-22T03:26:51+00:00",
-        "updated_revision": 1571
       }
     ],
     "primary_activity_id": "ACT-021"
@@ -24202,14 +24363,14 @@
       "impact": [
         "API 回應"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "離線驗證單路文字與工具回應格式",
-      "updated_revision": 1570,
+      "updated_revision": 1581,
       "validation_intent": [
         "以固定事件重組非串流及 SSE 的內容、工具索引、ID、名稱、分段參數和結束原因。涵蓋跳脫、多位元文字、取消、重複終止拒絕與下一次隔離。"
       ]
     }
   ],
-  "updated_at": "2026-12-22T03:26:52+00:00",
+  "updated_at": "2026-12-22T03:32:01+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
