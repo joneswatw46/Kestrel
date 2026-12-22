@@ -360,6 +360,101 @@ void ordinary_failures() {
     }
 }
 
+// A phase may change the cache before its completion fence fails. For a
+// partial hit, exercise both a single two-row fence and one fence per row.
+void partial_sync_failures() {
+    struct Failure { std::size_t fence; };
+    const Ids prefix{34}, proposal{4360, 2}, answer{4360, 1063};
+    int retries = 0, blocked = 0, double_faults = 0;
+    // S = save, B = batch, 1/2 = individual proposals, R = restore,
+    // P = replay, C = correction. A failed discard has its own error.
+    for (std::string path : {"SBRPC", "S12RPC"}) {
+        for (std::size_t stop = 0; stop < path.size(); ++stop) {
+            const bool discard = path[stop] != 'S' && path[stop] != 'R';
+            for (bool fail_discard : {false, true}) {
+                if (fail_discard && !discard) continue;
+                Ids cache = prefix, saved;
+                std::string operations;
+                std::size_t fences = 0;
+                auto write = [&](int id) {
+                    cache.push_back(id);
+                    return id == 4360 ? 1063 : 2;
+                };
+                bench::ReplayTarget target{4360, 262144, [&](int id) {
+                    check(!operations.empty(), "missing snapshot");
+                    if (id == 4360) operations += operations.back() == 'R' ? 'P' : '1';
+                    else if (id == 1063) operations += 'C';
+                    else if (id == 2) operations += '2';
+                    else check(false, "unexpected partial-hit row");
+                    return write(id);
+                }, [&] {
+                    operations += 'S';
+                    saved = cache;
+                }, [&] {
+                    operations += 'R';
+                    cache = saved;
+                }};
+                if (path[1] == 'B') target.batch = [&](auto ids, auto emit) {
+                    operations += 'B';
+                    check(std::ranges::equal(ids, proposal), "unexpected trial rows");
+                    for (int id : ids) emit(write(id));
+                };
+                target.synchronize = [&] {
+                    ++fences;
+                    check(operations.size() == fences, "missing phase fence");
+                    if (fences == stop + 1 || (fail_discard && fences == stop + 2))
+                        throw Failure{fences};
+                };
+                bench::PolicyTarget policy{target, 2};
+                auto run = [&] { return decode_round(policy, [&](auto) { return proposal; }, 3, 2, 2); };
+                auto expect = [&](std::size_t fence, auto action) {
+                    try {
+                        action();
+                        check(false, "missing partial-hit sync failure");
+                    } catch (const Failure& e) {
+                        check(e.fence == fence, "wrong partial-hit sync failure");
+                    }
+                };
+                expect(stop + 1, run);
+                auto expected = path.substr(0, stop + 1);
+                if (discard) expected += 'R';
+                const bool unusable = fail_discard || path[stop] == 'R';
+                if (unusable) {
+                    // The bytes look restored, but completion is unknown.
+                    expect(expected.size(), [&] { target.ordinary(); });
+                    expect(expected.size(), [&] { target.stage(proposal); });
+                    expect(expected.size(), [&] { target.can_verify_greedy(); });
+                    ++blocked;
+                    if (fail_discard) ++double_faults;
+                }
+                check(!target.active && cache == prefix && target.prediction == 4360 &&
+                      operations == expected && fences == expected.size(), "partial-hit unwind");
+                // Only completed phases count, including a successful discard.
+                auto completed = path.substr(0, stop);
+                if (discard && !fail_discard) completed += 'R';
+                auto count = [&](char op) {
+                    return std::size_t(std::count(completed.begin(), completed.end(), op));
+                };
+                check(target.snapshot.count == count('S') && target.batch_calls == count('B') &&
+                      target.batch_rows == 2 * count('B') &&
+                      target.stage_rows.count == target.batch_rows + count('1') + count('2') &&
+                      target.rollback.count == count('R') && target.replay.count == count('P') &&
+                      target.correction.count == 0 && !target.bonus.count && !target.plain.count,
+                      "counted incomplete partial-hit phase");
+                if (unusable) continue;
+                check(!target.state_error, "recoverable sync failure disabled retry");
+                const auto round = run();
+                check(round.accepted == 1 && round.proposed == 2 && round.tokens == answer &&
+                      cache == Ids{34, 4360, 1063} && target.prediction == 2 && !target.active &&
+                      operations == expected + path && fences == operations.size(), "partial-hit sync retry");
+                ++retries;
+            }
+        }
+    }
+    std::cout << "partial sync retries=" << retries << " blocked=" << blocked
+              << " double failures=" << double_faults << '\n';
+}
+
 void batch_boundaries() {
     using bench::ReplayTarget;
     struct Cancelled {};
@@ -1735,6 +1830,7 @@ int main(int argc, char** argv) try {
     first_rejection_boundaries();
     replay_failures();
     ordinary_failures();
+    partial_sync_failures();
     batch_boundaries();
     timing_boundaries();
     answer_boundary();
