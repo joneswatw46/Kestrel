@@ -481,6 +481,8 @@ python3 -B tests/resident_fp8.py build/gpu/kestrel-prefix "$CHECKPOINT" --index-
 
 原管理員交回單序列 `--resident-greedy 2` 的退出碼、原始 stdout 與 stderr 後，以 `python3 -B tests/resident_eviction.py 2049 "$exit_code" "$stdout_path" "$stderr_path"` 離線核對。第一個參數是寫入列數，等於提示長度加一。核對兩個詞表 ID、首答 ID、記憶體、時間、八層讀回、選列和分數計數。保留原始位元組及換行，另核版本、權重、輸入與五個開關。此工具不啟動模型，不判定取回品質。主機回歸為 `python3 -B tests/test_resident_eviction.py`。
 
+單次步進用 `"$PREFIX" --resident-step 2 "$CHECKPOINT" --stdin-prompt`，沿用上述五個選列開關及同版 greedy 的權重、提示與摘要。只送一行相同格式的 ID 和 LF，保持 stdin 開啟，不混用位置參數或 `reset`。收到首個 ID 後送 `next` 加 LF，核對第二個 ID 與 `done`。另起一次相同請求，首個 ID 後送 `cancel` 加 LF，核對 `cancelled` 且無第二個 ID。兩次均不自動重播，須退出 0，逐一比對已輸出的 ID 與 greedy 結果。32K 案例為 32,766 個提示 ID 加兩個預測，完成與取消應分別寫入 32,767 與 32,766 列。實機仍待 T-48 驗證，API 上限維持 2,048。
+
 同版取消後重試使用 `--resident-step 2 "$CHECKPOINT" --stdin-replay`，只供已開五個選列開關的路徑。輸入同一行提示一次，LF 之後保留步進控制。收到第一個 ID 後送 `cancel` 加 LF，核對 `cancelled`，同一程序會自動重播原提示。再次收到首個 ID 後送 `next` 加 LF，核對第二個 ID 和 `done`。每段各自重置位置與分數，頁池只需容納其中一段。不要混用其他 ID 或重置參數。
 
 在上方離線核對指令追加 `--reset "$step_code" "$step_stdout" "$step_stderr"`。以單序列的寫入列數 R 為準，兩段分別寫 R−1、R 列，八層分數合計 8R²。首淘汰點應有 4,097 列、32,776 次選列與 33,587,208 個分數。固定測資由 [replay_prompt](../tests/eviction_counter_fixture.py) 產生，提示長度為 2,048、8,190、32,766、131,070、262,142，逐級使用 [已固定摘要](../tests/test_resident_eviction.py)。每對測試另核同版權重、執行檔及相同提示。這些輸入只驗重播，不能代替長文內容取回。
