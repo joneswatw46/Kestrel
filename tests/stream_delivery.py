@@ -229,15 +229,27 @@ def matched_performance(records):
             assert (result['delta']['reset_first_ns'] is None) == affected
             assert result['delta']['reset_ordinary_ns'] is not None
 
-    def reject(text):
-        try:
-            replay_performance(io.StringIO(text))
-        except (AssertionError, ValueError):
-            return
-        raise AssertionError('accepted an incomplete or mixed experiment')
+    def reject(text, readers=(replay_pairs, replay_costs, replay_performance)):
+        for reader in readers:
+            try:
+                reader(io.StringIO(text))
+            except (AssertionError, ValueError):
+                continue
+            raise AssertionError(('accepted an incomplete or mixed experiment', reader.__name__))
 
     reject(panel(rows[:-1]) + saved)
     reject(panel(rows) + saved.replace('"elapsed_ns": 284', '"elapsed_ns": 283', 1))
+    # Complete legacy panels retain their original summaries and costs.
+    legacy = [{k: v for k, v in row.items() if k not in ('pid', 'ppid')} for row in rows]
+    for reader in (replay_pairs, replay_costs):
+        assert reader(io.StringIO(panel(legacy) + saved)) == reader(io.StringIO(panel(rows) + saved))
+    reject(panel(legacy) + saved, (replay_performance,))
+    reject(panel([legacy[0], *rows[1:]]) + saved)
+    reject(panel([*legacy[:-1], rows[-1]]) + saved)
+    # False-like placeholders cannot stand for a line-mode commit list.
+    assert rows[0]['commits'] == []
+    for invalid in (False, None, 0, '', {}):
+        reject(panel([dict(rows[0], commits=invalid), *rows[1:]]) + saved)
     for key, values in [('ppid', (None, 0, 99, 100.0)), ('pid', (None, -1, True, 100, 101))]:
         for value in values:
             bad = rows[-1].copy()

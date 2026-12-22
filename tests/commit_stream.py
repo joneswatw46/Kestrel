@@ -172,6 +172,11 @@ def group_metrics(groups):
 def check_pairs(records):
     """Require the full interleaved panel before comparing paired costs."""
     assert len(records) == 18, len(records)
+    # Legacy timing-only panels have no process fields. When provenance is
+    # present, every replay must reject partial or mixed process records.
+    has_processes = any('pid' in row or 'ppid' in row for row in records)
+    parent = records[0].get('ppid')
+    children = set()
     samples = {}
     streamed = {}
     decisions = {False: [], True: []}
@@ -182,6 +187,13 @@ def check_pairs(records):
         stream = bool((rotation + slot // 2 + slot % 2) % 2)
         assert type(row['rotation']) is int and row['rotation'] == rotation + 1, index
         assert row['policy'] == policy and row['stream'] is stream, index
+        assert isinstance(row.get('commits'), list), index
+        if has_processes:
+            pid, ppid = row.get('pid'), row.get('ppid')
+            if (type(pid) is not int or type(ppid) is not int or min(pid, ppid) <= 0
+                    or pid == ppid or ppid != parent or pid in children):
+                raise ValueError('missing, ambiguous or mixed PAIR process identity')
+            children.add(pid)
         start, elapsed = row['start_ns'], row['elapsed_ns']
         assert type(start) is int and type(elapsed) is int and start >= previous_end and elapsed > 0
         previous_end = start + elapsed
@@ -295,16 +307,13 @@ def replay_performance(report):
     makes only its affected latency deltas unobservable.
     """
     records, _ = _read_pairs(report)
-    parent = records[0].get('ppid')
+    if 'pid' not in records[0]:
+        raise ValueError('missing PAIR process identity')
     metrics = {}
     for row in records:
-        pid, ppid = row.get('pid'), row.get('ppid')
-        if (type(pid) is not int or type(ppid) is not int or min(pid, ppid) <= 0
-                or pid == ppid or ppid != parent or pid in metrics):
-            raise ValueError('missing, ambiguous or mixed PAIR process identity')
         received = check_events(row['policy'], row['stream'], row['elapsed_ns'],
                                 row['events'], row['commits'], row['decode_ns'])
-        metrics[pid] = delivery_metrics(received, row['elapsed_ns'])
+        metrics[row['pid']] = delivery_metrics(received, row['elapsed_ns'])
 
     comparisons = []
     for off, row in _matched_pairs(records):
