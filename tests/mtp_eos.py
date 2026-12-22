@@ -349,15 +349,20 @@ def check_image_repair(actual, first, second, *, local_width):
                                     atol=2e-4, rtol=2e-4).all():
             raise AssertionError(('unchanged stale draft', pos, 'attention'))
         for field in ('logits', 'ids', 'weights', 'routed'):
-            if row['block'][field].tobytes() != expected['block'][field].tobytes():
-                raise AssertionError(('stale route mismatch', pos, field))
+            got = row['block'][field].view('<u4')
+            ref = expected['block'][field].view('<u4')
+            mismatch = got != ref
+            if mismatch.any():
+                col = int(mismatch.argmax())
+                raise AssertionError(('stale route mismatch', pos, field, col,
+                                      hex(int(got[col])), hex(int(ref[col]))))
         # Only the image was left stale. Each affected row must still
         # differ from the clean sequence in both states and output.
         for field in ('shared', 'hidden', 'output'):
             got = row[field] if field == 'output' else row['block'][field]
             ref = expected[field] if field == 'output' else expected['block'][field]
-            if not np.isfinite(got).all() or not np.isfinite(ref).all():
-                raise AssertionError(('nonfinite stale draft', pos, field))
+            check_finite_row(got, ('nonfinite stale draft', pos, field))
+            check_finite_row(ref, ('nonfinite clean draft', pos, field))
             if np.isclose(got, ref, atol=2e-4, rtol=2e-4).all():
                 raise AssertionError(('unchanged stale draft', pos, field))
     compare_draft_rows(actual[31:], second[14:], 'draft repair', 'repaired', start=14)
@@ -1054,21 +1059,26 @@ def switch_test():
         repair['output'][-1, 0] = np.inf
         for field in ('logits', 'ids', 'weights', 'routed', 'shared', 'hidden', 'output'):
             values = repair['output'] if field == 'output' else repair['block'][field]
-            saved = values[30, 0]
-            if field in ('shared', 'hidden', 'output'):
-                values[30, 0] = np.nan
-                reason = 'nonfinite stale draft'
-            else:
-                values[30, 0] += 1
-                reason = 'stale route mismatch'
-            try:
-                check_image_repair(repair, source, target, local_width=1)
-            except AssertionError as error:
-                assert error.args[0] == (reason, 22, field), error.args[0]
-            else:
-                raise AssertionError(('missed stale draft field', field))
-            values[30, 0] = saved
-    print('PASS synthetic image repair rows 40 directions 2 faults 130')
+            bits = values[30].view('<u4')
+            saved = bits.copy()
+            # Insert the last fault first. When both are corrupt the
+            # earlier column must supersede it in the same physical row.
+            for col in (len(bits) - 1, 0):
+                if field in ('shared', 'hidden', 'output'):
+                    values[30, col] = np.nan
+                    expected = ('nonfinite stale draft', 22, field, col)
+                else:
+                    bits[col] ^= 1
+                    expected = ('stale route mismatch', 22, field, col,
+                                hex(int(bits[col])), hex(int(saved[col])))
+                try:
+                    check_image_repair(repair, source, target, local_width=1)
+                except AssertionError as error:
+                    assert error.args[0] == expected, error.args[0]
+                else:
+                    raise AssertionError(('missed stale draft field', field, col))
+            bits[:] = saved
+    print('PASS synthetic image repair rows 40 directions 2 faults 144')
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
     check_draft_switch(rows[:780], first)
