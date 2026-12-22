@@ -213,6 +213,7 @@ def check_device_scales(path, rows, q_gain, q_bias, key_scales, *, sources):
             row, col = divmod(int(bad.argmax()), 98)
             raise ValueError(f'nonfinite device scale row={start + row} col={col}')
         block = rows[start:start + 64].astype(np.float64)
+        require(np.isfinite(block).all(), 'nonfinite scale history')
         x = layer_norm(block, q_gain, q_bias).astype(np.float32)
         require(np.isfinite(x).all(), 'nonfinite query input')
         expected = np.empty_like(actual, subok=False)
@@ -854,6 +855,53 @@ def test_device_scales(root):
     require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
             'matching device scales rejected')
     print('PASS synthetic device_scales rows=65 width=98 invalid=8 retry=1')
+
+
+def test_scale_boundaries(root):
+    path = root/'boundary_scales'
+    # Isolate the last/first lane of adjacent groups. At each power of
+    # two, only a peak one FP32 step above the threshold raises the scale.
+    rows = np.zeros((65, 3072), dtype='<f4')
+    gain, bias = np.ones(3072), np.zeros(3072)
+    expected = np.zeros((65, 98), dtype='<f4')
+    for group, scale in enumerate(np.exp2(np.arange(-16, 16))):
+        peak = np.float32(448 * scale)
+        start = 96 * group
+        bias[start + 31] = -np.nextafter(peak, np.float32(0))
+        bias[start + 32] = np.nextafter(peak, np.float32(np.inf))
+        bias[start + 95] = -peak
+        expected[:, 3*group:3*group + 3] = [scale, 2*scale, scale]
+    expected[:, 96:] = [1, .75]
+    scales = expected[:, 96:].T.copy()
+
+    def verify():
+        check_device_scales(path, rows, gain, bias, scales, sources=())
+
+    swapped = expected.copy()
+    swapped[63:, 96:] = expected[63:, 96:][:, ::-1]
+    swapped.tofile(path)
+    with redirect_stdout(io.StringIO()) as log:
+        with np.testing.assert_raises_regex(ValueError, 'device scale bit mismatch'):
+            verify()
+    report = json.loads(log.getvalue().removeprefix('device_scales '))
+    require(report['bit_changes'] == 4 and report['max_abs'] == .25
+            and report['first'] == report['peak'] == dict(row=63, col=96, captured='0x3f400000',
+                                                         reconstructed='0x3f800000'),
+            'equal K scale errors must retain the earliest peak')
+    # A later invalid input must suppress even a partial mismatch report.
+    for pos, bad in ((0, np.inf), (64, np.nan)):
+        rows[pos, 0] = bad
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'nonfinite scale history'):
+                verify()
+        require(not log.getvalue(), 'partial scale report after invalid input')
+        rows[pos, 0] = 0
+    expected.tofile(path)
+    with redirect_stdout(io.StringIO()) as log:
+        verify()
+    report = json.loads(log.getvalue().removeprefix('device_scales '))
+    require(report['bit_changes'] == 0 and report['rows'] == 65, 'scale boundary retry')
+    print('PASS synthetic scale_boundaries groups=96 key_swaps=2 invalid_inputs=2 retry=1')
 
 
 def test_device_keys(root):
@@ -1518,6 +1566,7 @@ if __name__ == '__main__':
             test_capture_files(Path(tmp))
             test_device_queries(Path(tmp))
             test_device_scales(Path(tmp))
+            test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
             test_device_files(Path(tmp))
             test_mixed_device_files(Path(tmp))
