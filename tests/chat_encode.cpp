@@ -192,7 +192,10 @@ void tool_recovery(const bench::ChatCodec& codec) {
     // after visible text, then switch to a plain text request.
     const ChatEndpoint endpoint{"Nano", kDsaTopK, 8, 1024};
     enum class Failure { argument, split_utf8, mixed_text };
-    auto exercise = [&](bool stream, int limit, bool swapped, Failure failure, bool repeat = false) {
+    enum class Retry { none, failed_write, short_write };
+    auto exercise = [&](bool stream, int limit, bool swapped, Failure failure, Retry retry = Retry::none) {
+        const bool repeat = retry != Retry::none;
+        const bool partial = retry == Retry::short_write;
         const bool mixed = failure == Failure::mixed_text;
         const bool split = failure == Failure::split_utf8;
         const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
@@ -220,6 +223,12 @@ void tool_recovery(const bench::ChatCodec& codec) {
         ChatResponse call("id", "Nano", 1, true);
         auto prefix = call.start();
         prefix += mixed ? call.text("a") : call.tool("000000001", "read");
+        // On the second attempt consume just the SSE header. The next
+        // write must resume at the first unsent byte of this same event.
+        const auto event = partial ? call.arguments(0, split ? "你" : "{") : std::string{};
+        constexpr std::size_t sent = 6; // "data: "
+        const auto expected = prefix + event.substr(0, sent);
+        bool resumed = false;
         unsigned opened = 0;
         std::string wire;
         auto run = [&](const std::string& input) {
@@ -229,6 +238,14 @@ void tool_recovery(const bench::ChatCodec& codec) {
                         ++opened;
                         wire.clear();
                         return [&](std::string_view chunk) -> std::size_t {
+                            if (partial && opened == 2 && wire == prefix) {
+                                wire += chunk.substr(0, sent);
+                                return sent;
+                            }
+                            if (partial && opened == 2 && wire == expected) {
+                                resumed = chunk == std::string_view(event).substr(sent);
+                                return 0;
+                            }
                             if (!mixed && opened <= (repeat ? 2u : 1u) && wire == prefix) return 0;
                             wire += chunk;
                             return chunk.size();
@@ -260,15 +277,15 @@ void tool_recovery(const bench::ChatCodec& codec) {
         }
         auto check_pending = [&] {
             check(opened == (repeat ? 2u : 1u) && worker.slot.ready() == !swapped &&
-                  wire == prefix && commands.str() == launch &&
+                  resumed == partial && wire == expected && commands.str() == launch &&
                   replies.tellg() == std::streampos(failures.size()));
         };
         check_pending();
         if (swapped) {
             // A rejected retry must not clear quarantine. Neither the
             // original tool request nor a new text request can drain it.
-            for (const auto* retry : {&body, &plain}) {
-                reject<std::logic_error>([&] { run(*retry); });
+            for (const auto* request : {&body, &plain}) {
+                reject<std::logic_error>([&] { run(*request); });
                 check_pending();
             }
             return;
@@ -296,8 +313,10 @@ void tool_recovery(const bench::ChatCodec& codec) {
             exercise(stream, limit, true, failure);
             exercise(stream, limit, false, failure);
             if (failure != Failure::mixed_text) {
-                exercise(stream, limit, false, failure, true);
-                exercise(stream, limit, true, failure, true);
+                for (auto retry : {Retry::failed_write, Retry::short_write}) {
+                    exercise(stream, limit, false, failure, retry);
+                    exercise(stream, limit, true, failure, retry);
+                }
             }
         }
     }
