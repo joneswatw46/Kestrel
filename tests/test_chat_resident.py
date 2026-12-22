@@ -607,6 +607,17 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
+
+    def retry_followup(body, limit, stream, *, end_request=False):
+        result, retry = exchange('followup', limit, stream, body, end_request=end_request)
+        result.check_returncode()
+        if stream:
+            if retry != data:
+                raise AssertionError(retry)
+        elif json.loads(retry)['choices'] != [
+                dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
+            raise AssertionError(retry)
+
     # Corrupt only the returned IDs of the two same-name calls. Neither a
     # partial history nor a duplicate or foreign result may reach generation.
     history = json.loads(followup_body)['messages']
@@ -618,15 +629,18 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             body = json.dumps(dict(json.loads(followup_body), messages=invalid, stream=stream)).encode()
             exchange('reject-history', 20, stream, body, end_request=True)
         body = json.dumps(dict(json.loads(followup_body), stream=stream)).encode()
-        result, retry = exchange('followup', 20, stream, body)
-        result.check_returncode()
-        if stream:
-            if retry != data:
-                raise AssertionError(retry)
-        elif json.loads(retry)['choices'] != [
-                dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
-            raise AssertionError(retry)
+        retry_followup(body, 20, stream)
     print('PASS missing, duplicate and foreign tool results rejected before worker (6), exact retries (2)')
+    # The budget includes every tool and result control ID. The worker
+    # still needs exactly one cancel on the early EOS at the valid limit.
+    budget = 2048 - len(TOOL_HISTORY)
+    for stream in (False, True):
+        turn = dict(json.loads(followup_body), stream=stream)
+        overflow = json.dumps(dict(turn, max_tokens=budget + 1)).encode()
+        exchange('reject-history', budget + 1, stream, overflow)
+        body = json.dumps(dict(turn, max_tokens=budget)).encode()
+        retry_followup(body, budget, stream, end_request=True)
+    print('PASS reverse-result context overflow at 2049 rejected (2), exact 2048 and early EOS accepted (2)')
     # The role precedes generation. Cancel on the first attempted content
     # write and check that the retry delivers the entire text exactly once.
     for half_close in (False, True):
@@ -673,11 +687,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         for case, expected_ack in [('followup-disconnect', ack), ('followup-finish-reset', bad)]:
             if disconnect(case, limit, body, 0, expected_ack, end_response=True):
                 raise AssertionError((case, limit, 'premature follow-up JSON'))
-            result, retry = exchange('followup', limit, False, body, end_request=True)
-            result.check_returncode()
-            if json.loads(retry)['choices'] != [
-                    dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
-                raise AssertionError((case, limit, retry))
+            retry_followup(body, limit, False, end_request=True)
     print('PASS JSON reverse-result half-close with correct or swapped reset and text-only retry (4)')
     for stream in (False, True):
         body = json.dumps(dict(json.loads(followup_body), stream=stream)).encode()
