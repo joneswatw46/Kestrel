@@ -24,6 +24,7 @@ public:
     ~ChatDelivery() { if (response_) close(true); }
 
     bool ready() const { return ready_; }
+    bool active() const { return response_.has_value(); }
 
     void start(Sink sink, std::string_view id, std::string_view model,
                std::int64_t created, bool stream) {
