@@ -443,6 +443,31 @@ def check_tool_headers():
         tool_choices(json.dumps(reply))
 
 
+def check_buffered_tool_headers():
+    from test_chat_prompt import launch
+    for stream in (False, True):
+        field, token, prompt, body = (('delta', 'stream:', '2 0\n', b'{"stream":true}') if stream else
+                                      ('message', 'nonstream:', '1 0\n', b'{"stream":false}'))
+        call = dict(id='a', type='function', function=dict(name='read', arguments='{}'))
+        if stream:
+            call['index'] = 0
+        choice = {field: dict(tool_calls=[call]), 'finish_reason': 'tool_calls'}
+        kinds = ('chat.completion', 'chat.completion.chunk')
+        reply = dict(id='id', model='Nano', created=1, object=kinds[stream], choices=[choice])
+        for change in (dict(object=kinds[not stream]), dict(object=None), dict(created=True),
+                       dict(created=1 << 63), dict(id=''), dict(model='\ud800'), {}):
+            payload = json.dumps(dict(reply, **change))
+            if stream:
+                payload = 'data: ' + payload + '\n\ndata: [DONE]\n\n'
+            result, data = launch(False, prompt, token + payload, body=body)
+            if change:
+                if (result.returncode != 1 or result.stdout or data or
+                        not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                    raise AssertionError((stream, change, result, data))
+            elif result.returncode or data or result.stdout != payload.encode():
+                raise AssertionError((stream, result, data))
+
+
 def http_replay(command, root, tool_body, tool_sse, followup_body):
     def request(limit, stream, body=None):
         if body is None:
@@ -1080,6 +1105,7 @@ def tool_replay(command, root):
     check_duplicate_tool_fields()
     check_tool_choice_indices()
     check_tool_headers()
+    check_buffered_tool_headers()
     tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
         type='object', properties=dict(path=dict(type='string')), required=['path'])))
     first = dict(role='user', content='Read a and b.')
