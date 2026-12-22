@@ -332,7 +332,8 @@ def tool_choices(payload):
             raise ValueError('duplicate tool event field')
         return obj
 
-    choices = json.loads(payload, object_pairs_hook=unique_fields)['choices']
+    frame = json.loads(payload, object_pairs_hook=unique_fields)
+    choices = frame['choices']
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError('expected one tool choice')
     # A buffered answer may omit the sole index. Dict equality alone
@@ -345,6 +346,13 @@ def tool_choices(payload):
     for call in choices[0].get('delta', {}).get('tool_calls', []):
         if type(call.get('index')) is not int or call['index'] < 0:
             raise ValueError('wrong tool call index')
+    # Both replay entry points pin the same response header. A retry can
+    # change a single delta without changing the completion it belongs to.
+    kind = 'chat.completion.chunk' if 'delta' in choices[0] else 'chat.completion'
+    if (frame.get('id') != 'id' or frame.get('model') != 'Nano' or
+            type(frame.get('created')) is not int or frame['created'] != 1 or
+            frame.get('object') != kind):
+        raise ValueError('wrong resident tool header')
     return choices
 
 
@@ -367,10 +375,11 @@ def tool_events(frames):
 
 
 def check_duplicate_tool_fields():
+    header = b'data: {"id":"id","model":"Nano","created":1,"object":"chat.completion.chunk",'
     frames = [
-        b'data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}',
-        br'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"ind\u0065x":0}]},"finish_reason":null}]}',
-        b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+        header + b'"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}',
+        header + br'"choices":[{"index":0,"delta":{"tool_calls":[{"ind\u0065x":0}]},"finish_reason":null}]}',
+        header + b'"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
         b'data: [DONE]', b'',
     ]
     for pos, key, extra in ((0, b'"index"', b'"index":1,'),
@@ -388,7 +397,8 @@ def check_duplicate_tool_fields():
     tool_events(frames)
     # A conflicting ID in the buffered answer must not become the oracle
     # for the SSE comparison or the subsequent reverse-order tool results.
-    reply = br'{"choices":[{"message":{"tool_calls":[{"id":"first","\u0069d":"second"}]}}]}'
+    reply = (br'{"id":"id","model":"Nano","created":1,"object":"chat.completion",'
+             br'"choices":[{"message":{"tool_calls":[{"id":"first","\u0069d":"second"}]}}]}')
     try:
         tool_choices(reply)
     except ValueError as error:
@@ -413,7 +423,24 @@ def check_tool_choice_indices():
         reject(dict(index=index), 'choice')
     for index in (False, 0.0, True, 1.0, -1, None, '1'):
         reject(dict(index=0, delta=dict(tool_calls=[dict(index=index)])), 'call')
-    tool_choices(b'{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0},{"index":1}]}}]}')
+    tool_choices(b'{"id":"id","model":"Nano","created":1,"object":"chat.completion.chunk",'
+                 b'"choices":[{"index":0,"delta":{"tool_calls":[{"index":0},{"index":1}]}}]}')
+
+
+def check_tool_headers():
+    for field, kind in (('delta', 'chat.completion.chunk'), ('message', 'chat.completion')):
+        reply = dict(id='id', model='Nano', created=1, object=kind,
+                     choices=[{'index': 0, field: {'content': 'a'}}])
+        for change in (dict(id='previous'), dict(model='other'), dict(created=True),
+                       dict(created=1.0), dict(created=2), dict(object='other')):
+            try:
+                tool_choices(json.dumps(dict(reply, **change)))
+            except ValueError as error:
+                if str(error) != 'wrong resident tool header':
+                    raise
+            else:
+                raise AssertionError(f'accepted wrong tool header {change!r}')
+        tool_choices(json.dumps(reply))
 
 
 def http_replay(command, root, tool_body, tool_sse, followup_body):
@@ -1052,6 +1079,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
 def tool_replay(command, root):
     check_duplicate_tool_fields()
     check_tool_choice_indices()
+    check_tool_headers()
     tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
         type='object', properties=dict(path=dict(type='string')), required=['path'])))
     first = dict(role='user', content='Read a and b.')
