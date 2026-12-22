@@ -889,6 +889,20 @@ void replay_layer_evictions() {
             if (ids.size() != kDsaTopK ||
                 (count == capacity ? ids.front() != kDsaTopK : ids.back() != losers[layer]))
                 throw std::runtime_error("wrong layer-specific winner or loser");
+            if (count == capacity) {
+                // The new score has been published, but a replay of the
+                // preceding query must still select the displaced row.
+                scores.back() = std::numeric_limits<float>::quiet_NaN();
+                const auto prior = reader.select(scores, kDsaTopK - 1);
+                if (prior.size() != kDsaTopK || prior.back() != losers[layer])
+                    throw std::runtime_error("later score displaced a historical selection");
+                for (std::size_t i = 0; i + 1 < prior.size(); ++i)
+                    if (prior[i] != i + (i >= losers[layer]))
+                        throw std::runtime_error("historical tie order changed after retry");
+                scores.back() = 1.f;
+                if (reader.select(scores, count - 1) != ids)
+                    throw std::runtime_error("historical query changed the current ranking");
+            }
             std::sort(ids.begin(), ids.end());
             const auto rows = dsa_rows(layer, count, ids,
                                        std::span(table).first(reader.table().size()), table.size());
