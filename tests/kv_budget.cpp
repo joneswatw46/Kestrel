@@ -153,6 +153,15 @@ int main() {
         check(scratch_bytes == scored_scratch, "four-head query, signed weights and visible scores");
         const auto scored = paged_budget(resident, tokens, scratch_bytes);
         check(scored.required() == scored_required, "scored attention peak with reserve");
+        // Rewind without shrinking the physical page pool. Only the
+        // visible scores change. Resident weights already include WK.
+        for (std::size_t visible : {tokens, std::size_t{2049}, std::size_t{2048},
+                                    std::size_t{1}, tokens}) {
+            const auto replay = paged_budget(resident, tokens, device::scored_kv_scratch_bytes(visible));
+            check(replay.weights == resident.weights &&
+                  replay.required() == scored_required - (tokens - visible) * sizeof(float),
+                  "shortened query charged for stale scores or duplicate WK");
+        }
         rejected = false;
         try { scored.check_resident_capacity(scored_required - 1); }
         catch (const std::runtime_error&) { rejected = true; }
