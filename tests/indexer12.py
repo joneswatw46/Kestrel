@@ -76,7 +76,29 @@ def scores(q, k, weights, *, key_format=dynamic):
     return actual
 
 
-def reference(root, x):
+def history_rows(path):
+    """Contiguous indexer input x before q_input_norm, one visible prefix."""
+    rows, tail = divmod(path.stat().st_size, 4 * 3072)
+    require(not tail and 0 < rows <= 262144, 'invalid indexer history size')
+    return np.memmap(path, mode='r', dtype='<f4', shape=(rows, 3072))
+
+
+def rank_prefix(q, weights, rows, project_keys):
+    """Only retain two scores per row. Stable order resolves ties across blocks."""
+    require(0 < len(rows) <= 262144, 'invalid prefix length')
+    values = np.empty((2, len(rows)), dtype=np.float64)
+    for start in range(0, len(rows), 512):
+        block = rows[start:start+512]
+        require(np.isfinite(block).all(), 'nonfinite history input')
+        keys = project_keys(block)
+        require(keys.shape == (len(block), 128), 'key projection shape')
+        for dest, fmt in zip(values, (dynamic, page_keys)):
+            dest[start:start+len(block)] = scores(q, keys, weights, key_format=fmt)
+    order = np.argsort(-values, axis=1, kind='stable')[:, :2048]
+    return values, order
+
+
+def reference(root, x, *, history=False):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -99,16 +121,35 @@ def reference(root, x):
             require(np.any(value), 'empty ' + key)
         return value
 
-    def layer_norm(y, name):
+    def layer_norm(y, weight, bias):
         centered = y - y.mean(axis=1, keepdims=True)
         z = centered / np.sqrt((centered**2).mean(axis=1, keepdims=True) + 1e-6)
-        shape = (y.shape[1],)
-        return z * tensor(name+'.weight', shape) + tensor(name+'.bias', shape)
+        return z * weight + bias
 
-    q = queries(layer_norm(x, 'q_input_norm'), tensor('wq_b.weight', (512, 3072)),
+    query_rows = x[-1:].astype(np.float64) if history else x
+    q = queries(layer_norm(query_rows, tensor('q_input_norm.weight', (3072,)),
+                           tensor('q_input_norm.bias', (3072,))),
+                tensor('wq_b.weight', (512, 3072)),
                 tensor('wq_b.qscale_weight', (512, 96), '<f4'))
-    k = layer_norm(x @ tensor('wk.weight', (128, 3072)).T, 'k_norm')
-    weights = x @ tensor('weights_proj.weight', (4, 3072)).T
+    weights = query_rows @ tensor('weights_proj.weight', (4, 3072)).T
+    wk = tensor('wk.weight', (128, 3072))
+    gain, bias = tensor('k_norm.weight', (128,)), tensor('k_norm.bias', (128,))
+
+    def project_keys(block):
+        return layer_norm(block.astype(np.float64, copy=False) @ wk.T, gain, bias)
+
+    if history:
+        (row, page), (a, b) = rank_prefix(q[0], weights[0], x, project_keys)
+        diffs = np.flatnonzero(a != b)
+        first = int(diffs[0]) if diffs.size else None
+        print(f'layer12 supplied_input sha256={hashlib.sha256(x).hexdigest()} '
+              f'position={len(x)-1} visible={len(x)} selected={len(a)} '
+              f'key_scale_score_differences={np.count_nonzero(row != page)} '
+              f'max_abs={np.abs(row-page).max():.9g} first_rank_diff={first} '
+              f'changed_members={len(np.setdiff1d(a, b))} '
+              f'pow2_cutoff={a[-1]} page_cutoff={b[-1]} cuda=not_tested')
+        return
+    k = project_keys(x)
     changed = 0
     for t in range(len(x)):
         row = scores(q[t], k[:t+1], weights[t])
@@ -170,6 +211,29 @@ def self_test():
         require(np.argsort(-values, kind='stable')[2047] == last, 'wrong boundary row')
     print('PASS synthetic key_scale_counterexample top2048_final_row pow2=2047 page=2048')
 
+    for n in (2047, 2048, 2049):
+        values, order = rank_prefix(q, weights, k[:n], lambda block: block)
+        for i, full in enumerate((baseline, page)):
+            np.testing.assert_array_equal(values[i], full[:n])
+            np.testing.assert_array_equal(order[i], np.argsort(-full[:n], kind='stable')[:2048])
+    print('PASS synthetic block_ranking lengths=2047,2048,2049 formats=2')
+
+    rng = np.random.default_rng(20261222)
+    q, k, weights = rng.normal(size=(4, 128)), rng.normal(size=(8193, 128)), rng.normal(size=4)
+    values, order = rank_prefix(q, weights, k, lambda block: block)
+    for i, fmt in enumerate((dynamic, page_keys)):
+        full = scores(q, k, weights, key_format=fmt)
+        np.testing.assert_allclose(values[i], full, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(order[i], np.argsort(-full, kind='stable')[:2048])
+    k[512, 9] = np.nan
+    for project in (lambda block: block, lambda block: block[:-1]):
+        try:
+            rank_prefix(q, weights, k, project)
+        except ValueError:
+            continue
+        raise AssertionError('invalid projection block accepted')
+    print('PASS synthetic block_ranking length=8193 formats=2 invalid_blocks=2')
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -177,7 +241,12 @@ if __name__ == '__main__':
     mode.add_argument('--sample', type=Path)
     mode.add_argument('--checkpoint', type=Path, help='verified full official checkpoint only')
     mode.add_argument('--self-test', action='store_true')
+    parser.add_argument('--history', type=Path,
+                        help='with --checkpoint: layer 12 indexer input, raw little-endian '
+                             'float32 rows of width 3072, last query vs visible prefix')
     args = parser.parse_args()
+    if args.history and not args.checkpoint:
+        parser.error('--history requires --checkpoint')
     self_test()
     if not args.self_test:
         root = args.checkpoint or args.sample
@@ -188,9 +257,12 @@ if __name__ == '__main__':
         require((dsa['n_heads'], dsa['head_dim'], dsa['topk'], dsa['norm_eps'],
                  dsa['fp8_indexer'], dsa['rope_head_dim']) == (4, 128, 2048, 1e-6, True, 0),
                 'unexpected DSA configuration')
-        x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
-        x[0] = 0
-        if args.sample:
-            sample(root, x)
+        if args.history:
+            reference(root, history_rows(args.history), history=True)
         else:
-            reference(root, x.astype(np.float64))
+            x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
+            x[0] = 0
+            if args.sample:
+                sample(root, x)
+            else:
+                reference(root, x.astype(np.float64))
