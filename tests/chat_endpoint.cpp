@@ -197,6 +197,60 @@ void tool_argument_retry(bool stream, bool confirmed, bool final_token, bool emb
           output.ends_with("data: [DONE]\n\n") == stream);
 }
 
+// A transport error after a valid worker reset cannot require a second
+// cancellation. The next turn must not see a fragment of the old call.
+void interrupted_terminal(bool stream, bool final_token) {
+    using namespace kestrel;
+    std::istringstream ids(final_token ? "1\ndone\n2\ndone\n" : "1\ncancelled\n2\ndone\n");
+    std::ostringstream sent;
+    ResidentChatStep worker(ids, sent);
+    const ChatEndpoint api{"Nano", 32, 2, 4096};
+    std::string bytes;
+    bool partial = false;
+    auto run = [&](bool first) {
+        const auto limit = first && !final_token ? 2 : 1;
+        api.serve("POST", "/v1/chat/completions",
+            R"({"model":"Nano","messages":[{"role":"user","content":"read"}],"max_tokens":)" +
+                std::to_string(limit) + R"(,"stream":)" + (stream ? "true}" : "false}"),
+            "id", 1, worker, [](const auto&) { return std::vector<int>{1}; },
+            [&](std::string_view) {
+                bytes.clear();
+                return [&, first](std::string_view part) -> std::size_t {
+                    if (first && partial) return 0;
+                    if (first && part.find(R"("finish_reason":"tool_calls")") != part.npos) {
+                        partial = true;
+                        part = part.substr(0, 1);
+                    }
+                    bytes += part;
+                    return part.size();
+                };
+            },
+            [&](const auto&, auto count, ChatDelivery& events) {
+                return worker.generate(count, [&](unsigned id) {
+                    if (id == 1) {
+                        events.tool("t", "read");
+                        events.arguments(0, "{}");
+                    } else {
+                        events.text("fresh");
+                    }
+                    return true;
+                });
+            });
+    };
+    try { run(true); throw std::runtime_error("missing write failure"); }
+    catch (const std::runtime_error& e) { check(std::string_view(e.what()) == "invalid write progress"); }
+    const std::string actions = final_token ? "" : "cancel\n";
+    check(partial && worker.slot.ready() && !worker.slot.active() && ids.peek() == '2');
+    check(sent.str() == actions && bytes.find("[DONE]") == bytes.npos);
+    run(false);
+    ChatResponse ref("id", "Nano", 1, stream);
+    auto expected = ref.start();
+    expected += ref.text("fresh");
+    expected += ref.finish();
+    check(bytes == expected && worker.slot.ready() && sent.str() == actions &&
+          ids.peek() == std::char_traits<char>::eof());
+}
+
 void resident_replay(std::string replies, unsigned disconnect, bool confirmed,
                      std::string expected_actions, unsigned eos = 0) {
     using namespace kestrel;
@@ -266,6 +320,9 @@ int main() {
     for (bool stream : {false, true})
         for (bool final_token : {false, true})
             tool_argument_retry(stream, false, final_token, true);
+    for (bool stream : {false, true})
+        for (bool final_token : {false, true})
+            interrupted_terminal(stream, final_token);
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");
     resident_replay("13125\n1046\ncancelled\n", 1046, true, "next\ncancel\n");
