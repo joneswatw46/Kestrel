@@ -2105,6 +2105,26 @@ def test_selected_boundary_evictions():
     print('PASS synthetic selected_boundary_evictions lengths=2049..2052 formats=2 components=2048')
     print('PASS synthetic selected_softmax_max excluded_logit=1024 retained_max=1 components=2048')
 
+    # Shorten the prompt and overwrite the suffix. The prior ranking still
+    # has 2048 distinct, in-range IDs after regrowth, but all four former
+    # losers must now return. A bounds-only check is insufficient.
+    prior = orders.astype('<u4')
+    index[2048:, 0] = np.nan
+    _, shorter = rank_prefix(np.eye(4, 128), np.ones(4), index[:2048], lambda b: b)
+    for old, kept in zip(prior, shorter):
+        with np.testing.assert_raises_regex(ValueError, 'future position'):
+            compare_order(old.tobytes(), kept, 2048)
+    index[2048:, 0] = 0
+    scores, retry = rank_prefix(np.eye(4, 128), np.ones(4), index, lambda b: b)
+    for old, kept, actual, row in zip(prior, shorter, retry, scores):
+        np.testing.assert_array_equal(actual, kept)
+        np.testing.assert_array_equal(np.sort(actual), np.arange(2048))
+        raw = row.astype('<f4').tobytes()
+        with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=2044 captured=2048 expected=512'):
+            check_device_scores(raw, old.tobytes(), row)
+        check_device_scores(raw, actual.astype('<u4').tobytes(), row)
+    print('PASS synthetic selected_regrowth lengths=2052,2048,2052 stale_rejections=4 formats=2')
+
 
 def test_subnormal_cutoff():
     # One FP32 step in a column invisible to Q changes how the smallest
