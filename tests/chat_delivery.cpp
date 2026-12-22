@@ -1552,9 +1552,77 @@ void interleaved_slot_cancel(bool stream) {
     check(fresh == expected);
 }
 
+void partial_final_write(bool stream) {
+    int drains = 0;
+    int cancelled = 0;
+    bool armed = false;
+    bool allowed_one = false;
+    std::string captured;
+
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (cancel) ++cancelled;
+        return true;
+    });
+
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        if (!armed) {
+            captured.append(bytes.data(), bytes.size());
+            return bytes.size();
+        }
+        if (!allowed_one) {
+            allowed_one = true;
+            captured.push_back(bytes.front());
+            return 1;
+        }
+        return 0;
+    };
+
+    slot.start(sink, "id", "model", 42, stream);
+    slot.text("ok");
+
+    armed = true;
+    fails([&] { slot.finish(); });
+
+    kestrel::ChatResponse expected("id", "model", 42, stream);
+    std::string expected_bytes;
+    expected_bytes += expected.start();
+    expected_bytes += expected.text("ok");
+    expected_bytes += expected.finish().substr(0, 1);
+
+    check(allowed_one);
+    check(captured == expected_bytes);
+    check(drains == 1);
+    check(cancelled == 1);
+    check(slot.ready());
+    check(!slot.active());
+
+    std::string recovered;
+    slot.start([&](std::string_view bytes) -> std::size_t {
+        recovered.append(bytes.data(), bytes.size());
+        return bytes.size();
+    }, "id", "model", 42, stream);
+    slot.text("ok");
+    slot.finish();
+
+    kestrel::ChatResponse expected_full("id", "model", 42, stream);
+    std::string expected_full_bytes;
+    expected_full_bytes += expected_full.start();
+    expected_full_bytes += expected_full.text("ok");
+    expected_full_bytes += expected_full.finish();
+
+    check(recovered == expected_full_bytes);
+    check(drains == 2);
+    check(cancelled == 1);
+    check(slot.ready());
+    check(!slot.active());
+}
+
 } // namespace
 
 int main() {
+    partial_final_write(false);
+    partial_final_write(true);
     interleaved_slot_cancel(false);
     interleaved_slot_cancel(true);
     invalid_tool_transport_retry(false);
