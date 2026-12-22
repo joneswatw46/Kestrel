@@ -120,6 +120,15 @@ def serve_http(codec, prefix, checkpoint, fd):
             raise RuntimeError('resident HTTP delivery failed')
 
 
+def tool_text(value, *, allow_empty=False):
+    # json.loads accepts escaped lone surrogates that cannot be written
+    # back as UTF-8 for the next assistant/tool turn.
+    if not isinstance(value, str) or (not value and not allow_empty):
+        raise ValueError('invalid tool text')
+    value.encode('utf-8')
+    return value
+
+
 def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     """Return None for a frame without a choice, or the single choice's end state."""
     def invalid_number(value):
@@ -169,22 +178,16 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                 function = call['function']
                 if not isinstance(function, dict):
                     raise ValueError('invalid tool function')
+                if 'name' in function:
+                    tool_text(function['name'])
                 parts = arguments.setdefault(owner, [])
                 if 'arguments' in function:
-                    fragment = function['arguments']
-                    if not isinstance(fragment, str):
-                        raise ValueError('invalid tool argument fragment')
-                    parts.append(fragment)
+                    parts.append(tool_text(function['arguments'], allow_empty=True))
             if field == 'delta' and 'id' not in call:
                 # Arguments can precede their ID or resume after it.
                 id_by_index.setdefault(owner, None)
                 continue
-            call_id = call.get('id')
-            if not isinstance(call_id, str) or not call_id:
-                raise ValueError('invalid tool call ID')
-            # json.loads accepts escaped lone surrogates. The next turn's
-            # UTF-8 request parser cannot read those IDs back.
-            call_id.encode('utf-8')
+            call_id = tool_text(call.get('id'))
             if (index_by_id.setdefault(call_id, owner) != owner or
                     id_by_index.get(owner) not in (None, call_id)):
                 raise ValueError('conflicting tool call ID')
