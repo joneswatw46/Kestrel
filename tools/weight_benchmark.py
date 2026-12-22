@@ -1,5 +1,5 @@
 import csv
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import re
@@ -32,6 +32,11 @@ def _check_memory(values):
         free = values[field]
         if free > capacity:
             raise ValueError(f"{field} exceeds capacity")
+    # The pinned loader reserves another 64 MiB before the upload.
+    if values["free_before"] <= PAYLOAD_BASE + (64 << 20):
+        raise ValueError("free_before cannot admit the upload and reserve")
+    if values["free_after"] + PAYLOAD_BASE > capacity:
+        raise ValueError("free_after leaves no room for the uploaded weights")
     return None
 
 
@@ -81,6 +86,11 @@ def _check_reuse_bytes(trials):
                 raise ValueError(
                     f"mode={mode} stage={stage} cache_read={actual} written={expected}"
                 )
+        # Even matching reads and writes must accommodate the index
+        # header and, in C, the full set of scale blobs and their headers.
+        pages = trials[(mode, 'cold')]['pages']
+        if expected < 128 + pages * (256 * 98304 + 128):
+            raise ValueError(f"mode={mode} written={expected} below minimum cache size")
     return None
 
 
@@ -169,8 +179,15 @@ def summarize(path):
 
         if values["spawn_ms"] <= 0 or values["ready_ms"] <= 0:
             raise ValueError("spawn_ms and ready_ms must be positive")
-        if Decimal(row["spawn_ms"]) < Decimal(row["ready_ms"]):
-            raise ValueError("spawn_ms must be >= ready_ms")
+        try:
+            ready = Decimal(row["ready_ms"])
+            if Decimal(row["spawn_ms"]) < ready:
+                raise ValueError("spawn_ms must be >= ready_ms")
+            for name in HEADERS:
+                if name in MS_FIELDS and name != "spawn_ms" and Decimal(row[name]) > ready:
+                    raise ValueError(f"{name} exceeds ready_ms")
+        except InvalidOperation as exc:
+            raise ValueError("invalid loader timing") from exc
 
         _check_memory(values)
         _check_cache(mode, stage, values)

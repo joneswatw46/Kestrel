@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from budget_fixture import impossible_trials, inverted_timings, undersized_cache_trials
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "tools/weight_benchmark.py"
@@ -88,6 +89,26 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertIn(name, result.stderr)
 
+    def test_matching_but_undersized_cache(self):
+        for rows in undersized_cache_trials(HEADER, ROWS):
+            with self.subTest(), self.assertRaisesRegex(ValueError, "written"):
+                summarize(self.write(rows))
+
+    def test_phase_order(self):
+        base = dict.fromkeys(HEADER, "1")
+        phases = [name for name in HEADER if name.endswith("_ms") and name != "spawn_ms"]
+        for sample in inverted_timings(base):
+            rows = [row[:] for row in ROWS]
+            for name in phases:
+                rows[0][HEADER.index(name)] = sample[name]
+            with self.subTest(sample=sample), self.assertRaisesRegex(ValueError, "ready_ms"):
+                summarize(self.write(rows))
+
+    def test_upload_headroom(self):
+        for i, rows in enumerate(impossible_trials(HEADER, ROWS)):
+            with self.subTest(fault=i), self.assertRaises(ValueError):
+                summarize(self.write(rows))
+
     def test_cache_traffic(self):
         mode_idx = HEADER.index("mode")
         stage_idx = HEADER.index("stage")
@@ -101,7 +122,11 @@ class ReportTests(unittest.TestCase):
                         summarize(self.write(rows))
 
     def test_memory_bounds(self):
-        cases = [(10, 0, 10), (10, 10, 0), (10, 10, 10), (0, 0, 0), (10, 11, 1), (10, 0, 11)]
+        sent = int(ROWS[-1][HEADER.index("sent")])
+        cap = int(ROWS[-1][HEADER.index("capacity")])
+        # A report can be internally ordered yet too small for the actual upload.
+        cases = [(10, 0, 10), (10, 10, 0), (10, 10, 10), (0, 0, 0), (10, 11, 1),
+                 (10, 0, 11), (cap, cap, 0), (cap, cap, cap - sent)]
         for cap, bef, aft in cases:
             with self.subTest(capacity=cap, free_before=bef, free_after=aft):
                 rows = [r[:] for r in ROWS]
@@ -115,6 +140,8 @@ class ReportTests(unittest.TestCase):
                     if bef > cap
                     else "free_after"
                     if aft > cap
+                    else "free_before"
+                    if bef <= sent + (64 << 20)
                     else None
                 )
                 if bad is None:
