@@ -61,11 +61,10 @@ def center_and_mad(values):
 
 
 def report(stdout):
-    lines = stdout.splitlines()
-    if len(lines) < len(REDUCTIONS):
-        raise ValueError('expected one complete benchmark with final PASS')
+    samples = iter(stdout.splitlines())
     compiled = {}
-    for reduction, line in zip(REDUCTIONS, lines):
+    for reduction in REDUCTIONS:
+        line = next(samples, '<end of capture>')
         match = re.fullmatch(f'reduction={reduction} ' +
                              r'full_static_shared_bytes=(?P<full>[0-9]+) '
                              r'dense_static_shared_bytes=(?P<dense>[0-9]+)', line)
@@ -80,7 +79,6 @@ def report(stdout):
             compiled[reduction][path] = int(value)
     # A missing launch displaces its successor (possibly the PASS line).
     # Check records in emission order before rejecting surplus samples.
-    samples = iter(lines[2:])
     summary = {}
     for path, size in PAYLOAD.items():
         times = {name: [] for name in REDUCTIONS}
@@ -376,6 +374,8 @@ def self_test():
         else:
             raise AssertionError(('accepted malformed capture', expected))
 
+    for i, name in enumerate(REDUCTIONS):
+        expect_diagnostic(lines[:i], f"missing {name} resource record: '<end of capture>'")
     expect_diagnostic(lines[:-1], 'missing final PASS after dense launches')
     expect_diagnostic(lines + [PASS], f'unexpected record after final PASS: {PASS!r}')
     expect_diagnostic(lines + lines, f'unexpected record after final PASS: {lines[0]!r}')
