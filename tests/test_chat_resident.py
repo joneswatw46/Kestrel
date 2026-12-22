@@ -65,7 +65,7 @@ def worker():
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'followup-disconnect': 2, 'finish-disconnect': 19}.get(case)
-    if disconnect_step or case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json'):
+    if disconnect_step or case in ('calls', 'calls-reset', 'followup', 'split-name', 'wrong-name', 'bad-json'):
         history = TOOL_HISTORY if case in ('followup', 'followup-disconnect', 'split-name') else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
@@ -94,7 +94,10 @@ def worker():
             if input() != ('cancel' if step == len(tokens) else 'next'):
                 raise ValueError('wrong tool action')
         print('fixture ' + case, file=sys.stderr)
-        print('cancelled' if len(tokens) < limit else 'done', flush=True)
+        ack = 'cancelled' if len(tokens) < limit else 'done'
+        if case == 'calls-reset':
+            ack = 'done' if ack == 'cancelled' else 'cancelled'
+        print(ack, flush=True)
         return
     ids = '1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4'
     if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *ids.split()]:
@@ -419,6 +422,16 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if prefix != complete_arguments or data != tool_sse:
             raise AssertionError((prefix, data))
     print('PASS isolated tool finish write failure after done or cancelled and complete retry (2)')
+    for limit in (19, 20):
+        for stream in (False, True):
+            body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=stream)).encode()
+            result, data = exchange('calls-reset', limit, stream, body)
+            failure = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
+            if (result.returncode != 1 or b'fixture calls-reset' not in result.stderr or
+                    not result.stderr.rstrip().endswith(failure) or
+                    data != (complete_arguments if stream else b'')):
+                raise AssertionError((limit, data, result.stderr))
+    print('PASS isolated wrong reset withholds JSON and SSE completion after both read arguments (4)')
     # The first text delta is also the last one before EOS. Disconnect
     # before EOS, require its early-stop cancellation, then replay the
     # reverse-order results over a new connection without any tool deltas.
