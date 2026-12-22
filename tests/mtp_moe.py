@@ -307,7 +307,7 @@ def check_head(exe, binary, root, tmp, *, natural=False):
     size = 4 * (3072 + 2)
     for first, second, source, target in [(a, b, left, right), (b, a, right, left)]:
         rows = capture(first + second[15*size:] + second[14*size:], 23 + 8 + 9)
-        stale, want = check_image_repair(rows, source, target)
+        stale, want = check_image_repair(rows, source, target, local_width=sum(WIDTHS[:4]))
         same = stale.argmax(axis=1) == want.argmax(axis=1)
         print('stale draft output changed', len(stale), 'top1 unchanged', same.sum(),
               'max_abs', np.max(np.abs(stale - want)), 'repaired=bitwise', 9)
