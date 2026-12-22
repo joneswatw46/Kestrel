@@ -98,7 +98,15 @@ def check_retry_scores(src, rows, writes):
         for attempt in range(writes + 2):
             for step, expected in enumerate(rows):
                 actual = src.read(len(expected))
-                assert actual == expected, ('draft mismatch', request, attempt, step, len(actual))
+                if actual != expected:
+                    # Live logits are packed float32. Preserve the first
+                    # damaged token even if a later word is truncated.
+                    byte = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                                len(actual))
+                    word = byte // 4 * 4
+                    raise AssertionError(('draft mismatch', request, attempt, step, len(actual),
+                                          'token', word // 4, actual[word:word+4].hex(),
+                                          expected[word:word+4].hex()))
     assert not src.read(1), 'extra draft bytes'
 
 
