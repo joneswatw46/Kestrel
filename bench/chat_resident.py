@@ -115,7 +115,8 @@ def generate(codec, prefix, checkpoint, body):
                 raise ValueError('incomplete resident exchange')
         response = api.stdout.read()
         # Neither a second marker nor its truncated prefix is a JSON or SSE body.
-        if api.wait() or not response or response.startswith(marker) or marker.startswith(response):
+        if (api.wait() or not response or response.isspace() or
+                response.startswith(marker) or marker.startswith(response)):
             raise RuntimeError('resident response failed')
         return response
 
