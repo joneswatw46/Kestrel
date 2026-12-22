@@ -164,6 +164,24 @@ int main() {
             check(false);
         } catch (const std::out_of_range&) {}
     }
+    // After the failed Delta, only one prompt and one output row fit.
+    // Reject excessive output before touching even the unpublished page.
+    const auto tail = page(128);
+    const std::vector<std::uint8_t> dirty_page(tail.begin(), tail.end());
+    const auto dirty_score = scores.back();
+    for (auto output : {std::size_t{2}, std::numeric_limits<std::size_t>::max()}) {
+        try {
+            (void)slot.prefill(key, 2048, 1, output, 1, finish,
+                [](std::size_t, std::size_t, Placement) -> bool {
+                    throw std::runtime_error("over-limit retry reached writer");
+                });
+            check(false);
+        } catch (const std::out_of_range&) {}
+        auto prefix = slot.read(key);
+        check(prefix.size() == 2048 && prefix.delta() == 2048 && prefix.table().size() == 128);
+        check(prefix.select(scores, 2047) == uninterrupted.select(reference, 2047));
+        check(scores.back() == dirty_score && std::equal(tail.begin(), tail.end(), dirty_page.begin()));
+    }
     check(fill(2048, prompt, false));
     auto view = slot.read(key);
     check(view.size() == prompt && view.delta() == prompt && view.table().size() == 129);
