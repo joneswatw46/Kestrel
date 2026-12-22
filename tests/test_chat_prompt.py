@@ -36,6 +36,13 @@ def codec(http):
     if not os.environ['PROMPT'].endswith('\n'):
         return
     token = sys.stdin.buffer.readline(10)
+    if os.environ['TOKEN'] == 'blank-action':
+        if token != b'42\n':
+            raise ValueError('missing initial ID')
+        os.write(1, b'next\n\ncancel\n')
+        if sys.stdin.buffer.read() == b'2\n':
+            print('codec EOF after second ID', file=sys.stderr)
+        return
     if os.environ['TOKEN'] == 'bad-action-exit':
         if token != b'42\n':
             raise ValueError('missing initial ID')
@@ -178,11 +185,11 @@ def worker():
             raise ValueError('action after invalid ID')
         print('worker EOF after invalid ID', file=sys.stderr)
         return
-    if token in ('split', 'paired') or token.startswith('partial:'):
+    if token in ('split', 'paired', 'blank-action') or token.startswith('partial:'):
         print(42, flush=True)
         if sys.stdin.buffer.readline() != b'next\n':
             raise ValueError('missing next')
-        if token.startswith('partial:') and token != 'partial:response':
+        if token == 'blank-action' or (token.startswith('partial:') and token != 'partial:response'):
             print(2, flush=True)
             if not sys.stdin.buffer.read():
                 print('worker EOF after next', file=sys.stderr)
@@ -280,6 +287,14 @@ def replay():
     for http in (False, True):
         check_prompt(http, '3 0\n', True, 'paired')
     print('PASS single-write next then cancel in token order CLI/HTTP (2)')
+    for http in (False, True):
+        result, data = launch(http, '3 0\n', 'blank-action')
+        error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
+        if (result.returncode != 1 or result.stdout or data or
+                b'codec EOF after second ID' not in result.stderr or b'worker EOF after next' not in result.stderr
+                or not result.stderr.rstrip().endswith(b'ValueError: ' + error)):
+            raise AssertionError((http, result, data))
+    print('PASS blank line between next and cancel stops CLI/HTTP before cancel (2)')
     for http in (False, True):
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
         for partial in ('ne', 'next', 'can', 'cancel'):
