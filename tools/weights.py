@@ -322,6 +322,7 @@ def preload(binary, root, cache, mode):
             "inconsistent preload payload")
     if mode == "A":
         require(values["cache_read"] == values["written"] == 0, "unexpected cache traffic")
+        require(Decimal(fields["cache_ms"]).is_zero(), "unexpected cache_ms without cache")
     else:
         # Each blob includes a 128-byte header. The index has variable length,
         # and reads can also include corrupt blobs that were later rebuilt.
@@ -329,6 +330,12 @@ def preload(binary, root, cache, mode):
         require(values["cache_read"] >= hit * 128 + pages * (page_bytes + 128)
                 and values["written"] >= (1 - hit) * 128 + (total_pages - pages) * (page_bytes + 128),
                 "inconsistent cache traffic")
+    # In full.cpp the index and scale pages recover independently. A full
+    # set of scales skips layout even if the index still needs publishing.
+    if not values["written"]:
+        require(Decimal(fields["publish_ms"]).is_zero(), "unexpected publish_ms without writes")
+    if mode == "C" and pages == total_pages:
+        require(Decimal(fields["layout_ms"]).is_zero(), "unexpected layout_ms on full scale hit")
     return dict(ready=fields, exact_values=EXACT, verified_bytes=TOTAL)
 
 

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from budget_fixture import (impossible_trials, inverted_timings, tight_memory_trials,
+from budget_fixture import (impossible_trials, inactive_phase_trials, inverted_timings, tight_memory_trials,
                             undersized_cache_trials)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +112,13 @@ class ReportTests(unittest.TestCase):
         for i, rows in enumerate(trials):
             with self.subTest(row=i):
                 self.assertEqual(summarize(self.write(rows)), expected)
+
+    def test_inactive_phases(self):
+        trials = list(inactive_phase_trials(HEADER, ROWS))
+        self.assertEqual(len(trials), 12)
+        for phase, rows in trials:
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, phase):
+                summarize(self.write(rows))
 
     def test_upload_headroom(self):
         for i, rows in enumerate(impossible_trials(HEADER, ROWS)):

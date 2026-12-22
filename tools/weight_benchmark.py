@@ -208,6 +208,14 @@ def summarize(path):
         if values["pages"] != expected_pages:
             raise ValueError("invalid pages")
 
+        # Match full.cpp even for tiny nonzero durations that underflow float.
+        if mode == "A" and not Decimal(row["cache_ms"]).is_zero():
+            raise ValueError("unexpected cache_ms without cache")
+        if not values["written"] and not Decimal(row["publish_ms"]).is_zero():
+            raise ValueError("unexpected publish_ms without writes")
+        if expected_pages == 116 and not Decimal(row["layout_ms"]).is_zero():
+            raise ValueError("unexpected layout_ms on full scale hit")
+
         expected_payload = PAYLOAD_BASE - values["pages"] * 256 * 98304
         if values["payload"] != expected_payload:
             raise ValueError("invalid payload")
