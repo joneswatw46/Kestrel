@@ -278,3 +278,21 @@ def mismatched_index_trials(header, rows):
                         row[cache_read_index] = str(int(row[cache_read_index]) + delta)
                 trial_rows.append(row)
             yield trial_rows
+
+
+def alternate_index_trials(header, rows):
+    mode_index = header.index('mode')
+    stage_index = header.index('stage')
+    written_index = header.index('written')
+    cache_read_index = header.index('cache_read')
+    for index_size in (4096, 8388608):
+        copied_rows = [list(row) for row in rows]
+        for row in copied_rows:
+            mode = row[mode_index]
+            if mode == 'B' or mode == 'C':
+                value = str(index_size + (116 * 25165952 if mode == 'C' else 0))
+                if row[stage_index] == 'first':
+                    row[written_index] = value
+                else:
+                    row[cache_read_index] = value
+        yield index_size, copied_rows
