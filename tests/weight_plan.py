@@ -14,7 +14,7 @@ import fixture
 import official
 from budget_fixture import (duplicate_fields, impossible_trials, inconsistent_budgets, invalid_gpu_rows,
                             invalid_memory_fields, invalid_memory_readings, invalid_preloads,
-                            inverted_timings)
+                            inactive_phase_trials, inverted_timings)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import weights as w
@@ -375,6 +375,19 @@ class WeightPlan(unittest.TestCase):
 
 
 class HistoricalRecipe(unittest.TestCase):
+    def test_inactive_phases(self):
+        with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
+            header, *rows = csv.reader(source)
+        for phase, trial in inactive_phase_trials(header, rows):
+            changed, = (r for r, original in zip(trial, rows) if r != original)
+            row = dict(zip(header, changed))
+            ready = " ".join(f"{k}={row[k]}" for k in header[4:-2])
+            check = f"exact_values={row['exact_values']} verified_bytes={row['verified_bytes']}"
+            with self.subTest(mode=row["mode"], stage=row["stage"], phase=phase), patch.object(
+                    subprocess, "check_output", return_value=ready+"\n"+check), \
+                    self.assertRaisesRegex(ValueError, phase):
+                w.preload("binary", "root", "cache", row["mode"])
+
     def test_partial_cache(self):
         def replay(read, written, ready="10"):
             raw = (f"mode=C hit=1 pages=1 index_ms=1 init_ms=2 io_ms=3 cache_ms=1 publish_ms=0 "
