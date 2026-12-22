@@ -120,12 +120,15 @@ def _check_reuse_pages(trials):
     per_file, remainder = divmod(c - b, trials[("C", "cold")]["pages"])
     if not a < b < c or remainder:
         raise ValueError("inconsistent total_pages across A/B/C cold and warm trials")
+    # Even before the first cache publication, every trial counts the
+    # source files. Their payload must fit in the smallest recorded total.
+    source_pages = min(trial["total_pages"] for trial in trials.values())
     # Try the smallest integer page size that fits all three byte counts.
     # Each cache file must occupy exactly its recorded pages at that size:
     # larger pages could only reduce those counts.
     index_bytes = trials[("B", "cold")]["cache_read"]
     index_pages = b - a
-    minimum = max((PAYLOAD_BASE + a - 1) // a,
+    minimum = max((PAYLOAD_BASE + source_pages - 1) // source_pages,
                   (index_bytes + index_pages - 1) // index_pages,
                   (SCALE_BLOB_BYTES + per_file - 1) // per_file)
     if ((SCALE_BLOB_BYTES + minimum - 1) // minimum != per_file
