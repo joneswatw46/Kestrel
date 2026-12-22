@@ -162,7 +162,8 @@ class ToolBindings:
         self.completion = {}
         self.native_completion = False
         self.standalone_payload = False
-        self.needs_assistant = request is not None and 'messages' in request
+        self.admitted = request is not None and 'messages' in request
+        self.needs_assistant = self.admitted
         self.expect_role = True if self.needs_assistant else None
         self.invalid_role = False
         self.request_model = request.get('model') if self.needs_assistant else None
@@ -182,6 +183,9 @@ class ToolBindings:
             self.native_completion = True
         if self.native_completion and self.invalid_role:
             raise ValueError('missing or repeated assistant role')
+        self.check_identity(frame)
+
+    def check_identity(self, frame):
         for key in ('id', 'model', 'created'):
             if key not in frame:
                 continue
@@ -229,6 +233,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
         # an omitted choices field silently drops even a middle delta.
         if obj.get('object') in ('chat.completion', 'chat.completion.chunk'):
             raise ValueError('missing chat choices')
+        # A usage record may omit choices entirely. Bind its header to
+        # the same turn as choices=[] without binding unrelated traces.
+        if streaming and tool_bindings.admitted and 'usage' in obj:
+            tool_bindings.check_identity(obj)
         if has_payload and streaming:
             tool_bindings.standalone_payload = True
         return None
