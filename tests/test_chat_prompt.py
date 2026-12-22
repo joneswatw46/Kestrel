@@ -825,6 +825,27 @@ def replay():
             if result.returncode or data or result.stdout != good.encode():
                 raise AssertionError((good, result, data))
     print('PASS reject partial tool ID bindings (6), preserve late IDs and length truncation (4)')
+    # The completed stream must map to the same nonempty array as JSON.
+    # An absent first or middle call is only detectable at finish.
+    for token, body, prompt, invalid, good in (
+            ('stream:', b'{"stream":true}', '2 0\n',
+             (end + done, second + end + done,
+              first + second.replace('"index":1', '"index":2') + end + done,
+              first + final + done),
+             second + first + end + done),
+            ('nonstream:', b'{"stream":false}', '1 0\n',
+             (message.replace('{"id":"a"},{"id":"b"}', ''),
+              message.replace('"finish_reason":"tool_calls"', '"finish_reason":"stop"')),
+             message)):
+        for bad in invalid:
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        result, data = launch(False, prompt, token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject missing calls and inconsistent tool termination (6), preserve completed retries (2)')
     # The outer reply can be entirely ASCII while the ID itself is
     # impossible to encode for the next tool result.
     for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
