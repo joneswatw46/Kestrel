@@ -20,6 +20,58 @@ kestrel::KvRow marker(std::size_t token) {
     row.dsa[token % row.dsa.size()] = peak / 4;
     return row;
 }
+
+// The final two places start on the old page. Signed zeros from the
+// next page tie them, then two higher scores evict them one at a time.
+void replay_cutoff(std::size_t length) {
+    using namespace kestrel;
+    const auto mid = length / 2, end = mid + kPageTokens;
+    constexpr auto fixed = kDsaTopK - 2;
+    std::vector<float> reference(length, -1.f), staged(length, 4.f);
+    std::fill_n(reference.begin(), fixed, 2.f);
+    for (auto t = mid - 2; t < end; ++t) reference[t] = t % 2 ? -0.f : 0.f;
+    reference[mid + 7] = reference[end - 1] = 1.f;
+    KvSlot slot(length), sequential(length);
+    const auto key = slot.reset({1, 0, 1, 1});
+    const auto reference_key = sequential.reset(key.identity);
+    for (std::size_t token = 0; token < end; ++token)
+        if (!sequential.append(reference_key, token, 1, token + 1,
+                               [](auto, auto, Placement) { return true; }))
+            throw std::runtime_error("uninterrupted decode failed");
+    auto baseline = sequential.read(reference_key);
+    auto fill = [&](std::size_t first, std::size_t chunk, std::size_t dirty, std::size_t stop) {
+        return slot.prefill(key, first, end - first, 1, chunk,
+            [](PrefillChunk c, std::uint64_t delta) { return delta + c.count; },
+            [&](std::size_t layer, std::size_t token, Placement) {
+                if (layer == 0) staged[token] = token >= dirty ? 4.f : reference[token];
+                return token != stop || layer != 6;
+            });
+    };
+    auto verify = [&](std::size_t committed) {
+        auto reader = slot.read(key);
+        if (reader.size() != committed || reader.delta() != committed ||
+            reader.table().size() != pageCount(committed))
+            throw std::runtime_error("tied prefill published a partial chunk");
+        std::vector<std::uint32_t> expected(kDsaTopK);
+        std::iota(expected.begin(), expected.begin() + fixed, 0u);
+        for (auto query = mid - 1; query < committed; ++query) {
+            expected[fixed] = query < mid + 7 ? mid - 2 : mid + 7;
+            expected.back() = query < mid + 7 ? mid - 1 : mid - 2;
+            if (query == end - 1) expected.back() = end - 1;
+            if (reader.select(staged, query) != expected ||
+                baseline.select(reference, query) != expected)
+                throw std::runtime_error("tied prefill evicted the wrong position");
+        }
+    };
+    // Interrupt in the first chunk on a new page, then in a chunk
+    // containing the first real eviction on that same partially visible page.
+    if (fill(0, 7, mid, mid + 3)) throw std::runtime_error("first chunk not cancelled");
+    verify(mid);
+    if (fill(mid, 3, mid + 6, mid + 8)) throw std::runtime_error("second chunk not cancelled");
+    verify(mid + 6);
+    if (!fill(mid + 6, 5, end, end)) throw std::runtime_error("tied prefill retry failed");
+    verify(end);
+}
 }
 
 int main() {
@@ -127,6 +179,7 @@ int main() {
         if (view.size() != len || view.delta() != len || view.table().size() != pages ||
             view.select(scores, len - 1) != want)
             fail("resumed history changed");
+        replay_cutoff(len);
         // Reserve the last position of the penultimate page and all of
         // the final page for decode. Reserved rows must stay unpublished.
         const size_t output = kestrel::kPageTokens + 1;
