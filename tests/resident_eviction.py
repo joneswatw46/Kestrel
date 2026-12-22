@@ -58,6 +58,12 @@ def check_header(rows, stderr, first):
 
 
 def check_capture(rows, status, stdout, stderr, *, verify_first=None):
+    return check_capture_readers(rows, status, lambda: stdout, lambda: stderr,
+                                 verify_first=verify_first)
+
+
+def check_capture_readers(rows, status, read_stdout, read_stderr, *, verify_first=None):
+    """Open each capture only when needed, after checking earlier evidence."""
     check_run(rows, status)
     tail = None
 
@@ -67,15 +73,19 @@ def check_capture(rows, status, stdout, stderr, *, verify_first=None):
         # the second ID. A damaged second ID must not mask a stale echo.
         if verify_first is not None:
             verify_first(first)
-        tail = check_header(rows, stderr, first)
+        tail = check_header(rows, read_stderr(), first)
 
-    ids = greedy_pair(stdout, verify_first=check_first)
+    ids = greedy_pair(read_stdout(), verify_first=check_first)
     check_audit_tail(tail, rows)
     return ids
 
 
 def check_reset(rows, status, stdout, stderr, ids):
     """Use the validated greedy pair as the oracle across cancel and retry."""
+    return check_reset_readers(rows, status, lambda: stdout, lambda: stderr, ids)
+
+
+def check_reset_readers(rows, status, read_stdout, read_stderr, ids):
     check_run(rows, status)
     if not isinstance(ids, (tuple, list)) or len(ids) != 2:
         raise ValueError('invalid reset greedy ID pair')
@@ -84,7 +94,7 @@ def check_reset(rows, status, stdout, stderr, ids):
             raise ValueError(f'invalid reset greedy ID index={index}')
     first, second = (str(token).encode() for token in ids)
     expected = (first, b'cancelled', first, second, b'done', b'')
-    fields = stdout.split(b'\n', 5)
+    fields = read_stdout().split(b'\n', 5)
     for i, value in enumerate(expected):
         if i >= len(fields) or fields[i] != value:
             got = repr(fields[i][:24]) if i < len(fields) else 'missing'
@@ -94,7 +104,7 @@ def check_reset(rows, status, stdout, stderr, ids):
         if i == 0:
             # prefix.cu flushes the ID before logging resident_first. If both
             # repeat the same wrong ID, retain the actual prediction above.
-            tail = check_header(rows, stderr, ids[0])
+            tail = check_header(rows, read_stderr(), ids[0])
     # The cancelled prompt writes rows-1 positions. The retry writes rows.
     # Sum both triangular score counts per layer, never one continuous history.
     total = 2 * rows - 1
@@ -165,11 +175,11 @@ if __name__ == '__main__':
             if args.retrieval:
                 check_retrieval(args.rows, *args.retrieval, args.prompt_sha256, first)
 
-        pair = check_capture(args.rows, args.exit_code, args.stdout.read_bytes(),
-                             args.stderr.read_bytes(), verify_first=verify_first)
+        pair = check_capture_readers(args.rows, args.exit_code, args.stdout.read_bytes,
+                                     args.stderr.read_bytes, verify_first=verify_first)
         if args.reset:
             code, output, log = args.reset
-            check_reset(args.rows, int(code), Path(output).read_bytes(), Path(log).read_bytes(), pair)
+            check_reset_readers(args.rows, int(code), Path(output).read_bytes, Path(log).read_bytes, pair)
     except (ValueError, OSError) as exc:
         parser.error(str(exc) or 'invalid greedy ID pair')
     print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')

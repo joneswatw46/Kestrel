@@ -284,6 +284,24 @@ class TestRetrievalTier(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_tier(count, nonzero_status)
 
+            # A failed process may leave neither output nor a complete log.
+            missing = root / "missing"
+            failed = (*first[:2], 137, first[3], missing, missing)
+            with self.assertRaisesRegex(ValueError, r"record \(0, 0\): resident exit 137"):
+                check_tier(count, [failed])
+
+            # Stderr is produced after the first ID. A missing or reused log
+            # must not hide that prediction, but still fails a correct answer.
+            for log in (missing, cases[1][5]):
+                partial = (*first[:5], log)
+                with self.assertRaisesRegex(ValueError, r"record \(0, 0\): (?:\[Errno|capture file reused)"):
+                    check_tier(count, [cases[1], partial])
+                first[4].write_bytes(b"2 ")
+                with self.assertRaisesRegex(ValueError, r"record \(0, 0\): expected=6309 got=2"):
+                    check_tier(count, [cases[1], partial])
+                first[4].write_bytes(b"6309 1\n")
+            self.assertIsNone(check_tier(count, cases))
+
             wrong_prompt = list(cases)
             first = wrong_prompt[0]
             wrong_prompt[0] = first[:3] + (cases[1][3],) + first[4:]
