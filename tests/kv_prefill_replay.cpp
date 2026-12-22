@@ -245,6 +245,16 @@ int main() {
     // An encoder may already have computed the other scales, but the
     // physical page must retain every byte until the whole row is valid.
     const std::vector<std::uint8_t> cancelled(tail.begin(), tail.end());
+    // The previous generation reached exactly this same decode position.
+    // A delayed retry carries an otherwise valid range and Delta handle.
+    try {
+        (void)slot.append(old, prompt, 1, capacity,
+            [](std::size_t, std::size_t, Placement) -> bool {
+                throw std::runtime_error("stale decode reached FP8 writer");
+            });
+        check(false);
+    } catch (const std::invalid_argument&) {}
+    check(std::equal(tail.begin(), tail.end(), cancelled.begin()));
     for (int plane = 0; plane < 3; ++plane) {
         bool attempted = false;
         try {
