@@ -217,7 +217,7 @@ def check_replays(summary, costs, performance):
         seen.add(key)
         for label, pid, row in (('off', pair['off_pid'], pair['off']),
                                 (policy, pair['pid'], pair['candidate'])):
-            assert type(pid) is int and pid > 0
+            assert type(pid) is int and 0 < pid < 1 << 31
             # Both candidates in a cell must refer to the very same off run.
             cell = samples.setdefault((label, stream), {})
             assert cell.setdefault(rotation, (pid, row)) == (pid, row)
@@ -338,6 +338,8 @@ def matched_performance(records):
     first, retry = costs[0]['answers']
     lag = cpu['delivery_lag_ns']
     for source, field, wrong in ((results[0], 'off_pid', results[0]['pid']),
+                                 (results[0], 'pid', 1 << 31),
+                                 (results[0], 'pid', results[-1]['pid']),
                                  (costs[0], 'rotation', 2),
                                  (costs[0], 'rotation', float(costs[0]['rotation'])),
                                  (costs[0], 'stream', int(costs[0]['stream'])),
