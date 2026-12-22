@@ -932,6 +932,23 @@ void recorded_interruptions(const Ids& draft, const Ids& ids, bool reject_first_
               << " split=" << split << " before_first=" << before_first << " continuation=ok\n";
 }
 
+// A caller-side trace can be correct even if observe() never received
+// the final cost. Capture the actual input without allocating in noexcept.
+template<std::size_t Budget>
+struct ObservedCpu : kestrel::DepthController {
+    kestrel::CpuController cpu;
+    std::array<kestrel::RoundCost, Budget> received{};
+    std::size_t count = 0;
+    std::size_t suggest(std::size_t limit) const noexcept override {
+        return cpu.suggest(limit);
+    }
+    void observe(kestrel::RoundCost cost) noexcept override {
+        if (count < received.size()) received[count] = cost;
+        ++count;
+        cpu.observe(cost);
+    }
+};
+
 // Replay the recorded proposals through the live callback. Distinguish
 // target commit, synchronization and the bytes flushed to the consumer.
 void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_first = false,
@@ -958,14 +975,18 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         std::streambuf *out, *err;
         ~Redirect() { std::cout.rdbuf(out); std::cerr.rdbuf(err); }
     };
-    struct Counts { std::size_t writes = 0, groups = 0, bytes = 0, terminal = 0; };
+    struct Counts {
+        std::size_t writes = 0, groups = 0, bytes = 0, terminal = 0;
+        bool operator==(const Counts&) const = default;
+    };
     if (corrected_tail)
         check(draft.back() == 3 && ids.back() == 2, "expected incorrect terminal draft");
     Ids cache;
     const Ids other{35, 42, 2}, other_draft{42, 2};
     Counts cases;
     auto request = [&](const Ids& proposals, const Ids& answer, std::string_view policy,
-                       Fault fault = Fault::none, std::size_t stop = 0) {
+                       Fault fault = Fault::none, std::size_t stop = 0,
+                       std::chrono::nanoseconds price = 94ns) {
         // Reset the model slot and open a new output channel per request.
         // Never append a second answer to a failed, unterminated line.
         cache.clear();
@@ -979,6 +1000,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         // Reconstruct the current trial from the requested proposal and target
         // prefix. An identical answer can hide a stale, discarded last row.
         std::size_t base = 0, staged = 0, expected_writes = 0, restores = 0, reports = 0;
+        std::size_t proposed = 0, keep = 0;
         bool rewind = false, batching = false;
         int consumed = 19;
         bool wrong = false;
@@ -991,10 +1013,19 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                       "wrong stream trial order");
                 check(id == (index < staged ? proposals.at(offset - 1) : answer.at(offset)),
                       "wrong stream trial token");
-                counts.terminal += offset + 1 == answer.size();
+                if (offset + 1 == answer.size()) {
+                    // Pin the two distinct snapshots from the independent
+                    // recorded trace, including the discarded CPU suffix.
+                    if (answer.size() == 372) {
+                        const bool discarded = price == 50ns ||
+                            (policy == "fixed" && !reject_first && !counts.terminal);
+                        check(snapshot == (discarded ? 369 : 370), "wrong terminal snapshot");
+                    }
+                    ++counts.terminal;
+                }
             }
             counts.writes += model.active;
-            StreamClock::current += model.active ? 94ns : 100ns;
+            StreamClock::current += model.active ? price : 100ns;
             wrong |= id != answer.at(cache.size());
             cache.push_back(id);
             if (model.active) {
@@ -1023,11 +1054,12 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             }
         };
         if (fault == Fault::trial) model.interrupt_after = stop;
-        kestrel::CpuController controller;
+        ObservedCpu<372> controller;
         const auto source = [&](std::size_t n) {
             check(!cache.empty() && cache.size() - 1 + n <= proposals.size(), "invalid live offset");
             const auto first = proposals.begin() + (cache.size() - 1);
-            std::size_t keep = 0;
+            proposed = n;
+            keep = 0;
             while (keep < n && first[keep] == answer.at(cache.size() + keep)) ++keep;
             base = counts.writes;
             restores = 0;
@@ -1048,6 +1080,15 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             committed();
             check(counts.writes == base + expected_writes && reports == counts.writes &&
                   restores == std::size_t(rewind), "incomplete stream trial");
+            if (policy == "cpu") {
+                check(controller.count == counts.groups + 1, "missing stream observation");
+                const auto& cost = controller.received.at(counts.groups);
+                const auto elapsed = proposed ? price * int(expected_writes) : 100ns;
+                check(cost.proposed == proposed && cost.accepted == keep &&
+                      cost.committed == std::min(keep + 1, answer.size() - sent) &&
+                      cost.elapsed == elapsed, "wrong stream observation");
+            }
+            proposed = keep = 0;
             check(bool(std::cout), "continued after failed output");
             check(out.bytes == expected, "bytes written before sync");
             check(out.flushed == expected.size(), "previous group not flushed");
@@ -1093,6 +1134,8 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             }
         }
         committed();
+        check(controller.count == (policy == "cpu" ? counts.groups : 0),
+              "interrupted work trained the controller");
         if (fault != Fault::none) check(log.str().empty(), "failed request reported completion");
         check(std::equal(cache.begin(), cache.end(), answer.begin()), "wrong stream prefix");
         check(out.bytes == expected, "wrong published bytes");
@@ -1111,10 +1154,12 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         if (ids.size() == 372) {
             const std::string_view mode = policy;
             if (mode == "fixed")
-                check(reference.groups == 149 && reference.writes == (reject_first ? 531 : 660),
+                check(reference.groups == 149 && reference.writes == (reject_first ? 531 : 660) &&
+                      reference.terminal == (reject_first ? 1 : 2),
                       "fixed stream writes");
             if (mode == "cpu")
-                check(reference.groups == 265 && reference.writes == (reject_first ? 236 : 286),
+                check(reference.groups == 265 && reference.writes == (reject_first ? 236 : 286) &&
+                      reference.terminal == 1,
                       "adaptive stream writes");
         }
         auto sweep = [&](Fault fault, std::size_t count) {
@@ -1122,9 +1167,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                 request(draft, ids, policy, fault, i);
                 request(other_draft, other, "cpu");
                 const auto again = request(draft, ids, policy);
-                check(again.groups == reference.groups && again.writes == reference.writes &&
-                      again.terminal == reference.terminal,
-                      "retry changed work");
+                check(again == reference, "retry changed work");
             }
         };
         if (corrected_tail) sweep(Fault::advance, reference.writes);
@@ -1152,6 +1195,30 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
               << " short writes=" << cases.bytes << " flush failures=" << cases.groups
               << " next+retry=" << cases.writes * (corrected_tail ? 2 : 1)
                                  + 2 * cases.groups + cases.bytes << '\n';
+    if (corrected_tail && ids.size() == 372) {
+        // With a 50 ns trial the final proposal occurs only in a rejected
+        // suffix at offset 369. The last ordinary step follows in cooldown.
+        // Switch to the same answer with a correct EOS and a different cost
+        // before retrying. Printed IDs cannot distinguish these requests.
+        auto accepted = draft;
+        accepted.back() = 2;
+        const Counts backoff{reject_first ? 334u : 382u, 220, 1971, reject_first ? 0u : 1u};
+        const Counts hit{reject_first ? 236u : 286u, 265, 1971, 1};
+        check(request(draft, ids, "cpu", Fault::none, 0, 50ns) == backoff, "cooldown control");
+        auto retry = [&](Fault fault, std::size_t stop) {
+            request(draft, ids, "cpu", fault, stop, 50ns);
+            check(request(accepted, ids, "cpu") == hit, "accepted EOS after cooldown");
+            check(request(draft, ids, "cpu", Fault::none, 0, 50ns) == backoff, "cooldown retry");
+        };
+        for (auto fault : {Fault::advance, Fault::trial})
+            for (std::size_t i = 1; i <= backoff.writes; ++i) retry(fault, i);
+        for (auto fault : {Fault::sync, Fault::flush})
+            for (auto group : {backoff.groups - 1, backoff.groups}) retry(fault, group);
+        retry(Fault::write, backoff.bytes - 1); // EOS digit
+        retry(Fault::write, backoff.bytes);     // newline
+        std::cout << "cooldown first_reject=" << reject_first << " trial stops=" << backoff.writes
+                  << " switch+retry=" << 2 * backoff.writes + 6 << '\n';
+    }
 }
 
 // Use the same history as LiveDraft, substituting tagged rows for CUDA
@@ -1228,28 +1295,13 @@ void recursive_paths(std::string_view mode, bool reject_first_miss) {
         }
         void observe(kestrel::RoundCost) noexcept override { ++index; }
     } script;
-    // A caller-side trace can be correct even if observe() never received
-    // the final cost. Capture the actual input without allocating in noexcept.
-    struct ObservedCpu : kestrel::DepthController {
-        kestrel::CpuController cpu;
-        std::array<kestrel::RoundCost, budget> received{};
-        std::size_t count = 0;
-        std::size_t suggest(std::size_t limit) const noexcept override {
-            return cpu.suggest(limit);
-        }
-        void observe(kestrel::RoundCost cost) noexcept override {
-            if (count < received.size()) received[count] = cost;
-            ++count;
-            cpu.observe(cost);
-        }
-    };
     // LiveDraft outlives a request. The controller and target do not.
     TaggedDraft history;
     // Vary only the first prompt token, keeping every shifted ID identical.
     int prompt_tag = 1000;
     struct Cancelled {};
     while (std::cin >> std::ws && !std::cin.eof()) {
-        ObservedCpu cpu;
+        ObservedCpu<budget> cpu;
         std::size_t stop = 0;
         if (retry) check(bool(std::cin >> stop), "missing retry stop");
         int first = prompt_tag, seed_ns = 100;
