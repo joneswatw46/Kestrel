@@ -43,11 +43,12 @@ def codec(http):
         if not sys.stdin.buffer.read():
             print('codec EOF after skip', file=sys.stderr)
         return
-    if os.environ['TOKEN'] in ('early-response', 'early-clean', 'after-cancel', 'after-final'):
+    if os.environ['TOKEN'] in ('early-response', 'early-clean', 'after-cancel', 'after-final', 'double-cancel'):
         if token != b'42\n':
             raise ValueError('missing initial ID')
         # A response marker cannot replace the action owed to the worker.
-        actions = {'after-cancel': b'cancel\nnext\n', 'after-final': b'next\n'}
+        actions = {'after-cancel': b'cancel\nnext\n', 'after-final': b'next\n',
+                   'double-cancel': b'cancel\ncancel\n'}
         os.write(1, actions.get(os.environ['TOKEN'], b'') + b'response\ninvalid')
         return
     if os.environ['TOKEN'].startswith('action:'):
@@ -69,7 +70,18 @@ def codec(http):
             print('codec EOF after next', file=sys.stderr)
         return
     case = os.environ['TOKEN'].removeprefix('tail:')
-    if case in ('split', 'paired') or case.startswith('partial:'):
+    if case in ('full', 'one-extra'):
+        if token != b'0\n':
+            raise ValueError('missing first ID')
+        for step in range(1, 2047):
+            print('next', flush=True)
+            if sys.stdin.buffer.readline() != f'{step}\n'.encode():
+                raise ValueError('wrong step')
+        if case == 'one-extra':
+            os.write(1, b'next\nresponse\ninvalid')
+            return
+        ack = b'done\n'
+    elif case in ('split', 'paired') or case.startswith('partial:'):
         if token != b'42\n':
             raise ValueError('missing initial ID')
         if case == 'paired':
@@ -130,7 +142,17 @@ def worker():
             raise ValueError('unexpected forwarded command')
         print('worker failed after EOF', file=sys.stderr)
         raise SystemExit(7)
-    if token in ('early-response', 'early-clean', 'after-cancel', 'after-final'):
+    if token in ('full', 'one-extra'):
+        for step in range(int(fields[0])):
+            if step and sys.stdin.buffer.readline() != b'next\n':
+                raise ValueError('expected next')
+            print(step, flush=True)
+        if token == 'full':
+            print('done')
+        else:
+            print('worker received', repr(sys.stdin.buffer.read()), file=sys.stderr)
+        return
+    if token in ('early-response', 'early-clean', 'after-cancel', 'after-final', 'double-cancel'):
         print(42, flush=True)
         print('worker received', repr(sys.stdin.buffer.read()), file=sys.stderr)
         if token != 'early-response':
@@ -273,14 +295,18 @@ def replay():
             not result.stderr.rstrip().endswith(b'RuntimeError: resident worker failed')):
         raise AssertionError((result, data))
     print('PASS premature CLI response withheld after missing worker action')
+    for http in (False, True):
+        check_prompt(http, '2047 0\n', True, 'full')
+    print('PASS CLI/HTTP 2046 next actions and done after 2047 distinct IDs (2)')
     for count, case, allowed in [(2, 'early-clean', b''), (3, 'after-cancel', b'cancel\n'),
-                                 (1, 'after-final', b'')]:
+                                 (3, 'double-cancel', b'cancel\n'), (1, 'after-final', b''),
+                                 (2047, 'one-extra', b'')]:
         result, data = launch(False, f'{count} 0\n', case)
         if (result.returncode != 1 or result.stdout or data or
                 b'worker received ' + repr(allowed).encode() not in result.stderr or
                 not result.stderr.rstrip().endswith(b'ValueError: incomplete resident exchange')):
             raise AssertionError((case, result, data))
-    print('PASS CLI clean exit cannot validate early response or actions after cancel or final ID (3)')
+    print('PASS CLI clean exit cannot validate early response or actions after cancel or final ID (5)')
     for http in (False, True):
         result, data = launch(http, '2 0\n', 'bad-action-exit')
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
