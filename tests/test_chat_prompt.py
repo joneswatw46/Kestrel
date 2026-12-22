@@ -10,6 +10,18 @@ import sys
 def codec(http):
     if not http and sys.stdin.buffer.readline() != b'{}\n':
         raise ValueError('missing request')
+    if os.environ['PROMPT'] == 'oversize':
+        # Never terminate the line. A bounded launcher must close its
+        # reader without waiting for the producer to finish writing.
+        try:
+            os.write(1, b'1')
+            for _ in range(128):
+                os.write(1, b' 0' * 4096)
+        except BrokenPipeError:
+            if sys.stdin.buffer.read():
+                raise ValueError('reply to incomplete prompt')
+            print('codec drained', file=sys.stderr)
+        return
     sys.stdout.buffer.write(os.environ['PROMPT'].encode())
     sys.stdout.buffer.flush()
     if not os.environ['PROMPT'].endswith('\n'):
@@ -126,6 +138,13 @@ def replay():
         check_prompt(http, '2047 0\n', True, 'eos')
         check_prompt(http, '2047 0 1\n', False, 'eos')
     print('PASS maximum resident steps CLI/HTTP early_EOS=2 overflow=2')
+    for http in (False, True):
+        result, data = launch(http, 'oversize')
+        error = b'invalid resident HTTP prompt' if http else b'missing resident prompt'
+        if (not result.returncode or result.stdout or data or b'worker started' in result.stderr
+                or error not in result.stderr or b'codec drained' not in result.stderr):
+            raise AssertionError((http, result, data))
+    print('PASS overlong prompt CLI/HTTP codec_drains=2 worker_starts=0')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
