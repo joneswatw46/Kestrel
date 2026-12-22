@@ -25,6 +25,8 @@ PAYLOAD_BASE = 63283851710
 
 
 def _check_memory(values):
+    if values["rss_kib"] == 0:
+        raise ValueError("missing peak host RSS: rss_kib must be positive")
     capacity = values["capacity"]
     if capacity == 0:
         raise ValueError("capacity must be greater than zero")

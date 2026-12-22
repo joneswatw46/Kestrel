@@ -347,6 +347,7 @@ class WeightPlan(unittest.TestCase):
                            ready.replace("pages=0", "pages=117")+"\n"+check,
                            ready.replace(f"payload={self.total}", "payload=0")+"\n"+check,
                            ready.replace("cache_read=0", "cache_read=-1")+"\n"+check,
+                           ready.replace("rss_kib=1024", "rss_kib=0")+"\n"+check,
                            ready.replace("index_ms=0.5", "index_ms=nan")+"\n"+check,
                            ready.replace("h2d_ms=1", "h2d_ms=inf")+"\n"+check,
                            ready.replace("io_ms=2 ", "")+"\n"+check):
