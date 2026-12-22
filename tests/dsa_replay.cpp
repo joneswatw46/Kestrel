@@ -380,6 +380,24 @@ void replay_shrunk_tail() {
             }
         if (count == capacity) return;
         if (scores.back() != 10.f) throw std::runtime_error("missing dirty score");
+        // The old lane is intact on a mapped page. Even a previously
+        // selected address must be checked against the new committed size.
+        constexpr std::uint32_t stale = capacity - 1;
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const auto old = load_row(page, stale / kPageTokens, layer, stale, capacity);
+            const auto expected = marker(stale + layer);
+            if (old.k != expected.k || old.v != expected.v || old.dsa != expected.dsa)
+                throw std::runtime_error("stale lane was not preserved for the read probe");
+            try {
+                (void)reader.row(layer, stale);
+                throw std::runtime_error("old address visible on the partial page");
+            } catch (const std::out_of_range&) {}
+            try {
+                (void)dsa_rows(layer, reader.size(), std::array{stale}, reader.table(),
+                               reader.table().size());
+                throw std::runtime_error("old selection visible on the partial page");
+            } catch (const std::invalid_argument&) {}
+        }
         try {
             (void)reader.select(scores, capacity - 1);
             throw std::runtime_error("old tail score visible after shrinking");
