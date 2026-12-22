@@ -125,6 +125,10 @@ def report(stdout):
         # that block. This diagnostic does not replace the raw paired median.
         balanced = [math.sqrt(ratios[i] * ratios[i + 1]) for i in range(0, PAIRS, 2)]
         balanced_center, balanced_mad = center_and_mad(balanced)
+        # The first/second launch ratio reverses numerator on BA.
+        # Separate order effects from the reduction comparison above.
+        order_ratios = [math.sqrt(ratios[i] / ratios[i + 1]) for i in range(0, PAIRS, 2)]
+        order_center, order_mad = center_and_mad(order_ratios)
         summary[path] = {
             'pairs': PAIRS, 'rows_per_sample': ROWS, 'payload_B_per_row': size,
             'payload_B_per_sample': size * ROWS,
@@ -138,6 +142,10 @@ def report(stdout):
             'adjacent_ab_ba_geometric_speedup': {
                 'by_block': balanced, 'median': balanced_center,
                 'median_absolute_deviation': balanced_mad,
+            },
+            'adjacent_ab_ba_first_ms_over_second_ms': {
+                'by_block': order_ratios, 'median': order_center,
+                'median_absolute_deviation': order_mad,
             },
         }
         for name, values in times.items():
@@ -371,7 +379,10 @@ def self_test():
         raise AssertionError(result)
     # Equal kernels with a 4x first-launch penalty give 4 and 1/4. The
     # arithmetic median of those ten ratios would suggest a false speedup.
+    order_key = 'adjacent_ab_ba_first_ms_over_second_ms'
     for path in report('\n'.join(biased + [PASS])).values():
+        if path[order_key] != {'by_block': [4.] * 5, 'median': 4., 'median_absolute_deviation': 0.}:
+            raise AssertionError(path)
         if (path[key] != 2.125 or path[diagnostic] != {
                 'by_block': [1.] * 5, 'median': 1., 'median_absolute_deviation': 0.}):
             raise AssertionError(path)
@@ -379,6 +390,8 @@ def self_test():
     # penalties must leave a residual in the adjacent AB/BA ratios.
     for stats in report('\n'.join(drifting + [PASS])).values():
         orders = stats[by_order]
+        if stats[order_key]['by_block'] != [math.sqrt(x) for x in (4, 8, 16, 32, 64)]:
+            raise AssertionError(stats)
         if (orders['shared_tree']['median_absolute_deviation'] != 0 or
                 orders['warp']['median'] != .25 or orders['warp']['median_absolute_deviation'] != .1875 or
                 stats[diagnostic]['by_block'] != [2., math.sqrt(2.), 1., math.sqrt(.5), .5]):
@@ -388,6 +401,9 @@ def self_test():
     trends = report('\n'.join(reversing + [PASS]))
     for path, blocks in [('full', [2, 3, 4, 5, 6]), ('dense', [6, 5, 4, 3, 2])]:
         stats = trends[path]
+        if stats[order_key] != {'by_block': [4., .25, 4., .25, 4.], 'median': 4.,
+                                'median_absolute_deviation': 0.}:
+            raise AssertionError(stats)
         if (stats[diagnostic] != {'by_block': blocks, 'median': 4, 'median_absolute_deviation': 1} or
                 stats[by_order]['shared_tree']['median'] != 8 or stats[by_order]['warp']['median'] != 1.5):
             raise AssertionError(stats)
