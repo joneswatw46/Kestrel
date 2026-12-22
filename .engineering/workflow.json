@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:00:04+00:00",
-    "checked_revision": 1724,
+    "checked_at": "2026-12-22T05:20:23+00:00",
+    "checked_revision": 1739,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2791,6 +2791,36 @@
       "summary": "隔離傳輸以指定控制 ID、切分 UTF-8 及 EOS 驗 JSON/SSE。無效 JSON 拒絕後可重用，非物件且取消未確認禁止再用。尚無真實模型生成回應、工具及長文驗收。",
       "title": "單輪詞表反解與 HTTP 失敗後重用",
       "updated_revision": 1723
+    },
+    {
+      "artifact": "tests/mtp_moe.py",
+      "created_revision": 1725,
+      "id": "EVD-209",
+      "method": "54ff603，Mac /opt/homebrew/bin/python3 -B tests/mtp_eos.py --self-test，5 種配置及 6053 個故障，新增 A/A/B/B 826 列合成重播和 24 個反例。",
+      "status": "unknown",
+      "summary": "同版 --natural 延續 390 列完整前綴及重置，加驗 23 列新影像兩遍，逐列比對有序專家、權重與完整輸出。EVD-114 首敗保留，實機 EOS、中止、異序列與同版效能配對仍待 T-48。",
+      "title": "390 列重置後切換圖片的路由及完整草稿對照",
+      "updated_revision": 1728
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 1730,
+      "id": "EVD-210",
+      "method": "54ff603，Release、ASan/UBSan 各 39/39、TP1 各 27/27。固定詞表 chat-encode、chat-http 及 python3 -B tests/test_chat_resident.py 兩版各 6 正例、5 反例通過。",
+      "status": "unknown",
+      "summary": "短文單輪 CLI 交付緩衝 JSON 或 SSE，確認長度、EOS、重置與兩程序退出。隔離 HTTP 覆蓋解碼中斷、超限和隱藏段截斷後重用。只以程式模擬模型，尚欠實際生成、即時串流及工具模板。",
+      "title": "單輪駐留程序控制及連線中斷重試",
+      "updated_revision": 1733
+    },
+    {
+      "artifact": "tests/dsa_replay.cpp",
+      "created_revision": 1735,
+      "id": "EVD-211",
+      "method": "54ff603，主機 Release、ASan/UBSan 各 39/39，TP1 27/27。tests/indexer12.py --sample 驗 3584 個查詢值最大差 0，合成 6144 值重建最大差 5.01934898e-08。",
+      "status": "unknown",
+      "summary": "四種長度首中尾取消，跨頁保留 17 個輸出位置，核對 2048 個排名。量測拆開有效載荷與頁面回讀及配對離散度。尚需真實輸入、CUDA 選列、次正規值拒絕、長文實填、效能與峰值。",
+      "title": "排空前頁池持有、長文中止重播及第 12 層查詢重建",
+      "updated_revision": 1738
     }
   ],
   "findings": [],
@@ -19928,6 +19958,156 @@
       "operation": "activity.update",
       "revision": 1724,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T05:19:40+00:00",
+      "changed_ids": [
+        "EVD-209"
+      ],
+      "operation": "evidence.add",
+      "revision": 1725,
+      "summary": "新增 EVD-209 390 列重置後切換圖片的路由及完整草稿對照"
+    },
+    {
+      "at": "2026-12-22T05:19:41+00:00",
+      "changed_ids": [
+        "EVD-209",
+        "LINK-609",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1726,
+      "summary": "新增 produced_by：TASK-017 → EVD-209"
+    },
+    {
+      "at": "2026-12-22T05:19:41+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-209",
+        "LINK-610"
+      ],
+      "operation": "link.add",
+      "revision": 1727,
+      "summary": "新增 validates：AC-025 → EVD-209"
+    },
+    {
+      "at": "2026-12-22T05:19:42+00:00",
+      "changed_ids": [
+        "EVD-209"
+      ],
+      "operation": "evidence.status",
+      "revision": 1728,
+      "summary": "EVD-209：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:19:42+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1729,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T05:19:53+00:00",
+      "changed_ids": [
+        "EVD-210"
+      ],
+      "operation": "evidence.add",
+      "revision": 1730,
+      "summary": "新增 EVD-210 單輪駐留程序控制及連線中斷重試"
+    },
+    {
+      "at": "2026-12-22T05:19:54+00:00",
+      "changed_ids": [
+        "EVD-210",
+        "LINK-611",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1731,
+      "summary": "新增 produced_by：TASK-028 → EVD-210"
+    },
+    {
+      "at": "2026-12-22T05:19:54+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-210",
+        "LINK-612"
+      ],
+      "operation": "link.add",
+      "revision": 1732,
+      "summary": "新增 validates：AC-036 → EVD-210"
+    },
+    {
+      "at": "2026-12-22T05:19:55+00:00",
+      "changed_ids": [
+        "EVD-210"
+      ],
+      "operation": "evidence.status",
+      "revision": 1733,
+      "summary": "EVD-210：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:19:55+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1734,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T05:20:20+00:00",
+      "changed_ids": [
+        "EVD-211"
+      ],
+      "operation": "evidence.add",
+      "revision": 1735,
+      "summary": "新增 EVD-211 排空前頁池持有、長文中止重播及第 12 層查詢重建"
+    },
+    {
+      "at": "2026-12-22T05:20:21+00:00",
+      "changed_ids": [
+        "EVD-211",
+        "LINK-613",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1736,
+      "summary": "新增 produced_by：TASK-027 → EVD-211"
+    },
+    {
+      "at": "2026-12-22T05:20:21+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-211",
+        "LINK-614"
+      ],
+      "operation": "link.add",
+      "revision": 1737,
+      "summary": "新增 validates：AC-035 → EVD-211"
+    },
+    {
+      "at": "2026-12-22T05:20:22+00:00",
+      "changed_ids": [
+        "EVD-211"
+      ],
+      "operation": "evidence.status",
+      "revision": 1738,
+      "summary": "EVD-211：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:20:22+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1739,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -25402,6 +25582,60 @@
       "to": "EVD-208",
       "type": "validates",
       "updated_revision": 1722
+    },
+    {
+      "created_revision": 1726,
+      "from": "TASK-017",
+      "id": "LINK-609",
+      "label": "",
+      "to": "EVD-209",
+      "type": "produced_by",
+      "updated_revision": 1726
+    },
+    {
+      "created_revision": 1727,
+      "from": "AC-025",
+      "id": "LINK-610",
+      "label": "",
+      "to": "EVD-209",
+      "type": "validates",
+      "updated_revision": 1727
+    },
+    {
+      "created_revision": 1731,
+      "from": "TASK-028",
+      "id": "LINK-611",
+      "label": "",
+      "to": "EVD-210",
+      "type": "produced_by",
+      "updated_revision": 1731
+    },
+    {
+      "created_revision": 1732,
+      "from": "AC-036",
+      "id": "LINK-612",
+      "label": "",
+      "to": "EVD-210",
+      "type": "validates",
+      "updated_revision": 1732
+    },
+    {
+      "created_revision": 1736,
+      "from": "TASK-027",
+      "id": "LINK-613",
+      "label": "",
+      "to": "EVD-211",
+      "type": "produced_by",
+      "updated_revision": 1736
+    },
+    {
+      "created_revision": 1737,
+      "from": "AC-035",
+      "id": "LINK-614",
+      "label": "",
+      "to": "EVD-211",
+      "type": "validates",
+      "updated_revision": 1737
     }
   ],
   "phase": "implementation_validation",
@@ -25706,7 +25940,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1724,
+  "revision": 1739,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25718,9 +25952,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "已核對補正及追加 EOS 回報，保留首敗，其他分支、新歷史與配對待 T-48。",
-        "updated_at": "2026-12-22T04:46:31+00:00",
-        "updated_revision": 1704
+        "summary": "已驗 826 列合成切換重播。保留 EVD-114，等待原批正式退出、裝置路由和同版配對。",
+        "updated_at": "2026-12-22T05:19:42+00:00",
+        "updated_revision": 1729
       },
       {
         "actor": "T-47",
@@ -25730,9 +25964,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "主機驗排空、所有入選列、分塊末查詢及計時解析；續接實際裝置頁表、索引歷史和長文生成。",
-        "updated_at": "2026-12-22T04:59:22+00:00",
-        "updated_revision": 1715
+        "summary": "已驗主機頁表與排空、長文取消及重試；續接實際裝置選列、真實第 12 層輸入與生成。",
+        "updated_at": "2026-12-22T05:20:22+00:00",
+        "updated_revision": 1739
       },
       {
         "actor": "T-47",
@@ -25742,9 +25976,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "已用固定詞表重播解碼、斷線及非法請求回收，續接實際 resident-step 提交與工具模板，未開網路端點。",
-        "updated_at": "2026-12-22T05:00:04+00:00",
-        "updated_revision": 1724
+        "summary": "單輪程序控制和固定詞表離線驗過，續驗工具控制序列、短寫與真實生成。",
+        "updated_at": "2026-12-22T05:19:55+00:00",
+        "updated_revision": 1734
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -26393,6 +26627,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:00:04+00:00",
+  "updated_at": "2026-12-22T05:20:22+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
