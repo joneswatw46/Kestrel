@@ -527,6 +527,21 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 tool_calls=[dict(index=1, function=dict(arguments='你'))]))]):
         raise AssertionError((prefix, data))
     print('PASS second path half-close before final UTF-8 byte and exact two-call retry')
+    # The final byte can also be the very last step. A write error then
+    # requires done without a cancel. Retry in JSON, with room for EOS.
+    final = json.dumps(dict(json.loads(tool_body), max_tokens=19)).encode()
+    if disconnect('second-byte-disconnect', 19, final, 13, b'done', end_response=True) != prefix:
+        raise AssertionError('final byte write changed the visible prefix')
+    buffered = json.dumps(dict(json.loads(body), stream=False)).encode()
+    result, data = exchange('second-byte-retry', 22, False, buffered, end_request=True)
+    result.check_returncode()
+    calls = [dict(id=f'{i:09d}', type='function', function=dict(
+        name='read', arguments=json.dumps(dict(path=path), ensure_ascii=False)))
+        for i, path in enumerate(('a', '你'), 1)]
+    if json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+            role='assistant', content=None, tool_calls=calls))]:
+        raise AssertionError(data)
+    print('PASS final UTF-8 byte write failure with done and clean two-call JSON retry')
     # The last argument piece consumes the budget. Even after a failed
     # write the worker must receive EOF, and cancelled cannot replace done.
     body = json.dumps(dict(json.loads(tool_body), max_tokens=18)).encode()
