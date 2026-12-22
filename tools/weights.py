@@ -337,9 +337,14 @@ def preload(binary, root, cache, mode):
         # A recovered index is never published again. Only missing scale
         # pages contribute writes, even if a corrupt blob inflated reads.
         scale_writes = (total_pages - pages) * (page_bytes + 128)
-        require(values["cache_read"] >= hit * 128 + pages * (page_bytes + 128)
+        # plan.cpp attempts one index and each scale blob once. A corrupt
+        # miss can still count bytes read, up to the same per-blob limit.
+        blob_limit = 64 << 20
+        scale_reads = pages * (page_bytes + 128)
+        max_read = scale_reads + (1 + total_pages - pages) * blob_limit
+        require(hit * 128 + scale_reads <= values["cache_read"] <= max_read
                 and (values["written"] == scale_writes if hit
-                     else values["written"] >= scale_writes + 128),
+                     else scale_writes + 128 <= values["written"] <= scale_writes + blob_limit),
                 "inconsistent cache traffic")
     # In full.cpp the index and scale pages recover independently. A full
     # set of scales skips layout even if the index still needs publishing.

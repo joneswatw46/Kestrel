@@ -423,6 +423,31 @@ class WeightPlan(unittest.TestCase):
 
 
 class HistoricalRecipe(unittest.TestCase):
+    def test_preload_blob_limits(self):
+        with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
+            rows = list(csv.DictReader(source))
+        check = f"exact_values={w.EXACT} verified_bytes={w.TOTAL}"
+        for row in rows:
+            mode = row["mode"]
+            if mode == "A":
+                continue
+            count = 116 if mode == "C" else 0
+            pages = int(row["pages"])
+            limits = {"cache_read": pages * 25165952 + (1 + count - pages) * (64 << 20)}
+            if row["hit"] == "0":
+                limits["written"] = count * 25165952 + (64 << 20)
+            for field, limit in limits.items():
+                for extra in (0, 1):
+                    fields = {**row, field: str(limit + extra)}
+                    ready = " ".join(f"{k}={fields[k]}" for k in list(row)[4:-2])
+                    with self.subTest(mode=mode, stage=row["stage"], field=field, extra=extra), \
+                            patch.object(subprocess, "check_output", return_value=ready+"\n"+check):
+                        if extra:
+                            with self.assertRaisesRegex(ValueError, "cache traffic"):
+                                w.preload("binary", "root", "cache", mode)
+                        else:
+                            w.preload("binary", "root", "cache", mode)
+
     def test_index_only_cache_times(self):
         with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
             row = next(r for r in csv.DictReader(source) if r["mode"] == "B" and r["stage"] == "first")
