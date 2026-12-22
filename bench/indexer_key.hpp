@@ -94,10 +94,15 @@ public:
 
     template<class CopyPage>
     void finish(CopyPage copy) {
-        const auto count = layers.front().size();
-        for (const auto& rows : layers)
-            if (rows.size() != count)
-                throw std::runtime_error("incomplete resident index layers");
+        // Readback visits token first, then slot. The first shortest
+        // history identifies the earliest missing key, even for slot 0.
+        const auto [first, longest] = std::minmax_element(layers.begin(), layers.end(),
+            [](const auto& a, const auto& b) { return a.size() < b.size(); });
+        const auto count = longest->size();
+        if (first->size() != count)
+            throw std::runtime_error("incomplete resident index layers slot=" +
+                std::to_string(first - layers.begin()) + " token=" + std::to_string(first->size()) +
+                " expected=" + std::to_string(count));
         if (!count) return;
         for (std::size_t l = 0; l < layers.size(); ++l) require_prefix(l, count);
         std::vector<std::uint8_t> page(kestrel::kPageBytes);
