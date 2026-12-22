@@ -1058,12 +1058,18 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         const auto source = [&](std::size_t n) {
             check(!cache.empty() && cache.size() - 1 + n <= proposals.size(), "invalid live offset");
             const auto first = proposals.begin() + (cache.size() - 1);
-            proposed = n;
+            // Keep returning the entire requested span. Independently stop
+            // counting candidates at the first EOS, including that EOS.
+            proposed = 0;
+            while (proposed < n) {
+                ++proposed;
+                if (first[proposed - 1] == 2) break;
+            }
             keep = 0;
-            while (keep < n && first[keep] == answer.at(cache.size() + keep)) ++keep;
+            while (keep < proposed && first[keep] == answer.at(cache.size() + keep)) ++keep;
             base = counts.writes;
             restores = 0;
-            staged = reject_first && !keep ? 0 : n;
+            staged = reject_first && !keep ? 0 : proposed;
             rewind = keep < staged || cache.size() + keep == answer.size();
             const auto written = std::min(keep + 1, answer.size() - 1 - cache.size());
             expected_writes = written + (rewind ? staged : 0);
@@ -1218,6 +1224,27 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         retry(Fault::write, backoff.bytes);     // newline
         std::cout << "cooldown first_reject=" << reject_first << " trial stops=" << backoff.writes
                   << " switch+retry=" << 2 * backoff.writes + 6 << '\n';
+
+        // The draft now predicts EOS instead of the penultimate target ID.
+        // No policy may stage the suffix. The last target ID remains pending.
+        auto premature = draft;
+        premature[premature.size() - 2] = 2;
+        for (std::string_view policy : {"fixed", "cpu"}) {
+            for (auto price : {50ns, 94ns}) {
+                Counts expected;
+                if (policy == "fixed") expected = {reject_first ? 529u : 658u, 149, 1971, 0};
+                else if (price == 50ns) expected = {reject_first ? 334u : 381u, 220, 1971, 0};
+                else expected = {reject_first ? 234u : 285u, 265, 1971, 0};
+                auto run = [&] { return request(premature, ids, policy, Fault::none, 0, price); };
+                check(run() == expected, "early EOS control");
+                for (auto fault : {Fault::advance, Fault::trial}) {
+                    request(premature, ids, policy, fault, expected.writes, price);
+                    request(other_draft, other, "cpu");
+                    check(run() == expected, "early EOS retry");
+                }
+            }
+        }
+        std::cout << "early EOS first_reject=" << reject_first << " controls=4 last-write retries=8\n";
     }
 }
 
