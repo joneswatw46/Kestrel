@@ -2482,7 +2482,39 @@ void refused_reset_peer_reuse(bool stream) {
     check(peer_drains == std::vector<int>{1, 0});
 }
 
+void swap_cancel_replay(bool stream) {
+    std::vector<int> drains;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) { drains.push_back(cancel ? 1 : 0); return true; });
+    auto sink = [&](std::string_view bytes) -> std::size_t { out.append(bytes); return bytes.size(); };
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("call-a", "tool"); slot.tool("call-b", "tool");
+    slot.arguments(0, R"({"a":1})"); slot.arguments(1, R"({"b":2})");
+    slot.finish();
+    out.clear();
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("call-b", "tool"); slot.tool("call-a", "tool");
+    slot.argument_bytes(1, "\xF0\x9F");
+    slot.cancel();
+    check(slot.ready());
+    fails([&] { slot.finish(); });
+    out.clear();
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("call-b", "tool"); slot.tool("call-a", "tool");
+    slot.arguments(1, R"({"v":"b"})"); slot.arguments(0, R"({"v":"a"})");
+    slot.finish();
+    kestrel::ChatResponse ref("req", "model", 42, stream);
+    std::string expected = ref.start();
+    expected += ref.tool("call-b", "tool"); expected += ref.tool("call-a", "tool");
+    expected += ref.arguments(1, R"({"v":"b"})"); expected += ref.arguments(0, R"({"v":"a"})");
+    expected += ref.finish();
+    check(out == expected);
+    check(drains == std::vector<int>{0, 1, 0});
+}
+
 int main() {
+    swap_cancel_replay(false);
+    swap_cancel_replay(true);
     refused_reset_peer_reuse(false);
     refused_reset_peer_reuse(true);
     short_sink_transport_roundtrip(false);
