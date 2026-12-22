@@ -72,7 +72,6 @@ def check_reset(rows, status, stdout, stderr, ids):
     for index, token in enumerate(ids):
         if type(token) is not int or not 0 <= token < 262144:
             raise ValueError(f'invalid reset greedy ID index={index}')
-    tail = check_header(rows, stderr, ids[0])
     first, second = (str(token).encode() for token in ids)
     expected = (first, b'cancelled', first, second, b'done', b'')
     fields = stdout.split(b'\n', 5)
@@ -80,6 +79,10 @@ def check_reset(rows, status, stdout, stderr, ids):
         if i >= len(fields) or fields[i] != value:
             got = repr(fields[i][:24]) if i < len(fields) else 'missing'
             raise ValueError(f'reset output line={i + 1} expected={value!r} got={got}')
+        if i == 0:
+            # prefix.cu flushes the ID before logging resident_first. If both
+            # repeat the same wrong ID, retain the actual prediction above.
+            tail = check_header(rows, stderr, ids[0])
     # The cancelled prompt writes rows-1 positions. The retry writes rows.
     # Sum both triangular score counts per layer, never one continuous history.
     total = 2 * rows - 1

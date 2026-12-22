@@ -151,6 +151,12 @@ class Eviction(unittest.TestCase):
         output = b'0\ncancelled\n0\n262143\ndone\n'
         log = self.capture(4097, scores=33587208, capacity=2049)
         check_reset(2049, 0, output, log, ids)
+        # A real first-token divergence affects both output and diagnostics.
+        wrong_first = log.replace(b'token=0 ', b'token=11 ')
+        self.assertRaisesRegex(ValueError, "line=1 expected=b'0' got=b'11'",
+                               check_reset, 2049, 0, b'11' + output[1:], wrong_first, ids)
+        self.assertRaisesRegex(ValueError, 'first token mismatch',
+                               check_reset, 2049, 0, b'0\n', wrong_first, ids)
         for line, bad in enumerate((b'1', b'done', b'2', b'262142', b'done\r', b'extra'), 1):
             parts = output.split(b'\n')
             parts[line - 1] = bad
