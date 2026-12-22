@@ -69,7 +69,13 @@ def report(stdout):
                              r'dense_static_shared_bytes=(?P<dense>[0-9]+)', line)
         if not match:
             raise ValueError(f'missing {reduction} resource record: {line!r}')
-        compiled[reduction] = {path: int(value) for path, value in match.groupdict().items()}
+        # cudaFuncAttributes::sharedSizeBytes is emitted as an unpadded
+        # decimal size_t on the 64-bit benchmark host.
+        compiled[reduction] = {}
+        for path, value in match.groupdict().items():
+            if len(value) > 20 or (len(value) > 1 and value[0] == '0') or int(value) >= 2**64:
+                raise ValueError(f'invalid {reduction} {path} resource bytes: {value!r}')
+            compiled[reduction][path] = int(value)
     samples = iter(lines[2:-1])
     summary = {}
     for path, size in PAYLOAD.items():
@@ -321,7 +327,8 @@ def self_test():
             field = f'{path}_static_shared_bytes='
             prefix, suffix = lines[i].split(field)
             _, space, rest = suffix.partition(' ')
-            for value in ('0', '+1', '1_0', '1e2', '０', '0x10', '1 B', '', ' 1'):
+            for value in ('0', '+1', '1_0', '1e2', '０', '0x10', '1 B', '', ' 1',
+                          '00', '096', '18446744073709551616', '9' * 21):
                 candidate = lines.copy()
                 candidate[i] = prefix + field + value + space + rest
                 if value != '0':
