@@ -569,6 +569,24 @@ def self_test():
                             raise AssertionError(('matching stale EOS writes', name, affected, row, final))
                         faults += 1
         if name == 'correction':
+            # Corrupt both corrected tokens in one request. Physical
+            # write order wins even when row 389 is retried before 388
+            # is rewritten in a later trial.
+            rewrites = [(phase, row) for phase, row in locations if phase != 'accepted']
+            for (phase, a), (_, b) in combinations(rewrites, 2):
+                if history[a] == history[b]:
+                    continue
+                for request in (0, 1):
+                    damaged = pair.copy()
+                    damaged[request, a, 1] = -0.
+                    damaged[request, b, 0] = -1.
+                    try:
+                        check_trace(clean, damaged.ravel(), *args[2:])
+                    except AssertionError as error:
+                        assert error.args[0] == ('EOS mismatch', request, phase, a, 1, '0x80000000', '0x0')
+                    else:
+                        raise AssertionError(('missed two corrupt correction writes', request, a, b))
+                    faults += 1
             # Change only the last canonical input. All visual prefix
             # words still match, so a stale reset first differs in the
             # accepted span. Include every interrupted rewrite of row 389.
