@@ -5,7 +5,7 @@ import json
 import numpy as np
 
 from experts import index, load
-from indexer12 import finite_fp32, layer_norm, normalized_keys, queries
+from indexer12 import layer_norm, normalized_keys, queries
 from official import SHARDS, require
 from prefix import unpack
 
@@ -18,7 +18,10 @@ def project(x, tensor):
     q = queries(norm, tensor('wq_b.weight', (512, 3072)),
                 tensor('wq_b.qscale_weight', (512, 96), '<f4'))
     mix = x @ tensor('weights_proj.weight', (4, 3072)).T
-    return finite_fp32(np.column_stack((k, q.reshape(len(x), 512), mix)), 'resident projection')
+    # A finite reader can overflow FP32 head mixing. Compare that failure
+    # in row and word order with device mismatches in the same batch.
+    with np.errstate(over='ignore'):
+        return np.column_stack((k, q.reshape(len(x), 512), mix)).astype('<f4')
 
 
 class CaptureMismatch(ValueError):
@@ -28,8 +31,7 @@ class CaptureMismatch(ValueError):
 
 
 def verify_slot(rows, slot, layer, tensor):
-    # A bad reader invalidates its own projection, not earlier rows. The
-    # reference is finite, so output NaNs and infinities are bit mismatches.
+    # A bad reader invalidates its own projection, not earlier rows.
     require(len(rows) > 0, f'empty capture slot={slot} layer={layer}')
     invalid = np.argwhere(~np.isfinite(rows[:, :3072]))
     end = invalid[0, 0] if len(invalid) else len(rows)
@@ -37,8 +39,13 @@ def verify_slot(rows, slot, layer, tensor):
         expected = project(rows[:end, :3072].astype(np.float64), tensor)
         actual = rows[:end, 3072:].view('<u4')
         bits = expected.view('<u4')
-        if not np.array_equal(actual, bits):
-            row, word = np.argwhere(actual != bits)[0]
+        invalid_reference = ~np.isfinite(expected)
+        failures = invalid_reference | (actual != bits)
+        if failures.any():
+            row, word = np.argwhere(failures)[0]
+            if invalid_reference[row, word]:
+                raise CaptureMismatch(
+                    row, f'nonfinite FP32 resident projection slot={slot} layer={layer} row={row} word={word}')
             raise CaptureMismatch(
                 row, f'projection mismatch slot={slot} layer={layer} row={row} word={word} '
                      f'device={actual[row, word]:08x} host={bits[row, word]:08x}')
@@ -105,14 +112,14 @@ def self_test():
         x[row, 3072:3200] = x[row, :128].astype(float) / (amplitude**2 + 1e-6)**.5
     x[:, 3200:3712:2] = 1
     x[:, 3201:3712:2] = -1
-    x[:, 3712:] = x[:, :4]
+    x[:, 3712:] = 2 * x[:, :4]
 
     def tensor(name, shape, dtype='<u2'):
         if name.endswith('bias'):
             return np.zeros(shape)
         if len(shape) == 1 or dtype == '<f4':
             return np.ones(shape, dtype=np.float32)
-        return np.eye(*shape)
+        return 2 * np.eye(*shape) if name == 'weights_proj.weight' else np.eye(*shape)
 
     def reject(wrong, prefix):
         try:
@@ -124,6 +131,17 @@ def self_test():
 
     verify_slot(x, 7, 64, tensor)
     reject(x[:0], 'empty capture slot=7 layer=64')
+    # Even matching infinities must fail. A preceding finite difference
+    # still wins, including when both faults are on the same row.
+    overflow = x.copy()
+    overflow[1, :3072] = np.sign(x[1, :3072]) * np.finfo(np.float32).max
+    overflow[1, 3072:3200] = np.sign(x[1, 3072:3200])
+    overflow[1, 3712:] = np.sign(x[1, 3712:]) * np.inf
+    reject(overflow, 'nonfinite FP32 resident projection slot=7 layer=64 row=1 word=640')
+    for row in (0, 1):
+        wrong = overflow.copy()
+        wrong.view('<u4')[row, 3199] ^= 1
+        reject(wrong, f'projection mismatch slot=7 layer=64 row={row} word=127 ')
     for row, column in ((0, 3715), (1, 0), (1, 3072)):
         wrong = x.copy()
         wrong.view('<u4')[0, 3072 + 127] ^= 1
