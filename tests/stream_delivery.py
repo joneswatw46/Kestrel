@@ -264,15 +264,18 @@ def check_replays(summary, costs, performance):
 
     assert len({pid for cell in samples.values() for pid, _ in cell.values()}) == 18
     # A merged read cannot bound the reset alone. Check cumulative times
-    # at each observed line after both policies contributed their bounds.
+    # after both policies contributed their bounds. In whole-line mode,
+    # decode finishes before even the first ID is written. A streamed
+    # answer can still be decoding until its final group.
     for cost, pair in zip(costs, performance):
         off_min = trial_min = 0
+        end = 'line_ns' if pair['stream'] else 'first_ns'
         for i, floor in enumerate(minimum_off[pair['off_pid']]):
             off_min += floor
             trial_min += floor + cost['answers'][i]['decode_delta_ns']
             for label, duration in (('off', off_min), ('candidate', trial_min)):
                 row = pair[label]
-                limit = row['line_ns'] + (row['reset_line_ns'] or 0) * i
+                limit = row['line_ns'] + (row['reset_' + end] or 0) if i else row[end]
                 assert duration <= limit, (pair['off_pid'], label, i, duration, limit)
     assert {(r['policy'], r['stream']) for r in summary} == set(samples)
     resolved = {}
@@ -398,6 +401,24 @@ def matched_performance(records):
             except AssertionError:
                 continue
             raise AssertionError(('accepted impossible timing', side, fault))
+    # Rotation three, whole lines: first IDs arrived at 101/203 ns
+    # (off) and 104/209 ns (fixed). Raise the off floor by shifting
+    # both comparisons, or raise fixed alone with CPU floors of 83/99.
+    for side, bounds in enumerate(((-11, 21), (-13, 20))):
+        for shift in bounds:
+            changed = json.loads(json.dumps(costs))
+            trials = [c for c in changed if c['rotation'] == 3 and not c['stream']
+                      and (shift < 0 or c['policy'] == 'fixed')]
+            for cost in trials:
+                shift_decode(cost, side, shift)
+            check_replays(summary, changed, results)
+            for cost in trials:
+                shift_decode(cost, side, 1 if shift > 0 else -1)
+            try:
+                check_replays(summary, changed, results)
+            except AssertionError:
+                continue
+            raise AssertionError(('accepted whole-line decode after first ID', side, shift))
     # Fixed requires at least 140 ns before reset, CPU requires 113 ns
     # after it. Either comparison alone still fits if we add another ns.
     shared = json.loads(json.dumps(costs))
