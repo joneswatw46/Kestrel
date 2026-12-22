@@ -189,6 +189,58 @@ void reuse_argument_index(bool stream) {
     check(out == fresh());
 }
 
+void invalid_argument_isolation(bool stream) {
+    int drains = 0;
+    int cancels = 0;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (cancel) ++cancels;
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+    auto check = [](bool ok) {
+        if (!ok) throw std::runtime_error("delivery mismatch");
+    };
+
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.tool("b", "write");
+    slot.argument_bytes(0, "{}");
+    slot.argument_bytes(1, "{");
+
+    bool rejected = false;
+    try {
+        slot.finish();
+    } catch (const std::exception&) {
+        rejected = true;
+    }
+    check(rejected);
+    check(drains == 1 && cancels == 1);
+    check(out.find("[DONE]") == std::string::npos);
+    check(slot.ready());
+    check(!slot.active());
+
+    out.clear();
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.argument_bytes(0, "{}");
+    slot.finish();
+
+    std::string expected;
+    kestrel::ChatResponse fresh("id", "Nano", 1, stream);
+    expected += fresh.start();
+    expected += fresh.tool("a", "read");
+    expected += fresh.arguments(0, "{}");
+    expected += fresh.finish();
+
+    check(out == expected);
+    check(drains == 2 && cancels == 1);
+}
+
 void exercise(bool stream) {
     kestrel::ChatResponse ref("id", "Nano", 1, stream);
     auto expected = ref.start();
@@ -232,6 +284,8 @@ void exercise(bool stream) {
 } // namespace
 
 int main() {
+    invalid_argument_isolation(false);
+    invalid_argument_isolation(true);
     reuse_argument_index(true);
     reuse_argument_index(false);
     escape_arguments(false);
