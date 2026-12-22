@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 
@@ -170,6 +171,59 @@ def replay(codec, root):
                 raise ValueError('invalid byte-token message')
     print('PASS resident-step complete UTF-8, NUL and EOS (8), incomplete byte rejection (4)')
     tool_replay(command, root)
+    if os.name == 'posix':
+        http_replay(command, root)
+
+
+def http_replay(command, root):
+    def exchange(case, limit, stream):
+        body = json.dumps(dict(model='Nano', messages=[dict(role='user', content='aab')],
+                               stream=stream, max_tokens=limit)).encode()
+        client, server = socket.socketpair()
+        with client, server:
+            client.settimeout(5)
+            client.sendall(b'POST /v1/chat/completions HTTP/1.1\r\nHost: local\r\n'
+                           b'Content-Type: application/json\r\nContent-Length: ' +
+                           str(len(body)).encode() + b'\r\n\r\n' + body)
+            fd = server.fileno()
+            result = subprocess.run([*command, '--http-fd', str(fd)], pass_fds=(fd,),
+                                    timeout=20, capture_output=True,
+                                    env=dict(os.environ, CHAT_FIXTURE=case, CHAT_ROOT=root,
+                                             CHAT_LIMIT=str(limit)))
+            server.close()
+            wire = bytearray()
+            while chunk := client.recv(4096):
+                wire.extend(chunk)
+        head, sep, data = bytes(wire).partition(b'\r\n\r\n')
+        if result.stdout or not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n'):
+            raise AssertionError((head, result.stderr))
+        return result, data
+
+    for stream in (False, True):
+        for limit in (4, 5, 6):
+            result, data = exchange('ok', limit, stream)
+            result.check_returncode()
+            reason = 'length' if limit == 4 else 'stop'
+            if stream:
+                frames = data.split(b'\n\n')
+                if len(frames) != 5 or frames[-2:] != [b'data: [DONE]', b'']:
+                    raise AssertionError(data)
+                choices = [json.loads(f.removeprefix(b'data: '))['choices'][0] for f in frames[:3]]
+                if [c['delta'] for c in choices] != [{'role': 'assistant'}, {'content': 'a'}, {}]:
+                    raise AssertionError(data)
+                choice = choices[-1]
+            else:
+                choice, = json.loads(data)['choices']
+                if choice['message'] != {'role': 'assistant', 'content': 'a'}:
+                    raise AssertionError(data)
+            if choice['finish_reason'] != reason:
+                raise AssertionError(data)
+        for case in ('reset', 'trailing', 'exit', 'eof'):
+            result, data = exchange(case, 6, stream)
+            if (not result.returncode or ('fixture ' + case).encode() not in result.stderr or
+                    (not stream and data) or b'[DONE]' in data or b'"finish_reason":"stop"' in data):
+                raise AssertionError((case, data, result.stderr))
+    print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (8)')
 
 
 def tool_replay(command, root):
