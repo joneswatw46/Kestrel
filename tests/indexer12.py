@@ -1424,6 +1424,23 @@ def test_first_eviction_widths():
                 check_device_scores(scores, bad, reference)
     print('PASS synthetic first_eviction_widths lengths=2047..2050 wrong_scores=8 wrong_ranks=8')
 
+    # Reset at exactly the same width. A single step above the tie
+    # promotes the previously excluded last row ahead of all 2048 others.
+    tied = np.ones(2049, dtype='<f4')
+    promoted = tied.copy()
+    promoted[-1] = np.nextafter(np.float32(1), np.float32(2))
+    first = np.arange(2048, dtype='<u4').tobytes()
+    second = np.array([2048, *range(2047)], dtype='<u4').tobytes()
+    for current, rank, previous, old_rank in (
+            (promoted, second, tied, first), (tied, first, promoted, second)):
+        reference = current.astype(np.float64)
+        with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=0 '):
+            check_device_scores(current.tobytes(), old_rank, reference)
+        with np.testing.assert_raises_regex(ValueError, 'device score mismatch position=2048 '):
+            check_device_scores(previous.tobytes(), old_rank, reference)
+        check_device_scores(current.tobytes(), rank, reference)
+    print('PASS synthetic first_eviction_reset stale_rank=2 stale_pair=2 restored=2')
+
 
 def test_long_device_order():
     # Known absolute winners span three distant pages. Position 65535
