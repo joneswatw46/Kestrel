@@ -223,6 +223,53 @@ class WeightPlan(unittest.TestCase):
             self.invoke("prepare")
         self.assertEqual(self.hashes, self.hashes_now())
 
+    def test_hardlinked_cache_retry(self):
+        initial = self.invoke("prepare")
+        self.assertEqual(initial["scope"], "host-deep")
+        cache_names = (
+            "model.kir",
+            "model.lock",
+            "execution.kplan",
+            "validation.json",
+        )
+        for name in cache_names:
+            cache_path = self.cache / name
+            self.assertTrue(cache_path.is_file())
+
+        for name in cache_names:
+            with self.subTest(filename=name):
+                cache_path = self.cache / name
+                snapshot = {
+                    entry.name: entry.read_bytes()
+                    for entry in self.cache.iterdir()
+                    if entry.is_file()
+                }
+                link_path = self.base / f"{name}.outside-link"
+                try:
+                    os.link(cache_path, link_path)
+
+                    with self.assertRaisesRegex(ValueError, "unsafe cache entry"):
+                        self.invoke("prepare")
+                    with self.assertRaisesRegex(ValueError, "unsafe cache entry"):
+                        self.invoke("verify", "--immutable")
+
+                    self.assertEqual(link_path.read_bytes(), snapshot[name])
+                    self.assertEqual(
+                        {
+                            entry.name: entry.read_bytes()
+                            for entry in self.cache.iterdir()
+                            if entry.is_file()
+                        },
+                        snapshot,
+                    )
+                finally:
+                    if link_path.exists():
+                        link_path.unlink()
+
+                retry = self.invoke("prepare")
+                self.assertEqual(retry["scope"], "host-deep")
+                self.assertEqual(self.hashes_now(), self.hashes)
+
     def test_foreign_cache(self):
         self.cache.mkdir(mode=0o700)
         other = self.cache / "model.lock"
