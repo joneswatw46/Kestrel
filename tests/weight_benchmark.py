@@ -149,6 +149,69 @@ class ReportTests(unittest.TestCase):
             self.assertIn(error_text, result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
+    def test_reuse_pages(self):
+        mode_col = HEADER.index("mode")
+        stage_col = HEADER.index("stage")
+        total_col = HEADER.index("total_pages")
+        present_col = HEADER.index("present")
+
+        original_rows = [list(row) for row in ROWS]
+        baseline = [list(row) for row in ROWS]
+
+        for row_index, base_row in enumerate(baseline):
+            stage = str(base_row[stage_col]).strip().lower()
+            if stage not in ("cold", "warm"):
+                continue
+
+            mode_value = str(base_row[mode_col])
+            rows = [list(row) for row in baseline]
+            changed_row = rows[row_index]
+
+            new_total = int(changed_row[total_col]) + 1
+            changed_row[total_col] = str(new_total)
+            if stage == "warm":
+                changed_row[present_col] = str(new_total)
+
+            rows.reverse()
+            path = self.write(rows)
+
+            with self.assertRaises(ValueError) as raised:
+                summarize(path)
+
+            message = str(raised.exception)
+            lowered_message = message.lower()
+            self.assertIn(mode_value, message)
+            self.assertIn("total_pages", lowered_message)
+            self.assertIn("cold", lowered_message)
+            self.assertIn("warm", lowered_message)
+
+            proc = self.cli(path)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stdout, "")
+            self.assertTrue(proc.stderr.strip())
+
+            lowered_stderr = proc.stderr.lower()
+            self.assertIn(mode_value, proc.stderr)
+            self.assertIn("total_pages", lowered_stderr)
+            self.assertIn("cold", lowered_stderr)
+            self.assertIn("warm", lowered_stderr)
+            self.assertNotIn("traceback", lowered_stderr)
+
+        for row_index, base_row in enumerate(baseline):
+            stage = str(base_row[stage_col]).strip().lower()
+            if stage != "first":
+                continue
+
+            rows = [list(row) for row in baseline]
+            changed_row = rows[row_index]
+            changed_row[total_col] = str(int(changed_row[total_col]) + 1)
+
+            rows.reverse()
+            path = self.write(rows)
+            summarize(path)
+
+        self.assertEqual(ROWS, original_rows)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
