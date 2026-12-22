@@ -372,9 +372,27 @@ def self_test():
     # One long outlier reverses the winner by total throughput, but not by
     # median paired speedup. Reverse the reductions on dense as a sign check.
     skewed = report('\n'.join(asymmetric + [PASS]))
-    # Move the spike from the final BA to the first AB. Only the
-    # affected pair and balanced block should change position.
+    # Move the spike from the final BA to the first AB. The affected
+    # order group's median stays fixed even as its aggregate reverses.
     leading = report('\n'.join(early + [PASS]))
+    both = early.copy()
+    for end in (2 + 2 * PAIRS, len(both)):
+        both[end-2:end] = asymmetric[end-2:end]
+    double_spike = report('\n'.join(both + [PASS]))
+    for path, usual, reversed_ratio in (('full', 2., 9 / 104), ('dense', .5, 104 / 9)):
+        # In each affected group, four pairs of 2:1 and one of 1:100
+        # still have median 2 but total times 9:104. Dense is reciprocal.
+        for reports, affected in ((leading, ('shared_tree',)), (skewed, ('warp',)),
+                                  (double_spike, REDUCTIONS)):
+            stats = reports[path]
+            for leader in REDUCTIONS:
+                expected = reversed_ratio if leader in affected else usual
+                group = stats[by_order][leader]
+                if (group['median'] != usual or group['median_absolute_deviation'] != 0 or
+                        stats[aggregate_by_order][leader] != expected):
+                    raise AssertionError((path, leader, affected, group, stats[aggregate_by_order]))
+        if double_spike[path][aggregate_key] != reversed_ratio or double_spike[path][key] != usual:
+            raise AssertionError(double_spike[path])
     diagnostic = 'adjacent_ab_ba_geometric_speedup'
     # Only the event sequences move. The destination still writes its
     # own payload, so its throughput must reflect the new durations.
