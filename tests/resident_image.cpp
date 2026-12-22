@@ -1,0 +1,90 @@
+#include "png_prompt.hpp"
+#include "vision_budget.hpp"
+
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+void check(bool ok) {
+    if (!ok) throw std::runtime_error("resident image protocol mismatch");
+}
+
+template<class Error = std::invalid_argument>
+void reject(auto fn) {
+    try { fn(); }
+    catch (const Error&) { return; }
+    throw std::runtime_error("accepted invalid resident image request");
+}
+
+auto read_frame(std::istream& in, const std::vector<const char*>& args) {
+    return bench::resident_image_prompts(in, static_cast<int>(args.size()), args.data());
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    const char* root = argc == 2 ? argv[1] : "unused";
+    std::istringstream untouched("cancel\n");
+    check(read_frame(untouched, {"prefix", "--resident-step", "2", root, "1", "2"}).empty());
+    for (const char* count : {"", "0", "01", "+1", "-1", " 1", "1 ", "1x", "1048577",
+                              "18446744073709551616"})
+        reject([&] { read_frame(untouched, {"prefix", "--resident-step", "2", root, "--stdin-image", count}); });
+    for (const auto& args : std::vector<std::vector<const char*>>{
+            {"prefix", "--resident-step", "2", root, "--stdin-image"},
+            {"prefix", "--resident-step", "2", root, "--stdin-image", "1", "reset"},
+            {"prefix", "--resident-step", "2", root, "--stdin-image", "1", "2"},
+            {"prefix", "--resident-greedy", "2", root, "--stdin-image", "1"},
+            {"prefix", "--resident-step", "0", root, "--stdin-image", "1"},
+            {"prefix", "--resident-step", "2049", root, "--stdin-image", "1"},
+            {"prefix", "--resident-step", "2", "--reserve-mib", "255", root, "--stdin-image", "1"}})
+        reject([&] { read_frame(untouched, args); });
+    check(untouched.tellg() == 0);
+    std::istringstream truncated("{}");
+    reject([&] { read_frame(truncated, {"prefix", "--resident-step", "2", root, "--stdin-image", "3"}); });
+
+    // A red RGB pixel followed by two step commands, with no separator
+    // between the counted body and the first command.
+    const std::string messages = R"("messages":[{"role":"user","content":[{"type":"text","text":"aab"},
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}]}]})";
+    auto frame = [&](const std::string& body, bool valid) {
+        std::istringstream input(body + "next\ncancel\n");
+        const auto length = std::to_string(body.size());
+        auto read = [&] {
+            return read_frame(input, {"prefix", "--resident-step", "2", "--reserve-mib", "3072",
+                                      root, "--stdin-image", length.c_str()});
+        };
+        if (valid) {
+            const auto prompts = read();
+            check(prompts.size() == 1 && prompts[0].tokens.size() == 19 && prompts[0].images.size() == 1);
+            const auto& image = prompts[0].images.front();
+            check(image.positions == std::vector<std::size_t>{14} && prompts[0].tokens[14] == 10);
+            check(image.width == 1 && image.height == 1 && image.pixels.chw.size() == 3 * 28 * 28);
+        } else {
+            reject(read);
+        }
+        std::string action;
+        check(std::getline(input, action) && action == "next");
+        check(std::getline(input, action) && action == "cancel");
+    };
+    frame("{", false);
+    frame(R"({"model":"Other","max_tokens":2,)" + messages, false);
+    frame(R"({"model":"Nano",)" + messages, false);
+    frame(R"({"model":"Nano","max_tokens":1,)" + messages, false);
+    frame(R"({"model":"Nano","max_tokens":3,)" + messages, false);
+    frame(R"({"model":"Nano","max_tokens":2,"messages":[{"role":"user","content":"a"}]})", false);
+    if (argc == 2) {
+        frame(R"({"model":"Nano","max_tokens":2,)" + messages, true);
+        std::string full = R"({"model":"Nano","stream":true,"max_completion_tokens":2,)" + messages;
+        full.resize(1U << 20, ' ');
+        frame(full, true);
+    }
+    for (auto mib : {256ULL, 3072ULL}) {
+        const bench::VisionBudget budget(1, 4, mib << 20);
+        const auto reserve = mib == 256 ? 1'878'470'656ULL : 3072ULL << 20;
+        const auto peak = 3'340'763'136ULL + 12'288 + 4 * (588 + 7 * 2048) * 4 + reserve;
+        check(budget.peak().required() == peak && budget.reserve == reserve);
+        budget.check(peak);
+        reject<std::length_error>([&] { budget.check(peak - 1); });
+    }
+    std::cout << "PASS resident image framing and reserve, real vocabulary=" << (argc == 2) << '\n';
+}
