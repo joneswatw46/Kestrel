@@ -208,11 +208,14 @@ def generate(codec, prefix, checkpoint, body):
             response.decode('utf-8')
         except UnicodeDecodeError:
             raise RuntimeError('resident response failed') from None
-        stream = json.loads(body).get('stream') is True
-        if (stream or body_start.startswith(b'data:')) and not valid_stream(response, stream):
-            raise RuntimeError('resident response failed')
-        if body_start.startswith(b'{') and not valid_json_object(response):
-            raise RuntimeError('resident response failed')
+        # Only infer framing from the reply when the request omitted stream.
+        stream = json.loads(body).get('stream')
+        if stream is True or (stream is None and body_start.startswith(b'data:')):
+            if not valid_stream(response, stream is True):
+                raise RuntimeError('resident response failed')
+        elif stream is False or body_start.startswith(b'{'):
+            if not valid_json_object(response):
+                raise RuntimeError('resident response failed')
         return response
 
 
