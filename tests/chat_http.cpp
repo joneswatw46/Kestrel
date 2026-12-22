@@ -871,11 +871,20 @@ void pinned_tools(const bench::ChatCodec& codec) {
         prefix += partial.tool("000000001", "read");
         for (auto piece : {"{\"", "path", "\":", " \"", "a", "\"}"})
             prefix += partial.arguments(0, piece);
+        const std::vector<int> second(calls.begin(), calls.begin() + 12);
+        const auto second_prefix = prefix + partial.tool("000000002", "read");
+        // A malformed UTF-8 fragment must stop on the first bad byte,
+        // before reading EOS or emitting a partial argument. The new
+        // connection reuses this index immediately on a valid second call.
+        auto bad_utf8 = second;
+        bad_utf8.insert(bad_utf8.end(), {1228, 1189, 1097});
+        for (auto budget : {bad_utf8.size(), bad_utf8.size() + 1})
+            reject_second(bad_utf8, budget, "invalid UTF-8", second_prefix);
         // A syntactically complete second object can still be ambiguous.
         // Send an escaped alias byte by byte so only the assembled object
         // reveals the duplicate. Neither call may be confirmed on EOS.
-        std::vector<int> duplicate(calls.begin(), calls.begin() + 12);
-        auto duplicate_prefix = prefix + partial.tool("000000002", "read");
+        auto duplicate = second;
+        auto duplicate_prefix = second_prefix;
         for (char c : std::string_view(R"({"a":0,"\u0061":1})")) {
             duplicate.push_back(1000 + c);
             duplicate_prefix += partial.arguments(1, std::string_view(&c, 1));
