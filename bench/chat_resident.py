@@ -153,8 +153,12 @@ class ToolBindings:
         # A standalone framing replay has no request vocabulary. For an
         # admitted chat, omitted tools means no function may be generated.
         self.allowed = None
+        self.history_ids = set()
         if request is not None and ('messages' in request or 'tools' in request):
             self.allowed = {tool['function']['name'] for tool in request.get('tools', [])}
+            # ChatCodec reserves IDs even after their results have arrived.
+            self.history_ids = {call['id'] for message in request.get('messages', [])
+                                for call in message.get('tool_calls', [])}
         self.completion = {}
         self.native_completion = False
         self.standalone_payload = False
@@ -314,6 +318,8 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
                 id_by_index.setdefault(owner, None)
                 continue
             call_id = tool_text(call.get('id'))
+            if call_id in tool_bindings.history_ids:
+                raise ValueError('reused historical tool ID')
             if (index_by_id.setdefault(call_id, owner) != owner or
                     id_by_index.get(owner) not in (None, call_id)):
                 raise ValueError('conflicting tool call ID')

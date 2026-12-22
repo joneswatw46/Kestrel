@@ -1101,7 +1101,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS tool mode after text retry allocates IDs from the new history in JSON and SSE (2)')
 
 
-def check_request_tool_names(buffered, streamed, request):
+def check_request_tools(buffered, streamed, request, history):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
     from chat_resident import valid_json_object, valid_stream
 
@@ -1125,6 +1125,16 @@ def check_request_tool_names(buffered, streamed, request):
                                                     parameters=dict(type='object')))
         if not valid(changed, dict(body, tools=[write, *body['tools']])) or not valid(reply, body):
             raise AssertionError('rejected declared tools on retry')
+
+        # Keep the same names, arguments and reverse-order results. A
+        # response replayed against its own history needs fresh IDs.
+        followup = dict(body, messages=history)
+        new = reply.replace(b'"000000001"', b'"000000003"').replace(b'"000000002"', b'"000000004"')
+        for fresh, old in ((b'"000000003"', b'"000000001"'), (b'"000000004"', b'"000000002"')):
+            if valid(new.replace(fresh, old), followup):
+                raise AssertionError('accepted a historical tool ID')
+        if not valid(new, followup) or not valid(reply, body):
+            raise AssertionError('historical ID leaked into another request')
 
 
 def tool_replay(command, root):
@@ -1159,7 +1169,6 @@ def tool_replay(command, root):
     result = run('calls', [first], True)
     result.check_returncode()
     tool_sse = result.stdout
-    check_request_tool_names(buffered, tool_sse, dict(messages=[first], tools=[tool]))
     # Reuse the native two-call reply after reset. If stream was omitted,
     # a complete finish_reason cannot make up for a lost final [DONE].
     from test_chat_prompt import launch
@@ -1203,6 +1212,7 @@ def tool_replay(command, root):
     history = [first, answer, dict(role='tool', tool_call_id=calls[1]['id'], content='second'),
                dict(role='tool', tool_call_id=calls[0]['id'], content='first'),
                dict(role='user', content='What was in a?')]
+    check_request_tools(buffered, tool_sse, dict(messages=[first], tools=[tool]), history)
     result = run('followup', history, False)
     result.check_returncode()
     if tool_choices(result.stdout) != [
