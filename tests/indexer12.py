@@ -848,13 +848,25 @@ def test_device_scales(root):
     require(report['first'] == dict(row=63, col=95, captured='0x3fffffff', reconstructed='0x40000000')
             and report['peak']['row'] == 64 and report['peak']['col'] == 96
             and report['bit_changes'] == 4 and report['changed'] == 3, 'device scale locations')
+    # A sign-only change must fail on its own, even without a numeric peak.
+    for col in (0, 96):
+        actual = expected.copy()
+        actual[64, col] = -0.
+        actual.tofile(path)
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'device scale bit mismatch'):
+                verify()
+        report = json.loads(log.getvalue().removeprefix('device_scales '))
+        require(report['first'] == dict(row=64, col=col, captured='0x80000000', reconstructed='0x0')
+                and report['bit_changes'] == 1 and not report['changed']
+                and report['max_abs'] == 0 and report['peak'] is None, 'scale sign lost')
     path.write_bytes(raw)
     with redirect_stdout(io.StringIO()) as log:
         verify()
     report = json.loads(log.getvalue().removeprefix('device_scales '))
     require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
             'matching device scales rejected')
-    print('PASS synthetic device_scales rows=65 width=98 invalid=8 retry=1')
+    print('PASS synthetic device_scales rows=65 width=98 invalid=10 retry=1')
 
 
 def test_scale_boundaries(root):
@@ -901,7 +913,32 @@ def test_scale_boundaries(root):
         verify()
     report = json.loads(log.getvalue().removeprefix('device_scales '))
     require(report['bit_changes'] == 0 and report['rows'] == 65, 'scale boundary retry')
-    print('PASS synthetic scale_boundaries groups=96 key_swaps=2 invalid_inputs=2 retry=1')
+
+    # Both sides of the tile boundary have nonzero Q groups. Flipping the
+    # sign of a unit-variance row changes each peak from ~1.125 to ~0.625
+    # (times its gain factor), straddling 448 / 512 without a tie.
+    rows[:, ::2], rows[:, 1::2] = 1, -1
+    rows[64] *= -1
+    factors = np.tile([1., 2., 4.], 32)
+    gain.fill(0)
+    bias.fill(0)
+    gain[::32], bias[::32] = .875 * factors, .25 * factors
+    expected[:64, :96], expected[64, :96] = factors / 256, factors / 512
+    swapped = expected.copy()
+    swapped[[63, 64], :96] = expected[[64, 63], :96]
+    swapped.tofile(path)
+    with redirect_stdout(io.StringIO()) as log:
+        with np.testing.assert_raises_regex(ValueError, 'device scale bit mismatch'):
+            verify()
+    report = json.loads(log.getvalue().removeprefix('device_scales '))
+    require(report['bit_changes'] == report['changed'] == 192 and report['max_abs'] == 4 / 512
+            and report['first'] == dict(row=63, col=0, captured='0x3b000000', reconstructed='0x3b800000')
+            and report['peak'] == dict(row=63, col=2, captured='0x3c000000', reconstructed='0x3c800000'),
+            'Q group swap lost the first or peak position')
+    expected.tofile(path)
+    with redirect_stdout(io.StringIO()):
+        verify()
+    print('PASS synthetic scale_boundaries groups=96 key_swaps=2 query_swaps=96 invalid_inputs=2 retry=2')
 
 
 def test_device_keys(root):
