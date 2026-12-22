@@ -227,8 +227,6 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
 
 def check_natural(exe, root, tmp, read, run, following=None):
     """Score adjacent predictions on the complete, previously verified first answer."""
-    from mtp_eos import check_finite_scores
-
     path = tmp / 'first.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(path)
     prompt = histories(root)['A', None][:19]
@@ -273,18 +271,25 @@ def check_natural(exe, root, tmp, read, run, following=None):
             trial.append(struct.pack('<II', p, misses[p]) + row[8:])
         trial.append(row)
     replay = run(b''.join(trial), len(trial))
-    check_finite_scores(replay['output'], 'capture')
+    check_overwrite(replay, fresh, wrong)
+    print('PASS natural overwrite', len(wrong), 'committed=bitwise', len(rows),
+          'suffix', len(rows) - min(misses), flush=True)
+
+
+def check_overwrite(replay, fresh, wrong):
+    """Check each discarded proposal and its repair before the next pair."""
+    from mtp_eos import check_finite_scores
+
     pos = 0
     for i, row in enumerate(replay):
+        check_finite_scores(replay['output'][i:i+1], 'capture', i)
         if i in wrong:
             assert pos == wrong[i]
-            assert changed(replay['output'][i:i+1], logits[pos:pos+1]).all(), pos
+            assert changed(replay['output'][i:i+1], fresh['output'][pos:pos+1]).all(), pos
         else:
             assert row.tobytes() == fresh[pos].tobytes(), pos
             pos += 1
-    assert pos == len(rows)
-    print('PASS natural overwrite', len(wrong), 'committed=bitwise', pos,
-          'suffix', pos - min(misses), flush=True)
+    assert pos == len(fresh)
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
