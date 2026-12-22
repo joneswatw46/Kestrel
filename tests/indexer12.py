@@ -1406,6 +1406,27 @@ def self_test():
         np.testing.assert_array_equal(selected, expected)
     print('PASS synthetic cross_block_cutoff positions=2048 formats=2')
 
+    # Equal scores, different heads and scales on opposite sides of each
+    # page. Move the cutoff through all three pairs, then rewind the prefix.
+    ties = [15, 16, 511, 512, 2047, 2048]
+    keys = np.zeros((2053, 128), dtype=np.float32)
+    keys[:, 0] = 2
+    keys[ties[::2], 0] = 1
+    keys[ties[1::2], :2] = [0, 2]
+    for visible in (2049, 2051, 2053, 2049):
+        values, rank = rank_prefix(np.eye(4, 128), np.array([1., .5, 0., 0.]),
+                                   keys[:visible], lambda block: block)
+        high = [i for i in range(visible) if i not in ties]
+        keep = 2048 - len(high)
+        for row, selected in zip(values, rank):
+            np.testing.assert_array_equal(row[ties], 1 / math.sqrt(512))
+            np.testing.assert_array_equal(selected, high + ties[:keep])
+            # Preserve all scores but prefer the newer boundary lane.
+            wrong = np.array([*selected[:-1], ties[keep]], dtype='<u4')
+            with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=2047 '):
+                compare_order(wrong.tobytes(), selected, visible)
+    print('PASS synthetic stable_page_ties boundaries=16,512,2048 formats=2 rejections=8')
+
     rng = np.random.default_rng(20261222)
     q, k, weights = rng.normal(size=(4, 128)), rng.normal(size=(8193, 128)), rng.normal(size=4)
     values, order = rank_prefix(q, weights, k, lambda block: block)
