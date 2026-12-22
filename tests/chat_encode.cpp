@@ -318,6 +318,22 @@ void tool_prompt(const bench::ChatCodec& codec) {
     check(codec.encode(extended) == mixed_history);
     for (bool stream : {false, true}) {
         std::string bytes;
+        // Even declared tools cannot start inside [THINK] or after
+        // visible text. Keep only the already published text on error.
+        for (bool hidden : {false, true}) {
+            slot.start([&](std::string_view data) { bytes += data; return data.size(); },
+                       "id", "Nano", 1, stream);
+            auto bad = codec.decoder(slot, &extended);
+            ChatResponse prefix("id", "Nano", 1, stream);
+            auto published = prefix.start();
+            if (hidden) check(!bad(34));
+            check(!bad(3010));
+            if (!hidden) published += prefix.text("read");
+            reject<std::invalid_argument>([&] { bad(9); });
+            slot.cancel();
+            check(slot.ready() && bytes == published);
+            bytes.clear();
+        }
         // Cancel in the middle of the first UTF-8 argument. Retry on the
         // same slot in the opposite format with both ID holes available.
         const auto before = cancellations;
