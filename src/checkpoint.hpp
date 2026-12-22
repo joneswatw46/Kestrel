@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <functional>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -37,6 +39,9 @@ public:
     const std::string& layer_pattern() const { return pattern_; }
     const Tensor& at(const std::string& name) const;
     Bytes read(const std::string& name) const;
+    // Stream tensor bytes synchronously in bounded chunks; sink owns no storage.
+    void read_chunks(const std::string& name, std::size_t chunk_bytes,
+                     const std::function<void(std::uint64_t, std::span<const std::uint8_t>)>& sink) const;
 
 private:
     std::filesystem::path root_;

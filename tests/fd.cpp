@@ -9,6 +9,39 @@ int main(int argc, char** argv) try {
     if (argc != 3) return 2;
     kestrel::Checkpoint model(argv[1]);
     const auto before = model.read(argv[2]);
+    {
+        kestrel::Bytes collected;
+        std::vector<std::size_t> sizes;
+        model.read_chunks(argv[2], 3, [&](std::uint64_t offset, std::span<const std::uint8_t> piece) {
+            if (offset != collected.size()) throw std::runtime_error("bad offset");
+            sizes.push_back(piece.size());
+            collected.insert(collected.end(), piece.begin(), piece.end());
+        });
+        if (collected != before || sizes != std::vector<std::size_t>{3, 3, 2})
+            throw std::runtime_error("bad chunk stream");
+        bool zero_rejected = false;
+        try {
+            model.read_chunks(argv[2], 0, [](std::uint64_t, std::span<const std::uint8_t>) {});
+        } catch (const std::runtime_error&) {
+            zero_rejected = true;
+        }
+        if (!zero_rejected) throw std::runtime_error("zero chunk accepted");
+        bool sink_threw = false;
+        try {
+            model.read_chunks(argv[2], 3, [](std::uint64_t offset, std::span<const std::uint8_t>) {
+                if (offset == 3) throw 7;
+            });
+        } catch (int value) {
+            sink_threw = value == 7;
+        }
+        if (!sink_threw) throw std::runtime_error("sink exception lost");
+        kestrel::Bytes whole;
+        model.read_chunks(argv[2], before.size() + 5, [&](std::uint64_t offset, std::span<const std::uint8_t> piece) {
+            if (offset != whole.size()) throw std::runtime_error("bad whole offset");
+            whole.insert(whole.end(), piece.begin(), piece.end());
+        });
+        if (whole != before) throw std::runtime_error("bad whole read");
+    }
     rlimit limit{};
     if (getrlimit(RLIMIT_NOFILE, &limit)) return 3;
     // Change only the soft limit of this process after loading shared libraries.
