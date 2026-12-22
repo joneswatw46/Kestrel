@@ -18,7 +18,7 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8') else os.environ['TOKEN']
+    return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -154,12 +154,15 @@ def codec(http):
             time.sleep(0.002)
             os.write(1, b'\n')
             print('split marker without body', file=sys.stderr)
-        elif os.environ['TOKEN'].startswith('utf8:'):
+        elif os.environ['TOKEN'].startswith(('utf8:', 'utf8-exit:')):
             os.write(1, b'response\n{"content":"\xf0\x9f')
             if os.environ['PROMPT'].startswith('1 '):
                 print('truncated UTF-8 after done', file=sys.stderr)
             else:
                 os.write(1, b'\x99\x82"}')
+            if os.environ['TOKEN'].startswith('utf8-exit:'):
+                print('codec failed after done', file=sys.stderr)
+                raise SystemExit(7)
         elif case.startswith('second:'):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             print('partial second marker after reset', file=sys.stderr)
@@ -482,6 +485,14 @@ def replay():
     if result.returncode or data or result.stdout != '{"content":"🙂"}'.encode():
         raise AssertionError((result, data))
     print('PASS after final done CLI rejects half UTF-8 and preserves both halves together (2)')
+    for count in (1, 2):
+        result, data = launch(False, f'{count} 0\n', 'utf8-exit:eof-reset')
+        if (result.returncode != 1 or result.stdout or data or
+                b'codec failed after done' not in result.stderr or
+                (b'truncated UTF-8 after done' in result.stderr) != (count == 1) or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((count, result, data))
+    print('PASS nonzero codec exit withholds truncated and complete UTF-8 after done (2)')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
