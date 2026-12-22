@@ -116,10 +116,27 @@ def check_draft_switch(actual, first, second):
         raise AssertionError(('draft references', len(first), len(second)))
     if len(actual) != 2 * (len(first) + len(second)):
         raise AssertionError(('draft replay length', len(actual), len(first), len(second)))
+    def compare_rows(rows, reference, *label):
+        for i, expected in enumerate(reference):
+            row = rows[i]
+            # A single row includes 262144 scores. Compare all its bits,
+            # then localize a failure without a second full history copy.
+            if row.tobytes() == expected.tobytes():
+                continue
+            for field in (*reference.dtype['block'].names, 'output'):
+                actual_fields = row if field == 'output' else row['block']
+                expected_fields = expected if field == 'output' else expected['block']
+                got = actual_fields[field].view('<u4')
+                ref = expected_fields[field].view('<u4')
+                mismatch = got != ref
+                if mismatch.any():
+                    col = int(mismatch.argmax())
+                    raise AssertionError((*label, i, field, col, hex(int(got[col])), hex(int(ref[col]))))
+            raise AssertionError((*label, i))
+
     # The image placeholder is common. Its target hidden state changes at
     # 14. A stale A reference for B would make the switch unobservable.
-    if not np.array_equal(first[:14].view('<u4'), second[:14].view('<u4')):
-        raise AssertionError('unexpected pre-image draft difference')
+    compare_rows(second[:14], first[:14], 'unexpected pre-image draft difference')
     # Repeated NaNs or infinities can match bitwise. Check each independent
     # reference once, omitting the shared prefix already matched above.
     for name, offset, reference in (('initial', 0, first), ('new', 14, second)):
@@ -143,23 +160,7 @@ def check_draft_switch(actual, first, second):
     start = 0
     for phase, reference in (('initial', first), ('reset', first),
                              ('new', second), ('new-reset', second)):
-        for i, expected in enumerate(reference):
-            row = actual[start + i]
-            # A single row includes 262144 scores. Compare all its bits,
-            # then localize a failure without a second full history copy.
-            if row.tobytes() == expected.tobytes():
-                continue
-            for field in (*reference.dtype['block'].names, 'output'):
-                actual_fields = row if field == 'output' else row['block']
-                expected_fields = expected if field == 'output' else expected['block']
-                got = actual_fields[field].view('<u4')
-                ref = expected_fields[field].view('<u4')
-                mismatch = got != ref
-                if mismatch.any():
-                    col = int(mismatch.argmax())
-                    raise AssertionError(('draft replay', phase, i, field, col,
-                                          hex(int(got[col])), hex(int(ref[col]))))
-            raise AssertionError(('draft replay', phase, i))
+        compare_rows(actual[start:start+len(reference)], reference, 'draft replay', phase)
         start += len(reference)
 
 
@@ -431,12 +432,19 @@ def switch_test():
             else:
                 raise AssertionError(('accepted swapped tied experts', tails, left, right))
             faults += 1
-    for stale in (first[:23], first[1:24]):
+    # A damaged prefix can be reproduced in both B runs. Locate the
+    # earliest differing bit against A, even if the top token agrees.
+    bad_prefix = second.copy()
+    bad_prefix['output'][12, 1] = -0.
+    bad_prefix['block']['ids'][13, 9] = 21
+    for stale, expected in (
+            (first[:23], 'indistinguishable draft routes'),
+            (first[1:24], ('unexpected pre-image draft difference', 0, 'ids', 0, '0x1', '0x0')),
+            (bad_prefix, ('unexpected pre-image draft difference', 12, 'output', 1, '0x80000000', '0x0'))):
         try:
-            check_draft_switch(rows, first, stale)
+            check_draft_switch(np.concatenate([first, first, stale, stale]), first, stale)
         except AssertionError as error:
-            assert error.args[0] in ('indistinguishable draft routes',
-                                     'unexpected pre-image draft difference')
+            assert error.args[0] == expected
         else:
             raise AssertionError('accepted stale draft reference')
         faults += 1
