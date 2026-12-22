@@ -95,6 +95,13 @@ class Eviction(unittest.TestCase):
                                    2049, 0, b'\n'.join(parts), log, ids)
         self.assertRaises(ValueError, check_reset, 2049, 0, output[:-1], log, ids)
         self.assertRaises(ValueError, check_reset, 2049, 1, output, log, ids)
+        prefix = log[:log.index(b'resident_index_keys')]
+        for i, line in enumerate(shifted_key_counts(4097)):
+            slot = 0 if i == 7 else i
+            self.assertRaisesRegex(ValueError, f'resident_index_keys slot={slot} ',
+                                   check_reset, 2049, 0, output, prefix + line, ids)
+        for bad in (log[:-1], log[:-1] + b' 4097\n', log + b'\n', log * 2):
+            self.assertRaises(ValueError, check_reset, 2049, 0, output, bad, ids)
         for old, new in ((b'33587208', str(8 * 4097 * 4098 // 2).encode()),
                          (b'32776', b'32768'), (b'2049', b'4097'),
                          (b'verified rows 4097', b'verified rows 4096'),
