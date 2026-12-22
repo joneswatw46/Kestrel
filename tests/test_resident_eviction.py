@@ -296,6 +296,33 @@ class Eviction(unittest.TestCase):
             self.assertEqual(result.stdout, b'')
             self.assertIn(b'retrieval slot=0 variant=0 expected=6309 got=2', result.stderr)
 
+    def test_cli_reset_pins_layout_not_free_memory_or_timing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'out').write_bytes(b'0 1\n')
+            (root / 'log').write_bytes(self.capture())
+            (root / 'step').write_bytes(b'0\ncancelled\n0\n1\ndone\n')
+            reset = self.capture(4097, scores=33587208, capacity=2049)
+            reset = reset.replace(b'free_after=268435456', b'free_after=536870912')
+            reset = reset.replace(b'5.2e+04', b'47000').replace(b'52000', b'48000')
+            cli = Path(__file__).resolve().with_name('resident_eviction.py')
+
+            def audit(log):
+                (root / 'retry').write_bytes(log)
+                return subprocess.run(
+                    [sys.executable, '-B', cli, '2049', '0', 'out', 'log',
+                     '--reset', '0', 'step', 'retry'], cwd=root, capture_output=True)
+
+            # Two additional bytes are within the generic alignment budget,
+            # but cannot appear in a replay of this fixed checkpoint.
+            result = audit(reset.replace(b'bytes=63283852200 ', b'bytes=63283852202 '))
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b'')
+            self.assertIn(b'resident layout mismatch', result.stderr)
+            result = audit(reset)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'PASS selected reset', result.stdout)
+
     def test_reset_score_width(self):
         R = 32767
         rows = 2 * R - 1
