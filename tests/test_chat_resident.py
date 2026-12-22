@@ -1114,6 +1114,13 @@ def check_request_tools(buffered, streamed, request, history):
             return valid_json_object(payload, request=body)
 
         body = dict(request, stream=stream)
+        # All frames may agree with each other and still belong to a
+        # different model. Keep unbound framing replays independent.
+        bound = dict(body, model='Nano')
+        other = reply.replace(b'"Nano"', b'"Other"')
+        if (valid(other, bound) or not valid(reply, bound) or not valid(other, body) or
+                not valid(other, dict(model='Nano', stream=stream))):
+            raise AssertionError('wrong model binding on a buffered tool response')
         # A clean reset and even [DONE] cannot make metadata alone a
         # reply. Keep standalone replays and usage after a real finish.
         for obj in (b'{}', b'{"usage":{"total_tokens":5}}', b'{"content":"lost"}',
@@ -1140,6 +1147,8 @@ def check_request_tools(buffered, streamed, request, history):
             usage = b'data: {"choices":[],"usage":{"total_tokens":5}}\n\n'
             done = b'data: [DONE]\n\n'
             retry = trace + reply.removesuffix(done) + usage + done
+            if valid(b'data: {"model":"Other"}\n\n' + retry, bound):
+                raise AssertionError('accepted the wrong model in SSE metadata')
             if (valid_stream(trace, False, request=request) or
                     not valid_stream(retry, False, request=request) or not valid(retry, body)):
                 raise AssertionError('inferred SSE lost a choice or rejected metadata')
