@@ -336,6 +336,10 @@ void tool_prompt(const bench::ChatCodec& codec) {
         auto choose = codec.decoder(slot, &extended);
         ChatResponse mixed("id", "Nano", 1, stream);
         auto wire = mixed.start();
+        // A hidden tool-like name must not be joined to the visible
+        // call, consume an ID, or leak into either response format.
+        for (unsigned token : {34, 3010, 35}) check(!choose(token));
+        check(bytes == wire);
         std::size_t next = 0;
         for (auto name : {"read_all", "read"}) {
             check(!choose(9));
