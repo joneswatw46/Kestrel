@@ -11,8 +11,8 @@ import tempfile
 from time import monotonic_ns
 
 from cpu_rounds import replay
-from recursive_paths import (GREEDY, check_path, check_rows, commit_stamps, decode_costs, histories,
-                             ordinary_reports)
+from recursive_paths import (GREEDY, check_anchor_report, check_path, check_rows, commit_stamps,
+                             decode_costs, histories, ordinary_reports)
 
 
 # EVD-109 includes the discarded target rows, not just the answer.
@@ -69,6 +69,11 @@ def check_delivery(policy, stream, rc, output, stderr):
                 fields.add('cpu_rounds')
             assert row.keys() == fields, row.keys() ^ fields
             assert row['policy'] == policy
+            if policy == 'at=5':
+                # The missing anchor-23 reference must stage and reject one
+                # three-token batch on each side of the reset.
+                check_anchor_report(report, len(rows), anchor=5, depth=3, keep=0,
+                                    live=True, trailing=4)
             rows.append(row)
         assert len(rows) == (0 if policy == 'answer' else 2), 'policy report count'
     except (AssertionError, ValueError) as reason:

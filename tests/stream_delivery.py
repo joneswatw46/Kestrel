@@ -589,6 +589,22 @@ def reset_pairs(exe):
                 pair = check_delivery('at=5', False, result.returncode,
                                       result.stdout.encode(), result.stderr.encode())
                 assert [row['accepted'] for row in pair] == ['0', '0']
+                # Leave proposed/accepted intact. An incorrect batch, path
+                # or clock on either answer cannot supply the missing trace.
+                for request in range(2):
+                    for key, value in (('calls', '10'), ('depths', '0,3,'),
+                                       ('decision_ns', '1'), ('decode_ns', '0'),
+                                       ('batch_calls', '2'), ('batch_rows', '4')):
+                        lines = result.stderr.splitlines(keepends=True)
+                        field = f'{key}={pair[request][key]}'
+                        lines[request] = lines[request].replace(field, f'{key}={value}')
+                        try:
+                            check_delivery('at=5', False, 0, result.stdout.encode(),
+                                           ''.join(lines).encode())
+                        except AssertionError as error:
+                            assert error.args[0]['reports_read'] == request
+                        else:
+                            raise AssertionError(('accepted invalid anchor 23', request, key))
             cases += 1
             rows = result.stderr.splitlines(keepends=True)
             fields = f'proposed={depth} accepted={keep} '
