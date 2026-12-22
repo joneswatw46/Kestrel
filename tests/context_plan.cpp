@@ -83,4 +83,13 @@ int main() {
     check(plan(mixed).promised_pages == 65536 + 2 + 16384);
     std::vector<SlotDemand> many(4097, {0,0,0,full});
     rejects<std::out_of_range>("physical", [&]{ plan(many); });
+    // Shared pool: the final addressable row is INT_MAX. A single additional
+    // promised position needs a new page even if the slot is still idle.
+    for (auto n : {half, full}) {
+        constexpr uint64_t rows = uint64_t{1} << 31;
+        many.assign(rows / n, {0,0,0,n});
+        check(plan(many).promised_pages == rows / kPageTokens);
+        many.push_back({0,0,0,1});
+        rejects<std::out_of_range>("physical", [&]{ plan(many); });
+    }
 }
