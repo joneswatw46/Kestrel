@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:47:15+00:00",
-    "checked_revision": 1710,
+    "checked_at": "2026-12-22T05:00:04+00:00",
+    "checked_revision": 1724,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2761,6 +2761,36 @@
       "summary": "頁表、尾頁重試及拒絕後狀態對照通過。雙路位元與吞吐量入口就緒，峰值暫存陣列預計 3072→96 B、2048→64 B。無真實 CUDA event 或實測加速，長文仍未填滿。",
       "title": "八路頁池與 FP8 寫入正確性及配對量測準備",
       "updated_revision": 1708
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1711,
+      "id": "EVD-206",
+      "method": "48928e6 對應 0c3d2f8、55367d6、67c0b42、f977da2。Mac Release、ASan/UBSan 開 Tekken 各 37/37、TP1 27/27，另跑 indexer12.py --sample。",
+      "status": "unknown",
+      "summary": "四長度各重讀稀疏頁 2048 列，主機排空前禁止重置。查詢 3584 值最大差 0，合成 2047/2048/2049/8193 列雙尺度分塊排序與全量相符。配對解析 40 筆、拒絕 19 組。仍待真實歷史、CUDA、吞吐與 256K 實填。",
+      "title": "分塊索引、排空與 8192 列選取重播",
+      "updated_revision": 1714
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1716,
+      "id": "EVD-207",
+      "method": "48928e6 的 tests/mtp_eos.py --self-test，對照 093e466，保留 390 列、EVD-114。",
+      "status": "unknown",
+      "summary": "合成 5 種配置和 6053 個故障，新增 3 組一致污染、5 組異歷史、4 組相同 400 列混批。T-48 原批尚無完整退出與新序列、同版配對收據。",
+      "title": "EOS 等長批次與新序列的逐位檢查",
+      "updated_revision": 1719
+    },
+    {
+      "artifact": "tests/chat_http.cpp",
+      "created_revision": 1720,
+      "id": "EVD-208",
+      "method": "0303b0c、142970d、fe492ed 於 48928e6 Mac Release、ASan/UBSan 各 37/37、TP1 27/27，另跑固定摘要詞表 chat-encode 與 chat-http。a90086e 補測本地 qwen38 的拒絕後排空失敗，原線兩版通過。",
+      "status": "unknown",
+      "summary": "隔離傳輸以指定控制 ID、切分 UTF-8 及 EOS 驗 JSON/SSE。無效 JSON 拒絕後可重用，非物件且取消未確認禁止再用。尚無真實模型生成回應、工具及長文驗收。",
+      "title": "單輪詞表反解與 HTTP 失敗後重用",
+      "updated_revision": 1723
     }
   ],
   "findings": [],
@@ -19758,6 +19788,146 @@
       "operation": "activity.update",
       "revision": 1710,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T04:59:20+00:00",
+      "changed_ids": [
+        "EVD-206"
+      ],
+      "operation": "evidence.add",
+      "revision": 1711,
+      "summary": "新增 EVD-206 分塊索引、排空與 8192 列選取重播"
+    },
+    {
+      "at": "2026-12-22T04:59:21+00:00",
+      "changed_ids": [
+        "EVD-206",
+        "LINK-603",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1712,
+      "summary": "新增 produced_by：TASK-027 → EVD-206"
+    },
+    {
+      "at": "2026-12-22T04:59:21+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-206",
+        "LINK-604"
+      ],
+      "operation": "link.add",
+      "revision": 1713,
+      "summary": "新增 validates：AC-035 → EVD-206"
+    },
+    {
+      "at": "2026-12-22T04:59:22+00:00",
+      "changed_ids": [
+        "EVD-206"
+      ],
+      "operation": "evidence.status",
+      "revision": 1714,
+      "summary": "EVD-206：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:59:22+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1715,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T04:59:23+00:00",
+      "changed_ids": [
+        "EVD-207"
+      ],
+      "operation": "evidence.add",
+      "revision": 1716,
+      "summary": "新增 EVD-207 EOS 等長批次與新序列的逐位檢查"
+    },
+    {
+      "at": "2026-12-22T04:59:24+00:00",
+      "changed_ids": [
+        "EVD-207",
+        "LINK-605",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1717,
+      "summary": "新增 produced_by：TASK-017 → EVD-207"
+    },
+    {
+      "at": "2026-12-22T04:59:24+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-207",
+        "LINK-606"
+      ],
+      "operation": "link.add",
+      "revision": 1718,
+      "summary": "新增 validates：AC-025 → EVD-207"
+    },
+    {
+      "at": "2026-12-22T04:59:25+00:00",
+      "changed_ids": [
+        "EVD-207"
+      ],
+      "operation": "evidence.status",
+      "revision": 1719,
+      "summary": "EVD-207：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:00:02+00:00",
+      "changed_ids": [
+        "EVD-208"
+      ],
+      "operation": "evidence.add",
+      "revision": 1720,
+      "summary": "新增 EVD-208 單輪詞表反解與 HTTP 失敗後重用"
+    },
+    {
+      "at": "2026-12-22T05:00:02+00:00",
+      "changed_ids": [
+        "EVD-208",
+        "LINK-607",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1721,
+      "summary": "新增 produced_by：TASK-028 → EVD-208"
+    },
+    {
+      "at": "2026-12-22T05:00:03+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-208",
+        "LINK-608"
+      ],
+      "operation": "link.add",
+      "revision": 1722,
+      "summary": "新增 validates：AC-036 → EVD-208"
+    },
+    {
+      "at": "2026-12-22T05:00:03+00:00",
+      "changed_ids": [
+        "EVD-208"
+      ],
+      "operation": "evidence.status",
+      "revision": 1723,
+      "summary": "EVD-208：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:00:04+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1724,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -25178,6 +25348,60 @@
       "to": "EVD-205",
       "type": "validates",
       "updated_revision": 1707
+    },
+    {
+      "created_revision": 1712,
+      "from": "TASK-027",
+      "id": "LINK-603",
+      "label": "",
+      "to": "EVD-206",
+      "type": "produced_by",
+      "updated_revision": 1712
+    },
+    {
+      "created_revision": 1713,
+      "from": "AC-035",
+      "id": "LINK-604",
+      "label": "",
+      "to": "EVD-206",
+      "type": "validates",
+      "updated_revision": 1713
+    },
+    {
+      "created_revision": 1717,
+      "from": "TASK-017",
+      "id": "LINK-605",
+      "label": "",
+      "to": "EVD-207",
+      "type": "produced_by",
+      "updated_revision": 1717
+    },
+    {
+      "created_revision": 1718,
+      "from": "AC-025",
+      "id": "LINK-606",
+      "label": "",
+      "to": "EVD-207",
+      "type": "validates",
+      "updated_revision": 1718
+    },
+    {
+      "created_revision": 1721,
+      "from": "TASK-028",
+      "id": "LINK-607",
+      "label": "",
+      "to": "EVD-208",
+      "type": "produced_by",
+      "updated_revision": 1721
+    },
+    {
+      "created_revision": 1722,
+      "from": "AC-036",
+      "id": "LINK-608",
+      "label": "",
+      "to": "EVD-208",
+      "type": "validates",
+      "updated_revision": 1722
     }
   ],
   "phase": "implementation_validation",
@@ -25482,7 +25706,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1710,
+  "revision": 1724,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25506,9 +25730,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "B 與 G 分線對照完成。保留鍵尺度翻轉反例，續驗真實頁表選列、索引鍵與配對實測。",
-        "updated_at": "2026-12-22T04:47:15+00:00",
-        "updated_revision": 1709
+        "summary": "主機驗排空、所有入選列、分塊末查詢及計時解析；續接實際裝置頁表、索引歷史和長文生成。",
+        "updated_at": "2026-12-22T04:59:22+00:00",
+        "updated_revision": 1715
       },
       {
         "actor": "T-47",
@@ -25518,9 +25742,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "C、H 隔離連線與已知步數的常駐協定重播通過。接續真實詞表、生成及工具模板。",
-        "updated_at": "2026-12-22T04:47:15+00:00",
-        "updated_revision": 1710
+        "summary": "已用固定詞表重播解碼、斷線及非法請求回收，續接實際 resident-step 提交與工具模板，未開網路端點。",
+        "updated_at": "2026-12-22T05:00:04+00:00",
+        "updated_revision": 1724
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -26169,6 +26393,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:47:15+00:00",
+  "updated_at": "2026-12-22T05:00:04+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
