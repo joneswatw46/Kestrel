@@ -62,15 +62,16 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
             known = min(common, staged)
             compare_bits(row[offset:offset+known], clean[start:start+known], request,
                          'accepted' if offset == start else 'retry', offset)
-            compare_bits(row[offset+known:offset+staged], row[trial+known:trial+staged],
-                         request, 'retry', offset + known)
             # The discarded off-history rows have no clean reference.
             # Identical NaNs on every attempt would pass bitwise replay.
             if offset == start:
-                for pos in range(start + known, start + staged):
-                    bad = ~np.isfinite(row[pos].view('<f4'))
-                    if bad.any():
-                        raise AssertionError(('nonfinite EOS proposal', request, pos, int(bad.argmax())))
+                for j in range(known, staged):
+                    pos = start + j
+                    check_finite_row(row[pos].view('<f4'), ('nonfinite EOS proposal', request, pos),
+                                     (row[pos], row[trial+j], request, 'retry', pos))
+            else:
+                compare_bits(row[offset+known:offset+staged], row[trial+known:trial+staged],
+                             request, 'retry', offset + known)
             if n > depth:
                 # Compare each interrupted rewrite to the canonical rows.
                 # A corrupt final replay must not implicate an earlier retry.
@@ -1180,6 +1181,24 @@ def self_test():
         faults += 1
         # Repeated off-history poison survives every equality check,
         # including the reset when both requests replay identical bits.
+        if name == 'first-reject':
+            # A bad word on the first rejected row, repeated on every
+            # attempt, must precede a retry difference on the next row.
+            for request in (0, 1):
+                damaged = pair.copy()
+                repeated = np.asarray(history) == draft[0]
+                damaged[request, repeated, 1] = np.inf
+                damaged[request, start + 1, 1] = -0.
+                for expected in (('nonfinite EOS proposal', request, start, 1),
+                                 ('EOS mismatch', request, 'retry', start + 1, 1, '0x80000000', '0x0')):
+                    try:
+                        check_trace(clean, damaged.ravel(), *args[2:])
+                    except AssertionError as error:
+                        assert error.args[0] == expected
+                    else:
+                        raise AssertionError(('missed mixed discard errors', expected))
+                    damaged[request, repeated, 1] = 0.
+                    faults += 1
         for j, token in enumerate(draft):
             if token >= 0:
                 continue
