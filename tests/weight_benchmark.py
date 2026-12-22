@@ -360,6 +360,16 @@ class ReportTests(unittest.TestCase):
         for count in (6144, 6147, 25165953):
             with self.subTest(count=count), self.assertRaisesRegex(ValueError, "total_pages"):
                 summarize(paired_totals(a, b, b + 116 * count))
+        # 6145 pages per scale file implies a 4096-byte host page. Keep
+        # both cache deltas intact but leave too few pages for the weights.
+        short = 63283851710 // 4096
+        with self.assertRaisesRegex(ValueError, "total_pages"):
+            summarize(paired_totals(short, short + b - a, short + c - a))
+        # B adds one index blob to A. At this same page size even the
+        # largest readable index cannot account for a 16385th page.
+        oversized = a + 16385
+        with self.assertRaisesRegex(ValueError, "total_pages"):
+            summarize(paired_totals(a, oversized, oversized + c - b))
 
     def test_offsetting_cache_errors(self):
         mode_col = HEADER.index("mode")
