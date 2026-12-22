@@ -1440,9 +1440,55 @@ void empty_text_after_tool_cancel(bool stream) {
     check(slot.ready() && !slot.active());
 }
 
+void invalid_tool_transport_retry(bool stream) {
+    int drains = 0, cancels = 0;
+    std::string out, retry;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (cancel) ++cancels;
+        return true;
+    });
+    slot.start([&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    }, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.arguments(0, "{}");
+    const std::string prefix = out;
+    fails([&] { slot.tool("b", ""); });
+    check(out == prefix);
+    check(slot.ready() && !slot.active());
+    check(drains == 1 && cancels == 1);
+
+    slot.start([&](std::string_view bytes) -> std::size_t {
+        retry.append(bytes);
+        return bytes.size();
+    }, "id", "Nano", 1, !stream);
+    slot.tool("b", "write");
+    slot.arguments(0, "{}");
+    slot.tool("a", "read");
+    slot.arguments(1, "{}");
+    slot.finish();
+
+    std::string expected;
+    kestrel::ChatResponse ref("id", "Nano", 1, !stream);
+    expected += ref.start();
+    expected += ref.tool("b", "write");
+    expected += ref.arguments(0, "{}");
+    expected += ref.tool("a", "read");
+    expected += ref.arguments(1, "{}");
+    expected += ref.finish();
+    check(retry == expected);
+    check(out == prefix);
+    check(slot.ready());
+    check(drains == 2 && cancels == 1);
+}
+
 } // namespace
 
 int main() {
+    invalid_tool_transport_retry(false);
+    invalid_tool_transport_retry(true);
     empty_text_after_tool_cancel(false);
     empty_text_after_tool_cancel(true);
     throwing_final_ack(false);
