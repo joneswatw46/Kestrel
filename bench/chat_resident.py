@@ -116,12 +116,35 @@ def serve_http(codec, prefix, checkpoint, fd):
             raise RuntimeError('resident HTTP delivery failed')
 
 
-def valid_json_object(payload):
+def choice_finished(payload, *, allow_usage=False):
+    """Return None for a frame without a choice, or the single choice's end state."""
     def invalid_number(value):
         raise ValueError(value)
 
+    def unique_fields(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('duplicate chat field')
+        return obj
+
+    obj = json.loads(payload.decode('utf-8'), parse_constant=invalid_number,
+                     object_pairs_hook=unique_fields)
+    if not isinstance(obj, dict):
+        raise ValueError('expected a JSON object')
+    if 'choices' not in obj or (allow_usage and obj['choices'] == [] and 'usage' in obj):
+        return None
+    choices = obj['choices']
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ValueError('expected one chat choice')
+    reason = choices[0].get('finish_reason')
+    if reason is not None and (not isinstance(reason, str) or not reason):
+        raise ValueError('invalid finish reason')
+    return reason is not None
+
+
+def valid_json_object(payload):
     try:
-        return isinstance(json.loads(payload.decode('utf-8'), parse_constant=invalid_number), dict)
+        return choice_finished(payload) is not False
     except (ValueError, RecursionError):
         return False
 
@@ -130,6 +153,7 @@ def valid_stream(response, require_done):
     """Check complete SSE events without rewriting the original wire bytes."""
     fields = []
     seen = done = False
+    finished = None
     for line in response.splitlines():
         if done:
             return False
@@ -149,10 +173,17 @@ def valid_stream(response, require_done):
         if payload == b'[DONE]':
             done = True
             continue
-        if not valid_json_object(payload):
+        try:
+            state = choice_finished(payload, allow_usage=finished)
+        except (ValueError, RecursionError):
             return False
+        if state is not None:
+            # Only metadata may follow the terminal choice before [DONE].
+            if finished:
+                return False
+            finished = state
         seen = True
-    return seen and not fields and (done or not require_done)
+    return seen and finished is not False and not fields and (done or not require_done)
 
 
 def generate(codec, prefix, checkpoint, body):

@@ -714,6 +714,32 @@ def replay():
         if result.returncode or data or result.stdout != reply.encode():
             raise AssertionError((reply, result, data))
     print('PASS buffered SSE rejects invalid chunks or terminators (13), LF/CRLF and multiline retry (4)')
+    # A transport terminator does not replace a choice's finish event.
+    delta = 'data: {"choices":[{"delta":{"content":"finish_reason"},"finish_reason":null}]}\n\n'
+    final = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+    usage = 'data: {"choices":[],"usage":{"total_tokens":5}}\n\n'
+    duplicate = final.replace('"stop"', '"stop","finish_\\u0072eason":"length"')
+    for reply in (delta + done, usage + done, delta + usage + done, final + final + done,
+                  final + delta + done, delta + duplicate + done):
+        result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+        if (result.returncode != 1 or result.stdout or data or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((reply, result, data))
+    reply = delta + final + usage + done
+    result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+    if result.returncode or data or result.stdout != reply.encode():
+        raise AssertionError((reply, result, data))
+    message = '{"choices":[{"message":{"content":"stop"},"finish_reason":"stop"}]}'
+    for reply in ('{"choices":[],"usage":{}}', message.replace(':"stop"}]', ':null}]'),
+                  message.replace(':"stop"}]', ':"stop","finish_reason":"length"}]')):
+        result, data = launch(False, '1 0\n', 'nonstream:' + reply, body=b'{"stream":false}')
+        if (result.returncode != 1 or result.stdout or data or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((reply, result, data))
+    result, data = launch(False, '1 0\n', 'nonstream:' + message, body=b'{"stream":false}')
+    if result.returncode or data or result.stdout != message.encode():
+        raise AssertionError((result, data))
+    print('PASS reject missing, repeated or out-of-order choice finish (9), JSON and SSE retry with usage (2)')
     for count in (1, 2, 3):
         result, data = launch(False, f'{count} 0\n', 'sse-done-exit:eof-reset')
         if (result.returncode != 1 or result.stdout or data or
