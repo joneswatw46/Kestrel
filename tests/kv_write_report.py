@@ -335,6 +335,26 @@ def self_test():
             first = report('\n'.join(candidate))[path]['shared_tree']
             if first['event_ms_by_pair'][0] != exact or first['payload_B_per_s_by_pair'][0] != payload * 1000 / exact:
                 raise AssertionError(first)
+    # Alternate extreme AB/BA launch biases. Both equal-direction
+    # blocks and reciprocal blocks must remain finite in double, even
+    # when the individual ratios exceed the representable FP32 range.
+    low, high = 2**-149, 2**128 - 2**104
+    large, small = high / low, low / high
+    extremes = lines.copy()
+    for start, size in [(2, 652), (22, 520)]:
+        for offset in range(20):
+            pair, order = divmod(offset, 2)
+            first_slow = pair in (0, 3, 4, 5, 8)
+            ms = high if first_slow == (order == 0) else low
+            i = start + offset
+            extremes[i] = lines[i].split('event_ms=')[0] + (
+                f'event_ms={ms:.9g} mean_us_per_row={ms / 1.024:.9g} payload_B_per_s={size * 1024000 / ms:.9g}')
+    for path in report('\n'.join(extremes)).values():
+        expected = [large, large, small, small, large, small, small, large, large, large]
+        if (path['paired_speedup_shared_tree_ms_over_warp_ms'] != expected or
+                path[diagnostic] != {'by_block': [large, small, 1., 1., large],
+                                     'median': 1., 'median_absolute_deviation': 1.}):
+            raise AssertionError(path[diagnostic])
     # Adjacent float events straddling defaultfloat's exponent switches.
     # The first three columns are literal C++ setprecision(9) output.
     # Reformatting just the boundary field retains its numeric value.
