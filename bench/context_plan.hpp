@@ -48,8 +48,11 @@ inline ContextProjection project_context(std::string_view pattern, ContextLimits
         result.allocated_pages = sum_device_bytes({result.allocated_pages, page_footprint(s.history).count});
         result.promised_pages = sum_device_bytes({result.promised_pages, page_footprint(committed).count});
     }
-    // The selected-attention kernel currently computes physical row IDs in uint32.
-    if (result.promised_pages > (uint64_t{1} << 32) / kPageTokens)
+    // map_selected stores uint32 rows, but PagedVector::pair takes an int.
+    // The last row of the last promised page must fit both representations.
+    constexpr auto max_row = std::min<uint64_t>(std::numeric_limits<uint32_t>::max(),
+                                                std::numeric_limits<int>::max());
+    if (result.promised_pages > (max_row + 1) / kPageTokens)
         throw std::out_of_range("physical KV row index");
     result.budget.check_resident_capacity(free_bytes);
     return result;
