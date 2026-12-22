@@ -15,6 +15,7 @@ import io
 from itertools import product
 import json
 import math
+import os
 from pathlib import Path
 import tempfile
 
@@ -538,7 +539,7 @@ def test_capture_files(root):
             'unpaired history rows')
     # Different paths must not let a single capture stand in for both runs.
     alias = root/'on-linked'
-    alias.hardlink_to(on)
+    os.link(on, alias)
     for trace, baseline in ((on, on), (on, alias), (alias, on)):
         with np.testing.assert_raises_regex(ValueError, 'expected separate logits captures'):
             capture_rows(trace, baseline)
