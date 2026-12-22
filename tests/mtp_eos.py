@@ -55,6 +55,94 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
     return rows[0, trial:trial+depth].view('<f4')
 
 
+def check_draft_switch(actual, first, second):
+    """Compare A/A/B/B to independent captures, including expert order and bits."""
+    if len(first) != 390 or len(second) != 23:
+        raise AssertionError(('draft references', len(first), len(second)))
+    if len(actual) != 2 * (len(first) + len(second)):
+        raise AssertionError(('draft replay length', len(actual), len(first), len(second)))
+    # The image placeholder is common. Its target hidden state changes at
+    # 14. A stale A reference for B would make the switch unobservable.
+    if not np.array_equal(first[:14].view('<u4'), second[:14].view('<u4')):
+        raise AssertionError('unexpected pre-image draft difference')
+    if all(first['block'][field][14].tobytes() == second['block'][field][14].tobytes()
+           for field in ('logits', 'ids', 'weights', 'routed')):
+        raise AssertionError('indistinguishable draft routes')
+    start = 0
+    for phase, reference in (('initial', first), ('reset', first),
+                             ('new', second), ('new-reset', second)):
+        for i, expected in enumerate(reference):
+            row = actual[start + i]
+            # A single row includes 262144 scores. Compare all its bits,
+            # then localize a failure without a second full history copy.
+            if row.tobytes() == expected.tobytes():
+                continue
+            for field in ('logits', 'ids', 'weights', 'routed'):
+                got = row['block'][field].view('<u4')
+                ref = expected['block'][field].view('<u4')
+                if (got != ref).any():
+                    col = int((got != ref).argmax())
+                    raise AssertionError(('draft route', phase, i, field, col,
+                                          hex(int(got[col])), hex(int(ref[col]))))
+            raise AssertionError(('draft replay', phase, i))
+        start += len(reference)
+
+
+def switch_test():
+    # Keep the ten ordered IDs and the real request lengths. Abbreviate
+    # floating-point columns so the CPU fixture needs no model weights.
+    block = np.dtype([('logits', '<f4', 2), ('ids', '<i4', 10),
+                      ('weights', '<f4', 10), ('routed', '<f4', 2)])
+    first = np.zeros(390, dtype=[('block', block), ('output', '<f4', 2)])
+    first['block']['ids'] = np.arange(10) + np.arange(390)[:, None]
+    second = first[:23].copy()
+    # Same experts, different ordering at the first image-dependent row.
+    second['block']['ids'][14, :2] = second['block']['ids'][14, 1::-1].copy()
+    rows = np.concatenate([first, first, second, second])
+    check_draft_switch(rows, first, second)
+    faults = 0
+    for stale in (first[:23], first[1:24]):
+        try:
+            check_draft_switch(rows, first, stale)
+        except AssertionError as error:
+            assert error.args[0] in ('indistinguishable draft routes',
+                                     'unexpected pre-image draft difference')
+        else:
+            raise AssertionError('accepted stale draft reference')
+        faults += 1
+    for phase, start, count in (('initial', 0, 390), ('reset', 390, 390),
+                                ('new', 780, 23), ('new-reset', 803, 23)):
+        for field in ('logits', 'ids', 'weights', 'routed', 'output'):
+            data = rows[field] if field == 'output' else rows['block'][field]
+            row = 14 if field == 'ids' else count - 1
+            bits = data[start + row].view('<u4')
+            saved = bits.copy()
+            if field == 'ids':
+                bits[:2] = saved[1::-1]
+            else:
+                bits[-1] = 0x80000000
+            try:
+                check_draft_switch(rows, first, second)
+            except AssertionError as error:
+                detail = error.args[0]
+                assert detail[1:3] == (phase, row)
+                if field != 'output':
+                    assert detail[3:5] == (field, 0 if field == 'ids' else len(bits) - 1)
+            else:
+                raise AssertionError(('missed draft fault', phase, field))
+            bits[:] = saved
+            faults += 1
+    for bad in (rows[:-1], np.concatenate([rows, rows[:1]])):
+        try:
+            check_draft_switch(bad, first, second)
+        except AssertionError as error:
+            assert error.args[0][0] == 'draft replay length'
+        else:
+            raise AssertionError('accepted wrong draft length')
+        faults += 1
+    print('PASS synthetic draft switch rows', len(rows), 'faults', faults)
+
+
 def self_test():
     """Replay the EOS layouts without weights, CUDA or external trace files."""
     # Row numbers distinguish causal histories. Negative IDs stand for
@@ -163,6 +251,7 @@ def self_test():
                 raise AssertionError(('mixed EOS traces accepted', name, request))
             faults += 1
     print('PASS EOS synthetic layouts', len(cases), 'trace faults', faults)
+    switch_test()
 
 
 def draft_scores(exe, root, seq, ids, trace):

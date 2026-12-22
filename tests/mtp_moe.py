@@ -167,15 +167,25 @@ def check_proposals(run, payload, fresh):
           'injected', accepted.count(True), 'repaired=bitwise', 10)
 
 
-def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_digest=None):
+def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_digest=None,
+                      following=None):
     """Rebuild the full teacher-forced history independently of native draft state."""
     count = len(tokens)
     assert len(hidden) == count and len(payload) == count * (8 + 3072 * 4)
     fresh = run(payload, count)
-    reset = run(payload * 2, 2 * count)
-    for replay in np.split(reset, 2):
-        np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
-    del reset, replay
+    if following is None:
+        reset = run(payload * 2, 2 * count)
+        for replay in np.split(reset, 2):
+            np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
+        del reset, replay
+    else:
+        from mtp_eos import check_draft_switch
+        other, baseline = following
+        assert count == 390 and len(baseline) == 23
+        reset = run(payload * 2 + other * 2, 2 * (count + len(baseline)))
+        check_draft_switch(reset, fresh, baseline)
+        print('PASS draft A/A/B/B rows', len(reset), 'route and output bitwise', flush=True)
+        del reset
 
     # Dense causal reference with no reuse of native KV, routing or hidden outputs.
     weights = output_weights(root)
@@ -210,7 +220,7 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
     return fresh
 
 
-def check_natural(exe, root, tmp, read, run):
+def check_natural(exe, root, tmp, read, run, following=None):
     """Score adjacent predictions on the complete, previously verified first answer."""
     path = tmp / 'first.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(path)
@@ -228,7 +238,8 @@ def check_natural(exe, root, tmp, read, run):
     hidden = trace[:, 247*3072:248*3072]
     rows = [struct.pack('<II', p, token) + h.tobytes()
             for p, (token, h) in enumerate(zip(tokens, hidden))]
-    fresh = verify_long_draft(root, read, tokens, hidden, b''.join(rows), run)
+    fresh = verify_long_draft(root, read, tokens, hidden, b''.join(rows), run,
+                              following=following)
     logits = fresh['output']
     best = logits.argmax(axis=1)
 
@@ -315,7 +326,7 @@ def check_head(exe, binary, root, tmp, *, natural=False):
     check_proposals(run, a, left)
     check_proposals(run, b, right)
     if natural:
-        check_natural(exe, root, tmp, read, run)
+        check_natural(exe, root, tmp, read, run, (b, right))
 
 
 if __name__ == '__main__':
