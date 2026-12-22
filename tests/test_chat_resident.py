@@ -648,6 +648,12 @@ def tool_replay(command, root):
             if not result.returncode or result.stdout:
                 raise ValueError('invalid tool generation accepted')
     print('PASS two same-name calls, JSON/SSE, reverse results and follow-up (3), rejection (4)')
+    for stream in (False, True):
+        for case, messages in [('calls-reset', [first]), ('followup-reset-exit', history)]:
+            result = run(case, messages, stream)
+            if (result.returncode != 1 or result.stdout or b'resident reset unconfirmed' not in result.stderr):
+                raise AssertionError((case, stream, result.stdout, result.stderr))
+    print('PASS CLI wrong cancellation reset withholds complete calls and their follow-up (4)')
     body = dict(model='Nano', messages=[first], tools=[tool], stream=True, max_tokens=20)
     return json.dumps(body).encode(), tool_sse, json.dumps(dict(body, messages=history)).encode()
 
