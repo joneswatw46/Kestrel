@@ -17,8 +17,8 @@ def check(output, err, expected):
     load, el = float(m.group(4)), float(m.group(5))
     if not (63283851710 <= b <= 63283851710 + 3 * 60861):
         raise ValueError("bytes out of budget")
-    if w <= 0:
-        raise ValueError("workspace must be positive")
+    if w != 69_943_328:
+        raise ValueError("workspace mismatch")
     if fa < 268435456:
         raise ValueError("free_after below reserve")
     if not math.isfinite(el) or el <= 0:
@@ -103,12 +103,33 @@ def test_timed_greedy(valid):
         raise RuntimeError("unexpected timeout success")
 
 
+def check_refusal(r):
+    if r.returncode != 1:
+        raise ValueError(f"unexpected returncode {r.returncode}")
+    if r.stdout != b'':
+        raise ValueError("stdout must be empty")
+    if r.stderr != b'insufficient VRAM for resident layout\n':
+        raise ValueError("stderr mismatch")
+
+
+def test_refusal():
+    err = b'insufficient VRAM for resident layout\n'
+    check_refusal(subprocess.CompletedProcess([], 1, b'', err))
+    for rc, out, log in ((0, b'', err), (-9, b'', err), (1, b'13125 ', err), (1, b'', b'wrong')):
+        try:
+            check_refusal(subprocess.CompletedProcess([], rc, out, log))
+        except ValueError:
+            continue
+        raise RuntimeError("expected ValueError")
+
+
 def self_test():
-    valid = (b'resident_ready tensors=60861 bytes=63283851710 workspace=1 reserve=268435456 '
+    valid = (b'resident_ready tensors=60861 bytes=63283851710 workspace=69943328 reserve=268435456 '
              b'free_after=268435456 load_ms=1.5\nresident_first token=13125 elapsed_ms=2.0\n')
     check(STEP, valid, STEP)
     check(GREEDY, valid, GREEDY)
     test_timed_greedy(valid)
+    test_refusal()
     cases = [
         (STEP, valid.replace(b'token=13125', b'token=13126')),
         (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283851710' + b'0')),
@@ -121,7 +142,7 @@ def self_test():
         (b'', valid),
         (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283851709')),
         (STEP, valid.replace(b'free_after=268435456', b'free_after=268435455')),
-        (STEP, valid.replace(b'workspace=1', b'workspace=0')),
+        (STEP, valid.replace(b'workspace=69943328', b'workspace=69943327')),
     ]
     cases.append((STEP, valid[:-1]))
     for out, err in cases:
@@ -142,6 +163,15 @@ def gpu(exe, root):
     def run(cmd, data=None, env=env):
         drain()
         return subprocess.run(cmd, input=data, check=True, capture_output=True, timeout=600, env=env)
+
+    drain()
+    r = subprocess.run([exe, '--resident-greedy', '4', '--reserve-mib', '1048576', root, *arguments([p])],
+                       capture_output=True, timeout=600, env=env)
+    check_refusal(r)
+    for label in ('restart', 'repeat'):
+        drain()
+        first_ms = timed_greedy([exe, '--resident-greedy', '4', root, *arguments([p])], env)
+        print(label, first_ms, flush=True)
 
     r = run([exe, '--greedy', '4', root, *arguments([p])])
     if r.stdout != GREEDY:
