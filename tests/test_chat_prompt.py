@@ -783,6 +783,21 @@ def replay():
         if result.returncode or data or result.stdout != retry.encode():
             raise AssertionError((retry, result, data))
     print('PASS reject invalid text finishes (8), preserve length retries (2)')
+    # Assistant text can be empty after a hidden turn, but the resulting
+    # message must still be usable as history on the next request.
+    for reason in ('stop', 'length'):
+        for fields in ({}, {'content': None}, {'content': 'x', 'tool_calls': []},
+                       {'content': 'x', 'tool_call_id': 'a'}, {'content': ''}):
+            choice = dict(message=dict(role='assistant', **fields), finish_reason=reason)
+            reply = json.dumps({'choices': [choice]})
+            result, data = launch(False, '1 0\n', 'nonstream:' + reply, body=b'{"stream":false}')
+            if fields == {'content': ''}:
+                if result.returncode or data or result.stdout != reply.encode():
+                    raise AssertionError((reply, result, data))
+            elif (result.returncode != 1 or result.stdout or data or
+                  not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((reply, result, data))
+    print('PASS reject unreplayable assistant text (8), preserve empty string retries (2)')
     # A second tool may use index 1, but it still belongs to choice 0.
     tools = ('data: {"choices":[{"index":0,"delta":{"tool_calls":['
              '{"index":0,"function":{"arguments":"{}"}},'

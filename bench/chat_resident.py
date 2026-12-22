@@ -225,6 +225,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         # Validate it even if no ID has been assigned yet.
         if part.get('role', 'assistant') != 'assistant':
             raise ValueError('unexpected response role')
+        # read_messages accepts null or omitted assistant content only
+        # with nonempty calls. A role-only SSE delta is still valid.
+        if field == 'message' and part.keys() - {'role', 'content', 'tool_calls'}:
+            raise ValueError('unsupported assistant field')
         content = part.get('content')
         if content is not None:
             if not isinstance(content, str):
@@ -233,16 +237,16 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             if field == 'delta' and id_by_index and content:
                 raise ValueError('unexpected text after tool calls')
         if 'tool_calls' not in part:
+            if field == 'message' and content is None:
+                raise ValueError('missing assistant text')
             continue
         calls = part['tool_calls']
-        if not isinstance(calls, list):
+        if not isinstance(calls, list) or (field == 'message' and not calls):
             raise ValueError('expected a list of tool calls')
         # Preserve ID-only messages. If any function is present, the
         # complete array must be replayable, including its last call.
         whole = field == 'message' and reason == 'tool_calls' and any(
             isinstance(call, dict) and ('function' in call or 'type' in call) for call in calls)
-        if whole and part.keys() - {'role', 'content', 'tool_calls'}:
-            raise ValueError('unsupported assistant tool field')
         for position, call in enumerate(calls):
             if not isinstance(call, dict):
                 raise ValueError('invalid tool call')
