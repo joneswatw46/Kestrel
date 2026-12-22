@@ -270,7 +270,7 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
                 raise ValueError('unexpected text after tool calls')
         # A native empty answer still carries message.content="" or
         # the initial assistant role delta before its finish event.
-        if 'role' in part or content is not None or part.get('tool_calls'):
+        if 'role' in part or content is not None:
             tool_bindings.needs_assistant = False
         if 'tool_calls' not in part:
             if field == 'message' and content is None:
@@ -318,6 +318,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
                 parts = tool_bindings.arguments.setdefault(owner, [])
                 if 'arguments' in function:
                     parts.append(tool_text(function['arguments'], allow_empty=True))
+                # A length stop may cut a tool short. An index or type
+                # alone identifies a slot, not a generated fragment.
+                if 'name' in function or function.get('arguments'):
+                    tool_bindings.needs_assistant = False
             if field == 'delta' and 'id' not in call:
                 # Arguments can precede their ID or resume after it.
                 id_by_index.setdefault(owner, None)
@@ -329,6 +333,7 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
                     id_by_index.get(owner) not in (None, call_id)):
                 raise ValueError('conflicting tool call ID')
             id_by_index[owner] = call_id
+            tool_bindings.needs_assistant = False
         # Untyped shorthand is supported, but a typed message must carry
         # type=function on every complete call for chat_input::read_call.
         if whole and tool_bindings.declared and any('type' not in call for call in calls):
