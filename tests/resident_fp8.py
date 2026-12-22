@@ -121,7 +121,29 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         raise ValueError('inconclusive: no observable KV effect in hidden trace')
 
 
-def gpu(exe, root):
+def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144, feedback=len(IDS) - 1):
+    stride = words * 4
+    rows = 2 * prompt + feedback
+    with plain.open('rb') as a, indexed.open('rb') as b:
+        for i in range(rows):
+            left, right = a.read(stride), b.read(stride)
+            if len(left) != stride or len(right) != stride:
+                raise ValueError(f'incomplete index trace row {i}')
+            if left != right:
+                first = next(j for j, (x, y) in enumerate(zip(left, right)) if x != y)
+                raise ValueError(f'index trace mismatch row={i} word={first // 4}')
+            if not all(math.isfinite(x) for x, in struct.iter_unpack('<f', left)):
+                raise ValueError(f'nonfinite index trace row {i}')
+            if prompt <= i < 2 * prompt:
+                a.seek(-stride * (prompt + 1), os.SEEK_CUR)
+                if a.read(stride) != left:
+                    raise ValueError(f'index trace reset mismatch row {i}')
+                a.seek(stride * prompt, os.SEEK_CUR)
+        if a.read(1) or b.read(1):
+            raise ValueError('extra index trace bytes')
+
+
+def gpu(exe, root, index_keys=False):
     from text_logits import arguments
     from text_recovery import fixture, drain
 
@@ -129,7 +151,8 @@ def gpu(exe, root):
     if len(prompt) + len(IDS) - 1 != CAPACITY:
         raise ValueError('unexpected prompt geometry')
     env = {k: v for k, v in os.environ.items()
-           if k != 'KESTREL_FP8_KV' and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
+           if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS')
+           and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
 
     def run(mode, settings, data=None):
         drain()
@@ -143,6 +166,34 @@ def gpu(exe, root):
         bad = run(mode, dict(env, KESTREL_FP8_KV=flag))
         if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
             raise ValueError(f'invalid switch not rejected: {bad!r}')
+
+    if index_keys:
+        for kv, flag, reason in [
+            ('1', '2', b'KESTREL_FP8_INDEX_KEYS must be 0 or 1\n'),
+            ('0', '1', b'KESTREL_FP8_INDEX_KEYS requires KESTREL_FP8_KV=1\n'),
+        ]:
+            bad = run('--resident-step', dict(env, KESTREL_FP8_KV=kv, KESTREL_FP8_INDEX_KEYS=flag))
+            if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
+                raise ValueError(f'invalid index dispatch not rejected: {bad!r}')
+        settings = dict(env, KESTREL_FP8_KV='1')
+        with tempfile.TemporaryDirectory() as td:
+            plain, indexed = (Path(td) / name for name in ('plain', 'indexed'))
+            for flag, path in [('0', plain), ('1', indexed)]:
+                result = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_KEYS=flag,
+                             KESTREL_STEP_TRACE=str(path)), b'cancel\nnext\nnext\nnext\n')
+                print(path.name, result.stderr, result.stdout, flush=True)
+                result.check_returncode()
+                err = result.stderr
+                if flag == '1':
+                    err = strip_index_counts(err, len(prompt) + CAPACITY)
+                check_run(result.stdout, err, STEP, True)
+            compare_index_traces(plain, indexed, len(prompt))
+        result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1'))
+        print('indexed greedy', result.stderr, result.stdout, flush=True)
+        result.check_returncode()
+        check_run(result.stdout, strip_index_counts(result.stderr, 2 * CAPACITY), GREEDY * 2, True)
+        print('PASS eight resident index writers, identical FP8 traces and reset')
+        return
 
     with tempfile.TemporaryDirectory() as td:
         paths = [Path(td) / name for name in ('base', 'fp8')]
@@ -194,6 +245,21 @@ def self_test():
     def row(value, left, right, embedding=42):
         return struct.pack('<ffff', embedding, value, left, right)
 
+    with tempfile.TemporaryDirectory() as td:
+        plain, indexed = Path(td) / 'plain', Path(td) / 'indexed'
+        def paired(a, b):
+            plain.write_bytes(a)
+            indexed.write_bytes(b)
+            compare_index_traces(plain, indexed, 2, words=4, feedback=1)
+
+        record = (row(1, 2, 3) + row(4, 5, 6)) * 2 + row(7, 8, 9)
+        paired(record, record)
+        for changed in (record[:-1], record + b'!', record[:32] + row(5, 4, 3) + record[48:],
+                        record[:-16] + row(7, 8, math.nan)):
+            rejects(paired, record, changed)
+            rejects(paired, changed, changed)
+        rejects(paired, record, record[:-16] + row(7, 8, 10))
+
     prompt = row(1, 2, 0) + row(2, 0, 3)
     history = prompt * 2
     reference = history + row(3, 4, 0)
@@ -226,5 +292,6 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser()
         parser.add_argument('exe')
         parser.add_argument('checkpoint', type=Path)
+        parser.add_argument('--index-keys', action='store_true')
         args = parser.parse_args()
-        gpu(args.exe, args.checkpoint)
+        gpu(args.exe, args.checkpoint, args.index_keys)
