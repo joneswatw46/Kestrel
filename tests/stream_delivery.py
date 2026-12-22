@@ -8,9 +8,9 @@ import struct
 import subprocess
 import sys
 
-from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
-                           group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs,
-                           replay_performance, trial_environment)
+from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pair_events,
+                           check_pairs, group_metrics, pair_timings, percentiles_ns, replay_costs,
+                           replay_pairs, replay_performance, trial_environment)
 from draft_policy import check_sample, recorded_rows
 from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, capture_policy, check_interrupted,
                              check_reset_pair, check_retry_scores, check_switched, decode_costs)
@@ -514,11 +514,19 @@ def paired_panel():
             shifted = [[end, stamp + (end == 13)] for end, stamp in row['commits']]
             edge = dict(row, commits=shifted, decode_ns=[120, 120], draft_ns=[10, 10],
                         verify_ns=[limit - 10, limit - 11])
+            assert check_pair_events(edge) == [250] * 24
             check_pairs([*records[:index], edge, *records[index + 1:]])
             for side in range(2):
                 verify = edge['verify_ns'].copy()
                 verify[side] += 1
                 bad = dict(edge, verify_ns=verify)
+                try:
+                    check_pair_events(bad)
+                except AssertionError as exc:
+                    assert exc.args == (dict(index=None, request=side, spent=limit - side + 1,
+                                             budget=limit - side, row=bad),)
+                else:
+                    raise AssertionError('accepted over-budget sample before panel replay')
                 reject([*records[:index], bad, *records[index + 1:]])
 
     # Split the first digit from its delimiter on either side of reset.

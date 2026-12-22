@@ -194,6 +194,26 @@ def group_metrics(groups):
                 group_gap_ns=None if unresolved else percentiles_ns(gaps))
 
 
+def check_pair_events(row, index=None):
+    """Check the live sample before starting another trial, and again on replay."""
+    policy, stream, commits = row['policy'], row['stream'], row['commits']
+    received = check_events(policy, stream, row['elapsed_ns'], row['events'], commits,
+                            row['decode_ns'])
+    if stream and policy != 'off':
+        # replay_policy publishes the seed before any draft. Only a
+        # positive-depth round charges draft + verify, between the
+        # preceding publication and its own (including the final one).
+        depths = POLICIES[policy][0]
+        stamps = [stamp for _, stamp in commits]
+        for i in range(2):
+            start_group = i * len(depths)
+            budget = sum(stamps[k] - stamps[k - 1]
+                         for k, depth in enumerate(depths, start_group) if depth)
+            spent = row['draft_ns'][i] + row['verify_ns'][i]
+            assert spent <= budget, dict(index=index, request=i, spent=spent, budget=budget, row=row)
+    return received
+
+
 def check_pairs(records):
     """Require the full interleaved panel before comparing paired costs."""
     assert len(records) == 18, len(records)
@@ -243,20 +263,7 @@ def check_pairs(records):
             decisions[stream].extend(row['decision_ns'])
         else:
             assert row['decision_ns'] == [0, 0], (index, row['decision_ns'])
-        received = check_events(policy, stream, elapsed, row['events'], row['commits'],
-                                row['decode_ns'])
-        if stream and policy != 'off':
-            # replay_policy publishes the seed before any draft. Only a
-            # positive-depth round charges draft + verify, between the
-            # preceding publication and its own (including the final one).
-            depths = POLICIES[policy][0]
-            stamps = [stamp for _, stamp in row['commits']]
-            for i in range(2):
-                start_group = i * len(depths)
-                budget = sum(stamps[k] - stamps[k - 1]
-                             for k, depth in enumerate(depths, start_group) if depth)
-                spent = row['draft_ns'][i] + row['verify_ns'][i]
-                assert spent <= budget, (index, i, spent, budget)
+        received = check_pair_events(row, index)
         samples.setdefault((policy, stream), []).append(delivery_metrics(received, elapsed))
         if stream:
             streamed.setdefault(policy, []).append((received, row['commits']))
@@ -356,8 +363,7 @@ def replay_performance(report):
         raise ValueError('missing PAIR process identity')
     metrics = {}
     for row in records:
-        received = check_events(row['policy'], row['stream'], row['elapsed_ns'],
-                                row['events'], row['commits'], row['decode_ns'])
+        received = check_pair_events(row)
         metrics[row['pid']] = delivery_metrics(received, row['elapsed_ns'])
 
     comparisons = []
@@ -503,8 +509,10 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
             pairs = [tuple(map(int, p.split(':'))) for p in row['commits'].rstrip(',').split(',')]
             commits.extend([len(GREEDY) * i + end, stamp - start] for end, stamp in pairs)
     timings = pair_timings(policy, rows)
+    sample = dict(policy=policy, stream=stream, pid=child.pid, ppid=os.getpid(), start_ns=start,
+                  elapsed_ns=elapsed, events=events, commits=commits, **timings)
     if rows:
-        check_events(policy, stream, elapsed, events, commits, timings['decode_ns'])
+        check_pair_events(sample)
     if trace:
         rows_per_answer, expected = TRACES['answer' if policy == 'off' else policy]
         size = rows_per_answer * ROW_BYTES
@@ -515,8 +523,7 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         if reference is not None and policy == 'fixed':
             check_rows(io.BytesIO(raw), ROW_BYTES, [paths[0]], reference, record=True)
         print('PASS trace', policy, rows_per_answer, expected, flush=True)
-    return dict(policy=policy, stream=stream, pid=child.pid, ppid=os.getpid(), start_ns=start,
-                elapsed_ns=elapsed, events=events, commits=commits, **timings)
+    return sample
 
 
 def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
