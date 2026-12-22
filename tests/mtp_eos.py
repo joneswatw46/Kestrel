@@ -163,6 +163,10 @@ def check_draft_switch(actual, first, second):
                     invalid[:, rank] |= (values[:, :rank] == values[:, rank:rank+1]).any(axis=1)
             else:
                 invalid = ~np.isfinite(values)
+                if field == 'weights':
+                    # text::route normalizes nonnegative sigmoid scores.
+                    # A small negative can pass the dense allclose check.
+                    invalid |= values < 0
             if invalid.any():
                 row, col = divmod(int(invalid.argmax()), values.shape[1])
                 earliest = offset + row, field, col
@@ -176,6 +180,8 @@ def check_draft_switch(actual, first, second):
         if earliest is not None:
             if earliest[1] == 'ids':
                 raise AssertionError(('invalid draft expert', name, *earliest))
+            if earliest[1] == 'weights' and np.isfinite(reference['block']['weights'][earliest[0], earliest[2]]):
+                raise AssertionError(('negative draft weight', name, *earliest))
             raise AssertionError(('nonfinite draft route', name, *earliest))
     # A signed-zero change is observable in a bitwise replay but does not
     # establish a different route.
@@ -666,6 +672,26 @@ def switch_test():
                 assert error.args[0] == expected
             else:
                 raise AssertionError(('accepted invalid route', field, phase, value))
+            faults += 1
+    # Preserve the route sum while injecting a negative coefficient that
+    # lies within the absolute comparison tolerance of zero. A later NaN
+    # must not obscure the first invalid rank in the same row.
+    for phase in ('initial', 'new'):
+        a, b = first.copy(), second.copy()
+        target = a if phase == 'initial' else b
+        weights = target['block']['weights'][-1]
+        weights[:] = [0., 0., .395, .395, .395, .395, .395, .395, .395, .395]
+        check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+        weights[1] = -1e-5
+        weights[2] += 1e-5
+        for tail in (weights[-1], np.nan):
+            weights[-1] = tail
+            try:
+                check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+            except AssertionError as error:
+                assert error.args[0] == ('negative draft weight', phase, len(target)-1, 'weights', 1)
+            else:
+                raise AssertionError(('accepted negative draft weight', phase))
             faults += 1
     # A repeated expert can leave scores, weights and output unchanged.
     # Check both ends of the ID range and the last rank on each tail.
