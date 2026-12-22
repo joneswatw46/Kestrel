@@ -1177,6 +1177,42 @@ def test_index_slot_exchange(root):
     print('PASS synthetic index_slot_exchange matched=8 rejected=56 page_swaps=8 scale_drift=8 rows=17 formats=2')
 
 
+def test_evicted_capture(root):
+    # The last row loses a 2,049-way tie. Its key must still be checked,
+    # including bits outside every query head's support.
+    path = root/'evicted_keys'
+    keys = np.zeros((2049, 128), dtype='<f4')
+    keys[:, 0] = 16
+    keys[-1, -1] = -8
+    scales = np.full((2, len(keys)), -1, dtype='<f4')
+    heads = np.full_like(scales, -2)
+
+    def rank():
+        return rank_prefix(np.eye(4, 128), np.ones(4), keys, lambda b: b,
+                           key_scales=scales, head_scores=heads, device_keys=path)
+
+    stale = keys.copy()
+    stale[-1] = stale[-2]
+    stale.tofile(path)
+    with redirect_stdout(io.StringIO()) as log:
+        with np.testing.assert_raises_regex(ValueError, 'device key bit mismatch'):
+            rank()
+    report = json.loads(log.getvalue().removeprefix('device_keys '))
+    require(report['first']['row'] == 2048 and report['first']['col'] == 127
+            and report['bit_changes'] == 1 and not any(report['scale_first'].values()),
+            'lost evicted key mismatch')
+    require((scales == -1).all() and (heads == -2).all(), 'published failed capture')
+    keys.tofile(path)
+    with redirect_stdout(io.StringIO()):
+        values, order = rank()
+    np.testing.assert_array_equal(order, [np.arange(2048)] * 2)
+    np.testing.assert_array_equal(values, 16 / math.sqrt(512))
+    np.testing.assert_array_equal(heads, values.astype('<f4'))
+    np.testing.assert_array_equal(scales[0], np.float32(1/16))
+    np.testing.assert_array_equal(scales[1], np.float32(16/448))
+    print('PASS synthetic evicted_capture rows=2049 rejected=1 retry_formats=2')
+
+
 def test_device_files(root):
     ranks, score_file, scale_file = root/'order', root/'scores', root/'scales'
     keys = np.zeros((2050, 128), dtype='<f4')
@@ -1993,6 +2029,7 @@ if __name__ == '__main__':
             test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
             test_index_slot_exchange(Path(tmp))
+            test_evicted_capture(Path(tmp))
             test_device_files(Path(tmp))
             test_long_device_order()
             test_rank_aliases(Path(tmp))
