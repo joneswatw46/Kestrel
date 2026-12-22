@@ -6,6 +6,7 @@
 #include "kv_page.hpp"
 
 #include <charconv>
+#include <exception>
 #include <istream>
 #include <ostream>
 #include <span>
@@ -170,7 +171,19 @@ struct ChatEndpoint {
         } catch (...) {
             // A failed write has already requested a drain. Never issue a
             // second cancel or reuse a slot with unconfirmed completion.
-            if (slot.active()) slot.cancel();
+            if (!slot.active()) throw;
+            const auto original = std::current_exception();
+            try {
+                slot.cancel();
+            } catch (const std::runtime_error& cancel) {
+                // Keep both diagnostics for the launcher and the typed
+                // cause for callers. Non-standard exceptions pass through.
+                try { std::rethrow_exception(original); }
+                catch (const std::exception& cause) {
+                    std::throw_with_nested(std::runtime_error(
+                        std::string(cause.what()) + "; " + cancel.what()));
+                }
+            }
             throw;
         }
     }

@@ -481,6 +481,42 @@ void resident(bool stream) {
               replies.peek() == std::char_traits<char>::eof());
     }
 
+    // A second failure during cleanup must neither discard the cause
+    // nor turn an opened response into a new HTTP error document.
+    for (bool confirmed : {false, true}) {
+        for (bool native : {false, true}) {
+            unsigned drains = 0;
+            ChatDelivery slot([&](bool cancel) {
+                ++drains;
+                return cancel && confirmed;
+            });
+            Pair first;
+            first.send_request(request(stream));
+            bool caught = false;
+            try {
+                serve_chat_http(first.fd[0], endpoint, "id", 1, slot,
+                    [](const auto&) { return std::vector<int>{1}; },
+                    [&](const auto&, auto, ChatDelivery&) -> bool {
+                        if (native) throw 7;
+                        throw std::invalid_argument("invalid decode");
+                    });
+            } catch (int error) {
+                caught = native && error == 7;
+            } catch (const std::invalid_argument& error) {
+                caught = !native && confirmed && std::string_view(error.what()) == "invalid decode";
+            } catch (const std::runtime_error& error) {
+                check(!native && !confirmed &&
+                      std::string_view(error.what()) == "invalid decode; cancellation unconfirmed");
+                try { std::rethrow_if_nested(error); }
+                catch (const std::invalid_argument& cause) {
+                    caught = std::string_view(cause.what()) == "invalid decode";
+                }
+            }
+            check(caught && drains == 1 && slot.ready() == confirmed && !slot.active());
+            response(first, expected({}, false, false));
+        }
+    }
+
     // First-token EOS produces no content, but still needs the correct
     // reset before publishing stop or allowing a subsequent connection.
     for (bool spare : {false, true}) {
@@ -495,8 +531,9 @@ void resident(bool stream) {
             bool failed = false;
             try { serve(engine, first, 1); }
             catch (const std::runtime_error& e) {
-                failed = std::string_view(e.what()) == "cancellation unconfirmed";
-                if (!failed) throw;
+                check(std::string_view(e.what()) ==
+                      "resident reset unconfirmed; cancellation unconfirmed");
+                failed = true;
             }
             check(failed != confirmed && engine.slot.ready() == confirmed && !engine.slot.active());
             response(first, expected({}, false, confirmed));
