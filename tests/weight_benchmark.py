@@ -6,8 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from budget_fixture import (impossible_trials, inactive_phase_trials, inverted_timings, tight_memory_trials,
-                            mismatched_index_trials, undersized_cache_trials)
+from budget_fixture import (alternate_index_trials, impossible_trials, inactive_phase_trials,
+                            inverted_timings, mismatched_index_trials, tight_memory_trials,
+                            undersized_cache_trials)
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "tools/weight_benchmark.py"
@@ -96,6 +97,10 @@ class ReportTests(unittest.TestCase):
                 summarize(self.write(rows))
 
     def test_index_size_matches_across_modes(self):
+        for size, rows in alternate_index_trials(HEADER, ROWS):
+            result = summarize(self.write(rows))
+            self.assertEqual(result["B"]["first"]["written"], size)
+            self.assertEqual(result["C"]["first"]["written"], size + 116 * (24 * 1024**2 + 128))
         trials = list(mismatched_index_trials(HEADER, ROWS))
         self.assertEqual(len(trials), 4)
         for i, rows in enumerate(trials):
