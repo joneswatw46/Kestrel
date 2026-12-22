@@ -47,6 +47,15 @@ def check_tier(count, captures):
         raise ValueError(f'missing records {sorted(remaining)}')
 
 
+def _cli_exit(code):
+    try:
+        return int(code)
+    except ValueError:
+        # check_run rejects non-integers after the record and prompt checks.
+        # Keep the diagnostic bounded and attached to its slot and variant.
+        return repr(code[:24])
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('count', type=int, choices=(8190, 32766, 131070, 262142))
@@ -60,7 +69,7 @@ if __name__ == '__main__':
             print(*entry)
     else:
         try:
-            check_tier(args.count, ((int(s), int(v), int(code), Path(p), Path(out), Path(err))
+            check_tier(args.count, ((int(s), int(v), _cli_exit(code), Path(p), Path(out), Path(err))
                                     for s, v, code, p, out, err in args.capture))
         except ValueError as exc:
             parser.error(str(exc))
