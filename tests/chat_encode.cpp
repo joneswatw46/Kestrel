@@ -129,11 +129,11 @@ void live_launcher() {
             check(output.find("[DONE]") == output.npos);
             return "ab";
         }};
-    auto run = [&](unsigned cap) {
+    auto run = [&](unsigned cap, std::string_view id = "id", std::int64_t created = 1) {
         const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],"stream":true,"max_tokens":)" +
                           std::to_string(cap) + "}";
         bench::with_resident_codec(worker, codec, [&](auto encode, auto generate) {
-            endpoint.serve("POST", "/v1/chat/completions", body, "id", 1, worker, encode,
+            endpoint.serve("POST", "/v1/chat/completions", body, id, created, worker, encode,
                 [&](std::string_view) {
                     ++opened;
                     output.clear();
@@ -147,14 +147,26 @@ void live_launcher() {
     reject<std::invalid_argument>([&] { run(2); });
     check(!opened && worker.slot.ready() && commands.str().empty() && replies.tellg() == 0);
     prompt = {1, 3, 1097, 1419, 4};
+    // Reuse the same worker for identical text with different metadata.
+    // The role, both text fragments and the finish must belong to this
+    // request, including the high bits of the second timestamp.
+    auto check_frames = [&](std::string_view header) {
+        std::string_view wire = output;
+        for (int i = 0; i < 4; ++i) {
+            const auto end = wire.find("\n\n");
+            check(end != wire.npos && wire.starts_with(header));
+            wire.remove_prefix(end + 2);
+        }
+        check(wire == "data: [DONE]\n\n");
+    };
     run(4);
     check(worker.slot.ready() && output.find(R"("finish_reason":"stop")") != output.npos);
-    check(output.ends_with("data: [DONE]\n\n"));
+    check_frames(R"(data: {"id":"id","model":"Nano","created":1,)");
     check(commands.str() == "4 1 3 1097 1419 4\nnext\nnext\ncancel\n");
     commands.str("");
-    run(2);
+    run(2, "id-2", 4294967297);
     check(opened == 2 && worker.slot.ready() && output.find(R"("finish_reason":"length")") != output.npos);
-    check(output.ends_with("data: [DONE]\n\n"));
+    check_frames(R"(data: {"id":"id-2","model":"Nano","created":4294967297,)");
     check(commands.str() == "4 1 3 1097 1419 4\nnext\ncancel\n");
 
     // A duplicate acknowledgement is not the first token of a new
