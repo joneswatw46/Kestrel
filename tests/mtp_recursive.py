@@ -365,6 +365,11 @@ def switched(command, parts, tmp, ids, references):
 
 def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, cancel=True,
                  proposals=None):
+    from mtp_eos import check_live_switch_scores
+
+    for request, (anchor, keep, _, _, scores) in enumerate((first, second)):
+        check_live_switch_scores(ids, anchor, keep, scores, depth,
+                                 None if proposals is None else proposals[request])
     offsets = f'at={first[0]},{second[0]}' if cancel else f'at={first[0]}'
     with tempfile.TemporaryDirectory(dir=tmp) as directory:
         target = Path(directory) / 'target'

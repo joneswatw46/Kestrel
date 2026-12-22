@@ -253,6 +253,20 @@ def check_live_retry_scores(src, scores, depth, writes):
     check_retry_scores(src, [row.tobytes() for row in scores], writes)
 
 
+def check_live_switch_scores(ids, anchor, keep, scores, depth, proposals=None):
+    """Validate the live oracle even for the cancelled request with no policy report."""
+    check_live_reference(scores, depth if proposals is None else len(proposals))
+    winners = scores.argmax(axis=1).tolist()
+    if (len(winners) > depth or 2 in winners[:-1]
+            or (len(winners) < depth and winners[-1] != 2)
+            or (proposals is not None and winners != proposals)):
+        raise AssertionError(('switch proposals', anchor, depth, winners, proposals))
+    target = ids[anchor+1:anchor+1+len(winners)]
+    accepted = next((i for i, token in enumerate(target) if winners[i] != token), len(target))
+    if accepted != keep:
+        raise AssertionError(('switch accepted', anchor, accepted, keep))
+
+
 def capture_draft_rows(exe, root, payload, count, record):
     """Read raw logits records. The replay checker validates in row order."""
     raw = subprocess.check_output([exe, '--mtp-logits', root], input=payload, timeout=180)
@@ -496,6 +510,25 @@ def score_test():
     # or uint32 words. Validate the independent live oracle first.
     capture = logits[:1].tobytes() * 6
     check_live_retry_scores(io.BytesIO(capture), logits[:1], 1, 1)
+    # Switched requests can have matching damaged score files, and
+    # the cancelled one never reports its own accepted count.
+    ids = [34, 1063, 2]
+    live = np.zeros((2, 262144), dtype='<f4')
+    live[0, 1063] = live[1, 2] = 1.
+    check_live_switch_scores(ids, 0, 2, live, 3, [1063, 2])
+    check_live_switch_scores(ids, 0, 1, live[:1], 1)
+    for scores, depth, proposals, keep, reason in (
+            (live[:, :-1], 2, None, 2, 'retry reference layout'),
+            (live[::-1], 2, None, 0, 'switch proposals'),
+            (live[:1], 2, [1063], 1, 'switch proposals'),
+            (live, 3, [1732, 2], 0, 'switch proposals'),
+            (live, 2, None, 1, 'switch accepted')):
+        try:
+            check_live_switch_scores(ids, 0, keep, scores, depth, proposals)
+        except AssertionError as error:
+            assert error.args[0][0] == reason
+        else:
+            raise AssertionError(('accepted invalid switch reference', reason))
     for ref, depth in ((logits[:0], 0), (logits[:1], 2),
                        (logits[:1].reshape(2, -1), 2), (logits[:1].view('<u4'), 1)):
         try:
