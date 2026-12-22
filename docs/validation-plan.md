@@ -54,6 +54,8 @@ TASK-020 重用 027 的頁池和長文能力，驗多槽隔離與 SM120 調校�
 
 啟用 `KESTREL_TEKKEN`、`KESTREL_PNG` 和 `BUILD_TESTING` 後，以 `"$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 驗圖文與歷史。核對展開位置、像素對應及生成預留，JSON 和 SSE 的生成回呼都須收到完整的 `ImagePrompt`。超限時不得開啟回應或啟動生成，下一筆合法請求須能重試。現有 `--resident-step` 僅傳文字 ID，含圖請求須拒絕。AC-036 仍需驗同版圖文實際生成、工具語意、斷線排空及回收。
 
+圖文預填使用 [VisionBudget](../bench/vision_budget.hpp) 在配置投影列前檢查裝置可用量。全部圖片的投影列同時保留，像素、特徵與六個工作平面只依最大圖片配置。另計視覺權重上限及受保護餘額。以 `tp1` 驗剛好可容、差 1 B 和溢位；裝置仍須在載入視覺權重前後重查餘額。單次預檢不代表多槽並行實測。
+
 `chat_endpoint` 以隔離的輸入輸出串流重播 [ResidentChatStep](../src/chat_endpoint.hpp)。回覆中途斷線要送一次 `cancel` 並等到 `cancelled`，末 ID 之後只等 `done`。錯誤、截斷或未確認重置的回覆都不可重用。這項測試未啟動 HTTP 或 GPU 程序。`chat_utf8` 逐一檢查 1,112,064 個 Unicode 純量值及每個多位元組字元內的切分點。
 
 使用固定步數 `--resident-step N` 時，建構 `ResidentChatStep(ids, actions, N)` 並把轉接器傳入 `ChatEndpoint::serve`。請求上限小於 N 時，在最後一筆要求的 ID 後送 `cancel`，確認排空再回報 `length`。上限等於 N 時等候 `done`。超過 N 則在分詞、開啟串流及提交前拒絕。兩參數建構式只適用程序步數與請求上限相同的情況。

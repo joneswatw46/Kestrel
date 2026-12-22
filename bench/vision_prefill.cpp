@@ -1,5 +1,6 @@
 #include "vision_prefill.hpp"
 #include "png_prompt.hpp"
+#include "vision_budget.hpp"
 #include "vision_patch.hpp"
 
 #include <algorithm>
@@ -56,7 +57,7 @@ std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
 ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt)
     : by_position(prompt.tokens.size(), nullptr) {
     using device::check;
-    constexpr std::size_t row_bytes = 3072 * sizeof(float);
+    constexpr auto row_bytes = VisionBudget::row_bytes;
     std::size_t largest = 0, rows = 0;
     for (const auto& image : prompt.images) {
         const auto& layout = image.pixels.layout;
@@ -68,7 +69,11 @@ ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt)
     }
     if (!rows || rows != std::size_t(std::count(prompt.tokens.begin(), prompt.tokens.end(), 10)))
         throw std::invalid_argument("invalid image placeholder count");
-    storage = std::make_unique<device::Buffer>(rows * row_bytes);
+    const VisionBudget budget(rows, largest);
+    std::size_t available, total;
+    check(cudaMemGetInfo(&available, &total));
+    budget.check(available);
+    storage = std::make_unique<device::Buffer>(budget.projection);
     std::size_t next = 0;
     for (const auto& image : prompt.images) {
         for (auto pos : image.positions) {
@@ -79,10 +84,10 @@ ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt)
     }
 
     // Reserve workspace before the loader checks its protected free budget.
-    device::Buffer pixels(largest * 588 * sizeof(float));
-    device::Buffer features(largest * 2048 * sizeof(float));
-    device::Buffer planes(6 * largest * 2048 * sizeof(float));
-    vision::Weights weights(cp, {3'340'763'136ULL, 1'878'470'656ULL});
+    device::Buffer pixels(budget.pixels);
+    device::Buffer features(budget.features);
+    device::Buffer planes(budget.planes);
+    vision::Weights weights(cp, {budget.weight_ceiling, budget.protected_free});
     weights.use(nullptr, [&](const auto& views) {
         auto* dst = storage->ptr;
         for (const auto& image : prompt.images) {

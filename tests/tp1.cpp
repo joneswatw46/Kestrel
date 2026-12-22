@@ -1,6 +1,7 @@
 #include "tp1.hpp"
 #include "fp8_scales.hpp"
 #include "kv_capacity.hpp"
+#include "vision_budget.hpp"
 
 #include <array>
 #include <stdexcept>
@@ -60,6 +61,18 @@ int main() {
     rejects<std::overflow_error>([] { Budget{limit, 1, 0, 0}.required(); });
     rejects<std::overflow_error>([] { Budget{1, 0, limit, 0}.required(); });
     rejects<std::overflow_error>([] { Budget{limit - 2, 1, 1, 1}.required(); });
+
+    // Two images of 4 and 16 patches share scratch but retain all five rows.
+    const bench::VisionBudget vision(5, 16);
+    check(vision.projection == 61'440 && vision.pixels == 37'632);
+    check(vision.features == 131'072 && vision.planes == 786'432);
+    constexpr auto peak = 3'340'763'136ULL + 1'878'470'656ULL + 1'016'576;
+    check(vision.peak().required() == peak);
+    vision.check(peak);
+    rejects<std::length_error>([&] { vision.check(peak - 1); }, "insufficient vision budget");
+    rejects<std::overflow_error>([] { bench::VisionBudget{limit, 4}; });
+    rejects<std::overflow_error>([] { bench::VisionBudget{1, limit}; });
+    rejects<std::overflow_error>([] { bench::VisionBudget{limit / 12288, 4}.peak(); });
 
     // Pinned Nano prefix, compared with the recorded workspace in startup-lora.md.
     kestrel::PrefixWorkspace prefix{247'296, 256, 35'424, 0};
