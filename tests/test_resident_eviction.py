@@ -252,6 +252,13 @@ class Eviction(unittest.TestCase):
                     self.assertEqual(result.stdout, b'')
                     self.assertIn(b'duplicate', result.stderr)
 
+            # A stale resident_first echo must not obscure the actual answer.
+            (root / 'out').write_bytes(b'2 1\n')
+            result = audit()
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b'')
+            self.assertIn(b'retrieval slot=0 variant=0 expected=6309 got=2', result.stderr)
+
     def test_reset_score_width(self):
         R = 32767
         rows = 2 * R - 1

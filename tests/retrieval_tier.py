@@ -35,9 +35,12 @@ def check_tier(count, captures):
                         raise ValueError(f'capture file reused from {sources[source]}')
                     sources[source] = case
                     captured.append(stream.read())
-            first, _ = check_capture(count + 1, status, *captured)
-            if first != answer:
-                raise ValueError(f'expected={answer} got={first}')
+
+            def verify_first(first):
+                if first != answer:
+                    raise ValueError(f'expected={answer} got={first}')
+
+            check_capture(count + 1, status, *captured, verify_first=verify_first)
         except (ValueError, OSError) as exc:
             raise ValueError(f'record {case}: {exc or "invalid capture"}') from exc
     if remaining:

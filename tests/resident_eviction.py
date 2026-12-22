@@ -57,9 +57,12 @@ def check_header(rows, stderr, first):
     return check_resident_header(stderr[len(layout):], workspace, first)
 
 
-def check_capture(rows, status, stdout, stderr):
+def check_capture(rows, status, stdout, stderr, *, verify_first=None):
     check_run(rows, status)
     ids = greedy_pair(stdout)
+    # prefix.cu flushes the first ID before resident_first and the counters.
+    if verify_first is not None:
+        verify_first(ids[0])
     check_audit_tail(check_header(rows, stderr, ids[0]), rows)
     return ids
 
@@ -149,9 +152,12 @@ if __name__ == '__main__':
     try:
         if args.prompt is not None:
             check_prompt(args.rows, args.prompt, args.prompt_sha256)
-        pair = check_capture(args.rows, args.exit_code, args.stdout.read_bytes(), args.stderr.read_bytes())
-        if args.retrieval:
-            check_retrieval(args.rows, *args.retrieval, args.prompt_sha256, pair[0])
+        def verify_first(first):
+            if args.retrieval:
+                check_retrieval(args.rows, *args.retrieval, args.prompt_sha256, first)
+
+        pair = check_capture(args.rows, args.exit_code, args.stdout.read_bytes(),
+                             args.stderr.read_bytes(), verify_first=verify_first)
         if args.reset:
             code, output, log = args.reset
             check_reset(args.rows, int(code), Path(output).read_bytes(), Path(log).read_bytes(), pair)
