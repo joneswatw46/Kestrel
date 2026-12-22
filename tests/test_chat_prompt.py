@@ -5,6 +5,15 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import time
+
+
+def split_command(line):
+    # Write each byte separately, including the final LF. Only protocol
+    # outcomes are asserted, independent of the pipe's actual read sizes.
+    for i in range(len(line)):
+        os.write(1, line[i:i+1])
+        time.sleep(0.002)
 
 
 def codec(http):
@@ -46,7 +55,15 @@ def codec(http):
             print('codec EOF after next', file=sys.stderr)
         return
     case = os.environ['TOKEN'].removeprefix('tail:')
-    if case == 'eos':
+    if case == 'split':
+        if token != b'42\n':
+            raise ValueError('missing initial ID')
+        split_command(b'next\n')
+        if sys.stdin.buffer.readline() != b'2\n':
+            raise ValueError('missing second EOS')
+        split_command(b'cancel\n')
+        ack = b'cancelled\n'
+    elif case == 'eos':
         if token != b'2\n':
             raise ValueError('missing EOS')
         print('cancel', flush=True)
@@ -69,6 +86,9 @@ def codec(http):
                 print('codec closed after reset', file=sys.stderr)
         elif http:
             os.write(int(sys.argv[3]), b'ok')
+        elif case == 'split':
+            split_command(b'response\n')
+            os.write(1, b'ok')
         else:
             sys.stdout.buffer.write(b'response\nok')
 
@@ -93,6 +113,11 @@ def worker():
             raise ValueError('action after invalid ID')
         print('worker EOF after invalid ID', file=sys.stderr)
         return
+    if token == 'split':
+        print(42, flush=True)
+        if sys.stdin.buffer.readline() != b'next\n':
+            raise ValueError('missing next')
+        token = 'eos'
     if token == 'eos':
         print(2, flush=True)
         if sys.stdin.buffer.readline() != b'cancel\n':
@@ -179,6 +204,9 @@ def replay():
                     b'worker EOF before action' not in result.stderr):
                 raise AssertionError((http, action, result, data))
     print('PASS overlong action CLI/HTTP codec_drains=6 worker_drains=6')
+    for http in (False, True):
+        check_prompt(http, '3 0\n', True, 'split')
+    print('PASS split commands CLI/HTTP next=2 cancel=2 CLI_response=1')
     for prompt, token in (('1 0\n', 'tail:42'), ('2 0\n', 'tail:eos')):
         result, data = launch(True, prompt, token)
         if (not result.returncode or result.stdout or data or
