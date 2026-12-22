@@ -30,8 +30,9 @@ def compare_index_row(left, right, row, words):
     expected_length = 4 * words
     if len(left) != expected_length or len(right) != expected_length:
         raise ValueError(f"incomplete index trace row {row}")
-    if left != right:
-        for index in range(words):
+    identical = left == right
+    for index, (value,) in enumerate(struct.iter_unpack("<f", left)):
+        if not identical:
             offset = index * 4
             left_bits = struct.unpack_from("<I", left, offset)[0]
             right_bits = struct.unpack_from("<I", right, offset)[0]
@@ -40,10 +41,10 @@ def compare_index_row(left, right, row, words):
                     f"index trace mismatch row={row} word={index} "
                     f"plain=0x{left_bits:08x} indexed=0x{right_bits:08x}"
                 )
-    else:
-        for value, in struct.iter_unpack("<f", left):
-            if not math.isfinite(value):
-                raise ValueError(f"nonfinite index trace row {row}")
+        # An identical NaN or infinity can precede a later bit mismatch.
+        if not math.isfinite(value):
+            bits = struct.unpack_from("<I", left, index * 4)[0]
+            raise ValueError(f"nonfinite index trace row={row} word={index} bits=0x{bits:08x}")
     return None
 
 
@@ -673,11 +674,20 @@ def test_trace_nonfinite_boundary():
                 data = bytes(buf)
                 compare_index_row(data, data, 14, words)
             except ValueError as exc:
-                assert str(exc) == "nonfinite index trace row 14"
+                assert str(exc) == f"nonfinite index trace row=14 word={index} bits=0x{bits:08x}"
             else:
                 assert False
             finally:
                 buf[pos:pos + 4] = b"\x00\x00\x00\x00"
+
+    left = struct.pack("<II", 0x7fc00001, 0)
+    right = struct.pack("<II", 0x7fc00001, 0x80000000)
+    try:
+        compare_index_row(left, right, 14, 2)
+    except ValueError as exc:
+        assert str(exc) == "nonfinite index trace row=14 word=0 bits=0x7fc00001"
+    else:
+        raise AssertionError("lost common nonfinite value before a signed-zero mismatch")
 
 
 def test_rank_three_sequences():
