@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise both launcher entry points with local codec and worker stand-ins."""
+import json
 import os
 from pathlib import Path
 import socket
@@ -846,6 +847,36 @@ def replay():
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
     print('PASS reject missing calls and inconsistent tool termination (6), preserve completed retries (2)')
+    # Each index must independently reconstruct a JSON object that the
+    # next turn can read. Test reversed fragment order across two calls.
+    def argument_frame(index, part):
+        delta = {'tool_calls': [{'index': index, 'function': {'arguments': part}}]}
+        return 'data: ' + json.dumps({'choices': [{'delta': delta}]}) + '\n\n'
+
+    def whole_calls(argument):
+        calls = [{'id': name, 'function': {'name': name, 'arguments': value}}
+                 for name, value in (('a', '{}'), ('b', argument))]
+        return json.dumps({'choices': [{'message': {'tool_calls': calls}, 'finish_reason': 'tool_calls'}]})
+
+    prefix = first + second + argument_frame(0, '{')
+    for value in ('{', '[]', 'null', '{"x":[{"a":1,"a":2}]}', {}):
+        for token, body, prompt, bad in (
+                ('nonstream:', b'{"stream":false}', '1 0\n', whole_calls(value)),
+                ('stream:', b'{"stream":true}', '2 0\n',
+                 prefix + argument_frame(1, value) + argument_frame(0, '}') + end + done)):
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+    partial = prefix + argument_frame(1, '{"x":') + argument_frame(0, '}')
+    for token, body, prompt, good in (
+            ('stream:', b'{"stream":true}', '2 0\n', partial + argument_frame(1, '1}') + end + done),
+            ('stream:', b'{"stream":true}', '2 0\n', partial + end.replace('"tool_calls"', '"length"') + done),
+            ('nonstream:', b'{"stream":false}', '1 0\n', whole_calls('{"x":1}'))):
+        result, data = launch(False, prompt, token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject malformed second tool arguments (10), preserve interleaving, truncation and retry (3)')
     # The outer reply can be entirely ASCII while the ID itself is
     # impossible to encode for the next tool result.
     for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
