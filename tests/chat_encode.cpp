@@ -1,5 +1,6 @@
 #include "chat_encode.hpp"
 #include "chat_endpoint.hpp"
+#include "chat_resident.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -94,10 +95,40 @@ void decode(const bench::ChatCodec& codec) {
     slot.finish();
 }
 
+void resident(const bench::ChatCodec& codec) {
+    for (bool stream : {false, true}) {
+        auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],"stream":)" +
+                    std::string(stream ? "true" : "false") + R"(,"max_tokens":)";
+        std::istringstream replies("34\n1073\n35\n1097\n2\ncancelled\n1097\n2\ndone\n1097\ndone\n");
+        std::ostringstream commands;
+        reject<std::invalid_argument>([&] {
+            bench::resident_chat(codec, body + "2032}", replies, commands);
+        });
+        check(commands.str().empty() && replies.tellg() == 0);
+        for (int count : {2031, 2, 1}) {
+            commands.str("");
+            auto result = bench::resident_chat(codec, body + std::to_string(count) + "}", replies, commands);
+            auto expected = std::to_string(count) +
+                " 1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4\n";
+            if (count == 2031) expected += "next\nnext\nnext\nnext\ncancel\n";
+            if (count == 2) expected += "next\n";
+            check(commands.str() == expected);
+            ChatResponse ref("id", "Nano", 1, stream);
+            auto response = ref.start();
+            response += ref.text("a");
+            response += ref.finish(count == 1);
+            check(result == response);
+        }
+        std::istringstream bad("1097\n2\ncancelled\n");
+        reject<std::runtime_error>([&] { bench::resident_chat(codec, body + "2}", bad, commands); });
+    }
+}
+
 void replay(const std::filesystem::path& root) {
     // Pinned mistral-common 1.13.1 IDs from tests/text_chat.py and docs/text-chat.md.
     auto codec = bench::make_chat_codec(root);
     decode(codec);
+    resident(codec);
     auto encoder = codec.encode;
     ChatDelivery slot([](bool cancel) { return !cancel; });
     auto run = [&](std::string text, std::vector<int> content, bool stream) {
@@ -137,6 +168,20 @@ void replay(const std::filesystem::path& root) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "--resident-step") {
+        try {
+            std::string body;
+            if (!std::getline(std::cin, body)) throw std::invalid_argument("expected one JSON line");
+            auto result = bench::resident_chat(bench::make_chat_codec(argv[2]), body, std::cin, std::cout);
+            if (std::cin.peek() != std::char_traits<char>::eof() || std::cin.bad())
+                throw std::runtime_error("unexpected trailing resident output");
+            std::cout << "response\n" << result << std::flush;
+            return std::cout ? 0 : 1;
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << '\n';
+            return 1;
+        }
+    }
     if (argc > 2) throw std::invalid_argument("expected an optional checkpoint directory");
     subset();
     std::cout << "PASS single-user subset and missing vocabulary\n";
