@@ -48,6 +48,10 @@ def worker():
             return
         if input() != 'cancel' or sys.stdin.read():
             raise ValueError('expected one cancel after lost connection')
+        if case == 'disconnect-reset-exit':
+            print('done', flush=True)
+            print('fixture disconnect wrong ack', file=sys.stderr)
+            raise SystemExit(7)
         print('cancelled', flush=True)
         print('fixture disconnect cancelled', file=sys.stderr)
 
@@ -82,7 +86,7 @@ def worker():
     ids = '1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4'
     if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *ids.split()]:
         raise ValueError('wrong resident arguments')
-    if case in ('disconnect', 'last-disconnect'):
+    if case in ('disconnect', 'last-disconnect', 'disconnect-reset-exit'):
         print(1097, flush=True)
         if input() != 'next':
             raise ValueError('expected next after first text')
@@ -298,11 +302,15 @@ def http_replay(command, root, tool_body, tool_sse):
                     client.close()
                     fcntl.flock(gate, fcntl.LOCK_UN)
                 out, err = proc.communicate(timeout=20)
-            # The launcher only checks delivery after one reset and worker exit 0.
+            # The launcher reports delivery only after one reset and worker
+            # exit 0. A failed reset must not mask the original socket error.
             ack = b'done' if case == 'last-disconnect' else b'cancelled'
+            expected = b'RuntimeError: resident HTTP delivery failed'
+            if case == 'disconnect-reset-exit':
+                ack = b'wrong ack'
+                expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
             if (proc.returncode != 1 or out or b'fixture disconnect ' + ack not in err or
-                    b'chat write' not in err or
-                    not err.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
+                    b'chat write' not in err or not err.rstrip().endswith(expected)):
                 raise AssertionError((proc.returncode, out, err))
         head, sep, prefix = bytes(wire).partition(b'\r\n\r\n')
         if not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or b'text/event-stream' not in head:
@@ -325,6 +333,9 @@ def http_replay(command, root, tool_body, tool_sse):
     if disconnect('last-disconnect', 2) != prefix:
         raise AssertionError('final-token disconnect changed the first text event')
     print('PASS isolated final-token write failure with done and no cancel')
+    if disconnect('disconnect-reset-exit', 6) != prefix:
+        raise AssertionError('failed reset changed the visible prefix')
+    print('PASS isolated SSE write failure, wrong cancellation ack and worker exit 7')
     prefix = disconnect('tool-disconnect', 20, tool_body)
     result, data = exchange('calls', 20, True, tool_body)
     result.check_returncode()
