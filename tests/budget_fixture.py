@@ -245,3 +245,14 @@ def scale_recovery_cases(total):
                 "publish_ms": "1" if written else "0",
                 "layout_ms": "2" if missing else "0",
             }
+
+
+def excess_cache_writes(cases):
+    for case in cases:
+        if case.get('hit') == '1':
+            first = dict(case)
+            first['written'] = str(int(case['written']) + 1)
+            yield first
+            second = dict(case)
+            second['written'] = str(int(case['written']) + 25165952)
+            yield second
