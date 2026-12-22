@@ -251,18 +251,33 @@ void resident(bool stream) {
 void tekken(const bench::ChatCodec& codec, bool stream) {
     const std::vector<int> prompt{1, 36, 3745, 69242, 1322, 7435, 1719, 1449,
                                   1557, 1418, 34037, 23665, 37, 3, 93159, 4};
-    const ChatEndpoint endpoint{"Nano", prompt.size() + 8, 8, 1024};
-    std::istringstream ids("1229\n1\ncancelled\n34\n1120\n35\n1229\n1165\n1189\n2\ncancelled\n");
+    ChatEndpoint endpoint{"Nano", prompt.size() + 8, 8, 1024};
+    std::string transcript = "1229\n1\ncancelled\n"
+                             "34\n1120\ncancelled\n"
+                             "1229\n1165\n1189\n2\ncancelled\n";
+    if (stream) transcript += "1229\n1165\n1189\ncancelled\n";
+    std::istringstream ids(transcript + "34\n1120\n35\n1229\n1165\n1189\n2\ncancelled\n");
     std::ostringstream actions;
     ResidentChatStep worker(ids, actions, 8);
-    auto run = [&](Pair& pair) {
-        auto wire = request(stream);
+    auto run = [&](Pair& pair, unsigned count = 8, bool disconnect = false) {
+        auto wire = request(stream, "", 0, count);
         wire.replace(wire.find("搜尋"), std::string_view("搜尋").size(), "你好");
         pair.send_request(wire);
         serve_chat_http(pair.fd[0], endpoint, "id", 1, worker, codec.encode,
             [&](const auto& encoded, auto limit, ChatDelivery& slot) {
-                check(encoded == prompt && limit == 8);
-                return worker.generate(limit, codec.decoder(slot));
+                check(encoded == prompt && limit == count);
+                auto decode = codec.decoder(slot);
+                return worker.generate(limit, [&](unsigned token) {
+                    const bool stop = decode(token);
+                    if (disconnect && token == 1229) {
+                        // Close the peer after only the first byte of 好.
+                        ChatResponse ref("id", "Nano", 1, true);
+                        check(pair.read_until(ref.start()).starts_with("HTTP/1.1 200 OK\r\n"));
+                        check(::close(pair.fd[1]) == 0);
+                        pair.fd[1] = -1;
+                    }
+                    return stop;
+                });
             });
     };
     auto body = [](Pair& pair) {
@@ -271,7 +286,13 @@ void tekken(const bench::ChatCodec& codec, bool stream) {
         check(wire.starts_with("HTTP/1.1 200 OK\r\n") && end != wire.npos);
         return wire.substr(end + 4);
     };
-    Pair broken, retry;
+    Pair oversized, broken, truncated, visible, retry;
+    --endpoint.context;
+    run(oversized);
+    ++endpoint.context;
+    check(oversized.read_until() ==
+          "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    check(actions.str().empty() && ids.tellg() == 0 && worker.slot.ready());
     bool rejected = false;
     try { run(broken); }
     catch (const std::invalid_argument&) { rejected = true; }
@@ -279,11 +300,33 @@ void tekken(const bench::ChatCodec& codec, bool stream) {
     auto expected = ref.start();
     check(rejected && body(broken) == expected && worker.slot.ready());
     check(actions.str() == "next\ncancel\n");
-    run(retry);
+
+    // Exhaust the client budget inside the hidden span. The next reply
+    // begins directly with visible text and must not inherit that state.
+    run(truncated, 2);
+    ChatResponse hidden("id", "Nano", 1, stream);
+    auto empty = hidden.start();
+    empty += hidden.finish(true);
+    check(body(truncated) == empty && worker.slot.ready());
+    check(actions.str() == "next\ncancel\nnext\ncancel\n");
+    run(visible);
     expected += ref.text("好");
     expected += ref.finish();
+    check(body(visible) == expected && worker.slot.ready());
+    check(actions.str() == "next\ncancel\nnext\ncancel\nnext\nnext\nnext\ncancel\n");
+    if (stream) {
+        actions.str("");
+        Pair lost;
+        bool failed = false;
+        try { run(lost, 8, true); }
+        catch (const std::system_error&) { failed = true; }
+        check(failed && lost.fd[1] == -1 && worker.slot.ready());
+        check(actions.str() == "next\nnext\ncancel\n");
+    }
+    actions.str("");
+    run(retry);
     check(body(retry) == expected && worker.slot.ready());
-    check(actions.str() == "next\ncancel\nnext\nnext\nnext\nnext\nnext\nnext\ncancel\n");
+    check(actions.str() == "next\nnext\nnext\nnext\nnext\nnext\ncancel\n");
     check(ids.peek() == std::char_traits<char>::eof());
 }
 #endif
