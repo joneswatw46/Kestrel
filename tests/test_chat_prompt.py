@@ -20,7 +20,7 @@ def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
-                             'ack-tail-exit') else os.environ['TOKEN']
+                             'ack-tail-exit', 'ack-nul', 'ack-crlf') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -148,7 +148,7 @@ def codec(http):
     else:
         return
     received = sys.stdin.buffer.read()
-    if os.environ['TOKEN'].startswith('ack-tail-exit:'):
+    if os.environ['TOKEN'].startswith(('ack-tail-exit:', 'ack-nul:', 'ack-crlf:')):
         if received:
             raise ValueError('forwarded unconfirmed reset')
         print('codec EOF without reset', file=sys.stderr)
@@ -231,7 +231,12 @@ def worker():
             raise ValueError('expected cancel')
         if sys.stdin.buffer.read():
             raise ValueError('unexpected command after reset')
-        print('cancelled' if fields[0] == '3' else 'done')
+        ack = b'cancelled' if fields[0] == '3' else b'done'
+        if os.environ['TOKEN'].startswith(('ack-nul:', 'ack-crlf:')):
+            suffix = b'\0\n' if os.environ['TOKEN'].startswith('ack-nul:') else b'\r\n'
+            sys.stdout.buffer.write(ack + suffix)
+            return
+        sys.stdout.buffer.write(ack + b'\n')
         if os.environ['TOKEN'].startswith('ack-tail-exit:'):
             # A valid line followed by a full pipe and a failed exit must
             # be drained before wait, without forwarding the initial line.
@@ -403,6 +408,14 @@ def replay():
                     b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)')):
             raise AssertionError((count, result, data))
     print('PASS HTTP 160 KiB tail and failed exit withhold valid ack after lone ID, final next or cancel (3)')
+    for count in (1, 2, 3):
+        for kind in ('ack-nul', 'ack-crlf'):
+            result, data = launch(True, f'{count} 0\n', kind + ':eof-reset')
+            if (result.returncode != 1 or result.stdout or data or
+                    b'codec EOF without reset' not in result.stderr or not result.stderr.rstrip().endswith(
+                        b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)')):
+                raise AssertionError((count, kind, result, data))
+    print('PASS HTTP NUL and CRLF reset lines withheld despite clean worker exit (6)')
     for http in (False, True):
         result, data = launch(http, 'oversize')
         error = b'invalid resident HTTP prompt' if http else b'missing resident prompt'
