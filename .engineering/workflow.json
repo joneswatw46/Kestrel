@@ -381,11 +381,11 @@
     {
       "created_revision": 2271,
       "id": "AC-043",
-      "oracle": "由 KIR、載入計畫及硬體能力核對逐層型別、尺度、形狀、SM120 與 Kernel，列出選用或拒絕理由。分計主機、權重、各槽 FP8 頁表、Delta、共享工作區及預留。驗六路、整頁、差一位元組、溢位、錯版及配置後重查。",
+      "oracle": "由 KIR、載入計畫及硬體能力核對逐層型別、尺度、形狀、SM120 與 Kernel，列出選用或拒絕理由。分計主機、權重、各槽 FP8 頁表、Delta、共享工作區及預留。驗六路、整頁、差一位元組、溢位、錯版及配置後重查。512K、1M 只驗離線容量與拒絕邊界。核對模型與位置能力、路徑、硬體及服務限制、跨頁索引、分塊預填、生成預留、已承諾頁、溢位與首個超限。未知能力不得放行。",
       "required": true,
       "status": "ready",
       "title": "啟動計畫與容量預檢",
-      "updated_revision": 2285
+      "updated_revision": 2307
     },
     {
       "created_revision": 2272,
@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:43:15+00:00",
-    "checked_revision": 2304,
+    "checked_at": "2026-12-22T13:52:44+00:00",
+    "checked_revision": 2316,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -799,6 +799,19 @@
       "tradeoffs": "只增加 032→015 資料相依，沿用既有分工。六項 P1 分別對照，無穩定淨效益維持基線。",
       "updated_revision": 2300,
       "verification": "AC-043 主機邊界及實機配置核對。AC-044 受控失效、持續負載及恢復。AC-045 固定品質與延遲的配對重播含六路實填及六項取捨。實機只沿 T-48。"
+    },
+    {
+      "created_revision": 2309,
+      "id": "DES-016",
+      "impact": "032／AC-043 的主機資源計畫和測試，020 排程沿用承諾語意，無實機或路由變更。",
+      "reuse": "延用 DeviceBudget、FP8 頁面與分塊巡訪、Nano 投影及原生單卡限制。共用計算，保留舊 API。",
+      "risks": "未知或不相容模型、位置溢位、未保留生成及擠壓舊槽均拒絕，保留目前 256K 路徑上限與實測階梯。",
+      "solution": "在 SPEC-014 下將上下文能力與詞表、CUDA 上限解耦。主機用已驗模型欄位及位置方案、路徑、服務上限，按每槽歷史、圖文、輸出、保證長度向上取整。64 位檢查頁位移、分數及總量，超限明示拒絕，預填沿用絕對位置並可取消。",
+      "status": "converged",
+      "title": "1M 上下文規劃與六路服務邊界",
+      "tradeoffs": "長度由能力綁定，合成 1M 計畫只供離線驗證。不能直接放大 CUDA 靜態去重表，不能以 RoPE 倍率或顯存餘額推斷模型支援。",
+      "updated_revision": 2316,
+      "verification": "512K、1M 只驗離線容量與拒絕邊界。核對模型與位置能力、路徑、硬體及服務限制、跨頁索引、分塊預填、生成預留、已承諾頁、溢位與首個超限。未知能力不得放行。同版核對 256K 單槽及六槽基線，AC-019、030、042 不變。"
     }
   ],
   "evidence": [
@@ -26822,6 +26835,120 @@
       "operation": "evidence.status",
       "revision": 2304,
       "summary": "EVD-306：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T13:52:36+00:00",
+      "changed_ids": [
+        "SPEC-014"
+      ],
+      "operation": "spec.update",
+      "revision": 2305,
+      "summary": "更新 SPEC-014"
+    },
+    {
+      "at": "2026-12-22T13:52:37+00:00",
+      "changed_ids": [
+        "REQ-023"
+      ],
+      "operation": "requirement.update",
+      "revision": 2306,
+      "summary": "更新 REQ-023"
+    },
+    {
+      "at": "2026-12-22T13:52:38+00:00",
+      "changed_ids": [
+        "AC-043"
+      ],
+      "operation": "acceptance.update",
+      "revision": 2307,
+      "summary": "更新 AC-043"
+    },
+    {
+      "at": "2026-12-22T13:52:38+00:00",
+      "changed_ids": [
+        "TASK-032"
+      ],
+      "operation": "task.update",
+      "revision": 2308,
+      "summary": "更新 TASK-032"
+    },
+    {
+      "at": "2026-12-22T13:52:39+00:00",
+      "changed_ids": [
+        "DES-016"
+      ],
+      "operation": "design.add",
+      "revision": 2309,
+      "summary": "新增 DES-016 1M 上下文規劃與六路服務邊界"
+    },
+    {
+      "at": "2026-12-22T13:52:40+00:00",
+      "changed_ids": [
+        "DES-016",
+        "LINK-839",
+        "SPEC-014"
+      ],
+      "operation": "link.add",
+      "revision": 2310,
+      "summary": "新增 designed_by：SPEC-014 → DES-016"
+    },
+    {
+      "at": "2026-12-22T13:52:40+00:00",
+      "changed_ids": [
+        "DES-016",
+        "LINK-840",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2311,
+      "summary": "新增 implements：DES-016 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T13:52:41+00:00",
+      "changed_ids": [
+        "DES-016"
+      ],
+      "operation": "design.status",
+      "revision": 2312,
+      "summary": "DES-016：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T13:52:42+00:00",
+      "changed_ids": [
+        "REV-016"
+      ],
+      "operation": "review.add",
+      "revision": 2313,
+      "summary": "新增 REV-016 長度規劃與執行範圍審查"
+    },
+    {
+      "at": "2026-12-22T13:52:42+00:00",
+      "changed_ids": [
+        "DES-016",
+        "LINK-841",
+        "REV-016"
+      ],
+      "operation": "link.add",
+      "revision": 2314,
+      "summary": "新增 reviews：DES-016 → REV-016"
+    },
+    {
+      "at": "2026-12-22T13:52:43+00:00",
+      "changed_ids": [
+        "REV-016"
+      ],
+      "operation": "review.status",
+      "revision": 2315,
+      "summary": "REV-016：changes_required → converged"
+    },
+    {
+      "at": "2026-12-22T13:52:44+00:00",
+      "changed_ids": [
+        "DES-016"
+      ],
+      "operation": "design.status",
+      "revision": 2316,
+      "summary": "DES-016：in_review → converged"
     }
   ],
   "links": [
@@ -34366,6 +34493,33 @@
       "to": "EVD-306",
       "type": "validates",
       "updated_revision": 2303
+    },
+    {
+      "created_revision": 2310,
+      "from": "SPEC-014",
+      "id": "LINK-839",
+      "label": "",
+      "to": "DES-016",
+      "type": "designed_by",
+      "updated_revision": 2310
+    },
+    {
+      "created_revision": 2311,
+      "from": "DES-016",
+      "id": "LINK-840",
+      "label": "",
+      "to": "TASK-032",
+      "type": "implements",
+      "updated_revision": 2311
+    },
+    {
+      "created_revision": 2314,
+      "from": "DES-016",
+      "id": "LINK-841",
+      "label": "",
+      "to": "REV-016",
+      "type": "reviews",
+      "updated_revision": 2314
     }
   ],
   "phase": "implementation_validation",
@@ -34570,9 +34724,9 @@
       "id": "REQ-023",
       "required": true,
       "status": "converged",
-      "summary": "手動值優先。未指定項只從已驗且相容的計畫選擇。全程不降低精度、長度或併發，失效必重驗，無合格配置時明示拒絕。",
+      "summary": "手動值優先。未指定項只從已驗且相容的計畫選擇。全程不降低精度、長度或併發，失效必重驗，無合格配置時明示拒絕。自動核對模型原生與已驗擴展位置編碼、實作路徑、硬體容量及服務限額，規劃層不可固定 256K。",
       "title": "以模型、設備及服務要求產生可追溯的合格配置",
-      "updated_revision": 2288
+      "updated_revision": 2306
     }
   ],
   "reviews": [
@@ -34725,9 +34879,19 @@
       "summary": "032 已有 003、019，不依賴 015，新增邊無環。032 只做預檢，不依賴多槽實測。手動不繞容量，配方命中不免驗，分離已駐留及新增，短測不能替代六路驗收。保留 AC-025 與交接相依。無必修設計缺口。",
       "title": "聯合選擇與放行邊界審查",
       "updated_revision": 2299
+    },
+    {
+      "basis_revision": 2312,
+      "created_revision": 2313,
+      "id": "REV-016",
+      "reviewer": "T-47 技術自審",
+      "status": "converged",
+      "summary": "只延伸既有 AC-043 的離線邊界。核對 1M 頁池超過 32 位元、靜態共享資料擴大、詞表同值誤改、生成尾位置與六槽承諾風險。採用檢查式寬位元運算、分離已驗路徑及主機試算，保留 AC-019／030 與服務交接。無必修設計缺口。",
+      "title": "長度規劃與執行範圍審查",
+      "updated_revision": 2315
     }
   ],
-  "revision": 2304,
+  "revision": 2316,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -35011,18 +35175,21 @@
       "goal": "依 #3653 將全部 P0 納入第三階段同版驗收，P1 僅依可比淨效益選入。",
       "id": "SPEC-014",
       "out_of_scope": [
-        "跨 GPU 搜尋、線上自我調校、修改服務或設備操作權"
+        "跨 GPU 搜尋、線上自我調校、修改服務或設備操作權",
+        "不新增 512K 或 1M 實機門檻，不放寬既有模型或 CUDA 路徑。"
       ],
       "preserved_behaviors": [
-        "保留 019、027、028、020、011、014、017、021、029、032 與全部既有驗收，022 後經 033 才可移植。"
+        "保留 019、027、028、020、011、014、017、021、029、032 與全部既有驗收，022 後經 033 才可移植。",
+        "AC-019、030 純文字及圖文混載六路各 262144 同時實填並持續解碼。"
       ],
       "scope": [
         "Nano KIR、實機能力、執行計畫、分頁容量、Kernel 相容性、手動優先、短測與配方、回退、單人與多路、人工基線對照",
-        "六項 P1 逐一記錄取捨"
+        "六項 P1 逐一記錄取捨",
+        "#3676 V1 聯合規劃涵蓋 512K 和 1M（1,048,576 位置），動態分頁、絕對位置及分塊預填。"
       ],
       "status": "converged",
       "title": "V1 模型、SM120 與服務目標聯合最佳化",
-      "updated_revision": 2290
+      "updated_revision": 2305
     }
   ],
   "tasks": [
@@ -35473,7 +35640,7 @@
     },
     {
       "created_revision": 1944,
-      "expected_outcome": "獨立權重管理工具、拒絕與數值測試、適用範圍和載入比較。啟動計畫與容量預檢。",
+      "expected_outcome": "獨立權重管理工具、拒絕與數值測試、適用範圍和載入比較。啟動計畫與容量預檢。支援長上下文的離線規劃與邊界驗證。",
       "id": "TASK-032",
       "impact": [
         "tools/weights.py",
@@ -35483,11 +35650,12 @@
       ],
       "status": "in_progress",
       "title": "第一階段 Nano 權重載入計畫與實測配方",
-      "updated_revision": 2274,
+      "updated_revision": 2308,
       "validation_intent": [
         "核對位置、固定 revision、七檔內容及執行身分。替換、缺件、破損、錯配及未知格式均拒用。載入計畫列出原生與必要重排。深掃和預載須檢查數值與獨立對照，不能以掃描成功宣告支援。",
         "配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。",
-        "AC-043 由 KIR、載入計畫及硬體能力核對逐層型別、尺度、形狀、SM120 與 Kernel，列出選用或拒絕理由。分計主機、權重、各槽 FP8 頁表、Delta、共享工作區及預留。驗六路、整頁、差一位元組、溢位、錯版及配置後重查。"
+        "AC-043 由 KIR、載入計畫及硬體能力核對逐層型別、尺度、形狀、SM120 與 Kernel，列出選用或拒絕理由。分計主機、權重、各槽 FP8 頁表、Delta、共享工作區及預留。驗六路、整頁、差一位元組、溢位、錯版及配置後重查。",
+        "AC-043 512K、1M 只驗離線容量與拒絕邊界。核對模型與位置能力、路徑、硬體及服務限制、跨頁索引、分塊預填、生成預留、已承諾頁、溢位與首個超限。未知能力不得放行。"
       ]
     },
     {
@@ -35506,6 +35674,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:43:15+00:00",
+  "updated_at": "2026-12-22T13:52:44+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
