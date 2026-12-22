@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:57:58+00:00",
-    "checked_revision": 2330,
+    "checked_at": "2026-12-22T14:09:00+00:00",
+    "checked_revision": 2341,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3940,6 +3940,16 @@
       "summary": "AC-043 離線延伸通過。1M 只驗合成上限與投影，Nano 路徑仍拒絕擴展。既定 SM120 配置前後及 dispatch 未驗，AC-019、030、042 不變。",
       "title": "1M 主機規劃與 256K 邊界回歸",
       "updated_revision": 2330
+    },
+    {
+      "artifact": "tests/weight_plan.py",
+      "created_revision": 2331,
+      "id": "EVD-309",
+      "method": "89ddaabb18857cec905c8839b6a30c6b84993efb Mac Release、ASan/UBSan 各 46/46，含 TP1 各 34。17 筆 patch-id 一致。T47-2200-7te_6xif，權重 19/19，首淘汰收據 6/6，HTTP 4096 B 邊界 42 正 42 反，MTP 7 組含 6292 EOS 反例。",
+      "status": "unknown",
+      "summary": "修正裝置身分、預載數值及配置前後餘額漏判，保留原 64 MiB 嚴格門檻。補首差診斷、Host 檢查及 FP32 溢位、換序列分數驗證。保留 EVD-114，未證 SM120 真實 dispatch、持續生成、多路實填及完整 390 列同版回歸。",
+      "title": "SM120 預載容量、首淘汰、HTTP 與換序列離線交叉驗證",
+      "updated_revision": 2341
     }
   ],
   "findings": [],
@@ -27117,6 +27127,123 @@
       "operation": "evidence.status",
       "revision": 2330,
       "summary": "EVD-308：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T14:08:53+00:00",
+      "changed_ids": [
+        "EVD-309"
+      ],
+      "operation": "evidence.add",
+      "revision": 2331,
+      "summary": "新增 EVD-309 SM120 預載容量、首淘汰、HTTP 與換序列離線交叉驗證"
+    },
+    {
+      "at": "2026-12-22T14:08:54+00:00",
+      "changed_ids": [
+        "EVD-309",
+        "LINK-852",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2332,
+      "summary": "新增 produced_by：TASK-017 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:54+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-309",
+        "LINK-853"
+      ],
+      "operation": "link.add",
+      "revision": 2333,
+      "summary": "新增 validates：AC-025 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:55+00:00",
+      "changed_ids": [
+        "EVD-309",
+        "LINK-854",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2334,
+      "summary": "新增 produced_by：TASK-027 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:56+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-309",
+        "LINK-855"
+      ],
+      "operation": "link.add",
+      "revision": 2335,
+      "summary": "新增 validates：AC-035 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:56+00:00",
+      "changed_ids": [
+        "EVD-309",
+        "LINK-856",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2336,
+      "summary": "新增 produced_by：TASK-028 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:57+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-309",
+        "LINK-857"
+      ],
+      "operation": "link.add",
+      "revision": 2337,
+      "summary": "新增 validates：AC-036 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:58+00:00",
+      "changed_ids": [
+        "EVD-309",
+        "LINK-858",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2338,
+      "summary": "新增 produced_by：TASK-032 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:58+00:00",
+      "changed_ids": [
+        "AC-040",
+        "EVD-309",
+        "LINK-859"
+      ],
+      "operation": "link.add",
+      "revision": 2339,
+      "summary": "新增 validates：AC-040 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:08:59+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-309",
+        "LINK-860"
+      ],
+      "operation": "link.add",
+      "revision": 2340,
+      "summary": "新增 validates：AC-043 → EVD-309"
+    },
+    {
+      "at": "2026-12-22T14:09:00+00:00",
+      "changed_ids": [
+        "EVD-309"
+      ],
+      "operation": "evidence.status",
+      "revision": 2341,
+      "summary": "EVD-309：not_run → unknown"
     }
   ],
   "links": [
@@ -34778,6 +34905,87 @@
       "to": "EVD-308",
       "type": "validates",
       "updated_revision": 2329
+    },
+    {
+      "created_revision": 2332,
+      "from": "TASK-017",
+      "id": "LINK-852",
+      "label": "",
+      "to": "EVD-309",
+      "type": "produced_by",
+      "updated_revision": 2332
+    },
+    {
+      "created_revision": 2333,
+      "from": "AC-025",
+      "id": "LINK-853",
+      "label": "",
+      "to": "EVD-309",
+      "type": "validates",
+      "updated_revision": 2333
+    },
+    {
+      "created_revision": 2334,
+      "from": "TASK-027",
+      "id": "LINK-854",
+      "label": "",
+      "to": "EVD-309",
+      "type": "produced_by",
+      "updated_revision": 2334
+    },
+    {
+      "created_revision": 2335,
+      "from": "AC-035",
+      "id": "LINK-855",
+      "label": "",
+      "to": "EVD-309",
+      "type": "validates",
+      "updated_revision": 2335
+    },
+    {
+      "created_revision": 2336,
+      "from": "TASK-028",
+      "id": "LINK-856",
+      "label": "",
+      "to": "EVD-309",
+      "type": "produced_by",
+      "updated_revision": 2336
+    },
+    {
+      "created_revision": 2337,
+      "from": "AC-036",
+      "id": "LINK-857",
+      "label": "",
+      "to": "EVD-309",
+      "type": "validates",
+      "updated_revision": 2337
+    },
+    {
+      "created_revision": 2338,
+      "from": "TASK-032",
+      "id": "LINK-858",
+      "label": "",
+      "to": "EVD-309",
+      "type": "produced_by",
+      "updated_revision": 2338
+    },
+    {
+      "created_revision": 2339,
+      "from": "AC-040",
+      "id": "LINK-859",
+      "label": "",
+      "to": "EVD-309",
+      "type": "validates",
+      "updated_revision": 2339
+    },
+    {
+      "created_revision": 2340,
+      "from": "AC-043",
+      "id": "LINK-860",
+      "label": "",
+      "to": "EVD-309",
+      "type": "validates",
+      "updated_revision": 2340
     }
   ],
   "phase": "implementation_validation",
@@ -35149,7 +35357,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2330,
+  "revision": 2341,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -35932,6 +36140,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:57:58+00:00",
+  "updated_at": "2026-12-22T14:09:00+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
