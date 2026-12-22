@@ -199,8 +199,12 @@ void tool_argument_retry(bool stream, bool confirmed, bool final_token, bool emb
 
 // A transport error after a valid worker reset cannot require a second
 // cancellation. The next turn must not see a fragment of the old call.
-void interrupted_terminal(bool stream, bool final_token) {
+enum class ToolStop { early, final, length };
+void interrupted_terminal(bool stream, ToolStop stop, bool retry_stream) {
     using namespace kestrel;
+    const bool final_token = stop != ToolStop::early;
+    const auto terminal = stop == ToolStop::length ? R"("finish_reason":"length")"
+                                                   : R"("finish_reason":"tool_calls")";
     std::istringstream ids(final_token ? "1\ndone\n2\ndone\n" : "1\ncancelled\n2\ndone\n");
     std::ostringstream sent;
     ResidentChatStep worker(ids, sent);
@@ -209,15 +213,17 @@ void interrupted_terminal(bool stream, bool final_token) {
     bool partial = false;
     auto run = [&](bool first) {
         const auto limit = first && !final_token ? 2 : 1;
+        const bool sse = first ? stream : retry_stream;
         api.serve("POST", "/v1/chat/completions",
             R"({"model":"Nano","messages":[{"role":"user","content":"read"}],"max_tokens":)" +
-                std::to_string(limit) + R"(,"stream":)" + (stream ? "true}" : "false}"),
+                std::to_string(limit) + R"(,"stream":)" + (sse ? "true}" : "false}"),
             "id", 1, worker, [](const auto&) { return std::vector<int>{1}; },
-            [&](std::string_view) {
+            [&](std::string_view type) {
+                check(type == (sse ? "text/event-stream" : "application/json"));
                 bytes.clear();
                 return [&, first](std::string_view part) -> std::size_t {
                     if (first && partial) return 0;
-                    if (first && part.find(R"("finish_reason":"tool_calls")") != part.npos) {
+                    if (first && part.find(terminal) != part.npos) {
                         partial = true;
                         part = part.substr(0, 1);
                     }
@@ -229,7 +235,8 @@ void interrupted_terminal(bool stream, bool final_token) {
                 return worker.generate(count, [&](unsigned id) {
                     if (id == 1) {
                         events.tool("t", "read");
-                        events.arguments(0, "{}");
+                        events.arguments(0, stop == ToolStop::length ? "{" : "{}");
+                        return stop != ToolStop::length;
                     } else {
                         events.text("fresh");
                     }
@@ -243,7 +250,7 @@ void interrupted_terminal(bool stream, bool final_token) {
     check(partial && worker.slot.ready() && !worker.slot.active() && ids.peek() == '2');
     check(sent.str() == actions && bytes.find("[DONE]") == bytes.npos);
     run(false);
-    ChatResponse ref("id", "Nano", 1, stream);
+    ChatResponse ref("id", "Nano", 1, retry_stream);
     auto expected = ref.start();
     expected += ref.text("fresh");
     expected += ref.finish();
@@ -321,8 +328,9 @@ int main() {
         for (bool final_token : {false, true})
             tool_argument_retry(stream, false, final_token, true);
     for (bool stream : {false, true})
-        for (bool final_token : {false, true})
-            interrupted_terminal(stream, final_token);
+        for (auto stop : {ToolStop::early, ToolStop::final, ToolStop::length})
+            for (bool retry_stream : {false, true})
+                interrupted_terminal(stream, stop, retry_stream);
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");
     resident_replay("13125\n1046\ncancelled\n", 1046, true, "next\ncancel\n");
