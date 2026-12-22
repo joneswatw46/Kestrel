@@ -826,7 +826,8 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 const auto consumed = std::min(limit, generated.size());
                 const std::vector<int> tokens(generated.begin(), generated.begin() + consumed);
                 const auto turn = transcript(tokens, done == confirmed ? "done" : "cancelled");
-                std::istringstream replies(turn + transcript({11441, 2}, "cancelled"));
+                const auto retry_turn = limited ? transcript(generated, "done") : std::string{};
+                std::istringstream replies(turn + retry_turn + transcript({11441, 2}, "cancelled"));
                 std::ostringstream sent;
                 ResidentChatStep engine(replies, sent);
                 Pair pair;
@@ -841,7 +842,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 }
                 std::string line = std::to_string(limit);
                 for (int id : initial) line += " " + std::to_string(id);
-                const auto commands = line + "\n" + action_lines(consumed, limit);
+                auto commands = line + "\n" + action_lines(consumed, limit);
                 check(failed != confirmed && engine.slot.ready() == confirmed && !engine.slot.active());
                 // At 206 both argument objects are complete but EOS has
                 // not arrived. A clean reset must still report length.
@@ -862,6 +863,21 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     return;
                 }
 
+                // A length stop is not permission to execute the calls, even
+                // with both objects closed. Retry the original prompt through
+                // EOS in the same slot before admitting any tool results.
+                if (limited) {
+                    Pair repeat;
+                    repeat.send_request(frame(body_in));
+                    const ChatEndpoint full_turn{"Nano", 2048, generated.size(), 4096};
+                    bench::serve_resident_http(repeat.fd[0], full_turn, "id", 1, engine, codec);
+                    std::string full_line = std::to_string(generated.size());
+                    for (int id : initial) full_line += " " + std::to_string(id);
+                    commands += full_line + "\n" + action_lines(generated.size(), generated.size());
+                    check(body(repeat) == answer && engine.slot.ready() && sent.str() == commands &&
+                          replies.tellg() == std::streamoff(turn.size() + retry_turn.size()));
+                }
+
                 // Reject the 124-ID follow-up one position over context.
                 // Its queued answer must survive for the exact-fit retry.
                 const auto room = 2048 - follow_ids.size();
@@ -876,7 +892,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     check(bad.read_until() ==
                           "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     check(engine.slot.ready() && sent.str() == commands &&
-                          replies.tellg() == std::streamoff(turn.size()));
+                          replies.tellg() == std::streamoff(turn.size() + retry_turn.size()));
                 };
                 reject(follow_body, room + 1);
                 // Keep room for the entire prompt. Reusing the first result's
