@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:44:46+00:00",
-    "checked_revision": 1691,
+    "checked_at": "2026-12-22T04:46:32+00:00",
+    "checked_revision": 1704,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2721,6 +2721,36 @@
       "summary": "兩個呼叫索引分別接收中文與表情符號，逐段對照 JSON 與 SSE，取消和越界拒絕後重用、長度截斷殘片拒絕通過。完整 HTTP、分詞、真實模型及工具結果仍待驗。",
       "title": "多工具交錯 UTF-8 串流與長度截斷",
       "updated_revision": 1684
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1692,
+      "id": "EVD-202",
+      "method": "2e00a60、8f81ed6。固定官方 8b1fcd46 的 wq_b 與 qscale_weight 摘要，7 筆合成輸入；C++ 分頁重播另跑 Release、ASan/UBSan。",
+      "status": "unknown",
+      "summary": "3584 個查詢值、49152 組尺度，兩種 FP64 算法最大絕對差 0。2049 列合成鍵只換尺度，pow2 與 peak/448 的末位分別為 2047 和 2048。尚未取得實際長文索引鍵與同版裝置對照，不據此換尺度。",
+      "title": "第 12 層真實查詢權重及 DSA 末位翻轉",
+      "updated_revision": 1695
+    },
+    {
+      "artifact": "tests/chat_http.cpp",
+      "created_revision": 1696,
+      "id": "EVD-203",
+      "method": "e6bda33 Release 37/37 TP1 25/25。H 4fdfa9f 每輪 36 組 AF_UNIX 連線，合成回覆與真實 ResidentChatStep。F local/qwen38 476863b0 首次比較 SSE 分段失敗，c8f942fd 同路回修。",
+      "status": "unknown",
+      "summary": "JSON/SSE、實際斷線、取消後重用及確認遺失禁止下一請求通過。已接單輪 Tekken，尚無完整詞表實測、模型生成或 32K 寫碼收據。",
+      "title": "隔離 HTTP、工具交錯與常駐重置確認",
+      "updated_revision": 1699
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1700,
+      "id": "EVD-204",
+      "method": "T-48 12:36 原佇列更新，d9397d3 主機執行 tests/mtp_eos.py --self-test。",
+      "status": "unknown",
+      "summary": "補正 5 個及追加 2 個中止點重置逐位一致。主機 5 種配置 6041 個故障、逐字與整列截斷及負零首差定位通過。保留 EVD-114，新歷史、剩餘分支與同條件配對未簽驗。",
+      "title": "EOS 中止點回報與首個分歧定位",
+      "updated_revision": 1703
     }
   ],
   "findings": [],
@@ -19528,6 +19558,136 @@
       "operation": "activity.update",
       "revision": 1691,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T04:46:25+00:00",
+      "changed_ids": [
+        "EVD-202"
+      ],
+      "operation": "evidence.add",
+      "revision": 1692,
+      "summary": "新增 EVD-202 第 12 層真實查詢權重及 DSA 末位翻轉"
+    },
+    {
+      "at": "2026-12-22T04:46:25+00:00",
+      "changed_ids": [
+        "EVD-202",
+        "LINK-595",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1693,
+      "summary": "新增 produced_by：TASK-027 → EVD-202"
+    },
+    {
+      "at": "2026-12-22T04:46:26+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-202",
+        "LINK-596"
+      ],
+      "operation": "link.add",
+      "revision": 1694,
+      "summary": "新增 validates：AC-035 → EVD-202"
+    },
+    {
+      "at": "2026-12-22T04:46:26+00:00",
+      "changed_ids": [
+        "EVD-202"
+      ],
+      "operation": "evidence.status",
+      "revision": 1695,
+      "summary": "EVD-202：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:46:27+00:00",
+      "changed_ids": [
+        "EVD-203"
+      ],
+      "operation": "evidence.add",
+      "revision": 1696,
+      "summary": "新增 EVD-203 隔離 HTTP、工具交錯與常駐重置確認"
+    },
+    {
+      "at": "2026-12-22T04:46:27+00:00",
+      "changed_ids": [
+        "EVD-203",
+        "LINK-597",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1697,
+      "summary": "新增 produced_by：TASK-028 → EVD-203"
+    },
+    {
+      "at": "2026-12-22T04:46:28+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-203",
+        "LINK-598"
+      ],
+      "operation": "link.add",
+      "revision": 1698,
+      "summary": "新增 validates：AC-036 → EVD-203"
+    },
+    {
+      "at": "2026-12-22T04:46:28+00:00",
+      "changed_ids": [
+        "EVD-203"
+      ],
+      "operation": "evidence.status",
+      "revision": 1699,
+      "summary": "EVD-203：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:46:29+00:00",
+      "changed_ids": [
+        "EVD-204"
+      ],
+      "operation": "evidence.add",
+      "revision": 1700,
+      "summary": "新增 EVD-204 EOS 中止點回報與首個分歧定位"
+    },
+    {
+      "at": "2026-12-22T04:46:29+00:00",
+      "changed_ids": [
+        "EVD-204",
+        "LINK-599",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1701,
+      "summary": "新增 produced_by：TASK-017 → EVD-204"
+    },
+    {
+      "at": "2026-12-22T04:46:30+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-204",
+        "LINK-600"
+      ],
+      "operation": "link.add",
+      "revision": 1702,
+      "summary": "新增 validates：AC-025 → EVD-204"
+    },
+    {
+      "at": "2026-12-22T04:46:31+00:00",
+      "changed_ids": [
+        "EVD-204"
+      ],
+      "operation": "evidence.status",
+      "revision": 1703,
+      "summary": "EVD-204：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:46:31+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1704,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -24876,6 +25036,60 @@
       "to": "EVD-201",
       "type": "validates",
       "updated_revision": 1683
+    },
+    {
+      "created_revision": 1693,
+      "from": "TASK-027",
+      "id": "LINK-595",
+      "label": "",
+      "to": "EVD-202",
+      "type": "produced_by",
+      "updated_revision": 1693
+    },
+    {
+      "created_revision": 1694,
+      "from": "AC-035",
+      "id": "LINK-596",
+      "label": "",
+      "to": "EVD-202",
+      "type": "validates",
+      "updated_revision": 1694
+    },
+    {
+      "created_revision": 1697,
+      "from": "TASK-028",
+      "id": "LINK-597",
+      "label": "",
+      "to": "EVD-203",
+      "type": "produced_by",
+      "updated_revision": 1697
+    },
+    {
+      "created_revision": 1698,
+      "from": "AC-036",
+      "id": "LINK-598",
+      "label": "",
+      "to": "EVD-203",
+      "type": "validates",
+      "updated_revision": 1698
+    },
+    {
+      "created_revision": 1701,
+      "from": "TASK-017",
+      "id": "LINK-599",
+      "label": "",
+      "to": "EVD-204",
+      "type": "produced_by",
+      "updated_revision": 1701
+    },
+    {
+      "created_revision": 1702,
+      "from": "AC-025",
+      "id": "LINK-600",
+      "label": "",
+      "to": "EVD-204",
+      "type": "validates",
+      "updated_revision": 1702
     }
   ],
   "phase": "implementation_validation",
@@ -25180,7 +25394,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1691,
+  "revision": 1704,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25191,10 +25405,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "running",
-        "summary": "T-48 回報補正和追加中止點。離線核對缺列拒絕、第一個分歧定位與重置。",
-        "updated_at": "2026-12-22T04:44:45+00:00",
-        "updated_revision": 1691
+        "state": "waiting",
+        "summary": "已核對補正及追加 EOS 回報，保留首敗，其他分支、新歷史與配對待 T-48。",
+        "updated_at": "2026-12-22T04:46:31+00:00",
+        "updated_revision": 1704
       },
       {
         "actor": "T-47",
@@ -25867,6 +26081,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:44:45+00:00",
+  "updated_at": "2026-12-22T04:46:31+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
