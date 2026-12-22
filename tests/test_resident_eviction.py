@@ -1,7 +1,10 @@
 """Replay pinned resource budgets without running a model."""
+import hashlib
+from pathlib import Path
+import tempfile
 import unittest
 
-from resident_eviction import check_capture
+from resident_eviction import check_capture, check_prompt
 
 
 class Eviction(unittest.TestCase):
@@ -27,6 +30,28 @@ class Eviction(unittest.TestCase):
             self.assertEqual(check_capture(fixture[0], 0, b'0 262143\n', log), (0, 262143))
             with self.assertRaises(ValueError):
                 check_capture(fixture[0] + 1, 0, b'0 262143\n', log)
+
+    def test_prompt_receipt(self):
+        digest = 'ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4'
+        original = b'1 ' * 2047 + b'1\n'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'prompt'
+            path.write_bytes(original)
+            check_prompt(2049, path, digest)
+            self.assertRaises(ValueError, check_prompt, 2050, path, digest)
+            self.assertRaises(ValueError, check_prompt, 2049, path, digest[:-1])
+            for pos in (0, 1024, 2047):
+                path.write_bytes(original[:2 * pos] + b'2' + original[2 * pos + 1:])
+                self.assertRaisesRegex(ValueError, 'digest mismatch', check_prompt, 2049, path, digest)
+            for bad in (b'01', b'-1', b'262144', b'\t', b'1\r', b'1\n', b'1 ', b''):
+                raw = original[:-2] + bad + b'\n'
+                path.write_bytes(raw)
+                self.assertRaises(ValueError, check_prompt, 2049, path, hashlib.sha256(raw).hexdigest())
+            limit = b'262143 ' * 262141 + b'262143\n'
+            path.write_bytes(limit)
+            check_prompt(262143, path, hashlib.sha256(limit).hexdigest())
+            path.write_bytes(limit + b'0')
+            self.assertRaises(ValueError, check_prompt, 262143, path, hashlib.sha256(limit).hexdigest())
 
     def test_output(self):
         log = self.capture()
