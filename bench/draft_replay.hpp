@@ -278,13 +278,14 @@ inline void replay_policy(ReplayTarget& target, kestrel::DepthController& contro
                           std::optional<std::size_t> anchor = std::nullopt,
                           const kestrel::DraftSource& live = {},
                           const std::function<void()>& finish_group = {},
-                          bool cancel_after_trials = false) {
+                          bool cancel_after_trials = false,
+                          bool reject_first_miss = false) {
     using Ns = std::chrono::nanoseconds;
     target.require_ready();
     if (cancel_after_trials && (!anchor || !live || finish_group || target.request ||
                                !std::getenv("KESTREL_INTERRUPT_TRIALS")))
         throw std::invalid_argument("expected unstreamed first live trial");
-    PolicyTarget model{target, eos};
+    PolicyTarget model{target, eos, reject_first_miss};
     // Keep the exact controller inputs. Commit timestamps include flushing
     // and synchronization, so they cannot reconstruct these intervals.
     struct Decision {

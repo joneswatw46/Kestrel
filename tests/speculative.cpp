@@ -1124,7 +1124,7 @@ bool cold_controller(const kestrel::CpuController& cpu) {
 
 // Supply either scripted depths or per-write times for the real CPU policy.
 // Both modes use the same proposals, target and rollback checks.
-void recursive_paths(std::string_view mode) {
+void recursive_paths(std::string_view mode, bool reject_first_miss) {
     const bool cooldown = mode == "--recursive-cooldown";
     const bool reset = cooldown || mode == "--recursive-reset";
     const bool retry = reset || mode == "--recursive-retry";
@@ -1167,12 +1167,15 @@ void recursive_paths(std::string_view mode) {
     };
     // LiveDraft outlives a request. The controller and target do not.
     TaggedDraft history;
+    // Vary only the first prompt token, keeping every shifted ID identical.
+    int prompt_tag = 1000;
     struct Cancelled {};
     while (std::cin >> std::ws && !std::cin.eof()) {
         ObservedCpu cpu;
         std::size_t stop = 0;
         if (retry) check(bool(std::cin >> stop), "missing retry stop");
-        int first = 1000, seed_ns = 100;
+        int first = prompt_tag, seed_ns = 100;
+        prompt_tag = 3000 - prompt_tag;
         if (reset)
             check(bool(std::cin >> first >> seed_ns) && seed_ns > 0, "missing reset seed");
         std::array<int, 4> costs{};
@@ -1188,15 +1191,15 @@ void recursive_paths(std::string_view mode) {
         Ids cache;
         std::ostringstream physical;
         int consumed = TaggedDraft::prompt;
-        if (retry) {
-            history.rewind(0);
-            history.tokens.push_back(first);
-            for (int i = 1; i < consumed; ++i) history.tokens.push_back(1000 + i);
+        history.rewind(0);
+        history.tokens.push_back(first);
+        for (int i = 1; i < consumed; ++i) history.tokens.push_back(1000 + i);
+        if (adaptive) {
             write_ns = seed_ns;
-            if (reset) check(cold_controller(cpu.cpu), "warm CPU before reset seed");
+            check(cold_controller(cpu.cpu), "warm CPU before reset seed");
         }
         std::ostringstream requests;
-        std::size_t saved = 0, writes = 0, restores = 0;
+        std::size_t saved = 0, writes = 0, restores = 0, snapshots = 0, requests_made = 0;
         bool wrong = false;
         bench::ReplayTarget model{ids.front(), 262144, [&](int token) {
             StreamClock::current += std::chrono::nanoseconds(write_ns);
@@ -1204,18 +1207,19 @@ void recursive_paths(std::string_view mode) {
             physical << cache.size() << ':' << token << ',';
             wrong |= token != ids.at(cache.size());
             cache.push_back(token);
-            if (retry) history.tokens.push_back(token);
+            history.tokens.push_back(token);
             return wrong || cache.size() == ids.size() ? -1 : ids.at(cache.size());
-        }, [&] { saved = cache.size(); }, [&] {
+        }, [&] { saved = cache.size(); ++snapshots; }, [&] {
             ++restores;
             cache.resize(saved);
-            if (retry) history.rewind(TaggedDraft::prompt + saved);
+            history.rewind(TaggedDraft::prompt + saved);
             wrong = false;
         }};
         model.batch = [&](auto tokens, auto emit) {
             for (int token : tokens) emit(model.consume(token));
         };
         auto source = [&](std::size_t n) {
+            ++requests_made;
             if (adaptive) write_ns = costs.at(proposal++);
             const auto& window = windows.at(cache.size() - 1);
             check(n <= window.size(), "recursive depth");
@@ -1225,10 +1229,10 @@ void recursive_paths(std::string_view mode) {
                 // Record the request before clipping, independently of the controller.
                 const auto end = std::find(result.begin(), result.end(), 2);
                 if (end != result.end()) result.erase(end + 1, result.end());
-                if (retry) history.verify(cache, n, window, result);
                 requests << cache.size() << ':' << n << ':' << result.size() << ',';
                 StreamClock::current += std::chrono::nanoseconds(10 * result.size());
             }
+            history.verify(cache, n, window, result);
             return result;
         };
         auto committed = [&] {
@@ -1238,6 +1242,10 @@ void recursive_paths(std::string_view mode) {
             check(!model.active && !wrong && consumed == 19 + int(cache.size()) &&
                   model.prediction == ids.at(cache.size()) &&
                   std::equal(cache.begin(), cache.end(), ids.begin()), "recursive commit");
+            check(snapshots == requests_made && history.tokens.size() == std::size_t(consumed) &&
+                  history.tokens.front() == first &&
+                  std::equal(cache.begin(), cache.end(), history.tokens.begin() + TaggedDraft::prompt),
+                  "draft commit or snapshot mismatch");
             // The rejection has been charged, but the current group has
             // not reached the caller. Cancel here or after a plain step.
             if (cooldown) {
@@ -1253,7 +1261,7 @@ void recursive_paths(std::string_view mode) {
             if (stop && cache.size() == 6) {
                 const auto depth = kestrel::safe_depth(cpu, 3);
                 check(depth == 3 && cpu.count == 3, "expected two all-hit rounds");
-                bench::PolicyTarget trial{model, 2};
+                bench::PolicyTarget trial{model, 2, reject_first_miss};
                 model.interrupt_after = stop;
                 try {
                     decode_round(trial, source, budget - 1 - cache.size(), depth, 2);
@@ -1275,7 +1283,8 @@ void recursive_paths(std::string_view mode) {
         auto& controller = adaptive ? static_cast<kestrel::DepthController&>(cpu) : script;
         try {
             bench::replay_policy<StreamClock>(model, controller, {}, "cpu", 3, budget,
-                                              2, consumed, std::nullopt, source, committed);
+                                              2, consumed, std::nullopt, source, committed,
+                                              false, reject_first_miss);
             check(!stop && (adaptive || script.index == script.depths.size()) &&
                   cache.size() + 1 == length, "recursive length");
         } catch (const Cancelled&) {
@@ -1283,7 +1292,7 @@ void recursive_paths(std::string_view mode) {
             // already published prefix has no terminal newline.
             std::cerr << "cancelled=" << stop << ' ';
         }
-        if (early_eos) {
+        if (adaptive) {
             check(cpu.count <= cpu.received.size(), "extra CPU observations");
             std::cerr << "observed=";
             for (std::size_t i = 0; i < cpu.count; ++i) {
@@ -1291,7 +1300,8 @@ void recursive_paths(std::string_view mode) {
                 std::cerr << cost.proposed << ':' << cost.accepted << ':' << cost.committed
                           << ':' << cost.elapsed.count() << ',';
             }
-            std::cerr << " requests=" << requests.str() << ' ';
+            if (early_eos) std::cerr << " requests=" << requests.str();
+            std::cerr << ' ';
         }
         std::cerr << "writes=" << writes << " restores=" << restores
                   << " physical=" << physical.str() << '\n';
@@ -1371,13 +1381,15 @@ int main(int argc, char** argv) try {
         eos_costs();
         return 0;
     }
-    if (argc == 2 && (std::string_view(argv[1]) == "--recursive-paths" ||
+    const bool reject_first_miss = argc == 3 && std::string_view(argv[2]) == "--reject-first";
+    if ((argc == 2 || reject_first_miss) &&
+                     (std::string_view(argv[1]) == "--recursive-paths" ||
                       std::string_view(argv[1]) == "--recursive-cpu" ||
                       std::string_view(argv[1]) == "--recursive-eos" ||
                       std::string_view(argv[1]) == "--recursive-retry" ||
                       std::string_view(argv[1]) == "--recursive-cooldown" ||
                       std::string_view(argv[1]) == "--recursive-reset")) {
-        recursive_paths(argv[1]);
+        recursive_paths(argv[1], reject_first_miss);
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||

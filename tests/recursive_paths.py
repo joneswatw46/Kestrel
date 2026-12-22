@@ -39,13 +39,13 @@ def step(pos, depth):
     return keep, min(LIMIT, pos + keep + 1)
 
 
-def histories(depths):
+def histories(depths, *, reject_first=False):
     """Causal key for each physical write, including repeated and discarded rows."""
     yield from range(PROMPT)
     pos = 0
     for depth in depths:
         keep, end = step(pos, depth)
-        if keep < depth:
+        if keep < depth and not (reject_first and keep == 0):
             # A rejected trial is rewound in full. Even accepted inputs in it
             # must be written again before the correction can be consumed.
             for n in range(1, depth + 1):
@@ -238,20 +238,24 @@ def check_costs(row, rounds, previous_stamp=None):
             assert elapsed >= minimum, dict(decode_ns=elapsed, minimum_ns=minimum)
 
 
-def check_path(row, depths, rounds=None, previous_stamp=None):
+def check_path(row, depths, rounds=None, previous_stamp=None, *, reject_first=False):
     """Validate the observed path even when it differs from the timing panel."""
     assert len(depths) == int(row['calls'])
     if rounds is not None:
         assert len(rounds) == len(depths)
         check_costs(row, rounds, previous_stamp)
     pos = hits = discarded = restores = 0
+    batches = []
     ends = []
     for i, depth in enumerate(depths):
         keep, end = step(pos, depth)
         if rounds is not None:
             # No EOS or empty live proposal occurs in these windows.
             assert rounds[i][1:5] == (depth, depth, keep, end - pos), (i, pos, rounds[i], keep)
-        if keep < depth:
+        staged = 0 if reject_first and not keep else depth
+        if staged > 1:
+            batches.append(staged)
+        if keep < staged:
             discarded += depth
             restores += 1
         hits += keep
@@ -259,7 +263,6 @@ def check_path(row, depths, rounds=None, previous_stamp=None):
         ends.append(pos)
     assert pos == LIMIT and hits == int(row['accepted']) and sum(depths) == int(row['proposed'])
     if row['policy'] != 'off':
-        batches = [d for d in depths if d > 1]
         assert (int(row['batch_calls']), int(row['batch_rows'])) == (len(batches), sum(batches))
     ends[-1] += 1  # Last prediction is returned without consuming a row.
     if 'commits' in row:
@@ -321,10 +324,11 @@ def trace_faults(layouts):
     return faults
 
 
-def run_panel(exe, mode, cases):
+def run_panel(exe, mode, cases, *, reject_first=False):
     inputs = [' '.join(map(str, row)) for row in [GREEDY, *WINDOWS]]
     inputs.extend(cases)
-    result = subprocess.run([exe, mode], input='\n'.join(inputs) + '\n',
+    args = [exe, mode] + (['--reject-first'] if reject_first else [])
+    result = subprocess.run(args, input='\n'.join(inputs) + '\n',
                             capture_output=True, text=True, check=True,
                             env=dict(os.environ, KESTREL_CPU_TRACE='1'))
     assert result.stdout == (' '.join(map(str, GREEDY)) + '\n') * len(cases)
@@ -335,13 +339,17 @@ def run_panel(exe, mode, cases):
         assert row['policy'] == 'cpu' and 'commits' in row
         depths = list(map(int, row['depths'].removesuffix(',').split(',')))
         rounds = [tuple(map(int, r.split(':'))) for r in row['cpu_rounds'].removesuffix(',').split(',')]
-        n, r = check_path(row, depths, rounds)
+        n, r = check_path(row, depths, rounds, reject_first=reject_first)
         physical = []
-        for key in list(histories(depths))[PROMPT:]:
+        for key in list(histories(depths, reject_first=reject_first))[PROMPT:]:
             physical.append(f'{len(key)-1}:{key[-1]},')
         assert len(physical) == n
         layout = ''.join(physical)
-        assert lines[2*i+1] == f'writes={n} restores={r} physical={layout}'
+        feedback = ''
+        if mode == '--recursive-cpu':
+            values = ''.join(f'{p}:{a}:{c}:{ns},' for _, _, p, a, c, ns in rounds)
+            feedback = f'observed={values} '
+        assert lines[2*i+1] == f'{feedback}writes={n} restores={r} physical={layout}'
         yield row, depths, rounds, layout, n, r
 
 
@@ -385,6 +393,49 @@ def timing_faults(row, depths, rounds):
     return faults
 
 
+def first_misses(exe, mode, cases):
+    """Compare complete answers, including feedback received after a skipped batch."""
+    baseline = run_panel(exe, mode, cases)
+    candidate = run_panel(exe, mode, cases, reject_first=True)
+    affected = skipped = restored = old_writes = new_writes = 0
+    old_time = new_time = 0
+    for case, control, fast in zip(cases, baseline, candidate):
+        old, depths, reference, _, writes, rewinds = control
+        row, actual, rounds, _, reduced, remaining = fast
+        assert actual == depths
+        if mode == '--recursive-cpu':
+            assert replay(row) == rounds
+            rates = iter(map(int, case.split()))
+        pos = removed = misses = elapsed = 0
+        for before, after in zip(reference, rounds):
+            assert before[:-1] == after[:-1]
+            _, _, proposed, accepted, committed, ns = after
+            # Identify first misses from the original recording, independently
+            # of the reported acceptance and physical-write counts.
+            miss = proposed > 0 and WINDOWS[pos-1][0] != GREEDY[pos]
+            cost = 1 if mode == '--recursive-paths' else next(rates) if proposed else 100
+            assert before[-1] - ns == (cost * proposed if miss else 0)
+            assert ns == cost * (committed + (proposed if 0 < accepted < proposed else 0))
+            if miss:
+                removed += proposed
+                misses += 1
+            elapsed += ns
+            pos += committed
+        assert writes - reduced == removed and rewinds - remaining == misses
+        assert decode_costs(row) == (0, sum(r[-1] for r in rounds if r[2]), 0, elapsed)
+        affected += int(bool(misses))
+        skipped += removed
+        restored += misses
+        old_writes += writes
+        new_writes += reduced
+        old_time += int(old['decode_ns'])
+        new_time += elapsed
+    assert old_writes > new_writes and old_time > new_time
+    print('PASS first miss', mode, 'answers', len(cases), 'affected', affected,
+          'writes', old_writes, new_writes, 'skipped', skipped, 'avoided restores', restored,
+          'simulated ns', old_time, new_time)
+
+
 def adaptive(exe):
     # Ordinary writes cost 100 ns. Straddle the 95% growth and 100% backoff
     # thresholds. Include cheap replay and a late stall after fast proposals.
@@ -420,6 +471,7 @@ def adaptive(exe):
     print('PASS recursive CPU costs', len(cases), 'rounds', decisions, 'paths', len(observed),
           'layouts', len(set(observed.values())), 'writes', writes, 'restores', restores,
           'timing faults', faults)
+    first_misses(exe, '--recursive-cpu', cases)
 
 
 def check_eos(row, trace, target, windows, costs, start, stop=0, seed_ns=100):
@@ -758,6 +810,7 @@ def offline(exe):
     print('PASS recursive paths', len(scripts), 'rounds', sum(map(len, scripts)),
           'physical layouts', len(layouts), 'trace faults', trace_faults(layouts.values()),
           'writes', writes, 'restores', restores, 'batch faults', faults)
+    first_misses(exe, '--recursive-paths', cases)
 
 
 if __name__ == '__main__':
