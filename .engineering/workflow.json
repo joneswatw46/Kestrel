@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T23:55:01+00:00",
-    "checked_revision": 2912,
+    "checked_at": "2026-12-22T23:56:49+00:00",
+    "checked_revision": 2916,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5010,6 +5010,16 @@
       "summary": "9ac2af7 短文與 2049 首淘汰通過，1035/1035、16392 次呼叫、八層各 2049。獨立 kv_gpu.cu 在 CUDA 13.2 於 dsa_score.cuh 23、54 行 CUDART_INF_F 未定義，建置退出 2，未跑測試。e176b49 直接引用 math_constants.h，四入口靜態核對通過，待 T-48 重編、頁回放、cutoff 及 8/32/128/256K 實測，未放行。",
       "title": "SM120 首淘汰實測及獨立頁回放編譯退件",
       "updated_revision": 2912
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 2913,
+      "id": "EVD-416",
+      "method": "以固定 Nano Tekken、實際原生 codec、注入 token 及終止訊號對照舊版，原模型首答錯將同列空格讀為換行，退回原模型後重驗。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "無旗標 32768 與有旗標 32769 失敗且無 stdout，明示旗標 32768 正確回傳 32767 個十進位 ID、重複段及末 ID，單步以 length 結束。舊版無旗標支援會被新測試拒絕，常駐測試通過。未使用 GPU，待 #3815 同版逐級生成與 API 驗收。",
+      "title": "固定詞表實跑選列 32K 界限與舊版反例",
+      "updated_revision": 2916
     }
   ],
   "findings": [],
@@ -34044,6 +34054,46 @@
       "operation": "evidence.status",
       "revision": 2912,
       "summary": "EVD-415：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:56:45+00:00",
+      "changed_ids": [
+        "EVD-416"
+      ],
+      "operation": "evidence.add",
+      "revision": 2913,
+      "summary": "新增 EVD-416 固定詞表實跑選列 32K 界限與舊版反例"
+    },
+    {
+      "at": "2026-12-22T23:56:46+00:00",
+      "changed_ids": [
+        "EVD-416",
+        "LINK-1103",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2914,
+      "summary": "新增 produced_by：TASK-028 → EVD-416"
+    },
+    {
+      "at": "2026-12-22T23:56:47+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-416",
+        "LINK-1104"
+      ],
+      "operation": "link.add",
+      "revision": 2915,
+      "summary": "新增 validates：AC-036 → EVD-416"
+    },
+    {
+      "at": "2026-12-22T23:56:48+00:00",
+      "changed_ids": [
+        "EVD-416"
+      ],
+      "operation": "evidence.status",
+      "revision": 2916,
+      "summary": "EVD-416：not_run → unknown"
     }
   ],
   "links": [
@@ -43964,6 +44014,24 @@
       "to": "EVD-415",
       "type": "validates",
       "updated_revision": 2911
+    },
+    {
+      "created_revision": 2914,
+      "from": "TASK-028",
+      "id": "LINK-1103",
+      "label": "",
+      "to": "EVD-416",
+      "type": "produced_by",
+      "updated_revision": 2914
+    },
+    {
+      "created_revision": 2915,
+      "from": "AC-036",
+      "id": "LINK-1104",
+      "label": "",
+      "to": "EVD-416",
+      "type": "validates",
+      "updated_revision": 2915
     }
   ],
   "phase": "implementation_validation",
@@ -44335,7 +44403,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2912,
+  "revision": 2916,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -45130,6 +45198,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T23:55:00+00:00",
+  "updated_at": "2026-12-22T23:56:48+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
