@@ -953,9 +953,77 @@ void throwing_sink_recovery(bool stream) {
     }
 }
 
+void length_then_replay(bool stream) {
+    int normal_drains = 0;
+    int cancel_drains = 0;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        if (cancel) ++cancel_drains;
+        else ++normal_drains;
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+    const std::string_view incomplete = "{\"a\":";
+    for (std::size_t bad = 0; bad < 2; ++bad) {
+        const int normal_before = normal_drains;
+        const int cancel_before = cancel_drains;
+        out.clear();
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("a", "read");
+        slot.tool("b", "write");
+        slot.argument_bytes(bad, incomplete);
+        slot.argument_bytes(1 - bad, "{}");
+        slot.finish(true);
+        check(slot.ready() && !slot.active());
+        check(out.find("\"finish_reason\":\"tool_calls\"") == std::string::npos);
+        check(normal_drains == normal_before + 1);
+        check(cancel_drains == cancel_before);
+        std::string expected;
+        kestrel::ChatResponse ref("id", "Nano", 1, stream);
+        expected += ref.start();
+        expected += ref.tool("a", "read");
+        expected += ref.tool("b", "write");
+        expected += ref.arguments(bad, incomplete);
+        expected += ref.arguments(1 - bad, "{}");
+        expected += ref.finish(true);
+        check(out == expected);
+
+        out.clear();
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("b", "write");
+        slot.tool("a", "read");
+        slot.argument_bytes(0, "{}");
+        slot.argument_bytes(1, "{}");
+        slot.finish();
+        check(slot.ready() && !slot.active());
+        check(normal_drains == normal_before + 2);
+        check(cancel_drains == cancel_before);
+        std::string replay_expected;
+        kestrel::ChatResponse replay_ref("id", "Nano", 1, stream);
+        replay_expected += replay_ref.start();
+        replay_expected += replay_ref.tool("b", "write");
+        replay_expected += replay_ref.tool("a", "read");
+        replay_expected += replay_ref.arguments(0, "{}");
+        replay_expected += replay_ref.arguments(1, "{}");
+        replay_expected += replay_ref.finish();
+        check(out == replay_expected);
+        fails([&] { slot.finish(); });
+        check(slot.ready() && !slot.active());
+        check(normal_drains == normal_before + 2);
+        check(cancel_drains == cancel_before);
+    }
+    check(normal_drains == 4);
+    check(cancel_drains == 0);
+}
+
 } // namespace
 
 int main() {
+    length_then_replay(false);
+    length_then_replay(true);
     throwing_sink_recovery(false);
     throwing_sink_recovery(true);
     abandoned_tools(false);
