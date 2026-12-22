@@ -1326,9 +1326,70 @@ void cross_index_isolation(bool stream) {
     check(slot.ready() && !slot.active());
 }
 
+void throwing_final_ack(bool stream) {
+    int drains = 0;
+    int cancels = 0;
+    std::string out;
+
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+
+    std::size_t accepted = 0;
+    {
+        kestrel::ChatDelivery slot([&](bool cancel) {
+            ++drains;
+            cancels += cancel ? 1 : 0;
+            if (!cancel) throw std::runtime_error("non-cancel drain threw");
+            return true;
+        });
+
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("call", "lookup");
+        slot.argument_bytes(0, "{\"query\":\"ok\"}");
+        fails([&] { slot.finish(); });
+
+        check(!slot.active());
+        check(!slot.ready());
+        check(drains == 1);
+        check(cancels == 0);
+
+        kestrel::ChatResponse expected_response("id", "Nano", 1, stream);
+        std::string expected;
+        expected += expected_response.start();
+        expected += expected_response.tool("call", "lookup");
+        expected += expected_response.arguments(0, "{\"query\":\"ok\"}");
+        expected += expected_response.finish();
+        check(out == expected);
+
+        accepted = out.size();
+        std::string rejected_out;
+        auto rejected_sink = [&](std::string_view bytes) -> std::size_t {
+            rejected_out.append(bytes);
+            return bytes.size();
+        };
+        fails([&] {
+            slot.start(rejected_sink, "id", "Nano", 1, !stream);
+        });
+        check(rejected_out.empty());
+        check(out.size() == accepted);
+        check(!slot.active());
+        check(!slot.ready());
+        check(drains == 1);
+        check(cancels == 0);
+    }
+
+    check(out.size() == accepted);
+    check(drains == 1);
+    check(cancels == 0);
+}
+
 } // namespace
 
 int main() {
+    throwing_final_ack(false);
+    throwing_final_ack(true);
     cross_index_isolation(false);
     cross_index_isolation(true);
     second_escape_replay(false);
