@@ -154,7 +154,22 @@ def rank_prefix(q, weights, rows, project_keys):
     return values, order
 
 
-def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None):
+def compare_order(raw, expected, visible):
+    """Compare one captured top-k sequence of absolute positions, in rank order."""
+    count = min(visible, 2048)
+    require(len(raw) == count * 4 and expected.shape == (count,), 'invalid rank length')
+    actual = np.frombuffer(raw, dtype='<u4')
+    require((actual < visible).all(), 'future position in ranking')
+    require(len(np.unique(actual)) == count, 'duplicate position in ranking')
+    unequal = actual != expected
+    if unequal.any():
+        rank = int(unequal.argmax())
+        raise ValueError(f'order mismatch rank={rank} captured={actual[rank]} '
+                         f'expected={expected[rank]}')
+
+
+def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
+              device_order=None):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -232,6 +247,13 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
               f'pow2_cutoff={a[-1]} page_cutoff={b[-1]} cuda=not_tested')
         for name, order in (('pow2', a), ('page', b)):
             print(f'{name}_order_u32le_sha256={hashlib.sha256(order.astype("<u4")).hexdigest()}')
+        if device_order:
+            fmt, path = device_order
+            with Path(path).open('rb') as src:
+                raw = src.read(2048 * 4 + 1)
+            compare_order(raw, {'pow2': a, 'page': b}[fmt], len(x))
+            print(f'supplied_order match=true format={fmt} count={len(a)} '
+                  f'sha256={hashlib.sha256(raw).hexdigest()}')
         return
     k = project_keys(x)
     changed = 0
@@ -342,8 +364,24 @@ def self_test():
         values, order = rank_prefix(q, weights, k[:n], lambda block: block)
         for i, full in enumerate((baseline, page)):
             np.testing.assert_array_equal(values[i], full[:n])
-            np.testing.assert_array_equal(order[i], np.argsort(-full[:n], kind='stable')[:2048])
+            expected = np.argsort(-full[:n], kind='stable')[:2048]
+            np.testing.assert_array_equal(order[i], expected)
+            compare_order(expected.astype('<u4').tobytes(), order[i], n)
     print('PASS synthetic block_ranking lengths=2047,2048,2049 formats=2')
+    good = order[0].astype('<u4').tobytes()
+    for raw, message in (
+            (good[:-1], 'invalid rank length'), (good + b'x', 'invalid rank length'),
+            (good[:-4] + good[:4], 'duplicate position'),
+            (good[:-4] + (2049).to_bytes(4, 'little'), 'future position'),
+            (good[4:8] + good[:4] + good[8:], 'order mismatch rank=0 '),
+            (order[1].astype('<u4').tobytes(), 'order mismatch rank=2047 ')):
+        try:
+            compare_order(raw, order[0], len(k))
+        except ValueError as error:
+            require(str(error).startswith(message), error)
+        else:
+            raise AssertionError('invalid rank capture accepted')
+    print('PASS synthetic order_replay controls=6 invalid=6')
 
     # Three tied candidates across 512-row tiles compete for two slots.
     # Admit the earlier pair, even though neither is at the end of the prefix.
@@ -387,6 +425,9 @@ if __name__ == '__main__':
                              'With --history, compare the same capture and rank --history.')
     parser.add_argument('--logits-baseline', type=Path,
                         help='raw --logits stdout for the same tokens with capture disabled')
+    parser.add_argument('--device-order', nargs=2, metavar=('FORMAT', 'FILE'),
+                        help='with --history: pow2 or page and raw little-endian uint32 '
+                             'absolute positions ranked for the same last query')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
@@ -394,6 +435,8 @@ if __name__ == '__main__':
         parser.error('--logits-trace requires --checkpoint')
     if args.logits_baseline and not (args.history and args.logits_trace):
         parser.error('--logits-baseline requires --history and --logits-trace')
+    if args.device_order and (not args.history or args.device_order[0] not in ('pow2', 'page')):
+        parser.error('--device-order requires --history and format pow2 or page')
     self_test()
     if not args.self_test:
         root = args.checkpoint or args.sample
@@ -407,7 +450,7 @@ if __name__ == '__main__':
         if args.logits_trace or args.history:
             x = history_rows(args.history) if args.history else None
             reference(root, x, history=True, logits_trace=args.logits_trace,
-                      logits_baseline=args.logits_baseline)
+                      logits_baseline=args.logits_baseline, device_order=args.device_order)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
