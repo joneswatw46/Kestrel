@@ -1951,7 +1951,49 @@ void interleave_short_sinks(bool stream) {
     require(outB == full);
 }
 
+void final_sink_and_drain_throw(bool stream) {
+    struct WriteError {};
+    struct DrainError {};
+    int cancels = 0;
+    std::string output;
+    bool throwOnFinish = false;
+    {
+        kestrel::ChatDelivery delivery([&](bool cancel) {
+            if (!cancel) return true;
+            ++cancels;
+            throw DrainError{};
+        });
+        auto sink = [&](std::string_view bytes) -> std::size_t {
+            if (throwOnFinish) throw WriteError{};
+            output.append(bytes);
+            return bytes.size();
+        };
+        delivery.start(sink, "id", "model", 1, stream);
+        delivery.tool("call", "read");
+        delivery.arguments(0, "{\"ok\":true}");
+        const std::string beforeFinish = output;
+        throwOnFinish = true;
+        bool caughtWriteError = false;
+        try {
+            delivery.finish();
+        } catch (const WriteError&) {
+            caughtWriteError = true;
+        }
+        check(caughtWriteError);
+        check(cancels == 1);
+        check(!delivery.active());
+        check(!delivery.ready());
+        check(output == beforeFinish);
+        fails([&] { delivery.start(sink, "id", "model", 1, stream); });
+        check(cancels == 1);
+        check(!delivery.ready());
+    }
+    check(cancels == 1);
+}
+
 int main() {
+    final_sink_and_drain_throw(false);
+    final_sink_and_drain_throw(true);
     interleave_short_sinks(false);
     interleave_short_sinks(true);
     two_tool_retry(false);
