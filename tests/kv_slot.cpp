@@ -133,6 +133,44 @@ void check_interrupted_layer() {
     check(pinned.expired() && slot.read(next).delta() == 0);
 }
 
+void check_retired_pool_completion() {
+    struct Pool { std::size_t capacity() const { return 1; } };
+    constexpr KvIdentity model{7, 4, 1, 1};
+    KvSlot slot(1);
+    auto old_pool = std::make_shared<Pool>(), current_pool = std::make_shared<Pool>();
+    std::weak_ptr<Pool> old_owner = old_pool, current_owner = current_pool;
+    auto write = [](auto, auto, auto) { return true; };
+    const auto old = slot.reset(model, old_pool);
+    check(slot.append(old, 0, 1, 15, write));
+    slot.submit_read(old, [](const auto&) {}, [] { return true; }, kLayers - 1);
+    check(slot.drain_read(old, kLayers - 1));
+
+    unsigned polls = 0;
+    const auto key = slot.reset(model, std::move(current_pool));
+    check(slot.append(key, 0, 1, 16, write));
+    slot.submit_read(key, [](const auto& r) { check(r.delta() == 16); },
+                     [&] { return ++polls == 2; }, 0);
+    {
+        // A duplicate last-layer notification still owns the retired pool.
+        // Even substituting the current generation or layer cannot advance
+        // the first layer of the replacement pool.
+        auto delayed = [&, old, pool = std::move(old_pool)] {
+            reject<std::invalid_argument>([&] { (void)slot.read(key, pool.get()); });
+            reject<std::invalid_argument>([&] { (void)slot.drain_read(old, kLayers - 1); });
+            reject<std::invalid_argument>([&] { (void)slot.drain_read(old, 0); });
+            reject<std::invalid_argument>([&] { (void)slot.drain_read(key, kLayers - 1); });
+        };
+        delayed();
+        check(!old_owner.expired() && !polls && !slot.drain_read(key, 0));
+        delayed();
+        check(polls == 1 && !current_owner.expired());
+    }
+    check(old_owner.expired() && !current_owner.expired());
+    check(slot.drain_read(key, 0) && polls == 2 && slot.read(key).delta() == 16);
+    (void)slot.reset(model);
+    check(current_owner.expired());
+}
+
 void check_pool_replacement() {
     struct Pool { std::size_t capacity() const { return 1; } };
     constexpr KvIdentity model{7, 4, 1, 1};
@@ -321,6 +359,7 @@ int main() {
     check_cross_slot_completion();
     check_nested_drain();
     check_interrupted_layer();
+    check_retired_pool_completion();
     check_pool_replacement();
     check_pool_alias();
     check_stream_read();
