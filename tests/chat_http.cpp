@@ -307,6 +307,58 @@ void incremental_text() {
     }
 }
 
+void incremental_tools() {
+    const ChatEndpoint endpoint{"Nano", 16, 8, 1024};
+    for (bool confirmed : {false, true}) {
+        Pair pair;
+        pair.send_request(frame(R"({"model":"Nano","messages":[{"role":"user","content":"read"}],)"
+                                R"("tools":[{"type":"function","function":{"name":"read"}}],"stream":true})"));
+        std::istringstream ids("11\n12\n13\n14\n15\n16\n2\n");
+        std::ostringstream actions;
+        ResidentChatStep worker(ids, actions, 8);
+        ChatResponse ref("id", "Nano", 1, true);
+        std::string sent;
+        bool failed = false;
+        try {
+            serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
+                [](const auto& r) {
+                    check(r.tools.size() == 1);
+                    return std::vector<int>{1};
+                },
+                [&](const auto&, auto count, ChatDelivery& events) {
+                    check(pair.read_until(ref.start()).starts_with("HTTP/1.1 200 OK\r\n"));
+                    return worker.generate(count, [&](unsigned id) {
+                        std::string delta;
+                        switch (id) {
+                        case 11: events.tool("a", "read"); delta = ref.tool("a", "read"); break;
+                        case 12: events.tool("b", "read"); delta = ref.tool("b", "read"); break;
+                        case 13:
+                            events.argument_bytes(0, "{\"path\":\"\xe7");
+                            delta = ref.arguments(0, "{\"path\":\"");
+                            break;
+                        case 14: events.argument_bytes(0, "\x9b"); break;
+                        case 15: events.argument_bytes(1, "{}"); delta = ref.arguments(1, "{}"); break;
+                        case 16:
+                            events.argument_bytes(0, "\xae\"}");
+                            delta = ref.arguments(0, "目\"}");
+                            break;
+                        case 2: ids.str(confirmed ? "cancelled\n" : "done\n"); break;
+                        default: throw std::logic_error("unknown fixture token");
+                        }
+                        if (!delta.empty()) check(pair.read_until(delta) == delta);
+                        pair.expect_quiet();
+                        check(actions.str() == sent);
+                        sent += id == 2 ? "cancel\n" : "next\n";
+                        return id == 2;
+                    });
+                });
+        } catch (const std::runtime_error&) { failed = true; }
+        check(failed != confirmed && worker.slot.ready() == confirmed && !worker.slot.active());
+        check(pair.read_until() == (confirmed ? ref.finish() : ""));
+        check(sent.ends_with("cancel\n") && actions.str() == sent && ids.peek() == std::char_traits<char>::eof());
+    }
+}
+
 void resident(bool stream) {
     const ChatEndpoint endpoint{"Nano", 11, 8, 1024};
     unsigned encoded = 0;
@@ -698,6 +750,7 @@ int main(int argc, char** argv) {
     tool_roundtrip(true);
     tool_roundtrip(false);
     incremental_text();
+    incremental_tools();
     resident(true);
     resident(false);
 }
