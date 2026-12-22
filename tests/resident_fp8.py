@@ -1,0 +1,194 @@
+"""Short resident FP8 KV diagnostic. No long-context or quality sign-off."""
+import argparse
+import math
+import mmap
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+from resident import GREEDY, STEP, check
+
+
+IDS = tuple(map(int, GREEDY.split()))
+CAPACITY = 9  # pinned six-ID prompt and three feedback tokens
+MARKER = b'resident_kv format=e4m3 scale=fp32 path=short capacity=9 pages=1 bytes=83712\n'
+# Baseline without the double KV history, one projection row per attention
+# layer, ShortKvScratch, acceptance flag, one aligned data page and page table.
+WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
+
+
+def check_run(output, err, expected, fp8):
+    if not fp8:
+        check(output, err, expected)
+        return
+    if output != expected:
+        raise ValueError(f'FP8 output mismatch: {output!r}')
+    if not err.startswith(MARKER):
+        raise ValueError(f'missing FP8 dispatch: {err!r}')
+    match = re.fullmatch(
+        rb'resident_ready tensors=60861 bytes=63283852200 workspace=(\d+) reserve=268435456 '
+        rb'free_after=(\d+) load_ms=([0-9eE+\-.]+)\n'
+        rb'resident_first token=13125 elapsed_ms=([0-9eE+\-.]+)\n', err[len(MARKER):])
+    if not match:
+        raise ValueError(f'invalid FP8 resident report: {err!r}')
+    workspace, free, load, first = match.groups()
+    if int(workspace) != WORKSPACE or int(free) < 268435456:
+        raise ValueError(f'FP8 memory accounting: {err!r}')
+    if not (0 < float(load) <= float(first) < math.inf):
+        raise ValueError(f'invalid FP8 timing: {err!r}')
+
+
+def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS, emit=print):
+    """Rows are prompt before cancel, then prompt and feedback after reset."""
+    rows = 2 * prompt + len(ids) - 1
+    stride = 4 * (hidden + vocab)
+    for mode, raw in (('base', base), ('fp8', trial)):
+        if len(raw) != rows * stride:
+            raise ValueError(f'{mode} trace bytes={len(raw)} expected={rows * stride}')
+        for i in range(prompt):
+            pos = i * stride
+            reset = pos + prompt * stride
+            if raw[pos:pos + stride] != raw[reset:reset + stride]:
+                raise ValueError(f'{mode} reset mismatch at position {i}')
+
+    mismatch = None
+    for row in range(rows):
+        start = row * stride
+        off = struct.iter_unpack('<f', base[start:start + stride])
+        on = struct.iter_unpack('<f', trial[start:start + stride])
+        first = None
+        peak = [0., 0.]
+        peak_at = [None, None]
+        top = [None, None]
+        best = [-math.inf, -math.inf]
+        for col, ((a,), (b,)) in enumerate(zip(off, on)):
+            if not math.isfinite(a) or not math.isfinite(b):
+                raise ValueError(f'nonfinite row={row} col={col} base={a} fp8={b}')
+            if first is None and a != b:
+                first = (col, a, b)
+            delta = abs(a - b)
+            logits = col >= hidden
+            if delta > peak[logits]:
+                peak[logits], peak_at[logits] = delta, col
+            if logits:
+                for j, value in enumerate((a, b)):
+                    if value > best[j]:
+                        top[j], best[j] = col - hidden, value
+        # Do not hide sub-Top-1 errors behind an arbitrary tolerance. Record
+        # the first changed value and both maxima even on matching predictions.
+        emit(f'row={row} first_diff={first} hidden_max_abs={peak[0]} col={peak_at[0]} '
+             f'logits_max_abs={peak[1]} col={peak_at[1]} top1={top}')
+        expected = None
+        if row == prompt - 1:
+            expected = ids[0]
+        elif row >= 2 * prompt - 1:
+            expected = ids[row - (2 * prompt - 1)]
+        if mismatch is None and (top[0] != top[1] or (expected is not None and top[0] != expected)):
+            mismatch = f'Top-1 mismatch row={row} top1={top} expected={expected}'
+    if mismatch is not None:
+        raise ValueError(mismatch)
+
+
+def gpu(exe, root):
+    from text_logits import arguments
+    from text_recovery import fixture, drain
+
+    prompt, _ = fixture(root)
+    if len(prompt) + len(IDS) - 1 != CAPACITY:
+        raise ValueError('unexpected prompt geometry')
+    env = {k: v for k, v in os.environ.items()
+           if k != 'KESTREL_FP8_KV' and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
+
+    def run(mode, settings, data=None):
+        drain()
+        cmd = [exe, mode, '4', root, *arguments([prompt, prompt])]
+        return subprocess.run(cmd, env=settings, input=data, timeout=600, capture_output=True)
+
+    for mode, flag, reason in [
+        ('--resident-greedy', '2', b'KESTREL_FP8_KV must be 0 or 1\n'),
+        ('--greedy', '1', b'KESTREL_FP8_KV requires --resident-greedy or --resident-step\n'),
+    ]:
+        bad = run(mode, dict(env, KESTREL_FP8_KV=flag))
+        if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
+            raise ValueError(f'invalid switch not rejected: {bad!r}')
+
+    with tempfile.TemporaryDirectory() as td:
+        paths = [Path(td) / name for name in ('base', 'fp8')]
+        for fp8, path in enumerate(paths):
+            settings = dict(env, KESTREL_FP8_KV=str(fp8), KESTREL_STEP_TRACE=str(path))
+            result = run('--resident-step', settings, b'cancel\nnext\nnext\nnext\n')
+            print(path.name, 'step', result.stderr.decode(errors='replace'), result.stdout, flush=True)
+            result.check_returncode()
+            if not fp8:
+                check_run(result.stdout, result.stderr, STEP, False)
+        # Preserve the first trace divergence even when the candidate emits
+        # different IDs. After a feedback mismatch, histories can differ.
+        with paths[0].open('rb') as a, paths[1].open('rb') as b:
+            with mmap.mmap(a.fileno(), 0, access=mmap.ACCESS_READ) as base, \
+                    mmap.mmap(b.fileno(), 0, access=mmap.ACCESS_READ) as trial:
+                compare(base, trial, len(prompt))
+        check_run(result.stdout, result.stderr, STEP, True)
+    for fp8 in (False, True):
+        result = run('--resident-greedy', dict(env, KESTREL_FP8_KV='1') if fp8 else env)
+        print('greedy', fp8, result.stderr.decode(errors='replace'), result.stdout, flush=True)
+        result.check_returncode()
+        check_run(result.stdout, result.stderr, GREEDY * 2, fp8)
+    print('Short FP8 KV IDs, reset and Top-1 matched. Numerical review pending.')
+
+
+def self_test():
+    def rejects(fn, *args):
+        try:
+            fn(*args)
+        except ValueError:
+            return
+        raise AssertionError('accepted corrupt FP8 probe')
+
+    valid = (b'resident_ready tensors=60861 bytes=63283852200 workspace=69781348 '
+             b'reserve=268435456 free_after=268435456 load_ms=1.5\n'
+             b'resident_first token=13125 elapsed_ms=2.0\n')
+    base = valid.replace(b'69781348', b'69943328')
+    check_run(STEP, base, STEP, False)
+    check_run(STEP, MARKER + valid, STEP, True)
+    rejects(check_run, STEP, MARKER + valid, STEP, False)
+    rejects(check_run, GREEDY, MARKER + valid, GREEDY * 2, True)
+    for err in (base, valid, MARKER + base, MARKER * 2 + valid,
+                MARKER.replace(b'fp32', b'fp16') + valid,
+                MARKER + valid.replace(b'free_after=268435456', b'free_after=268435455'),
+                MARKER + valid.replace(b'2.0', b'1e999')):
+        rejects(check_run, STEP, err, STEP, True)
+
+    def row(value, left, right):
+        return struct.pack('<fff', value, left, right)
+
+    prompt = row(1, 2, 0) + row(2, 0, 3)
+    reference = prompt * 2 + row(3, 4, 0)
+    logs = []
+
+    def replay(candidate):
+        compare(reference, candidate, 2, hidden=1, vocab=2, ids=(1, 0), emit=logs.append)
+
+    replay(reference[:-12] + row(2, 5, 0))
+    assert len(logs) == 5 and 'first_diff=(0, 3.0, 2.0)' in logs[-1]
+    assert 'hidden_max_abs=1.0' in logs[-1] and 'logits_max_abs=1.0' in logs[-1]
+    for bad in (reference[:-1], reference + b'!', prompt + row(2, 2, 0) + reference[36:],
+                reference[:-12] + row(3, 0, 4), reference[:-12] + row(math.inf, 4, 0),
+                reference[:-12] + row(3, 4, math.nan)):
+        rejects(replay, bad)
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('assertions are required')
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+    else:
+        parser = argparse.ArgumentParser()
+        parser.add_argument('exe')
+        parser.add_argument('checkpoint', type=Path)
+        args = parser.parse_args()
+        gpu(args.exe, args.checkpoint)
