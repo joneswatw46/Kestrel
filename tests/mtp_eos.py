@@ -101,8 +101,19 @@ def check_draft_switch(actual, first, second):
     # 14. A stale A reference for B would make the switch unobservable.
     if not np.array_equal(first[:14].view('<u4'), second[:14].view('<u4')):
         raise AssertionError('unexpected pre-image draft difference')
-    if all(first['block'][field][14].tobytes() == second['block'][field][14].tobytes()
-           for field in ('logits', 'ids', 'weights', 'routed')):
+    # A signed-zero change is observable in a bitwise replay but does not
+    # establish a different route. Check both references even if IDs differ.
+    distinct = False
+    for field in ('logits', 'ids', 'weights', 'routed'):
+        left, right = first['block'][field][14], second['block'][field][14]
+        for name, values in (('initial', left), ('new', right)):
+            invalid = ~np.isfinite(values)
+            if invalid.any():
+                raise AssertionError(('nonfinite draft route', name, 14, field,
+                                      int(invalid.argmax())))
+        if not np.array_equal(left, right):
+            distinct = True
+    if not distinct:
         raise AssertionError('indistinguishable draft routes')
     start = 0
     for phase, reference in (('initial', first), ('reset', first),
@@ -216,6 +227,24 @@ def switch_test():
         else:
             raise AssertionError('accepted stale draft reference')
         faults += 1
+    # Repeat the same damage in both captures and their resets. A bitwise
+    # replay alone cannot identify an invalid reference.
+    for field in ('logits', 'weights', 'routed'):
+        for phase, value in (('new', -0.), ('initial', np.inf), ('new', np.nan)):
+            a = first.copy()
+            b = a[:23].copy() if value == 0 else second.copy()
+            target = a if phase == 'initial' else b
+            values = target['block'][field][14]
+            values[-1] = value
+            expected = ('indistinguishable draft routes' if value == 0 else
+                        ('nonfinite draft route', phase, 14, field, len(values) - 1))
+            try:
+                check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+            except AssertionError as error:
+                assert error.args[0] == expected
+            else:
+                raise AssertionError(('accepted invalid route', field, phase, value))
+            faults += 1
     for phase, start, count in (('initial', 0, 390), ('reset', 390, 390),
                                 ('new', 780, 23), ('new-reset', 803, 23)):
         for field in (*block.names, 'output'):
