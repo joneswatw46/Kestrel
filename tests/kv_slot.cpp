@@ -40,6 +40,31 @@ void check_resident_visible_pages() {
     }
 }
 
+void check_completion_release() {
+    KvSlot slot(17);
+    constexpr KvIdentity model{7, 4, 1, 1};
+    const auto key = slot.reset(model);
+    auto write = [](auto, auto, auto) { return true; };
+    check(slot.append(key, 0, 16, 12, write));
+    int released = 0, rejected = 0;
+    // Releasing the callback can synchronously reenter the scheduler.
+    auto release = [&](int*) noexcept {
+        ++released;
+        try { (void)slot.reset(model); } catch (const std::logic_error&) { ++rejected; }
+        try { slot.append(key, 16, 1, 13, write); } catch (const std::logic_error&) { ++rejected; }
+        try { (void)slot.drain_read(key, 0); } catch (const std::logic_error&) { ++rejected; }
+    };
+    bool done = false;
+    slot.submit_read(key, [](const auto&) {},
+                     [&, guard = std::shared_ptr<int>(&released, release)] { return done; }, 0);
+    check(!slot.drain_read(key, 0) && released == 0);
+    done = true;
+    check(slot.drain_read(key, 0) && released == 1 && rejected == 3);
+    check(slot.read(key).delta() == 12);
+    check(slot.append(key, 16, 1, 13, write));
+    check(slot.read(key).size() == 17 && slot.read(key).delta() == 13);
+}
+
 void check_slot_replacement() {
     constexpr KvIdentity model{7, 4, 1, 1};
     std::optional<KvSlot> owner;
@@ -460,6 +485,7 @@ void check_prefill() {
 }
 
 int main() {
+    check_completion_release();
     check_resident_visible_pages();
     check_slot_replacement();
     check_cross_slot_completion();
