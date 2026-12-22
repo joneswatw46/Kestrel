@@ -4,13 +4,12 @@ import math
 import mmap
 import os
 from pathlib import Path
-import re
 import struct
 import subprocess
 import sys
 import tempfile
 
-from resident import GREEDY, STEP, check
+from resident import GREEDY, STEP, check, check_resident_header
 
 
 IDS = tuple(map(int, GREEDY.split()))
@@ -176,19 +175,11 @@ def check_run(output, err, expected, fp8, *, selected=False):
         return
     if output != expected:
         raise ValueError(f'FP8 output mismatch: {output!r}')
-    if not err.startswith(MARKER):
+    if not err.startswith(MARKER + LAYOUT):
         raise ValueError(f'missing FP8 dispatch: {err!r}')
-    match = re.fullmatch(
-        LAYOUT + rb'workspace=(\d+) reserve=268435456 '
-        rb'free_after=(\d+) load_ms=([0-9eE+\-.]+)\n'
-        rb'resident_first token=13125 elapsed_ms=([0-9eE+\-.]+)\n', err[len(MARKER):])
-    if not match:
-        raise ValueError(f'invalid FP8 resident report: {err!r}')
-    workspace, free, load, first = match.groups()
-    if int(workspace) != (SELECTED_WORKSPACE if selected else WORKSPACE) or int(free) < 268435456:
-        raise ValueError(f'FP8 memory accounting: {err!r}')
-    if not (0 < float(load) <= float(first) < math.inf):
-        raise ValueError(f'invalid FP8 timing: {err!r}')
+    workspace = SELECTED_WORKSPACE if selected else WORKSPACE
+    if check_resident_header(err[len(MARKER):], workspace, 13125):
+        raise ValueError('unexpected FP8 diagnostics')
 
 
 def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
@@ -786,6 +777,17 @@ def self_test():
     check_run(STEP, MARKER + valid, STEP, True)
     selected = valid.replace(b'69781348', b'69805992')
     check_run(STEP, MARKER + selected, STEP, True, selected=True)
+    for log, workspace, ranked in ((base, 69943328, False), (MARKER + valid, 69781348, False),
+                                    (MARKER + selected, 69805992, True)):
+        def probe(data):
+            check_run(STEP, data, STEP, log.startswith(MARKER), selected=ranked)
+
+        limit = (1 << 64) - 1 - 63283852200 - workspace
+        probe(log.replace(b'free_after=268435456', f'free_after={limit}'.encode()))
+        rejects(probe, log.replace(b'free_after=268435456', f'free_after={limit + 1}'.encode()))
+        rejects(probe, log.replace(b'load_ms=1.5', b'load_ms=2.00000000000000001'))
+        rejects(probe, log.replace(b'load_ms=1.5', b'load_ms=+2.'))
+        rejects(probe, log + b'\n')
     rejects(check_run, STEP, MARKER + selected, STEP, True)
     rejects(lambda: check_run(STEP, MARKER + valid, STEP, True, selected=True))
     rejects(check_run, STEP, MARKER + valid, STEP, False)

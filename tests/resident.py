@@ -1,30 +1,41 @@
 import os, re, sys, math, subprocess, tempfile
+from decimal import Decimal
 from pathlib import Path
 
 GREEDY=b'13125 1046 3339 1460\n'
 STEP=b'13125\ncancelled\n13125\n1046\n3339\n1460\ndone\n'
 
+def check_resident_header(err, workspace, token):
+    """Check both resident records and return the remaining audit bytes."""
+    timing = rb'([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
+    m = re.match(
+        rb'resident_ready tensors=60861 bytes=([1-9][0-9]{0,19}) ' +
+        f'workspace={workspace} reserve=268435456 free_after='.encode() +
+        rb'([1-9][0-9]{0,19}) load_ms=' + timing +
+        f'\nresident_first token={token} elapsed_ms='.encode() + timing + b'\n', err)
+    if not m:
+        raise ValueError("resident layout or first token mismatch")
+    weights, free, load, first = m.groups()
+    if not (63283851710 <= int(weights) <= 63283851710 + 3 * 60861):
+        raise ValueError("bytes out of budget")
+    # The reserve is included in the measured free memory.
+    if int(weights) + workspace + int(free) >= 2**64:
+        raise ValueError("resident device byte count overflow")
+    if int(free) < 268435456:
+        raise ValueError("free_after below reserve")
+    if not 0 < float(load) <= float(first) < math.inf:
+        raise ValueError("invalid resident timing")
+    # Distinct decimal timestamps may round to the same binary double.
+    if Decimal(load.decode('ascii')) > Decimal(first.decode('ascii')):
+        raise ValueError("first token precedes load")
+    return err[m.end():]
+
+
 def check(output, err, expected):
     if output != expected:
         raise ValueError("stdout mismatch")
-    m = re.fullmatch(
-        rb'resident_ready tensors=60861 bytes=(\d+) workspace=(\d+) reserve=268435456 '
-        rb'free_after=(\d+) load_ms=([0-9eE+\-.]+)\n'
-        rb'resident_first token=13125 elapsed_ms=([0-9eE+\-.]+)\n', err)
-    if not m:
-        raise ValueError("stderr format mismatch")
-    b, w, fa = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    load, el = float(m.group(4)), float(m.group(5))
-    if not (63283851710 <= b <= 63283851710 + 3 * 60861):
-        raise ValueError("bytes out of budget")
-    if w != 69_943_328:
-        raise ValueError("workspace mismatch")
-    if fa < 268435456:
-        raise ValueError("free_after below reserve")
-    if not math.isfinite(el) or el <= 0:
-        raise ValueError("bad elapsed")
-    if not (0 < load <= el):
-        raise ValueError("bad load_ms")
+    if check_resident_header(err, 69_943_328, 13125):
+        raise ValueError("unexpected resident diagnostics")
 
 def timed_greedy(cmd, env, timeout=600):
     import select, time

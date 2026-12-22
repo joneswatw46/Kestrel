@@ -4,17 +4,13 @@ Use the number of written rows (prompt length plus one feedback token).
 This checks the diagnostic transcript, not model quality or retrieval.
 """
 import argparse
-from decimal import Decimal
 import hashlib
-import math
 from pathlib import Path
 import re
 
 from eviction_report import check_audit_tail, greedy_pair, validate_prompt
+from resident import check_resident_header
 from resident_fp8 import LAYOUT, WORKSPACE
-
-
-WEIGHTS = int(LAYOUT.partition(b'bytes=')[2])
 
 
 def check_prompt(rows, path, expected):
@@ -40,23 +36,11 @@ def check_capture(rows, status, stdout, stderr):
     # and a separate FP32 score for every visible position beyond short mode.
     workspace = WORKSPACE - 83712 + storage + 16448 + 2048 * 4 + 4 + rows * 4
     layout = (f'resident_kv format=e4m3 scale=fp32 path=selected capacity={rows} '
-              f'pages={pages} bytes={storage}\n').encode() + LAYOUT
-    timing = rb'([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
-    prefix = layout + f'workspace={workspace} reserve=268435456 free_after='.encode()
-    pattern = (prefix + rb'([1-9][0-9]{0,19}) load_ms=' + timing +
-               f'\nresident_first token={ids[0]} elapsed_ms='.encode() + timing + b'\n')
-    match = re.match(pattern, stderr)
-    if not match:
-        raise ValueError('resident layout or first token mismatch')
-    free, load, first = match.groups()
-    if WEIGHTS + workspace + int(free) >= 2**64:
-        raise ValueError('resident device byte count overflow')
-    if int(free) < 268435456 or not 0 < float(load) <= float(first) < math.inf:
-        raise ValueError('invalid resident reserve or first token timing')
-    # Distinct decimal timestamps may round to the same binary double.
-    if Decimal(load.decode('ascii')) > Decimal(first.decode('ascii')):
-        raise ValueError('first token precedes load')
-    check_audit_tail(stderr[match.end():], rows)
+              f'pages={pages} bytes={storage}\n').encode()
+    if not stderr.startswith(layout + LAYOUT):
+        raise ValueError('resident layout mismatch')
+    tail = check_resident_header(stderr[len(layout):], workspace, ids[0])
+    check_audit_tail(tail, rows)
     return ids
 
 
