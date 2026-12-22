@@ -543,6 +543,22 @@ def self_test():
         other = 2 + ((i - 2) ^ 3)  # [tree, warp, warp, tree] in reverse
         crossed[i] = drifting[i].split('event_ms=')[0] + 'event_ms=' + drifting[other].split('event_ms=')[1]
     original = report('\n'.join(drifting + [PASS]))
+    # Exchange just one AB/BA block on one path. Both paths initially
+    # have identical speedups, so swapping all blocks on both would
+    # miss a report that reused the other path's order-group totals.
+    for path, other, start in (('full', 'dense', 2), ('dense', 'full', split)):
+        for block in range(5):
+            offset = start + 4 * block
+            partial = drifting.copy()
+            partial[offset:offset+4] = crossed[offset:offset+4]
+            measured = report('\n'.join(partial + [PASS]))
+            stats = measured[path]
+            # AB replaces tree/warp 4:1 by 1:2**block. BA reverses it.
+            expected = {'shared_tree': 17 / (4 + 2**block), 'warp': 8 / (32 - 2**block)}
+            if (measured[other] != original[other] or stats[aggregate_by_order] != expected or
+                    any(stats[field] != original[path][field]
+                        for field in (aggregate_key, key, wins, diagnostic))):
+                raise AssertionError((path, block, stats[aggregate_by_order], expected))
     for path, stats in report('\n'.join(crossed + [PASS])).items():
         baseline = original[path]
         for field in (aggregate_key, key, wins, diagnostic):
