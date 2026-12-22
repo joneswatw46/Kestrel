@@ -1,4 +1,5 @@
 #include "tekken.hpp"
+#include "chat_encode.hpp"
 #include "image_prompt.hpp"
 #include "plan.hpp"
 
@@ -149,6 +150,18 @@ kestrel::ImageLayout checked_layout(const DecodedImage& image) {
     return kestrel::nano_image_layout(w, h);
 }
 } // namespace
+
+std::function<std::vector<int>(const kestrel::ChatRequest&)>
+make_chat_encoder(const fs::path& root) {
+    auto encoder = std::make_shared<const Tekken>(root / "tekken.json");
+    return [encoder, prefix = prefix_tokens(*encoder, true)](const kestrel::ChatRequest& request) {
+        const auto text = single_user_content(request);
+        auto ids = prefix;
+        encoder->append(text, ids);  // JSON strings may contain embedded NULs.
+        ids.push_back(4);
+        return ids;
+    };
+}
 
 std::vector<std::vector<int>> encode_prompts(const fs::path& root, std::span<char*> prompts, bool chat) {
     Tekken encoder(root / "tekken.json");
