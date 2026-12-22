@@ -196,6 +196,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     if obj.get('error') is not None:
         raise ValueError('resident error response')
     if 'choices' not in obj:
+        # A declared completion is never standalone metadata. Otherwise
+        # an omitted choices field silently drops even a middle delta.
+        if obj.get('object') in ('chat.completion', 'chat.completion.chunk'):
+            raise ValueError('missing chat choices')
         return None
     streaming = tool_bindings is not None
     if not streaming:
