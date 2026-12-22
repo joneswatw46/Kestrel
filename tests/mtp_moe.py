@@ -161,7 +161,7 @@ def check_proposals(run, payload, fresh):
                        + payload[start+8:start+size] + payload[start:])
     rows = run(b''.join(records), 4 * 24).reshape(4, 24)
     for pos, trial in enumerate(rows, start=19):
-        check_overwrite(trial, fresh, {pos: pos})
+        check_overwrite(trial, fresh, {pos: pos}, expected_rows=23)
     print('PASS one-step proposals', proposed, 'targets', tokens[1:], 'accepted', accepted,
           'shifted', shifted, 'natural_rejections', accepted.count(False),
           'injected', accepted.count(True), 'repaired=bitwise', 10)
@@ -259,7 +259,7 @@ def check_natural(exe, root, tmp, read, run, following=None):
             trial.append(struct.pack('<II', p, misses[p]) + row[8:])
         trial.append(row)
     replay = run(b''.join(trial), len(trial))
-    check_overwrite(replay, fresh, wrong)
+    check_overwrite(replay, fresh, wrong, expected_rows=390)
     print('PASS natural overwrite', len(wrong), 'committed=bitwise', len(rows),
           'suffix', len(rows) - min(misses), flush=True)
 

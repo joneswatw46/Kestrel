@@ -410,12 +410,12 @@ def check_draft_switch(actual, first, second=None):
             start += len(reference)
 
 
-def check_overwrite(replay, fresh, wrong):
+def check_overwrite(replay, fresh, wrong, *, expected_rows):
     """Check each discarded proposal and its repair before the next pair."""
     # The injected and natural probes must retain their entire reference.
     # A matching cut in replay and fresh preserves their length difference.
-    if len(fresh) not in (23, 390):
-        raise AssertionError(('draft overwrite reference length', len(fresh)))
+    if expected_rows not in (23, 390) or len(fresh) != expected_rows:
+        raise AssertionError(('draft overwrite reference length', len(fresh), expected_rows))
     if len(replay) != len(fresh) + len(wrong):
         raise AssertionError(('draft overwrite length', len(replay), len(fresh), len(wrong)))
     pos = 0
@@ -945,11 +945,21 @@ def overwrite_test(first):
     # Test both the short injected probe and a full history with rejections
     # at adjacent positions and immediately before the final EOS.
     faults = 0
-    for fresh, positions in ((first[:23], (19,)), (first, (19, 20, 389))):
+    for count, other, positions in ((23, 390, (19,)), (390, 23, (19, 20, 389))):
+        fresh = first[:count]
         wrong = {pos + i: pos for i, pos in enumerate(positions)}
         rows = np.insert(fresh, positions, fresh[list(positions)])
         rows['output'][list(wrong), 1] = 2.
-        check_overwrite(rows, fresh, wrong)
+        check_overwrite(rows, fresh, wrong, expected_rows=count)
+        # Both histories are valid in isolation. A matching reference,
+        # replay and rejection map from the other probe must still fail.
+        try:
+            check_overwrite(rows, fresh, wrong, expected_rows=other)
+        except AssertionError as error:
+            assert error.args[0] == ('draft overwrite reference length', count, other)
+        else:
+            raise AssertionError(('accepted wrong overwrite probe', count, other))
+        faults += 1
 
         # Truncate before the last teacher row (including any draft at
         # that cursor). Even a consistent rejection map cannot excuse it.
@@ -958,10 +968,10 @@ def overwrite_test(first):
             stop = cut + len(kept)
             for actual, ref, expected in (
                     (rows[:stop], fresh, ('draft overwrite length', stop, len(fresh), len(kept))),
-                    (rows, fresh[:cut], ('draft overwrite reference length', cut)),
-                    (rows[:stop], fresh[:cut], ('draft overwrite reference length', cut))):
+                    (rows, fresh[:cut], ('draft overwrite reference length', cut, count)),
+                    (rows[:stop], fresh[:cut], ('draft overwrite reference length', cut, count))):
                 try:
-                    check_overwrite(actual, ref, kept)
+                    check_overwrite(actual, ref, kept, expected_rows=count)
                 except AssertionError as error:
                     assert error.args[0] == expected, error.args[0]
                 else:
@@ -970,7 +980,7 @@ def overwrite_test(first):
 
         def reject(expected):
             try:
-                check_overwrite(rows, fresh, wrong)
+                check_overwrite(rows, fresh, wrong, expected_rows=count)
             except AssertionError as error:
                 assert error.args[0][:len(expected)] == expected, (error.args[0], expected)
             else:
@@ -1030,7 +1040,7 @@ def overwrite_test(first):
                 reject((reason, 'capture', i+1, field, len(actual)-1))
                 actual[-1] = reference[-1] = saved
                 faults += 1
-        check_overwrite(rows, fresh, wrong)
+        check_overwrite(rows, fresh, wrong, expected_rows=count)
     print('PASS synthetic draft overwrite rows 23 390 faults', faults)
 
 
