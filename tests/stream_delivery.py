@@ -477,6 +477,11 @@ def paired_panel():
                 if policy == 'cpu':
                     row.update(verify_ns=[70, 40], decision_ns=[rotation, 5 if stream else 9])
                     if stream:
+                        # Leave 1 ns for the cold seed in the exact-boundary
+                        # samples, without changing either proposal window.
+                        for group in commits:
+                            if group[0] in (10, 22):
+                                group[1] -= 1
                         # Only groups 1→3 and 7→8 contain a live proposal.
                         row.update(draft_ns=[10, 15], verify_ns=[13, 12])
                 records.append(row)
@@ -562,8 +567,18 @@ def paired_panel():
         if row['policy'] == 'fixed':
             exact.update(draft_ns=[10, 10], verify_ns=[60, 60])
         check_pairs([*records[:index], exact, *records[index + 1:]])
-        for costs in ([89, 100], [90, 99]):
+        for side, costs in enumerate(([89, 100], [90, 99])):
             bad = dict(exact, decode_ns=costs)
+            if row['policy'] == 'cpu':
+                # The interior publications alone fit exactly, but a
+                # zero-duration seed cannot enable the next proposal.
+                try:
+                    check_pair_events(bad)
+                except AssertionError as exc:
+                    assert exc.args[0]['request'] == side
+                    assert exc.args[0]['minimum_ns'] == costs[side] + 1
+                else:
+                    raise AssertionError('accepted a CPU proposal without a timed seed')
             reject([*records[:index], bad, *records[index + 1:]])
 
         # The first answer allows 110 ns (fixed) or 20 + 10 ns (CPU).
