@@ -211,6 +211,29 @@ void sibling_pools() {
     check(launches == 0);
     device::submit_kv_read(slot, next, right, launch, done);
     check(launches == 1 && slot.drain_read(next));
+
+    // Both streams can fail on the same layer. Draining one must not
+    // release the other's read, even though the pools share an owner.
+    KvSlot peer(1);
+    const auto peer_key = peer.reset(key.identity, left);
+    check(peer.append(peer_key, 0, 1, 7, write));
+    struct PollError {};
+    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+        auto poll = [calls = 0]() mutable {
+            if (++calls == 1) throw PollError{};
+            return true;
+        };
+        device::submit_kv_read(slot, next, right, launch, poll, layer);
+        device::submit_kv_read(peer, peer_key, left, [&](device::CommittedKv view) {
+            check(view.pages.data() == left->pages().data() && view.delta == 7);
+        }, poll, layer);
+        rejects<PollError>([&] { (void)slot.drain_read(next, layer); });
+        rejects<PollError>([&] { (void)peer.drain_read(peer_key, layer); });
+        check(peer.drain_read(peer_key, layer));
+        rejects<std::logic_error>([&] { slot.reset(key.identity, left); });
+        check(slot.drain_read(next, layer));
+    }
+    check(launches == 1 + kLayers && !a.releases && !b.releases);
 }
 
 void layer_completion() {
