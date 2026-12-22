@@ -106,10 +106,13 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
     for (std::size_t i = 0; i < samples; ++i) {
         for (std::size_t lane = 0; lane < kPageTokens; ++lane) {
             const auto token = sample_start(i) + lane;
+            if (token >= view.size()) break;
             scores[token] = float((13 * i + 5 * lane) % 17);
             store(token);
         }
     }
+    // Guarantee readback of the last valid row even for a single-lane tail.
+    if (view.size() % kPageTokens) scores.back() = 17.f;
     // At the halfway queries, fewer than 2,048 sampled rows are visible.
     // Back the earliest low-scoring ties that complete those rankings.
     for (std::size_t token = 0; token < kDsaTopK; ++token)
@@ -412,6 +415,23 @@ int main() {
         }
         replay_cutoff(len, table);
         replay_sparse(view, table);
+        for (size_t lanes : {1u, 8u, 15u}) {
+            const auto capacity = resume + lanes;
+            kestrel::KvSlot short_pool(capacity);
+            const auto id = short_pool.reset(key.identity);
+            if (!short_pool.prefill(id, 0, capacity, 0, 7,
+                    [](kestrel::PrefillChunk c, uint64_t d) { return d + c.count; },
+                    [](auto, auto, auto) { return true; }))
+                fail("partial final page rejected");
+            auto tail = short_pool.read(id);
+            if (tail.size() != capacity || tail.delta() != capacity || tail.table().size() != pages)
+                fail("partial final page published the wrong length");
+            replay_sparse(tail, table);
+            try {
+                (void)tail.row(5, capacity);
+                fail("unused lane in partial final page exposed");
+            } catch (const out_of_range&) {}
+        }
         // Leave exactly one place for the last lane and its neighbour
         // across a page boundary. Either sign of zero must win by age.
         vector<float> tied(len, -1.f);
