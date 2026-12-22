@@ -774,6 +774,18 @@ def self_test():
                 f'event_ms={ms:.9g} mean_us_per_row={ms / 1.024:.9g} payload_B_per_s={size * 1024000 / ms:.9g}')
     for path in report('\n'.join(extremes)).values():
         expected = [large, large, small, small, large, small, small, large, large, large]
+        # Four pairs favor the tree and six favor warp. First and
+        # second launch durations are balanced overall but not locally.
+        if (path[wins] != {'shared_tree': 4, 'warp': 6, 'tie': 0} or
+                path[aggregate_key] != 1.5 or
+                path[order_key] != {'by_block': [1., 1., large, small, 1.],
+                                    'median': 1., 'median_absolute_deviation': 0.}):
+            raise AssertionError(path)
+        for reduction in REDUCTIONS:
+            if (path[reduction]['median_absolute_deviation_us_per_row'] != 0 or
+                    path[reduction]['median_absolute_deviation_payload_B_per_s'] != 0):
+                raise AssertionError(path[reduction])
+        json.dumps(path, allow_nan=False)
         if (path['paired_speedup_shared_tree_ms_over_warp_ms'] != expected or
                 path[diagnostic] != {'by_block': [large, small, 1., 1., large],
                                      'median': 1., 'median_absolute_deviation': 1.}):
