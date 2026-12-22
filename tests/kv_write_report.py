@@ -248,6 +248,15 @@ def self_test():
                     stats[reduction]['median_payload_B_per_s'] != rate or
                     stats[reduction]['aggregate_payload_B_per_s'] != rate):
                 raise AssertionError(stats)
+    # A tie on only one path must leave every statistic on the other
+    # path intact, even when the outlier reverses total throughput.
+    split = len(REDUCTIONS) + 2 * PAIRS
+    for left, right, expected in (
+            (tied, asymmetric, {'full': equal['full'], 'dense': skewed['dense']}),
+            (asymmetric, tied, {'full': skewed['full'], 'dense': equal['dense']})):
+        combined = report('\n'.join(left[:split] + right[split:] + [PASS]))
+        if combined != expected:
+            raise AssertionError(combined)
     if (full[diagnostic]['by_block'] != [math.sqrt(x) for x in (1, 6, 15, 28, 45)] or
             dense[diagnostic]['median'] != .25):
         raise AssertionError(result)
