@@ -76,8 +76,9 @@ def worker():
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
-            'calls', 'calls-reset', 'duplicate-ack', 'followup', 'split-name', 'wrong-name', 'bad-json'):
-        followup = case in ('followup', 'followup-disconnect')
+            'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit',
+            'split-name', 'wrong-name', 'bad-json'):
+        followup = case in ('followup', 'followup-disconnect', 'followup-reset-exit')
         split = case in ('split-name', 'split-disconnect')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
@@ -114,6 +115,9 @@ def worker():
                 raise ValueError('wrong tool action')
         print('fixture ' + case, file=sys.stderr)
         ack = 'cancelled' if len(tokens) < limit else 'done'
+        if case == 'followup-reset-exit':
+            print('done', flush=True)
+            raise SystemExit(7)
         if case == 'calls-reset':
             ack = 'done' if ack == 'cancelled' else 'cancelled'
         elif case == 'duplicate-ack':
@@ -541,6 +545,14 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     if half != prefix or retry != data:
         raise AssertionError((half, retry))
     print('PASS isolated reverse-result follow-up half-close and exact text-only retry')
+    for stream in (False, True):
+        body = json.dumps(dict(json.loads(followup_body), stream=stream)).encode()
+        result, data = exchange('followup-reset-exit', 20, stream, body)
+        failure = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
+        if (result.returncode != 1 or b'fixture followup-reset-exit' not in result.stderr or
+                not result.stderr.rstrip().endswith(failure) or data != (prefix if stream else b'')):
+            raise AssertionError((stream, data, result.stderr))
+    print('PASS failed reverse-result follow-up reset withholds JSON and SSE completion after first text (2)')
     # [TOOL_CALLS], four name bytes, [ARGS], nine ASCII bytes, two
     # incomplete UTF-8 bytes. Only role, call ID and ASCII may be visible.
     body = json.dumps(dict(json.loads(followup_body), max_tokens=32)).encode()
