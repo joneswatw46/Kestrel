@@ -227,7 +227,70 @@ def worker():
         raise SystemExit(7)
 
 
+def check_selected_codec(codec, root):
+    env = os.environ.copy()
+    for key in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS',
+                'KESTREL_FP8_INDEX_CHECK', 'KESTREL_FP8_INDEX_RANK',
+                'KESTREL_FP8_SELECTED'):
+        env[key] = '1'
+    env.pop('KESTREL_FP8_PROJECTION_TRACE', None)
+
+    cases = ((32768, False, False), (32769, True, False), (32768, True, True))
+    for limit, opted_in, should_succeed in cases:
+        body = {
+            'model': 'Nano',
+            'messages': [{'role': 'user', 'content': ' a' * (limit - 16)}],
+            'stream': False,
+            'max_tokens': 1,
+        }
+        command = [codec, '--resident-step', root]
+        if opted_in:
+            command.append('--selected-32k')
+        result = subprocess.run(
+            command,
+            input=json.dumps(body).encode() + b'\n1097\ndone\n',
+            capture_output=True,
+            timeout=20,
+            env=env,
+        )
+
+        if not should_succeed:
+            if result.returncode == 0 or result.stdout != b'':
+                raise ValueError(f'{limit} opt-in={opted_in}: expected rejection')
+            continue
+
+        if result.returncode != 0:
+            raise ValueError('expected successful selected-codec run')
+        chunks = result.stdout.split(b'\nresponse\n')
+        if len(chunks) != 2:
+            raise ValueError('stdout response separator mismatch')
+        parts = chunks[0].split(b' ')
+        if not parts or parts[0] != b'1':
+            raise ValueError("stdout count field is not exactly b'1'")
+        ids = parts[1:]
+        if len(ids) != limit - 1:
+            raise ValueError('prompt ID count mismatch')
+        if any(not token.isdigit() for token in ids):
+            raise ValueError('prompt ID is not decimal')
+        if ids[-1] != b'4':
+            raise ValueError('final prompt ID is not b\'4\'')
+        repeated = ids[14:-1]
+        if len(repeated) != limit - 16 or any(token != b'1263' for token in repeated):
+            raise ValueError('prompt position repetition mismatch')
+        try:
+            response = json.loads(chunks[1])
+        except ValueError as exc:
+            raise ValueError('invalid response JSON') from exc
+        choices = response.get('choices') if isinstance(response, dict) else None
+        if (not isinstance(choices, list) or not choices or
+                not isinstance(choices[0], dict) or
+                choices[0].get('finish_reason') != 'length'):
+            raise ValueError('choices[0].finish_reason mismatch')
+    return True
+
+
 def replay(codec, root):
+    check_selected_codec(codec, root)
     spec = json.loads((Path(root) / 'tekken.json').read_bytes())
     controls = {item['rank']: item['token_str'] for item in spec['special_tokens']}
     if [controls[i] for i in (5, 6, 7, 8, 9, 19, 32, 33)] != [
