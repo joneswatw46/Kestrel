@@ -9,6 +9,36 @@ void check(bool ok) {
     if (!ok) throw std::runtime_error("chat endpoint contract");
 }
 
+void launch_prompt() {
+    using namespace kestrel;
+    std::istringstream replies("11\n2\ncancelled\n21\n22\ndone\n");
+    std::ostringstream commands;
+    commands << std::hex; // The launcher protocol is always decimal.
+    ResidentChatStep worker(replies, commands);
+    const std::vector<int> prompt{1, 3, 1097, 1419, 4};
+    auto invoke = [&](const std::vector<int>& ids, std::size_t count) {
+        worker.slot.start([](std::string_view s) { return s.size(); }, "id", "Nano", 1, true);
+        auto limited = worker.generate_prompt(ids, count, [&](unsigned id) {
+            if (id == 2) return true;
+            worker.slot.text(std::to_string(id));
+            return false;
+        });
+        worker.slot.finish(limited);
+        return limited;
+    };
+    for (auto ids : std::vector<std::vector<int>>{{}, {1, -1}, {1, 262144},
+                                                  std::vector<int>(kDsaTopK - 2, 1)}) {
+        try { invoke(ids, 3); throw std::runtime_error("bad prompt accepted"); }
+        catch (const std::invalid_argument&) { worker.slot.cancel(); }
+        check(commands.str().empty() && worker.slot.ready() && replies.peek() == '1');
+    }
+    check(!invoke(prompt, 3));
+    check(commands.str() == "3 1 3 1097 1419 4\nnext\ncancel\n" && worker.slot.ready());
+    check(invoke({0, 262143}, 2));
+    check(commands.str() == "3 1 3 1097 1419 4\nnext\ncancel\n2 0 262143\nnext\n");
+    check(worker.slot.ready() && replies.peek() == std::char_traits<char>::eof());
+}
+
 void fixed_worker_limits() {
     using namespace kestrel;
     // Refuse to produce a reply before its command arrives. A premature
@@ -123,6 +153,7 @@ void resident_replay(std::string replies, unsigned disconnect, bool confirmed,
 
 int main() {
     using namespace kestrel;
+    launch_prompt();
     fixed_worker_limits();
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");

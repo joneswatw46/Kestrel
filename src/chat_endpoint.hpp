@@ -2,11 +2,13 @@
 
 #include "chat_delivery.hpp"
 #include "chat_request.hpp"
+#include "dsa_select.hpp"
 #include "kv_page.hpp"
 
 #include <charconv>
 #include <istream>
 #include <ostream>
+#include <span>
 
 namespace kestrel {
 
@@ -55,6 +57,36 @@ public:
             throw std::invalid_argument("request exceeds resident step count");
     }
 
+    // Only the launcher accepts a count and prompt line. An already
+    // running --resident-step process accepts next/cancel exclusively.
+    void check_prompt(std::span<const int> ids, std::size_t limit) const {
+        check_limit(limit);
+        const auto count = worker_count_ ? worker_count_ : limit;
+        if (!limit || ids.empty() || count > kDsaTopK || ids.size() > kDsaTopK - count)
+            throw std::invalid_argument("invalid short resident prompt length");
+        for (int id : ids)
+            if (id < 0 || id >= 262144) throw std::invalid_argument("invalid Nano prompt ID");
+    }
+
+    template<class Emit>
+    bool generate_prompt(std::span<const int> ids, std::size_t limit, Emit emit) {
+        if (!slot.active() || phase_ != Phase::idle)
+            throw std::logic_error("invalid resident submission");
+        check_prompt(ids, limit);
+        std::string command = std::to_string(worker_count_ ? worker_count_ : limit);
+        for (int id : ids) {
+            command += ' ';
+            command += std::to_string(id);
+        }
+        command += '\n';
+        // A short write or failed flush leaves the launch state unknown.
+        // Do not send a cancellation command into a partial prompt.
+        phase_ = Phase::reading;
+        if (!actions_.write(command.data(), command.size()).flush())
+            throw std::runtime_error("resident prompt submission failed");
+        return read_tokens(limit, emit);
+    }
+
     // emit returns true on a semantic stop (e.g. EOS). A final ID never
     // accepts an action, even if delivery fails while writing that ID.
     template<class Emit>
@@ -62,6 +94,12 @@ public:
         if (!slot.active() || phase_ != Phase::idle || !limit)
             throw std::logic_error("invalid resident generation");
         check_limit(limit);
+        return read_tokens(limit, emit);
+    }
+
+private:
+    template<class Emit>
+    bool read_tokens(std::size_t limit, Emit& emit) {
         const auto count = worker_count_ ? worker_count_ : limit;
         for (std::size_t i = 0; ; ++i) {
             phase_ = Phase::reading;
