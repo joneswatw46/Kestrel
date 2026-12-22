@@ -649,6 +649,7 @@ void replay_reset_boundary() {
         !slot.append(key, prompt, 1, capacity, write) ||
         slot.read(key).select(scores, prompt).front() != prompt)
         throw std::runtime_error("old decode winner missing");
+    const auto previous = key;
     key = slot.reset(key.identity);
     old = false;
     interrupt = true;
@@ -681,9 +682,29 @@ void replay_reset_boundary() {
     };
     verify(kDsaTopK);
     interrupt = false;
+    // A delayed retry from the old sequence has the same identity,
+    // starting position and capacity as the live request. It must not
+    // touch the shared page, even after the new prompt has committed.
+    auto reject_old = [&](std::size_t count) {
+        const auto saved = page;
+        try {
+            (void)slot.append(previous, count, 1, count + 1, write);
+            throw std::runtime_error("delayed append survived reset");
+        } catch (const std::invalid_argument&) {}
+        if (page != saved) throw std::runtime_error("stale append rewrote reset page");
+        verify(count);
+    };
+    reject_old(kDsaTopK);
     if (!slot.prefill(key, kDsaTopK, 1, 1, 1, finish, write))
         throw std::runtime_error("reset prefill retry rejected");
     verify(prompt);
+    reject_old(prompt);
+    interrupt = true;
+    if (slot.append(key, prompt, 1, capacity, write))
+        throw std::runtime_error("cancelled decode survived reset");
+    verify(prompt);
+    reject_old(prompt);
+    interrupt = false;
     if (!slot.append(key, prompt, 1, capacity, write))
         throw std::runtime_error("reset decode rejected");
     verify(capacity);
