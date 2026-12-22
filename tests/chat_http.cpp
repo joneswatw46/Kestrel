@@ -871,9 +871,20 @@ void pinned_tools(const bench::ChatCodec& codec) {
         prefix += partial.tool("000000001", "read");
         for (auto piece : {"{\"", "path", "\":", " \"", "a", "\"}"})
             prefix += partial.arguments(0, piece);
+        // A syntactically complete second object can still be ambiguous.
+        // Send an escaped alias byte by byte so only the assembled object
+        // reveals the duplicate. Neither call may be confirmed on EOS.
+        std::vector<int> duplicate(calls.begin(), calls.begin() + 12);
+        auto duplicate_prefix = prefix + partial.tool("000000002", "read");
+        for (char c : std::string_view(R"({"a":0,"\u0061":1})")) {
+            duplicate.push_back(1000 + c);
+            duplicate_prefix += partial.arguments(1, std::string_view(&c, 1));
+        }
+        duplicate.push_back(2);
         for (bool last : {false, true}) {
             reject_second(incomplete, last ? incomplete.size() : calls.size(),
                           "expected a tool argument object", expected_calls(false, false, 2));
+            reject_second(duplicate, duplicate.size() + !last, "duplicate chat field", duplicate_prefix);
             for (bool confirmed : {false, true})
                 reject_second(unknown, last ? unknown.size() : calls.size(),
                               "undeclared generated tool", prefix, confirmed);
