@@ -8,7 +8,8 @@ import subprocess
 import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
-                           group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs)
+                           group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs,
+                           replay_performance)
 from draft_policy import check_sample, recorded_rows
 from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, capture_policy, check_interrupted,
                              check_reset_pair, check_retry_scores, check_switched, decode_costs)
@@ -184,6 +185,69 @@ def matched_costs(records):
             assert answer['other_decode_delta_ns'] + row['verify_ns'][i] == answer['residual_ns']
 
 
+def matched_performance(records):
+    # Make every off cell distinct. Fixed is slower and CPU is faster in each.
+    rows = []
+    for i, row in enumerate(records):
+        cell = 2 * row['rotation'] + row['stream']
+        shift = {'off': cell, 'fixed': 9, 'cpu': 1}[row['policy']]
+        events = [[stamp + shift, size, count] for stamp, size, count in row['events']]
+        events[3][0] += shift
+        rows.append(dict(row, pid=101 + i, ppid=100, events=events, elapsed_ns=280 + shift))
+
+    def panel(samples):
+        return ''.join('PAIR ' + json.dumps(row) + '\n' for row in samples)
+
+    def footer(samples):
+        return 'PAIR_SUMMARY ' + json.dumps(check_pairs(samples)) + '\n'
+
+    saved = footer(rows)
+    results = replay_performance(io.StringIO(panel(rows) + saved))
+    assert len(results) == 12
+    for result in results:
+        cell = 2 * result['rotation'] + result['stream']
+        shift = {'fixed': 9, 'cpu': 1}[result['policy']]
+        base = rows[result['off_pid'] - 101]
+        assert base['policy'] == 'off'
+        assert all(base[k] == result[k] for k in ('stream', 'rotation'))
+        assert result['off']['tok_s'] == 24e9 / (280 + cell)
+        assert result['candidate']['tok_s'] == 24e9 / (280 + shift)
+        assert result['delta']['tok_s'] == 24e9 / (280 + shift) - 24e9 / (280 + cell)
+        assert result['speedup'] == (280 + cell) / (280 + shift)
+        for field in ('elapsed_ns', 'first_ns', 'ordinary_ns', 'line_ns', 'reset_first_ns'):
+            assert result['delta'][field] == shift - cell
+        assert result['delta']['reset_line_ns'] == 0
+
+    # One unresolved reset in either run invalidates only that observed gap.
+    for index in (0, 3):
+        events = [[190, len(ANSWER) + 3, 13], [250, len(ANSWER) - 3, 11]]
+        mixed = rows.copy()
+        mixed[index] = dict(rows[index], events=events)
+        comparisons = replay_performance(io.StringIO(panel(mixed) + footer(mixed)))
+        for result in comparisons:
+            affected = 101 + index in (result['pid'], result['off_pid'])
+            assert (result['delta']['reset_first_ns'] is None) == affected
+            assert result['delta']['reset_ordinary_ns'] is not None
+
+    def reject(text):
+        try:
+            replay_performance(io.StringIO(text))
+        except (AssertionError, ValueError):
+            return
+        raise AssertionError('accepted an incomplete or mixed experiment')
+
+    reject(panel(rows[:-1]) + saved)
+    reject(panel(rows) + saved.replace('"elapsed_ns": 284', '"elapsed_ns": 283', 1))
+    for key, values in [('ppid', (None, 0, 99, 100.0)), ('pid', (None, -1, True, 100, 101))]:
+        for value in values:
+            bad = rows[-1].copy()
+            if value is None:
+                del bad[key]
+            else:
+                bad[key] = value
+            reject(panel([*rows[:-1], bad]) + saved)
+
+
 def paired_panel():
     # A single read can contain both answers, with no observable reset gap.
     records = []
@@ -232,6 +296,7 @@ def paired_panel():
         events = [[95, 4, 1], [110, 4, 1], [150, size - 8, 10],
                   [191, 3, 1], [200 + delay, 5, 1], [250, size - 8, 10]]
         separate.append(dict(row, events=events, elapsed_ns=280 + delay))
+    matched_performance(separate)
     for sample in check_pairs(separate):
         assert (sample['first_ns'], sample['ordinary_ns'], sample['line_ns']) == (95, 110, 150)
         assert (sample['reset_first_ns'], sample['reset_ordinary_ns'],
