@@ -275,6 +275,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         # A typed SSE introduction can arrive separately from the name.
         if not tool_bindings.declared.issubset(tool_bindings.names):
             raise ValueError('missing tool name')
+        # As in a complete message, an ID-only call cannot accompany
+        # another call with a function. Deltas may supply it up to finish.
+        if tool_bindings.arguments and tool_bindings.arguments.keys() != id_by_index.keys():
+            raise ValueError('missing tool function')
         # Match ChatResponse::finish and the next request's parser.
         # Only complete calls need a JSON object, not length truncations.
         for parts in tool_bindings.arguments.values():

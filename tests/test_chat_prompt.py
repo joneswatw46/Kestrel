@@ -925,6 +925,23 @@ def replay():
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
     print('PASS reject missing or conflicting tool metadata (6), preserve late and repeated names (2)')
+    # One fully assembled function cannot stand in for an ID-only peer.
+    # Until finish, either call may still receive its function.
+    functions = [argument_frame(i, '{}').replace('"arguments":', '"name": "read", "arguments":')
+                 for i in (0, 1)]
+    for token, body in (('stream:', b'{"stream":true}'), ('json:', b'{}')):
+        for i in (0, 1):
+            incomplete = first + second + functions[i]
+            result, data = launch(False, '2 0\n', token + incomplete + end + done, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((i, result, data))
+            for good in (incomplete + functions[1 - i] + end + done,
+                         incomplete + end.replace('"tool_calls"', '"length"') + done):
+                result, data = launch(False, '2 0\n', token + good, body=body)
+                if result.returncode or data or result.stdout != good.encode():
+                    raise AssertionError((good, result, data))
+    print('PASS reject missing interleaved functions (4), preserve late functions and length (8)')
     # Tool history rejects delta indices and unknown fields. A message
     # cannot replace an SSE delta, nor can text resume after tool output.
     for token, body, prompt, invalid, good in (
