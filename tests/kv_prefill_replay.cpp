@@ -335,7 +335,38 @@ int main() {
         check(std::equal(tail.begin(), tail.end(), cancelled.begin()));
         check(slot.drain_read(key, kLayers - 1) == (attempt == 1));
     }
+    // A late encoder failure is different from cancellation after eight
+    // successful writes. The failed layer must retain its previous bytes.
+    auto staged_page = cancelled;
+    for (std::size_t plane = 0; plane < 3; ++plane) {
+        const auto poison = prompt + 512 + plane;
+        std::size_t attempts = 0;
+        try {
+            (void)slot.append(key, prompt, 1, capacity,
+                [&](std::size_t layer, std::size_t token, Placement p) {
+                    check(layer == attempts++ && token == prompt && p.page == 128);
+                    auto row = fixture(layer, poison);
+                    if (layer == kLayers - 1) {
+                        auto& last = plane == 0 ? row.k.back() :
+                                     plane == 1 ? row.v.back() : row.dsa.back();
+                        last = std::numeric_limits<float>::infinity();
+                    }
+                    store_row(tail, p.page, layer, token, capacity, row);
+                    return true;
+                });
+            check(false);
+        } catch (const std::invalid_argument&) {}
+        for (std::size_t layer = 0; layer < kLayers - 1; ++layer)
+            store_row(staged_page, 128, layer, prompt, capacity, fixture(layer, poison));
+        check(attempts == kLayers && std::equal(tail.begin(), tail.end(), staged_page.begin()));
+        auto prefix = slot.read(key);
+        check(prefix.size() == prompt && prefix.delta() == prompt);
+        check(prefix.select(scores, prompt - 1) == uninterrupted.select(reference, prompt - 1));
+    }
     check(decode(false));
+    for (std::size_t layer = 0; layer < kLayers; ++layer)
+        store_row(staged_page, 128, layer, prompt, capacity, fixture(layer, prompt));
+    check(std::equal(tail.begin(), tail.end(), staged_page.begin()));
     scores.back() = load_row(tail, 128, 0, prompt, capacity).dsa[prompt % 128];
     check(scores.back() == fixture(0, prompt).dsa[prompt % 128]);
     auto view = slot.read(key);
