@@ -809,6 +809,22 @@ def replay():
             if result.returncode or data or result.stdout != good.encode():
                 raise AssertionError((good, result, data))
     print('PASS reject conflicting IDs and indices across calls (16), preserve distinct IDs on retry (6)')
+    # A completed pair cannot be replayed by ID if just one call has
+    # one. Defer this check until the finish event, after all fragments.
+    for token, body in (('stream:', b'{"stream":true}'), ('json:', b'{}')):
+        for bad in (first + tools + arguments + end + done,
+                    tools + second + arguments + end + usage + done,
+                    together.replace(',"id":"b"', '')):
+            result, data = launch(False, '2 0\n', token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        for good in (first + tools + arguments + second + end + done,
+                     first + tools + end.replace('"tool_calls"', '"length"') + done):
+            result, data = launch(False, '2 0\n', token + good, body=body)
+            if result.returncode or data or result.stdout != good.encode():
+                raise AssertionError((good, result, data))
+    print('PASS reject partial tool ID bindings (6), preserve late IDs and length truncation (4)')
     # A leading keepalive or metadata field must not disable SSE validation
     # when the request omitted stream.
     for prefix in (': keepalive\n\n', 'event: message\n', 'id: 1\n', 'retry: 30\n',
