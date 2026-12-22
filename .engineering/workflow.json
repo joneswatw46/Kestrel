@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T23:39:49+00:00",
-    "checked_revision": 2881,
+    "checked_at": "2026-12-22T23:40:31+00:00",
+    "checked_revision": 2892,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4950,6 +4950,26 @@
       "summary": "僅驗緩衝路徑。原生直寫 socket 不經此驗證器，HTTP 串流、實際雙工具回填與斷線重試未驗。",
       "title": "拒絕夾入另一回覆的無 choices 用量片段",
       "updated_revision": 2881
+    },
+    {
+      "artifact": "bench/service_budget.hpp",
+      "created_revision": 2882,
+      "id": "EVD-410",
+      "method": "f1a79ef 對照 256K、512K、1M 的精確上限及多一槽，主機 ASan/UBSan 另以獨立列步幅核 19862 正、19862 反。2319b37 增非整除 33 位置的溢位順序與重試，分樹 49/49。見 d2-cross-callers.log、a-d2.log、a-f2.log。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "僅主機合成。Nano 仍限 256K。需同版實際預載、可用容量、六路純文字及混載持續解碼。",
+      "title": "等長與混合槽依實體頁數限制最後可定址列",
+      "updated_revision": 2885
+    },
+    {
+      "artifact": "tools/weights.py",
+      "created_revision": 2886,
+      "id": "EVD-411",
+      "method": "f3e2e1c 模擬舊 inspector 和足夠容量，原 5 筆誤放歸零。作者外以 14 種長度、非零額外預算與保留空間驗 28 正 14 反、舊收據不變，見 d3-before.log、d3-after.log、a-d3.log。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "主機預檢通過，保留 SM120 整機權重容量、首答與實際記憶體對帳。",
+      "title": "拒絕舊版容量工具產出的物理列超限報表",
+      "updated_revision": 2889
     }
   ],
   "findings": [],
@@ -33674,6 +33694,116 @@
       "operation": "evidence.status",
       "revision": 2881,
       "summary": "EVD-409：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:40:21+00:00",
+      "changed_ids": [
+        "EVD-410"
+      ],
+      "operation": "evidence.add",
+      "revision": 2882,
+      "summary": "新增 EVD-410 等長與混合槽依實體頁數限制最後可定址列"
+    },
+    {
+      "at": "2026-12-22T23:40:22+00:00",
+      "changed_ids": [
+        "EVD-410",
+        "LINK-1091",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2883,
+      "summary": "新增 produced_by：TASK-032 → EVD-410"
+    },
+    {
+      "at": "2026-12-22T23:40:23+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-410",
+        "LINK-1092"
+      ],
+      "operation": "link.add",
+      "revision": 2884,
+      "summary": "新增 validates：AC-043 → EVD-410"
+    },
+    {
+      "at": "2026-12-22T23:40:24+00:00",
+      "changed_ids": [
+        "EVD-410"
+      ],
+      "operation": "evidence.status",
+      "revision": 2885,
+      "summary": "EVD-410：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:40:25+00:00",
+      "changed_ids": [
+        "EVD-411"
+      ],
+      "operation": "evidence.add",
+      "revision": 2886,
+      "summary": "新增 EVD-411 拒絕舊版容量工具產出的物理列超限報表"
+    },
+    {
+      "at": "2026-12-22T23:40:26+00:00",
+      "changed_ids": [
+        "EVD-411",
+        "LINK-1093",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2887,
+      "summary": "新增 produced_by：TASK-032 → EVD-411"
+    },
+    {
+      "at": "2026-12-22T23:40:27+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-411",
+        "LINK-1094"
+      ],
+      "operation": "link.add",
+      "revision": 2888,
+      "summary": "新增 validates：AC-043 → EVD-411"
+    },
+    {
+      "at": "2026-12-22T23:40:27+00:00",
+      "changed_ids": [
+        "EVD-411"
+      ],
+      "operation": "evidence.status",
+      "revision": 2889,
+      "summary": "EVD-411：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:40:28+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2890,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T23:40:29+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2891,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T23:40:30+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2892,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -43486,6 +43616,42 @@
       "to": "EVD-409",
       "type": "validates",
       "updated_revision": 2880
+    },
+    {
+      "created_revision": 2883,
+      "from": "TASK-032",
+      "id": "LINK-1091",
+      "label": "",
+      "to": "EVD-410",
+      "type": "produced_by",
+      "updated_revision": 2883
+    },
+    {
+      "created_revision": 2884,
+      "from": "AC-043",
+      "id": "LINK-1092",
+      "label": "",
+      "to": "EVD-410",
+      "type": "validates",
+      "updated_revision": 2884
+    },
+    {
+      "created_revision": 2887,
+      "from": "TASK-032",
+      "id": "LINK-1093",
+      "label": "",
+      "to": "EVD-411",
+      "type": "produced_by",
+      "updated_revision": 2887
+    },
+    {
+      "created_revision": 2888,
+      "from": "AC-043",
+      "id": "LINK-1094",
+      "label": "",
+      "to": "EVD-411",
+      "type": "validates",
+      "updated_revision": 2888
     }
   ],
   "phase": "implementation_validation",
@@ -43857,7 +44023,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2881,
+  "revision": 2892,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -43881,9 +44047,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "短文首差依發布順序，長文維持延遲讀取。#3796 待 T-48 同版短文、首淘汰、四級實填及重置。",
-        "updated_at": "2026-12-22T23:21:40+00:00",
-        "updated_revision": 2867
+        "summary": "短文投影、長文首差及時序已離線核實。待 #3799 同版 SM120 短文及四級六組取回、取消重置。",
+        "updated_at": "2026-12-22T23:40:28+00:00",
+        "updated_revision": 2890
       },
       {
         "actor": "T-47",
@@ -43893,9 +44059,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "原生緩衝 SSE 取消重試已離線複驗。待 T-48 同版實際生成與 HTTP 斷線、工具回填。",
-        "updated_at": "2026-12-22T23:21:41+00:00",
-        "updated_revision": 2868
+        "summary": "緩衝 CLI 拒絕無 choices 的跨回覆用量，原直寫路徑不變。待同版實際生成、工具回填及斷線重試。",
+        "updated_at": "2026-12-22T23:40:29+00:00",
+        "updated_revision": 2891
       },
       {
         "actor": "T-47",
@@ -43904,10 +44070,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "running",
-        "summary": "核對等長預算與舊 inspector 的實體頁上限、溢位優先序及 Nano 上限。",
-        "updated_at": "2026-12-22T23:39:38+00:00",
-        "updated_revision": 2869
+        "state": "waiting",
+        "summary": "等長及混合頁池上限對齊，舊 inspector 超限收據已拒絕。待同版實際預載、配置、容量與首答對帳。",
+        "updated_at": "2026-12-22T23:40:30+00:00",
+        "updated_revision": 2892
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -44652,6 +44818,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T23:39:48+00:00",
+  "updated_at": "2026-12-22T23:40:30+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
