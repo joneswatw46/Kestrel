@@ -2,6 +2,8 @@
 
 python3 -B bench/chat_resident.py KESTREL_CHAT_ENCODE_TEST KESTREL_PREFIX CHECKPOINT
 """
+import os
+import select
 import subprocess
 import sys
 
@@ -45,6 +47,21 @@ def launch_fields(line, source, error):
     return count, ['--stdin-image', length], body
 
 
+def submit_image(worker, image):
+    # No reply is legal before the complete image. If the worker writes
+    # first, a blocking write can leave both ends waiting on full pipes.
+    ready = select.poll()
+    ready.register(worker.stdout, select.POLLIN)
+    ready.register(worker.stdin, select.POLLOUT)
+    pending = memoryview(image)
+    while pending:
+        if any(fd == worker.stdout.fileno() for fd, _ in ready.poll()):
+            raise ValueError('premature resident image reply')
+        # A ready pipe accepts at least PIPE_BUF bytes without blocking.
+        sent = os.write(worker.stdin.fileno(), pending[:select.PIPE_BUF])
+        pending = pending[sent:]
+
+
 def serve_http(codec, prefix, checkpoint, fd):
     """Serve one connected socket. The caller owns the socket and deadlines."""
     with subprocess.Popen([codec, '--resident-http', checkpoint, str(fd)], pass_fds=(fd,),
@@ -59,8 +76,7 @@ def serve_http(codec, prefix, checkpoint, fd):
         args = [prefix, '--resident-step', count, checkpoint, *fields]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
             if image:
-                worker.stdin.write(image)
-                worker.stdin.flush()
+                submit_image(worker, image)
             ack = b'done\n'
             for step in range(int(count)):
                 token = worker.stdout.readline(len(b'262143\n'))
