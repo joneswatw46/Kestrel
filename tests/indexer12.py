@@ -297,6 +297,8 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
             continue
         require(output.shape == values.shape and output.dtype == np.float32
                 and output.flags.writeable, f'{label} layout')
+        require(not any(np.shares_memory(output, src) for src in (rows, q, weights)),
+                'diagnostic output overlaps ranking input')
         # Each format must have distinct cells, including across the two rows.
         require((len(rows) == 1 or abs(output.strides[1]) >= output.itemsize)
                 and not np.shares_memory(output[0], output[1]),
@@ -1538,6 +1540,19 @@ def test_last_tile_failure():
     # capture on the second write. Reject before projecting any blocks.
     def unexpected_projection(block):
         raise AssertionError('projected into overlapping outputs')
+
+    # The capture may be read-only while another view of the same storage
+    # is writable. Publishing either diagnostic must preserve all inputs.
+    sources = (np.ones((2, 128), '<f4'), np.eye(4, 128, dtype='<f4'), np.ones(4, '<f4'))
+    for src, name in product(sources, ('key_scales', 'head_scores')):
+        output = src.ravel()[:4].reshape(2, 2)[:, ::-1]
+        saved = src.tobytes()
+        src.flags.writeable = False
+        with np.testing.assert_raises_regex(ValueError, 'diagnostic output overlaps ranking input'):
+            rank_prefix(sources[1], sources[2], sources[0], unexpected_projection, **{name: output})
+        require(src.tobytes() == saved, 'overwrote ranking input')
+        src.flags.writeable = True
+    print('PASS synthetic input_overlap rejected=6')
 
     shared = np.full((2, 2*len(keys)-1), -0., dtype='<f4')
     scales = shared[:, :len(keys)]
