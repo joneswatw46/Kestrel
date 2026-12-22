@@ -22,14 +22,22 @@ def project(x, tensor):
 
 
 def verify_slot(rows, slot, layer, tensor):
-    require(np.isfinite(rows).all(), f'nonfinite capture slot={slot}')
-    expected = project(rows[:, :3072].astype(np.float64), tensor)
-    actual = rows[:, 3072:].view('<u4')
-    bits = expected.view('<u4')
-    if not np.array_equal(actual, bits):
-        row, word = np.argwhere(actual != bits)[0]
-        raise ValueError(f'projection mismatch slot={slot} layer={layer} row={row} word={word} '
-                         f'device={actual[row, word]:08x} host={bits[row, word]:08x}')
+    # A bad reader invalidates its own projection, not earlier rows. The
+    # reference is finite, so output NaNs and infinities are bit mismatches.
+    require(len(rows) > 0, f'empty capture slot={slot} layer={layer}')
+    invalid = np.argwhere(~np.isfinite(rows[:, :3072]))
+    end = invalid[0, 0] if len(invalid) else len(rows)
+    if end:
+        expected = project(rows[:end, :3072].astype(np.float64), tensor)
+        actual = rows[:end, 3072:].view('<u4')
+        bits = expected.view('<u4')
+        if not np.array_equal(actual, bits):
+            row, word = np.argwhere(actual != bits)[0]
+            raise ValueError(f'projection mismatch slot={slot} layer={layer} row={row} word={word} '
+                             f'device={actual[row, word]:08x} host={bits[row, word]:08x}')
+    if len(invalid):
+        row, word = invalid[0]
+        raise ValueError(f'nonfinite capture slot={slot} layer={layer} row={row} reader={word}')
 
 
 def verify_projections(root, raw, count):
@@ -80,17 +88,30 @@ def self_test():
             return np.ones(shape, dtype=np.float32)
         return np.eye(*shape)
 
-    verify_slot(x, 7, 64, tensor)
-    for word in (0, 127, 128, 639, 640, 643):
-        wrong = x.copy()
-        wrong.view('<u4')[1, 3072 + word] ^= 1
+    def reject(wrong, prefix):
         try:
             verify_slot(wrong, 7, 64, tensor)
         except ValueError as error:
-            require(str(error).startswith(f'projection mismatch slot=7 layer=64 row=1 word={word} '),
-                    str(error))
+            require(str(error).startswith(prefix), str(error))
         else:
-            raise AssertionError('missed projection bit change')
+            raise AssertionError(f'missed {prefix}')
+
+    verify_slot(x, 7, 64, tensor)
+    reject(x[:0], 'empty capture slot=7 layer=64')
+    for row, column in ((0, 3715), (1, 0), (1, 3072)):
+        wrong = x.copy()
+        wrong.view('<u4')[0, 3072 + 127] ^= 1
+        wrong[row, column] = np.nan
+        reject(wrong, 'projection mismatch slot=7 layer=64 row=0 word=127 ')
+    wrong = x.copy()
+    wrong[1, 3072] = np.inf
+    reject(wrong, 'projection mismatch slot=7 layer=64 row=1 word=0 ')
+    wrong[1, 3071] = -np.inf
+    reject(wrong, 'nonfinite capture slot=7 layer=64 row=1 reader=3071')
+    for word in (0, 127, 128, 639, 640, 643):
+        wrong = x.copy()
+        wrong.view('<u4')[1, 3072 + word] ^= 1
+        reject(wrong, f'projection mismatch slot=7 layer=64 row=1 word={word} ')
     print('PASS synthetic projections K/Q/mix first and last words')
 
 
