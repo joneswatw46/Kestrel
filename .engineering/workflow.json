@@ -538,8 +538,8 @@
         "message": "最新 Evidence 為 unknown"
       }
     ],
-    "checked_at": "2026-12-22T09:18:22+00:00",
-    "checked_revision": 1992,
+    "checked_at": "2026-12-22T09:24:30+00:00",
+    "checked_revision": 2002,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3317,6 +3317,26 @@
       "summary": "只有上卡歷史資料。尚未取得相同條件下兩套引擎從啟動到完整服務就緒的冷暖配對，仍待新工具實機驗收。",
       "title": "原生上卡九筆歷史量測的配方稽核",
       "updated_revision": 1992
+    },
+    {
+      "artifact": "docs/validation-plan.md",
+      "created_revision": 1993,
+      "id": "EVD-257",
+      "method": "管理員 #3508。5d2b77cf1666f5269b926fd455d999795e0ecdbc 於 17:20:11 至 17:21:08，七檔 Nano 8b1fcd46，kestrel-prefix --logits 輸入 1 36 3745，開關 logits 相同。X/K/Q/S 36864/1536/6192/1176 B，K/Q/S bit_changes=0，兩個 scale_first 皆 null，建置與測試退出 0。主機補驗 513 列末欄翻轉及 4351 組尺度邊界。3fc0ac1 兩次 Delta 失敗後復原。",
+      "status": "unknown",
+      "summary": "本批短例通過。仍須實際頁編碼與尺度回讀、裝置分數及排名、長文首中尾、排空與容量對帳，未通過完整 AC-035。",
+      "title": "T48-3501A 三列原生 X、K、Q、S 與同版 logits",
+      "updated_revision": 1996
+    },
+    {
+      "artifact": "tests/chat_delivery.cpp",
+      "created_revision": 1998,
+      "id": "EVD-258",
+      "method": "f8619fc → f29355d 由 local/qwen38 產生。雜湊一致，O2、ASan/UBSan 均通過。17:20 C 44 例、H 雙版共 24 對 48 回覆含 JSON/SSE 與反序追問回填通過。",
+      "status": "unknown",
+      "summary": "本機驗證通過。#3511 保留 T48-3501H 觀測程式首錯，管理員以同版 T48-3501J 接續。仍待完整實機、圖文與負載證據。",
+      "title": "取消後改工具名重用、固定詞表回填與傳輸對照",
+      "updated_revision": 2001
     }
   ],
   "findings": [],
@@ -23123,6 +23143,106 @@
       "operation": "evidence.status",
       "revision": 1992,
       "summary": "EVD-256：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T09:22:08+00:00",
+      "changed_ids": [
+        "EVD-257"
+      ],
+      "operation": "evidence.add",
+      "revision": 1993,
+      "summary": "新增 EVD-257 T48-3501A 三列原生 X、K、Q、S 與同版 logits"
+    },
+    {
+      "at": "2026-12-22T09:22:08+00:00",
+      "changed_ids": [
+        "EVD-257",
+        "LINK-716",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1994,
+      "summary": "新增 produced_by：TASK-027 → EVD-257"
+    },
+    {
+      "at": "2026-12-22T09:22:09+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-257",
+        "LINK-717"
+      ],
+      "operation": "link.add",
+      "revision": 1995,
+      "summary": "新增 validates：AC-035 → EVD-257"
+    },
+    {
+      "at": "2026-12-22T09:22:10+00:00",
+      "changed_ids": [
+        "EVD-257"
+      ],
+      "operation": "evidence.status",
+      "revision": 1996,
+      "summary": "EVD-257：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T09:22:10+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1997,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T09:24:27+00:00",
+      "changed_ids": [
+        "EVD-258"
+      ],
+      "operation": "evidence.add",
+      "revision": 1998,
+      "summary": "新增 EVD-258 取消後改工具名重用、固定詞表回填與傳輸對照"
+    },
+    {
+      "at": "2026-12-22T09:24:27+00:00",
+      "changed_ids": [
+        "EVD-258",
+        "LINK-718",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1999,
+      "summary": "新增 produced_by：TASK-028 → EVD-258"
+    },
+    {
+      "at": "2026-12-22T09:24:28+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-258",
+        "LINK-719"
+      ],
+      "operation": "link.add",
+      "revision": 2000,
+      "summary": "新增 validates：AC-036 → EVD-258"
+    },
+    {
+      "at": "2026-12-22T09:24:29+00:00",
+      "changed_ids": [
+        "EVD-258"
+      ],
+      "operation": "evidence.status",
+      "revision": 2001,
+      "summary": "EVD-258：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T09:24:29+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2002,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -29560,6 +29680,42 @@
       "to": "EVD-256",
       "type": "validates",
       "updated_revision": 1991
+    },
+    {
+      "created_revision": 1994,
+      "from": "TASK-027",
+      "id": "LINK-716",
+      "label": "",
+      "to": "EVD-257",
+      "type": "produced_by",
+      "updated_revision": 1994
+    },
+    {
+      "created_revision": 1995,
+      "from": "AC-035",
+      "id": "LINK-717",
+      "label": "",
+      "to": "EVD-257",
+      "type": "validates",
+      "updated_revision": 1995
+    },
+    {
+      "created_revision": 1999,
+      "from": "TASK-028",
+      "id": "LINK-718",
+      "label": "",
+      "to": "EVD-258",
+      "type": "produced_by",
+      "updated_revision": 1999
+    },
+    {
+      "created_revision": 2000,
+      "from": "AC-036",
+      "id": "LINK-719",
+      "label": "",
+      "to": "EVD-258",
+      "type": "validates",
+      "updated_revision": 2000
     }
   ],
   "phase": "implementation_validation",
@@ -29883,7 +30039,7 @@
       "updated_revision": 1963
     }
   ],
-  "revision": 1992,
+  "revision": 2002,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -29907,9 +30063,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "沿 #3475 等待 SM120 建置、同版 logits 與 X/K/Q/S 對照。K 是診斷候選，仍需頁寫入、裝置選列及長文驗收。",
-        "updated_at": "2026-12-22T09:11:49+00:00",
-        "updated_revision": 1978
+        "summary": "本批短例通過。仍須實際頁編碼與尺度回讀、裝置分數及排名、長文首中尾、排空與容量對帳，未通過完整 AC-035。",
+        "updated_at": "2026-12-22T09:22:10+00:00",
+        "updated_revision": 1997
       },
       {
         "actor": "T-47",
@@ -29919,9 +30075,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "待原 T-48 補實際 HTTP 斷線、重試及圖文、持續負載。#3484 後本地單路交回 #3477，未重派。",
-        "updated_at": "2026-12-22T09:13:26+00:00",
-        "updated_revision": 1988
+        "summary": "本機驗證通過。#3511 保留 T48-3501H 觀測程式首錯，管理員以同版 T48-3501J 接續。仍待完整實機、圖文與負載證據。",
+        "updated_at": "2026-12-22T09:24:29+00:00",
+        "updated_revision": 2002
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -30605,6 +30761,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T09:18:21+00:00",
+  "updated_at": "2026-12-22T09:24:29+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
