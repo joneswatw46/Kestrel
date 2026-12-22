@@ -2122,8 +2122,22 @@ def test_selected_boundary_evictions():
         raw = row.astype('<f4').tobytes()
         with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=2044 captured=2048 expected=512'):
             check_device_scores(raw, old.tobytes(), row)
-        check_device_scores(raw, actual.astype('<u4').tobytes(), row)
+        valid = actual.astype('<u4').tobytes()
+        check_device_scores(raw, valid, row)
+        # The attention reader sorts a copy into causal order. Accidentally
+        # returning that copy as the rank trace leaves all context values intact.
+        causal = np.sort(actual).astype('<u4').tobytes()
+        with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=15 captured=15 expected=17'):
+            check_device_scores(raw, causal, row)
+        # Preserve the exact ranking and change only the first excluded
+        # row's score. The corresponding capture still has to be rejected.
+        stale = row.astype('<f4')
+        stale[2048] = stale[15] / 2
+        np.testing.assert_array_equal(np.argsort(-stale, kind='stable')[:2048], actual)
+        with np.testing.assert_raises_regex(ValueError, 'device score mismatch position=2048 '):
+            check_device_scores(stale.tobytes(), valid, row)
     print('PASS synthetic selected_regrowth lengths=2052,2048,2052 stale_rejections=4 formats=2')
+    print('PASS synthetic selected_capture causal_rank_rejections=2 unchanged_topk_rejections=2')
 
 
 def test_subnormal_cutoff():
