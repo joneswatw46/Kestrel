@@ -16,7 +16,7 @@ from experts import index, load
 from fp8_activation import reference as dynamic
 from fp8_weights import scaled, round_e4m3
 from official import RANGES, SHARDS, require
-from prefix import unpack
+from prefix import rms, sigmoid, unpack
 
 
 def queries(x, weight, scales):
@@ -83,6 +83,27 @@ def history_rows(path):
     return np.memmap(path, mode='r', dtype='<f4', shape=(rows, 3072))
 
 
+LOGITS_STRIDE = 248 * 3072 + 262144  # text_logits.py, including vocabulary
+
+
+def trace_input(trace, logits, norm):
+    """Reconstruct the reader before in-place QKV rounding, not exact device x."""
+    require(trace.ndim == 2 and trace.shape[1] == LOGITS_STRIDE and
+            0 < len(trace) <= 2048, 'invalid --logits trace')
+    require(logits.shape == (3,) and norm.shape == (3072,) and
+            np.isfinite(logits).all() and np.isfinite(norm).all(), 'reader layout')
+    # prefix_replay.STAGES: Delta 11 writes 39:42. Rows 42:45 already
+    # include attention 12. The text trunk uses 1e-5, not indexer eps.
+    states = trace[:, 39*3072:42*3072].reshape(-1, 3, 3072)
+    read = sigmoid(logits)
+    x = np.empty((len(trace), 3072), dtype='<f4')
+    for i, state in enumerate(states):
+        require(np.isfinite(state).all(), 'nonfinite source 11 residual')
+        x[i] = rms(read @ state.astype(np.float64), 1e-5) * norm
+    require(np.isfinite(x).all(), 'nonfinite layer 12 reader')
+    return x
+
+
 def rank_prefix(q, weights, rows, project_keys):
     """Only retain two scores per row. Stable order resolves ties across blocks."""
     require(0 < len(rows) <= 262144, 'invalid prefix length')
@@ -98,7 +119,7 @@ def rank_prefix(q, weights, rows, project_keys):
     return values, order
 
 
-def reference(root, x, *, history=False):
+def reference(root, x, *, history=False, logits_trace=None):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -107,6 +128,26 @@ def reference(root, x, *, history=False):
             require(shard.stat().st_size == size and
                     hashlib.sha256(f.read(base)).hexdigest() == digest, shard.name)
     tensors = index(root, 12)
+
+    source = 'supplied_input'
+    if logits_trace is not None:
+        count, tail = divmod(logits_trace.stat().st_size, 4 * LOGITS_STRIDE)
+        require(not tail and 0 < count <= 2048, 'invalid --logits trace size')
+        trace = np.memmap(logits_trace, mode='r', dtype='<f4', shape=(count, LOGITS_STRIDE))
+        reconstructed = trace_input(
+            trace, unpack(load(tensors, 'layers.12.attention_connection.reader.read_logit')),
+            unpack(load(tensors, 'layers.12.attention_norm.weight')))
+        print('source=logits_trace_fp32 residual=39:42 reader_eps=1e-5 '
+              'reconstructed=true exact_device_input=false')
+        if x is None:
+            x = reconstructed
+            source = 'reconstructed_input'
+        else:
+            require(x.shape == reconstructed.shape and np.isfinite(x).all(),
+                    'unpaired indexer capture')
+            diff = np.abs(x.astype(np.float64) - reconstructed)
+            print(f'reader_capture max_abs={diff.max():.9g} changed={np.count_nonzero(diff)} '
+                  'ranking_source=history')
 
     def tensor(name, shape, dtype='<u2'):
         key = 'layers.12.attention.indexer.' + name
@@ -142,12 +183,14 @@ def reference(root, x, *, history=False):
         (row, page), (a, b) = rank_prefix(q[0], weights[0], x, project_keys)
         diffs = np.flatnonzero(a != b)
         first = int(diffs[0]) if diffs.size else None
-        print(f'layer12 supplied_input sha256={hashlib.sha256(x).hexdigest()} '
+        print(f'layer12 {source} sha256={hashlib.sha256(x).hexdigest()} '
               f'position={len(x)-1} visible={len(x)} selected={len(a)} '
               f'key_scale_score_differences={np.count_nonzero(row != page)} '
               f'max_abs={np.abs(row-page).max():.9g} first_rank_diff={first} '
               f'changed_members={len(np.setdiff1d(a, b))} '
               f'pow2_cutoff={a[-1]} page_cutoff={b[-1]} cuda=not_tested')
+        for name, order in (('pow2', a), ('page', b)):
+            print(f'{name}_order_u32le_sha256={hashlib.sha256(order.astype("<u4")).hexdigest()}')
         return
     k = project_keys(x)
     changed = 0
@@ -179,6 +222,26 @@ def sample(root, x):
 
 
 def self_test():
+    # Distinguish the three source streams, output rows and both epsilons.
+    trace = np.zeros((2, LOGITS_STRIDE), dtype='<f4')
+    trace[:, 39*3072:42*3072] = np.array([1., -1.])[:, None] * np.repeat(
+        [0.001, 0.002, 0.003], 3072)
+    trace[:, 42*3072:45*3072] = 8
+    norm = np.linspace(.5, 1.5, 3072)
+    x = trace_input(trace, np.log([1., 3., 1/3]), norm)
+    mixed = .001 * .5 + .002 * .75 + .003 * .25
+    expected = mixed / math.sqrt(mixed**2 + 1e-5) * norm
+    np.testing.assert_allclose(x, [expected, -expected], rtol=2e-7)
+    trace[1, 39*3072] = np.nan
+    for bad in (trace[:0], trace[:, :-1], trace):
+        try:
+            trace_input(bad, np.zeros(3), norm)
+        except ValueError:
+            continue
+        raise AssertionError('invalid logits trace accepted')
+    print(f'PASS synthetic logits_reader rows=2 values=6144 invalid=3 '
+          f'max_abs={np.abs(x - [expected, -expected]).max():.9g}')
+
     q = np.zeros((4, 128))
     q[0, 0], q[1, 1], q[2, 0] = 2, 4, -8
     k = np.zeros((2049, 128))
@@ -218,6 +281,16 @@ def self_test():
             np.testing.assert_array_equal(order[i], np.argsort(-full[:n], kind='stable')[:2048])
     print('PASS synthetic block_ranking lengths=2047,2048,2049 formats=2')
 
+    # Three tied candidates across 512-row tiles compete for two slots.
+    # Admit the earlier pair, even though neither is at the end of the prefix.
+    k[:, 0] = 2
+    k[[511, 512, 1536], 0] = 1
+    _, ranked = rank_prefix(q, weights, k, lambda block: block)
+    expected = [i for i in range(2049) if i not in (511, 512, 1536)] + [511, 512]
+    for selected in ranked:
+        np.testing.assert_array_equal(selected, expected)
+    print('PASS synthetic cross_block_cutoff positions=2048 formats=2')
+
     rng = np.random.default_rng(20261222)
     q, k, weights = rng.normal(size=(4, 128)), rng.normal(size=(8193, 128)), rng.normal(size=4)
     values, order = rank_prefix(q, weights, k, lambda block: block)
@@ -244,9 +317,15 @@ if __name__ == '__main__':
     parser.add_argument('--history', type=Path,
                         help='with --checkpoint: layer 12 indexer input, raw little-endian '
                              'float32 rows of width 3072, last query vs visible prefix')
+    parser.add_argument('--logits-trace', type=Path,
+                        help='with --checkpoint: raw --logits stdout from one sequence '
+                             'without reset; reconstruct from FP32 residuals for diagnostics. '
+                             'With --history, compare the same capture and rank --history.')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
+    if args.logits_trace and not args.checkpoint:
+        parser.error('--logits-trace requires --checkpoint')
     self_test()
     if not args.self_test:
         root = args.checkpoint or args.sample
@@ -257,8 +336,9 @@ if __name__ == '__main__':
         require((dsa['n_heads'], dsa['head_dim'], dsa['topk'], dsa['norm_eps'],
                  dsa['fp8_indexer'], dsa['rope_head_dim']) == (4, 128, 2048, 1e-6, True, 0),
                 'unexpected DSA configuration')
-        if args.history:
-            reference(root, history_rows(args.history), history=True)
+        if args.logits_trace or args.history:
+            x = history_rows(args.history) if args.history else None
+            reference(root, x, history=True, logits_trace=args.logits_trace)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
