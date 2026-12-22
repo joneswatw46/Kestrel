@@ -292,6 +292,25 @@ def self_test():
                     stats[reduction]['median_payload_B_per_s'] != rate or
                     stats[reduction]['aggregate_payload_B_per_s'] != rate):
                 raise AssertionError(stats)
+    # Five events at each duration put the two middle samples 100x
+    # apart. Median throughput is not throughput at the median time.
+    separated = tied.copy()
+    for i in range(2, len(separated)):
+        path = 'full' if i < 2 + 2 * PAIRS else 'dense'
+        if (i % 2 == 0) == (path == 'full'):
+            rate = 53411840 if path == 'full' else 42598400
+            separated[i] = separated[i].split('event_ms=')[0] + (
+                f'event_ms=12.5 mean_us_per_row=12.2070312 payload_B_per_s={rate}')
+    for path, stats in report('\n'.join(separated + [PASS])).items():
+        payload = 667648000 if path == 'full' else 532480000
+        for name in REDUCTIONS:
+            values = stats[name]
+            if (values['median_us_per_row'] != 6.3125 * 1000 / 1024 or
+                    values['median_payload_B_per_s'] != (payload * 8 + payload / 12.5) / 2 or
+                    values['aggregate_payload_B_per_s'] != payload / 6.3125):
+                raise AssertionError(values)
+        if stats[key] != (100 + .01) / 2 or stats[diagnostic]['by_block'] != [1.] * 5:
+            raise AssertionError(stats)
     # Delay just the first launch of one AB and one BA by the same
     # factor (4 / .125). They cancel only inside the same balanced block.
     for partner in (1, 9):
