@@ -480,6 +480,27 @@ void resident(bool stream) {
         check(refused && retry.read_until().empty() && encoded == before);
         check(commands.str() == (cancel ? "next\ncancel\n" : "next\nnext\n"));
     }
+
+    // A bad ID after a visible delta leaves the worker phase unknown.
+    // Even a plausible token and reset behind it must not enable reuse.
+    for (const auto& bad : {"262144", "72x", "done", "cancelled"}) {
+        std::istringstream replies(std::string("71\n") + bad + "\n73\ndone\n");
+        std::ostringstream commands;
+        ResidentChatStep failed(replies, commands, 3);
+        Pair first, retry;
+        bool threw = false;
+        try { serve(failed, first, 3); }
+        catch (const std::runtime_error&) { threw = true; }
+        check(threw && !failed.slot.ready() && !failed.slot.active());
+        response(first, expected({71}, false, false));
+        const auto before = encoded;
+        bool refused = false;
+        try { serve(failed, retry, 3); }
+        catch (const std::logic_error&) { refused = true; }
+        check(refused && retry.read_until().empty() && encoded == before);
+        std::string pending;
+        check(commands.str() == "next\n" && std::getline(replies, pending) && pending == "73");
+    }
 }
 #ifdef KESTREL_CHAT_TEKKEN
 // The pinned 76/108-token prompts and two generated calls are independently
