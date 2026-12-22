@@ -242,6 +242,26 @@ int main() {
         check(prefix.size() == prompt && prefix.delta() == prompt);
         check(prefix.select(scores, prompt - 1) == uninterrupted.select(reference, prompt - 1));
     }
+    // A layer can queue the last committed page before submission
+    // fails. A decode retry shares that page and must wait for its poll.
+    struct SubmitFailure {};
+    int polls = 0;
+    try {
+        slot.submit_read(key, [&](const KvSlot::Reader& pending) {
+            check(pending.table().back() == 128);
+            check(pending.select(scores, prompt - 1) == uninterrupted.select(reference, prompt - 1));
+            throw SubmitFailure{};
+        }, [&] { return ++polls == 2; }, kLayers - 1);
+        check(false);
+    } catch (const SubmitFailure&) {}
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        try {
+            (void)decode(false);
+            check(false);
+        } catch (const std::logic_error&) {}
+        check(std::equal(tail.begin(), tail.end(), cancelled.begin()));
+        check(slot.drain_read(key, kLayers - 1) == (attempt == 1));
+    }
     check(decode(false));
     scores.back() = load_row(tail, 128, 0, prompt, capacity).dsa[prompt % 128];
     check(scores.back() == fixture(0, prompt).dsa[prompt % 128]);
