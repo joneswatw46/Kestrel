@@ -43,6 +43,10 @@ def worker():
         if step == limit:
             if sys.stdin.read():
                 raise ValueError('unexpected action after final token')
+            if case == 'last-arg-reset':
+                print('cancelled', flush=True)
+                print('fixture disconnect wrong final ack', file=sys.stderr)
+                return
             print('done', flush=True)
             print('fixture disconnect done', file=sys.stderr)
             return
@@ -65,7 +69,7 @@ def worker():
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'followup-disconnect': 2, 'finish-disconnect': 19,
-                       'split-disconnect': 18}.get(case)
+                       'split-disconnect': 18, 'last-arg-reset': 18}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
@@ -359,8 +363,8 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
-            elif case == 'disconnect-reset-tail':
-                ack = b'tail flushed'
+            elif case in ('disconnect-reset-tail', 'last-arg-reset'):
+                ack = b'tail flushed' if case == 'disconnect-reset-tail' else b'wrong final ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
             if (proc.returncode != 1 or out or b'fixture disconnect ' + ack not in err or
                     b'chat write' not in err or not err.rstrip().endswith(expected)):
@@ -423,6 +427,13 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if data != tool_sse:
             raise AssertionError(data)
     print('PASS isolated SSE disconnect inside each read path and exact two-call retry (2)')
+    # The last argument piece consumes the budget. Even after a failed
+    # write the worker must receive EOF, and cancelled cannot replace done.
+    body = json.dumps(dict(json.loads(tool_body), max_tokens=18)).encode()
+    prefix = disconnect('last-arg-reset', 18, body, 14)
+    if prefix != b'\n\n'.join(frames[:14]) + b'\n\n':
+        raise AssertionError(prefix)
+    print('PASS isolated final tool argument write failure with wrong reset and no cancel')
     # Both arguments are complete before the EOS. The failed write now
     # belongs to the finish event, after either type of worker reset.
     complete_arguments = b'\n\n'.join(frames[:-3]) + b'\n\n'
