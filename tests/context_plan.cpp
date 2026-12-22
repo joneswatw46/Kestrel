@@ -16,7 +16,81 @@ template<class Error> void rejects(std::string_view why, auto call) {
 }
 }
 
+namespace {
+void check_prefill_resume() {
+    constexpr size_t prompt = 32;
+    constexpr size_t output = 1;
+    constexpr size_t chunkLimit = 9;
+    const std::array<size_t, 5> expectedCounts{1, 9, 7, 9, 6};
+    const std::array<size_t, 2> limits{524288, 1048576};
+
+    for (const size_t limit : limits) {
+        const size_t start = limit - 33;
+
+        std::vector<size_t> expectedPositions;
+        expectedPositions.reserve(expectedCounts.size());
+        size_t end = start;
+        for (const size_t count : expectedCounts) {
+            expectedPositions.push_back(end);
+            end += count;
+        }
+
+        check(end == limit - output);
+        check(end + output == limit);
+
+        for (size_t reject = 1; reject < expectedCounts.size(); ++reject) {
+            size_t calls = 0;
+            const bool interrupted = kestrel::visit_prefill_window(
+                limit, start, prompt, output, chunkLimit,
+                [&](const kestrel::PrefillChunk& chunk) -> bool {
+                    const size_t index = calls++;
+                    if (index >= expectedCounts.size()) {
+                        check(false);
+                        return false;
+                    }
+                    check(index < expectedPositions.size());
+                    check(chunk.position == expectedPositions[index]);
+                    check(chunk.count == expectedCounts[index]);
+                    return index != reject;
+                });
+
+            check(!interrupted);
+            check(calls == reject + 1);
+
+            size_t committedCount = 0;
+            for (size_t index = 0; index < reject; ++index) {
+                committedCount += expectedCounts[index];
+            }
+
+            const size_t retryPosition = start + committedCount;
+            const size_t remainingPrompt = prompt - committedCount;
+            check(retryPosition == expectedPositions[reject]);
+            check(retryPosition + remainingPrompt + output == limit);
+
+            size_t retryCalls = 0;
+            const bool retryOk = kestrel::visit_prefill_window(
+                limit, retryPosition, remainingPrompt, output, chunkLimit,
+                [&](const kestrel::PrefillChunk& chunk) -> bool {
+                    const size_t index = reject + retryCalls++;
+                    if (index >= expectedCounts.size()) {
+                        check(false);
+                        return false;
+                    }
+                    check(index < expectedPositions.size());
+                    check(chunk.position == expectedPositions[index]);
+                    check(chunk.count == expectedCounts[index]);
+                    return true;
+                });
+
+            check(retryOk);
+            check(retryCalls == expectedCounts.size() - reject);
+        }
+    }
+}
+}
+
 int main() {
+    check_prefill_resume();
     using namespace kestrel;
     using namespace bench;
     constexpr size_t quarter = 262144, half = 524288, full = 1048576;
