@@ -265,12 +265,12 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
                     earliest = error
             if earliest:
                 raise ValueError(diagnostic(earliest[1]))
+        # A stale checkpoint embedding must not mask an earlier trial
+        # divergence in the same row. On a tie keep the base diagnostic.
+        embedding_error = None
         if embeddings is not None:
-            # The pre-KV check below binds the trial to this same prefix.
-            error = embedding_difference(embeddings[row], base[start:start + 3 * 3072 * 4],
-                                         diagnostic(f'base embedding mismatch row={row}'))
-            if error:
-                raise ValueError(error[1])
+            embedding_error = embedding_difference(embeddings[row], base[start:start + 3 * 3072 * 4],
+                                                   f'base embedding mismatch row={row}')
         off = struct.iter_unpack('<f', base[start:start + stride])
         on = struct.iter_unpack('<f', trial[start:start + stride])
         first = None
@@ -279,6 +279,8 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         top = [None, None]
         best = [-math.inf, -math.inf]
         for col, ((a,), (b,)) in enumerate(zip(off, on)):
+            if embedding_error and col == embedding_error[0]:
+                raise ValueError(diagnostic(embedding_error[1]))
             if not math.isfinite(a) or not math.isfinite(b):
                 raise ValueError(diagnostic(f'nonfinite row={row} col={col} base={a} fp8={b}'))
             # Preserve a signed-zero change in the first divergence, including
@@ -911,6 +913,23 @@ def test_feedback_first_error():
         assert lines[1].startswith('base embedding mismatch row=5 stream=2 word=3071 ')
     else:
         raise AssertionError('compare did not raise ValueError')
+
+    # Last feedback row, shared bad embedding in the final stream.
+    # A divergent trial word before it must survive, a later one must not.
+    stale = make_payload(base_tops, True, True)
+    for word, first in ((0, 'pre-KV mismatch row=5 first_diff=(0, 5.25, -5.25)'),
+                        (9215, None), (9216, None)):
+        trial = bytearray(stale)
+        trial[5 * (9216 + 3) * 4 + word * 4 + 3] ^= 0x80
+        try:
+            compare(bad_base, trial, 2, hidden=9217, pre_kv=9216, vocab=2,
+                    ids=(1, 0, 1), embeddings=vectors, emit=lambda _: None)
+        except ValueError as exc:
+            lines = str(exc).splitlines()
+            assert lines[:-1] == ([first] if first else []), str(exc)
+            assert lines[-1].startswith('base embedding mismatch row=5 stream=2 word=3071 ')
+        else:
+            raise AssertionError('missed simultaneous trial and checkpoint errors')
 
 
 def self_test():
