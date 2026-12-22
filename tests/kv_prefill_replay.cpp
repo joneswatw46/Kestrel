@@ -375,6 +375,20 @@ int main() {
     check(decoded.size() == kDsaTopK);
     for (std::size_t rank = 0; rank < decoded.size(); ++rank)
         check(decoded[rank] == prompt - rank);
+    // Three candidates straddle the physical page boundary. After the
+    // retry, change only the decoded score to break their signed-zero tie.
+    // It may displace row 2047 for decode but never for the prior query.
+    std::vector<float> tied(capacity, 1.f);
+    tied[2047] = -0.f;
+    tied[2048] = tied[prompt] = 0.f;
+    const auto before = view.select(tied, prompt - 1);
+    check(before.size() == kDsaTopK && view.select(tied, prompt) == before);
+    for (std::size_t rank = 0; rank < before.size(); ++rank) check(before[rank] == rank);
+    tied[prompt] = std::numeric_limits<float>::min();
+    const auto after = view.select(tied, prompt);
+    check(after.size() == kDsaTopK && after.back() == prompt);
+    check(std::equal(before.begin(), before.end() - 1, after.begin()));
+    check(view.select(tied, prompt - 1) == before);
     for (std::size_t layer = 0; layer < kLayers; ++layer) {
         const auto row = load_row(tail, 128, layer, prompt, capacity);
         const auto expected = fixture(layer, prompt);
