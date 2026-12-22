@@ -146,6 +146,11 @@ void replay(bool stream) {
     const auto wire = request(stream);
     for (std::size_t n = 0; n < wire.size(); ++n)
         reject(std::string_view(wire).substr(0, n));
+    // A complete JSON body cannot override the isolated HTTP route.
+    for (std::string_view line : {"GET /v1/chat/completions HTTP/1.1",
+                                  "POST /v1/completions HTTP/1.1",
+                                  "POST /v1/chat/completions HTTP/1.0"})
+        reject(std::string(line) + wire.substr(wire.find("\r\n")));
     auto padded = frame(wire.substr(wire.find("\r\n\r\n") + 4) + " ");
     padded.pop_back();
     reject(padded);
