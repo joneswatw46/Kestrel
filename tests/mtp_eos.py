@@ -1,7 +1,7 @@
 """Replay the end of EVD-087 on the existing SM120 --image-policy entry."""
 import argparse
 import hashlib
-from itertools import permutations
+from itertools import combinations, permutations
 import os
 from pathlib import Path
 import struct
@@ -261,11 +261,15 @@ def switch_input_test():
 def switch_test():
     # Keep the ten ordered IDs and the real request lengths. Abbreviate
     # floating-point columns so the CPU fixture needs no model weights.
-    block = np.dtype([('attention', '<f4', 2), ('logits', '<f4', 2), ('ids', '<i4', 10),
+    block = np.dtype([('attention', '<f4', 2), ('logits', '<f4', 32), ('ids', '<i4', 10),
                       ('weights', '<f4', 10), ('routed', '<f4', 2),
                       ('shared', '<f4', 2), ('hidden', '<f4', 2)])
     first = np.zeros(390, dtype=[('block', block), ('output', '<f4', 2)])
     first['block']['ids'] = np.arange(10) + np.arange(390)[:, None]
+    # The leading eight experts on row 22 have identical nonzero scores
+    # and weights. The independent reference still fixes their rank order.
+    first['block']['logits'][22, 22:30] = 1.
+    first['block']['weights'][22] = [0.375] * 8 + [0.08] * 2
     second = first[:23].copy()
     # Same experts, different ordering at the first image-dependent row.
     second['block']['ids'][14, :2] = second['block']['ids'][14, 1::-1].copy()
@@ -291,6 +295,21 @@ def switch_test():
                 assert error.args[0][:5] == ('draft replay', phase, 22, field, column)
             else:
                 raise AssertionError(('accepted stale final image row', tails, field))
+            faults += 1
+        # Swap only the IDs. All route values, final scores and the
+        # selected set are bitwise unchanged, including across resets.
+        for left, right in combinations(range(8), 2):
+            mixed = rows.copy()
+            ids = mixed['block']['ids']
+            for tail in tails:
+                ids[tail, left], ids[tail, right] = ids[tail, right], ids[tail, left]
+            try:
+                check_draft_switch(mixed, first, second)
+            except AssertionError as error:
+                assert error.args[0] == ('draft replay', phase, 22, 'ids', left,
+                                         hex(22 + right), hex(22 + left))
+            else:
+                raise AssertionError(('accepted swapped tied experts', tails, left, right))
             faults += 1
     for stale in (first[:23], first[1:24]):
         try:
