@@ -365,21 +365,46 @@ void replay_shrunk_tail() {
     } catch (const std::out_of_range&) {}
     if (scores[kDsaTopK] != 10.f || !smaller.append(key, kDsaTopK, 1, capacity - 1, rewrite))
         throw std::runtime_error("smaller slot rewrote an unadmitted row");
-    const auto reader = smaller.read(key);
-    if (reader.size() != capacity - 1 || reader.delta() != capacity - 1 ||
-        reader.select(scores, kDsaTopK).front() != kDsaTopK || scores.back() != 10.f)
-        throw std::runtime_error("replacement slot leaked the old winner");
-    try {
-        (void)reader.select(scores, capacity - 1);
-        throw std::runtime_error("old tail score visible after shrinking");
-    } catch (const std::out_of_range&) {}
-    for (std::size_t layer = 0; layer < kLayers; ++layer) {
-        const auto logical = reader.row(layer, kDsaTopK);
-        const auto row = load_row(page, logical.page, layer, kDsaTopK, reader.size());
-        const auto expected = marker(layer);
-        if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
-            throw std::runtime_error("smaller slot reused stale FP8 data");
-    }
+    auto verify = [&](const KvSlot::Reader& reader, std::size_t count) {
+        if (reader.size() != count || reader.delta() != count || scores[kDsaTopK] != 1.f ||
+            (count == capacity && scores.back() != 2.f) ||
+            reader.select(scores, count - 1).front() != count - 1)
+            throw std::runtime_error("replacement slot leaked the old winner");
+        for (auto token = kDsaTopK; token < count; ++token)
+            for (std::size_t layer = 0; layer < kLayers; ++layer) {
+                const auto logical = reader.row(layer, token);
+                const auto row = load_row(page, logical.page, layer, token, count);
+                const auto expected = marker((token - kDsaTopK) * kLayers + layer);
+                if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+                    throw std::runtime_error("replacement slot reused stale FP8 data");
+            }
+        if (count == capacity) return;
+        if (scores.back() != 10.f) throw std::runtime_error("missing dirty score");
+        try {
+            (void)reader.select(scores, capacity - 1);
+            throw std::runtime_error("old tail score visible after shrinking");
+        } catch (const std::out_of_range&) {}
+    };
+    verify(smaller.read(key), capacity - 1);
+
+    // Restore capacity but leave the old final lane reserved. Its dirty
+    // winner must remain invisible until decode rewrites all eight layers.
+    KvSlot larger(capacity);
+    const auto next = larger.reset(key.identity);
+    if (!larger.prefill(next, 0, capacity - 1, 1, 5, finish,
+            [&](auto layer, auto token, Placement p) {
+                return token < kDsaTopK || rewrite(layer, token, p);
+            }))
+        throw std::runtime_error("restored capacity rejected the shorter prompt");
+    verify(larger.read(next), capacity - 1);
+    if (!larger.append(next, capacity - 1, 1, capacity,
+            [&](auto layer, auto token, Placement p) {
+                store_row(page, p.page, layer, token, capacity, marker(kLayers + layer));
+                scores[token] = 2.f;
+                return true;
+            }))
+        throw std::runtime_error("reserved row rejected after restoring capacity");
+    verify(larger.read(next), capacity);
 }
 
 // Reuse the last page of a 2,049-token prompt plus its reserved decode
