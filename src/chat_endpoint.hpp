@@ -4,7 +4,73 @@
 #include "chat_request.hpp"
 #include "kv_page.hpp"
 
+#include <charconv>
+#include <istream>
+#include <ostream>
+
 namespace kestrel {
+
+// Adapter for --resident-step N. The generator submits the prompt after the
+// response opens, then passes the same N here. The caller owns the streams.
+class ResidentChatStep {
+    enum class Phase { idle, reading, action, last };
+    Phase phase_ = Phase::idle;
+    std::istream& replies_;
+    std::ostream& actions_;
+
+    std::string line() {
+        // Longest valid line is "cancelled". Keep embedded NULs visible
+        // to the comparisons and require a terminating newline.
+        char value[sizeof("cancelled")];
+        if (!replies_.getline(value, sizeof(value)) || replies_.eof())
+            throw std::runtime_error("incomplete resident reply");
+        return {value, static_cast<std::size_t>(replies_.gcount() - 1)};
+    }
+
+    bool drain() {
+        if (phase_ == Phase::idle) return true;
+        if (phase_ == Phase::reading) return false;
+        const bool cancel = phase_ == Phase::action;
+        phase_ = Phase::reading;
+        if (cancel && !(actions_ << "cancel\n" << std::flush)) return false;
+        if (line() != (cancel ? "cancelled" : "done")) return false;
+        phase_ = Phase::idle;
+        return true;
+    }
+
+public:
+    ChatDelivery slot{[this](bool) { return drain(); }};
+
+    ResidentChatStep(std::istream& replies, std::ostream& actions)
+        : replies_(replies), actions_(actions) {}
+
+    // emit returns true on a semantic stop (e.g. EOS). A final ID never
+    // accepts an action, even if delivery fails while writing that ID.
+    template<class Emit>
+    bool generate(std::size_t count, Emit emit) {
+        if (!slot.active() || phase_ != Phase::idle || !count)
+            throw std::logic_error("invalid resident generation");
+        for (std::size_t i = 0; ; ++i) {
+            phase_ = Phase::reading;
+            if (i && !(actions_ << "next\n" << std::flush))
+                throw std::runtime_error("resident action failed");
+            const auto value = line();
+            unsigned id;
+            const auto end = value.data() + value.size();
+            const auto [p, ec] = std::from_chars(value.data(), end, id);
+            if (ec != std::errc{} || p != end || id >= 262144)
+                throw std::runtime_error("invalid Nano token ID");
+            phase_ = i + 1 == count ? Phase::last : Phase::action;
+            const bool stop = emit(id);
+            if (!slot.active()) throw std::runtime_error("resident delivery ended early");
+            if (stop || phase_ == Phase::last) {
+                // Confirm reset before the endpoint emits its final event.
+                if (!drain()) throw std::runtime_error("resident reset unconfirmed");
+                return !stop;
+            }
+        }
+    }
+};
 
 // HTTP transport supplies a bounded, fully received request. Tokenization
 // includes the rendered template, images and tools before slot admission.
