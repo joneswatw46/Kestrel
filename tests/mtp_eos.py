@@ -292,18 +292,20 @@ def score_test():
                 actual[location] = edge
     # Adjacent vocabulary blocks tie after conversion to the native dtype.
     # The lower ID wins, even when the next token differs by just one ULP.
-    scores = np.zeros((3, 8192), dtype='<f4')
-    scores[:, 4095:4097] = 1.
-    np.testing.assert_array_equal(check_draft_top1(scores, scores.copy()), [4095] * 3)
-    changed = scores.copy()
-    changed[1:, 4096] = np.nextafter(np.float32(1), np.float32(2))
-    assert first_score_error(None, changed, scores, 0) is None
-    try:
-        check_draft_top1(changed, scores)
-    except AssertionError as error:
-        assert error.args[0] == ('draft top1', 1, 4096, 4095)
-    else:
-        raise AssertionError('accepted changed token across vocabulary blocks')
+    # Signed zero still ties. The smallest positive subnormal breaks it.
+    for left, right in ((1., 1.), (-0., 0.), (0., -0.)):
+        scores = np.full((3, 8192), -1., dtype='<f4')
+        scores[:, 4095:4097] = left, right
+        np.testing.assert_array_equal(check_draft_top1(scores, scores.copy()), [4095] * 3)
+        changed = scores.copy()
+        changed[1:, 4096] = np.nextafter(np.float32(right), np.float32(2))
+        assert first_score_error(None, changed, scores, 0) is None
+        try:
+            check_draft_top1(changed, scores)
+        except AssertionError as error:
+            assert error.args[0] == ('draft top1', 1, 4096, 4095)
+        else:
+            raise AssertionError('accepted changed token across vocabulary blocks')
     # Retain only the first row of a fresh request and its reset, but
     # use the entire vocabulary. A last-block winner can become a tie
     # on reset while every score still passes the numerical threshold.
