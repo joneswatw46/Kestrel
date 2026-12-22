@@ -1,11 +1,24 @@
 #include "full_index.hpp"
 #include "resident_layout.hpp"
+#include "resident.hpp"
 #include <iostream>
 
 using namespace bench;
 using namespace bench::full_index;
 
 namespace {
+struct NativeSource {
+    const std::map<string, kestrel::Tensor>& table;
+    std::vector<string>& reads;
+    const auto& tensors() const { return table; }
+    void read_chunks(const string& name, size_t, auto sink) const {
+        reads.push_back(name);
+        const auto& tensor = table.at(name);
+        Bytes bytes(tensor.size, static_cast<std::uint8_t>(name.front()));
+        sink(0, std::span<const std::uint8_t>(bytes));
+    }
+};
+
 template<class F>
 void reject(const char* test, F run) {
     try {
@@ -47,6 +60,31 @@ int main() try {
         resident.offsets.at("a") != 8 || resident.offsets.at("y") != 12 ||
         resident.offsets.at("b") != 16 || native.at("a").offset != 86)
         throw std::runtime_error("wrong resident alignment");
+
+    std::vector<string> reads;
+    NativeSource source{native, reads};
+    reject("partial upload", [&] {
+        device::upload_resident(source, resident, [](uint64_t at, auto) {
+            if (at == 8) throw std::runtime_error("copy failed");
+        });
+    });
+    if (reads != std::vector<string>{"z", "a"})
+        throw std::runtime_error("resident upload did not stop in source order");
+    reads.clear();
+    Bytes output(resident.bytes, 0);
+    device::upload_resident(source, resident, [&](uint64_t at, auto piece) {
+        std::copy(piece.begin(), piece.end(), output.begin() + at);
+    });
+    if (reads != std::vector<string>{"z", "a", "y", "b"} ||
+        output != Bytes{'z','z','z','z','z','z',0,0,'a','a','a','a','y','y',0,0,'b','b','b','b'})
+        throw std::runtime_error("wrong resident upload order or bytes after retry");
+    auto incomplete = resident;
+    incomplete.order.pop_back();
+    reads.clear();
+    reject("partial resident plan", [&] {
+        device::upload_resident(source, incomplete, [](auto, auto) {});
+    });
+    if (!reads.empty()) throw std::runtime_error("incomplete plan read native data");
     reject("missing resident tensor", [&] { resident_detail::build(native, 5, 2, 16, 0); });
     reject("missing resident shard", [&] { resident_detail::build(native, 4, 3, 16, 0); });
     reject("missing resident scale", [&] { resident_detail::build(native, 4, 2, 16, 1); });

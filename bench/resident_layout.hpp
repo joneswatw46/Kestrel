@@ -11,7 +11,11 @@ namespace bench {
 namespace resident_detail {
 struct Index {
     std::unordered_map<string, uint64_t> offsets;
+    std::vector<string> order;
     uint64_t bytes = 0;
+
+    uint64_t offset(const string& name) const { return offsets.at(name); }
+    std::span<const string> source_order() const { return order; }
 };
 
 // Checkpoint has already checked the file headers and exact payload coverage.
@@ -44,13 +48,15 @@ inline Index build(const std::map<string, kestrel::Tensor>& tensors, size_t coun
     // leave the next F32 view misaligned in the single device allocation.
     Index index;
     index.offsets.reserve(count);
-    for (const auto& entry : entries) {
+    index.order.reserve(count);
+    for (auto& entry : entries) {
         const uint64_t padding = (4 - index.bytes % 4) % 4;
         const auto left = std::numeric_limits<uint64_t>::max() - index.bytes;
         if (padding > left || entry.source.bytes > left - padding)
             throw std::overflow_error("resident allocation overflow");
         index.bytes += padding;
         index.offsets.emplace(entry.name, index.bytes);
+        index.order.push_back(std::move(entry.name));
         index.bytes += entry.source.bytes;
     }
     return index;
@@ -65,6 +71,7 @@ public:
         : index(resident_detail::build(cp.tensors(), 60861, 4, 63283851710ULL, 29696)),
           bytes(index.bytes) {}
 
-    uint64_t offset(const string& name) const { return index.offsets.at(name); }
+    uint64_t offset(const string& name) const { return index.offset(name); }
+    std::span<const string> source_order() const { return index.source_order(); }
 };
 } // namespace bench
