@@ -1689,9 +1689,63 @@ void failed_cancel_peer(bool stream) {
     check(second.ready() && !second.active());
 }
 
+void unfinished_both_length(bool stream) {
+    std::vector<int> drains;
+    std::string failedOut, retryOut;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        drains.push_back(cancel ? 1 : 0);
+        return true;
+    });
+
+    auto failedSink = [&](std::string_view bytes) -> std::size_t {
+        failedOut.append(bytes.data(), bytes.size());
+        return bytes.size();
+    };
+    auto retrySink = [&](std::string_view bytes) -> std::size_t {
+        retryOut.append(bytes.data(), bytes.size());
+        return bytes.size();
+    };
+
+    slot.start(failedSink, "first", "Nano", 1, stream);
+    slot.tool("first-id", "read");
+    slot.tool("second-id", "write");
+    slot.argument_bytes(0, "\xE4\xB8");
+    slot.argument_bytes(1, "\xF0\x9F");
+
+    const std::string beforeFailure = failedOut;
+    fails([&] { slot.finish(true); });
+
+    check(failedOut == beforeFailure);
+    check(drains == std::vector<int>{1});
+    check(slot.ready() && !slot.active());
+
+    slot.start(retrySink, "first", "Nano", 1, stream);
+    slot.tool("second-id", "write");
+    slot.tool("first-id", "read");
+    slot.argument_bytes(0, "{\"path\":\"second\"}");
+    slot.argument_bytes(1, "{\"path\":\"first\"}");
+    slot.finish();
+
+    check(drains == std::vector<int>{1, 0});
+    check(slot.ready() && !slot.active());
+
+    std::string expected;
+    kestrel::ChatResponse reference("first", "Nano", 1, stream);
+    expected += reference.start();
+    expected += reference.tool("second-id", "write");
+    expected += reference.tool("first-id", "read");
+    expected += reference.arguments(0, "{\"path\":\"second\"}");
+    expected += reference.arguments(1, "{\"path\":\"first\"}");
+    expected += reference.finish();
+
+    check(retryOut == expected);
+}
+
 } // namespace
 
 int main() {
+    unfinished_both_length(false);
+    unfinished_both_length(true);
     failed_cancel_peer(false);
     failed_cancel_peer(true);
     partial_final_write(false);
