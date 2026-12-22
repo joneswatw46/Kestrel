@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:47:07+00:00",
-    "checked_revision": 1773,
+    "checked_at": "2026-12-22T05:50:11+00:00",
+    "checked_revision": 1777,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2891,6 +2891,16 @@
       "summary": "FP8 短文首選 ID 相同 15/15，數值尚有差異。候選主機排序重播 21/21、8 執行緒 12/12，鍵讀取 warp 與計分整合測例僅主機模擬。待 NVCC、裝置及真實長文投影、品質與峰值驗證，保留原短文上限。",
       "title": "短文 FP8 實際生成及跨 2048 裝置選列候選",
       "updated_revision": 1772
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1774,
+      "id": "EVD-219",
+      "method": "原串 #3356，2049 列合成鍵，前 2047 列為 2e0，末兩列為 e0 和 e0+e1，q 為四個單位向量，權重為 1、2^-26、0、0。pow2 與 page 兩種鍵格式均以 FP64 為嚴格參考，另比整組 2048 個 FP32 名次。",
+      "status": "unknown",
+      "summary": "FP64 最後入選列 2048，在 FP32 同分後變成 2047，兩種比較仍拒絕與 FP64 相異的輸出。另驗 2049 至 262144 六種長度的同分和後段錯序共 12 例。此為合成反例，尚無證據證明真實模型觸發或已知裝置錯因。",
+      "title": "FP32 同分造成末位選列差異的獨立診斷",
+      "updated_revision": 1777
     }
   ],
   "findings": [],
@@ -20518,6 +20528,46 @@
       "operation": "activity.update",
       "revision": 1773,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T05:50:09+00:00",
+      "changed_ids": [
+        "EVD-219"
+      ],
+      "operation": "evidence.add",
+      "revision": 1774,
+      "summary": "新增 EVD-219 FP32 同分造成末位選列差異的獨立診斷"
+    },
+    {
+      "at": "2026-12-22T05:50:09+00:00",
+      "changed_ids": [
+        "EVD-219",
+        "LINK-629",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1775,
+      "summary": "新增 produced_by：TASK-027 → EVD-219"
+    },
+    {
+      "at": "2026-12-22T05:50:10+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-219",
+        "LINK-630"
+      ],
+      "operation": "link.add",
+      "revision": 1776,
+      "summary": "新增 validates：AC-035 → EVD-219"
+    },
+    {
+      "at": "2026-12-22T05:50:11+00:00",
+      "changed_ids": [
+        "EVD-219"
+      ],
+      "operation": "evidence.status",
+      "revision": 1777,
+      "summary": "EVD-219：not_run → unknown"
     }
   ],
   "links": [
@@ -26172,6 +26222,24 @@
       "to": "EVD-218",
       "type": "validates",
       "updated_revision": 1771
+    },
+    {
+      "created_revision": 1775,
+      "from": "TASK-027",
+      "id": "LINK-629",
+      "label": "",
+      "to": "EVD-219",
+      "type": "produced_by",
+      "updated_revision": 1775
+    },
+    {
+      "created_revision": 1776,
+      "from": "AC-035",
+      "id": "LINK-630",
+      "label": "",
+      "to": "EVD-219",
+      "type": "validates",
+      "updated_revision": 1776
     }
   ],
   "phase": "implementation_validation",
@@ -26476,7 +26544,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1773,
+  "revision": 1777,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -27163,6 +27231,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:47:06+00:00",
+  "updated_at": "2026-12-22T05:50:11+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
