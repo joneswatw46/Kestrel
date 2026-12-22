@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T23:50:44+00:00",
-    "checked_revision": 2908,
+    "checked_at": "2026-12-22T23:55:01+00:00",
+    "checked_revision": 2912,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5000,6 +5000,16 @@
       "summary": "此為測試路徑。無工具多輪沿原模板限制，未開服務。待 T-48 逐級實填、同版實際生成、工具回填、回收和寫碼驗收。",
       "title": "明示選列文字 32K 以單次輸入接通原生 CLI 和隔離 HTTP",
       "updated_revision": 2906
+    },
+    {
+      "artifact": "bench/dsa_score.cuh",
+      "created_revision": 2909,
+      "id": "EVD-415",
+      "method": "T-48 #3811、#3812、#3814，T48-3805A 與 B 的 run.json，B7 標頭順序離線重驗及 #3815。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "9ac2af7 短文與 2049 首淘汰通過，1035/1035、16392 次呼叫、八層各 2049。獨立 kv_gpu.cu 在 CUDA 13.2 於 dsa_score.cuh 23、54 行 CUDART_INF_F 未定義，建置退出 2，未跑測試。e176b49 直接引用 math_constants.h，四入口靜態核對通過，待 T-48 重編、頁回放、cutoff 及 8/32/128/256K 實測，未放行。",
+      "title": "SM120 首淘汰實測及獨立頁回放編譯退件",
+      "updated_revision": 2912
     }
   ],
   "findings": [],
@@ -33994,6 +34004,46 @@
       "operation": "activity.update",
       "revision": 2908,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T23:54:58+00:00",
+      "changed_ids": [
+        "EVD-415"
+      ],
+      "operation": "evidence.add",
+      "revision": 2909,
+      "summary": "新增 EVD-415 SM120 首淘汰實測及獨立頁回放編譯退件"
+    },
+    {
+      "at": "2026-12-22T23:54:59+00:00",
+      "changed_ids": [
+        "EVD-415",
+        "LINK-1101",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2910,
+      "summary": "新增 produced_by：TASK-027 → EVD-415"
+    },
+    {
+      "at": "2026-12-22T23:54:59+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-415",
+        "LINK-1102"
+      ],
+      "operation": "link.add",
+      "revision": 2911,
+      "summary": "新增 validates：AC-035 → EVD-415"
+    },
+    {
+      "at": "2026-12-22T23:55:00+00:00",
+      "changed_ids": [
+        "EVD-415"
+      ],
+      "operation": "evidence.status",
+      "revision": 2912,
+      "summary": "EVD-415：not_run → unknown"
     }
   ],
   "links": [
@@ -43896,6 +43946,24 @@
       "to": "EVD-414",
       "type": "validates",
       "updated_revision": 2905
+    },
+    {
+      "created_revision": 2910,
+      "from": "TASK-027",
+      "id": "LINK-1101",
+      "label": "",
+      "to": "EVD-415",
+      "type": "produced_by",
+      "updated_revision": 2910
+    },
+    {
+      "created_revision": 2911,
+      "from": "AC-035",
+      "id": "LINK-1102",
+      "label": "",
+      "to": "EVD-415",
+      "type": "validates",
+      "updated_revision": 2911
     }
   ],
   "phase": "implementation_validation",
@@ -44267,7 +44335,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2908,
+  "revision": 2912,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -45062,6 +45130,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T23:50:43+00:00",
+  "updated_at": "2026-12-22T23:55:00+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
