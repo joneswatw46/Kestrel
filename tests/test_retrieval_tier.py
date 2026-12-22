@@ -9,6 +9,26 @@ from retrieval_tier import check_tier
 
 
 class TestRetrievalTier(unittest.TestCase):
+    def test_frozen_manifest(self):
+        import hashlib
+        from retrieval_fixture import retrieval_manifest
+
+        variant0_answers = (6309, 16080, 18677)
+        variant1_answers = (18677, 6309, 16080)
+
+        for count in (8190, 32766, 131070, 262142):
+            expected = []
+            digests = []
+            for slot in range(3):
+                for variant in range(2):
+                    raw_bytes, _ = retrieval_prompt(count, slot, variant)
+                    digest = hashlib.sha256(raw_bytes).hexdigest()
+                    answer = variant0_answers[slot] if variant == 0 else variant1_answers[slot]
+                    expected.append((slot, variant, digest, answer))
+                    digests.append(digest)
+            self.assertEqual(retrieval_manifest(count), tuple(expected))
+            self.assertEqual(len(set(digests)), 6)
+
     def test_256k_late_answer_retry(self):
         count = 262142
         cases = []
