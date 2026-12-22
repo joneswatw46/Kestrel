@@ -59,8 +59,10 @@ int main() {
         }
         if (!map_ok) fail("placement page/K offset mapping");
 
-        // Run every logical write, backing just the marker pages. Poison
-        // the last marker and abort before its page and Delta can commit.
+        // Back the rows of the independent ranking, not those returned by
+        // the selector. Poison the last marker before aborting its page.
+        vector<bool> needed(len);
+        for (auto token : want) needed[token] = true;
         unordered_map<size_t, vector<uint8_t>> sparse;
         kestrel::KvSlot slot(len);
         const auto key = slot.reset({1, 0, 1, 1});
@@ -70,8 +72,7 @@ int main() {
                 [](kestrel::PrefillChunk chunk, uint64_t delta) { return delta + chunk.count; },
                 [&](size_t layer, size_t token, kestrel::Placement p) {
                     ++writes;
-                    if (layer != 7 || (token != 0 && token != mid && token != len - 1))
-                        return true;
+                    if (layer != 7 || !needed[token]) return true;
                     auto& page = sparse[table.at(p.page)];
                     page.resize(kestrel::kPageBytes);
                     const bool abort = interrupt && token == len - 1;
@@ -109,7 +110,7 @@ int main() {
         if (view.size() != len || view.delta() != len || view.table().size() != pages ||
             view.select(scores, len - 1) != want)
             fail("resumed history changed");
-        for (size_t rank = 0; order_ok && map_ok && rank < 3; ++rank) {
+        for (size_t rank = 0; order_ok && map_ok && rank < want.size(); ++rank) {
             const auto token = selected[rank];
             const auto logical = kestrel::locate(7, token, len);
             const auto& physical = placements[rank];
@@ -117,7 +118,7 @@ int main() {
             const auto row = kestrel::load_row(sparse.at(physical.page), logical.page, 7, token, len);
             const auto expected = marker(want[rank]);
             if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
-                fail("first/middle/last FP8 retrieval");
+                fail("ranked FP8 retrieval after page retry");
         }
 
         vector<uint32_t> bad_table = table;
