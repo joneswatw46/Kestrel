@@ -33,7 +33,12 @@ def _check_serial_times(row):
         value = Decimal(row[name])
         if not float(value):
             return Decimal(0)
-        return value + direction * Decimal(5).scaleb(value.adjusted() - 6)
+        exponent = value.adjusted()
+        # At a power of ten the previous six-digit value is ten
+        # times closer than the next one (99.9999, 100, 100.001).
+        if direction < 0 and value == Decimal(1).scaleb(exponent):
+            exponent -= 1
+        return value + direction * Decimal(5).scaleb(exponent - 6)
 
     # The read and publish timers overlap index construction, but not
     # each other. Mode C also records scale-file work outside the index.

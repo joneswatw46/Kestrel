@@ -189,6 +189,20 @@ class ReportTests(unittest.TestCase):
                 with self.subTest(row=i, phase=phase), self.assertRaisesRegex(ValueError, "index_ms"):
                     summarize(self.write(rows))
 
+    def test_index_time_at_decimal_boundary(self):
+        rows = [row[:] for row in ROWS]
+        row = next(r for r in rows if r[HEADER.index("mode")] == "B"
+                   and r[HEADER.index("stage")] == "first")
+        row[HEADER.index("index_ms")] = "100"
+        for larger, smaller in (("cache_ms", "publish_ms"), ("publish_ms", "cache_ms")):
+            # A clock printed as 100 spans 99.99995 to 100.0005.
+            row[HEADER.index(larger)] = "1e2"
+            row[HEADER.index(smaller)] = "0.00054"
+            summarize(self.write(rows))
+            row[HEADER.index(smaller)] = "0.00056"
+            with self.subTest(larger=larger), self.assertRaisesRegex(ValueError, "index_ms"):
+                summarize(self.write(rows))
+
     def test_serial_loader_times(self):
         for i, original in enumerate(ROWS):
             rows = [row[:] for row in ROWS]
