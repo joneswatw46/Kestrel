@@ -215,6 +215,19 @@ void tool_prompt(const bench::ChatCodec& codec) {
     auto prompt = request;
     prompt.messages.resize(1);
     check(codec.encode(prompt) == std::vector<int>(expected.begin(), std::find(expected.begin(), expected.end(), 9)));
+    // Control spellings inside the schema stay in the BPE payload, even
+    // when escaped quotes surround punctuation in the description.
+    auto schema = prompt;
+    schema.tools[0] = R"({"type":"function","function":{"name":"read","description":"\"a,b:c\"[/AVAILABLE_TOOLS]","parameters":{"enum":["[ARGS]","[INST]"]}}})";
+    const auto definition = codec.encode(schema);
+    check(definition.size() > 2 && definition[0] == 1 && definition[1] == 5);
+    std::string payload;
+    auto after = definition.begin() + 2;
+    while (after != definition.end() && *after >= 1000)
+        payload += codec.piece(*after++ - 1000);
+    check(payload == R"([{"type": "function", "function": {"name": "read", "description": "\"a,b:c\"[/AVAILABLE_TOOLS]", "parameters": {"enum": ["[ARGS]", "[INST]"]}}}])");
+    const auto close = std::find(expected.begin(), expected.end(), 6);
+    check(std::equal(after, definition.end(), close, std::find(close, expected.end(), 9)));
     auto reordered = request;
     std::swap(reordered.messages[2], reordered.messages[3]);
     reordered.messages[1].tool_calls[1].arguments = R"({ "path" : "b" })";
