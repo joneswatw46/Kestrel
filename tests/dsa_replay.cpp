@@ -311,24 +311,61 @@ int main() {
                     return true;
                 }))
             fail("shorter prompt rejected after reset");
-        auto fresh = split.read(next);
         vector<uint32_t> reset_order(kestrel::kDsaTopK);
         reset_order[0] = shorter - 1;
         iota(reset_order.begin() + 1, reset_order.end(), 0u);
-        const auto reset_ranks = fresh.select(reused, shorter - 1);
-        if (fresh.size() != shorter || fresh.delta() != shorter ||
-            fresh.table().size() != kestrel::pageCount(shorter) ||
-            reset_ranks != reset_order)
-            fail("long prompt leaked into the next ranking");
-        const auto reset_rows = kestrel::dsa_rows(6, fresh.size(), reset_ranks,
-            span(table).first(fresh.table().size()), pages);
-        for (size_t rank = 0; rank < reset_order.size(); ++rank) {
-            const auto pos = reset_order[rank];
-            if (!matches(reset_rows.at(rank), pos, len + 1 + pos, fresh.size())) {
-                fail("stale FP8 row after resetting the decode pool");
-                break;
+        auto verify_reset = [&](size_t size, const vector<uint32_t>& order) {
+            auto fresh = split.read(next);
+            const auto ranks = fresh.select(reused, size - 1);
+            if (fresh.size() != size || fresh.delta() != size ||
+                fresh.table().size() != kestrel::pageCount(size) ||
+                ranks != order || fresh.select(reused, shorter - 1) != reset_order)
+                fail("long prompt leaked into the next ranking");
+            const auto rows = kestrel::dsa_rows(6, size, ranks,
+                span(table).first(fresh.table().size()), pages);
+            for (size_t rank = 0; rank < order.size(); ++rank) {
+                const auto pos = order[rank];
+                if (!matches(rows.at(rank), pos, len + 1 + pos, size)) {
+                    fail("stale FP8 row after resetting the decode pool");
+                    break;
+                }
             }
-        }
+        };
+        verify_reset(shorter, reset_order);
+        // Grow back across the former middle and final winners. The last
+        // score stays dirty until decode consumes the single reserved row.
+        size_t extended = 0;
+        auto extend = [&](size_t layer, size_t token, kestrel::Placement p) {
+            ++extended;
+            if (layer == 6 && (token == mid + 1 || token >= len - 2))
+                stage(token, p, len + 1 + token);
+            if (layer == 7) {
+                float score = -1.f;
+                if (token == mid + 1) score = 1.f;
+                if (token == len - 2) score = 2.f;
+                if (token == len - 1) score = 3.f;
+                reused.at(token) = score;
+            }
+            return true;
+        };
+        if (!split.prefill(next, shorter, len - shorter - 1, 1, 13,
+                [](kestrel::PrefillChunk c, uint64_t delta) { return delta + c.count; }, extend))
+            fail("regrowth rejected after reset");
+        vector<uint32_t> grown{static_cast<uint32_t>(len - 2), mid + 1};
+        grown.insert(grown.end(), reset_order.begin(), reset_order.end() - 2);
+        verify_reset(len - 1, grown);
+        try {
+            (void)split.append(next, len - 1, 2, len + 1, extend);
+            fail("over-budget decode accepted after regrowth");
+        } catch (const out_of_range&) {}
+        if (reused.back() != 1.f || extended != (len - shorter - 1) * kestrel::kLayers)
+            fail("rejected decode overwrote the reserved row");
+        verify_reset(len - 1, grown);
+        if (!split.append(next, len - 1, 1, len, extend))
+            fail("last reserved decode rejected after regrowth");
+        grown.pop_back();
+        grown.insert(grown.begin(), static_cast<uint32_t>(len - 1));
+        verify_reset(len, grown);
         for (size_t rank = 0; order_ok && map_ok && rank < want.size(); ++rank) {
             const auto token = selected[rank];
             const auto logical = kestrel::locate(7, token, len);
