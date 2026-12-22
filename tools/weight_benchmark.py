@@ -34,6 +34,43 @@ def _check_memory(values):
     return None
 
 
+def _check_cache(mode, stage, values):
+    written_bytes = values["written"]
+    cache_read_bytes = values["cache_read"]
+
+    if mode == "A":
+        if written_bytes != 0:
+            raise ValueError(
+                f"written must be zero for mode A at stage {stage}, got {written_bytes}"
+            )
+        if cache_read_bytes != 0:
+            raise ValueError(
+                f"cache_read must be zero for mode A at stage {stage}, got {cache_read_bytes}"
+            )
+        return None
+
+    if stage == "first":
+        if written_bytes <= 0:
+            raise ValueError(
+                f"written must be strictly positive for mode {mode} at stage first, got {written_bytes}"
+            )
+        if cache_read_bytes != 0:
+            raise ValueError(
+                f"cache_read must be zero for mode {mode} at stage first, got {cache_read_bytes}"
+            )
+    else:
+        if written_bytes != 0:
+            raise ValueError(
+                f"written must be zero for mode {mode} at stage {stage}, got {written_bytes}"
+            )
+        if cache_read_bytes <= 0:
+            raise ValueError(
+                f"cache_read must be strictly positive for mode {mode} at stage {stage}, got {cache_read_bytes}"
+            )
+
+    return None
+
+
 def summarize(path):
     with open(path, "r", encoding="utf-8", newline="") as handle:
         reader = csv.reader(handle, strict=True)
@@ -111,6 +148,7 @@ def summarize(path):
             raise ValueError("spawn_ms must be >= ready_ms")
 
         _check_memory(values)
+        _check_cache(mode, stage, values)
         total_pages = values["total_pages"]
         if total_pages <= 0:
             raise ValueError("total_pages must be positive")
