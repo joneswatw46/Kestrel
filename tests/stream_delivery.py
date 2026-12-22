@@ -186,7 +186,8 @@ def matched_costs(records):
         k = 2 * row['rotation'] + row['stream']
         gap = (2 if row['policy'] == 'fixed' else 6) - k
         assert result['elapsed_delta_ns'] == result['outside_decode_delta_ns'] == gap
-        assert result['residual_ns'] == gap - 60 - sum(row['decision_ns'])
+        draft_total = 25 if row['policy'] == 'cpu' and row['stream'] else 60
+        assert result['residual_ns'] == gap - draft_total - sum(row['decision_ns'])
         first, reset = result['answers']
         for i, answer, delta in ((0, first, -k), (1, reset, k)):
             for field in ('draft_ns', 'verify_ns', 'decision_ns'):
@@ -415,6 +416,9 @@ def paired_panel():
                     row.update(draft_ns=[10, 50], verify_ns=[80, 50])
                 if policy == 'cpu':
                     row.update(verify_ns=[70, 40], decision_ns=[rotation, 5 if stream else 9])
+                    if stream:
+                        # Only groups 1→3 and 7→8 contain a live proposal.
+                        row.update(draft_ns=[10, 15], verify_ns=[13, 12])
                 records.append(row)
     together = check_pairs(records)
     assert len(together) == 6
@@ -495,12 +499,27 @@ def paired_panel():
             continue
         commits = [[end, stamp + (10 if end == 22 else 0)] for end, stamp in row['commits']]
         exact = dict(row, commits=commits)
-        if row['policy'] != 'off':
+        if row['policy'] == 'fixed':
             exact.update(draft_ns=[10, 10], verify_ns=[60, 60])
         check_pairs([*records[:index], exact, *records[index + 1:]])
         for costs in ([89, 100], [90, 99]):
             bad = dict(exact, decode_ns=costs)
             reject([*records[:index], bad, *records[index + 1:]])
+
+        # The first answer allows 110 ns (fixed) or 20 + 10 ns (CPU).
+        # Delay the next seed to give the retry 1 ns less. Decisions can
+        # occur outside those windows, even with both costs at the limit.
+        if row['policy'] != 'off':
+            limit = 110 if row['policy'] == 'fixed' else 30
+            shifted = [[end, stamp + (end == 13)] for end, stamp in row['commits']]
+            edge = dict(row, commits=shifted, decode_ns=[120, 120], draft_ns=[10, 10],
+                        verify_ns=[limit - 10, limit - 11])
+            check_pairs([*records[:index], edge, *records[index + 1:]])
+            for side in range(2):
+                verify = edge['verify_ns'].copy()
+                verify[side] += 1
+                bad = dict(edge, verify_ns=verify)
+                reject([*records[:index], bad, *records[index + 1:]])
 
     # Split the first digit from its delimiter on either side of reset.
     for base in (0, 12):

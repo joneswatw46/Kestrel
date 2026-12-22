@@ -245,6 +245,18 @@ def check_pairs(records):
             assert row['decision_ns'] == [0, 0], (index, row['decision_ns'])
         received = check_events(policy, stream, elapsed, row['events'], row['commits'],
                                 row['decode_ns'])
+        if stream and policy != 'off':
+            # replay_policy publishes the seed before any draft. Only a
+            # positive-depth round charges draft + verify, between the
+            # preceding publication and its own (including the final one).
+            depths = POLICIES[policy][0]
+            stamps = [stamp for _, stamp in row['commits']]
+            for i in range(2):
+                start_group = i * len(depths)
+                budget = sum(stamps[k] - stamps[k - 1]
+                             for k, depth in enumerate(depths, start_group) if depth)
+                spent = row['draft_ns'][i] + row['verify_ns'][i]
+                assert spent <= budget, (index, i, spent, budget)
         samples.setdefault((policy, stream), []).append(delivery_metrics(received, elapsed))
         if stream:
             streamed.setdefault(policy, []).append((received, row['commits']))
