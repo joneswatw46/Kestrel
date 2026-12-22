@@ -16,7 +16,8 @@ def check_tier(count, captures):
     sources = {}
     for slot, variant, status, prompt, output, log in captures:
         case = (slot, variant)
-        if case not in remaining:
+        # Match retrieval_prompt before lookup: False and 0.0 alias the key 0.
+        if type(slot) is not int or type(variant) is not int or case not in remaining:
             raise ValueError(f'unexpected or repeated record {case}')
         digest, answer = remaining.pop(case)
         try:
