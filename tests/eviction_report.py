@@ -35,3 +35,39 @@ def audit_tail(rows):
         f"resident_index_verified rows {n}\n"
         f"resident_index_keys rows {n} {n} {n} {n} {n} {n} {n} {n}\n"
     ).encode("ascii")
+
+
+def validate_prompt(raw, rows):
+    if type(raw) is not bytes:
+        raise ValueError("raw must be bytes")
+    if type(rows) is not int:
+        raise ValueError("rows must be int")
+    if rows < 2049 or rows > 262143:
+        raise ValueError("rows out of range")
+
+    token_count = rows - 1
+    total_length = len(raw)
+    if total_length < 2 * token_count or total_length > 7 * token_count:
+        raise ValueError("input length out of bounds")
+
+    if raw[-1:] != b"\n":
+        raise ValueError("must end with one LF")
+
+    tokens = raw[:-1].split(b" ")
+    if len(tokens) != token_count:
+        raise ValueError("wrong token count")
+
+    for token in tokens:
+        length = len(token)
+        if length < 1 or length > 6:
+            raise ValueError("token length invalid")
+        if length > 1 and token[0] == 48:
+            raise ValueError("leading zero")
+        for char in token:
+            if char < 48 or char > 57:
+                raise ValueError("non-decimal token")
+        value = int(token)
+        if value > 262143:
+            raise ValueError("token ID out of range")
+
+    return None
