@@ -53,6 +53,14 @@ void replay_wide_positions() {
         for (std::size_t i = 0; i < width; ++i) {
             const auto token = expected[i];
             const auto& address = rows.at(i);
+            // load_row recalculates offsets from the token. Verify the
+            // six offsets actually returned to the selected-row reader.
+            const auto lane = 16 * layer + 15;
+            const std::array<std::size_t, 6> offsets{
+                lane * 256, 32768 + lane * 256, 65536 + lane * 128,
+                81920 + lane * 4, 82432 + lane * 4, 82944 + lane * 4};
+            if (address.offsets != offsets || address.page != table.at(token / kPageTokens))
+                throw std::runtime_error("wide selected row address mismatch");
             const auto actual = load_row(pages.at(address.page), token / kPageTokens,
                                          layer, token, length);
             const auto want = marker(token + layer * length);
