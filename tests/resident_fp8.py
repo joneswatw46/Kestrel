@@ -230,7 +230,7 @@ def checked_index_report(stderr, rows):
     return prefix
 
 
-def gpu(exe, root, index_keys=False):
+def gpu(exe, root, index_keys=False, index_rank=False):
     from text_logits import arguments
     from text_recovery import fixture, drain
 
@@ -238,7 +238,8 @@ def gpu(exe, root, index_keys=False):
     if len(prompt) + len(IDS) - 1 != CAPACITY:
         raise ValueError('unexpected prompt geometry')
     env = {k: v for k, v in os.environ.items()
-           if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS', 'KESTREL_FP8_INDEX_CHECK')
+           if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS', 'KESTREL_FP8_INDEX_CHECK',
+                        'KESTREL_FP8_INDEX_RANK')
            and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
 
     def run(mode, settings, data=None):
@@ -254,7 +255,13 @@ def gpu(exe, root, index_keys=False):
         if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
             raise ValueError(f'invalid switch not rejected: {bad!r}')
 
-    if index_keys:
+    if index_rank:
+        for flag, reason in [('2', b'KESTREL_FP8_INDEX_RANK must be 0 or 1\n'),
+                             ('1', b'KESTREL_FP8_INDEX_RANK requires KESTREL_FP8_INDEX_CHECK=1\n')]:
+            bad = run('--resident-step', dict(env, KESTREL_FP8_INDEX_RANK=flag))
+            if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
+                raise ValueError(f'invalid ranking not rejected: {bad!r}')
+    if index_keys or index_rank:
         for kv, flag, reason in [
             ('1', '2', b'KESTREL_FP8_INDEX_KEYS must be 0 or 1\n'),
             ('0', '1', b'KESTREL_FP8_INDEX_KEYS requires KESTREL_FP8_KV=1\n'),
@@ -270,25 +277,33 @@ def gpu(exe, root, index_keys=False):
             bad = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_CHECK=flag))
             if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
                 raise ValueError(f'invalid readback not rejected: {bad!r}')
+        def report(err, lengths):
+            prefix = checked_index_report(err, sum(lengths))
+            return strip_index_ranks(prefix, lengths) if index_rank else prefix
+
         with tempfile.TemporaryDirectory() as td:
             plain, indexed = (Path(td) / name for name in ('plain', 'indexed'))
             for flag, path in [('0', plain), ('1', indexed)]:
                 result = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_KEYS=flag,
                              KESTREL_FP8_INDEX_CHECK=flag,
+                             KESTREL_FP8_INDEX_RANK=flag if index_rank else '0',
                              KESTREL_STEP_TRACE=str(path)), b'cancel\nnext\nnext\nnext\n')
                 print(path.name, result.stderr, result.stdout, flush=True)
                 result.check_returncode()
                 err = result.stderr
                 if flag == '1':
-                    err = checked_index_report(err, len(prompt) + CAPACITY)
+                    err = report(err, (len(prompt), CAPACITY))
                 check_run(result.stdout, err, STEP, True)
             compare_index_traces(plain, indexed, len(prompt))
         result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1',
-                                                KESTREL_FP8_INDEX_CHECK='1'))
+                                                KESTREL_FP8_INDEX_CHECK='1',
+                                                KESTREL_FP8_INDEX_RANK='1' if index_rank else '0'))
         print('indexed greedy', result.stderr, result.stdout, flush=True)
         result.check_returncode()
-        check_run(result.stdout, checked_index_report(result.stderr, 2 * CAPACITY), GREEDY * 2, True)
+        check_run(result.stdout, report(result.stderr, (CAPACITY, CAPACITY)), GREEDY * 2, True)
         print('PASS eight resident index writers, page readback, identical FP8 traces and reset')
+        if index_rank:
+            print('PASS resident DSA ranking step=528 greedy=720')
         return
 
     with tempfile.TemporaryDirectory() as td:
@@ -444,5 +459,6 @@ if __name__ == '__main__':
         parser.add_argument('exe')
         parser.add_argument('checkpoint', type=Path)
         parser.add_argument('--index-keys', action='store_true')
+        parser.add_argument('--index-rank', action='store_true')
         args = parser.parse_args()
-        gpu(args.exe, args.checkpoint, args.index_keys)
+        gpu(args.exe, args.checkpoint, args.index_keys, args.index_rank)
