@@ -55,3 +55,18 @@ def invalid_gpu_rows():
         "GPU-0, test, 12.0, [Not Supported]",
         "GPU-0, test, 12.0, [Unknown Error]",
     ]
+
+
+def invalid_preloads(sent, exact):
+    s = str(sent)
+    e = str(exact)
+    fullwidth_sent = ''.join(chr(ord(ch) + 0xFEE0) for ch in s)
+    second_line = f"exact_values={e} verified_bytes={s}\n"
+    return [
+        f"mode=A ready_ms=1_0 sent={s}\n" + second_line,
+        f"mode=A ready_ms=７ sent={s}\n" + second_line,
+        f"mode=A ready_ms=1e999 sent={s}\n" + second_line,
+        f"mode=A ready_ms=7 sent=+{s}\n" + second_line,
+        f"mode=A ready_ms=7 sent=0_{s}\n" + second_line,
+        f"mode=A ready_ms=7 sent={fullwidth_sent}\n" + second_line,
+    ]
