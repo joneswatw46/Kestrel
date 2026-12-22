@@ -362,6 +362,8 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
     // again. No later winner may survive in a shorter tied prefix.
     const auto boundary = sample_start(samples / 2);
     const auto partial = boundary + kPageTokens / 2;
+    std::vector<std::uint32_t> mapping(table.begin(), table.end());
+    int full_reads = 0;
     for (auto visible : {view.size() / 2, partial, view.size(), boundary + kPageTokens,
                          partial, boundary + 1, boundary, partial, view.size()}) {
         std::vector<std::uint32_t> order(visible);
@@ -370,16 +372,31 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             [&](auto a, auto b) { return scores[a] > scores[b]; });
         if (scores[order[kDsaTopK - 1]] != scores[order[kDsaTopK]])
             throw std::runtime_error("sparse fixture lost its cutoff tie");
+        // Relocate the last winner and an excluded tie after rewinding
+        // and before revisiting the identical full ranking. A cached
+        // physical placement now sees different data at the old address.
+        if (visible == view.size() && ++full_reads == 2) {
+            const auto winner = order[kDsaTopK - 1];
+            const auto other = std::find_if(order.begin() + kDsaTopK, order.end(),
+                [&](auto t) { return scores[t] == scores[winner] &&
+                                     t / kPageTokens != winner / kPageTokens; });
+            if (other == order.end()) throw std::runtime_error("missing distinct tied page");
+            auto& a = mapping[winner / kPageTokens];
+            auto& b = mapping[*other / kPageTokens];
+            std::swap(pages.at(a), pages.at(b));
+            std::swap(a, b);
+        }
         order.resize(kDsaTopK);
         const auto ranked = view.select(scores, visible - 1);
         if (ranked != order) throw std::runtime_error("sparse ranking differs from full sort");
-        const auto rows = dsa_rows(5, visible, ranked, table.first(pageCount(visible)), table.size());
+        const auto rows = dsa_rows(5, visible, ranked,
+                                   std::span(mapping).first(pageCount(visible)), table.size());
         if (rows.size() != order.size()) throw std::runtime_error("sparse rank count changed");
         for (std::size_t rank = 0; rank < order.size(); ++rank) {
             const auto token = order[rank];
             const auto logical = view.row(5, token);
             const auto& physical = rows[rank];
-            if (physical.page != table[logical.page] || physical.offsets != logical.offsets)
+            if (physical.page != mapping[logical.page] || physical.offsets != logical.offsets)
                 throw std::runtime_error("sparse rank mapped to the wrong row");
             const auto row = load_row(pages.at(physical.page), logical.page, 5, token, visible);
             const auto expected = marker(token);
