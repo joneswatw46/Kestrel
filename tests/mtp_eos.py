@@ -54,6 +54,10 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
     size = trial + depth + len(clean) - replay
     if actual.size != 2 * size * clean.shape[1]:
         raise AssertionError(('EOS element count', actual.size, 2 * size * clean.shape[1]))
+    # Matching poison in the ordinary capture, retries and reset is
+    # bitwise identical. Validate the oracle before using its words.
+    for i, reference in enumerate(clean):
+        check_finite_row(reference, ('nonfinite EOS reference', i))
     rows = actual.reshape(2, size, clean.shape[1]).view('<u4')
     clean = clean.view('<u4')
     for request, row in enumerate(rows):
@@ -1757,6 +1761,19 @@ def self_test():
         pair = np.stack([trace(history)] * 2)
         args = clean, pair.ravel(), start, len(draft), writes, replay, keep
         assert check_trace(*args).tobytes() == trace(draft).tobytes()
+        # Poison the ordinary reference and every occurrence of that
+        # row in both answers. Include the image, accepted and replay tails.
+        for index, poison in ((14, np.nan), (388, np.inf), (389, -np.inf)):
+            reference, damaged = clean.copy(), pair.copy()
+            reference[index, 1] = poison
+            damaged[:, np.asarray(history) == index, 1] = poison
+            try:
+                check_trace(reference, damaged.ravel(), *args[2:])
+            except AssertionError as error:
+                assert error.args[0] == ('nonfinite EOS reference', index, 1)
+            else:
+                raise AssertionError(('accepted nonfinite EOS reference', name, index))
+            faults += 1
         if name == 'first-reject':
             # Change the last canonical row count in all three captures.
             # Interrupted trials only replay row 388, so they stay intact.
