@@ -331,8 +331,12 @@ def tool_events(frames):
         if not frame.startswith(b'data: '):
             raise ValueError('missing tool SSE data prefix')
         event, = json.loads(frame[6:])['choices']
-        if event['index'] != 0:
+        # Dict equality alone treats false and 0.0 as the integer index 0.
+        if type(event['index']) is not int or event['index'] != 0:
             raise ValueError('wrong tool choice index')
+        for call in event['delta'].get('tool_calls', []):
+            if type(call['index']) is not int or call['index'] < 0:
+                raise ValueError('wrong tool call index')
         events.append(event)
     if (events[0]['delta'] != {'role': 'assistant'} or
             any(event['finish_reason'] is not None for event in events[:-1]) or
