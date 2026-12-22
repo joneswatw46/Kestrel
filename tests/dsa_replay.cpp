@@ -88,7 +88,20 @@ void replay_wide_positions() {
         verify(kLayers - 1, expected.size());
         throw std::runtime_error("relocated tail scale error missed");
     } catch (const std::invalid_argument&) {}
+    // A one-ULP promotion moves the damaged row from outside the
+    // cutoff to rank zero. Even a single selected row must now fail.
+    scores.back() = std::nextafter(1.f, 2.f);
+    std::rotate(expected.begin(), expected.end() - 1, expected.end());
+    verify(kLayers - 2, 1);
+    try {
+        verify(kLayers - 1, 1);
+        throw std::runtime_error("promoted damaged winner accepted");
+    } catch (const std::invalid_argument&) {}
     std::memcpy(tail.data() + offset, &saved, sizeof saved);
+    verify(kLayers - 1, 1);
+    for (std::size_t layer = 0; layer < kLayers; ++layer) verify(layer, expected.size());
+    scores.back() = 1.f;
+    std::rotate(expected.begin(), expected.begin() + 1, expected.end());
     for (std::size_t layer = 0; layer < kLayers; ++layer) verify(layer, expected.size());
 }
 
