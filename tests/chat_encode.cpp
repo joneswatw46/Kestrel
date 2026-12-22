@@ -8,6 +8,7 @@
 #include <sstream>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -248,9 +249,49 @@ void tool_prompt(const bench::ChatCodec& codec) {
     invalid([](auto& r) { r.tools.push_back(r.tools.front()); });
 }
 
+#if defined(__unix__) || defined(__APPLE__)
+void reject_before_launch(const bench::ChatCodec& codec) {
+    const ChatEndpoint endpoint{"Nano", kDsaTopK, kDsaTopK, 1 << 20};
+    std::istringstream replies("1097\ndone\n");
+    std::ostringstream commands;
+    ResidentChatStep worker(replies, commands);
+    auto reject_request = [&](const std::string& body) {
+        int fd[2];
+        check(::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+        chat_http::write_all(fd[1],
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n"
+            "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+        check(::shutdown(fd[1], SHUT_WR) == 0);
+        bench::serve_resident_http(fd[0], endpoint, "id", 1, worker, codec);
+        check(::close(fd[0]) == 0);
+        std::string wire;
+        char buf[128];
+        for (;;) {
+            auto n = ::recv(fd[1], buf, sizeof(buf), 0);
+            check(n >= 0);
+            if (!n) break;
+            wire.append(buf, n);
+        }
+        check(::close(fd[1]) == 0);
+        check(wire == "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        check(worker.slot.ready() && commands.str().empty() && replies.tellg() == 0);
+    };
+    for (bool stream : {false, true}) {
+        const std::string head = stream ? R"({"stream":true,)" : R"({"stream":false,)";
+        reject_request(head + R"("model":"Nano","messages":[{"role":"system","content":"x"}],"max_tokens":2})");
+        // The prompt occupies 17 positions, so 2032 is one beyond the short context.
+        reject_request(head + R"("model":"Nano","messages":[{"role":"user","content":"aab"}],"max_tokens":2032})");
+        reject_request(head + R"("model":"Nano","messages":[{"role":"user","content":"aab"}],"max_tokens":0})");
+    }
+}
+#endif
+
 void replay(const std::filesystem::path& root) {
     // Pinned mistral-common 1.13.1 IDs from tests/text_chat.py and docs/text-chat.md.
     auto codec = bench::make_chat_codec(root);
+#if defined(__unix__) || defined(__APPLE__)
+    reject_before_launch(codec);
+#endif
     tool_prompt(codec);
     decode(codec);
     resident(codec);
