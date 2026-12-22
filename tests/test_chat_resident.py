@@ -379,15 +379,13 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 frames = data.split(b'\n\n')
                 if len(frames) != 5 or frames[-2:] != [b'data: [DONE]', b'']:
                     raise AssertionError(data)
-                choices = [json.loads(f.removeprefix(b'data: '))['choices'][0] for f in frames[:3]]
-                if [c['delta'] for c in choices] != [{'role': 'assistant'}, {'content': 'a'}, {}]:
-                    raise AssertionError(data)
-                choice = choices[-1]
-            else:
-                choice, = json.loads(data)['choices']
-                if choice['message'] != {'role': 'assistant', 'content': 'a'}:
-                    raise AssertionError(data)
-            if choice['finish_reason'] != reason:
+                for frame, delta, stop in zip(frames, [{'role': 'assistant'}, {'content': 'a'}, {}],
+                                              [None, None, reason]):
+                    if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
+                            dict(index=0, delta=delta, finish_reason=stop)]:
+                        raise AssertionError(frame)
+            elif json.loads(data)['choices'] != [
+                    dict(index=0, message=dict(role='assistant', content='a'), finish_reason=reason)]:
                 raise AssertionError(data)
             prefix = b'\n\n'.join(frames[:2]) + b'\n\n' if stream else b''
             error = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
@@ -405,7 +403,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         for case in ('reset', 'trailing', 'exit', 'eof', 'tool-reset', 'tool-reset-exit'):
             result, data = exchange(case, 6, stream)
             if (not result.returncode or ('fixture ' + case).encode() not in result.stderr or
-                    (not stream and data) or b'[DONE]' in data or b'"finish_reason":"stop"' in data):
+                    data != prefix):
                 raise AssertionError((case, data, result.stderr))
             if case != 'eof':
                 matched = case == 'exit'
@@ -419,8 +417,6 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 # independent signals. Preserve the first error even on exit 7.
                 if b'unexpected Tekken chat token; cancellation unconfirmed' not in result.stderr:
                     raise AssertionError((case, result.stderr))
-                if stream and (data.count(b'\n\n') != 2 or b'"content":"a"' not in data):
-                    raise AssertionError((case, data))
     print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12), '
           'cancelled after final text/EOS rejection (4), 160 KiB trailing rejection (6)')
 
