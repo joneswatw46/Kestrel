@@ -1,29 +1,55 @@
 #include "kv_page.cuh"
 #include "kv_page_codec.hpp"
+#include "kv_storage.cuh"
 #include "sm120.hpp"
 #include <algorithm>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <vector>
 
 namespace {
 using namespace kestrel;
 using device::check;
 
-// Retain a complete CPU page between writes so a stray store in another
-// layer, scale plane or tail of a rejected row is observable.
+// Keep complete CPU mirrors of the touched pages and adjacent guards.
+// The pool has a real final page, but no full-length host cache is needed.
 struct Fixture {
-    std::vector<std::uint8_t> expected = std::vector<std::uint8_t>(kPageBytes, 0xa5);
-    device::Buffer page{kPageBytes}, k{256 * sizeof(float)}, v{256 * sizeof(float)},
+    std::map<std::size_t, std::vector<std::uint8_t>> expected;
+    device::Buffer k{256 * sizeof(float)}, v{256 * sizeof(float)},
                    dsa{128 * sizeof(float)}, accepted{sizeof(int)};
+    device::KvStorage pool{kMaxTokens, {0, 0, 0, 256u << 20}};
 
     Fixture() {
-        check(cudaMemcpy(page.ptr, expected.data(), kPageBytes, cudaMemcpyHostToDevice));
+        verify_table();
+        for (unsigned number : {0u, 1u, 2u, 126u, 127u, 128u, 129u, 16382u, 16383u}) {
+            auto& bytes = expected[number];
+            bytes.assign(kPageBytes, static_cast<std::uint8_t>(0xa5 ^ number));
+            check(cudaMemcpy(pool.page(number).data(), bytes.data(), kPageBytes, cudaMemcpyHostToDevice));
+        }
+    }
+
+    void verify_table() {
+        const auto table = pool.table();
+        if (table.size() != 16384 || pool.pages().size() != 16384 * kPageBytes ||
+            pool.allocation_bytes() != pool.pages().size() + 65536 ||
+            reinterpret_cast<std::uintptr_t>(table.data()) % kAlign ||
+            reinterpret_cast<const std::uint8_t*>(table.data()) != pool.pages().data() + pool.pages().size())
+            throw std::runtime_error("invalid GPU KV table layout");
+        std::vector<std::uint32_t> indices(table.size());
+        check(cudaMemcpy(indices.data(), table.data(), table.size_bytes(), cudaMemcpyDeviceToHost));
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            auto page = pool.page(i);
+            if (indices[i] != i || page.size() != kPageBytes ||
+                reinterpret_cast<std::uintptr_t>(page.data()) % kAlign ||
+                page.data() != pool.pages().data() + indices[i] * kPageBytes)
+                throw std::runtime_error("invalid GPU KV mapping at page " + std::to_string(i));
+        }
     }
 
     void reject_layout(std::size_t size, std::size_t number, std::size_t token) {
         try {
-            device::store_kv_row({page.ptr, size}, number, 0, token, kMaxTokens,
+            device::store_kv_row(pool.page(number).first(size), number, 0, token, kMaxTokens,
                                  reinterpret_cast<float*>(k.ptr), reinterpret_cast<float*>(v.ptr),
                                  reinterpret_cast<float*>(dsa.ptr), reinterpret_cast<int*>(accepted.ptr));
         } catch (const std::invalid_argument&) {
@@ -36,7 +62,7 @@ struct Fixture {
         const auto number = token / kPageTokens;
         bool cpu = true;
         try {
-            store_row(expected, number, layer, token, kMaxTokens, row);
+            store_row(expected.at(number), number, layer, token, kMaxTokens, row);
         } catch (const std::invalid_argument&) {
             cpu = false;
         }
@@ -47,18 +73,21 @@ struct Fixture {
         };
         int status = -1;
         check(cudaMemcpy(accepted.ptr, &status, sizeof(status), cudaMemcpyHostToDevice));
-        device::store_kv_row({page.ptr, kPageBytes}, number, layer, token, kMaxTokens,
+        device::store_kv_row(pool.page(number), number, layer, token, kMaxTokens,
                              upload(k, row.k), upload(v, row.v), upload(dsa, row.dsa),
                              reinterpret_cast<int*>(accepted.ptr));
         check(cudaMemcpy(&status, accepted.ptr, sizeof(status), cudaMemcpyDeviceToHost));
         if (status != int(valid)) throw std::runtime_error("unexpected GPU verdict");
         std::vector<std::uint8_t> actual(kPageBytes);
-        check(cudaMemcpy(actual.data(), page.ptr, kPageBytes, cudaMemcpyDeviceToHost));
-        const auto mismatch = std::mismatch(actual.begin(), actual.end(), expected.begin());
-        if (mismatch.first != actual.end())
-            throw std::runtime_error("GPU KV mismatch at layer " + std::to_string(layer) +
-                                     ", token " + std::to_string(token) + ", byte " +
-                                     std::to_string(mismatch.first - actual.begin()));
+        for (const auto& [id, bytes] : expected) {
+            check(cudaMemcpy(actual.data(), pool.page(id).data(), kPageBytes, cudaMemcpyDeviceToHost));
+            const auto mismatch = std::mismatch(actual.begin(), actual.end(), bytes.begin());
+            if (mismatch.first != actual.end())
+                throw std::runtime_error("GPU KV mismatch at layer " + std::to_string(layer) +
+                                         ", token " + std::to_string(token) + ", page " +
+                                         std::to_string(id) + ", byte " +
+                                         std::to_string(mismatch.first - actual.begin()));
+        }
     }
 };
 } // namespace
@@ -70,6 +99,9 @@ int main() try {
     Fixture fixture;
     fixture.reject_layout(kPageBytes - 1, 0, 0);
     fixture.reject_layout(kPageBytes, 0, 16);
+    fixture.reject_layout(kPageBytes, 1, 15);
+    fixture.reject_layout(kPageBytes, 127, 2048);
+    fixture.reject_layout(kPageBytes, 128, 2047);
     KvRow row;
     row.v.back() = -0.f;
     fixture.write(0, 0, row);
@@ -85,6 +117,9 @@ int main() try {
         row.k[128] = float(token) / 16.f;
         fixture.write(7, token, row);
     }
+    row.k[128] = -448.f;
+    fixture.write(7, 15, row);
+    fixture.write(0, 16, row);
     for (unsigned i = 0; i < 128; ++i) {
         row.k[128] = float(i) + .5f;
         fixture.write(i / 16, kMaxTokens - 16 + i % 16, row);
@@ -102,6 +137,7 @@ int main() try {
     }
     row.dsa.back() = 464.f * limits::denorm_min();
     fixture.write(7, kMaxTokens - 1, row);
+    fixture.verify_table();
     std::cout << "PASS SM120 FP8 KV/DSA page bytes, rejection and retry\n";
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
