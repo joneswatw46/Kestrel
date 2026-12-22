@@ -239,9 +239,9 @@
       "id": "AC-027",
       "oracle": "核對官方清冊、pack 及尺度、實際 SM120 kernel、逐層 logits 與 greedy，記錄冷暖首答與峰值。rank=0、world_size=1 時採用全張量、兩個 collective 恆等且無通訊依賴。拒絕無效拓撲、格式與容量，取消、重置、重啟後重播一致。",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "SM120 TP1 原生載入至首答整合",
-      "updated_revision": 1053
+      "updated_revision": 1607
     },
     {
       "created_revision": 1002,
@@ -381,11 +381,6 @@
       },
       {
         "code": "task",
-        "id": "TASK-019",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
         "id": "TASK-020",
         "message": "Task 尚未 verified"
       },
@@ -461,11 +456,6 @@
       },
       {
         "code": "acceptance",
-        "id": "AC-027",
-        "message": "最新 Evidence 為 unknown"
-      },
-      {
-        "code": "acceptance",
         "id": "AC-028",
         "message": "最新 Evidence 為 not_run"
       },
@@ -515,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T03:43:51+00:00",
-    "checked_revision": 1600,
+    "checked_at": "2026-12-22T03:48:21+00:00",
+    "checked_revision": 1619,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2581,6 +2571,26 @@
       "summary": "承接 EVD-184。9/9 全量回讀、逐輪 9,437,184 專家解碼數值、錯誤索引重建再命中、卷積追蹤開關工作區與輸出通過。待同版 startup 啟動及設定重用證據。",
       "title": "T-48 全量回讀與異常索引重建",
       "updated_revision": 1600
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1601,
+      "id": "EVD-187",
+      "method": "3a2532d，官方 Nano 8b1fcd46。核對 EVD-184、186 三份報告摘要、tests/tp1.cpp、tests/resident.py、tests/startup.py、T-48 #2773 之 #3235 11:46 分段回執。basalt-1d2l5hq0 的 eostest 以 set -e 在 startup 後才進入 MTP。",
+      "status": "passed",
+      "summary": "七檔及 SM120、CTest 19/19 含 TP1 6/6、全張量與集體恆等、拓撲格式拒絕。60,861 張量、9/9 位元回讀與解碼、15 位置逐層及 logits 逐位、greedy、取消重置及拒絕後重啟一致。冷暖三對首 ID 中位 32.035/6.161 秒，250 ms 採樣峰值 60,784 MiB。索引重建與啟動設定重用通過。僅普通解碼，第四批後續 MTP 另驗。",
+      "title": "SM120 TP1 原生全載首答與啟動回復",
+      "updated_revision": 1604
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1615,
+      "id": "EVD-188",
+      "method": "3a2532d、Nano 8b1fcd46、basalt-1d2l5hq0，T-48 #2773 之 #3235 11:46 分段收據，tests/mtp_eos.py、tests/mtp_moe.py。",
+      "status": "unknown",
+      "summary": "保留 EVD-114。390 列、102,236,160 分數，max_abs 1.80364942e-6，Top-1 390/390、3,900 picks、396 位專家，重置逐位、同版摘要和三步遞迴通過。完整前綴、新序列、長答各分支中止續算與同版配對仍待完整證據。",
+      "title": "原首敗輸入的獨立分數與路由重算",
+      "updated_revision": 1618
     }
   ],
   "findings": [],
@@ -18491,6 +18501,189 @@
       "operation": "evidence.status",
       "revision": 1600,
       "summary": "EVD-186：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T03:48:12+00:00",
+      "changed_ids": [
+        "EVD-187"
+      ],
+      "operation": "evidence.add",
+      "revision": 1601,
+      "summary": "新增 EVD-187 SM120 TP1 原生全載首答與啟動回復"
+    },
+    {
+      "at": "2026-12-22T03:48:12+00:00",
+      "changed_ids": [
+        "EVD-187",
+        "LINK-565",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1602,
+      "summary": "新增 produced_by：TASK-019 → EVD-187"
+    },
+    {
+      "at": "2026-12-22T03:48:13+00:00",
+      "changed_ids": [
+        "AC-027",
+        "EVD-187",
+        "LINK-566"
+      ],
+      "operation": "link.add",
+      "revision": 1603,
+      "summary": "新增 validates：AC-027 → EVD-187"
+    },
+    {
+      "at": "2026-12-22T03:48:13+00:00",
+      "changed_ids": [
+        "EVD-187"
+      ],
+      "operation": "evidence.status",
+      "revision": 1604,
+      "summary": "EVD-187：not_run → passed"
+    },
+    {
+      "at": "2026-12-22T03:48:14+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.stop",
+      "revision": 1605,
+      "summary": "停止 ACT-021（completed）"
+    },
+    {
+      "at": "2026-12-22T03:48:14+00:00",
+      "changed_ids": [
+        "TASK-019"
+      ],
+      "operation": "task.status",
+      "revision": 1606,
+      "summary": "TASK-019：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-22T03:48:14+00:00",
+      "changed_ids": [
+        "AC-027"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1607,
+      "summary": "AC-027：ready → passed"
+    },
+    {
+      "at": "2026-12-22T03:48:15+00:00",
+      "changed_ids": [
+        "TASK-019"
+      ],
+      "operation": "task.status",
+      "revision": 1608,
+      "summary": "TASK-019：implemented → verified"
+    },
+    {
+      "at": "2026-12-22T03:48:15+00:00",
+      "changed_ids": [
+        "TASK-027"
+      ],
+      "operation": "task.status",
+      "revision": 1609,
+      "summary": "TASK-027：planned → ready"
+    },
+    {
+      "at": "2026-12-22T03:48:16+00:00",
+      "changed_ids": [
+        "TASK-027"
+      ],
+      "operation": "task.status",
+      "revision": 1610,
+      "summary": "TASK-027：ready → in_progress"
+    },
+    {
+      "at": "2026-12-22T03:48:17+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.start",
+      "revision": 1611,
+      "summary": "啟動 ACT-025：TASK-027 implementation"
+    },
+    {
+      "at": "2026-12-22T03:48:17+00:00",
+      "changed_ids": [
+        "TASK-028"
+      ],
+      "operation": "task.status",
+      "revision": 1612,
+      "summary": "TASK-028：planned → ready"
+    },
+    {
+      "at": "2026-12-22T03:48:18+00:00",
+      "changed_ids": [
+        "TASK-028"
+      ],
+      "operation": "task.status",
+      "revision": 1613,
+      "summary": "TASK-028：ready → in_progress"
+    },
+    {
+      "at": "2026-12-22T03:48:18+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.start",
+      "revision": 1614,
+      "summary": "啟動 ACT-026：TASK-028 implementation"
+    },
+    {
+      "at": "2026-12-22T03:48:19+00:00",
+      "changed_ids": [
+        "EVD-188"
+      ],
+      "operation": "evidence.add",
+      "revision": 1615,
+      "summary": "新增 EVD-188 原首敗輸入的獨立分數與路由重算"
+    },
+    {
+      "at": "2026-12-22T03:48:19+00:00",
+      "changed_ids": [
+        "EVD-188",
+        "LINK-567",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1616,
+      "summary": "新增 produced_by：TASK-017 → EVD-188"
+    },
+    {
+      "at": "2026-12-22T03:48:20+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-188",
+        "LINK-568"
+      ],
+      "operation": "link.add",
+      "revision": 1617,
+      "summary": "新增 validates：AC-025 → EVD-188"
+    },
+    {
+      "at": "2026-12-22T03:48:20+00:00",
+      "changed_ids": [
+        "EVD-188"
+      ],
+      "operation": "evidence.status",
+      "revision": 1618,
+      "summary": "EVD-188：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T03:48:21+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1619,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -23569,6 +23762,42 @@
       "to": "EVD-186",
       "type": "validates",
       "updated_revision": 1599
+    },
+    {
+      "created_revision": 1602,
+      "from": "TASK-019",
+      "id": "LINK-565",
+      "label": "",
+      "to": "EVD-187",
+      "type": "produced_by",
+      "updated_revision": 1602
+    },
+    {
+      "created_revision": 1603,
+      "from": "AC-027",
+      "id": "LINK-566",
+      "label": "",
+      "to": "EVD-187",
+      "type": "validates",
+      "updated_revision": 1603
+    },
+    {
+      "created_revision": 1616,
+      "from": "TASK-017",
+      "id": "LINK-567",
+      "label": "",
+      "to": "EVD-188",
+      "type": "produced_by",
+      "updated_revision": 1616
+    },
+    {
+      "created_revision": 1617,
+      "from": "AC-025",
+      "id": "LINK-568",
+      "label": "",
+      "to": "EVD-188",
+      "type": "validates",
+      "updated_revision": 1617
     }
   ],
   "phase": "implementation_validation",
@@ -23873,7 +24102,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1600,
+  "revision": 1619,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -23885,24 +24114,36 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "running",
-        "summary": "T-48 11:40:44 已啟動同版第四批 basalt-1d2l5hq0，依序驗 startup、MTP 390 列及串流，保留 EVD-114，未完成前維持普通解碼。",
-        "updated_at": "2026-12-22T03:41:57+00:00",
-        "updated_revision": 1587
+        "summary": "T-48 #3235 390 列獨立數值通過，追蹤完整前綴、分支中止及配對。",
+        "updated_at": "2026-12-22T03:48:21+00:00",
+        "updated_revision": 1619
       },
       {
         "actor": "T-47",
-        "created_revision": 1101,
-        "id": "ACT-021",
-        "node_id": "TASK-019",
+        "created_revision": 1611,
+        "id": "ACT-025",
+        "node_id": "TASK-027",
         "stage": "implementation",
-        "started_at": "2026-12-21T15:47:10+00:00",
-        "state": "waiting",
-        "summary": "已核對 3a2532d 的全載、冷暖三對、全量回讀與解碼 9/9、索引重建再命中和追蹤預算。核對第四批 startup。",
-        "updated_at": "2026-12-22T03:41:57+00:00",
-        "updated_revision": 1588
+        "started_at": "2026-12-22T03:48:16+00:00",
+        "state": "running",
+        "summary": "單槽 FP8 頁池、容量預檢與 SM120 數值對照。",
+        "updated_at": "2026-12-22T03:48:16+00:00",
+        "updated_revision": 1611
+      },
+      {
+        "actor": "T-47",
+        "created_revision": 1614,
+        "id": "ACT-026",
+        "node_id": "TASK-028",
+        "stage": "implementation",
+        "started_at": "2026-12-22T03:48:18+00:00",
+        "state": "running",
+        "summary": "以既有 ChatResponse 接入請求驗證及取消隔離。",
+        "updated_at": "2026-12-22T03:48:18+00:00",
+        "updated_revision": 1614
       }
     ],
-    "primary_activity_id": "ACT-021"
+    "primary_activity_id": "ACT-025"
   },
   "schema_version": 1,
   "specs": [
@@ -24365,9 +24606,9 @@
       "impact": [
         "載入、模型執行、dispatch、記憶體與布局"
       ],
-      "status": "in_progress",
+      "status": "verified",
       "title": "SM120 TP1 原生載入至首答整合",
-      "updated_revision": 1100,
+      "updated_revision": 1608,
       "validation_intent": [
         "AC-027 無通訊依賴的整模冷暖首答、精度、佔用與錯誤回復，依 docs/validation-plan.md 留存證據。"
       ]
@@ -24478,9 +24719,9 @@
       "impact": [
         "KV 頁、索引 kernel、Delta 與預算"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "實作 SM120 FP8 KV 與單槽長文",
-      "updated_revision": 1484,
+      "updated_revision": 1610,
       "validation_intent": [
         "AC-035 單槽實填、數值對照、回收與峰值，依 docs/validation-plan.md 留證。"
       ]
@@ -24492,9 +24733,9 @@
       "impact": [
         "模板、請求生命週期、SSE、工具回填"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "title": "接入 OpenAI 相容 API、工具與串流",
-      "updated_revision": 1485,
+      "updated_revision": 1613,
       "validation_intent": [
         "AC-036 短例可與長文線並行，流式與非流式、錯誤復原，依 docs/validation-plan.md 留證。"
       ]
@@ -24542,6 +24783,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T03:43:51+00:00",
+  "updated_at": "2026-12-22T03:48:21+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
