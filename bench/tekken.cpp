@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <queue>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -144,6 +145,97 @@ std::vector<int> prefix_tokens(const Tekken& encoder, bool chat) {
     return prefix;
 }
 
+// Match the pinned tool template's JSON separators without touching literal
+// colons, commas, spaces or escaped quotes in strings.
+string tool_json(simdjson::dom::element value) {
+    const auto compact = simdjson::minify(value);
+    string text;
+    bool quoted = false;
+    for (size_t i = 0; i < compact.size(); ++i) {
+        const char c = compact[i];
+        text += c;
+        if (quoted && c == '\\') text += compact.at(++i);
+        else if (c == '"') quoted = !quoted;
+        else if (!quoted && (c == ':' || c == ',')) text += ' ';
+    }
+    return text;
+}
+
+// One user turn with declarations, optionally followed by one group of
+// calls, its complete results and the next user turn. Tool IDs determine
+// result order but do not appear in the pinned v15 prompt.
+std::vector<int> tool_prompt(const Tekken& encoder, const std::vector<int>& prefix,
+                             const kestrel::ChatRequest& request) try {
+    namespace input = kestrel::chat_input;
+    const auto& messages = request.messages;
+    if (messages.empty()) throw std::invalid_argument("empty tool prompt");
+    simdjson::dom::parser parser;
+    std::set<string> names;
+    string definitions = "[";
+    for (const auto& raw : request.tools) {
+        const auto tool = parser.parse(raw).value();
+        input::fields(tool, {"type", "function"});
+        const auto fn = input::function(tool);
+        input::fields(fn, {"name", "description", "parameters"});
+        if (!names.insert(input::identifier(fn["name"].value())).second)
+            throw std::invalid_argument("duplicate tool declaration");
+        const auto description = fn["description"].value();
+        const auto parameters = fn["parameters"].value();
+        if (!description.is_string() || !parameters.is_object())
+            throw std::invalid_argument("expected described function with a parameter schema");
+        input::fields(parameters);
+        if (names.size() > 1) definitions += ", ";
+        definitions += R"({"type": "function", "function": {"name": )" + tool_json(fn["name"].value()) +
+                       R"(, "description": )" + tool_json(description) +
+                       R"(, "parameters": )" + tool_json(parameters) + "}}";
+    }
+    definitions += ']';
+    std::vector<int> ids{1, 5};
+    encoder.append(definitions, ids);
+    ids.push_back(6);
+    ids.insert(ids.end(), prefix.begin() + 1, prefix.end()); // settings and first [INST]
+    encoder.append(user_text(messages.front()), ids);
+    ids.push_back(4);
+    if (messages.size() == 1) return ids;
+
+    const auto& reply = messages[1];
+    if (reply.role != "assistant" || reply.content || !reply.tool_call_id.empty() ||
+        reply.tool_calls.empty() || messages.size() != reply.tool_calls.size() + 3)
+        throw std::invalid_argument("unsupported tool history");
+    std::unordered_map<string_view, string_view> results;
+    for (size_t i = 2; i + 1 < messages.size(); ++i) {
+        const auto& result = messages[i];
+        if (result.role != "tool" || !result.content || !result.tool_calls.empty() ||
+            result.tool_call_id.empty() || !results.emplace(result.tool_call_id, *result.content).second)
+            throw std::invalid_argument("invalid tool result");
+    }
+    for (const auto& call : reply.tool_calls) {
+        if (!names.contains(call.name)) throw std::invalid_argument("undeclared tool");
+        const auto args = parser.parse(call.arguments).value();
+        if (!args.is_object()) throw std::invalid_argument("expected object arguments");
+        input::fields(args);
+        ids.push_back(9);
+        encoder.append(call.name, ids);
+        ids.push_back(32);
+        encoder.append(tool_json(args), ids);
+    }
+    ids.push_back(image_eos);
+    for (const auto& call : reply.tool_calls) {
+        const auto result = results.find(call.id);
+        if (result == results.end()) throw std::invalid_argument("missing tool result");
+        ids.push_back(7);
+        encoder.append(result->second, ids);
+        ids.push_back(8);
+        results.erase(result);
+    }
+    ids.push_back(3);
+    encoder.append(user_text(messages.back()), ids);
+    ids.push_back(4);
+    return ids;
+} catch (const simdjson::simdjson_error&) {
+    throw std::invalid_argument("invalid tool definition or arguments");
+}
+
 kestrel::ImageLayout checked_layout(const DecodedImage& image) {
     const auto [w, h, channels, bytes] = image;
     if (w <= 0 || h <= 0 || (channels != 3 && channels != 4) ||
@@ -179,6 +271,7 @@ std::function<bool(unsigned)> ChatCodec::decoder(kestrel::ChatDelivery& slot) co
 ChatCodec make_chat_codec(const fs::path& root) {
     auto encoder = std::make_shared<const Tekken>(root / "tekken.json");
     auto encode = [encoder, prefix = prefix_tokens(*encoder, true)](const kestrel::ChatRequest& request) {
+        if (!request.tools.empty()) return tool_prompt(*encoder, prefix, request);
         const auto text = single_user_content(request);
         auto ids = prefix;
         encoder->append(text, ids);  // JSON strings may contain embedded NULs.

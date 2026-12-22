@@ -2,6 +2,7 @@
 #include "chat_endpoint.hpp"
 #include "chat_resident.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 
@@ -133,9 +134,73 @@ void resident(const bench::ChatCodec& codec) {
     }
 }
 
+void tool_prompt(const bench::ChatCodec& codec) {
+    // mistral-common 1.13.1 with the pinned Nano vocabulary. Results arrived
+    // B, A, but both official captures serialize them in call order A, B.
+    const auto request = parse_chat_request(R"({
+        "model":"Nano",
+        "messages":[
+            {"role":"user","content":"Read a and b."},
+            {"role":"assistant","content":null,"tool_calls":[
+                {"id":"A00000001","type":"function","function":{"name":"read","arguments":"{\"path\": \"a\"}"}},
+                {"id":"B00000002","type":"function","function":{"name":"read","arguments":"{\"path\": \"b\"}"}}]},
+            {"role":"tool","tool_call_id":"B00000002","content":"second"},
+            {"role":"tool","tool_call_id":"A00000001","content":"first"},
+            {"role":"user","content":"What was in a?"}],
+        "tools":[{"type":"function","function":{"name":"read","description":"Read a file",
+            "parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}]
+    })", 2);
+    const std::vector<int> expected{
+        1, 5, 1091, 3745, 4999, 1557, 1418, 3980, 1588, 1418, 3980, 1557, 6333, 2061, 1557,
+        1418, 3010, 1588, 1418, 8490, 1557, 1418, 9758, 1263, 4035, 1588, 1418, 27766, 1557,
+        6333, 4999, 1557, 1418, 6692, 1588, 1418, 58455, 1557, 6333, 8261, 1557, 6333, 4999,
+        1557, 1418, 3711, 23665, 2424, 1418, 21036, 1557, 10003, 8261, 6230, 3500, 11686, 6,
+        36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 9758, 1263,
+        1413, 1308, 1046, 4, 9, 3010, 32, 3745, 8261, 1557, 1418, 1097, 23665, 9, 3010, 32,
+        3745, 8261, 1557, 1418, 1098, 23665, 2, 7, 11441, 8, 7, 18070, 8, 3, 14603, 2117,
+        1320, 1263, 1063, 4};
+    check(expected.size() == 108 && codec.encode(request) == expected);
+    auto prompt = request;
+    prompt.messages.resize(1);
+    check(codec.encode(prompt) == std::vector<int>(expected.begin(), std::find(expected.begin(), expected.end(), 9)));
+    auto reordered = request;
+    std::swap(reordered.messages[2], reordered.messages[3]);
+    reordered.messages[1].tool_calls[1].arguments = R"({ "path" : "b" })";
+    check(codec.encode(reordered) == expected);
+
+    auto escaped = request;
+    escaped.messages[1].tool_calls[0].arguments = R"({"path":"a,b:c  \"x,y:z\"\\","more":[1,2]})";
+    const auto ids = codec.encode(escaped);
+    const auto begin = std::find(ids.begin(), ids.end(), 32);
+    check(begin != ids.end());
+    std::string args;
+    for (auto it = begin + 1; it != ids.end() && *it >= 1000; ++it)
+        args += codec.piece(*it - 1000);
+    check(args == R"({"path": "a,b:c  \"x,y:z\"\\", "more": [1, 2]})");
+
+    auto invalid = [&](auto mutate) {
+        auto bad = request;
+        mutate(bad);
+        reject<std::invalid_argument>([&] { codec.encode(bad); });
+    };
+    invalid([](auto& r) { r.messages.pop_back(); });
+    invalid([](auto& r) { r.messages[0].role = "system"; });
+    invalid([](auto& r) { r.messages[1].content = "not discarded"; });
+    invalid([](auto& r) { r.messages[1].tool_calls[0].name = "write"; });
+    invalid([](auto& r) { r.messages[1].tool_calls[0].arguments = "[]"; });
+    invalid([](auto& r) { r.messages[1].tool_calls[0].arguments = "{"; });
+    invalid([](auto& r) { r.messages[1].tool_calls[0].id = "B00000002"; });
+    invalid([](auto& r) { r.messages[2].tool_call_id = "A00000001"; });
+    invalid([](auto& r) { r.messages[2].content.reset(); });
+    invalid([](auto& r) { r.messages.back().role = "assistant"; });
+    invalid([](auto& r) { r.tools.clear(); });
+    invalid([](auto& r) { r.tools.push_back(r.tools.front()); });
+}
+
 void replay(const std::filesystem::path& root) {
     // Pinned mistral-common 1.13.1 IDs from tests/text_chat.py and docs/text-chat.md.
     auto codec = bench::make_chat_codec(root);
+    tool_prompt(codec);
     decode(codec);
     resident(codec);
     auto encoder = codec.encode;
