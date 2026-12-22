@@ -537,10 +537,13 @@ void pinned_tools(const bench::ChatCodec& codec) {
             if (tokens < calls.size()) expected += "cancel\n";
             return expected;
         };
-        auto launch = [&](std::size_t tokens) {
-            auto line = std::to_string(calls.size());
+        auto prompt_line = [&](std::size_t count) {
+            auto line = std::to_string(count);
             for (int id : prompt) line += " " + std::to_string(id);
-            return line + "\n" + action_lines(tokens);
+            return line + "\n";
+        };
+        auto launch = [&](std::size_t tokens) {
+            return prompt_line(calls.size()) + action_lines(tokens);
         };
         auto verify_actions = [&](std::size_t tokens, const std::string& expected_body,
                                   bool confirmed = true) {
@@ -657,6 +660,27 @@ void pinned_tools(const bench::ChatCodec& codec) {
         serve(divided, history);
         check(prompt == expected && body(divided) == expected_calls(true, true) && worker.slot.ready());
         verify_actions(split.size(), expected_calls(true, true));
+        {
+            // Exhaust the text budget without EOS. The same launcher must
+            // accept a longer tool turn with no text or length flag left over.
+            std::istringstream replies(transcript({1097}, "done") + transcript(split, "cancelled"));
+            std::ostringstream sent;
+            ResidentChatStep engine(replies, sent);
+            Pair limited, tool;
+            limited.send_request(frame(R"({"model":"Nano","max_tokens":1,"messages":[)" +
+                history + R"(],"tools":)" + tools + R"(,"stream":)" + (stream ? "true" : "false") + "}"));
+            bench::serve_resident_http(limited.fd[0], endpoint, "id", 1, engine, codec);
+            ChatResponse limited_text("id", "Nano", 1, stream);
+            auto bytes = limited_text.start();
+            bytes += limited_text.text("a");
+            bytes += limited_text.finish(true);
+            check(body(limited) == bytes && engine.slot.ready() && sent.str() == prompt_line(1));
+            tool.send_request(request_wire);
+            bench::serve_resident_http(tool.fd[0], endpoint, "id", 1, engine, codec);
+            check(body(tool) == expected_calls(true, true) && engine.slot.ready());
+            check(sent.str() == prompt_line(1) + launch(split.size()) &&
+                  replies.peek() == std::char_traits<char>::eof());
+        }
         if (stream) {
             // Disconnect after two bytes of 你 are pending. The third byte
             // triggers the failed write, then a fresh connection reuses the
