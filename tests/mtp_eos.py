@@ -340,6 +340,16 @@ def score_test():
             assert first == (0, token, 'float32', observed, 'float32', expected), first
         swapped[0, token] = expected
     np.testing.assert_array_equal(swapped, target)
+    # A transposed last tile moves an invalid reference from column
+    # 63 to 4032. Clearing it on one side must expose the other side.
+    ref = np.zeros((1, 4096), dtype='<f8')
+    ref[0, 63] = np.inf
+    actual = ref.reshape(64, 64).T.reshape(1, 4096).astype('<f4')
+    for token, got, expected in ((258111, 0., np.inf), (262080, np.inf, 0.)):
+        assert first_score_error(None, actual, ref, 258048) == (
+            0, token, 'float32', got, 'float64', expected)
+        ref[0, token - 258048] = actual[0, token - 258048] = 0.
+    assert first_score_error(None, actual, ref, 258048) is None
     print('PASS synthetic draft score ordering and nonfinite rejection')
 
 
