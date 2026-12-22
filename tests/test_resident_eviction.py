@@ -181,6 +181,20 @@ class Eviction(unittest.TestCase):
                                 549751619592, capacity=262143)
         check_reset(262143, 0, output, long_log, ids)
 
+    def test_reset_oracle_ids(self):
+        log = self.capture(4097, scores=33587208, capacity=2049)
+        for bad in (-1, 262144, True, 1.0, '01'):
+            for first, second in ((bad, 0), (0, bad)):
+                # The stepped output and first-token receipt agree, but the
+                # supplied oracle must still be a pair of Nano token IDs.
+                output = f'{first}\ncancelled\n{first}\n{second}\ndone\n'.encode()
+                matched = log.replace(b'token=0 ', f'token={first} '.encode())
+                self.assertRaisesRegex(ValueError, 'reset greedy ID', check_reset,
+                                       2049, 0, output, matched, (first, second))
+        for pair in ((), (0,), (0, 1, 2), None, b'01', {0, 1}):
+            self.assertRaisesRegex(ValueError, 'reset greedy ID', check_reset,
+                                   2049, 0, b'', log, pair)
+
     def test_reset_first_counter_difference(self):
         output = b'0\ncancelled\n0\n262143\ndone\n'
         for rows, log in (

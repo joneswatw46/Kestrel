@@ -67,6 +67,11 @@ def check_capture(rows, status, stdout, stderr):
 def check_reset(rows, status, stdout, stderr, ids):
     """Use the validated greedy pair as the oracle across cancel and retry."""
     check_run(rows, status)
+    if not isinstance(ids, (tuple, list)) or len(ids) != 2:
+        raise ValueError('invalid reset greedy ID pair')
+    for index, token in enumerate(ids):
+        if type(token) is not int or not 0 <= token < 262144:
+            raise ValueError(f'invalid reset greedy ID index={index}')
     tail = check_header(rows, stderr, ids[0])
     first, second = (str(token).encode() for token in ids)
     expected = (first, b'cancelled', first, second, b'done', b'')
