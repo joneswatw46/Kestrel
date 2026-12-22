@@ -1142,6 +1142,28 @@ def test_permuted_heads(root):
                     check_device_queries(query_path, rows, project, device_keys=key_path)
     print('PASS synthetic permuted_heads rows=2049 formats=2 rejected=3 restored=1')
 
+    # These tied winners straddle the 512-row projection tiles. A stale
+    # page can exchange them without changing either scale or the top K.
+    keys[511, 1], keys[2048, 1] = -1, 1
+    swapped = keys.copy()
+    swapped[[511, 2048]] = keys[[2048, 511]]
+    swapped.tofile(key_path)
+    values, order = rank_prefix(q, weights, swapped, lambda block: block)
+    for scores_by_position, ranked in zip(values, order):
+        np.testing.assert_array_equal(scores_by_position, expected)
+        np.testing.assert_array_equal(ranked, ranking)
+    with redirect_stdout(io.StringIO()) as log:
+        with np.testing.assert_raises_regex(ValueError, 'device key bit mismatch'):
+            rank_prefix(q, weights, keys, lambda block: block, device_keys=key_path)
+    report = json.loads(log.getvalue().removeprefix('device_keys '))
+    require(report['first']['row'] == 511 and report['first']['col'] == 1
+            and report['bit_changes'] == 2 and not any(report['scale_first'].values()),
+            'missed cross-tile exchange of equally ranked keys')
+    keys.tofile(key_path)
+    with redirect_stdout(io.StringIO()):
+        rank_prefix(q, weights, keys, lambda block: block, device_keys=key_path)
+    print('PASS synthetic tied_key_exchange rows=511,2048 rejected=1 restored=1')
+
 
 def test_mixed_device_files(root):
     # Both captures are internally valid. Only the page scale breaks the
