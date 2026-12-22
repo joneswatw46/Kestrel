@@ -12,6 +12,7 @@ import argparse
 from contextlib import redirect_stdout
 import hashlib
 import io
+from itertools import product
 import json
 import math
 from pathlib import Path
@@ -600,6 +601,46 @@ def test_device_files(root):
     print('PASS synthetic device_files formats=2 rows=2050 swapped_pairs=8')
 
 
+def test_mixed_device_files(root):
+    # Both captures are internally valid. Only the page scale breaks the
+    # final tie, so the two files differ even at the 2048th selected ID.
+    keys = np.zeros((2049, 128), dtype='<f4')
+    keys[:, 0] = 2
+    keys[-2:, 0] = [1, 1.05]
+    scales = np.empty((2, len(keys)), dtype='<f4')
+    heads = np.empty_like(scales)
+    values, order = rank_prefix(np.eye(4, 128), np.eye(4)[0], keys, lambda block: block,
+                                key_scales=scales, head_scores=heads)
+    formats = ('pow2', 'page')
+    for fmt, divisor, last in (('pow2', 256, 2047), ('page', 448, 2048)):
+        peaks = keys[:, 0].copy()
+        if fmt == 'pow2':
+            peaks[-1] = 1
+        np.array([*range(2047), last], dtype='<u4').tofile(root/f'{fmt}.order')
+        (peaks / np.float32(divisor)).tofile(root/f'{fmt}.scales')
+        (peaks.astype(np.float64) / math.sqrt(512)).astype('<f4').tofile(root/f'{fmt}.scores')
+
+    for fmt, ranks, score, scale in product(formats, repeat=4):
+        args = ((fmt, root/f'{ranks}.order'), root/f'{score}.scores', root/f'{scale}.scales',
+                values, order, scales, heads)
+        with redirect_stdout(io.StringIO()) as log:
+            if scale == score == ranks == fmt:
+                check_device_files(*args)
+                require(f'supplied_order match=true format={fmt} count=2048 ' in log.getvalue(),
+                        'missing complete capture')
+                continue
+            if scale != fmt:
+                error = 'key scale mismatch position=0 '
+            elif ranks != score:
+                error = 'order mismatch rank=2047 '
+            else:
+                error = 'device score mismatch position=2048 '
+            with np.testing.assert_raises_regex(ValueError, error):
+                check_device_files(*args)
+            require('supplied_order' not in log.getvalue(), 'accepted mixed capture')
+    print('PASS synthetic mixed_device_files valid=2 rejected=14')
+
+
 def test_last_tile_failure():
     # A whole top-k is available after four tiles, but row 2048 must still
     # participate. In the last case only the second key format fails.
@@ -830,6 +871,7 @@ if __name__ == '__main__':
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
             test_device_files(Path(tmp))
+            test_mixed_device_files(Path(tmp))
     if not args.self_test:
         root = args.checkpoint or args.sample
         params = (root/'params.json').read_bytes()
