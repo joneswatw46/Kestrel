@@ -414,6 +414,42 @@ void resident(bool stream) {
         check(wire.substr(end + 4) == body);
     };
 
+    // An encoder rejection must not open a response, submit a prompt or
+    // disturb the first reply waiting for the next connection.
+    for (bool throws : {false, true}) {
+        std::istringstream replies("92\ndone\n");
+        std::ostringstream commands;
+        ResidentChatStep engine(replies, commands);
+        unsigned attempts = 0;
+        auto run = [&](Pair& pair, const std::string& text) {
+            pair.send_request(request(stream, "", 0, 1, text));
+            serve_chat_http(pair.fd[0], endpoint, "id", 1, engine,
+                [&](const ChatRequest& r) {
+                    ++attempts;
+                    check(r.messages.at(0).content == text);
+                    if (text == "retry") return std::vector<int>{1, 3, 4};
+                    if (throws) throw std::invalid_argument("tokenizer rejected input");
+                    return std::vector<int>{};
+                },
+                [&](const auto& prompt, auto limit, ChatDelivery& events) {
+                    return engine.generate_prompt(prompt, limit, [&](unsigned id) {
+                        events.text(std::to_string(id));
+                        return false;
+                    });
+                });
+        };
+        Pair rejected, retry;
+        run(rejected, "bad");
+        check(rejected.read_until() ==
+              "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        check(attempts == 1 && commands.str().empty() && replies.tellg() == 0);
+        check(engine.slot.ready() && !engine.slot.active());
+        run(retry, "retry");
+        response(retry, expected({92}, true, true));
+        check(attempts == 2 && commands.str() == "1 1 3 4\n" && engine.slot.ready());
+        check(replies.peek() == std::char_traits<char>::eof());
+    }
+
     // The client can disappear during tokenization. An initial HTTP write
     // failure must not submit a prompt or consume the next worker reply.
     {
