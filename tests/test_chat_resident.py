@@ -340,6 +340,11 @@ def tool_choices(payload):
     index = choices[0].get('index', 0)
     if type(index) is not int or index != 0:
         raise ValueError('wrong tool choice index')
+    # Retry checks may compare only the changed SSE frame. Check every
+    # delta here, leaving buffered message.tool_calls unindexed.
+    for call in choices[0].get('delta', {}).get('tool_calls', []):
+        if type(call.get('index')) is not int or call['index'] < 0:
+            raise ValueError('wrong tool call index')
     return choices
 
 
@@ -353,9 +358,6 @@ def tool_events(frames):
         event, = tool_choices(frame[6:])
         if 'index' not in event:
             raise ValueError('missing tool choice index')
-        for call in event['delta'].get('tool_calls', []):
-            if type(call['index']) is not int or call['index'] < 0:
-                raise ValueError('wrong tool call index')
         events.append(event)
     if (events[0]['delta'] != {'role': 'assistant'} or
             any(event['finish_reason'] is not None for event in events[:-1]) or
@@ -398,15 +400,20 @@ def check_duplicate_tool_fields():
 
 
 def check_tool_choice_indices():
-    for index in (False, 0.0, 1, -1, None, '0'):
+    def reject(choice, field):
         try:
-            tool_choices(json.dumps(dict(choices=[dict(index=index)])))
+            tool_choices(json.dumps(dict(choices=[choice])))
         except ValueError as error:
-            if str(error) != 'wrong tool choice index':
+            if str(error) != f'wrong tool {field} index':
                 raise
         else:
-            raise AssertionError(f'accepted tool choice index {index!r}')
-    tool_choices(b'{"choices":[{"index":0}]}')
+            raise AssertionError(f'accepted tool {field} index in {choice!r}')
+
+    for index in (False, 0.0, 1, -1, None, '0'):
+        reject(dict(index=index), 'choice')
+    for index in (False, 0.0, True, 1.0, -1, None, '1'):
+        reject(dict(index=0, delta=dict(tool_calls=[dict(index=index)])), 'call')
+    tool_choices(b'{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0},{"index":1}]}}]}')
 
 
 def http_replay(command, root, tool_body, tool_sse, followup_body):
