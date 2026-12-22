@@ -251,6 +251,9 @@ def budget(args, files, source, inspector):
     # Independent layout check for the pinned Nano revision. A balanced
     # undercount can still satisfy the total reported by the inspector.
     count = (args.context + 15) // 16
+    # Each slot owns whole pages. The last physical row must fit the signed
+    # index used by PagedVector::pair even when a legacy inspector omits it.
+    require(count * args.slots * 16 <= 1 << 31, "invalid budget report: physical KV row index")
     pages = count * 83_456
     tables = ((count * 4 + 255) // 256) * 256
     scores = 4 * args.context if args.context > 2048 else 0
