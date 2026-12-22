@@ -940,6 +940,20 @@ void replay_split_delta() {
                 (void)slot.drain_read(key, kLayers - 1);
                 throw std::runtime_error("split selection lost its completion error");
             } catch (const PollFailure&) {}
+            // A failed poll must not turn the layer tag into a wildcard.
+            // Neither a whole-stream completion nor any sibling can retry it.
+            for (std::size_t other = 0; other < kLayers - 1; ++other) {
+                try {
+                    (void)slot.drain_read(key, other);
+                    throw std::runtime_error("wrong layer consumed the split retry");
+                } catch (const std::invalid_argument&) {}
+            }
+            try {
+                (void)slot.drain_read(key);
+                throw std::runtime_error("untagged poll consumed the split retry");
+            } catch (const std::invalid_argument&) {}
+            if (polls != 2) throw std::runtime_error("wrong layer polled split selection");
+            check_pinned();
             // A delayed duplicate from the previous generation has the
             // same layer and identity. It must not consume the ready poll.
             try {
