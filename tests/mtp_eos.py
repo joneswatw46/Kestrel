@@ -71,15 +71,17 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
             known = min(common, staged)
             compare_bits(row[offset:offset+known], clean[start:start+known], request,
                          'accepted' if offset == start else 'retry', offset)
-            # The discarded off-history rows have no clean reference.
-            # Identical NaNs on every attempt would pass bitwise replay.
+            # The first answer has no independent off-history reference.
+            # Once verified, its trial is the oracle for the entire reset.
+            # Using the reset's own final trial can blame a correct discard
+            # or hide a stale proposal repeated on every reset attempt.
             if offset == start:
                 for j in range(known, staged):
                     pos = start + j
                     check_finite_row(row[pos].view('<f4'), ('nonfinite EOS proposal', request, pos),
-                                     (row[pos], row[trial+j], request, 'retry', pos))
+                                     (row[pos], rows[0, trial+j], request, 'retry', pos))
             else:
-                compare_bits(row[offset+known:offset+staged], row[trial+known:trial+staged],
+                compare_bits(row[offset+known:offset+staged], rows[0, trial+known:trial+staged],
                              request, 'retry', offset + known)
             if n > depth:
                 # Compare each interrupted rewrite to the canonical rows.
@@ -88,6 +90,9 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
                              request, 'retry', offset + depth)
             offset += n
         compare_bits(row[trial:trial+common], clean[start:start+common], request, 'accepted', trial)
+        if request:
+            compare_bits(row[trial+common:trial+depth], rows[0, trial+common:trial+depth],
+                         request, 'reset', trial + common)
         compare_bits(row[trial + depth:], clean[replay:], request, 'replay', trial + depth)
     compare_bits(rows[1], rows[0], 1, 'reset', 0)
     return rows[0, trial:trial+depth].view('<f4')
@@ -1903,6 +1908,20 @@ def self_test():
         # Repeated off-history poison survives every equality check,
         # including the reset when both requests replay identical bits.
         if name == 'first-reject':
+            # Both histories have a bad last replay row. Distinguish a
+            # single final proposal error from a stale reset throughout.
+            for repeated in (False, True):
+                damaged = pair.copy()
+                damaged[1, -1, 0] = -1.
+                damaged[1, attempts if repeated else attempts[-1], 1] = -0.
+                phase, pos = ('retry', start) if repeated else ('reset', attempts[-1])
+                try:
+                    check_trace(clean, damaged.ravel(), *args[2:])
+                except AssertionError as error:
+                    assert error.args[0] == ('EOS mismatch', 1, phase, pos, 1, '0x80000000', '0x0')
+                else:
+                    raise AssertionError(('missed stale reset proposal', repeated))
+                faults += 1
             # A bad word on the first rejected row, repeated on every
             # attempt, must precede a retry difference on the next row.
             for request in (0, 1):
