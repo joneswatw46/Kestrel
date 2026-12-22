@@ -1,6 +1,7 @@
 """Read-only Nano checkpoint preflight and SM120 preload verification (POSIX)."""
 import argparse
 from contextlib import ExitStack
+from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
@@ -292,9 +293,13 @@ def preload(binary, root, cache, mode):
         raw = fields.get(key, "")
         require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", raw)
                 and math.isfinite(float(raw)), f"invalid timing: {key}")
-    ready_ms = float(fields["ready_ms"])
-    require(ready_ms > 0 and all(float(fields[key]) <= ready_ms for key in times),
-            "invalid ready time")
+    # Distinct producer timestamps can round to the same binary float.
+    try:
+        ready_ms = Decimal(fields["ready_ms"])
+        require(float(ready_ms) > 0 and all(Decimal(fields[k]) <= ready_ms for k in times),
+                "invalid ready time")
+    except InvalidOperation as exc:
+        raise ValueError("invalid ready time") from exc
     # bench/full.cpp measures both snapshots while holding the same device.
     # Other allocations can change, so do not infer usage from the difference.
     values = {}

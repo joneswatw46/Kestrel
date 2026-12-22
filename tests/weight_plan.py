@@ -13,7 +13,8 @@ from unittest.mock import patch
 import fixture
 import official
 from budget_fixture import (duplicate_fields, impossible_trials, inconsistent_budgets, invalid_gpu_rows,
-                            invalid_memory_fields, invalid_memory_readings, invalid_preloads)
+                            invalid_memory_fields, invalid_memory_readings, invalid_preloads,
+                            inverted_timings)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import weights as w
@@ -306,6 +307,18 @@ class WeightPlan(unittest.TestCase):
                     self.invoke("verify")
                 with self.assertRaisesRegex(ValueError, "matching"):
                     self.invoke("verify", "--reuse")
+
+    def test_exact_preload_order(self):
+        fields = dict(token.split("=") for token in self.ready_fields().split())
+        fields.update(mode="A", sent=self.total, ready_ms="7", free_before=900000000,
+                      free_after=100000000, capacity=1000000000)
+        check = f"exact_values={w.EXACT} verified_bytes={self.total}"
+        for row in inverted_timings(fields):
+            line = " ".join(f"{k}={v}" for k, v in row.items())
+            with self.subTest(line=line), patch.object(
+                    subprocess, "check_output", return_value=line+"\n"+check), \
+                    self.assertRaisesRegex(ValueError, "invalid ready time"):
+                w.preload(self.binary, self.root, self.cache, "A")
 
     def test_preload_numbers(self):
         memory = self.ready_fields() + " free_before=900000000 free_after=100000000 capacity=1000000000"
