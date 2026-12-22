@@ -103,7 +103,7 @@ def worker():
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
             'split-name', 'wrong-name', 'bad-json', 'second-byte-retry',
             'followup-hidden-call', 'followup-hidden-reset', 'followup-hidden-reset-exit',
-            'followup-mixed-call'):
+            'followup-mixed-call', 'followup-pair'):
         followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect', 'split-reset')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
@@ -114,7 +114,7 @@ def worker():
             tokens = [34, 3010, 9]  # [THINK], read, [TOOL_CALLS] before [/THINK]
         elif case == 'followup-mixed-call':
             tokens = [1097, 9]  # [TOOL_CALLS] after visible text
-        elif followup:
+        elif followup and case != 'followup-pair':
             tokens = [1097, 2]
         elif split:
             # Reuse the full prompt, but emit a new call. Spell each name
@@ -829,6 +829,22 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             role='assistant', content=None, tool_calls=[expected]))]:
         raise AssertionError(data)
     print('PASS sparse history preserves free tool ID after half-close and SSE/JSON retries')
+    # A second call in the same retry must skip the next occupied ID,
+    # not just increment the first free one. Keep every other frame intact.
+    pair = [dict(c, id=new_id) for c, new_id in zip(answer['tool_calls'], ('000000002', '000000004'))]
+    expected_wire = tool_sse.replace(b'"000000002"', b'"000000004"').replace(b'"000000001"', b'"000000002"')
+    for limit in (19, 20):
+        for stream in (False, True):
+            payload = json.dumps(dict(sparse, max_tokens=limit, stream=stream)).encode()
+            result, data = exchange('followup-pair', limit, stream, payload, end_request=True)
+            result.check_returncode()
+            if stream:
+                if data != expected_wire:
+                    raise AssertionError(data)
+            elif json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+                    role='assistant', content=None, tool_calls=pair))]:
+                raise AssertionError(data)
+    print('PASS two new tool IDs skip occupied IDs in reverse-result history at final or early EOS (4)')
 
 
 def tool_replay(command, root):
