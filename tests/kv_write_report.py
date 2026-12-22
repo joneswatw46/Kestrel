@@ -68,6 +68,14 @@ def center_and_mad(values):
     return center, median(abs(value - center) for value in values)
 
 
+def report_bytes(capture):
+    # Preserve lone CRs and expose damaged bytes in their original record.
+    # No field permits backslashes, so an escape can never validate. Strict
+    # whole-file decoding would report a late encoding error before an
+    # earlier resource or timing discrepancy.
+    return report(capture.decode('utf-8', errors='backslashreplace'))
+
+
 def report(stdout):
     # splitlines() also accepts vertical tabs and Unicode separators.
     # Only LF and CRLF delimit records in a benchmark stdout capture.
@@ -413,13 +421,29 @@ def self_test():
     def expect_diagnostic(case, expected):
         nonlocal diagnosed
         try:
-            report('\n'.join(case))
+            if isinstance(case, bytes):
+                report_bytes(case)
+            else:
+                report('\n'.join(case))
         except ValueError as error:
             if str(error) != expected:
                 raise AssertionError(error) from error
             diagnosed += 1
         else:
             raise AssertionError(('accepted malformed capture', expected))
+
+    for ending in ('\n', '\r\n'):
+        raw = ending.join(lines).encode()
+        if report_bytes(raw) != result:
+            raise AssertionError('binary capture changed benchmark results')
+        for damaged in (b'\xff', b'\xe2\x82'):
+            case = raw + damaged
+            expect_diagnostic(case.replace(b'=3072', b'=00', 1),
+                              "invalid shared_tree full resource bytes: '00'")
+            expect_diagnostic(case.replace(b'event_ms=1 ', b'event_ms=0 ', 1),
+                              'invalid timing: ' + lines[2].replace('event_ms=1 ', 'event_ms=0 '))
+            invalid_end = PASS + ''.join(f'\\x{byte:02x}' for byte in damaged)
+            expect_diagnostic(case, f'expected final PASS after dense launches, got {invalid_end!r}')
 
     # Eight significant digits recover these same two binary32 values
     # but are not the nine-digit strings emitted by the benchmark.
@@ -812,7 +836,6 @@ if __name__ == '__main__':
         self_test()
     else:
         try:
-            # Universal-newline decoding would erase lone CR corruption.
-            print(json.dumps(report(args.capture.read_bytes().decode('utf-8')), indent=2, allow_nan=False))
+            print(json.dumps(report_bytes(args.capture.read_bytes()), indent=2, allow_nan=False))
         except (OSError, ValueError) as error:
             parser.error(str(error))
