@@ -2181,7 +2181,47 @@ void peer_after_drain_exception(bool stream) {
     check(output == bytes);
 }
 
+void round_trip_argument_retry(bool stream) {
+    std::vector<int> drains;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        drains.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const bool mode = attempt == 1 ? !stream : stream;
+        out.clear();
+        slot.start(sink, "req", "model", 42, mode);
+        slot.tool("call", "fn");
+        if (attempt == 0) {
+            slot.argument_bytes(0, "\xF0\x9F");
+            fails([&] { slot.finish(); });
+            check(!slot.active());
+            check(slot.ready());
+            continue;
+        }
+        const std::string payload = attempt == 1 ? R"({"a":1})" : R"({"b":2})";
+        slot.arguments(0, payload);
+        slot.finish();
+        check(slot.ready());
+        kestrel::ChatResponse ref("req", "model", 42, mode);
+        std::string expected;
+        expected += ref.start();
+        expected += ref.tool("call", "fn");
+        expected += ref.arguments(0, payload);
+        expected += ref.finish();
+        check(out == expected);
+    }
+    check(drains == std::vector<int>{1, 0, 0});
+}
+
 int main() {
+    round_trip_argument_retry(false);
+    round_trip_argument_retry(true);
     peer_after_drain_exception(false);
     peer_after_drain_exception(true);
     cross_index_short_sinks(false);
