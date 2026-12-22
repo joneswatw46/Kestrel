@@ -1385,9 +1385,66 @@ void throwing_final_ack(bool stream) {
     check(cancels == 0);
 }
 
+void empty_text_after_tool_cancel(bool stream) {
+    std::vector<int> drains;
+    std::string oldOut;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        drains.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    auto oldSink = [&](std::string_view bytes) -> std::size_t {
+        oldOut.append(bytes);
+        return bytes.size();
+    };
+    slot.start(oldSink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.argument_bytes(0, "\xE4\xB8");
+    slot.cancel();
+    const std::string snapshot = oldOut;
+    check(oldOut.find("[DONE]") == std::string::npos);
+    check(oldOut.find("\"finish_reason\":\"") == std::string::npos);
+    if (!stream) check(oldOut.empty());
+    check(slot.ready() && !slot.active());
+    fails([&] { slot.cancel(); });
+
+    std::string fresh;
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        fresh.append(bytes);
+        return bytes.size();
+    };
+    slot.start(sink, "id", "Nano", 1, !stream);
+
+    const auto before = fresh.size();
+    slot.token_bytes("");
+    check(fresh.size() == before);
+
+    slot.text("");
+    const auto afterEmpty = fresh.size();
+    slot.token_bytes("\xE4\xB8");
+    check(fresh.size() == afterEmpty);
+    slot.token_bytes("");
+    check(fresh.size() == afterEmpty);
+    slot.token_bytes("\xAD");
+    slot.finish();
+
+    std::string expected;
+    kestrel::ChatResponse ref("id", "Nano", 1, !stream);
+    expected += ref.start();
+    expected += ref.text("");
+    expected += ref.text("\xE4\xB8\xAD");
+    expected += ref.finish();
+
+    check(fresh == expected);
+    check(oldOut == snapshot);
+    check(drains == std::vector<int>{1, 0});
+    check(slot.ready() && !slot.active());
+}
+
 } // namespace
 
 int main() {
+    empty_text_after_tool_cancel(false);
+    empty_text_after_tool_cancel(true);
     throwing_final_ack(false);
     throwing_final_ack(true);
     cross_index_isolation(false);
