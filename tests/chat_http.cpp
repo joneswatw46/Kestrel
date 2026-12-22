@@ -739,10 +739,10 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(wire.starts_with("HTTP/1.1 200 OK\r\n") && end != wire.npos);
             return wire.substr(end + 4);
         };
-        auto action_lines = [&](std::size_t tokens) {
+        auto action_lines = [](std::size_t tokens, std::size_t budget) {
             std::string expected;
             for (std::size_t i = 1; i < tokens; ++i) expected += "next\n";
-            if (tokens < calls.size()) expected += "cancel\n";
+            if (tokens < budget) expected += "cancel\n";
             return expected;
         };
         auto prompt_line = [&](std::size_t count) {
@@ -751,11 +751,11 @@ void pinned_tools(const bench::ChatCodec& codec) {
             return line + "\n";
         };
         auto launch = [&](std::size_t tokens) {
-            return prompt_line(calls.size()) + action_lines(tokens);
+            return prompt_line(calls.size()) + action_lines(tokens, calls.size());
         };
         auto verify_actions = [&](std::size_t tokens, const std::string& expected_body,
                                   bool confirmed = true) {
-            check(actions.str() == action_lines(tokens));
+            check(actions.str() == action_lines(tokens, calls.size()));
             actions.str("");
 
             // Replay the same request through the launcher. Unlike the
@@ -806,6 +806,30 @@ void pinned_tools(const bench::ChatCodec& codec) {
         text += ref.finish();
         check(prompt == expected && body(follow) == text && worker.slot.ready());
         verify_actions(2, text);
+        {
+            // A prompt rejected after tokenization must leave the same
+            // launcher's next reply and generated call ID untouched.
+            const ChatEndpoint full{"Nano", 2048, 2048, 4096};
+            const auto budget = full.context - expected.size();
+            std::istringstream replies(transcript(split, "cancelled"));
+            std::ostringstream sent;
+            ResidentChatStep engine(replies, sent);
+            auto submit = [&](Pair& pair, std::size_t limit) {
+                pair.send_request(frame(R"({"model":"Nano","max_tokens":)" + std::to_string(limit) +
+                    R"(,"messages":[)" + history + R"(],"tools":)" + tools + R"(,"stream":)" +
+                    (stream ? "true" : "false") + "}"));
+                bench::serve_resident_http(pair.fd[0], full, "id", 1, engine, codec);
+            };
+            Pair overflow, exact;
+            submit(overflow, budget + 1);
+            check(overflow.read_until() ==
+                  "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            check(engine.slot.ready() && !engine.slot.active() && sent.str().empty() && replies.tellg() == 0);
+            submit(exact, budget);
+            check(body(exact) == expected_calls(true, true) && engine.slot.ready() && !engine.slot.active());
+            check(sent.str() == prompt_line(budget) + action_lines(split.size(), budget) &&
+                  replies.peek() == std::char_traits<char>::eof());
+        }
         {
             // Early EOS still requires cancelled. A stray done cannot
             // authorize the final text event or consume a queued tool turn.
