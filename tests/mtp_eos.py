@@ -55,6 +55,13 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
                          'accepted' if offset == start else 'retry', offset)
             compare_bits(row[offset+known:offset+staged], row[trial+known:trial+staged],
                          request, 'retry', offset + known)
+            # The discarded off-history rows have no clean reference.
+            # Identical NaNs on every attempt would pass bitwise replay.
+            if offset == start:
+                for pos in range(start + known, start + staged):
+                    bad = ~np.isfinite(row[pos].view('<f4'))
+                    if bad.any():
+                        raise AssertionError(('nonfinite EOS proposal', request, pos, int(bad.argmax())))
             if n > depth:
                 # Compare each interrupted rewrite to the canonical rows.
                 # A corrupt final replay must not implicate an earlier retry.
@@ -942,6 +949,23 @@ def self_test():
         # Internally consistent retries, but a stale first row after reset.
         reject(1, attempts)
         faults += 1
+        # Repeated off-history poison survives every equality check,
+        # including the reset when both requests replay identical bits.
+        for j, token in enumerate(draft):
+            if token >= 0:
+                continue
+            for affected in ([0], [1], [0, 1]):
+                for value in (np.nan, np.inf, -np.inf):
+                    damaged = pair.copy()
+                    for request in affected:
+                        damaged[request, np.asarray(history) == token, 1] = value
+                    try:
+                        check_trace(clean, damaged.ravel(), *args[2:])
+                    except AssertionError as error:
+                        assert error.args[0] == ('nonfinite EOS proposal', affected[0], start + j, 1)
+                    else:
+                        raise AssertionError(('accepted nonfinite discard', name, token, affected))
+                    faults += 1
         if keep:
             # Corrupt the same accepted row in every attempt in both runs.
             # Neither retry consistency nor reset consistency can detect it.
