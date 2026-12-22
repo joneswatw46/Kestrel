@@ -603,6 +603,27 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(json.loads(retried.stdout), baseline)
         self.assertEqual(self.path.read_bytes(), original_bytes)
 
+    def test_loader_receipt_decode_retry(self):
+        raw = self.write(ROWS).read_bytes()
+        ending_start = len(raw.rstrip(b"\r\n"))
+        bad = raw[:ending_start - 1] + b"\xff" + raw[ending_start:]
+        self.path.write_bytes(bad)
+        with self.assertRaises(UnicodeDecodeError):
+            summarize(self.path)
+        bad_result = self.cli(self.path)
+        self.assertEqual(bad_result.returncode, 1)
+        self.assertEqual(bad_result.stdout, "")
+        self.assertEqual(len(bad_result.stderr.strip().splitlines()), 1)
+        self.assertIn("utf-8", bad_result.stderr)
+        self.assertNotIn("Traceback", bad_result.stderr)
+        self.assertEqual(self.path.read_bytes(), bad)
+        self.path.write_bytes(raw)
+        good_result = self.cli(self.path)
+        self.assertEqual(good_result.returncode, 0)
+        self.assertEqual(good_result.stderr, "")
+        self.assertEqual(json.loads(good_result.stdout), summarize(CSV))
+        self.assertEqual(self.path.read_bytes(), raw)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
