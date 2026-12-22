@@ -1053,19 +1053,29 @@ def self_test():
     # Numerical bounds only. Give the two paths opposite launch bias
     # across the entire FP32 range. Overall payload speedups tie, but
     # neither order-specific ratio may underflow, overflow or flip.
-    limits = tiny.copy()
-    for start, payload, order in ((2, 667648000, 0), (22, 532480000, 1)):
-        for i in range(start + order, start + 20, 2):
-            limits[i] = limits[i].split('event_ms=')[0] + (
-                f'event_ms={high:.9g} mean_us_per_row={high * 1000 / 1024:.9g} '
-                f'payload_B_per_s={payload / high:.9g}')
-    for path, stats in report('\n'.join(limits)).items():
-        ab, ba = (large, small) if path == 'full' else (small, large)
-        if (stats[aggregate_by_order] != {'shared_tree': ab, 'warp': ba} or
-                stats[aggregate_key] != 1. or stats[diagnostic]['by_block'] != [1.] * 5 or
-                stats[order_key]['by_block'] != [ab] * 5):
-            raise AssertionError((path, stats[aggregate_by_order], stats[order_key]))
-        json.dumps(stats, allow_nan=False)
+    # Also straddle the subnormal/normal boundary by just one ULP.
+    # Compute the median and MAD directly in integer units of 2**-149.
+    for a_units, b_units in ((1, int(high / low)), (2**23 - 1, 2**23)):
+        limits = tiny.copy()
+        for start, payload, order in ((2, 667648000, 0), (22, 532480000, 1)):
+            for i in range(start, start + 20):
+                ms = low * (b_units if i % 2 == order else a_units)
+                limits[i] = limits[i].split('event_ms=')[0] + (
+                    f'event_ms={ms:.9g} mean_us_per_row={ms * 1000 / 1024:.9g} '
+                    f'payload_B_per_s={payload / ms:.9g}')
+        denominator = 2 * a_units * b_units
+        center = (b_units**2 + a_units**2) / denominator
+        deviation = (b_units**2 - a_units**2) / denominator
+        for path, stats in report('\n'.join(limits)).items():
+            ab, ba = b_units / a_units, a_units / b_units
+            if path == 'dense':
+                ab, ba = ba, ab
+            if (stats[aggregate_by_order] != {'shared_tree': ab, 'warp': ba} or
+                    stats[aggregate_key] != 1. or stats[diagnostic]['by_block'] != [1.] * 5 or
+                    stats[order_key]['by_block'] != [ab] * 5 or stats[key] != center or
+                    stats['paired_speedup_median_absolute_deviation'] != deviation):
+                raise AssertionError((path, stats[aggregate_by_order], stats[order_key], stats[key]))
+            json.dumps(stats, allow_nan=False)
     extremes = lines.copy()
     for start, size in [(2, 652), (22, 520)]:
         for offset in range(20):
