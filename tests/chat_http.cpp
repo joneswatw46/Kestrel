@@ -407,6 +407,37 @@ void resident(bool stream) {
         check(wire.substr(end + 4) == body);
     };
 
+    // The client can disappear during tokenization. An initial HTTP write
+    // failure must not submit a prompt or consume the next worker reply.
+    {
+        std::istringstream replies("91\ndone\n");
+        std::ostringstream commands;
+        ResidentChatStep engine(replies, commands, 1);
+        Pair lost, retry;
+        lost.send_request(request(stream, "", 0, 1));
+        bool disconnected = false;
+        try {
+            serve_chat_http(lost.fd[0], endpoint, "id", 1, engine,
+                [&](const ChatRequest&) {
+                    check(::close(lost.fd[1]) == 0);
+                    lost.fd[1] = -1;
+                    return std::vector<int>{1, 3, 4};
+                },
+                [](const auto&, auto, ChatDelivery&) -> bool {
+                    throw std::logic_error("generation after failed HTTP open");
+                });
+        } catch (const std::system_error& e) {
+            disconnected = e.code() == std::errc::broken_pipe ||
+                           e.code() == std::errc::connection_reset;
+        }
+        check(disconnected && lost.fd[1] == -1 && engine.slot.ready() && !engine.slot.active());
+        check(commands.str().empty() && replies.tellg() == 0);
+        serve(engine, retry, 1);
+        response(retry, expected({91}, true, true));
+        check(engine.slot.ready() && commands.str().empty() &&
+              replies.peek() == std::char_traits<char>::eof());
+    }
+
     // The same worker receives a semantic stop, a client length stop and
     // a full worker-length request. Each starts only after the previous ack.
     std::istringstream ids("11\n2\ncancelled\n21\n22\ncancelled\n31\n32\n33\ndone\n");
