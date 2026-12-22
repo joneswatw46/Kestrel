@@ -155,6 +155,7 @@ def self_test():
     early = lines.copy()
     reversing = lines.copy()
     exchanged = lines.copy()
+    drifting = lines.copy()
     for path, size in [('full', 652), ('dense', 520)]:
         for pair in range(10):
             variants = [('shared_tree', pair + 1, 1), ('warp', 1 + pair % 2, 4)]
@@ -166,7 +167,9 @@ def self_test():
                 usual, spike = (1, 100) if slow else (2, 1)
                 block = pair // 2
                 base = (2 + block if path == 'full' else 6 - block) if name == 'shared_tree' else 1
+                first_ms = 4 if name == 'shared_tree' else 2**block
                 for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1), (tied, .125),
+                                        (drifting, first_ms if order == 0 else 1),
                                         (exchanged, other),
                                         (asymmetric, spike if pair == 9 else usual),
                                         (early, spike if pair == 0 else usual),
@@ -347,6 +350,14 @@ def self_test():
         if (path[key] != 2.125 or path[diagnostic] != {
                 'by_block': [1.] * 5, 'median': 1., 'median_absolute_deviation': 0.}):
             raise AssertionError(path)
+    # Only the warp-first penalty drifts: 1, 2, 4, 8, 16. Unequal
+    # penalties must leave a residual in the adjacent AB/BA ratios.
+    for stats in report('\n'.join(drifting + [PASS])).values():
+        orders = stats[by_order]
+        if (orders['shared_tree']['median_absolute_deviation'] != 0 or
+                orders['warp']['median'] != .25 or orders['warp']['median_absolute_deviation'] != .1875 or
+                stats[diagnostic]['by_block'] != [2., math.sqrt(2.), 1., math.sqrt(.5), .5]):
+            raise AssertionError(stats)
     # Move the penalty from first to second launch on alternate blocks.
     # Local balancing must preserve the trend even as the bias reverses.
     trends = report('\n'.join(reversing + [PASS]))
