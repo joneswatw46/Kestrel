@@ -351,9 +351,21 @@ def self_test():
                 sample_data['total_event_ms'] != remaining + elapsed or
                 sample_data['aggregate_payload_B_per_s'] != 6676480000 / (remaining + elapsed)):
             raise AssertionError(sample_data)
-    # Keep each value numerically unchanged but corrupt its printed precision.
-    # A later error on the same line or next event must not mask the first.
     diagnosed = 0
+    # Exchange adjacent complete launches across every boundary, including
+    # the full/dense transition. Diagnose the first displaced record.
+    for i in range(2, len(lines) - 2):
+        case = lines.copy()
+        case[i], case[i + 1] = lines[i + 1], lines[i]
+        expected = lines[i].split('event_ms=')[0]
+        try:
+            report('\n'.join(case))
+        except ValueError as error:
+            if str(error) != f'expected {expected!r}, got {case[i]!r}':
+                raise AssertionError(error) from error
+            diagnosed += 1
+        else:
+            raise AssertionError(('accepted reordered events', i))
     for i in range(2, len(lines) - 1):
         # A single zero duration invalidates its own launch, even when
         # every other sample and the two derived fields remain positive.
@@ -367,6 +379,8 @@ def self_test():
             diagnosed += 1
         else:
             raise AssertionError(('accepted zero event', i))
+        # Keep each value numerically unchanged but corrupt its printed precision.
+        # A later error on the same line or next event must not mask the first.
         for field in ('event_ms', 'mean_us_per_row', 'payload_B_per_s'):
             case = lines.copy()
             prefix, suffix = case[i].split(field + '=')
