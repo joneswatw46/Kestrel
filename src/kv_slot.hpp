@@ -1,0 +1,117 @@
+#pragma once
+
+#include "kv_page.hpp"
+
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <span>
+#include <vector>
+
+namespace kestrel {
+
+// IDs are provided by the owner of the weights and the FP8 page pool.
+struct KvIdentity {
+    std::uint64_t weights, adapter, format_version, scale_version;
+    bool operator==(const KvIdentity&) const = default;
+};
+
+// One host scheduler serializes calls. The slot owns the page table, while
+// the backing pages and Delta snapshots stay with the execution backend.
+class KvSlot {
+public:
+    struct Key {
+        KvIdentity identity;
+        std::uint64_t generation;
+        bool operator==(const Key&) const = default;
+    };
+
+    explicit KvSlot(std::size_t capacity)
+        : capacity_(capacity), pages_(pageCount(capacity)) {
+        if (!capacity) throw std::invalid_argument("empty KV pool");
+        // A single slot can use a fixed contiguous physical page range.
+        std::iota(pages_.begin(), pages_.end(), std::uint32_t{0});
+    }
+    KvSlot(const KvSlot&) = delete;
+    KvSlot& operator=(const KvSlot&) = delete;
+
+    // Start a fresh sequence, even if the identity and prompt IDs match.
+    Key reset(KvIdentity identity) {
+        require_idle();
+        if (key_.generation == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("KV generation exhausted");
+        key_ = {identity, key_.generation + 1};
+        size_ = 0;
+        delta_ = 0;
+        return key_;
+    }
+
+    // Release on the scheduler only after the last device read completes.
+    // The slot and backing pool must outlive all readers.
+    class Reader {
+        friend class KvSlot;
+        KvSlot& slot_;
+        explicit Reader(KvSlot& slot) : slot_(slot) { ++slot_.readers_; }
+
+    public:
+        Reader(const Reader&) = delete;
+        Reader& operator=(const Reader&) = delete;
+        ~Reader() { --slot_.readers_; }
+        std::size_t size() const { return slot_.size_; }
+        std::uint64_t delta() const { return slot_.delta_; }
+        std::span<const std::uint32_t> table() const {
+            return {slot_.pages_.data(), pageCount(size())};
+        }
+        Placement row(std::size_t layer, std::size_t token) const {
+            return locate(layer, token, size());
+        }
+    };
+
+    [[nodiscard]] Reader read(Key key) {
+        check(key);
+        return Reader(*this);
+    }
+
+    // write must finish each row (K, V, DSA and scales) before returning.
+    // Stage Delta separately. On cancellation or exception no reader sees
+    // the tail, and every row in the next append is written again.
+    template<class Write>
+    bool append(Key key, std::size_t first, std::size_t count,
+                std::uint64_t next_delta, Write&& write) {
+        check(key);
+        require_idle();
+        if (first != size_ || !count || count > capacity_ - size_)
+            throw std::out_of_range("invalid KV append range");
+        writing_ = true;
+        struct Guard {
+            bool& flag;
+            ~Guard() { flag = false; }
+        } guard{writing_};
+
+        const auto end = first + count;
+        for (auto token = first; token < end; ++token)
+            for (std::size_t layer = 0; layer < kLayers; ++layer)
+                if (!write(layer, token, locate(layer, token, end))) return false;
+        delta_ = next_delta;
+        size_ = end;
+        return true;
+    }
+
+private:
+    void check(Key key) const {
+        if (!key_.generation || key != key_)
+            throw std::invalid_argument("stale KV key");
+        if (writing_) throw std::logic_error("KV append in progress");
+    }
+    void require_idle() const {
+        if (writing_ || readers_) throw std::logic_error("KV slot busy");
+    }
+
+    std::size_t capacity_, size_ = 0, readers_ = 0;
+    std::vector<std::uint32_t> pages_;
+    Key key_{};
+    std::uint64_t delta_ = 0;
+    bool writing_ = false;
+};
+
+} // namespace kestrel
