@@ -101,19 +101,19 @@ def check_draft_switch(actual, first, second):
     # 14. A stale A reference for B would make the switch unobservable.
     if not np.array_equal(first[:14].view('<u4'), second[:14].view('<u4')):
         raise AssertionError('unexpected pre-image draft difference')
-    # A signed-zero change is observable in a bitwise replay but does not
-    # establish a different route. Check both references even if IDs differ.
-    distinct = False
-    for field in ('logits', 'ids', 'weights', 'routed'):
-        left, right = first['block'][field][14], second['block'][field][14]
-        for name, values in (('initial', left), ('new', right)):
+    # Repeated NaNs or infinities can match bitwise. Check each independent
+    # reference once, omitting the shared prefix already matched above.
+    for name, offset, reference in (('initial', 0, first), ('new', 14, second)):
+        for field in ('logits', 'weights', 'routed'):
+            values = reference['block'][field][offset:]
             invalid = ~np.isfinite(values)
             if invalid.any():
-                raise AssertionError(('nonfinite draft route', name, 14, field,
-                                      int(invalid.argmax())))
-        if not np.array_equal(left, right):
-            distinct = True
-    if not distinct:
+                row, col = divmod(int(invalid.argmax()), values.shape[1])
+                raise AssertionError(('nonfinite draft route', name, offset + row, field, col))
+    # A signed-zero change is observable in a bitwise replay but does not
+    # establish a different route.
+    if all(np.array_equal(first['block'][field][14], second['block'][field][14])
+           for field in ('logits', 'ids', 'weights', 'routed')):
         raise AssertionError('indistinguishable draft routes')
     start = 0
     for phase, reference in (('initial', first), ('reset', first),
@@ -230,14 +230,19 @@ def switch_test():
     # Repeat the same damage in both captures and their resets. A bitwise
     # replay alone cannot identify an invalid reference.
     for field in ('logits', 'weights', 'routed'):
-        for phase, value in (('new', -0.), ('initial', np.inf), ('new', np.nan)):
+        for phase, row, value in (
+            ('new', 14, -0.), ('initial', 14, np.inf), ('new', 14, np.nan),
+            ('initial', 13, np.nan), ('initial', 389, -np.inf), ('new', 22, np.inf),
+        ):
             a = first.copy()
             b = a[:23].copy() if value == 0 else second.copy()
             target = a if phase == 'initial' else b
-            values = target['block'][field][14]
+            values = target['block'][field][row]
             values[-1] = value
+            if row < 14:
+                b['block'][field][row, -1] = value
             expected = ('indistinguishable draft routes' if value == 0 else
-                        ('nonfinite draft route', phase, 14, field, len(values) - 1))
+                        ('nonfinite draft route', phase, row, field, len(values) - 1))
             try:
                 check_draft_switch(np.concatenate([a, a, b, b]), a, b)
             except AssertionError as error:
