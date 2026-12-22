@@ -1,6 +1,6 @@
 """Check the SM120 receiver against two real host replay reports, without a GPU."""
 import io
-from itertools import permutations
+from itertools import combinations, permutations
 import json
 import os
 import struct
@@ -506,7 +506,7 @@ def early_eos_pairs(exe):
     """Request three steps but stop each live proposal at its own EOS."""
     ids = list(range(1000, 1369)) + [4360, 1063, 2]
     cases = faults = 0
-    crossed = shortened = 0
+    crossed = shortened = misplaced = 0
     # At 368 EOS may be rejected immediately, after one hit (correct
     # to 1063), or accepted after two hits. Never consume the final EOS.
     for tokens, keep in [([1732, 2], 0), ([1732, 1001, 2], 0), ([1732, 1001, 1002], 0),
@@ -533,6 +533,27 @@ def early_eos_pairs(exe):
 
             check()
             cases += 1
+            # Leave both depth records intact and in sequence. Of the ten
+            # ways to interleave them with two stops and one completion,
+            # only the original placement respects the reset boundary.
+            lines = result.stderr.splitlines(keepends=True)
+            slots = [i for i, line in enumerate(lines)
+                     if line.startswith(('discarded=', 'draft_requests=', 'policy='))]
+            events = [lines[i] for i in slots]
+            for positions in combinations(range(5), 2):
+                if positions == (1, 4):
+                    continue
+                depths = iter((events[1], events[4]))
+                reports = iter((events[0], events[2], events[3]))
+                for j, i in enumerate(slots):
+                    lines[i] = next(depths if j in positions else reports)
+                try:
+                    check(run=subprocess.CompletedProcess(result.args, 0, result.stdout, ''.join(lines)))
+                except AssertionError as error:
+                    assert error.args[0][0] == 'request order', error
+                    misplaced += 1
+                else:
+                    raise AssertionError(('misplaced draft requests', a, b, positions))
             if len(tokens) == 2:
                 # Both sources stop at step two. Only the received limits
                 # can distinguish valid depth two from a clipped retry.
@@ -583,6 +604,8 @@ def early_eos_pairs(exe):
     print('PASS early EOS reset pairs', cases, 'faults', faults)
     assert (crossed, shortened) == (8, 38)
     print('PASS requested depths', 'crossed', crossed, 'shortened', shortened)
+    assert misplaced == 126
+    print('PASS misplaced draft reports', misplaced)
 
 
 def length_pairs(exe):

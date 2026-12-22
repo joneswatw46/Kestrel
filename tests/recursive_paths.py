@@ -203,12 +203,17 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
                 assert draft.read(len(expected)) == expected, ('draft', request, attempt, step)
     assert not target.read(1), 'extra target bytes'
     assert not draft.read(1), 'extra draft bytes'
+    # requests.print follows replay_policy for each request. The cancelled
+    # request has no policy report. Checking the two depth lines separately
+    # would accept a delayed first report after the second interruption.
+    records = [line for line in result.stderr.splitlines(keepends=True)
+               if line.lstrip().startswith(('discarded=', 'draft_requests=', 'policy='))]
+    limits = [line for line in records if line.lstrip().startswith('draft_requests=')]
+    assert limits == expected_limits, ('draft requests', limits, expected_limits)
     if cancel:
-        # The source may return fewer rows at EOS, but every attempt
-        # must still receive the full requested depth.
-        limits = [line for line in result.stderr.splitlines(keepends=True)
-                  if line.lstrip().startswith('draft_requests=')]
-        assert limits == expected_limits, ('draft requests', limits, expected_limits)
+        order = [line.partition('=')[0] for line in records]
+        assert order == ['discarded', 'draft_requests', 'discarded', 'policy', 'draft_requests'], (
+            'request order', order)
     anchor, keep, _, _, scores = second
     check_interrupted(result.stderr, anchor, len(scores), keep, stops[1], True,
                       max(0, len(ids) - anchor - keep - 3),
