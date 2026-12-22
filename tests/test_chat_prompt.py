@@ -77,7 +77,18 @@ def codec(http):
             print('codec EOF after next', file=sys.stderr)
         return
     case = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:')
-    if case in ('full', 'one-extra', 'one-short', 'final-cancel'):
+    if case == 'eof-reset':
+        count = int(os.environ['PROMPT'].split()[0])
+        if token != b'42\n':
+            raise ValueError('missing initial ID')
+        if count == 2:
+            print('next', flush=True)
+            if sys.stdin.buffer.readline() != b'2\n':
+                raise ValueError('missing final ID')
+        if count == 3:
+            print('cancel', flush=True)
+        ack = b'cancelled\n' if count == 3 else b'done\n'
+    elif case in ('full', 'one-extra', 'one-short', 'final-cancel'):
         if token != b'0\n':
             raise ValueError('missing first ID')
         for step in range(1, 2046 if case == 'one-short' else 2047):
@@ -156,6 +167,20 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:')
+    if token == 'eof-reset':
+        # A worker may verify the command pipe before confirming reset.
+        # Require EOF after a lone final ID, a final next, or a cancel.
+        print(42, flush=True)
+        if fields[0] == '2':
+            if sys.stdin.buffer.readline() != b'next\n':
+                raise ValueError('expected next')
+            print(2, flush=True)
+        elif fields[0] == '3' and sys.stdin.buffer.readline() != b'cancel\n':
+            raise ValueError('expected cancel')
+        if sys.stdin.buffer.read():
+            raise ValueError('unexpected command after reset')
+        print('cancelled' if fields[0] == '3' else 'done')
+        return
     if token == 'bad-action-exit' or token.startswith('action-exit:'):
         print(42, flush=True)
         if sys.stdin.buffer.read():
@@ -279,6 +304,10 @@ def replay():
         check_prompt(http, '2047 0\n', True, 'eos')
         check_prompt(http, '2047 0 1\n', False, 'eos')
     print('PASS maximum resident steps CLI/HTTP early_EOS=2 overflow=2')
+    for http in (False, True):
+        for count in (1, 2, 3):
+            check_prompt(http, f'{count} 0\n', True, 'eof-reset')
+    print('PASS CLI/HTTP close action pipe before reset on lone ID, final next or cancel (6)')
     for http in (False, True):
         result, data = launch(http, 'oversize')
         error = b'invalid resident HTTP prompt' if http else b'missing resident prompt'
