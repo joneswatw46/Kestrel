@@ -45,12 +45,15 @@ class TestRetrievalTier(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             prompt = Path(tmp) / "prompt"
             prompt.write_bytes(retrieval_prompt(8190, 2, 1)[0])
-            for slot, expected in (("3", b"unexpected or repeated record (3, 1)"),
-                                   ("0", b"record (0, 1): prompt digest mismatch"),
-                                   ("2", b"record (2, 1): resident exit 'unknown'")):
-                with self.subTest(slot=slot):
+            for slot, variant, expected in (
+                    ("3", "bad", b"unexpected or repeated record (3, 'bad')"),
+                    ("bad", "1", b"unexpected or repeated record ('bad', 1)"),
+                    ("3", "1", b"unexpected or repeated record (3, 1)"),
+                    ("0", "1", b"record (0, 1): prompt digest mismatch"),
+                    ("2", "1", b"record (2, 1): resident exit 'unknown'")):
+                with self.subTest(slot=slot, variant=variant):
                     result = subprocess.run(
-                        [sys.executable, "-B", cli, "8190", "--capture", slot, "1",
+                        [sys.executable, "-B", cli, "8190", "--capture", slot, variant,
                          "unknown", prompt, "missing.out", "missing.err"],
                         cwd=tmp, capture_output=True)
                     self.assertEqual(result.returncode, 2)
