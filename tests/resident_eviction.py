@@ -89,6 +89,8 @@ def check_reset(rows, status, stdout, stderr, ids):
         if i >= len(fields) or fields[i] != value:
             got = repr(fields[i][:24]) if i < len(fields) else 'missing'
             raise ValueError(f'reset output line={i + 1} expected={value!r} got={got}')
+        if i + 1 == len(fields) < len(expected):
+            raise ValueError(f'reset output line={i + 1} missing LF')
         if i == 0:
             # prefix.cu flushes the ID before logging resident_first. If both
             # repeat the same wrong ID, retain the actual prediction above.
