@@ -1177,6 +1177,35 @@ void replay_reset_boundary() {
     verify(prompt);
     reject_old(prompt);
     interrupt = false;
+    // The prompt's last row and the cancelled decode share a page.
+    // A partial attention launch may still be reading that page even
+    // when submission throws. Pin it until the completion reports ready.
+    const auto saved = page;
+    struct LaunchFailure {};
+    unsigned polls = 0;
+    try {
+        slot.submit_read(key, [&](const KvSlot::Reader& active) {
+            if (active.size() != prompt || active.select(scores, prompt - 1) != order)
+                throw std::runtime_error("partial launch saw the cancelled decode");
+            throw LaunchFailure{};
+        }, [&] { return ++polls == 2; }, kLayers / 2);
+        throw std::runtime_error("partial launch failure lost");
+    } catch (const LaunchFailure&) {}
+    if (slot.drain_read(key, kLayers / 2))
+        throw std::runtime_error("cancelled page drained before completion");
+    try {
+        (void)slot.append(key, prompt, 1, capacity, write);
+        throw std::runtime_error("decode overwrote the pending shared page");
+    } catch (const std::logic_error&) {}
+    try {
+        (void)slot.reset(key.identity);
+        throw std::runtime_error("reset retired the pending shared page");
+    } catch (const std::logic_error&) {}
+    if (page != saved || polls != 1)
+        throw std::runtime_error("blocked retry changed the pending page or completion");
+    verify(prompt);
+    if (!slot.drain_read(key, kLayers / 2) || polls != 2)
+        throw std::runtime_error("partial launch completion lost");
     if (!slot.append(key, prompt, 1, capacity, write))
         throw std::runtime_error("reset decode rejected");
     verify(capacity);
