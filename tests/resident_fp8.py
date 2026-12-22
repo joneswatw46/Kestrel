@@ -25,6 +25,27 @@ PRE_KV = 6 * 3 * 3072
 WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
 
 
+def compare_index_row(left, right, row, words):
+    expected_length = 4 * words
+    if len(left) != expected_length or len(right) != expected_length:
+        raise ValueError(f"incomplete index trace row {row}")
+    if left != right:
+        for index in range(words):
+            offset = index * 4
+            left_bits = struct.unpack_from("<I", left, offset)[0]
+            right_bits = struct.unpack_from("<I", right, offset)[0]
+            if left_bits != right_bits:
+                raise ValueError(
+                    f"index trace mismatch row={row} word={index} "
+                    f"plain=0x{left_bits:08x} indexed=0x{right_bits:08x}"
+                )
+    else:
+        for value, in struct.iter_unpack("<f", left):
+            if not math.isfinite(value):
+                raise ValueError(f"nonfinite index trace row {row}")
+    return None
+
+
 def check_index_sources(plain, indexed, prompt, words, feedback):
     if any(type(value) is not int for value in (prompt, words, feedback)):
         raise ValueError("trace sizes must be integers")
