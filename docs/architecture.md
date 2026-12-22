@@ -18,7 +18,7 @@
 2. **模型與運算**。模型各自描述 forward。格式解碼、GEMM、attention 和 sampling 共用可驗證的介面。第一條可判讀路徑使用 BF16 參考、小 fixture、固定 token，然後接入實際格式的通用及特化路徑。明確記錄每個算子的權重、activation、累加精度及回退路徑，模型 pack 遇到未支援格式時回傳錯誤。
 3. **執行與狀態**。先完成單請求 prefill、decode 及重置，再加入多槽、KV/模型狀態預算與取消。SM120 需要分開量測 GPU 駐留、host RAM、傳輸和工作區。優先維持單卡可測。
 4. **Vision（P0 第一批，SM120）**。先建立可回歸的文字生成基線，再由 C++ 前處理產生逐圖網格與序列位置，原生 CUDA Vision Encoder 和投影提供對應的 embedding。圖文共用文字 prefill、KV Cache、MTP 與排程。Dynamic Vision 的載入、暫存與釋放都受同一份顯存預算約束。見[資料契約與生命週期](vision.md)及[驗收計畫](validation-plan.md)。
-5. **TP2 預留**。模型描述分片與同步點，共用核心負責驗證與執行。依[六階段計畫](validation-plan.md)，RTX5000 完整驗收後才移植單機 SM121，單機通過後才接雙機通訊與 DeepSeek。見 [NCCL Communicators](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html)。
+5. **TP2 預留**。模型描述分片與同步點，共用核心負責驗證與執行。V1 只驗收至第三階段的 RTX5000 SM120 TP1。凍結基線後，另驗多路服務與[服務交接](validation-plan.md#v1-後的服務交接)，兩者皆通過才在單台 Spark 移植 SM121。單機通過後才接雙機通訊與 DeepSeek。見 [NCCL Communicators](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html)。
 
 第一批讓 NemoChonk Nano 95B 直接讀取 Mistral 官方 checkpoint。載入器依參數、索引與 tensor header 解析各組編碼，保留 packed values、scale 與未量化 tensor 的數值。來源含 block-scaled FP8 的部分採用該模型所需的原生運算或驗證過的解碼運算。大型 EXL3 模型另以固定版本的既有 checkpoint 驗證載入與 TP2。BF16 參考及必要混合精度隨第一批交付，完整 BF16、NVFP4 權重支援列第二批。
 
@@ -39,6 +39,8 @@ LoRA 以獨立權重分支疊加，不改寫基座。整模接入時以基座及
 SM120 與 SM121 初期各自保留建置驗證。CUDA 目標有 baseline、family-specific（`f`）與 architecture-specific（`a`）層級。共享 family target 前先驗證工具鏈與實際指令，逐環境檢查 fatbin 和執行時 dispatch。見 [NVIDIA Blackwell Compatibility Guide](https://docs.nvidia.com/cuda/blackwell-compatibility-guide/) 與 [Compute Capabilities](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/compute-capabilities.html)。
 
 ## 4. 共用核心與 TP2 契約
+
+第三階段凍結引擎提交、建置與驅動、實際 kernel、模型與 tokenizer 雜湊、模板、精度、KV 與工作區配置、測資、門檻、原始量測和復原步驟。後續平台各自保留建置及調參結果，與這份 V1 參考配對。變更影響數值、工作負載或容量時先標記差異，再重驗受影響的項目，保留原基線。平台預留介面不授予設備或服務操作權。
 
 沿用權重索引、模型 forward、逐層對照、槽位與提交／回復流程。模型決定數學和切分，平台實作只負責 kernel、資源預算與通訊。這樣可沿用相同參考輸出，也避免在 RTX5000 引入跨機初始化成本。以下為內部設計，保留 CLI 與權重格式，未承諾 TP2 已可用。
 
