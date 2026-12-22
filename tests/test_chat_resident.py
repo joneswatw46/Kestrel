@@ -106,6 +106,10 @@ def worker():
     ack = 'cancelled' if limit > len(tokens) else 'done'
     if case != 'ok':
         print('fixture ' + case, file=sys.stderr)
+    if case == 'final-reset':
+        if ack != 'done' or sys.stdin.read():
+            raise ValueError('unexpected action after final token')
+        ack = 'cancelled'
     if case in ('reset', 'tool-reset', 'tool-reset-exit'):
         ack = 'done' if ack == 'cancelled' else 'cancelled'
     print(ack, flush=True)
@@ -258,6 +262,15 @@ def http_replay(command, root, tool_body, tool_sse):
                     raise AssertionError(data)
             if choice['finish_reason'] != reason:
                 raise AssertionError(data)
+            if limit in (4, 5):
+                # The last token consumes the entire budget, whether it is
+                # visible text or EOS. A cancelled ack cannot replace done.
+                prefix = b'\n\n'.join(frames[:2]) + b'\n\n' if stream else b''
+                failed, partial = exchange('final-reset', limit, stream)
+                error = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
+                if (failed.returncode != 1 or partial != prefix or
+                        b'fixture final-reset' not in failed.stderr or not failed.stderr.rstrip().endswith(error)):
+                    raise AssertionError((limit, partial, failed.stderr))
         for case in ('reset', 'trailing', 'exit', 'eof', 'tool-reset', 'tool-reset-exit'):
             result, data = exchange(case, 6, stream)
             if (not result.returncode or ('fixture ' + case).encode() not in result.stderr or
@@ -277,7 +290,8 @@ def http_replay(command, root, tool_body, tool_sse):
                     raise AssertionError((case, result.stderr))
                 if stream and (data.count(b'\n\n') != 2 or b'"content":"a"' not in data):
                     raise AssertionError((case, data))
-    print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12)')
+    print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12), '
+          'cancelled after final text/EOS rejection (4)')
 
     def disconnect(case, limit, tool_body=None):
         client, server = socket.socketpair()
