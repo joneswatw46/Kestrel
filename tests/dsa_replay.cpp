@@ -133,11 +133,20 @@ int main() {
         const size_t prompt = len - output;
         kestrel::KvSlot split(len);
         const auto split_key = split.reset(key.identity);
+        // Keep layer 7 for the original prefill. Layer 6 in the same
+        // shuffled pool backs all potential winners of the decode replay.
+        auto stage = [&](size_t token, kestrel::Placement p, size_t value) {
+            auto& page = sparse[table.at(p.page)];
+            page.resize(kestrel::kPageBytes);
+            kestrel::store_row(page, p.page, 6, token, len, marker(value));
+        };
         size_t written = 0;
         auto write = [&](size_t layer, size_t token, kestrel::Placement p) {
             if (token != written / kestrel::kLayers || layer != written % kestrel::kLayers ||
                 p.page != token / kestrel::kPageTokens)
                 fail("prompt/decode position changed");
+            if (layer == 6 && (token < kestrel::kDsaTopK || token >= prompt))
+                stage(token, p, token);
             ++written;
             return true;
         };
@@ -162,8 +171,9 @@ int main() {
             if (token == prompt || token == resume || token == len - 1) {
                 const float old = scores[token];
                 if (split.append(split_key, token, 1, token + 1,
-                                 [&](size_t layer, size_t pos, kestrel::Placement) {
+                                 [&](size_t layer, size_t pos, kestrel::Placement p) {
                                      scores.at(pos) = 100.f;
+                                     if (layer == 6) stage(pos, p, len);
                                      return layer != 6;
                                  }))
                     fail("cancelled decode committed");
@@ -187,6 +197,8 @@ int main() {
             if (ranks.size() != kestrel::kDsaTopK || ranks != view.select(rising, token))
                 fail("decode and chunked prefill disagree on rising scores");
             const auto rows = kestrel::dsa_rows(7, step.size(), ranks, step.table(), pages);
+            const auto mapped = kestrel::dsa_rows(6, step.size(), ranks,
+                span(table).first(step.table().size()), pages);
             for (size_t i = 0; i < rows.size(); ++i) {
                 const auto winners = token - prompt + 1;
                 const auto expected = i < winners ? token - i : i - winners;
@@ -194,6 +206,16 @@ int main() {
                 if (ranks[i] != expected || rows[i].page != row.page ||
                     rows[i].offsets != row.offsets) {
                     fail("decode evicted the wrong ranked row or read the wrong page");
+                    break;
+                }
+                const auto logical = view.row(6, expected);
+                const auto& physical = mapped.at(i);
+                const auto data = kestrel::load_row(sparse.at(physical.page), logical.page,
+                                                    6, expected, step.size());
+                const auto ref = marker(expected);
+                if (physical.page != table[logical.page] || physical.offsets != logical.offsets ||
+                    data.k != ref.k || data.v != ref.v || data.dsa != ref.dsa) {
+                    fail("shuffled decode FP8 row differs after retry");
                     break;
                 }
             }
