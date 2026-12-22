@@ -256,3 +256,25 @@ def excess_cache_writes(cases):
             second = dict(case)
             second['written'] = str(int(case['written']) + 25165952)
             yield second
+
+
+def mismatched_index_trials(header, rows):
+    columns = {name: index for index, name in enumerate(header)}
+    mode_index = columns["mode"]
+    stage_index = columns["stage"]
+    written_index = columns["written"]
+    cache_read_index = columns["cache_read"]
+
+    for target_mode in ("B", "C"):
+        for delta in (-1, 1):
+            trial_rows = []
+            for source_row in rows:
+                row = list(source_row)
+                if row[mode_index] == target_mode:
+                    stage = row[stage_index]
+                    if stage == "first":
+                        row[written_index] = str(int(row[written_index]) + delta)
+                    elif stage in ("cold", "warm"):
+                        row[cache_read_index] = str(int(row[cache_read_index]) + delta)
+                trial_rows.append(row)
+            yield trial_rows
