@@ -1109,6 +1109,15 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             committed();
             check(counts.writes == base + expected_writes && reports == counts.writes &&
                   restores == std::size_t(rewind), "incomplete stream trial");
+            // In the partial-hit panel the final group is "4360 1063 2\n".
+            // Even if publication fails, both body rows have committed, EOS
+            // is pending and the previous flush excludes the entire group.
+            if (answer.size() == 372 && cache.size() == 371 &&
+                proposals[368] == 4360 && proposals[369] == 2) {
+                check(sent == 369 && out.flushed == 1959 && snapshot == 369 &&
+                      proposed == 2 && keep == 1 && counts.writes == base + 4 &&
+                      restores == 1 && model.prediction == 2, "partial EOS publication boundary");
+            }
             if (policy == "cpu") {
                 check(controller.count == counts.groups + 1, "missing stream observation");
                 const auto& cost = controller.received.at(counts.groups);
@@ -1257,7 +1266,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         auto partial = premature;
         partial[partial.size() - 3] = ids[ids.size() - 3];
         std::size_t early_stops = 0, normal_stops = 0;
-        std::size_t partial_stops = 0;
+        std::size_t partial_stops = 0, first_stops = 0;
         for (std::string_view policy : {"fixed", "cpu"}) {
             for (auto price : {50ns, 94ns}) {
                 Counts expected;
@@ -1303,26 +1312,22 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
 
                 // At 94 ns the CPU never requests offset 369. At 50 ns
                 // and fixed depth three it stages [4360, EOS], restores,
-                // replays 4360 and corrects to 1063. Interrupt each of
-                // those four writes and reports, including with fast reject.
+                // replays 4360 and corrects to 1063. Include all four writes
+                // and reports in the sweep, then reverse the same switch.
                 if (policy == "cpu" && price == 94ns) continue;
                 const Counts split = policy == "fixed"
                     ? Counts{reject_first ? 531u : 657u, 148, 1971, 0}
                     : Counts{reject_first ? 337u : 382u, 219, 1971, 0};
-                auto resume = [&] { return request(partial, ids, policy, Fault::none, 0, price); };
-                check(resume() == split, "partial EOS control");
-                for (auto fault : {Fault::advance, Fault::trial})
-                    for (std::size_t i = split.writes - 3; i <= split.writes; ++i) {
-                        request(partial, ids, policy, fault, i, price);
-                        check(run() == expected, "partial to first rejection");
-                        check(resume() == split, "partial EOS retry");
-                        ++partial_stops;
-                    }
+                check(request(partial, ids, policy, Fault::none, 0, price) == split,
+                      "partial EOS control");
+                partial_stops += switch_after(partial, split, premature, expected);
+                first_stops += switch_after(premature, expected, partial, split);
             }
         }
         std::cout << "early EOS first_reject=" << reject_first << " controls=4 last-write retries=8\n";
         std::cout << "EOS switch first_reject=" << reject_first << " early stops=" << early_stops
-                  << " normal stops=" << normal_stops << " partial stops=" << partial_stops << '\n';
+                  << " normal stops=" << normal_stops << " partial stops=" << partial_stops
+                  << " first miss stops=" << first_stops << '\n';
     }
 }
 
