@@ -136,6 +136,11 @@ def choice_finished(payload, *, allow_usage=False):
     choices = obj['choices']
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError('expected one chat choice')
+    # A single choice is implicitly zero. Never join a different choice's
+    # tool deltas with its finish event, even if each frame has one entry.
+    index = choices[0].get('index', 0)
+    if type(index) is not int or index != 0:
+        raise ValueError('invalid chat choice index')
     reason = choices[0].get('finish_reason')
     if reason is not None and (not isinstance(reason, str) or not reason):
         raise ValueError('invalid finish reason')

@@ -740,6 +740,28 @@ def replay():
     if result.returncode or data or result.stdout != message.encode():
         raise AssertionError((result, data))
     print('PASS reject missing, repeated or out-of-order choice finish (9), JSON and SSE retry with usage (2)')
+    # A second tool may use index 1, but it still belongs to choice 0.
+    tools = ('data: {"choices":[{"index":0,"delta":{"tool_calls":['
+             '{"index":0,"function":{"arguments":"{}"}},'
+             '{"index":1,"function":{"arguments":"{}"}}]},"finish_reason":null}]}\n\n')
+    end = 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+    for reply in (tools.replace('"index":0', '"index":1', 1) + end + done,
+                  tools + end.replace('"index":0', '"index":1') + done):
+        result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+        if (result.returncode != 1 or result.stdout or data or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((reply, result, data))
+    reply = tools + end + done
+    result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+    if result.returncode or data or result.stdout != reply.encode():
+        raise AssertionError((reply, result, data))
+    for index in ('1', '-1', 'false', '0.0', 'null', '"0"'):
+        reply = message.replace('"message":', '"index":' + index + ',"message":')
+        result, data = launch(False, '1 0\n', 'nonstream:' + reply, body=b'{"stream":false}')
+        if (result.returncode != 1 or result.stdout or data or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((reply, result, data))
+    print('PASS reject foreign or mistyped choice indices (8), preserve both tool indices on retry')
     for count in (1, 2, 3):
         result, data = launch(False, f'{count} 0\n', 'sse-done-exit:eof-reset')
         if (result.returncode != 1 or result.stdout or data or
