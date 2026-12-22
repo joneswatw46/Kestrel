@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chat_response.hpp"
+#include "chat_utf8.hpp"
 
 #include <functional>
 #include <optional>
@@ -36,15 +37,34 @@ public:
         send([&] { return response_->start(); });
     }
 
-    void text(std::string_view value) { send([&] { return response_->text(value); }); }
+    // A single decoded token may end in the middle of a UTF-8 sequence.
+    // Keep text() for callers that already have complete fragments.
+    void token_bytes(std::string_view bytes) {
+        send([&] {
+            auto complete = utf8_.push(bytes);
+            return complete.empty() ? std::string{} : response_->text(complete);
+        });
+    }
+    void text(std::string_view value) {
+        send([&] {
+            utf8_.finish();
+            return response_->text(value);
+        });
+    }
     void tool(std::string id, std::string name) {
-        send([&] { return response_->tool(std::move(id), std::move(name)); });
+        send([&] {
+            utf8_.finish();
+            return response_->tool(std::move(id), std::move(name));
+        });
     }
     void arguments(std::size_t index, std::string_view value) {
         send([&] { return response_->arguments(index, value); });
     }
     void finish(bool length_limit = false) {
-        send([&] { return response_->finish(length_limit); });
+        send([&] {
+            utf8_.finish();
+            return response_->finish(length_limit);
+        });
         if (!close(false)) throw std::runtime_error("completion unconfirmed");
     }
     void cancel() {
@@ -54,6 +74,7 @@ public:
 
 private:
     Drain drain_;
+    ChatUtf8 utf8_;
     Sink sink_;
     std::optional<ChatResponse> response_;
     bool ready_ = true, writing_ = false;
@@ -63,6 +84,7 @@ private:
     }
 
     bool close(bool cancel) noexcept {
+        utf8_.cancel();
         response_.reset();
         sink_ = {};
         try { ready_ = drain_(cancel); }

@@ -14,6 +14,37 @@ void fails(F fn) {
     throw std::runtime_error("expected delivery failure");
 }
 
+void split_tokens(bool stream) {
+    int cancelled = 0;
+    ChatDelivery slot([&](bool cancel) { cancelled += cancel; return true; });
+    std::string out;
+    auto start = [&] {
+        out.clear();
+        slot.start([&](std::string_view bytes) { out += bytes; return bytes.size(); },
+                   "id", "Nano", 1, stream);
+    };
+    const std::string word = "讀";
+    for (int i = 0; i < 4; ++i) {
+        start();
+        const auto before = out;
+        slot.token_bytes(word.substr(0, 1));
+        check(before == out);
+        if (i == 0) slot.cancel();
+        if (i == 1) fails([&] { slot.finish(); });
+        if (i == 2) fails([&] { slot.tool("a", "read"); });
+        if (i == 3) fails([&] { slot.token_bytes("x"); });
+        check(slot.ready() && cancelled == i + 1 && out == before);
+    }
+    start();
+    for (char c : word) slot.token_bytes(std::string_view(&c, 1));
+    slot.finish();
+    kestrel::ChatResponse ref("id", "Nano", 1, stream);
+    auto expected = ref.start();
+    expected += ref.text(word);
+    expected += ref.finish();
+    check(out == expected && slot.ready() && cancelled == 4);
+}
+
 void exercise(bool stream) {
     kestrel::ChatResponse ref("id", "Nano", 1, stream);
     auto expected = ref.start();
@@ -57,6 +88,8 @@ void exercise(bool stream) {
 } // namespace
 
 int main() {
+    split_tokens(true);
+    split_tokens(false);
     exercise(true);
     exercise(false);
     auto sink = [](std::string_view bytes) { return bytes.size(); };
