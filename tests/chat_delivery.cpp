@@ -1484,9 +1484,79 @@ void invalid_tool_transport_retry(bool stream) {
     check(drains == 2 && cancels == 1);
 }
 
+void interleaved_slot_cancel(bool stream) {
+    std::vector<int> firstDrain, secondDrain;
+    std::string firstOut, secondOut, fresh;
+    kestrel::ChatDelivery first([&](bool cancel) {
+        firstDrain.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    kestrel::ChatDelivery second([&](bool cancel) {
+        secondDrain.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    auto firstSink = [&](std::string_view bytes) -> std::size_t {
+        firstOut.append(bytes);
+        return bytes.size();
+    };
+    auto secondSink = [&](std::string_view bytes) -> std::size_t {
+        secondOut.append(bytes);
+        return bytes.size();
+    };
+    auto freshSink = [&](std::string_view bytes) -> std::size_t {
+        fresh.append(bytes);
+        return bytes.size();
+    };
+
+    first.start(firstSink, "id", "Nano", 1, stream);
+    second.start(secondSink, "id", "Nano", 1, !stream);
+    first.tool("call", "read");
+    second.tool("call", "read");
+    first.argument_bytes(0, "\xE4\xB8");
+    second.argument_bytes(0, "\xF0\x9F");
+
+    const std::string oldFirst = firstOut;
+    const std::string oldSecond = secondOut;
+
+    first.cancel();
+    check(!first.active() && first.ready());
+    check(second.active() && !second.ready());
+    check(firstDrain == std::vector<int>{1});
+    check(secondDrain.empty());
+    check(firstOut == oldFirst && secondOut == oldSecond);
+    fails([&] { first.cancel(); });
+
+    first.start(freshSink, "id", "Nano", 1, stream);
+    first.tool("call", "read");
+    first.arguments(0, "{\"ok\":true}");
+    first.finish();
+
+    check(second.active() && !second.ready());
+    check(firstOut == oldFirst && secondOut == oldSecond);
+    check(firstDrain == std::vector<int>{1, 0});
+
+    std::string expected;
+    kestrel::ChatResponse reference("id", "Nano", 1, stream);
+    expected += reference.start();
+    expected += reference.tool("call", "read");
+    expected += reference.arguments(0, "{\"ok\":true}");
+    expected += reference.finish();
+    check(fresh == expected);
+
+    second.cancel();
+    check(firstDrain == std::vector<int>{1, 0});
+    check(secondDrain == std::vector<int>{1});
+    check(first.ready() && !first.active());
+    check(second.ready() && !second.active());
+    check(firstOut == oldFirst && secondOut == oldSecond);
+    check(fresh == expected);
+}
+
 } // namespace
 
 int main() {
+    interleaved_slot_cancel(false);
+    interleaved_slot_cancel(true);
     invalid_tool_transport_retry(false);
     invalid_tool_transport_retry(true);
     empty_text_after_tool_cancel(false);
