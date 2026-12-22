@@ -706,10 +706,10 @@ void check_reset_probe(const kestrel::CpuController& previous, int previous_ns) 
 // Replay the recorded one-step proposals at their original offsets. After
 // a mismatch the discarded branch has no reference logits. Poison it until
 // restore, and validate the cache separately from the printed answer.
-void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
+void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive, bool paired = false) {
     using namespace std::chrono_literals;
     check(ids.size() == draft.size() + 1 && ids.back() == 2, "missing terminal EOS");
-    const bool trace = adaptive && std::getenv("KESTREL_CPU_TRACE");
+    const bool trace = paired || (adaptive && std::getenv("KESTREL_CPU_TRACE"));
     std::ostringstream output, log;
     struct Redirect {
         std::streambuf *out, *err;
@@ -726,7 +726,9 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
         for (std::size_t i = 0; i < trial_ns.size(); ++i) {
             const auto trial = std::chrono::nanoseconds(trial_ns[i]);
             const auto depth = adaptive ? 3 : i;
-            for (bool stream : {false, true}) {
+            for (int arm = 0; arm < (paired ? 4 : 2); ++arm) {
+                const bool stream = arm % 2;
+                const bool reject_first = arm >= 2;
                 output.str({});
                 log.str({});
                 StreamClock::current = {};
@@ -762,10 +764,11 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
                 };
                 std::function<void()> flush;
                 if (stream) flush = [&] { committed(); StreamClock::current += 1ms; };
+                if (paired) model.synchronize = [] {}; // Count phases without advancing StreamClock.
                 kestrel::CpuController controller;
                 const auto policy = adaptive ? "cpu" : (depth ? "fixed" : "off");
                 bench::replay_policy<StreamClock>(model, controller, draft, policy,
-                    depth, budget, 2, consumed, std::nullopt, {}, flush);
+                    depth, budget, 2, consumed, std::nullopt, {}, flush, false, reject_first);
                 check(output.str() == expected.str(), "recorded answer");
                 committed();
                 if (adaptive && !stream && ids.size() == 372 && budget >= ids.size())
@@ -776,8 +779,9 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive) {
                 if (trace) {
                     std::ostringstream row;
                     row << "budget=" << budget << " trial_ns=" << trial.count()
-                        << " restores=" << restores << " physical=" << physical.str()
-                        << ' ' << log.str();
+                        << " restores=" << restores << " physical=" << physical.str();
+                    if (paired) row << " reject_first=" << reject_first;
+                    row << ' ' << log.str();
                     const auto text = row.str();
                     redirect.err->sputn(text.data(), text.size());
                 }
@@ -1393,6 +1397,22 @@ int main(int argc, char** argv) try {
                       std::string_view(argv[1]) == "--recursive-cooldown" ||
                       std::string_view(argv[1]) == "--recursive-reset")) {
         recursive_paths(argv[1], reject_first_miss);
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--replay-paired") {
+        // Also accept short synthetic EOS controls. The driver pins the
+        // recorded long panel independently before supplying it here.
+        std::size_t size = 0;
+        std::cin >> size;
+        check(size >= 2 && size <= 372, "bad panel size");
+        Ids draft(size - 1), target(size);
+        for (auto& v : draft) std::cin >> v;
+        for (auto& v : target) std::cin >> v;
+        check(bool(std::cin), "incomplete panel");
+        std::cin >> std::ws;
+        check(std::cin.eof(), "extra panel data");
+        for (bool adaptive : {false, true})
+            recorded_boundaries(draft, target, adaptive, true);
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||

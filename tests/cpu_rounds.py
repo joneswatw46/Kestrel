@@ -59,11 +59,16 @@ def replay(row):
     return rounds
 
 
-def check_recorded(row, draft, ids, budget, trial_ns, stream):
+def check_recorded(row, draft, ids, budget, trial_ns, stream, *, cap=None, reject_first=False):
     """Reconstruct every trial, discarded suffix, rewind and continuation."""
     assert int(row['budget']) == budget and int(row['trial_ns']) == trial_ns
     assert ('commits' in row) == stream and int(row['decision_ns']) == 0
-    rounds = read_rounds(row)
+    if cap is None:
+        rounds = read_rounds(row)
+    else:
+        assert row['policy'] == ('fixed' if cap else 'off') and 'cpu_rounds' not in row
+        rounds = []
+    phases = dict(plain=0, snapshot=0, stage=0, rollback=0, replay=0, correction=0, bonus=0)
     pos = restores = elapsed = 0
     ends = []
     physical = iter(row['physical'].split(','))
@@ -72,40 +77,65 @@ def check_recorded(row, draft, ids, budget, trial_ns, stream):
         actual = next(physical, None)
         assert actual == f'{offset}:{action}', (budget, trial_ns, stream, offset, action, actual)
 
-    for limit, requested, proposed, accepted, committed, ns in rounds:
+    index = 0
+    while pos < min(budget, len(ids)) - 1:
         remaining = budget - 1 - pos
-        assert remaining > 0 and pos < len(ids) - 1
-        assert limit == (min(3, remaining, len(ids) - pos) if pos else 0)
-        assert proposed == requested
+        available = min(remaining, len(ids) - pos) if pos else 0
+        proposed = min(3 if cap is None else cap, available)
+        if cap is None:
+            limit, requested, actual, accepted, committed, ns = rounds[index]
+            assert limit == proposed and actual == requested
+            proposed = requested
         keep = 0
         while keep < proposed and draft[pos - 1 + keep] == ids[pos + keep]:
             keep += 1
-        assert accepted == keep
         end = min(pos + keep + 1, budget - 1, len(ids))
-        assert committed == end - pos
         # The terminal ID can be returned in this round, but cannot be
         # left in cache. An accepted EOS forces the entire trial to rewind.
         written = min(end, len(ids) - 1) - pos
-        rewind = keep < proposed or pos + keep == len(ids)
+        staged = 0 if reject_first and keep == 0 else proposed
+        rewind = keep < staged or pos + keep == len(ids)
         restores += rewind
         if proposed:
+            phases['snapshot'] += 1
+            phases['stage'] += staged
+            phases['rollback'] += rewind
+            phases['replay'] += min(keep, written) if rewind else 0
+            if written > keep:
+                phases['correction' if keep < proposed else 'bonus'] += 1
             expect(pos, 'save')
-            for i in range(proposed):
+            for i in range(staged):
                 expect(pos + i, draft[pos - 1 + i])
             if rewind:
                 expect(pos, 'restore')
+        else:
+            phases['plain'] += 1
         # A retained trial already wrote its accepted prefix. A discarded
         # trial must start again at the snapshot, even for an accepted EOS.
-        for i in range(pos if rewind else pos + proposed, pos + written):
+        for i in range(pos if rewind else pos + staged, pos + written):
             expect(i, ids[i])
-        writes = written + (proposed if rewind else 0)
-        assert ns == (trial_ns if proposed else 100) * writes
-        elapsed += ns
+        writes = written + (staged if rewind else 0)
+        cost = (trial_ns if proposed else 100) * writes
+        if cap is None:
+            assert (accepted, committed, ns) == (keep, end - pos, cost)
+        else:
+            rounds.append((proposed, proposed, proposed, keep, end - pos, cost))
+        index += 1
+        elapsed += cost
         pos = end
         if stream:
             elapsed += 1_000_000
             ends.append((pos, elapsed))
     size = min(budget, len(ids))
+    assert index == len(rounds) == int(row['calls'])
+    if 'reject_first' in row:
+        assert row['reject_first'] == str(int(reject_first))
+        assert row['depths'] == ''.join(f'{r[2]},' for r in rounds)
+        assert row['keeps'] == ''.join(f'{r[3]},' for r in rounds)
+        assert sum(r[2] for r in rounds) == int(row['proposed'])
+        assert sum(r[3] for r in rounds) == int(row['accepted'])
+        for name, count in phases.items():
+            assert row[name + '_count'] == str(count), (name, row[name + '_count'], count)
     assert pos == size - 1 or pos == size == len(ids) < budget
     expect(size - 1, ids[size - 1])  # Separate ordinary step after generation.
     assert list(physical) == ['']
@@ -166,6 +196,70 @@ def recorded(rows, draft, ids):
           'terminal faults', faults, 'order faults', order_faults)
 
 
+def paired(rows, draft, ids, controls):
+    """Pair by budget and price, never by elapsed time or output IDs alone."""
+    assert len(draft) + 1 == len(ids) and ids[-1] == 2
+    assert 2 not in draft[:-1] + ids[:-1]
+    rows = iter(rows)
+    for adaptive in (False, True):
+        pairs = changed = saved = rewinds = writes = 0
+        accepted_eos = corrected_eos = 0
+        for budget in [*range(1, len(ids) + 2), 1024]:
+            for depth, trial in enumerate((50, 94, 95, 100)):
+                paths = []
+                for early in (False, True):
+                    for stream in (False, True):
+                        row = dict(f.split('=', 1) for f in next(rows).split())
+                        assert row['reject_first'] == str(int(early))
+                        path = check_recorded(row, draft, ids, budget, trial, stream,
+                                              cap=None if adaptive else depth, reject_first=early)
+                        if stream:
+                            assert path == paths[-1]
+                        paths.append(path)
+                original, _, shortcut, _ = paths
+                assert [r[:5] for r in original] == [r[:5] for r in shortcut]
+                skipped = [r[2] for r in original if r[2] and not r[3]]
+                # Only a round that explicitly returned EOS has committed
+                # the full answer. An EOS returned by the final flush alone
+                # is neither an accepted candidate nor a correction.
+                if sum(r[4] for r in original) == len(ids):
+                    _, _, proposed, keep, committed, _ = original[-1]
+                    accepted_eos += 2 * (keep == committed)
+                    corrected_eos += 2 * (keep < proposed)
+                before, after = [sum(r[5] // (trial if r[2] else 100) for r in path)
+                                 for path in (original, shortcut)]
+                assert before - after == sum(skipped)
+                pairs += 2
+                changed += 2 * bool(skipped)
+                saved += 2 * sum(skipped)
+                rewinds += 2 * len(skipped)
+                writes += 2 * before
+        if controls is None:
+            assert changed and saved and rewinds
+        else:
+            misses, terminal = controls[adaptive]
+            assert rewinds == misses
+            assert (accepted_eos, corrected_eos) == ((terminal, 0) if draft[-1] == 2
+                                                     else (0, terminal))
+        print('PASS paired', 'CPU' if adaptive else 'off/fixed', 'pairs', pairs,
+              'changed', changed, 'writes', writes, '->', writes - saved,
+              'skipped', saved, 'avoided rewinds', rewinds,
+              'accepted EOS', accepted_eos, 'corrected EOS', corrected_eos)
+    assert next(rows, None) is None
+
+
+def run_paired(exe, draft, ids, controls=None):
+    # Stream one trace at a time. The full panel includes discarded writes
+    # and phase counts for both paths, with and without synchronous flushes.
+    with subprocess.Popen([exe, '--replay-paired'], stdin=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True,
+                          env=dict(os.environ, KESTREL_CPU_TRACE='1')) as proc:
+        print(len(ids), *draft, *ids, file=proc.stdin)
+        proc.stdin.close()
+        paired(proc.stderr, draft, ids, controls)
+        assert proc.wait() == 0
+
+
 def offline(exe):
     # Use the same C++ replay loop with a deterministic clock. No sleep or
     # host latency enters the expected observations.
@@ -206,6 +300,13 @@ def offline(exe):
     rows = [dict(f.split('=', 1) for f in line.split()) for line in traced.stderr.splitlines()
             if line.startswith('budget=')]
     recorded(rows, [1073, 1001, 35, 2], [34, 1073, 1000, 35, 2])
+    # The five-ID panel never misses at the first proposal. Force a miss
+    # before four ordinary cooldown steps and a fresh probe on the longer one.
+    for last in (2, 1002):
+        run_paired(exe, [1073, 1001, 35, last], [34, 1073, 1000, 35, 2],
+                   ((0, 8), (0, 8)))
+        run_paired(exe, [1074, 1001, 35, 42, 43, 44, 45, 46, last],
+                   [34, 1073, 1000, 35, 42, 43, 44, 45, 46, 2], ((114, 4), (80, 8)))
 
 
 if __name__ == '__main__':
@@ -223,6 +324,7 @@ if __name__ == '__main__':
             run.check_returncode()
         recorded((dict(f.split('=', 1) for f in line.split())
                   for line in run.stderr.decode().splitlines()), values[:371], values[371:])
+        run_paired(sys.argv[1], values[:371], values[371:])
     else:
         assert len(sys.argv) == 2
         offline(sys.argv[1])
