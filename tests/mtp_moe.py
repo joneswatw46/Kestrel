@@ -170,8 +170,7 @@ def check_proposals(run, payload, fresh):
 def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_digest=None,
                       following=None):
     """Rebuild the full teacher-forced history independently of native draft state."""
-    from mtp_eos import (check_draft_switch, check_draft_top1, check_long_inputs,
-                         check_switch_inputs, first_score_error)
+    from mtp_eos import check_draft_scores, check_draft_switch, check_long_inputs, check_switch_inputs
 
     count = len(tokens)
     check_long_inputs(payload, tokens, hidden)
@@ -204,17 +203,7 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
                                    err_msg=name)
     state = verify_block(root, read, fresh['block'], expected)
     logits = fresh['output']
-    cpu = np.empty_like(logits)
-    maximum = 0.
-    first = None
-    for start in range(0, logits.shape[1], 4096):
-        block = slice(start, start + 4096)
-        ref = state @ unpack(weights['output.weight'][block]).T
-        first = first_score_error(first, logits[:, block], ref, start)
-        if first is None:
-            maximum = max(maximum, np.abs(logits[:, block] - ref).max())
-        cpu[:, block] = ref
-    best = check_draft_top1(logits, cpu, first_error=first)
+    best, maximum = check_draft_scores(logits, lambda block: state @ unpack(weights['output.weight'][block]).T)
     actual = digest(logits)
     if expected_digest is not None:
         assert actual == expected_digest, (actual, expected_digest)
@@ -245,12 +234,11 @@ def check_natural(exe, root, tmp, read, run, following=None):
             for p, (token, h) in enumerate(zip(tokens, hidden))]
     fresh = verify_long_draft(root, read, tokens, hidden, b''.join(rows), run,
                               following=following)
-    logits = fresh['output']
-    best = logits.argmax(axis=1)
-
     # Row p consumes target prediction p. Its proposal is for p+1. Never
     # compare beyond EOS or use the next prompt as a successor.
-    proposed = best[first:-1].tolist()
+    # Rows are interleaved with draft blocks. A whole-array argmax
+    # may copy the entire 390-row vocabulary to contiguous storage.
+    proposed = [int(row.argmax()) for row in fresh['output'][first:-1]]
     assert len(proposed) == 371 and proposed[:4] == [1073, 2731, 14852, 1376]
     misses = {p: candidate for p, candidate in enumerate(proposed, first + 1)
               if candidate != tokens[p]}
