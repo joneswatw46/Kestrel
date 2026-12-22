@@ -41,3 +41,17 @@ def duplicate_fields(raw):
     for key in obj.keys():
         duplicate_key = "\\u{:04x}{}".format(ord(key[0]), key[1:])
         yield b'{' + b'"' + duplicate_key.encode("ascii") + b'":null,' + raw[1:]
+
+
+def invalid_gpu_rows():
+    return [
+        "GPU-, test, 12.0, 578.1",
+        "GPU-0 1, test, 12.0, 578.1",
+        "GPU-0;1, test, 12.0, 578.1",
+        "GPU-0, N/A, 12.0, 578.1",
+        "GPU-0, [Not Supported], 12.0, 578.1",
+        "GPU-0, [Unknown Error], 12.0, 578.1",
+        "GPU-0, test, 12.0, N/A",
+        "GPU-0, test, 12.0, [Not Supported]",
+        "GPU-0, test, 12.0, [Unknown Error]",
+    ]
