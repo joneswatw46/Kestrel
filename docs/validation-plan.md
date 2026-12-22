@@ -426,6 +426,20 @@ python3 -B tests/resident_fp8.py build/gpu/kestrel-prefix "$CHECKPOINT" --index-
 
 主機可另執行 `python3 -B -W error tests/resident_projections.py --self-test`。同批還驗三工具回填的六種順序與 119 加 1,929 個位置准入，錯誤重置須保留斷線失敗。MTP 拒絕的草稿亦須通過路由檢查，補正後按列核對，EVD-114 首敗與同版實機配對要求保留。
 
+### 12 月 22 日 20:08 常駐選列 attention
+
+候選 `2a874c6` 沿用 19:52 的同版 SM120 建置、三投影與跨頁前置。以同一次執行核對投影、排名、選列後的輸出及資源。
+
+```sh
+python3 -B tests/resident_fp8.py build/gpu/kestrel-prefix "$CHECKPOINT" --index-projections "$NEW_DIR/projection.f32" --selected
+```
+
+`KESTREL_FP8_SELECTED=1` 須同時開啟排名。裝置選出的列先逐名核對，再依位置遞增排列，保持與短文稠密路徑相同的累加順序。選列組使用獨立的 `SelectedKvScratch`，多 24,644 B。固定輸入下 workspace 應由 69,781,348 增至 69,805,992 B，預留仍為 256 MiB。預設關閉。
+
+逐步組取消後重置，6 加 9 列的八層須有 `resident_selected rows 15 calls 120`。兩次 greedy 須有 `resident_selected rows 18 calls 144`。保留原始 77,280 個投影值、528 與 720 個分數、首答 13125、全部 ID、逐步隱藏值與 logits 逐位一致等要求。最後須有 `PASS resident selected attention step=120 greedy=144` 且退出 0。
+
+此診斷仍限 2,048 個位置，短文選集包含全部可見列。主機模擬另驗拒絕發布、錯分、錯排、跨頁與最大長度。第 2,049 列淘汰的合成對照無法證明實際長文生成或吞吐，AC-035 仍需逐級實填。工具斷線後重用同一 launcher 的主機回歸保留 JSON 與 SSE 兩種重試。MTP 以 4,096 欄分塊核對完整詞表，首差按列及 token 排序，同分保留較小 ID。保留 EVD-114 首敗及同版驗收要求。
+
 ### 12 月 22 日 17:35 HTTP 斷線與權重回讀
 
 T48-3501J 保留短例與原題錯配的首敗。原題初問 92 個提示 ID、回覆 207 個 ID，追問 124 個提示 ID。K 與 L 以 `e59f7ee` 驗證斷線和重試，L 的五項校正均通過。207 步末列只收 `done`，上限 208 步時只有一次取消及 `cancelled`。JSON 斷線無正文，串流半關閉後重試和追問符合原答。三批共複核 23 次輸出與確認。後續主機測試另驗首段文字送出失敗時，確認行截短、重複或 worker 異常退出都須拒絕重用。
