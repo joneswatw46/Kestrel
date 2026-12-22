@@ -279,7 +279,25 @@ def switch_test():
     second['output'][22, 1] = -1.
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
+
+    def expect_replay_error(mixed, phase, row, field, col):
+        try:
+            check_draft_switch(mixed, first, second)
+        except AssertionError as error:
+            assert error.args[0][:5] == ('draft replay', phase, row, field, col)
+        else:
+            raise AssertionError(('missed draft replay fault', phase, row, field, col))
+
     faults = 0
+    # A stale output at the end of the original request precedes even
+    # a damaged first row of its reset. Both corruptions keep token zero.
+    for phase, start, count in (('initial', 0, len(first)), ('new', 2 * len(first), len(second))):
+        for pos in (0, 14, count - 1):
+            mixed = rows.copy()
+            mixed['output'][start + count - 1, 1] = -2.
+            mixed['output'][start + count + pos, 0] = -0.
+            expect_replay_error(mixed, phase, count - 1, 'output', 1)
+            faults += 1
     # Copy just the old image's last corresponding row, or only its
     # output. If both B runs are stale they still match each other.
     for tails, phase in (([802], 'new'), ([825], 'new-reset'), ([802, 825], 'new')):
@@ -289,12 +307,7 @@ def switch_test():
                 mixed[tails] = first[22]
             else:
                 mixed['output'][tails] = first['output'][22]
-            try:
-                check_draft_switch(mixed, first, second)
-            except AssertionError as error:
-                assert error.args[0][:5] == ('draft replay', phase, 22, field, column)
-            else:
-                raise AssertionError(('accepted stale final image row', tails, field))
+            expect_replay_error(mixed, phase, 22, field, column)
             faults += 1
     # Swap only tied IDs. When both tails differ, try both the same
     # corruption and a mirrored one that can start earlier on reset.
@@ -373,12 +386,7 @@ def switch_test():
             ids = mixed['block']['ids'][start + route_row]
             ids[:2] = ids[1::-1].copy()
             location = (output_row, 'output', 1) if output_row < route_row else (route_row, 'ids', 0)
-            try:
-                check_draft_switch(mixed, first, second)
-            except AssertionError as error:
-                assert error.args[0][:5] == ('draft replay', phase, *location)
-            else:
-                raise AssertionError(('missed output and route errors', phase, output_row, route_row))
+            expect_replay_error(mixed, phase, *location)
             faults += 1
         for field in (*block.names, 'output'):
             data = rows[field] if field == 'output' else rows['block'][field]
