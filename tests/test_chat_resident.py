@@ -261,11 +261,13 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 b'Content-Type: application/json\r\nContent-Length: ' +
                 str(len(body)).encode() + b'\r\n\r\n' + body)
 
-    def exchange(case, limit, stream, body=None):
+    def exchange(case, limit, stream, body=None, *, end_request=False):
         client, server = socket.socketpair()
         with client, server:
             client.settimeout(5)
             client.sendall(request(limit, stream, body))
+            if end_request:
+                client.shutdown(socket.SHUT_WR)
             fd = server.fileno()
             result = subprocess.run([*command, '--http-fd', str(fd)], pass_fds=(fd,),
                                     timeout=20, capture_output=True,
@@ -334,7 +336,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12), '
           'cancelled after final text/EOS rejection (4), 160 KiB trailing rejection (6)')
 
-    def disconnect(case, limit, tool_body=None, event_count=2, ack=b'cancelled'):
+    def disconnect(case, limit, tool_body=None, event_count=2, ack=b'cancelled', *, end_response=False):
         client, server = socket.socketpair()
         with client, server, tempfile.NamedTemporaryFile() as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
@@ -345,7 +347,8 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                        CHAT_LIMIT=str(limit), CHAT_GATE=gate.name)
             with subprocess.Popen([*command, '--http-fd', str(fd)], pass_fds=(fd,), env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-                server.close()
+                if not end_response:
+                    server.close()
                 wire = bytearray()
                 try:
                     while wire.count(b'\n\n') < event_count:
@@ -354,7 +357,11 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                             raise AssertionError('EOF before selected SSE delta')
                         wire.extend(chunk)
                 finally:
-                    client.close()
+                    if end_response:
+                        # A peer SHUT_RD need not reject sends on Darwin.
+                        server.shutdown(socket.SHUT_WR)
+                    else:
+                        client.close()
                     fcntl.flock(gate, fcntl.LOCK_UN)
                 out, err = proc.communicate(timeout=20)
             # The launcher reports delivery only after one reset and worker
@@ -409,6 +416,14 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if data != tool_sse or prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
             raise AssertionError((prefix, data))
     print('PASS isolated SSE disconnect after each read ID, confirmed cancellation and exact two-call retry')
+    # End only the response direction after the second ID. On retry
+    # close only the request direction once the complete body is sent.
+    prefix = disconnect('second-tool-disconnect', 20, tool_body, 9, end_response=True)
+    result, data = exchange('calls', 20, True, tool_body, end_request=True)
+    result.check_returncode()
+    if prefix != b'\n\n'.join(frames[:9]) + b'\n\n' or data != tool_sse:
+        raise AssertionError((prefix, data))
+    print('PASS isolated response half-close after second ID and request half-close on exact retry')
     for index, (case, count) in enumerate([('arg-disconnect', 6), ('second-arg-disconnect', 13)]):
         prefix = disconnect(case, 20, tool_body, count)
         if prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
