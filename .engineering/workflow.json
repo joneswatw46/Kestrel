@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:28:47+00:00",
-    "checked_revision": 1753,
+    "checked_at": "2026-12-22T05:38:31+00:00",
+    "checked_revision": 1763,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2851,6 +2851,26 @@
       "summary": "隔離 HTTP 分開工具文字與模型控制 ID，錯誤確認禁止重用。local/qwen38 驗雙索引短寫、跨請求換序、排空例外及 UTF-8 交錯截斷。缺固定版官方工具回填 ID 對照，待同版裝置實際生成與即時串流。",
       "title": "固定詞表工具邊界、短寫與跨請求重用",
       "updated_revision": 1752
+    },
+    {
+      "artifact": "tests/stream_delivery.py",
+      "created_revision": 1754,
+      "id": "EVD-215",
+      "method": "T-48 3a2532d，8b1fcd46，eos.json 建置與測試均為 0，報告 SHA-256 ab332ea742192b34f4baa621da40d857ec333c597ba8801d386a4c30f4d71ccd。19ab2e0 核對 6 組各 3 輪，18 個不同程序、12 個配對、24 組答案的成本，三種重置間距各組均 3/3 可見。",
+      "status": "unknown",
+      "summary": "12 對端到端時間均增加。整行及串流中位增量固定深度 3703.465、3693.091 ms，CPU 策略 512.177、445.366 ms。保留 EVD-114，不啟用 MTP。需補完整原始配對及同版身分、負載、峰值、容量與新序列裝置路由驗證。",
+      "title": "EOS 批次退出與三張 PAIR 摘要的重置分母",
+      "updated_revision": 1757
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1759,
+      "id": "EVD-216",
+      "method": "03ed16f、eaf1412、40cd29b 驗證錯池、逐層排空與舊提交。9050bf9 於 8K、32K、128K、256K 每步更換最大值，對照 17 個解碼位置各 2048 個入選頁。主機最佳化及消毒建置通過。",
+      "status": "unknown",
+      "summary": "f796124 對照重建的位元與數值首差、兩種尺度與外部排名。fe632cb 按先後手拆分 40 筆合成量測，82 個錯例拒絕。未以合成結果切換歸約，待同版實機、實際歷史及長文驗證。",
+      "title": "頁池跨世代完成確認和有序索引對照",
+      "updated_revision": 1762
     }
   ],
   "findings": [],
@@ -20278,6 +20298,106 @@
       "operation": "activity.update",
       "revision": 1753,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T05:38:25+00:00",
+      "changed_ids": [
+        "EVD-215"
+      ],
+      "operation": "evidence.add",
+      "revision": 1754,
+      "summary": "新增 EVD-215 EOS 批次退出與三張 PAIR 摘要的重置分母"
+    },
+    {
+      "at": "2026-12-22T05:38:26+00:00",
+      "changed_ids": [
+        "EVD-215",
+        "LINK-621",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1755,
+      "summary": "新增 produced_by：TASK-017 → EVD-215"
+    },
+    {
+      "at": "2026-12-22T05:38:26+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-215",
+        "LINK-622"
+      ],
+      "operation": "link.add",
+      "revision": 1756,
+      "summary": "新增 validates：AC-025 → EVD-215"
+    },
+    {
+      "at": "2026-12-22T05:38:27+00:00",
+      "changed_ids": [
+        "EVD-215"
+      ],
+      "operation": "evidence.status",
+      "revision": 1757,
+      "summary": "EVD-215：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:38:27+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1758,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T05:38:28+00:00",
+      "changed_ids": [
+        "EVD-216"
+      ],
+      "operation": "evidence.add",
+      "revision": 1759,
+      "summary": "新增 EVD-216 頁池跨世代完成確認和有序索引對照"
+    },
+    {
+      "at": "2026-12-22T05:38:28+00:00",
+      "changed_ids": [
+        "EVD-216",
+        "LINK-623",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1760,
+      "summary": "新增 produced_by：TASK-027 → EVD-216"
+    },
+    {
+      "at": "2026-12-22T05:38:29+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-216",
+        "LINK-624"
+      ],
+      "operation": "link.add",
+      "revision": 1761,
+      "summary": "新增 validates：AC-035 → EVD-216"
+    },
+    {
+      "at": "2026-12-22T05:38:30+00:00",
+      "changed_ids": [
+        "EVD-216"
+      ],
+      "operation": "evidence.status",
+      "revision": 1762,
+      "summary": "EVD-216：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:38:30+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1763,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -25860,6 +25980,42 @@
       "to": "EVD-214",
       "type": "validates",
       "updated_revision": 1751
+    },
+    {
+      "created_revision": 1755,
+      "from": "TASK-017",
+      "id": "LINK-621",
+      "label": "",
+      "to": "EVD-215",
+      "type": "produced_by",
+      "updated_revision": 1755
+    },
+    {
+      "created_revision": 1756,
+      "from": "AC-025",
+      "id": "LINK-622",
+      "label": "",
+      "to": "EVD-215",
+      "type": "validates",
+      "updated_revision": 1756
+    },
+    {
+      "created_revision": 1760,
+      "from": "TASK-027",
+      "id": "LINK-623",
+      "label": "",
+      "to": "EVD-216",
+      "type": "produced_by",
+      "updated_revision": 1760
+    },
+    {
+      "created_revision": 1761,
+      "from": "AC-035",
+      "id": "LINK-624",
+      "label": "",
+      "to": "EVD-216",
+      "type": "validates",
+      "updated_revision": 1761
     }
   ],
   "phase": "implementation_validation",
@@ -26164,7 +26320,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1753,
+  "revision": 1763,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -26176,9 +26332,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "已驗 826 列合成切換重播。保留 EVD-114，等待原批正式退出、裝置路由和同版配對。",
-        "updated_at": "2026-12-22T05:19:42+00:00",
-        "updated_revision": 1729
+        "summary": "收到 3a2532d EOS 批次退出與配對摘要，12 對均未加速。保留首敗，待完整同版配對、裝置新序列與容量證據。",
+        "updated_at": "2026-12-22T05:38:27+00:00",
+        "updated_revision": 1758
       },
       {
         "actor": "T-47",
@@ -26188,9 +26344,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "已準備選用第 12 層擷取及裝置拒絕後重試，沿 T-48 原佇列接續，續驗同版選列與長文生成。",
-        "updated_at": "2026-12-22T05:25:33+00:00",
-        "updated_revision": 1748
+        "summary": "T-48 正在執行 b32c0a3。已加入逐層排空與首個尺度差異對照，待實際擷取、選列與完整生成。",
+        "updated_at": "2026-12-22T05:38:30+00:00",
+        "updated_revision": 1763
       },
       {
         "actor": "T-47",
@@ -26851,6 +27007,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:28:47+00:00",
+  "updated_at": "2026-12-22T05:38:30+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
