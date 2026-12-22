@@ -65,6 +65,33 @@ int main() {
         }
         for (std::size_t layer = 0; layer < kLayers; ++layer) {
             auto loc = locate(layer, 16, 17);
+            bench::IndexQuery query{};
+            query[127] = 1;
+            query[128 + 1 + layer] = -1;
+            query[512] = -2;
+            query[513] = 3;
+            bench::round_index_query(query);
+            std::array<float, 17> scores;
+            std::array<std::uint32_t, 17> ids;
+            for (unsigned i = 0; i < 17; ++i) {
+                scores[i] = float(-2. * i / std::sqrt(512.));
+                ids[i] = i;
+            }
+            auto bad_rank = [&](const std::string& reason) {
+                try { audit.check_rank(layer, query, scores, ids); check(false, "accepted wrong rank"); }
+                catch (const std::runtime_error& e) {
+                    check(e.what() == "resident index mismatch slot=" + std::to_string(layer) +
+                          " query=16" + reason, "resident rank first difference");
+                }
+            };
+            std::swap(ids[15], ids[16]);
+            scores[16] = std::numeric_limits<float>::infinity();
+            bad_rank(" position=16");
+            scores[16] = float(-32. / std::sqrt(512.));
+            bad_rank(" rank=15");
+            std::swap(ids[15], ids[16]);
+            audit.check_rank(layer, query, scores, ids);
+            check(audit.verified_scores == 17 * (layer + 1), "invalid score count");
             auto prefix = "resident index mismatch slot=" + std::to_string(layer) + " token=16";
             auto& code = pages[1][loc.offsets[2] + 127];
             auto& scale = pages[1][loc.offsets[5]];
