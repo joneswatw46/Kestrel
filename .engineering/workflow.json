@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T07:46:40+00:00",
-    "checked_revision": 1875,
+    "checked_at": "2026-12-22T07:53:11+00:00",
+    "checked_revision": 1891,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3101,6 +3101,36 @@
       "summary": "#3416、#3418 沿 T-48 候測。實機重置、圖文與負載未齊。",
       "title": "隔離工具中斷、重置及管線上限",
       "updated_revision": 1873
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1877,
+      "id": "EVD-240",
+      "method": "3b6804a 在初始和重置兩次請求交叉置換污染欄，檢出 12 例與 6 組逐次復原，EOS 合計 6183。",
+      "status": "unknown",
+      "summary": "主機資料未替代 EVD-114 首敗與同版 390 列完整前綴、新序列、EOS、中止重置及效益配對。",
+      "title": "雙請求補正交叉污染與逐次復原",
+      "updated_revision": 1880
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1882,
+      "id": "EVD-241",
+      "method": "05e5823 修復 513 列診斷輸出共享位址會覆寫尺度，2049 列四種別名先拒絕，保留無重疊切片。ee51741 驗 12 種非整頁各 8 層失敗及復原。d03a65b 反序輪詢失敗重試。ab454c6 主機等時合成速比 1。",
+      "status": "unknown",
+      "summary": "離線證據，GPU 評分、常駐生成與 256K 實填仍待確認。",
+      "title": "診斷輸出隔離、各層頁尾失敗與反序讀取",
+      "updated_revision": 1885
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 1887,
+      "id": "EVD-242",
+      "method": "b961882 兩入口 71 例含半行 9 例，b079dd4 兩個 read 任一參數未閉合即 EOS 時 4 例不發成功。e7eed26 local/qwen38 驗第二工具只寫一位元組就停頓後反序重用，最佳化及 ASan/UBSan 皆過。",
+      "status": "unknown",
+      "summary": "主機案例。#3407、#3410、#3413、#3416、#3418 待管理員接手，保留同版圖文與負載驗收。",
+      "title": "半行動作、中斷後反序重用工具與未閉合 EOS",
+      "updated_revision": 1890
     }
   ],
   "findings": [],
@@ -21748,6 +21778,166 @@
       "operation": "activity.update",
       "revision": 1875,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T07:51:07+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1876,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T07:51:55+00:00",
+      "changed_ids": [
+        "EVD-240"
+      ],
+      "operation": "evidence.add",
+      "revision": 1877,
+      "summary": "新增 EVD-240 雙請求補正交叉污染與逐次復原"
+    },
+    {
+      "at": "2026-12-22T07:51:56+00:00",
+      "changed_ids": [
+        "EVD-240",
+        "LINK-671",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1878,
+      "summary": "新增 produced_by：TASK-017 → EVD-240"
+    },
+    {
+      "at": "2026-12-22T07:51:56+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-240",
+        "LINK-672"
+      ],
+      "operation": "link.add",
+      "revision": 1879,
+      "summary": "新增 validates：AC-025 → EVD-240"
+    },
+    {
+      "at": "2026-12-22T07:51:57+00:00",
+      "changed_ids": [
+        "EVD-240"
+      ],
+      "operation": "evidence.status",
+      "revision": 1880,
+      "summary": "EVD-240：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:51:58+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1881,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T07:52:15+00:00",
+      "changed_ids": [
+        "EVD-241"
+      ],
+      "operation": "evidence.add",
+      "revision": 1882,
+      "summary": "新增 EVD-241 診斷輸出隔離、各層頁尾失敗與反序讀取"
+    },
+    {
+      "at": "2026-12-22T07:52:16+00:00",
+      "changed_ids": [
+        "EVD-241",
+        "LINK-673",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1883,
+      "summary": "新增 produced_by：TASK-027 → EVD-241"
+    },
+    {
+      "at": "2026-12-22T07:52:16+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-241",
+        "LINK-674"
+      ],
+      "operation": "link.add",
+      "revision": 1884,
+      "summary": "新增 validates：AC-035 → EVD-241"
+    },
+    {
+      "at": "2026-12-22T07:52:17+00:00",
+      "changed_ids": [
+        "EVD-241"
+      ],
+      "operation": "evidence.status",
+      "revision": 1885,
+      "summary": "EVD-241：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:52:18+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1886,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T07:53:08+00:00",
+      "changed_ids": [
+        "EVD-242"
+      ],
+      "operation": "evidence.add",
+      "revision": 1887,
+      "summary": "新增 EVD-242 半行動作、中斷後反序重用工具與未閉合 EOS"
+    },
+    {
+      "at": "2026-12-22T07:53:08+00:00",
+      "changed_ids": [
+        "EVD-242",
+        "LINK-675",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1888,
+      "summary": "新增 produced_by：TASK-028 → EVD-242"
+    },
+    {
+      "at": "2026-12-22T07:53:09+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-242",
+        "LINK-676"
+      ],
+      "operation": "link.add",
+      "revision": 1889,
+      "summary": "新增 validates：AC-036 → EVD-242"
+    },
+    {
+      "at": "2026-12-22T07:53:10+00:00",
+      "changed_ids": [
+        "EVD-242"
+      ],
+      "operation": "evidence.status",
+      "revision": 1890,
+      "summary": "EVD-242：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:53:10+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1891,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -27780,6 +27970,60 @@
       "to": "EVD-239",
       "type": "validates",
       "updated_revision": 1872
+    },
+    {
+      "created_revision": 1878,
+      "from": "TASK-017",
+      "id": "LINK-671",
+      "label": "",
+      "to": "EVD-240",
+      "type": "produced_by",
+      "updated_revision": 1878
+    },
+    {
+      "created_revision": 1879,
+      "from": "AC-025",
+      "id": "LINK-672",
+      "label": "",
+      "to": "EVD-240",
+      "type": "validates",
+      "updated_revision": 1879
+    },
+    {
+      "created_revision": 1883,
+      "from": "TASK-027",
+      "id": "LINK-673",
+      "label": "",
+      "to": "EVD-241",
+      "type": "produced_by",
+      "updated_revision": 1883
+    },
+    {
+      "created_revision": 1884,
+      "from": "AC-035",
+      "id": "LINK-674",
+      "label": "",
+      "to": "EVD-241",
+      "type": "validates",
+      "updated_revision": 1884
+    },
+    {
+      "created_revision": 1888,
+      "from": "TASK-028",
+      "id": "LINK-675",
+      "label": "",
+      "to": "EVD-242",
+      "type": "produced_by",
+      "updated_revision": 1888
+    },
+    {
+      "created_revision": 1889,
+      "from": "AC-036",
+      "id": "LINK-676",
+      "label": "",
+      "to": "EVD-242",
+      "type": "validates",
+      "updated_revision": 1889
     }
   ],
   "phase": "implementation_validation",
@@ -28084,7 +28328,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1875,
+  "revision": 1891,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -28096,9 +28340,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "主機驗跨列、換圖、兩列補正重寫。保留 EVD-114，待同版完整 390 列、新序列、EOS、中止、重置與效益。",
-        "updated_at": "2026-12-22T07:42:31+00:00",
-        "updated_revision": 1865
+        "summary": "跨請求故障重播已核。保留 EVD-114，待同版完整 390 列、新序列、EOS、中止、重置與效益。",
+        "updated_at": "2026-12-22T07:51:58+00:00",
+        "updated_revision": 1881
       },
       {
         "actor": "T-47",
@@ -28108,9 +28352,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "2334005、5199685 驗八層提交、部分上傳後縮小頁池。長文仍待同版擷取、整合常駐生成與實填。",
-        "updated_at": "2026-12-22T07:46:39+00:00",
-        "updated_revision": 1874
+        "summary": "兩診斷緩衝重疊會破壞尺度，已改為投影前拒絕。長文待同版擷取、常駐生成接入及實填。",
+        "updated_at": "2026-12-22T07:52:18+00:00",
+        "updated_revision": 1886
       },
       {
         "actor": "T-47",
@@ -28120,9 +28364,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "兩種管線上限與串流中斷已離線驗證。#3416、#3418 已交接，#3417、#3419 請 Mira 核實原 T-48 續辦。",
-        "updated_at": "2026-12-22T07:46:40+00:00",
-        "updated_revision": 1875
+        "summary": "重播動作半行、未閉合 EOS 與反序工具重試，沿 #3419 待管理員核實五項差異。",
+        "updated_at": "2026-12-22T07:53:10+00:00",
+        "updated_revision": 1891
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -28771,6 +29015,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T07:46:40+00:00",
+  "updated_at": "2026-12-22T07:53:10+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
