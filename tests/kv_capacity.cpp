@@ -88,8 +88,15 @@ void check_prompt_failure() {
     };
 
     expect_invalid_and_bad(bench::resident_stdin_ids, "1 23");
+    expect_invalid_and_bad(bench::resident_stdin_prompt, "1 23");
     expect_invalid_and_bad(bench::resident_stdin_replay, "1 23");
     expect_invalid_and_bad(bench::resident_stdin_ids, "1 23\n");
+
+    FixedErrorBuf single{"1 23\n"};
+    std::istream prompt{&single};
+    if (bench::resident_stdin_prompt(prompt, true, 1, 262143, 262144) != std::vector<int>{1, 23} ||
+        !prompt.good())
+        throw std::runtime_error("single prompt read past LF");
 
     FixedErrorBuf buf{"1 23\n"};
     std::istream input{&buf};
@@ -111,13 +118,20 @@ void check_stdin_ids() {
             const int expected = i % 16 == 0 ? 0 : i % 16 == 15 ? 262143 : i;
             if (ids[i] != expected) throw std::runtime_error("prompt ID out of order");
         }
+        std::istringstream single(long_prompt(count) + "next\ncancel\n");
+        const auto prompt = bench::resident_stdin_prompt(single, true, 1, limit, 262144);
+        if (prompt != ids)
+            throw std::runtime_error("single prompt changed IDs or added a reset");
+        std::string command;
+        if (!std::getline(single, command) || command != "next" ||
+            !std::getline(single, command) || command != "cancel" || single.get() != EOF)
+            throw std::runtime_error("single prompt consumed step commands");
         std::istringstream stepped(long_prompt(count) + "cancel\nnext\n");
         const auto replay = bench::resident_stdin_replay(stepped, true, 1, limit, 262144);
         if (replay.size() != ids.size() * 2 + 1 || replay[count] != -1 ||
             !std::equal(ids.begin(), ids.end(), replay.begin()) ||
             !std::equal(ids.begin(), ids.end(), replay.begin() + count + 1))
             throw std::runtime_error("reset changed replay prompt");
-        std::string command;
         if (!std::getline(stepped, command) || command != "cancel" ||
             !std::getline(stepped, command) || command != "next" || stepped.get() != EOF)
             throw std::runtime_error("replay consumed step commands");
@@ -129,7 +143,8 @@ void check_stdin_ids() {
         reject(capacity, ids.size(), limit - count + 2);
     }
     auto invalid = [&](const std::string& data, bool selected = true, int args = 1) {
-        for (auto read : {bench::resident_stdin_ids, bench::resident_stdin_replay}) {
+        for (auto read : {bench::resident_stdin_ids, bench::resident_stdin_prompt,
+                          bench::resident_stdin_replay}) {
             std::istringstream in(data);
             try {
                 read(in, selected, args, limit, 262144);

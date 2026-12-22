@@ -51,6 +51,13 @@ inline std::vector<int> resident_stdin_ids(std::istream& input, bool selected_gr
     return ids;
 }
 
+inline std::vector<int> resident_stdin_prompt(std::istream& input, bool selected_step,
+                                              int arguments, int limit, int vocab) {
+    if (!selected_step || arguments != 1)
+        throw std::invalid_argument("--stdin-prompt requires selected resident step and no other IDs");
+    return resident_prompt_line(input, limit, vocab);
+}
+
 inline std::vector<int> resident_stdin_replay(std::istream& input, bool selected_step,
                                               int arguments, int limit, int vocab) {
     if (!selected_step || arguments != 1)

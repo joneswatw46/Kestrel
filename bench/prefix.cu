@@ -1418,7 +1418,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                      through || greedy ? 3 :
                      dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--resident-greedy N [--reserve-mib N]|--resident-step N [--reserve-mib N]|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...] (selected --resident-greedy accepts --stdin-ids and selected --resident-step accepts --stdin-replay instead of IDs)");
+        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--resident-greedy N [--reserve-mib N]|--resident-step N [--reserve-mib N]|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...] (selected --resident-greedy accepts --stdin-ids and selected --resident-step accepts --stdin-prompt or --stdin-replay instead of IDs)");
     const int count = greedy ? parse(argv[2]) : 0;
     if (greedy && (count < 1 || count > top_k))
         throw std::invalid_argument("invalid generation length");
@@ -1490,6 +1490,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         if (arg == "--stdin-ids") {
             tokens = bench::resident_stdin_ids(std::cin, resident_greedy && selected_index,
                                                argc - root - 1, history_limit, vocab);
+            length = static_cast<int>(tokens.size());
+            break;
+        }
+        if (arg == "--stdin-prompt") {
+            tokens = bench::resident_stdin_prompt(std::cin, resident_step && selected_index,
+                                                  argc - root - 1, history_limit, vocab);
             length = static_cast<int>(tokens.size());
             break;
         }
