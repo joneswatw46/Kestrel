@@ -418,6 +418,35 @@ def test_score_rounding():
                 'capture_matches_fp32_heads=True' in log.getvalue(), 'missing head diagnosis')
     print('PASS synthetic head_weight_rounding formats=2 score_rejections=2')
 
+    # The last key activates all four heads across a 512-row tile boundary.
+    # After cancellation, only the FP64 weights put it above row 2047.
+    keys = np.zeros((2049, 128))
+    keys[:2047, 0] = 2
+    keys[2047, 0] = 1
+    keys[2048, :4] = 1
+    heads = np.empty((2, len(keys)), dtype=np.float32)
+    values, orders = rank_prefix(np.eye(4, 128), np.array([1., 1. + 2**-25, -2., 1.]),
+                                 keys, lambda block: block, head_scores=heads)
+    ranked = np.arange(2048, dtype='<u4').tobytes()
+    for row, order, device in zip(values, orders, heads):
+        np.testing.assert_array_equal(order, [*range(2047), 2048])
+        np.testing.assert_array_equal(np.flatnonzero(device != row.astype('<f4')), [2048])
+        require(device[2047] == device[2048], 'missing cross-tile weight tie')
+        for corrupt in (False, True):
+            capture = device.copy()
+            if corrupt:
+                # Preserve the ranking but introduce a separate mismatch.
+                capture[0] = np.nextafter(capture[0], np.float32(np.inf))
+            first = 0 if corrupt else 2048
+            with redirect_stdout(io.StringIO()) as log:
+                with np.testing.assert_raises_regex(ValueError, f'device score mismatch position={first} '):
+                    check_device_scores(capture.astype('<f4').tobytes(), ranked, row,
+                                        head_scores=device)
+            require('first_position=2048 changed=1' in log.getvalue() and
+                    f'capture_matches_fp32_heads={not corrupt}' in log.getvalue(),
+                    'incomplete weight rounding diagnosis')
+    print('PASS synthetic signed_head_cutoff formats=2 rank=2047 score_rejections=4')
+
     def rejection(row, captured, expected, message):
         with redirect_stdout(io.StringIO()) as output:
             try:
