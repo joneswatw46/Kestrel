@@ -78,6 +78,7 @@ def _check_cache(mode, stage, values):
 
 
 def _check_reuse_bytes(trials):
+    scale_blob_bytes = 256 * 98304 + 128
     for mode in ('B', 'C'):
         expected = trials[(mode, 'first')]['written']
         for stage in ('cold', 'warm'):
@@ -89,9 +90,13 @@ def _check_reuse_bytes(trials):
         # Even matching reads and writes must accommodate the index
         # header and, in C, the full set of scale blobs and their headers.
         pages = trials[(mode, 'cold')]['pages']
-        if expected < 128 + pages * (256 * 98304 + 128):
+        if expected < 128 + pages * scale_blob_bytes:
             raise ValueError(f"mode={mode} written={expected} below minimum cache size")
-    return None
+    # full.cpp serializes the same tensor rows and a fixed-width identity
+    # in B and C. Only C adds the scale blobs to its first publication.
+    scale_bytes = trials[('C', 'cold')]['pages'] * scale_blob_bytes
+    if trials[('C', 'first')]['written'] - scale_bytes != trials[('B', 'first')]['written']:
+        raise ValueError("mode B/C index size mismatch")
 
 
 def _check_reuse_pages(trials):

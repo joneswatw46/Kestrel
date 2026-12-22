@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from budget_fixture import (impossible_trials, inactive_phase_trials, inverted_timings, tight_memory_trials,
-                            undersized_cache_trials)
+                            mismatched_index_trials, undersized_cache_trials)
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "tools/weight_benchmark.py"
@@ -93,6 +93,13 @@ class ReportTests(unittest.TestCase):
     def test_matching_but_undersized_cache(self):
         for rows in undersized_cache_trials(HEADER, ROWS):
             with self.subTest(), self.assertRaisesRegex(ValueError, "written"):
+                summarize(self.write(rows))
+
+    def test_index_size_matches_across_modes(self):
+        trials = list(mismatched_index_trials(HEADER, ROWS))
+        self.assertEqual(len(trials), 4)
+        for i, rows in enumerate(trials):
+            with self.subTest(i=i), self.assertRaisesRegex(ValueError, "index size"):
                 summarize(self.write(rows))
 
     def test_phase_order(self):
