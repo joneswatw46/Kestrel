@@ -76,16 +76,18 @@ def report(stdout):
     compiled = {}
     for reduction in REDUCTIONS:
         line = next(samples, '<end of capture>')
-        match = re.fullmatch(f'reduction={reduction} ' +
-                             r'full_static_shared_bytes=(?P<full>[0-9]+) '
-                             r'dense_static_shared_bytes=(?P<dense>[0-9]+)', line)
-        if not match:
+        parts = line.split(' ', 2)
+        if parts[0] != f'reduction={reduction}':
             raise ValueError(f'missing {reduction} resource record: {line!r}')
         # cudaFuncAttributes::sharedSizeBytes is emitted as an unpadded
         # decimal size_t on the 64-bit benchmark host.
         compiled[reduction] = {}
-        for path, value in match.groupdict().items():
-            if len(value) > 20 or (len(value) > 1 and value[0] == '0') or int(value) >= 2**64:
+        for i, path in enumerate(PAYLOAD, 1):
+            prefix = f'{path}_static_shared_bytes='
+            if i >= len(parts) or not parts[i].startswith(prefix):
+                raise ValueError(f'expected {reduction} {path} resource bytes: {line!r}')
+            value = parts[i][len(prefix):]
+            if not re.fullmatch(r'0|[1-9][0-9]{0,19}', value) or int(value) >= 2**64:
                 raise ValueError(f'invalid {reduction} {path} resource bytes: {value!r}')
             compiled[reduction][path] = int(value)
     # A missing launch displaces its successor (possibly the PASS line).
@@ -428,6 +430,16 @@ def self_test():
                                 f'got {shorter} in {case[i]}')
     for i, name in enumerate(REDUCTIONS):
         expect_diagnostic(lines[:i], f"missing {name} resource record: '<end of capture>'")
+        # A missing or malformed dense size must not obscure an invalid
+        # full size. Repair the first field and expose the second error.
+        reduction, full_size, _ = lines[i].split()
+        case = lines.copy()
+        for bad in ('00', str(2**64), '-1'):
+            for suffix in ('', ' dense_static_shared_bytes=nan'):
+                case[i] = f'{reduction} full_static_shared_bytes={bad}{suffix}'
+                expect_diagnostic(case, f'invalid {name} full resource bytes: {bad!r}')
+        case[i] = f'{reduction} {full_size} dense_static_shared_bytes=nan'
+        expect_diagnostic(case, f"invalid {name} dense resource bytes: 'nan'")
     expect_diagnostic(lines[:-1], 'missing final PASS after dense launches')
     expect_diagnostic(lines + [PASS], f'unexpected record after final PASS: {PASS!r}')
     expect_diagnostic(lines + lines, f'unexpected record after final PASS: {lines[0]!r}')
