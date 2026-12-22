@@ -306,6 +306,10 @@ int main() {
         const auto exact = shared.required() + 69681184 + 16452 + 24644 + f.data + f.table + n*4;
         check(plan(slots, exact).budget.required() == exact);
         rejects<std::runtime_error>("VRAM", [&]{ plan(slots, exact-1); });
+        // A later invalid slot must not obscure the first capacity failure.
+        const std::array with_tail{slots[0], SlotDemand{full, 0, 1, 0}};
+        rejects<std::runtime_error>("VRAM", [&]{ plan(with_tail, exact-1); });
+        rejects<std::out_of_range>("model", [&]{ plan(with_tail, exact); });
         std::cout << n << " positions estimated bytes=" << exact << '\n';
         size_t next = n - 33;
         check(visit_prefill_window(n, next, 32, 1, 9, [&](PrefillChunk c) {
@@ -358,6 +362,8 @@ int main() {
         many.assign(rows / n, {0,0,0,n});
         check(plan(many).promised_pages == rows / kPageTokens);
         many.push_back({0,0,0,1});
+        rejects<std::out_of_range>("physical", [&]{ plan(many); });
+        many.push_back({full,0,1,0});
         rejects<std::out_of_range>("physical", [&]{ plan(many); });
     }
 }
