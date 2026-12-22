@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T06:45:36+00:00",
-    "checked_revision": 1828,
+    "checked_at": "2026-12-22T07:03:10+00:00",
+    "checked_revision": 1842,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3011,6 +3011,36 @@
       "summary": "限主機檢查。保留 EVD-114 首敗、實際 390 列完整前綴、新序列、中止與重置及同版配對要求，未啟用 MTP。",
       "title": "換圖重播前檢查獨立參考的全部路由",
       "updated_revision": 1826
+    },
+    {
+      "artifact": "tests/dsa_replay.cpp",
+      "created_revision": 1829,
+      "id": "EVD-231",
+      "method": "f00254b、d63d61c、47dea90 驗 8192 組跨頁選列、434176 列主機重算及 12 組讀回。dd38c9c、21a49de、7e62ae3 雙建置核對巢狀排空、跨層通知及回呼拋錯重試。",
+      "status": "unknown",
+      "summary": "2fc09a4 四頭抵消仍拒收 FP64 分數差。f699dd3、b8379d9、89e7efb 頻寬報表 40 樣本及 438 反例。真實投影、長文生成、容量及吞吐仍待同版實測。",
+      "title": "頁表重排、逐列重算與四頭分數診斷",
+      "updated_revision": 1832
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 1833,
+      "id": "EVD-232",
+      "method": "bcb1a92 首驗取消失敗蓋過重置錯誤，cd48888 修正並保留原始例外，b68a429 分列 ack_match 和 worker_exit。c7a741e、d42ec12、8c52213、1af0cef 用固定詞表、模擬子程序重播，HTTP 6 正 12 反與斷線雙建置通過。",
+      "status": "unknown",
+      "summary": "3a77425、6eec95b 驗半關閉與分詞失敗。811e71a、f70f2b0、e7edd70、e7d3cdb 為 qwen38 四件雙建置，首件語法退回一次。#3407、#3410 待管理員，圖文與負載仍待驗。",
+      "title": "首筆工具及末步斷線、重置雙失敗的錯誤保留",
+      "updated_revision": 1836
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1837,
+      "id": "EVD-233",
+      "method": "58a80fa 在第 14 和 389 列同時失敗時先報第 14 列。9c2c119 同分跨塊及一個 FP32 間距反例，f540608 初次及重置末列故障。主機 6055 個 EOS 反例、826 列切換 58 反例、輸入 11 反例。",
+      "status": "unknown",
+      "summary": "限合成重播與 Python 自測。EVD-114 首敗保留，未取得完整 390 列、新序列、EOS、中止、重置和同版配對新實測。",
+      "title": "多欄首差、跨詞表首選與補正重播",
+      "updated_revision": 1840
     }
   ],
   "findings": [],
@@ -21188,6 +21218,146 @@
       "operation": "activity.update",
       "revision": 1828,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T07:03:02+00:00",
+      "changed_ids": [
+        "EVD-231"
+      ],
+      "operation": "evidence.add",
+      "revision": 1829,
+      "summary": "新增 EVD-231 頁表重排、逐列重算與四頭分數診斷"
+    },
+    {
+      "at": "2026-12-22T07:03:03+00:00",
+      "changed_ids": [
+        "EVD-231",
+        "LINK-653",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1830,
+      "summary": "新增 produced_by：TASK-027 → EVD-231"
+    },
+    {
+      "at": "2026-12-22T07:03:03+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-231",
+        "LINK-654"
+      ],
+      "operation": "link.add",
+      "revision": 1831,
+      "summary": "新增 validates：AC-035 → EVD-231"
+    },
+    {
+      "at": "2026-12-22T07:03:04+00:00",
+      "changed_ids": [
+        "EVD-231"
+      ],
+      "operation": "evidence.status",
+      "revision": 1832,
+      "summary": "EVD-231：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:03:04+00:00",
+      "changed_ids": [
+        "EVD-232"
+      ],
+      "operation": "evidence.add",
+      "revision": 1833,
+      "summary": "新增 EVD-232 首筆工具及末步斷線、重置雙失敗的錯誤保留"
+    },
+    {
+      "at": "2026-12-22T07:03:05+00:00",
+      "changed_ids": [
+        "EVD-232",
+        "LINK-655",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1834,
+      "summary": "新增 produced_by：TASK-028 → EVD-232"
+    },
+    {
+      "at": "2026-12-22T07:03:06+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-232",
+        "LINK-656"
+      ],
+      "operation": "link.add",
+      "revision": 1835,
+      "summary": "新增 validates：AC-036 → EVD-232"
+    },
+    {
+      "at": "2026-12-22T07:03:06+00:00",
+      "changed_ids": [
+        "EVD-232"
+      ],
+      "operation": "evidence.status",
+      "revision": 1836,
+      "summary": "EVD-232：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:03:07+00:00",
+      "changed_ids": [
+        "EVD-233"
+      ],
+      "operation": "evidence.add",
+      "revision": 1837,
+      "summary": "新增 EVD-233 多欄首差、跨詞表首選與補正重播"
+    },
+    {
+      "at": "2026-12-22T07:03:07+00:00",
+      "changed_ids": [
+        "EVD-233",
+        "LINK-657",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1838,
+      "summary": "新增 produced_by：TASK-017 → EVD-233"
+    },
+    {
+      "at": "2026-12-22T07:03:08+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-233",
+        "LINK-658"
+      ],
+      "operation": "link.add",
+      "revision": 1839,
+      "summary": "新增 validates：AC-025 → EVD-233"
+    },
+    {
+      "at": "2026-12-22T07:03:08+00:00",
+      "changed_ids": [
+        "EVD-233"
+      ],
+      "operation": "evidence.status",
+      "revision": 1840,
+      "summary": "EVD-233：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T07:03:09+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1841,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T07:03:10+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1842,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -27058,6 +27228,60 @@
       "to": "EVD-230",
       "type": "validates",
       "updated_revision": 1825
+    },
+    {
+      "created_revision": 1830,
+      "from": "TASK-027",
+      "id": "LINK-653",
+      "label": "",
+      "to": "EVD-231",
+      "type": "produced_by",
+      "updated_revision": 1830
+    },
+    {
+      "created_revision": 1831,
+      "from": "AC-035",
+      "id": "LINK-654",
+      "label": "",
+      "to": "EVD-231",
+      "type": "validates",
+      "updated_revision": 1831
+    },
+    {
+      "created_revision": 1834,
+      "from": "TASK-028",
+      "id": "LINK-655",
+      "label": "",
+      "to": "EVD-232",
+      "type": "produced_by",
+      "updated_revision": 1834
+    },
+    {
+      "created_revision": 1835,
+      "from": "AC-036",
+      "id": "LINK-656",
+      "label": "",
+      "to": "EVD-232",
+      "type": "validates",
+      "updated_revision": 1835
+    },
+    {
+      "created_revision": 1838,
+      "from": "TASK-017",
+      "id": "LINK-657",
+      "label": "",
+      "to": "EVD-233",
+      "type": "produced_by",
+      "updated_revision": 1838
+    },
+    {
+      "created_revision": 1839,
+      "from": "AC-025",
+      "id": "LINK-658",
+      "label": "",
+      "to": "EVD-233",
+      "type": "validates",
+      "updated_revision": 1839
     }
   ],
   "phase": "implementation_validation",
@@ -27362,7 +27586,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1828,
+  "revision": 1842,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -27386,9 +27610,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "已修正重入及空持有人，補跨頁重試與權重轉型診斷。待同版實際投影、選列、長文和容量。",
-        "updated_at": "2026-12-22T06:45:35+00:00",
-        "updated_revision": 1827
+        "summary": "主機已比對正反頁表、逐列重算及分塊失敗恢復。待實際第 12 層投影、長文生成及容量。",
+        "updated_at": "2026-12-22T07:03:09+00:00",
+        "updated_revision": 1841
       },
       {
         "actor": "T-47",
@@ -27398,9 +27622,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "離線驗取消後重試、錯誤排空與工具回填。#3407、#3410 交接，續核 T-48 接手、圖文及負載。",
-        "updated_at": "2026-12-22T06:45:35+00:00",
-        "updated_revision": 1828
+        "summary": "實際啟動器已分列首錯、重置回覆和退出碼。#3407、#3410 待 T-48，續驗圖文與負載。",
+        "updated_at": "2026-12-22T07:03:10+00:00",
+        "updated_revision": 1842
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -28049,6 +28273,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T06:45:35+00:00",
+  "updated_at": "2026-12-22T07:03:10+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
