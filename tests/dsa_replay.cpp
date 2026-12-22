@@ -31,26 +31,31 @@ void replay_shared_page() {
     constexpr std::array<std::uint32_t, 2> table{0, 0};
     std::vector<std::uint8_t> page(kPageBytes);
     std::array<std::uint32_t, 2> tokens{0, len - 1};
-    for (auto token : tokens)
-        store_row(page, token / kPageTokens, 7, token, len, marker(token));
+    // Populate all layers before the first read so an overlapping
+    // K/V/DSA or scale plane cannot hide behind immediate readback.
+    for (std::size_t layer = 0; layer < kLayers; ++layer)
+        for (auto token : tokens)
+            store_row(page, token / kPageTokens, layer, token, len, marker(layer * len + token));
     for (int pass = 0; pass < 2; ++pass) {
-        const auto rows = dsa_rows(7, len, tokens, table, 1);
-        for (std::size_t i = 0; i < tokens.size(); ++i) {
-            const auto token = tokens[i];
-            const auto& row = rows.at(i);
-            if (row.page != 0 || row.offsets != locate(7, token, len).offsets)
-                throw std::runtime_error("distinct lanes on one page mapped incorrectly");
-            const auto data = load_row(page, token / kPageTokens, 7, token, len);
-            const auto expected = marker(token);
-            if (data.k != expected.k || data.v != expected.v || data.dsa != expected.dsa)
-                throw std::runtime_error("shared page lost a distinct FP8 row");
-        }
         auto conflict = tokens;
         conflict[pass] = kPageTokens - 1;
-        try {
-            (void)dsa_rows(7, len, conflict, table, 1);
-            throw std::runtime_error("same lane on one physical page accepted");
-        } catch (const std::invalid_argument&) {}
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const auto rows = dsa_rows(layer, len, tokens, table, 1);
+            for (std::size_t i = 0; i < tokens.size(); ++i) {
+                const auto token = tokens[i];
+                const auto& row = rows.at(i);
+                if (row.page != 0 || row.offsets != locate(layer, token, len).offsets)
+                    throw std::runtime_error("distinct lanes on one page mapped incorrectly");
+                const auto data = load_row(page, token / kPageTokens, layer, token, len);
+                const auto expected = marker(layer * len + token);
+                if (data.k != expected.k || data.v != expected.v || data.dsa != expected.dsa)
+                    throw std::runtime_error("shared page lost a distinct FP8 row");
+            }
+            try {
+                (void)dsa_rows(layer, len, conflict, table, 1);
+                throw std::runtime_error("same lane on one physical page accepted");
+            } catch (const std::invalid_argument&) {}
+        }
         std::swap(tokens[0], tokens[1]);
     }
 }
