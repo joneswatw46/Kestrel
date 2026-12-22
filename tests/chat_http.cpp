@@ -849,7 +849,33 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     catch (const std::logic_error&) { refused = true; }
                     check(refused && blocked.read_until().empty() && sent.str() == commands);
                     check(replies.tellg() == std::streamoff(turn.size()));
+                    return;
                 }
+
+                // Reject the 124-ID follow-up one position over context.
+                // Its queued answer must survive for the exact-fit retry.
+                const auto room = 2048 - follow_ids.size();
+                auto submit = [&](Pair& target, std::size_t budget) {
+                    target.send_request(frame(follow_body));
+                    const ChatEndpoint next{"Nano", 2048, budget, 4096};
+                    bench::serve_resident_http(target.fd[0], next, "id", 1, engine, codec);
+                };
+                Pair overflow, retry;
+                submit(overflow, room + 1);
+                check(overflow.read_until() ==
+                      "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                check(engine.slot.ready() && sent.str() == commands &&
+                      replies.tellg() == std::streamoff(turn.size()));
+                submit(retry, room);
+                ChatResponse follow("id", "Nano", 1, stream);
+                auto bytes = follow.start();
+                bytes += follow.text("first");
+                bytes += follow.finish();
+                check(body(retry) == bytes && engine.slot.ready() && !engine.slot.active());
+                std::string next_line = std::to_string(room);
+                for (int id : follow_ids) next_line += " " + std::to_string(id);
+                check(sent.str() == commands + next_line + "\nnext\ncancel\n" &&
+                      replies.peek() == std::char_traits<char>::eof());
             };
             for (std::size_t limit : {207, 208}) {
                 replay_original(limit, false);
