@@ -117,6 +117,31 @@ void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
     verify(mid + 6);
     if (!fill(mid + 6, 5, end, end)) throw std::runtime_error("tied prefill retry failed");
     verify(end);
+
+    // Revisit the last query on the old page with its own scores.
+    // Later values in that buffer were never produced for this query.
+    auto previous = reference;
+    previous[mid - 1] = 3.f;
+    std::fill(previous.begin() + mid, previous.end(), std::numeric_limits<float>::quiet_NaN());
+    auto reader = slot.read(key);
+    for (auto query : {end - 1, mid - 1, mid, mid - 1, mid + 7, mid - 1, end - 1}) {
+        const bool old = query < mid;
+        const auto ranked = reader.select(old ? previous : staged, query);
+        if (old) {
+            if (ranked.size() != kDsaTopK || ranked.front() != mid - 1 || ranked.back() != mid - 2)
+                throw std::runtime_error("new query scores replaced the old page winners");
+            for (std::size_t i = 0; i < fixed; ++i)
+                if (ranked[i + 1] != i) throw std::runtime_error("old page tie order changed");
+        } else if (ranked != baseline.select(reference, query)) {
+            throw std::runtime_error("old query survived an advance to the next page");
+        }
+        const auto rows = dsa_rows(7, query + 1, ranked, table.first(pageCount(query + 1)), table.size());
+        for (std::size_t rank = 0; rank < ranked.size(); ++rank) {
+            const auto logical = baseline.row(7, ranked[rank]);
+            if (rows.at(rank).page != table[logical.page] || rows.at(rank).offsets != logical.offsets)
+                throw std::runtime_error("interleaved query reused a stale placement");
+        }
+    }
 }
 
 // Scatter more than 2,048 contenders across the entire context without
