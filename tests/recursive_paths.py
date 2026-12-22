@@ -129,6 +129,13 @@ def policy_records(stderr, prefixes):
             yield line
 
 
+def ordinary_reports(stderr):
+    """A timing sample cannot include an interrupted or cancelled sweep."""
+    for line in policy_records(stderr, ('discarded=', 'draft_requests=', 'policy=')):
+        assert line.startswith('policy='), line
+        yield line
+
+
 def check_anchor_report(report, request, anchor, depth, keep, live, trailing, *, writes=None):
     """Check one completed answer, with an indexed sweep only when requested."""
     depths = [0] * (anchor + 1) + [depth] + [0] * trailing

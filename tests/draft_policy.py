@@ -7,13 +7,13 @@ import statistics
 import tempfile
 from time import perf_counter_ns
 
-from recursive_paths import GREEDY, LIMIT, PROMPT, capture_policy, decode_costs, policy_records
+from recursive_paths import GREEDY, LIMIT, PROMPT, capture_policy, decode_costs, ordinary_reports
 
 
 def check_sample(p, policy, elapsed, *, live, timed):
     """Check one complete process observation before it can enter a rotation."""
     assert p.stdout == ' '.join(map(str, GREEDY)) + '\n', p.stdout
-    reports = list(policy_records(p.stderr, 'policy='))
+    reports = list(ordinary_reports(p.stderr))
     if policy is None:
         assert not reports, reports
         return
