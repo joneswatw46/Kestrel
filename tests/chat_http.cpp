@@ -894,6 +894,11 @@ void pinned_tools(const bench::ChatCodec& codec) {
             reject_second(incomplete, last ? incomplete.size() : calls.size(),
                           "expected a tool argument object", expected_calls(false, false, 2));
             reject_second(duplicate, duplicate.size() + !last, "duplicate chat field", duplicate_prefix);
+            // EOS is consumed before validating the assembled object.
+            // If its reset is wrong, quarantine the slot before inspecting
+            // the duplicate, even though the queued retry is well formed.
+            reject_second(duplicate, duplicate.size() + !last, "resident reset unconfirmed",
+                          duplicate_prefix, false);
             for (bool confirmed : {false, true})
                 reject_second(unknown, last ? unknown.size() : calls.size(),
                               "undeclared generated tool", prefix, confirmed);
