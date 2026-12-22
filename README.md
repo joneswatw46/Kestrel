@@ -2,7 +2,9 @@
 
 Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 依[六階段驗收計畫](docs/validation-plan.md)推進。先在 RTX PRO 5000 完成 SM120 TP1 核心、單卡功能與優化，通過品質、效能與穩定性驗收後，再移植到單台 DGX Spark SM121。單機調校通過後才做雙 Spark RoCE TP2，最後回歸三種配置。
 
-下列兩批保留原權重支援範圍。兩批的單卡能力都在移植前完成，大型 EXL3 的完整雙機驗收留在第五階段。現在只[預留 TP2 契約](docs/architecture.md#4-共用核心與-tp2-契約)。
+首版以個人日常工作負載取代自製 Basalt 配方為目標。先驗原生 Nano、SM120、FP8 KV、單路 256K、OpenAI 相容 API、工具呼叫與串流。MTP 繼續獨立驗證。通過[自用里程碑](docs/validation-plan.md#自用與完整放行)後仍須通過六路各 256K 及完整單卡驗收。見 [KV 設計與容量](docs/architecture.md#5-自用版與-fp8-kv)及[工期假設](docs/validation-plan.md#單卡工期估算)。
+
+下列兩批描述權重格式。未使用模型的額外相容性按實際需求排入，既定單卡格式驗收仍在移植前完成。大型 EXL3 的完整雙機驗收留在第五階段。現在只[預留 TP2 契約](docs/architecture.md#4-共用核心與-tp2-契約)。
 
 | 批次 | 支援目標 |
 | --- | --- |
