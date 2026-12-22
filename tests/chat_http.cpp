@@ -799,6 +799,41 @@ void pinned_tools(const bench::ChatCodec& codec) {
         expected.insert(expected.end(), calls.begin(), calls.end());
         expected.insert(expected.end(), {7, 11441, 8, 7, 18070, 8, 3, 14603, 2117, 1320, 1263, 1063, 4});
         check(expected.size() == 108);
+        {
+            // T48-3399 used a different prompt from the short fixture.
+            // Simulate the 188 hidden IDs, not the model's actual output.
+            const std::string original = R"({"role":"user","content":"Use the read tool twice, once for path a and once for path b. Make both calls now."})";
+            auto payload = [&](const std::string& messages) {
+                return R"({"model":"Nano","messages":[)" + messages + R"(],"tools":)" +
+                       tools + R"(,"stream":)" + (stream ? "true" : "false") + "}";
+            };
+            const auto body_in = payload(original);
+            const auto initial = codec.encode(parse_chat_request(body_in, 208));
+            check(initial.size() == 92 && history.starts_with(user));
+            auto follow_ids = initial;
+            follow_ids.insert(follow_ids.end(), expected.begin() + 76, expected.end());
+            check(follow_ids.size() == 124 && follow_ids == codec.encode(parse_chat_request(
+                payload(original + history.substr(user.size())), 208)));
+            std::vector<int> generated(188, 1120);
+            generated.front() = 34;
+            generated.back() = 35;
+            generated.insert(generated.end(), calls.begin(), calls.end());
+            check(generated.size() == 207);
+            for (std::size_t limit : {207, 208}) {
+                std::istringstream replies(transcript(generated, limit == 207 ? "done" : "cancelled"));
+                std::ostringstream sent;
+                ResidentChatStep engine(replies, sent);
+                Pair pair;
+                pair.send_request(frame(body_in));
+                const ChatEndpoint long_turn{"Nano", 2048, limit, 4096};
+                bench::serve_resident_http(pair.fd[0], long_turn, "id", 1, engine, codec);
+                std::string line = std::to_string(limit);
+                for (int id : initial) line += " " + std::to_string(id);
+                check(body(pair) == answer && engine.slot.ready() && !engine.slot.active());
+                check(sent.str() == line + "\n" + action_lines(207, limit) &&
+                      replies.peek() == std::char_traits<char>::eof());
+            }
+        }
         serve(follow, history);
         ChatResponse ref("id", "Nano", 1, stream);
         auto text = ref.start();
