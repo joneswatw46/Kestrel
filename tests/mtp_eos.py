@@ -391,6 +391,18 @@ def switch_test():
             faults += 1
     for phase, start, count in (('initial', 0, 390), ('reset', 390, 390),
                                 ('new', 780, 23), ('new-reset', 803, 23)):
+        # A tied expert swap preserves the scores. With simultaneous bit
+        # errors the trace field order still precedes the column number.
+        mixed = rows.copy()
+        row = mixed[start + 22]
+        row['block']['logits'][-1] = -0.
+        row['block']['ids'][:2] = row['block']['ids'][1::-1].copy()
+        row['output'][0] = -0.
+        for field, col in (('logits', 31), ('ids', 0), ('output', 0)):
+            expect_replay_error(mixed, phase, 22, field, col)
+            if field != 'output':
+                row['block'][field] = rows['block'][field][start + 22]
+            faults += 1
         # A field-major scan would hide an earlier bad output behind a
         # later route error. At the same position the route comes first.
         for output_row, route_row in ((14, count - 1), (count - 1, 14), (14, 14)):
