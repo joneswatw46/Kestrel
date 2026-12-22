@@ -789,6 +789,22 @@ def test_last_tile_failure():
     np.testing.assert_array_equal(storage.view('<u4')[:, :, ::2], saved[:, :, ::2])
     print('PASS synthetic projection_failure rows=2049 retry=513 preserved_tail=1536 formats=2')
 
+    # A failed short pass must preserve both its prior capture and the
+    # older long tail. Regrowing must then replace both regions together.
+    saved = storage.view('<u4').copy()
+    with np.testing.assert_raises_regex(RuntimeError, 'projection failed on final row'):
+        rank_prefix(np.eye(4, 128), np.ones(4), retry, fail_last,
+                    key_scales=scales[:, :n], head_scores=heads[:, :n])
+    np.testing.assert_array_equal(storage.view('<u4'), saved)
+    grown, selected = rank(keys, lambda block: block * 2)
+    np.testing.assert_array_equal(grown, values * 2)
+    np.testing.assert_array_equal(selected, order)
+    for i, fmt in enumerate((dynamic, page_keys)):
+        np.testing.assert_array_equal(scales[i], fmt(keys * 2)[0])
+        np.testing.assert_array_equal(heads[i], grown[i].astype('<f4'))
+    np.testing.assert_array_equal(storage.view('<u4')[:, :, ::2], saved[:, :, ::2])
+    print('PASS synthetic projection_regrowth rows=513 retry=2049 formats=2')
+
 
 def self_test():
     # Distinguish the three source streams, output rows and both epsilons.
