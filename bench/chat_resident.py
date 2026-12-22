@@ -6,6 +6,10 @@ import subprocess
 import sys
 
 
+def nano_id(field):
+    return 1 <= len(field) <= 6 and field.isdigit() and int(field) < 262144
+
+
 def serve_http(codec, prefix, checkpoint, fd):
     """Serve one connected socket. The caller owns the socket and deadlines."""
     with subprocess.Popen([codec, '--resident-http', checkpoint, str(fd)], pass_fds=(fd,),
@@ -18,7 +22,7 @@ def serve_http(codec, prefix, checkpoint, fd):
             return
         fields = prompt.split()
         if (not prompt.endswith(b'\n') or len(fields) < 2 or
-                not all(field.isdigit() for field in fields) or
+                not fields[0].isdigit() or not all(map(nano_id, fields[1:])) or
                 not 0 < int(fields[0]) <= 2048 - len(fields) + 1):
             raise ValueError('invalid resident HTTP prompt')
         count, *ids = fields
@@ -69,7 +73,7 @@ def generate(codec, prefix, checkpoint, body):
         line = api.stdout.readline()
         fields = line.split()
         if (not line.endswith(b'\n') or len(fields) < 2 or
-                not all(field.isdigit() for field in fields)):
+                not fields[0].isdigit() or not all(map(nano_id, fields[1:]))):
             raise ValueError('missing resident prompt')
         count, *ids = fields
         # The model writes IDs and reset acknowledgments directly to the
