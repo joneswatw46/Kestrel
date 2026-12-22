@@ -119,3 +119,25 @@ def impossible_trials(header, rows):
                 row[capacity_idx] = str(2 ** 64)
             dataset.append(row)
         yield dataset
+
+
+def inverted_timings(fields):
+    keys = (
+        "index_ms",
+        "init_ms",
+        "io_ms",
+        "cache_ms",
+        "publish_ms",
+        "layout_ms",
+        "h2d_ms",
+    )
+    for key in keys:
+        row = dict(fields)
+        row["ready_ms"] = "7"
+        row[key] = "7.0000000000000001"
+        yield row
+    for key in keys:
+        row = dict(fields)
+        row["ready_ms"] = "7e+0"
+        row[key] = "70000000000000001e-16"
+        yield row
