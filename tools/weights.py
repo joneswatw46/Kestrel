@@ -370,6 +370,9 @@ def verify(args, files, source, binary):
     expected = dict(key=key, scope="SM120-upload-readback-and-expert-sample",
                     exact_values=EXACT, verified_bytes=TOTAL)
     require(source["location"] == snapshot(root, files), "changed before preload")
+    # The seven-file hash and GPU query can outlive the initial plan check.
+    # Bind both receipt reuse and a fresh upload to the same current plan.
+    require(consume(cache, source, args.mode) == p, "plan changed before preload")
     if args.reuse:
         require(receipt.read_bytes() == encode(expected), "no matching preload verification")
         check_tools(args.build / "kestrel-inspect", source)
