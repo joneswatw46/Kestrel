@@ -60,27 +60,42 @@ int main() {
         if (!map_ok) fail("placement page/K offset mapping");
 
         // Back the rows of the independent ranking, not those returned by
-        // the selector. Poison the last marker before aborting its page.
+        // the selector. Poison each interrupted marker before retrying.
         vector<bool> needed(len);
         for (auto token : want) needed[token] = true;
         unordered_map<size_t, vector<uint8_t>> sparse;
         kestrel::KvSlot slot(len);
         const auto key = slot.reset({1, 0, 1, 1});
         size_t writes = 0;
-        auto fill = [&](size_t first, size_t output, bool interrupt) {
-            return slot.prefill(key, first, len - first, output, kestrel::kPageTokens,
+        auto fill = [&](size_t first, size_t output, size_t stop, size_t chunk) {
+            return slot.prefill(key, first, len - first, output, chunk,
                 [](kestrel::PrefillChunk chunk, uint64_t delta) { return delta + chunk.count; },
                 [&](size_t layer, size_t token, kestrel::Placement p) {
                     ++writes;
                     if (layer != 7 || !needed[token]) return true;
                     auto& page = sparse[table.at(p.page)];
                     page.resize(kestrel::kPageBytes);
-                    const bool abort = interrupt && token == len - 1;
-                    kestrel::store_row(page, p.page, layer, token, len, marker(abort ? 0 : token));
+                    const bool abort = token == stop;
+                    kestrel::store_row(page, p.page, layer, token, len, marker(abort ? len : token));
                     return !abort;
                 });
         };
-        if (fill(0, 0, true)) fail("interrupted final page committed");
+        // All three stops are ranked. Retry the first and middle pages
+        // with a different chunk limit and verify the same complete ranking.
+        if (fill(0, 0, 0, 1)) fail("first page not cancelled");
+        {
+            auto view = slot.read(key);
+            if (view.size() || view.delta() || !view.table().empty())
+                fail("first cancelled row exposed");
+        }
+        if (fill(0, 0, mid, 7)) fail("middle page not cancelled");
+        {
+            auto view = slot.read(key);
+            if (view.size() != mid || view.delta() != mid || view.table().size() != pages / 2 ||
+                view.select(scores, mid - 1) != kestrel::select_dsa_positions(scores, mid - 1))
+                fail("middle cancellation changed published history");
+        }
+        if (fill(mid, 0, len - 1, kestrel::kPageTokens)) fail("interrupted final page committed");
         const size_t resume = len - kestrel::kPageTokens;
         auto prefix_ranking = [&] {
             auto view = slot.read(key);
@@ -97,19 +112,52 @@ int main() {
             const auto snapshot = sparse;
             const auto before = writes;
             try {
-                (void)fill(resume, 1, false); // final page fits, reserved output does not
+                (void)fill(resume, 1, len, 7); // final page fits, reserved output does not
                 fail("over-budget prefill accepted");
             } catch (const out_of_range&) {
                 if (writes != before || sparse != snapshot || prefix_ranking() != ranking)
                     fail("rejected prefill changed KV or ranking");
             }
         }
-        if (!fill(resume, 0, false) || writes != (len + kestrel::kPageTokens) * kestrel::kLayers)
+        // Two partial rows through layer 7 plus the full retried final page.
+        if (!fill(resume, 0, len, 7) ||
+            writes != (len + kestrel::kPageTokens) * kestrel::kLayers + 2 * 8)
             fail("final page not fully replayed");
         auto view = slot.read(key);
         if (view.size() != len || view.delta() != len || view.table().size() != pages ||
             view.select(scores, len - 1) != want)
             fail("resumed history changed");
+        // Reserve the last position of the penultimate page and all of
+        // the final page for decode. Reserved rows must stay unpublished.
+        const size_t output = kestrel::kPageTokens + 1;
+        const size_t prompt = len - output;
+        kestrel::KvSlot split(len);
+        const auto split_key = split.reset(key.identity);
+        size_t written = 0;
+        auto write = [&](size_t layer, size_t token, kestrel::Placement p) {
+            if (token != written / kestrel::kLayers || layer != written % kestrel::kLayers ||
+                p.page != token / kestrel::kPageTokens)
+                fail("prompt/decode position changed");
+            ++written;
+            return true;
+        };
+        if (!split.prefill(split_key, 0, prompt, output, 11,
+                           [](kestrel::PrefillChunk c, uint64_t d) { return d + c.count; }, write))
+            fail("cross-page reservation rejected");
+        {
+            auto prefix = split.read(split_key);
+            if (written != prompt * kestrel::kLayers || prefix.size() != prompt ||
+                prefix.delta() != prompt || prefix.table().size() != pages - 1 ||
+                prefix.select(scores, prompt - 1) != view.select(scores, prompt - 1))
+                fail("reserved decode rows exposed");
+        }
+        for (size_t token = prompt; token < len; ++token)
+            if (!split.append(split_key, token, 1, token + 1, write))
+                fail("reserved decode append rejected");
+        auto decoded = split.read(split_key);
+        if (written != len * kestrel::kLayers || decoded.delta() != len ||
+            decoded.table().size() != pages || decoded.select(scores, len - 1) != want)
+            fail("decode ranking differs from resumed prefill");
         for (size_t rank = 0; order_ok && map_ok && rank < want.size(); ++rank) {
             const auto token = selected[rank];
             const auto logical = kestrel::locate(7, token, len);
