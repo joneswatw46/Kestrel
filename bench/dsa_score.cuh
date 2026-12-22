@@ -1,0 +1,86 @@
+#pragma once
+
+#include "device.hpp"
+#include "kv_page.hpp"
+#include <cuda_fp8.h>
+#include <cmath>
+#include <span>
+
+namespace device {
+namespace kv_detail {
+
+// One warp per logical row. Reuse the dequantized key across the four
+// heads; never materialize a dense key history or a query-by-token matrix.
+static __global__ void dsa_scores(const std::uint8_t* codes, const std::uint8_t* scales,
+                                  const std::uint32_t* table, unsigned physical_pages,
+                                  const float* q, const float* weights, float* scores,
+                                  unsigned count) {
+    const unsigned token = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const unsigned lane = threadIdx.x % 32;
+    if (token >= count) return;
+    const auto physical = table[token / kestrel::kPageTokens];
+    if (physical >= physical_pages) {
+        if (lane == 0) scores[token] = CUDART_INF_F;
+        return;
+    }
+    const auto page = physical * kestrel::kPageBytes;
+    const auto row = token % kestrel::kPageTokens;
+    const float scale = reinterpret_cast<const float*>(scales + page)[row];
+    bool failed = !(scale > 0.f) || !isfinite(scale);
+    double dots[4]{};
+    for (unsigned i = lane; i < 128; i += 32) {
+        const auto code = codes[page + 128 * row + i];
+        const __half value = __nv_cvt_fp8_to_halfraw(code, __NV_E4M3);
+        // Match the FP32 page read before FP64 reference accumulation.
+        const float key = __half2float(value) * scale;
+        failed |= (code & 127) == 127 || !isfinite(key);
+        for (unsigned h = 0; h < 4; ++h) {
+            const float query = q[h * 128 + i];
+            failed |= !isfinite(query);
+            dots[h] += double(query) * key;
+        }
+    }
+    failed = __any_sync(0xffffffffu, failed);
+    for (unsigned step = 16; step; step >>= 1)
+        for (unsigned h = 0; h < 4; ++h)
+            dots[h] += __shfl_down_sync(0xffffffffu, dots[h], step);
+    if (lane == 0) {
+        double total = 0;
+        for (unsigned h = 0; h < 4; ++h) {
+            failed |= !isfinite(weights[h]);
+            if (dots[h] > 0) total += double(weights[h]) * dots[h];
+        }
+        const float score = float(total / sqrt(512.0));
+        scores[token] = failed || !isfinite(score) ? CUDART_INF_F : score;
+    }
+}
+} // namespace kv_detail
+
+// Device buffers are disjoint and pinned until the stream completes. As
+// for selected attention, the slot owns a unique logical-to-physical map.
+// Only the visible prefix is read. q is already quantized and restored by
+// the caller. Reject nonfinite scores before publishing any selection.
+inline void score_dsa(std::span<const std::uint8_t> pages, std::size_t layer,
+                      std::size_t position, std::span<const std::uint32_t> table,
+                      std::span<const float> q, std::span<const float> weights,
+                      std::span<float> scores, cudaStream_t stream = nullptr) {
+    static_assert(kestrel::kVecBytes[2] == 128 && kestrel::kVecBytes[5] == sizeof(float));
+    if (layer >= kestrel::kLayers || position >= kestrel::kMaxTokens)
+        throw std::out_of_range("invalid DSA score range");
+    const auto count = position + 1;
+    if (!pages.data() || reinterpret_cast<std::uintptr_t>(pages.data()) % kestrel::kAlign ||
+        pages.size() % kestrel::kPageBytes || pages.size() < kestrel::totalPageBytes(count) ||
+        pages.size() > kestrel::totalPageBytes(kestrel::kMaxTokens) ||
+        !table.data() || table.size() < kestrel::pageCount(count) ||
+        !q.data() || q.size() != 4 * 128 || !weights.data() || weights.size() != 4 ||
+        !scores.data() || scores.size() != count)
+        throw std::invalid_argument("invalid DSA score storage");
+    const auto loc = kestrel::locate(layer, 0, count);
+    constexpr unsigned warps = 4;
+    kv_detail::dsa_scores<<<(count + warps - 1) / warps, warps * 32, 0, stream>>>(
+        pages.data() + loc.offsets[2], pages.data() + loc.offsets[5], table.data(),
+        unsigned(pages.size() / kestrel::kPageBytes), q.data(), weights.data(),
+        scores.data(), unsigned(count));
+    check(cudaGetLastError());
+}
+} // namespace device
