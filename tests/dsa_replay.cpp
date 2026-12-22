@@ -371,13 +371,23 @@ void replay_torn_swap(std::size_t visible, std::span<const std::uint32_t> order,
         (void)dsa_rows(5, visible, ranked, torn, torn.size());
         throw std::runtime_error("physical collision at last rank accepted");
     } catch (const std::invalid_argument&) {}
+    // Keep the shared page but move the final rank by just one lane.
+    // The other 2,047 selections and all six offsets must remain valid.
+    ranked.back() = last ^ 1u;
+    const auto adjacent = dsa_rows(5, visible, ranked, torn, torn.size());
+    if (adjacent.size() != kDsaTopK || adjacent.back().page != mapping[a] ||
+        adjacent.back().offsets != locate(5, ranked.back(), visible).offsets ||
+        adjacent.back().offsets == adjacent.front().offsets)
+        throw std::runtime_error("adjacent lane of shared page mapped incorrectly");
+    ranked.back() = last;
     const auto retried = dsa_rows(5, visible, ranked, mapping, mapping.size());
     if (retried.size() != kDsaTopK || prefix.size() != kDsaTopK - 1 ||
         retried.back().page != mapping[b] || retried.back().offsets != prefix.front().offsets)
         throw std::runtime_error("failed to recover last rank after torn swap");
-    for (std::size_t i = 0; i < prefix.size(); ++i)
-        if (retried[i].page != prefix[i].page || retried[i].offsets != prefix[i].offsets)
-            throw std::runtime_error("torn swap recovery changed unaffected ranks");
+    for (const auto* rows : {&adjacent, &retried})
+        for (std::size_t i = 0; i < prefix.size(); ++i)
+            if ((*rows)[i].page != prefix[i].page || (*rows)[i].offsets != prefix[i].offsets)
+                throw std::runtime_error("torn swap recovery changed unaffected ranks");
 }
 
 // Scatter more than 2,048 contenders across the entire context without
