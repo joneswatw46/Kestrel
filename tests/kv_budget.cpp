@@ -104,6 +104,29 @@ int main() {
         check(oor([&] { bench::indexer_query_bytes(incomplete, key_prefix); }), "missing query tensor");
     }
 
+    auto capture = [&]<std::size_t N>(bench::IndexerRows<N> rows) {
+        auto reject = [&](auto fn) {
+            try { fn(); check(false, "accepted invalid indexer history"); }
+            catch (const std::runtime_error&) {}
+        };
+        std::vector<float> row(N, 1.f);
+        reject([&] { rows.bytes(0); });
+        reject([&] { rows.append(1, row); });
+        reject([&] { rows.append(0, {}); });
+        row.back() = std::numeric_limits<float>::infinity();
+        reject([&] { rows.append(0, row); });
+        row.back() = 1.f;
+        for (std::size_t i = 0; i < 2048; ++i) rows.append(i, row);
+        reject([&] { rows.append(2048, row); });
+        reject([&] { rows.bytes(2049); });
+        reject([&] { rows.bytes(2047); });
+        check(rows.bytes(2048) == 8192 * N, "trace capacity after rejection");
+    };
+    capture(bench::IndexerRows<3072>{});
+    capture(bench::IndexerRows<128>{});
+    capture(bench::IndexerRows<516>{});
+    capture(bench::IndexerRows<98>{});
+
     auto expected = [&](std::size_t cap) {
         const std::uint64_t pages = (static_cast<std::uint64_t>(cap) + 15ULL) / 16ULL;
         const std::uint64_t page_bytes = pages * 83456ULL;

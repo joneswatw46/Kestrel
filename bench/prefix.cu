@@ -90,25 +90,14 @@ __global__ void scaled_project(Weight w, const float* scale, const T* x, int col
 // One --logits sequence contains at most 2048 rows (24 MiB in FP32).
 // Publish a complete history without replacing an existing capture.
 template<size_t Columns>
-struct Indexer12Trace {
-    std::vector<float> values;
-
-    void append(size_t position, const std::vector<float>& row) {
-        if (row.size() != Columns || position >= top_k || position * Columns != values.size())
-            throw std::runtime_error("invalid indexer trace position");
-        for (float value : row)
-            if (!std::isfinite(value)) throw std::runtime_error("nonfinite indexer input");
-        values.insert(values.end(), row.begin(), row.end());
-    }
-
+struct Indexer12Trace : bench::IndexerRows<Columns> {
+    static_assert(top_k == kestrel::kDsaTopK);
     void publish(const char* path, size_t rows) const {
-        if (!rows || rows > top_k || values.size() != rows * Columns)
-            throw std::runtime_error("incomplete indexer trace");
+        size_t remaining = this->bytes(rows);
         std::string tmp = std::string(path) + ".tmp.XXXXXX";
         int fd = ::mkstemp(tmp.data());
         if (fd < 0) throw std::runtime_error("cannot create indexer trace");
-        const auto* bytes = reinterpret_cast<const char*>(values.data());
-        size_t remaining = values.size() * sizeof(float);
+        const auto* bytes = reinterpret_cast<const char*>(this->values.data());
         while (remaining) {
             const auto n = ::write(fd, bytes, remaining);
             if (n < 0 && errno == EINTR) continue;
