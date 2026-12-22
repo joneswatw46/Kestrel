@@ -786,6 +786,20 @@ def replay():
     if result.returncode or data or result.stdout != reply.encode():
         raise AssertionError((result, data))
     print('PASS reject malformed second tool index (14), preserve interleaved and buffered calls (2)')
+    # A leading keepalive or metadata field must not disable SSE validation
+    # when the request omitted stream.
+    for prefix in (': keepalive\n\n', 'event: message\n', 'id: 1\n', 'retry: 30\n',
+                   'id\n', 'event\r\n', 'retry\r'):
+        reply = prefix + tools.replace('"index":1,', '"index":true,') + end + done
+        result, data = launch(False, '2 0\n', 'json:' + reply)
+        if (result.returncode != 1 or result.stdout or data or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((reply, result, data))
+        reply = prefix + tools + end + done
+        result, data = launch(False, '2 0\n', 'json:' + reply)
+        if result.returncode or data or result.stdout != reply.encode():
+            raise AssertionError((result, data))
+    print('PASS inferred SSE checks indices after metadata and preserves valid bytes (14)')
     for count in (1, 2, 3):
         result, data = launch(False, f'{count} 0\n', 'sse-done-exit:eof-reset')
         if (result.returncode != 1 or result.stdout or data or

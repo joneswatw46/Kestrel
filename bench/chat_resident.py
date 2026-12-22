@@ -12,6 +12,10 @@ import sys
 # ResidentChatStep emits one decimal count, then at most 2047 Nano IDs.
 SHORT_CONTEXT = 2048
 MAX_PROMPT_BYTES = len(b'1\n') + (SHORT_CONTEXT - 1) * len(b' 262143')
+# A field without a colon has an empty value. A leading colon is a comment.
+SSE_METADATA = (b'event', b'id', b'retry')
+SSE_PREFIXES = (b':',) + tuple(name + sep for name in (b'data', *SSE_METADATA)
+                              for sep in (b':', b'\r', b'\n'))
 
 
 def nano_id(field):
@@ -176,7 +180,7 @@ def valid_stream(response, require_done):
             name, _, value = line.partition(b':')
             if name == b'data':
                 fields.append(value.removeprefix(b' '))
-            elif name not in (b'', b'event', b'id', b'retry'):
+            elif name and name not in SSE_METADATA:
                 return False
             continue
         if not fields:
@@ -254,9 +258,10 @@ def generate(codec, prefix, checkpoint, body):
             response.decode('utf-8')
         except UnicodeDecodeError:
             raise RuntimeError('resident response failed') from None
-        # Only infer framing from the reply when the request omitted stream.
+        # With implicit framing a comment or SSE field may precede data.
+        # Validate the entire reply in that case, including the first line.
         stream = json.loads(body).get('stream')
-        if stream is True or (stream is None and body_start.startswith(b'data:')):
+        if stream is True or (stream is None and body_start.startswith(SSE_PREFIXES)):
             if not valid_stream(response, stream is True):
                 raise RuntimeError('resident response failed')
         elif stream is False or body_start.startswith(b'{'):
