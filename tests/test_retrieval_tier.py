@@ -9,6 +9,34 @@ from retrieval_tier import check_tier
 
 
 class TestRetrievalTier(unittest.TestCase):
+    def test_tier_cli_distinct_records(self):
+        import subprocess
+        import sys
+
+        count = 8190
+        cli = [sys.executable, "-B", Path(__file__).with_name("retrieval_tier.py").resolve(), str(count)]
+        with tempfile.TemporaryDirectory() as tmp:
+            groups = []
+            for slot in range(3):
+                for variant in range(2):
+                    raw, answer = retrieval_prompt(count, slot, variant)
+                    stem = Path(tmp) / f"{slot}_{variant}"
+                    prompt_path = Path(f"{stem}.prompt")
+                    out_path = Path(f"{stem}.out")
+                    log_path = Path(f"{stem}.log")
+                    prompt_path.write_bytes(raw)
+                    out_path.write_bytes(f"{answer} 1\n".encode())
+                    log_path.write_bytes(fixtures.Eviction.capture(8191,512,42731520,112486564,268402688).replace(b"token=0 ", f"token={answer} ".encode()))
+                    groups.append(["--capture", str(slot), str(variant), "0", str(prompt_path), str(out_path), str(log_path)])
+            bad = subprocess.run(cli + [arg for group in groups[:-1] + groups[:1] for arg in group], capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(bad.stdout, b"")
+            self.assertIn(b"unexpected or repeated record (0, 0)", bad.stderr)
+            retry = subprocess.run(cli + [arg for group in reversed(groups) for arg in group], capture_output=True)
+            self.assertEqual(retry.returncode, 0)
+            self.assertEqual(retry.stderr, b"")
+            self.assertEqual(retry.stdout, b"PASS retrieval inputs and answers count=8190 cases=6\n")
+
     def test_same_tier_weight_bytes(self):
         count = 8190
         with tempfile.TemporaryDirectory() as d:
