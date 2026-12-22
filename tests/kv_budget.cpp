@@ -433,6 +433,30 @@ int main() {
     capture(bench::IndexerRows<516>{});
     capture(bench::IndexerRows<98>{});
     {
+        auto expect = [&](const std::vector<int>& ids, std::size_t count, bool step, bool fits) {
+            try {
+                bench::check_projection_capacity(ids, count, step);
+                check(fits, "accepted oversized projection before load");
+            } catch (const std::invalid_argument&) {
+                check(!fits, "rejected valid projection before load");
+            }
+        };
+        for (bool step : {false, true}) {
+            expect(std::vector<int>(256, 1), 1, step, true);
+            expect(std::vector<int>(257, 1), 1, step, false);
+            for (int prompt : {127, 128, 129}) {
+                std::vector<int> replay(2 * prompt + 1, 1);
+                replay[prompt] = -1;
+                // Even two first-token cancellations must capture both prompts.
+                expect(replay, 2, step, step ? prompt <= 128 : prompt <= 127);
+                expect(replay, 1, step, prompt <= 128);
+            }
+        }
+        expect({1, -1, 2, -1, 3, 4}, 85, false, true);
+        expect({1, -1, 2, -1, 3, 4}, 86, false, false);
+        expect({1}, std::numeric_limits<std::size_t>::max(), false, false);
+    }
+    {
         bench::IndexerRows<bench::projection_words> trace;
         std::vector<float> x(3072, 1), k(128, 2), q(516, 3);
         for (unsigned i = 0; i < 15 * kLayers; ++i) {

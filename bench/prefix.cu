@@ -1515,8 +1515,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     if (length) kv_capacity.include(length, count);
     const int capacity = kv_capacity.rows();
-    if (capacity > top_k && std::getenv("KESTREL_FP8_PROJECTION_TRACE"))
-        throw std::invalid_argument("projection capture requires a short prefix");
+    const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
+    if (projection_path) {
+        if (capacity > top_k) throw std::invalid_argument("projection capture requires a short prefix");
+        bench::check_projection_capacity(tokens, count, stepped);
+    }
     std::optional<kestrel::Lora> lora;
     if (through || text_output || options.enabled) verify_metadata(argv[root]);
     if (options.enabled && !options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
@@ -1598,7 +1601,6 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, kv_slots,
                  text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
                  pending_kv);
-    const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (index_keys) {
         if (check_index) s.short_kv->readback.emplace(rank_index);
         if (selected_index) s.short_kv->selected.emplace(1);
