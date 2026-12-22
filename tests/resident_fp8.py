@@ -85,6 +85,27 @@ def check_index_sources(plain, indexed, prompt, words, feedback):
     return None
 
 
+def strip_index_ranks(stderr, lengths):
+    if type(stderr) is not bytes or type(lengths) is not tuple or not lengths:
+        raise ValueError("invalid argument")
+    rows = 0
+    scores = 0
+    for n in lengths:
+        if type(n) is not int or n < 1 or n > 2048:
+            raise ValueError("invalid argument")
+        rows += n
+        scores += 8 * (n * (n + 1) // 2)
+    line = ("resident_index_ranked rows %d scores %d\n" % (rows, scores)).encode("ascii")
+    if not stderr.endswith(line):
+        raise ValueError("invalid receipt")
+    prefix = stderr[:-len(line)]
+    if prefix and prefix[-1] != 10:
+        raise ValueError("invalid receipt")
+    if b"resident_index_ranked" in prefix:
+        raise ValueError("invalid receipt")
+    return prefix
+
+
 def strip_index_counts(stderr, rows):
     if type(stderr) is not bytes or type(rows) is not int or rows <= 0:
         raise ValueError
