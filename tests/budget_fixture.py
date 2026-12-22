@@ -141,3 +141,38 @@ def inverted_timings(fields):
         row["ready_ms"] = "7e+0"
         row[key] = "70000000000000001e-16"
         yield row
+
+
+def undersized_cache_trials(header, rows):
+    mode_idx = stage_idx = written_idx = cache_read_idx = None
+    for index, name in enumerate(header):
+        key = str(name).strip().lower()
+        if key == "mode":
+            mode_idx = index
+        elif key == "stage":
+            stage_idx = index
+        elif key == "written":
+            written_idx = index
+        elif key == "cache_read":
+            cache_read_idx = index
+
+    minima = {
+        "B": 128,
+        "C": 128 + 116 * (256 * 98304 + 128),
+    }
+
+    for target_mode in ("B", "C"):
+        dataset = [list(row) for row in rows]
+        value = str(minima[target_mode] - 1)
+
+        for row in dataset:
+            mode = str(row[mode_idx]).strip().upper()
+            stage = str(row[stage_idx]).strip().lower()
+
+            if mode == target_mode:
+                if stage == "first":
+                    row[written_idx] = value
+                elif stage == "cold" or stage == "warm":
+                    row[cache_read_idx] = value
+
+        yield dataset
