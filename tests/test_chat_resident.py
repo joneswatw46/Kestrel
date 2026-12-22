@@ -877,6 +877,27 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS bad reset or failed worker at second sparse ID preserves half-close failure and first call (6)')
     print('PASS new SSE connection after bad reset or failed worker replays only the follow-up text (6)')
 
+    # Re-enter tool mode with the pair from the successful retry as
+    # history. IDs 2 and 4 are now occupied, while 1 and 3 are free.
+    # The order, arguments and exact 108 prompt IDs must not change.
+    next_turn = json.loads(followup_body)
+    messages = next_turn['messages']
+    messages[1]['tool_calls'] = pair
+    messages[2]['tool_call_id'] = pair[1]['id']
+    messages[3]['tool_call_id'] = pair[0]['id']
+    next_pair = [dict(call, id=new_id) for call, new_id in zip(pair, ('000000001', '000000003'))]
+    for stream in (False, True):
+        body = json.dumps(dict(next_turn, stream=stream)).encode()
+        result, data = exchange('followup-pair', 20, stream, body, end_request=True)
+        result.check_returncode()
+        if stream:
+            if data != tool_sse.replace(b'"000000002"', b'"000000003"'):
+                raise AssertionError(data)
+        elif json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
+                role='assistant', content=None, tool_calls=next_pair))]:
+            raise AssertionError(data)
+    print('PASS tool mode after text retry allocates IDs from the new history in JSON and SSE (2)')
+
 
 def tool_replay(command, root):
     tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
