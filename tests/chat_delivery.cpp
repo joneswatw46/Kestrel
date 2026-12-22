@@ -879,9 +879,85 @@ void abandoned_tools(bool stream) {
     }
 }
 
+void throwing_sink_recovery(bool stream) {
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool reject = mode == 1;
+        const std::string original = "transport write failed";
+        int drains = 0, cancels = 0, bad_calls = 0;
+        std::string out;
+
+        kestrel::ChatDelivery slot([&](bool cancel) -> bool {
+            ++drains;
+            if (cancel) ++cancels;
+            if (reject && cancel) throw std::runtime_error("drain failed too");
+            return true;
+        });
+
+        auto bad_sink = [&](std::string_view bytes) -> std::size_t {
+            check(!bytes.empty());
+            ++bad_calls;
+            if (bad_calls == 1) {
+                out.push_back(bytes.front());
+                return 1;
+            }
+            throw std::runtime_error(original);
+        };
+
+        bool caught = false;
+        try {
+            slot.start(bad_sink, "id", "Nano", 1, stream);
+            if (!stream) {
+                slot.text("old");
+                slot.finish();
+            }
+        } catch (const std::runtime_error& error) {
+            caught = true;
+            check(std::string(error.what()) == original);
+        }
+
+        check(caught);
+        check(bad_calls == 2);
+        check(out.size() == 1);
+        check(drains == 1 && cancels == 1);
+        check(!slot.active());
+        check(slot.ready() == !reject);
+
+        if (reject) {
+            fails([&] { slot.start(bad_sink, "id", "Nano", 1, stream); });
+            check(out.size() == 1);
+            check(bad_calls == 2);
+            check(drains == 1 && cancels == 1);
+            check(!slot.active() && !slot.ready());
+        } else {
+            out.clear();
+            auto sink = [&](std::string_view bytes) -> std::size_t {
+                out.append(bytes);
+                return bytes.size();
+            };
+
+            slot.start(sink, "id2", "Nano", 2, stream);
+            slot.text("plain");
+            slot.finish();
+
+            kestrel::ChatResponse expected("id2", "Nano", 2, stream);
+            std::string wanted;
+            wanted += expected.start();
+            wanted += expected.text("plain");
+            wanted += expected.finish();
+
+            check(out == wanted);
+            check(bad_calls == 2);
+            check(drains == 2 && cancels == 1);
+            check(slot.ready() && !slot.active());
+        }
+    }
+}
+
 } // namespace
 
 int main() {
+    throwing_sink_recovery(false);
+    throwing_sink_recovery(true);
     abandoned_tools(false);
     abandoned_tools(true);
     pending_indices_replay(false);
