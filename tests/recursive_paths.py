@@ -168,7 +168,12 @@ def check_reset_pair(result, ids, anchor, depth, keep, live):
 
 def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, cancelled_writes=None):
     """Pair each completed sweep with its retry, except a cancelled first answer."""
-    lines = list(policy_records(stderr, ('discarded=', 'policy=')))
+    # Only cross-anchor cancellation emits depth records. check_switched
+    # verifies those separately, including their order and exact limits.
+    prefixes = ('discarded=', 'policy=')
+    if cancelled_writes is None:
+        prefixes += ('draft_requests=',)
+    lines = list(policy_records(stderr, prefixes))
     requests = range(2)
     if cancelled_writes is not None:
         assert len(lines) == 3, lines
