@@ -63,6 +63,91 @@ class ParseResultTest(unittest.TestCase):
 
 
 class TrialTest(unittest.TestCase):
+    def test_mode_files_and_residency(self):
+        import io
+        from contextlib import redirect_stdout
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, call, patch
+
+        from sm120_compare import trial
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            cache.mkdir()
+            page_counts = {
+                root / "params.json": 11,
+                root / "consolidated.00": 12,
+                root / "consolidated.01": 13,
+                cache / "full-B.kplan": 14,
+                cache / "full-C.kplan": 15,
+                cache / "scales-01.kplan": 16,
+                cache / "scales-02.kplan": 17,
+                cache / "unrelated.kplan": 99,
+            }
+            for path in page_counts:
+                path.touch()
+            args = SimpleNamespace(exe=root / "fake.exe", root=root, cache=cache)
+            ordered = {
+                "A": [
+                    root / "params.json",
+                    root / "consolidated.00",
+                    root / "consolidated.01",
+                ],
+                "B": [
+                    root / "params.json",
+                    root / "consolidated.00",
+                    root / "consolidated.01",
+                    cache / "full-B.kplan",
+                ],
+                "C": [
+                    root / "params.json",
+                    root / "consolidated.00",
+                    root / "consolidated.01",
+                    cache / "full-C.kplan",
+                    cache / "scales-01.kplan",
+                    cache / "scales-02.kplan",
+                ],
+            }
+
+            def fake_resident(path, warm):
+                pages = page_counts[path]
+                return (pages if warm else 0), pages
+
+            for stage in ("cold", "warm"):
+                for mode in ("A", "B", "C"):
+                    expected_paths = ordered[mode]
+                    expected_pages = sum(page_counts[p] for p in expected_paths)
+                    expected_present = expected_pages if stage == "warm" else 0
+                    proc = MagicMock()
+                    proc.stdout.readline.return_value = line_for(stage, mode) + "\n"
+                    proc.stdout.read.return_value = CHECK + "\n"
+                    proc.wait.return_value = 0
+                    proc.__enter__.return_value = proc
+                    output = io.StringIO()
+                    with patch("sm120_compare.resident", side_effect=fake_resident) as resident_mock, \
+                         patch("sm120_compare.subprocess.Popen", return_value=proc), \
+                         redirect_stdout(output):
+                        row = trial(args, stage, mode)
+                    resident_mock.assert_has_calls(
+                        [call(path, stage == "warm") for path in expected_paths],
+                        any_order=False,
+                    )
+                    self.assertEqual(resident_mock.call_count, len(expected_paths))
+                    self.assertEqual(row["stage"], stage)
+                    self.assertEqual(row["mode"], mode)
+                    self.assertEqual(row["present"], expected_present)
+                    self.assertEqual(row["total_pages"], expected_pages)
+                    lines = output.getvalue().splitlines()
+                    self.assertEqual(
+                        lines[0],
+                        f"{stage} {mode} resident {expected_present} of {expected_pages}",
+                    )
+                    self.assertEqual(lines[1], line_for(stage, mode))
+
     def test_trial_csv_row_and_rejections(self):
         import io
         from contextlib import redirect_stdout
