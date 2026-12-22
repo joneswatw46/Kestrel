@@ -217,8 +217,23 @@ def compare_order(raw, expected, visible, *, reference=None):
                          f'expected={expected[rank]}')
 
 
+def check_device_scores(raw, ranked, reference):
+    """Separate inconsistent device ordering from loss at the FP32 boundary."""
+    require(len(raw) == 4 * len(reference), 'invalid score length')
+    captured = np.frombuffer(raw, dtype='<f4')
+    require(np.isfinite(captured).all(), 'nonfinite device score')
+    order = np.argsort(-captured, kind='stable')[:2048]
+    compare_order(ranked, order, len(captured))
+    rounded = reference.astype('<f4')
+    unequal = captured != rounded
+    if unequal.any():
+        i = int(unequal.argmax())
+        raise ValueError(f'device score mismatch position={i} captured={captured[i]} '
+                         f'expected={rounded[i]}')
+
+
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
-              device_order=None):
+              device_order=None, device_scores=None):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -305,6 +320,14 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
             with Path(path).open('rb') as src:
                 raw = src.read(2048 * 4 + 1)
             selected, reference_scores = {'pow2': (a, row), 'page': (b, page)}[fmt]
+            if device_scores:
+                with device_scores.open('rb') as src:
+                    recorded = src.read(len(x) * 4 + 1)
+                check_device_scores(recorded, raw, reference_scores)
+                print(f'supplied_scores fp32_match=true format={fmt} count={len(x)} '
+                      f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
+            # The device may sort its own FP32 scores exactly and still
+            # disagree with the unrounded ranking. Always run both checks.
             compare_order(raw, selected, len(x), reference=reference_scores)
             print(f'supplied_order match=true format={fmt} count={len(a)} '
                   f'sha256={hashlib.sha256(raw).hexdigest()}')
@@ -362,6 +385,16 @@ def test_score_rounding():
     for row, expected in zip(values, orders):
         np.testing.assert_array_equal(row[-2:], [0.044194173824159216, 0.04419417448270373])
         np.testing.assert_array_equal(expected, [*range(2047), 2048])
+        raw = row.astype('<f4').tobytes()
+        check_device_scores(raw, captured.tobytes(), row)
+        for data, ranks, error in (
+                (raw[:-1], captured, 'invalid score length'),
+                (raw + b'x', captured, 'invalid score length'),
+                (raw[:-4] + np.float32(np.nan).tobytes(), captured, 'nonfinite device score'),
+                (raw[:-4] + bytes(4), captured, 'device score mismatch position=2048'),
+                (raw, expected, 'order mismatch rank=2047')):
+            with np.testing.assert_raises_regex(ValueError, error):
+                check_device_scores(data, ranks.astype('<u4').tobytes(), row)
         detail = rejection(row, captured, expected, 'rank=2047 captured=2047 expected=2048')
         require(detail['diagnosis'] == 'fp32_tie_consistent' and
                 detail['captured_fp32'] == detail['expected_fp32'] == 0.04419417306780815
@@ -544,6 +577,8 @@ if __name__ == '__main__':
     parser.add_argument('--device-order', nargs=2, metavar=('FORMAT', 'FILE'),
                         help='with --history: pow2 or page and raw little-endian uint32 '
                              'absolute positions ranked for the same last query')
+    parser.add_argument('--device-scores', type=Path,
+                        help='with --device-order: little-endian FP32 scores in position order')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
@@ -553,6 +588,8 @@ if __name__ == '__main__':
         parser.error('--logits-baseline requires --history and --logits-trace')
     if args.device_order and (not args.history or args.device_order[0] not in ('pow2', 'page')):
         parser.error('--device-order requires --history and format pow2 or page')
+    if args.device_scores and not args.device_order:
+        parser.error('--device-scores requires --device-order')
     self_test()
     if not args.self_test:
         root = args.checkpoint or args.sample
@@ -566,7 +603,8 @@ if __name__ == '__main__':
         if args.logits_trace or args.history:
             x = history_rows(args.history) if args.history else None
             reference(root, x, history=True, logits_trace=args.logits_trace,
-                      logits_baseline=args.logits_baseline, device_order=args.device_order)
+                      logits_baseline=args.logits_baseline, device_order=args.device_order,
+                      device_scores=args.device_scores)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
