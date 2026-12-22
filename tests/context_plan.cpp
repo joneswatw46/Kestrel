@@ -17,6 +17,30 @@ template<class Error> void rejects(std::string_view why, auto call) {
 }
 
 namespace {
+void check_prefix_capacity(std::string_view pattern) {
+    using namespace bench;
+    using namespace kestrel;
+
+    const ContextLimits limits{262144,1048576,1048576,1048576,1048576};
+    const DeviceBudget shared{63283852200ULL,4096,0,268435456ULL};
+    const std::array<SlotDemand,3> slots{
+        SlotDemand{15,1,1,0},
+        SlotDemand{0,0,0,524288},
+        SlotDemand{1048576,0,1,0}
+    };
+    auto required = [&](size_t n, uint64_t free_bytes) {
+        return project_context(pattern, limits, std::span{slots}.first(n), shared, free_bytes)
+            .budget.required();
+    };
+
+    const uint64_t exact = required(2, UINT64_MAX);
+    check(required(1, exact - 1) < exact - 1);
+    check(required(2, exact) == exact);
+    rejects<std::runtime_error>("VRAM", [&] { required(3, exact - 1); });
+    rejects<std::out_of_range>("model", [&] { required(3, exact); });
+    check(required(2, exact) == exact);
+}
+
 void check_mixed_budget(std::string_view pattern)
 {
     using namespace bench;
@@ -292,6 +316,7 @@ int main() {
     for (int i = 0; i < 32; ++i) pattern += i < 28 ? "ME" : "M-";
     pattern += "********";
     check_fragmented_pool(pattern);
+    check_prefix_capacity(pattern);
     check_mixed_budget(pattern);
     check_idle_guarantee(pattern);
     const auto plan = [&](std::span<const SlotDemand> slots, uint64_t free = UINT64_MAX) {
