@@ -408,6 +408,31 @@ class WeightPlan(unittest.TestCase):
                 self.invoke("verify")
         self.assertEqual(json.loads((self.cache / "validation.json").read_bytes()), {"status": "pending"})
 
+    def test_plan_changed_during_preflight(self):
+        self.invoke("prepare")
+        with patch.object(w, "hardware", return_value=GPU), patch.object(w, "preload", return_value={}):
+            self.invoke("verify")
+        receipt = self.cache / "validation.json"
+        original = receipt.read_bytes()
+        for name in ("model.kir", "model.lock", "execution.kplan"):
+            path = self.cache / name
+            saved = path.read_bytes()
+
+            def change_plan():
+                path.write_bytes(b"{}")
+                return GPU
+
+            for options in (("--reuse",), ("--reuse", "--immutable"), ()):
+                with self.subTest(name=name, options=options), patch.object(
+                        w, "hardware", side_effect=change_plan), patch.object(w, "preload") as preload:
+                    with self.assertRaises(ValueError):
+                        self.invoke("verify", *options)
+                    preload.assert_not_called()
+                    self.assertEqual(receipt.read_bytes(), original)
+                path.write_bytes(saved)
+        with patch.object(w, "hardware", return_value=GPU):
+            self.assertTrue(self.invoke("verify", "--reuse")["reused"])
+
     def test_tools_replaced_during_load(self):
         tool = self.base / "weights.py"
         tool.write_bytes(Path(w.__file__).read_bytes())
