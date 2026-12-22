@@ -77,9 +77,9 @@ def worker():
                   'first-utf8-eos': 7, 'second-utf8-eos': 16,
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
-            'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit',
+            'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
             'split-name', 'wrong-name', 'bad-json'):
-        followup = case in ('followup', 'followup-disconnect', 'followup-reset-exit')
+        followup = case in ('followup', 'followup-disconnect', 'followup-reset-exit', 'followup-exit')
         split = case in ('split-name', 'split-disconnect')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
@@ -119,8 +119,8 @@ def worker():
                 raise ValueError('wrong tool action')
         print('fixture ' + case, file=sys.stderr)
         ack = 'cancelled' if len(tokens) < limit else 'done'
-        if case == 'followup-reset-exit':
-            print('done', flush=True)
+        if case in ('followup-reset-exit', 'followup-exit'):
+            print('done' if case == 'followup-reset-exit' else ack, flush=True)
             raise SystemExit(7)
         if case == 'calls-reset':
             ack = 'done' if ack == 'cancelled' else 'cancelled'
@@ -553,12 +553,13 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS isolated reverse-result follow-up half-close and exact text-only retry')
     for stream in (False, True):
         body = json.dumps(dict(json.loads(followup_body), stream=stream)).encode()
-        result, data = exchange('followup-reset-exit', 20, stream, body)
-        failure = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
-        if (result.returncode != 1 or b'fixture followup-reset-exit' not in result.stderr or
-                not result.stderr.rstrip().endswith(failure) or data != (prefix if stream else b'')):
-            raise AssertionError((stream, data, result.stderr))
-    print('PASS failed reverse-result follow-up reset withholds JSON and SSE completion after first text (2)')
+        for case, matched in [('followup-reset-exit', False), ('followup-exit', True)]:
+            result, data = exchange(case, 20, stream, body)
+            failure = f'RuntimeError: unconfirmed resident HTTP reset (ack_match={matched}, worker_exit=7)'
+            if (result.returncode != 1 or ('fixture ' + case).encode() not in result.stderr or
+                    not result.stderr.rstrip().endswith(failure.encode()) or data != (prefix if stream else b'')):
+                raise AssertionError((case, stream, data, result.stderr))
+    print('PASS failed follow-up worker withholds JSON and SSE completion with either acknowledgment (4)')
     # [TOOL_CALLS], four name bytes, [ARGS], nine ASCII bytes, two
     # incomplete UTF-8 bytes. Only role, call ID and ASCII may be visible.
     body = json.dumps(dict(json.loads(followup_body), max_tokens=32)).encode()
@@ -653,7 +654,11 @@ def tool_replay(command, root):
             result = run(case, messages, stream)
             if (result.returncode != 1 or result.stdout or b'resident reset unconfirmed' not in result.stderr):
                 raise AssertionError((case, stream, result.stdout, result.stderr))
-    print('PASS CLI wrong cancellation reset withholds complete calls and their follow-up (4)')
+        result = run('followup-exit', history, stream)
+        if (result.returncode != 1 or result.stdout or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident worker failed')):
+            raise AssertionError((stream, result.stdout, result.stderr))
+    print('PASS CLI wrong reset or failed worker withholds complete calls and their follow-up (6)')
     body = dict(model='Nano', messages=[first], tools=[tool], stream=True, max_tokens=20)
     return json.dumps(body).encode(), tool_sse, json.dumps(dict(body, messages=history)).encode()
 
