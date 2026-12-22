@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T15:05:14+00:00",
-    "checked_revision": 2390,
+    "checked_at": "2026-12-22T15:17:36+00:00",
+    "checked_revision": 2396,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3990,6 +3990,16 @@
       "summary": "對應 #3717，2049 位置需保留 32840 B，已由同一待配預算傳到頁池兩次檢查。圖文預填依全列投影與最大圖片計工作區，保留載入後餘額檢查。未在 Mac 編譯 CUDA，待 T-48 同版建置、實際配置、長文與生成驗證。",
       "title": "頁池後續配置與圖文預填尖峰離線預檢",
       "updated_revision": 2388
+    },
+    {
+      "artifact": "tests/resident_image.cpp",
+      "created_revision": 2392,
+      "id": "EVD-314",
+      "method": "3e4174990ec5ec8923bd6c2c5540acfb71c7bd79，T47-2250-jtxy4fwh。分樹 30/30。固定 Tekken 原生讀取與圖文預檢，Release、ASan/UBSan 各 7/7、原始多輪和單輪 4/4。雙入口轉送 10/10，拒絕錯誤 22/22。首輪模擬首詞直送 EOS 無效，改以 1097、2 走末步，保留原失敗。小端點預設上限誤開流已修。",
+      "status": "unknown",
+      "summary": "原始圖文長度、像素、命令邊界、預算與重置已驗。解碼使用替身。待 T-48 同版 SM120 建置、載入後額外視覺權重峰值、圖文實答、工具與斷線重試。",
+      "title": "常駐圖文請求及重置的主機回歸",
+      "updated_revision": 2395
     }
   ],
   "findings": [],
@@ -27794,6 +27804,66 @@
       "operation": "activity.update",
       "revision": 2390,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T15:12:03+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2391,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T15:17:24+00:00",
+      "changed_ids": [
+        "EVD-314"
+      ],
+      "operation": "evidence.add",
+      "revision": 2392,
+      "summary": "新增 EVD-314 常駐圖文請求及重置的主機回歸"
+    },
+    {
+      "at": "2026-12-22T15:17:24+00:00",
+      "changed_ids": [
+        "EVD-314",
+        "LINK-889",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2393,
+      "summary": "新增 produced_by：TASK-028 → EVD-314"
+    },
+    {
+      "at": "2026-12-22T15:17:25+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-314",
+        "LINK-890"
+      ],
+      "operation": "link.add",
+      "revision": 2394,
+      "summary": "新增 validates：AC-036 → EVD-314"
+    },
+    {
+      "at": "2026-12-22T15:17:26+00:00",
+      "changed_ids": [
+        "EVD-314"
+      ],
+      "operation": "evidence.status",
+      "revision": 2395,
+      "summary": "EVD-314：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T15:17:35+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2396,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -35788,6 +35858,24 @@
       "to": "EVD-313",
       "type": "validates",
       "updated_revision": 2387
+    },
+    {
+      "created_revision": 2393,
+      "from": "TASK-028",
+      "id": "LINK-889",
+      "label": "",
+      "to": "EVD-314",
+      "type": "produced_by",
+      "updated_revision": 2393
+    },
+    {
+      "created_revision": 2394,
+      "from": "AC-036",
+      "id": "LINK-890",
+      "label": "",
+      "to": "EVD-314",
+      "type": "validates",
+      "updated_revision": 2394
     }
   ],
   "phase": "implementation_validation",
@@ -36159,7 +36247,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2390,
+  "revision": 2396,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -36195,9 +36283,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "圖文輸入與回呼已驗，待常駐生成程序接收像素及同版實測。",
-        "updated_at": "2026-12-22T14:59:57+00:00",
-        "updated_revision": 2380
+        "summary": "常駐圖文收送、原生讀取與預留已離線核對，待同版 SM120 生成、峰值及回收。",
+        "updated_at": "2026-12-22T15:17:35+00:00",
+        "updated_revision": 2396
       },
       {
         "actor": "T-47",
@@ -36954,6 +37042,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T15:05:13+00:00",
+  "updated_at": "2026-12-22T15:17:35+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
