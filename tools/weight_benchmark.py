@@ -83,6 +83,17 @@ def _check_reuse_bytes(trials):
     return None
 
 
+def _check_reuse_pages(trials):
+    for mode in ("A", "B", "C"):
+        cold = trials[(mode, "cold")]["total_pages"]
+        warm = trials[(mode, "warm")]["total_pages"]
+        if cold != warm:
+            raise ValueError(
+                f"{mode}: total_pages mismatch cold={cold} warm={warm}"
+            )
+    return None
+
+
 def summarize(path):
     with open(path, "r", encoding="utf-8", newline="") as handle:
         reader = csv.reader(handle, strict=True)
@@ -199,6 +210,7 @@ def summarize(path):
     if trials.keys() != expected_pairs:
         raise ValueError("missing mode/stage")
     _check_reuse_bytes(trials)
+    _check_reuse_pages(trials)
 
     return result
 
