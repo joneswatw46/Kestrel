@@ -144,19 +144,20 @@ def self_test():
     asymmetric = lines.copy()
     early = lines.copy()
     reversing = lines.copy()
+    exchanged = lines.copy()
     for path, size in [('full', 652), ('dense', 520)]:
         for pair in range(10):
-            variants = [('shared_tree', pair + 1), ('warp', 1 + pair % 2)]
-            if path == 'dense':
-                variants = [('shared_tree', 1), ('warp', 4)]
+            variants = [('shared_tree', pair + 1, 1), ('warp', 1 + pair % 2, 4)]
             if pair % 2:
                 variants.reverse()
-            for order, (name, ms) in enumerate(variants):
+            for order, (name, full_ms, dense_ms) in enumerate(variants):
+                ms, other = (full_ms, dense_ms) if path == 'full' else (dense_ms, full_ms)
                 slow = (name == 'warp') == (path == 'full')
                 usual, spike = (1, 100) if slow else (2, 1)
                 block = pair // 2
                 base = (2 + block if path == 'full' else 6 - block) if name == 'shared_tree' else 1
                 for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1), (tied, .125),
+                                        (exchanged, other),
                                         (asymmetric, spike if pair == 9 else usual),
                                         (early, spike if pair == 0 else usual),
                                         (reversing, base * (4 if order == block % 2 else 1))]:
@@ -240,6 +241,21 @@ def self_test():
     # affected pair and balanced block should change position.
     leading = report('\n'.join(early + [PASS]))
     diagnostic = 'adjacent_ab_ba_geometric_speedup'
+    # Only the event sequences move. The destination still writes its
+    # own payload, so its throughput must reflect the new durations.
+    swapped = report('\n'.join(exchanged + [PASS]))
+    for path, source in (('full', dense), ('dense', full)):
+        stats = swapped[path]
+        for field in (key, by_order, diagnostic, 'paired_speedup_median_absolute_deviation'):
+            if stats[field] != source[field]:
+                raise AssertionError((path, field, stats[field]))
+        for name in REDUCTIONS:
+            got, original = stats[name], source[name]
+            payload = result[path][name]['total_payload_B']
+            if (got['event_ms_by_pair'] != original['event_ms_by_pair'] or
+                    got['median_us_per_row'] != original['median_us_per_row'] or
+                    got['aggregate_payload_B_per_s'] != payload * 1000 / original['total_event_ms']):
+                raise AssertionError(got)
     for path, typical, outlier, aggregate in [('full', 2, .01, 19 / 109),
                                               ('dense', .5, 100, 109 / 19)]:
         for stats, index in ((skewed[path], -1), (leading[path], 0)):
