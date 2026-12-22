@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T22:39:42+00:00",
-    "checked_revision": 2808,
+    "checked_at": "2026-12-22T22:44:21+00:00",
+    "checked_revision": 2816,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4800,6 +4800,26 @@
       "summary": "歷史檔離線重播，仍缺同版 SM120 冷暖首答及配方對照。",
       "title": "九筆載入量測以重複試驗取代缺項時須拒絕並可同路徑重試",
       "updated_revision": 2808
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2809,
+      "id": "EVD-395",
+      "method": "5d7d2d0 → 62e1990。B 於實際 generate 管道比對回覆、SSE 中繼資料及用量，錯置模型漏驗由 79/79 降至 0/79，106 正例保留。固定詞表 50 項及圖文 2 項。Release 與 ASan/UBSan 各 49/49。 收據 T47-0630-5l9db55q。",
+      "status": "unknown",
+      "summary": "主機端攔截，仍需同版 SM120 原生工具生成、回填與重試。",
+      "title": "當請求與原生回覆均明列模型時核對同一身分",
+      "updated_revision": 2812
+    },
+    {
+      "artifact": "tests/test_resident_eviction.py",
+      "created_revision": 2813,
+      "id": "EVD-396",
+      "method": "5c701c9 → 9097597。退出 137 或無效 ID 禁止讀取，首 ID 錯誤不得開後端日誌。作者外獨驗五個分支，正常與 -O 各 6 正、78 反，含 70 組錯序、少讀或多讀。分樹 Release 49/49。 收據 T47-0630-5l9db55q。",
+      "status": "unknown",
+      "summary": "離線讀取順序，未替代同版 SM120 重置及長文取回。",
+      "title": "驗證取消與重試的擷取檔只在需要時依序讀取",
+      "updated_revision": 2816
     }
   ],
   "findings": [],
@@ -32794,6 +32814,86 @@
       "operation": "evidence.status",
       "revision": 2808,
       "summary": "EVD-394：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:44:15+00:00",
+      "changed_ids": [
+        "EVD-395"
+      ],
+      "operation": "evidence.add",
+      "revision": 2809,
+      "summary": "新增 EVD-395 當請求與原生回覆均明列模型時核對同一身分"
+    },
+    {
+      "at": "2026-12-22T22:44:16+00:00",
+      "changed_ids": [
+        "EVD-395",
+        "LINK-1061",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2810,
+      "summary": "新增 produced_by：TASK-028 → EVD-395"
+    },
+    {
+      "at": "2026-12-22T22:44:16+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-395",
+        "LINK-1062"
+      ],
+      "operation": "link.add",
+      "revision": 2811,
+      "summary": "新增 validates：AC-036 → EVD-395"
+    },
+    {
+      "at": "2026-12-22T22:44:17+00:00",
+      "changed_ids": [
+        "EVD-395"
+      ],
+      "operation": "evidence.status",
+      "revision": 2812,
+      "summary": "EVD-395：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:44:18+00:00",
+      "changed_ids": [
+        "EVD-396"
+      ],
+      "operation": "evidence.add",
+      "revision": 2813,
+      "summary": "新增 EVD-396 驗證取消與重試的擷取檔只在需要時依序讀取"
+    },
+    {
+      "at": "2026-12-22T22:44:19+00:00",
+      "changed_ids": [
+        "EVD-396",
+        "LINK-1063",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2814,
+      "summary": "新增 produced_by：TASK-027 → EVD-396"
+    },
+    {
+      "at": "2026-12-22T22:44:20+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-396",
+        "LINK-1064"
+      ],
+      "operation": "link.add",
+      "revision": 2815,
+      "summary": "新增 validates：AC-035 → EVD-396"
+    },
+    {
+      "at": "2026-12-22T22:44:21+00:00",
+      "changed_ids": [
+        "EVD-396"
+      ],
+      "operation": "evidence.status",
+      "revision": 2816,
+      "summary": "EVD-396：not_run → unknown"
     }
   ],
   "links": [
@@ -42336,6 +42436,42 @@
       "to": "EVD-394",
       "type": "validates",
       "updated_revision": 2807
+    },
+    {
+      "created_revision": 2810,
+      "from": "TASK-028",
+      "id": "LINK-1061",
+      "label": "",
+      "to": "EVD-395",
+      "type": "produced_by",
+      "updated_revision": 2810
+    },
+    {
+      "created_revision": 2811,
+      "from": "AC-036",
+      "id": "LINK-1062",
+      "label": "",
+      "to": "EVD-395",
+      "type": "validates",
+      "updated_revision": 2811
+    },
+    {
+      "created_revision": 2814,
+      "from": "TASK-027",
+      "id": "LINK-1063",
+      "label": "",
+      "to": "EVD-396",
+      "type": "produced_by",
+      "updated_revision": 2814
+    },
+    {
+      "created_revision": 2815,
+      "from": "AC-035",
+      "id": "LINK-1064",
+      "label": "",
+      "to": "EVD-396",
+      "type": "validates",
+      "updated_revision": 2815
     }
   ],
   "phase": "implementation_validation",
@@ -42707,7 +42843,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2808,
+  "revision": 2816,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -43502,6 +43638,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T22:39:41+00:00",
+  "updated_at": "2026-12-22T22:44:21+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
