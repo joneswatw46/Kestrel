@@ -254,7 +254,7 @@ def checked_index_report(stderr, rows):
     return prefix
 
 
-def gpu(exe, root, index_keys=False, index_rank=False):
+def gpu(exe, root, index_keys=False, index_rank=False, projections=None):
     from text_logits import arguments
     from text_recovery import fixture, drain
 
@@ -280,6 +280,11 @@ def gpu(exe, root, index_keys=False, index_rank=False):
             raise ValueError(f'invalid switch not rejected: {bad!r}')
 
     if index_rank:
+        if projections:
+            bad = run('--resident-step', dict(env, KESTREL_FP8_PROJECTION_TRACE=''))
+            if (bad.returncode != 1 or bad.stdout or
+                    bad.stderr != b'projection trace requires ranking and a separate new path\n'):
+                raise ValueError(f'invalid projection switch not rejected: {bad!r}')
         for flag, reason in [('2', b'KESTREL_FP8_INDEX_RANK must be 0 or 1\n'),
                              ('1', b'KESTREL_FP8_INDEX_RANK requires KESTREL_FP8_INDEX_CHECK=1\n')]:
             bad = run('--resident-step', dict(env, KESTREL_FP8_INDEX_RANK=flag))
@@ -308,10 +313,11 @@ def gpu(exe, root, index_keys=False, index_rank=False):
         with tempfile.TemporaryDirectory() as td:
             plain, indexed = (Path(td) / name for name in ('plain', 'indexed'))
             for flag, path in [('0', plain), ('1', indexed)]:
+                trace = {'KESTREL_FP8_PROJECTION_TRACE': str(projections)} if projections and flag == '1' else {}
                 result = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_KEYS=flag,
                              KESTREL_FP8_INDEX_CHECK=flag,
                              KESTREL_FP8_INDEX_RANK=flag if index_rank else '0',
-                             KESTREL_STEP_TRACE=str(path)), b'cancel\nnext\nnext\nnext\n')
+                             KESTREL_STEP_TRACE=str(path), **trace), b'cancel\nnext\nnext\nnext\n')
                 print(path.name, result.stderr, result.stdout, flush=True)
                 result.check_returncode()
                 err = result.stderr
@@ -319,6 +325,11 @@ def gpu(exe, root, index_keys=False, index_rank=False):
                     err = report(err, (len(prompt), CAPACITY))
                 check_run(result.stdout, err, STEP, True)
             compare_index_traces(plain, indexed, len(prompt))
+            if projections:
+                from resident_projections import verify_projections
+                raw = projections.read_bytes()
+                check_projection_reset(raw, (len(prompt), CAPACITY))
+                verify_projections(root, raw, len(prompt) + CAPACITY)
         result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1',
                                                 KESTREL_FP8_INDEX_CHECK='1',
                                                 KESTREL_FP8_INDEX_RANK='1' if index_rank else '0'))
@@ -526,5 +537,7 @@ if __name__ == '__main__':
         parser.add_argument('checkpoint', type=Path)
         parser.add_argument('--index-keys', action='store_true')
         parser.add_argument('--index-rank', action='store_true')
+        parser.add_argument('--index-projections', type=Path, metavar='NEW_FILE')
         args = parser.parse_args()
-        gpu(args.exe, args.checkpoint, args.index_keys, args.index_rank)
+        gpu(args.exe, args.checkpoint, args.index_keys, args.index_rank or args.index_projections is not None,
+            args.index_projections)

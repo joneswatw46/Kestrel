@@ -1,0 +1,102 @@
+"""Independently replay resident K, Q and mixing weights from captured FP32 readers."""
+import hashlib
+import json
+
+import numpy as np
+
+from experts import index, load
+from indexer12 import finite_fp32, layer_norm, normalized_keys, queries
+from official import SHARDS, require
+from prefix import unpack
+
+
+def project(x, tensor):
+    k = normalized_keys(x, tensor('wk.weight', (128, 3072)),
+                        tensor('k_norm.weight', (128,)), tensor('k_norm.bias', (128,)))
+    norm = layer_norm(x, tensor('q_input_norm.weight', (3072,)),
+                      tensor('q_input_norm.bias', (3072,)))
+    q = queries(norm, tensor('wq_b.weight', (512, 3072)),
+                tensor('wq_b.qscale_weight', (512, 96), '<f4'))
+    mix = x @ tensor('weights_proj.weight', (4, 3072)).T
+    return finite_fp32(np.column_stack((k, q.reshape(len(x), 512), mix)), 'resident projection')
+
+
+def verify_slot(rows, slot, layer, tensor):
+    require(np.isfinite(rows).all(), f'nonfinite capture slot={slot}')
+    expected = project(rows[:, :3072].astype(np.float64), tensor)
+    actual = rows[:, 3072:].view('<u4')
+    bits = expected.view('<u4')
+    if not np.array_equal(actual, bits):
+        row, word = np.argwhere(actual != bits)[0]
+        raise ValueError(f'projection mismatch slot={slot} layer={layer} row={row} word={word} '
+                         f'device={actual[row, word]:08x} host={bits[row, word]:08x}')
+
+
+def verify_projections(root, raw, count):
+    params = (root / 'params.json').read_bytes()
+    require(hashlib.sha256(params).hexdigest() ==
+            '71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297', 'params.json')
+    layers = [i for i, tag in enumerate(json.loads(params)['hybrid_layer_pattern']) if tag == '*']
+    require(len(layers) == 8, 'indexer layer count')
+    shards = [root / f'consolidated-{i:05}-of-00004.safetensors' for i in range(1, 5)]
+    require(sorted(root.glob('consolidated-*.safetensors')) == shards, 'unexpected shard set')
+    for path, (base, size, digest) in zip(shards, SHARDS, strict=True):
+        with path.open('rb') as file:
+            require(path.stat().st_size == size and hashlib.sha256(file.read(base)).hexdigest() == digest,
+                    path.name)
+    data = np.frombuffer(raw, '<f4').reshape(count, 8, 3716)
+    for slot, layer in enumerate(layers):
+        source = index(root, layer)
+
+        def tensor(suffix, shape, dtype='<u2'):
+            name = f'layers.{layer}.attention.indexer.{suffix}'
+            require(source[name][1] == dtype and source[name][3] == shape, name)
+            raw_weight = load(source, name)
+            value = raw_weight if dtype == '<f4' else unpack(raw_weight)
+            require(np.isfinite(value).all(), name)
+            return value
+
+        verify_slot(data[:, slot], slot, layer, tensor)
+    print(f'PASS resident projections rows={count} slots=8 values={count * 8 * 644} '
+          f'sha256={hashlib.sha256(raw).hexdigest()}')
+
+
+def self_test():
+    # Balanced pairs make the reader and key means exactly zero. Q sees
+    # normalized inputs, mixing must still see the original magnitudes.
+    x = np.zeros((2, 3716), dtype='<f4')
+    x[:, :3072:2] = [[2], [4]]
+    x[:, 1:3072:2] = -x[:, :3072:2]
+    for row, amplitude in enumerate((2., 4.)):
+        x[row, 3072:3200] = x[row, :128].astype(float) / (amplitude**2 + 1e-6)**.5
+    x[:, 3200:3712:2] = 1
+    x[:, 3201:3712:2] = -1
+    x[:, 3712:] = x[:, :4]
+
+    def tensor(name, shape, dtype='<u2'):
+        if name.endswith('bias'):
+            return np.zeros(shape)
+        if len(shape) == 1 or dtype == '<f4':
+            return np.ones(shape, dtype=np.float32)
+        return np.eye(*shape)
+
+    verify_slot(x, 7, 64, tensor)
+    for word in (0, 127, 128, 639, 640, 643):
+        wrong = x.copy()
+        wrong.view('<u4')[1, 3072 + word] ^= 1
+        try:
+            verify_slot(wrong, 7, 64, tensor)
+        except ValueError as error:
+            require(str(error).startswith(f'projection mismatch slot=7 layer=64 row=1 word={word} '),
+                    str(error))
+        else:
+            raise AssertionError('missed projection bit change')
+    print('PASS synthetic projections K/Q/mix first and last words')
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--self-test', action='store_true', required=True)
+    parser.parse_args()
+    self_test()
