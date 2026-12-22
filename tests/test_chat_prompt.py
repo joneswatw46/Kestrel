@@ -19,7 +19,7 @@ def split_command(line):
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
-                             'sse', 'sse-exit', 'sse-both-exit') else os.environ['TOKEN']
+                             'sse', 'sse-exit', 'sse-both-exit', 'ack-tail-exit') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -139,7 +139,13 @@ def codec(http):
         ack = b'done\n'
     else:
         return
-    if sys.stdin.buffer.read() == ack:
+    received = sys.stdin.buffer.read()
+    if os.environ['TOKEN'].startswith('ack-tail-exit:'):
+        if received:
+            raise ValueError('forwarded unconfirmed reset')
+        print('codec EOF without reset', file=sys.stderr)
+        return
+    if received == ack:
         if os.environ['TOKEN'].startswith('tail:'):
             # HTTP has no stdout payload after either reset. The launcher
             # must reject the first stray byte and release a blocked writer.
@@ -215,6 +221,14 @@ def worker():
         if sys.stdin.buffer.read():
             raise ValueError('unexpected command after reset')
         print('cancelled' if fields[0] == '3' else 'done')
+        if os.environ['TOKEN'].startswith('ack-tail-exit:'):
+            # A valid line followed by a full pipe and a failed exit must
+            # be drained before wait, without forwarding the initial line.
+            sys.stdout.flush()
+            sys.stdout.buffer.write(b'1097\n' * 32768)
+            sys.stdout.buffer.flush()
+            print('worker tail flushed', file=sys.stderr)
+            raise SystemExit(7)
         if os.environ['TOKEN'].startswith('sse-both-exit:'):
             print('worker failed after reset', file=sys.stderr)
             raise SystemExit(8)
@@ -358,6 +372,14 @@ def replay():
         for count in (1, 2, 3):
             check_prompt(http, f'{count} 0\n', True, 'eof-reset')
     print('PASS CLI/HTTP close action pipe before reset on lone ID, final next or cancel (6)')
+    for count in (1, 2, 3):
+        result, data = launch(True, f'{count} 0\n', 'ack-tail-exit:eof-reset')
+        if (result.returncode != 1 or result.stdout or data or
+                b'worker tail flushed' not in result.stderr or
+                b'codec EOF without reset' not in result.stderr or not result.stderr.rstrip().endswith(
+                    b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)')):
+            raise AssertionError((count, result, data))
+    print('PASS HTTP 160 KiB tail and failed exit withhold valid ack after lone ID, final next or cancel (3)')
     for http in (False, True):
         result, data = launch(http, 'oversize')
         error = b'invalid resident HTTP prompt' if http else b'missing resident prompt'
