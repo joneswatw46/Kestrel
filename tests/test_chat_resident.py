@@ -686,6 +686,23 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             retry_followup(body, 20, stream, end_request=True, case='followup-reassigned')
     print('PASS reassigned tool IDs bind exact result tokens in either arrival order, JSON and SSE (4)')
 
+    # JSON escapes the NUL on the wire. The two IDs differ only after
+    # that byte, and must still bind the original reverse-order results.
+    binary = json.loads(followup_body)
+    history = binary['messages']
+    for i, call in enumerate(history[1]['tool_calls']):
+        call['id'] = history[3 - i]['tool_call_id'] = 'read\0' + str(i)
+    partial = disconnect('followup-before-text', 20, json.dumps(binary).encode(), 1, end_response=True)
+    if partial != frames[0] + b'\n\n':
+        raise AssertionError(partial)
+    for stream in (False, True):
+        truncated = history.copy()
+        truncated[2] = dict(history[2], tool_call_id='read')
+        bad = json.dumps(dict(binary, messages=truncated, stream=stream)).encode()
+        exchange('reject-history', 20, stream, bad, end_request=True)
+        retry_followup(json.dumps(dict(binary, stream=stream)).encode(), 20, stream, end_request=True)
+    print('PASS NUL-bearing IDs survive half-close, reject truncated results and retry in JSON and SSE')
+
     # A declared tool is still illegal inside the hidden prefix. Only
     # the SSE role is visible, even at the worker's last step.
     for stream in (False, True):
