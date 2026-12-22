@@ -12,6 +12,18 @@ import numpy as np
 from recursive_paths import capture_policy, check_interrupted, check_retry_scores
 
 
+def compare_bits(got, expected, request, phase, offset):
+    """Keep extra comparison storage bounded to a single trace row."""
+    if got.shape != expected.shape:
+        raise AssertionError(('EOS shape', request, phase, got.shape, expected.shape))
+    for i, (row, ref) in enumerate(zip(got, expected)):
+        mismatch = row != ref
+        if mismatch.any():
+            col = int(mismatch.argmax())
+            raise AssertionError(('EOS mismatch', request, phase, offset + i, col,
+                                  hex(int(row[col])), hex(int(ref[col]))))
+
+
 def check_trace(clean, actual, start, depth, writes, replay):
     """Reconstruct physical rows for a discard, each interruption and the retry.
 
@@ -22,16 +34,18 @@ def check_trace(clean, actual, start, depth, writes, replay):
     prefix = [depth, *range(1, writes + 1)]
     trial = start + sum(prefix)
     size = trial + depth + len(clean) - replay
+    if actual.size != 2 * size * clean.shape[1]:
+        raise AssertionError(('EOS element count', actual.size, 2 * size * clean.shape[1]))
     rows = actual.reshape(2, size, clean.shape[1]).view('<u4')
     clean = clean.view('<u4')
-    for row in rows:
-        assert np.array_equal(row[:start], clean[:start])
-        assert np.array_equal(row[trial + depth:], clean[replay:])
+    for request, row in enumerate(rows):
+        compare_bits(row[:start], clean[:start], request, 'prefix', 0)
         offset = start
         for n in prefix:
-            assert np.array_equal(row[offset:offset+n], row[trial:trial+n]), (offset, n)
+            compare_bits(row[offset:offset+n], row[trial:trial+n], request, 'retry', offset)
             offset += n
-    assert np.array_equal(rows[0], rows[1])
+        compare_bits(row[trial + depth:], clean[replay:], request, 'replay', trial + depth)
+    compare_bits(rows[1], rows[0], 1, 'reset', 0)
     return rows[0, trial:trial+depth].view('<f4')
 
 
@@ -67,6 +81,22 @@ def self_test():
         pair = np.stack([trace(history)] * 2)
         args = clean, pair.ravel(), start, len(draft), writes, replay
         assert check_trace(*args).tobytes() == trace(draft).tobytes()
+        for incomplete in (pair.ravel()[:-1], pair.ravel()[:-clean.shape[1]]):
+            try:
+                check_trace(clean, incomplete, *args[2:])
+            except AssertionError as error:
+                assert error.args[0][0] == 'EOS element count'
+            else:
+                raise AssertionError('truncated trace accepted')
+        # Only the second request changes, before any interrupted branch.
+        pair[1, 7, 1] = -0.0
+        try:
+            check_trace(*args)
+        except AssertionError as error:
+            assert error.args[0] == ('EOS mismatch', 1, 'prefix', 7, 1, '0x80000000', '0x0')
+        else:
+            raise AssertionError('missing first prefix mismatch')
+        pair[1, 7, 1] = 0.0
 
         def reject(request, row):
             pair[request, row, 1] = -0.0
