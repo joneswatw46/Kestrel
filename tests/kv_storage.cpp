@@ -237,6 +237,26 @@ void layer_completion() {
         check(launches == layer + 1 && polls == 2 * layer + 1);
         check(slot.drain_read(key, layer));
     }
+    // Reverse the launch order after a polling exception on each layer.
+    // A late notification from its neighbour must never poll the live read.
+    struct PollError {};
+    for (std::size_t i = kLayers; i > 0; --i) {
+        const auto layer = i - 1;
+        const auto adjacent = i % kLayers;
+        unsigned calls = 0;
+        auto verify = [&](device::CommittedKv view) {
+            check(view.delta == 5 && view.length == 1 && view.table.size() == 1);
+            check(load_row(view.pages, 0, layer, 0, 1).k[0] == float(i));
+        };
+        device::submit_kv_read(slot, key, pool, verify, [&] {
+            if (++calls == 1) throw PollError{};
+            return true;
+        }, layer);
+        rejects<PollError>([&] { (void)slot.drain_read(key, layer); });
+        rejects<std::invalid_argument>([&] { (void)slot.drain_read(key, adjacent); });
+        rejects<std::logic_error>([&] { device::submit_kv_read(slot, key, pool, verify, done, adjacent); });
+        check(calls == 1 && slot.drain_read(key, layer) && calls == 2);
+    }
     device::submit_kv_read(slot, key, pool, [](auto) {}, [] { return true; });
     rejects<std::invalid_argument>([&] { (void)slot.drain_read(key, 0); });
     check(slot.drain_read(key));
