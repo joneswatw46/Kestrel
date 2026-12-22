@@ -298,6 +298,12 @@ def preload(binary, root, cache, mode):
         ready_ms = Decimal(fields["ready_ms"])
         require(float(ready_ms) > 0 and all(Decimal(fields[k]) <= ready_ms for k in times),
                 "invalid ready time")
+        # Only B confines all cache work to the index interval. Compare
+        # individual rounded durations rather than summing them.
+        if mode == "B":
+            for name in ("cache_ms", "publish_ms"):
+                require(Decimal(fields[name]) <= Decimal(fields["index_ms"]),
+                        f"{name} exceeds index_ms")
     except InvalidOperation as exc:
         raise ValueError("invalid ready time") from exc
     # bench/full.cpp measures both snapshots while holding the same device.
