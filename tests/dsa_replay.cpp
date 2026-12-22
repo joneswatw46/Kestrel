@@ -277,7 +277,10 @@ void replay_shorter_reservation(std::size_t capacity) {
         if (view.size() != base || view.delta() != base || view.select(scores, base - 1).front() != 0)
             throw std::runtime_error("aborted prompt leaked a winner");
     }
-    auto rewrite = [&](auto layer, auto token, Placement) {
+    std::vector<std::uint8_t> tail(kPageBytes);
+    auto rewrite = [&](auto layer, auto token, Placement p) {
+        if (token == boundary)
+            store_row(tail, p.page, layer, token, capacity, marker(layer));
         if (layer == kLayers - 1) scores[token] = float(token - base + 1);
         return true;
     };
@@ -295,8 +298,9 @@ void replay_shorter_reservation(std::size_t capacity) {
                 return finish(c, d);
             },
             [&](auto layer, auto token, Placement p) {
-                if (token == boundary && layer == kLayers - 1) {
-                    scores[token] = 100.f;
+                if (token == boundary) {
+                    store_row(tail, p.page, layer, token, capacity, marker(kLayers + layer));
+                    if (layer == kLayers - 1) scores[token] = 100.f;
                     return true;
                 }
                 return rewrite(layer, token, p);
@@ -309,6 +313,16 @@ void replay_shorter_reservation(std::size_t capacity) {
             view.table().size() != pageCount(count) ||
             view.select(scores, count - 1).front() != count - 1)
             throw std::runtime_error("retry kept aborted scores or exposed reserved rows");
+        // The failed Delta leaves an entire encoded row in the same lane
+        // the retry will reuse, whether by prompt extension or by decode.
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const bool dirty = count == boundary;
+            const auto page = dirty ? boundary / kPageTokens : view.row(layer, boundary).page;
+            const auto row = load_row(tail, page, layer, boundary, dirty ? capacity : count);
+            const auto expected = marker(dirty ? kLayers + layer : layer);
+            if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+                throw std::runtime_error("retry did not replace the rolled-back FP8 lane");
+        }
     };
     verify(boundary);
     // Keep one decode row. For a single-lane tail only the decode opens
