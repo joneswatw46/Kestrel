@@ -33,6 +33,7 @@ void check_projected_service(std::string_view pattern) {
 
         check(projected.pages == expected_pages);
         check(projected.tables == expected_tables);
+        check(projected.delta == slots * 32ULL * 247296ULL * 8ULL);
         check(projected.per_slot == per_slot);
         check(projected.device.required() == expected_total);
 
