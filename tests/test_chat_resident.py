@@ -97,7 +97,7 @@ def worker():
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'split-reset': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
-                  'first-utf8-eos': 7, 'second-utf8-eos': 16,
+                  'first-utf8-eos': 7, 'second-utf8-eos': 16, 'second-utf8-reset': 16,
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
@@ -134,7 +134,7 @@ def worker():
         elif incomplete and case.endswith('-name-eos'):
             # Stop after [TOOL_CALLS] and three of the four name bytes.
             tokens = tokens[:incomplete] + [1000 + b for b in b'rea'] + [2]
-        elif incomplete and case.endswith('-utf8-eos'):
+        elif incomplete and '-utf8-' in case:
             # Stop inside the first character of the selected path value.
             tokens = tokens[:incomplete] + [1000 + b for b in '你'.encode()[:2]] + [2]
         elif incomplete:
@@ -155,7 +155,7 @@ def worker():
         if case in ('followup-reset-exit', 'followup-exit'):
             print('done' if case == 'followup-reset-exit' else ack, flush=True)
             raise SystemExit(7)
-        if case in ('calls-reset', 'followup-hidden-reset', 'followup-hidden-reset-exit'):
+        if case in ('calls-reset', 'followup-hidden-reset', 'followup-hidden-reset-exit', 'second-utf8-reset'):
             ack = 'done' if ack == 'cancelled' else 'cancelled'
         elif case == 'duplicate-ack':
             if ack == 'cancelled' and sys.stdin.read():
@@ -621,6 +621,18 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     not result.stderr.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
                 raise AssertionError((case, limit, stream, data, result.stderr))
     print('PASS early EOS or length inside read arguments withholds JSON and SSE completion (16)')
+    # The launcher must confirm reset before finalizing the pending
+    # character, whether stopping by length, final EOS or early EOS.
+    for limit in (18, 19, 20):
+        for stream in (False, True):
+            body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=stream)).encode()
+            result, data = exchange('second-utf8-reset', limit, stream, body)
+            visible = b'\n\n'.join(frames[:13]) + b'\n\n' if stream else b''
+            failure = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
+            if (result.returncode != 1 or data != visible or b'fixture second-utf8-reset' not in result.stderr or
+                    b'invalid UTF-8' in result.stderr or not result.stderr.rstrip().endswith(failure)):
+                raise AssertionError((limit, stream, data, result.stderr))
+    print('PASS reset failure precedes truncated second tool UTF-8 validation at length or EOS (6)')
     # The first text delta is also the last one before EOS. Disconnect
     # before EOS, require its early-stop cancellation, then replay the
     # reverse-order results over a new connection without any tool deltas.
