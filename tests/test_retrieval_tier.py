@@ -104,6 +104,17 @@ class TestRetrievalTier(unittest.TestCase):
                 str(cm.exception),
                 "record (2, 1): resident_index_ranked scores expected=4294836224 got=b'4294836223'",
             )
+            # A complete counter without its delimiter is the first mismatch,
+            # before any missing record that would have followed it.
+            for marker in (b"resident_selected", b"resident_index_ranked",
+                           b"resident_index_verified", b"resident_index_keys"):
+                end = original_err.index(b"\n", original_err.index(marker))
+                last_err.write_bytes(original_err[:end])
+                with self.subTest(marker=marker):
+                    with self.assertRaises(ValueError) as cm:
+                        check_tier(count, cases)
+                    self.assertEqual(str(cm.exception),
+                                     f"record (2, 1): missing LF after {marker.decode()}")
             last_err.write_bytes(original_err)
             self.assertIsNone(check_tier(count, cases))
 
