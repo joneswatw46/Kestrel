@@ -310,8 +310,10 @@ void incremental_text() {
 void resident(bool stream) {
     const ChatEndpoint endpoint{"Nano", 11, 8, 1024};
     unsigned encoded = 0;
+    bool generated = false;
     auto serve = [&](ResidentChatStep& worker, Pair& pair, unsigned limit,
-                     std::string_view disconnect_after = {}) {
+                     std::string_view disconnect_after = {}, unsigned drop_at = 0) {
+        generated = false;
         pair.send_request(request(stream, "", 0, limit));
         serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
             [&](const ChatRequest&) {
@@ -321,12 +323,12 @@ void resident(bool stream) {
             [&](const auto&, auto count, ChatDelivery& events) {
                 check(count == limit);
                 unsigned seen = 0;
-                return worker.generate(count, [&](unsigned id) {
+                const bool truncated = worker.generate(count, [&](unsigned id) {
                     ++seen;
                     if (id != 2) events.text(std::to_string(id));
-                    if (!disconnect_after.empty() && (seen == limit || id == 2)) {
-                        // The peer has seen the last body delta (or just JSON
-                        // headers). The worker has not consumed its reset yet.
+                    if (seen == drop_at) {
+                        // Close after a known delta (or just JSON headers).
+                        // The worker has not consumed its reset yet.
                         auto wire = pair.read_until(disconnect_after);
                         check(wire.starts_with("HTTP/1.1 200 OK\r\n"));
                         check(::close(pair.fd[1]) == 0);
@@ -334,6 +336,8 @@ void resident(bool stream) {
                     }
                     return id == 2;
                 });
+                generated = true;
+                return truncated;
             });
     };
     auto expected = [&](std::initializer_list<int> tokens, bool length, bool confirmed) {
@@ -367,13 +371,18 @@ void resident(bool stream) {
     check(worker.slot.ready() && ids.peek() == std::char_traits<char>::eof());
     check(actions.str() == "next\ncancel\nnext\ncancel\nnext\nnext\n");
 
-    // A failed finish write must not cancel a second time or consume the
-    // next request's first token. Cover both worker termination protocols.
-    for (bool stop : {false, true}) {
+    // Fail either the finish write or the next visible token after a
+    // successful SSE delta. Neither may cancel a second time or consume
+    // the next request's first token. Cover both termination protocols.
+    enum class Drop { length, eos, middle };
+    for (auto drop : {Drop::length, Drop::eos, Drop::middle}) {
+        if (drop == Drop::middle && !stream) continue;
         for (bool spare : {false, true}) {
-            const unsigned limit = stop ? 2 : 1;
+            const unsigned limit = drop == Drop::length ? 1 : 2;
             const unsigned steps = limit + spare;
-            std::string transcript = stop ? "51\n2\n" : "51\n";
+            std::string transcript = "51\n";
+            if (drop == Drop::eos) transcript += "2\n";
+            if (drop == Drop::middle) transcript += "52\n";
             transcript += spare ? "cancelled\n" : "done\n";
             transcript += steps > 1 ? "61\ncancelled\n" : "61\ndone\n";
             std::istringstream replies(transcript);
@@ -381,10 +390,13 @@ void resident(bool stream) {
             ResidentChatStep engine(replies, commands, steps);
             Pair lost, retry;
             bool failed = false;
-            try { serve(engine, lost, limit, stream ? expected({51}, false, false) : "\r\n\r\n"); }
-            catch (const std::system_error&) { failed = true; }
+            try {
+                serve(engine, lost, limit, stream ? expected({51}, false, false) : "\r\n\r\n",
+                      drop == Drop::middle ? 1 : limit);
+            } catch (const std::system_error&) { failed = true; }
             check(failed && lost.fd[1] == -1 && engine.slot.ready() && !engine.slot.active());
-            std::string sent = stop ? "next\n" : "";
+            check(generated == (drop != Drop::middle));
+            std::string sent = limit == 2 ? "next\n" : "";
             if (spare) sent += "cancel\n";
             check(commands.str() == sent);
             serve(engine, retry, 1);
