@@ -205,11 +205,18 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     if not streaming:
         tool_bindings = ToolBindings()
     tool_bindings.check_completion(obj, streaming=streaming)
+    # Never skip a misplaced fragment, even if the remaining arguments
+    # still parse. Keep unrelated metadata and finish-only choices legal.
+    payload_fields = {'content', 'tool_calls', 'function', 'arguments'}
+    if payload_fields.intersection(obj) or 'delta' in obj or 'message' in obj:
+        raise ValueError('misplaced completion payload')
     if allow_usage and obj['choices'] == [] and 'usage' in obj:
         return None
     choices = obj['choices']
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError('expected one chat choice')
+    if payload_fields.intersection(choices[0]):
+        raise ValueError('misplaced choice payload')
     # A single choice is implicitly zero. Never join a different choice's
     # tool deltas with its finish event, even if each frame has one entry.
     index = choices[0].get('index', 0)
