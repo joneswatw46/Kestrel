@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T21:40:18+00:00",
-    "checked_revision": 2748,
+    "checked_at": "2026-12-22T21:44:09+00:00",
+    "checked_revision": 2752,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4650,6 +4650,16 @@
       "summary": "保留 EVD-114 首敗。待同版 390 列完整前綴、新序列、EOS、中止、重置及 18 筆配對。",
       "title": "同版 MTP 配對重播的程序身分與共用基線耗時",
       "updated_revision": 2748
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2749,
+      "id": "EVD-380",
+      "method": "830b9cd 補查 choices 遺失的參數中段。初驗誤放行 30/30，修後 30/30 拒，CLI 40 錯與 4 重試、獨立 136 反和 136 正通過。原生固定詞表 50 項及圖文重播通過。e971201 local/qwen38 先重現 132 可能變成 12，分樹修後 49/49。 收據 T47-0530-tejcvo4i。",
+      "status": "unknown",
+      "summary": "待同版 SM120 原生生成、工具分片、回填及斷線重試。",
+      "title": "攔截錯放到選項和外層的工具分片",
+      "updated_revision": 2752
     }
   ],
   "findings": [],
@@ -32044,6 +32054,46 @@
       "operation": "evidence.status",
       "revision": 2748,
       "summary": "EVD-379：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T21:44:06+00:00",
+      "changed_ids": [
+        "EVD-380"
+      ],
+      "operation": "evidence.add",
+      "revision": 2749,
+      "summary": "新增 EVD-380 攔截錯放到選項和外層的工具分片"
+    },
+    {
+      "at": "2026-12-22T21:44:06+00:00",
+      "changed_ids": [
+        "EVD-380",
+        "LINK-1031",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2750,
+      "summary": "新增 produced_by：TASK-028 → EVD-380"
+    },
+    {
+      "at": "2026-12-22T21:44:07+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-380",
+        "LINK-1032"
+      ],
+      "operation": "link.add",
+      "revision": 2751,
+      "summary": "新增 validates：AC-036 → EVD-380"
+    },
+    {
+      "at": "2026-12-22T21:44:08+00:00",
+      "changed_ids": [
+        "EVD-380"
+      ],
+      "operation": "evidence.status",
+      "revision": 2752,
+      "summary": "EVD-380：not_run → unknown"
     }
   ],
   "links": [
@@ -41316,6 +41366,24 @@
       "to": "EVD-379",
       "type": "validates",
       "updated_revision": 2747
+    },
+    {
+      "created_revision": 2750,
+      "from": "TASK-028",
+      "id": "LINK-1031",
+      "label": "",
+      "to": "EVD-380",
+      "type": "produced_by",
+      "updated_revision": 2750
+    },
+    {
+      "created_revision": 2751,
+      "from": "AC-036",
+      "id": "LINK-1032",
+      "label": "",
+      "to": "EVD-380",
+      "type": "validates",
+      "updated_revision": 2751
     }
   ],
   "phase": "implementation_validation",
@@ -41687,7 +41755,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2748,
+  "revision": 2752,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -42482,6 +42550,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T21:40:17+00:00",
+  "updated_at": "2026-12-22T21:44:08+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
