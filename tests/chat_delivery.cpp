@@ -618,9 +618,44 @@ void invalid_progress(bool stream) {
     run(false);
 }
 
+void duplicate_call_recovery(bool stream) {
+    int drains = 0, cancels = 0;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) { ++drains; cancels += cancel; return true; });
+    auto sink = [&](std::string_view b) { out.append(b); return b.size(); };
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.tool("b", "read");
+    slot.argument_bytes(0, "{}");
+    slot.argument_bytes(1, "\xE4\xB8");
+    fails([&] { slot.tool("a", "read"); });
+    check(drains == 1 && cancels == 1);
+    check(slot.ready() && !slot.active());
+    check(out.find("[DONE]") == std::string::npos);
+    out.clear();
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("b", "read");
+    slot.tool("a", "read");
+    slot.argument_bytes(0, "{}");
+    slot.argument_bytes(1, "{}");
+    slot.finish();
+    kestrel::ChatResponse ref("id", "Nano", 1, stream);
+    std::string expected;
+    expected += ref.start();
+    expected += ref.tool("b", "read");
+    expected += ref.tool("a", "read");
+    expected += ref.arguments(0, "{}");
+    expected += ref.arguments(1, "{}");
+    expected += ref.finish();
+    check(out == expected);
+    check(drains == 2 && cancels == 1);
+}
+
 } // namespace
 
 int main() {
+    duplicate_call_recovery(false);
+    duplicate_call_recovery(true);
     invalid_progress(false);
     invalid_progress(true);
     interleaved_length(false);
