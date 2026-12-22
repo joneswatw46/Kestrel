@@ -99,6 +99,8 @@ def timing():
     assert decode_costs(off) == (0, 0, 0, 100)
     cpu = dict(off, policy='cpu', decision_ns='10', draft_ns='50', verify_ns='40')
     assert decode_costs(cpu) == (50, 40, 10, 100)
+    maximum = (1 << 63) - 1
+    assert decode_costs(dict(off, decode_ns=str(maximum))) == (0, 0, 0, maximum)
     assert pair_timings('answer', []) == dict(decode_ns=[], decision_ns=[])
     assert pair_timings('off', [off, off]) == dict(decode_ns=[100, 100], decision_ns=[0, 0])
     # Two answers can have identical totals and different cost splits.
@@ -113,6 +115,7 @@ def timing():
                 assert all(type(values[i]) is int and values[i] == int(report[key])
                            for key, values in saved.items())
     for row in (dict(off, decode_ns='-1'), dict(off, decode_ns='1_00'),
+                dict(cpu, decode_ns=str(maximum + 1)), dict(off, decode_ns='9' * 4096),
                 dict(off, decision_ns='1'), dict(cpu, policy='fixed', decision_ns='1'),
                 dict(off, decision_ns='101'), dict(off, policy='fixed'),
                 dict(cpu, draft_ns='-1'), dict(cpu, verify_ns='41')):
@@ -626,6 +629,7 @@ def interrupted_pairs(exe):
             row = lines[i]
             changes = [row[:-1] + '\r', row[:-1] + '\r\n',
                        row.replace('calls=', 'calls=9', 1),
+                       row.replace('decode_ns=', 'decode_ns=9223372036854775808', 1),
                        row.replace('accepted=', 'accepted=99 accepted='),
                        row.replace('decision_ns=0', 'decision_ns=1')]
             if live:
