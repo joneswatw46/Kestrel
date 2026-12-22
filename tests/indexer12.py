@@ -217,6 +217,18 @@ def compare_order(raw, expected, visible, *, reference=None):
                          f'expected={expected[rank]}')
 
 
+def check_key_scales(raw, expected):
+    """Compare logical positions, including keys outside the final top-k."""
+    require(len(raw) == 4 * len(expected), 'invalid key scale length')
+    actual = np.frombuffer(raw, dtype='<u4')
+    reference = expected.astype('<f4', copy=False).view('<u4')
+    mismatch = actual != reference
+    if mismatch.any():
+        i = int(mismatch.argmax())
+        raise ValueError(f'key scale mismatch position={i} captured={actual[i]:#010x} '
+                         f'expected={reference[i]:#010x}')
+
+
 def check_device_scores(raw, ranked, reference):
     """Separate inconsistent device ordering from loss at the FP32 boundary."""
     require(len(raw) == 4 * len(reference), 'invalid score length')
@@ -233,7 +245,7 @@ def check_device_scores(raw, ranked, reference):
 
 
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
-              device_order=None, device_scores=None):
+              device_order=None, device_scores=None, device_key_scales=None):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -320,6 +332,12 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
             with Path(path).open('rb') as src:
                 raw = src.read(2048 * 4 + 1)
             selected, reference_scores = {'pow2': (a, row), 'page': (b, page)}[fmt]
+            if device_key_scales:
+                with device_key_scales.open('rb') as src:
+                    recorded = src.read(len(x) * 4 + 1)
+                check_key_scales(recorded, scales[0 if fmt == 'pow2' else 1])
+                print(f'supplied_key_scales bitwise_match=true format={fmt} count={len(x)} '
+                      f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
             if device_scores:
                 with device_scores.open('rb') as src:
                     recorded = src.read(len(x) * 4 + 1)
@@ -510,6 +528,19 @@ def self_test():
             np.testing.assert_array_equal(order[i], expected)
             compare_order(expected.astype('<u4').tobytes(), order[i], n)
     print('PASS synthetic block_ranking lengths=2047,2048,2049 formats=2')
+    for i, expected in enumerate(scales):
+        raw = expected.astype('<f4').tobytes()
+        check_key_scales(raw, expected)
+        excluded, = np.setdiff1d(np.arange(2049), order[i])
+        altered = expected.copy()
+        altered.view(np.uint32)[excluded] ^= 1
+        for bad, error in ((raw[:-1], 'invalid key scale length'),
+                           (raw + b'x', 'invalid key scale length'),
+                           (scales[1-i].astype('<f4').tobytes(), 'key scale mismatch position=0 '),
+                           (altered.astype('<f4').tobytes(), f'key scale mismatch position={excluded} ')):
+            with np.testing.assert_raises_regex(ValueError, error):
+                check_key_scales(bad, expected)
+    print('PASS synthetic device_key_scales formats=2 rows=2049 invalid=8')
     good = order[0].astype('<u4').tobytes()
     for raw, message in (
             (good[:-1], 'invalid rank length'), (good + b'x', 'invalid rank length'),
@@ -579,6 +610,8 @@ if __name__ == '__main__':
                              'absolute positions ranked for the same last query')
     parser.add_argument('--device-scores', type=Path,
                         help='with --device-order: little-endian FP32 scores in position order')
+    parser.add_argument('--device-key-scales', type=Path,
+                        help='with --device-order: little-endian FP32 key scales in position order')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
@@ -590,6 +623,8 @@ if __name__ == '__main__':
         parser.error('--device-order requires --history and format pow2 or page')
     if args.device_scores and not args.device_order:
         parser.error('--device-scores requires --device-order')
+    if args.device_key_scales and not args.device_order:
+        parser.error('--device-key-scales requires --device-order')
     self_test()
     if not args.self_test:
         root = args.checkpoint or args.sample
@@ -604,7 +639,7 @@ if __name__ == '__main__':
             x = history_rows(args.history) if args.history else None
             reference(root, x, history=True, logits_trace=args.logits_trace,
                       logits_baseline=args.logits_baseline, device_order=args.device_order,
-                      device_scores=args.device_scores)
+                      device_scores=args.device_scores, device_key_scales=args.device_key_scales)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
