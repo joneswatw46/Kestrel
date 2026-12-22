@@ -276,7 +276,21 @@ void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
         throw std::runtime_error("cutoff Delta failure lost");
     } catch (const DeltaFailure&) {}
     verify(retry);
-    if (!fill(retry, 2, end, end)) throw std::runtime_error("tied prefill retry failed");
+    // Change the split so the second winner is now a one-row chunk.
+    // A cancellation there must keep all four successfully retried ties.
+    if (fill(retry, 2, end - 1, end - 1))
+        throw std::runtime_error("cutoff winner published on cancellation");
+    verify(end - 1);
+    {
+        auto prefix = slot.read(key);
+        if (staged[end - 1] != 4.f)
+            throw std::runtime_error("cancelled cutoff score not staged");
+        try {
+            (void)prefix.select(staged, end - 1);
+            throw std::runtime_error("unpublished cutoff winner visible");
+        } catch (const std::out_of_range&) {}
+    }
+    if (!fill(end - 1, 1, end, end)) throw std::runtime_error("tied prefill retry failed");
     verify(end);
 
     // Revisit the last query on the old page with its own scores.
