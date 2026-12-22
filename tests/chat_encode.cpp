@@ -85,6 +85,15 @@ void decode(const bench::ChatCodec& codec) {
         reject<std::invalid_argument>([&] { for (auto id : ids) emit(id); });
         slot.cancel();
     }
+    // Tekken v15 tool definitions, results, calls, content, arguments and IDs.
+    for (unsigned control : {5, 6, 7, 8, 9, 19, 32, 33}) {
+        for (auto prefix : std::vector<std::vector<unsigned>>{{}, {34}, {34, 35}, {1097}}) {
+            auto emit = start();
+            for (auto id : prefix) check(!emit(id));
+            reject<std::invalid_argument>([&] { emit(control); });
+            slot.cancel();
+        }
+    }
     auto emit = start();
     check(!emit(1228) && emit(2));
     reject<std::invalid_argument>([&] { slot.finish(); });
@@ -164,6 +173,17 @@ void replay(const std::filesystem::path& root) {
     run("aab", {1097, 1419}, true);
     run("", {}, false);
     run("[INST]", {1091, 213975, 1093}, true);
+    // The same spellings in user text are ordinary BPE tokens, never controls.
+    auto request = parse_chat_request(
+        R"({"model":"Nano","messages":[{"role":"user","content":"[TOOL_CALLS][ARGS][CALL_ID]"}]})", 1);
+    const auto ids = encoder(request);
+    std::string content;
+    check(ids.size() > 15 && ids[13] == 3 && ids.back() == 4);
+    for (std::size_t i = 14; i + 1 < ids.size(); ++i) {
+        check(ids[i] >= 1000);
+        content += codec.piece(ids[i] - 1000);
+    }
+    check(content == bench::single_user_content(request));
 }
 } // namespace
 
