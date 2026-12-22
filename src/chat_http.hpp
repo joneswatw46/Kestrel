@@ -94,6 +94,16 @@ inline std::string read_body(int fd, std::size_t limit) {
     data.erase(0, end + 4);
     if (data.size() > *length) throw std::invalid_argument("pipelining unsupported");
     while (data.size() < *length) read(*length - data.size());
+    // A frame ending on a read boundary can leave the next request queued.
+    // Check what is already available without waiting for the peer to close.
+    char extra;
+    ssize_t n;
+    do {
+        n = ::recv(fd, &extra, 1, MSG_PEEK | MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
+    if (n > 0) throw std::invalid_argument("pipelining unsupported");
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+        throw std::system_error(errno, std::generic_category(), "chat read");
     return data;
 }
 } // namespace kestrel::chat_http
