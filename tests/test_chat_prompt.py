@@ -18,7 +18,8 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered') else os.environ['TOKEN']
+    return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
+                             'sse', 'sse-exit') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -168,6 +169,13 @@ def codec(http):
             os.write(1, 'response\n{"content":"你'.encode())
             os.write(1, b'\xa5\xe5\xbd"}')
             print('misordered UTF-8 after reset', file=sys.stderr)
+        elif os.environ['TOKEN'].startswith(('sse:', 'sse-exit:')):
+            os.write(1, b'response\ndata: {"content":"[DONE]"}\n\ndata: {"content":"\xe4\xbd')
+            if os.environ['TOKEN'].startswith('sse-exit:'):
+                print('failed inside SSE character', file=sys.stderr)
+                raise SystemExit(7)
+            os.write(1, b'\xa0"}\n\ndata: [DONE]\n')
+            os.write(1, b'\n')
         elif case.startswith('second:'):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             print('partial second marker after reset', file=sys.stderr)
@@ -517,6 +525,18 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((token, result, data))
     print('PASS malformed second code point withholds valid CLI prefix for both resets (2)')
+    # A literal [DONE] in the content is not the terminal SSE line.
+    expected = 'data: {"content":"[DONE]"}\n\ndata: {"content":"你"}\n\ndata: [DONE]\n\n'.encode()
+    for prompt, token in (('1 0\n', '42'), ('2 0\n', 'eos')):
+        result, data = launch(False, prompt, 'sse:' + token)
+        if result.returncode or data or result.stdout != expected:
+            raise AssertionError((token, result, data))
+        result, data = launch(False, prompt, 'sse-exit:' + token)
+        if (result.returncode != 1 or result.stdout or data or
+                b'failed inside SSE character' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((token, result, data))
+    print('PASS buffered SSE exact terminal line (2), no prefix after mid-character codec failure (2)')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
