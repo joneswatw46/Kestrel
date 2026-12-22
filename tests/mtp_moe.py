@@ -286,13 +286,16 @@ def check_natural(exe, root, tmp, read, run, following=None):
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
+    from mtp_eos import check_finite_scores
+
     base, a, b, hidden, read = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
 
     def run(payload, count):
         raw = subprocess.check_output([exe, '--mtp-logits', root], input=payload, timeout=180)
         rows = np.frombuffer(raw, record)
-        assert len(rows) == count and np.isfinite(rows['output']).all()
+        assert len(rows) == count
+        check_finite_scores(rows['output'], 'capture')
         return rows
 
     left, right = run(a, 23), run(b, 23)

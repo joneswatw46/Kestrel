@@ -145,6 +145,15 @@ def check_switch_inputs(first, second):
                 raise AssertionError('stale input image row')
 
 
+def check_finite_scores(scores, name, start=0):
+    """Check a possibly strided score history with one vocabulary mask."""
+    finite = np.empty(scores.shape[1], dtype=bool)
+    for i, row in enumerate(scores, start):
+        np.isfinite(row, out=finite)
+        if not finite.all():
+            raise AssertionError(('nonfinite draft output', name, i, int(finite.argmin())))
+
+
 def check_draft_switch(actual, first, second):
     """Compare A/A/B/B to independent captures, including expert order and bits."""
     if len(first) != 390 or len(second) != 23:
@@ -207,10 +216,7 @@ def check_draft_switch(actual, first, second):
         # The output follows all route fields on each row. Bound the
         # temporary mask to one vocabulary, even on the 390-row trace.
         stop = earliest[0] if earliest is not None else len(reference)
-        for i in range(offset, stop):
-            invalid = ~np.isfinite(reference['output'][i])
-            if invalid.any():
-                raise AssertionError(('nonfinite draft output', name, i, int(invalid.argmax())))
+        check_finite_scores(reference['output'][offset:stop], name, offset)
         if earliest is not None:
             if earliest[1] == 'ids':
                 raise AssertionError(('invalid draft expert', name, *earliest))
@@ -233,6 +239,21 @@ def check_draft_switch(actual, first, second):
 
 
 def score_test():
+    # The packed record preceding each vocabulary is not another
+    # score. An earlier row wins even if the later token index is lower.
+    records = np.zeros(3, dtype=[('other', '<f4'), ('output', '<f4', 262144)])
+    records['other'][:] = np.nan
+    logits = records['output']
+    logits[0, -1], logits[1, 0], logits[1, 4095] = np.inf, -np.inf, np.nan
+    for row, token in ((0, 262143), (1, 0), (1, 4095)):
+        try:
+            check_finite_scores(logits, 'capture', 389)
+        except AssertionError as error:
+            assert error.args[0] == ('nonfinite draft output', 'capture', 389 + row, token)
+        else:
+            raise AssertionError(('missed score', row, token))
+        logits[row, token] = 0
+    check_finite_scores(logits, 'capture')
     # Corrupt a retry after a clean discard. Include damage on either
     # side of a vocabulary tile and a short final float on reset.
     scores = bytes(4 * 262144)
