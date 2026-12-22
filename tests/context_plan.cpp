@@ -68,6 +68,35 @@ void check_mixed_budget(std::string_view pattern)
     }
 }
 
+void check_idle_guarantee(std::string_view pattern) {
+    constexpr kestrel::DeviceBudget shared{63283852200ULL, 0, 0, 256ULL << 20};
+
+    for (size_t n : {size_t{524288}, size_t{1048576}}) {
+        bench::SlotDemand slots[]{{1, 1, 1, 0}, {0, 0, 0, n}};
+
+        auto project = [&](const bench::ContextLimits& limits) {
+            return bench::project_context(pattern, limits, slots, shared, UINT64_MAX);
+        };
+
+        rejects<std::out_of_range>("model context", [&] {
+            (void)project(bench::ContextLimits{n - 1, 0, n, n, n});
+        });
+        rejects<std::out_of_range>("position encoding", [&] {
+            (void)project(bench::ContextLimits{n, 0, n - 1, n, n});
+        });
+        rejects<std::out_of_range>("execution path", [&] {
+            (void)project(bench::ContextLimits{n, 0, n, n - 1, n});
+        });
+        rejects<std::out_of_range>("service context", [&] {
+            (void)project(bench::ContextLimits{n, 0, n, n, n - 1});
+        });
+
+        const auto result = project(bench::ContextLimits{n, 0, n, n, n});
+        check(result.promised_pages == n / 16 + 1);
+        check(result.allocated_pages == 1);
+    }
+}
+
 void check_prefill_resume() {
     constexpr size_t prompt = 32;
     constexpr size_t output = 1;
@@ -152,6 +181,7 @@ int main() {
     for (int i = 0; i < 32; ++i) pattern += i < 28 ? "ME" : "M-";
     pattern += "********";
     check_mixed_budget(pattern);
+    check_idle_guarantee(pattern);
     const auto plan = [&](std::span<const SlotDemand> slots, uint64_t free = UINT64_MAX) {
         return project_context(pattern, limits, slots, shared, free);
     };
