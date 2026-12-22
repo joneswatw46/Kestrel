@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:20:23+00:00",
-    "checked_revision": 1739,
+    "checked_at": "2026-12-22T05:25:34+00:00",
+    "checked_revision": 1748,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2821,6 +2821,26 @@
       "summary": "四種長度首中尾取消，跨頁保留 17 個輸出位置，核對 2048 個排名。量測拆開有效載荷與頁面回讀及配對離散度。尚需真實輸入、CUDA 選列、次正規值拒絕、長文實填、效能與峰值。",
       "title": "排空前頁池持有、長文中止重播及第 12 層查詢重建",
       "updated_revision": 1738
+    },
+    {
+      "artifact": "bench/prefix.cu",
+      "created_revision": 1740,
+      "id": "EVD-212",
+      "method": "b32c0a3，主機兩版各 39/39、TP1 27/27。tests/indexer12.py --sample 驗擷取差異偵測及查詢權重，dsa_replay 驗跨頁 17 步解碼逐步排序與 3 次中止。",
+      "status": "unknown",
+      "summary": "新增 KESTREL_INDEXER12_TRACE 選用擷取、拒絕後原位解碼舊列、同頁取消後重試選列。主機驗證不涵蓋 NVCC、真實擷取及 CUDA 數值。待同版收據、單槽實填、回收與效能。",
+      "title": "實際索引擷取入口與拒絕後讀取裝置對照",
+      "updated_revision": 1743
+    },
+    {
+      "artifact": "tests/commit_stream.py",
+      "created_revision": 1744,
+      "id": "EVD-213",
+      "method": "07397be，Release 與 ASan/UBSan 重播 stream_delivery.py，3 類錯配乘 3 種讀取入口由誤收 7/9 改為 0/9，保留純摘要舊格式。",
+      "status": "unknown",
+      "summary": "同版執行檔、硬體、權重、解碼負載及退出仍須核對外部收據。尚未取得 T-48 同版長答與效能配對。保留 EVD-114。",
+      "title": "拒絕來源混用和錯誤型別的配對收據",
+      "updated_revision": 1747
     }
   ],
   "findings": [],
@@ -20108,6 +20128,96 @@
       "operation": "activity.update",
       "revision": 1739,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T05:25:29+00:00",
+      "changed_ids": [
+        "EVD-212"
+      ],
+      "operation": "evidence.add",
+      "revision": 1740,
+      "summary": "新增 EVD-212 實際索引擷取入口與拒絕後讀取裝置對照"
+    },
+    {
+      "at": "2026-12-22T05:25:29+00:00",
+      "changed_ids": [
+        "EVD-212",
+        "LINK-615",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1741,
+      "summary": "新增 produced_by：TASK-027 → EVD-212"
+    },
+    {
+      "at": "2026-12-22T05:25:30+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-212",
+        "LINK-616"
+      ],
+      "operation": "link.add",
+      "revision": 1742,
+      "summary": "新增 validates：AC-035 → EVD-212"
+    },
+    {
+      "at": "2026-12-22T05:25:31+00:00",
+      "changed_ids": [
+        "EVD-212"
+      ],
+      "operation": "evidence.status",
+      "revision": 1743,
+      "summary": "EVD-212：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:25:31+00:00",
+      "changed_ids": [
+        "EVD-213"
+      ],
+      "operation": "evidence.add",
+      "revision": 1744,
+      "summary": "新增 EVD-213 拒絕來源混用和錯誤型別的配對收據"
+    },
+    {
+      "at": "2026-12-22T05:25:32+00:00",
+      "changed_ids": [
+        "EVD-213",
+        "LINK-617",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1745,
+      "summary": "新增 produced_by：TASK-017 → EVD-213"
+    },
+    {
+      "at": "2026-12-22T05:25:32+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-213",
+        "LINK-618"
+      ],
+      "operation": "link.add",
+      "revision": 1746,
+      "summary": "新增 validates：AC-025 → EVD-213"
+    },
+    {
+      "at": "2026-12-22T05:25:33+00:00",
+      "changed_ids": [
+        "EVD-213"
+      ],
+      "operation": "evidence.status",
+      "revision": 1747,
+      "summary": "EVD-213：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:25:33+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1748,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -25636,6 +25746,42 @@
       "to": "EVD-211",
       "type": "validates",
       "updated_revision": 1737
+    },
+    {
+      "created_revision": 1741,
+      "from": "TASK-027",
+      "id": "LINK-615",
+      "label": "",
+      "to": "EVD-212",
+      "type": "produced_by",
+      "updated_revision": 1741
+    },
+    {
+      "created_revision": 1742,
+      "from": "AC-035",
+      "id": "LINK-616",
+      "label": "",
+      "to": "EVD-212",
+      "type": "validates",
+      "updated_revision": 1742
+    },
+    {
+      "created_revision": 1745,
+      "from": "TASK-017",
+      "id": "LINK-617",
+      "label": "",
+      "to": "EVD-213",
+      "type": "produced_by",
+      "updated_revision": 1745
+    },
+    {
+      "created_revision": 1746,
+      "from": "AC-025",
+      "id": "LINK-618",
+      "label": "",
+      "to": "EVD-213",
+      "type": "validates",
+      "updated_revision": 1746
     }
   ],
   "phase": "implementation_validation",
@@ -25940,7 +26086,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1739,
+  "revision": 1748,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25964,9 +26110,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "已驗主機頁表與排空、長文取消及重試；續接實際裝置選列、真實第 12 層輸入與生成。",
-        "updated_at": "2026-12-22T05:20:22+00:00",
-        "updated_revision": 1739
+        "summary": "已準備選用第 12 層擷取及裝置拒絕後重試，沿 T-48 原佇列接續，續驗同版選列與長文生成。",
+        "updated_at": "2026-12-22T05:25:33+00:00",
+        "updated_revision": 1748
       },
       {
         "actor": "T-47",
@@ -26627,6 +26773,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:20:22+00:00",
+  "updated_at": "2026-12-22T05:25:33+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
