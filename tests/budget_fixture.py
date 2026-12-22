@@ -33,3 +33,11 @@ def invalid_memory_readings():
         ("42000\n", "MemAvailable:  ４０９６ kB\n"),
         ("42000\n", "MemAvailable:  18014398509481984 kB\n"),
     ]
+
+
+def duplicate_fields(raw):
+    import json
+    obj = json.loads(raw.decode("utf-8"))
+    for key in obj.keys():
+        duplicate_key = "\\u{:04x}{}".format(ord(key[0]), key[1:])
+        yield b'{' + b'"' + duplicate_key.encode("ascii") + b'":null,' + raw[1:]
