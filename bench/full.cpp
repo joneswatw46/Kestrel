@@ -50,13 +50,12 @@ struct Stats {
 
 std::vector<Entry> index(const fs::path& root, const fs::path& file, const string& key,
                          bool use, bool& hit, Stats& stats) {
-    std::vector<Entry> entries;
     string data;
-    hit = use && stats.restore(file, key, data);
+    std::string_view cached;
+    if (use && stats.restore(file, key, data)) cached = std::string_view(data).substr(128);
     constexpr size_t tensors = 60861;
-    if (hit) {
-        entries = full_index::parse(std::string_view(data).substr(128), tensors);
-    } else {
+    auto read_native = [&] {
+        std::vector<Entry> entries;
         kestrel::Checkpoint model(root);
         for (const auto& [name, t] : model.tensors()) {
             size_t groups = name.ends_with(".weight_scale") ? t.shape.at(1) : 0;
@@ -65,8 +64,8 @@ std::vector<Entry> index(const fs::path& root, const fs::path& file, const strin
         std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
             return std::tie(a.source.shard, a.source.start) < std::tie(b.source.shard, b.source.start);
         });
-    }
-    require(entries.size() == tensors, "unexpected checkpoint size");
+        return entries;
+    };
     // Check the first tensor against each shard's real payload start. A cache
     // hit needs only the eight-byte length prefix, not another JSON parse.
     std::vector<Range> payloads;
@@ -81,7 +80,7 @@ std::vector<Entry> index(const fs::path& root, const fs::path& file, const strin
         require(size >= 8 && length <= size - 8, "invalid shard header");
         payloads.push_back({name, length + 8, size - 8 - length});
     }
-    full_index::layout(entries, payloads, total, 29696);
+    auto entries = full_index::load(cached, tensors, payloads, total, 29696, hit, read_native);
     if (use && !hit) {
         std::ostringstream out;
         out << key;
