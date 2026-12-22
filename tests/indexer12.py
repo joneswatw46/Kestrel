@@ -1160,7 +1160,21 @@ def test_index_slot_exchange(root):
         require(report['first']['row'] == 15 and report['first']['col'] == 4 + 2*slot
                 and report['bit_changes'] == 4 and not any(report['scale_first'].values()),
                 'lost within-slot page exchange')
-    print('PASS synthetic index_slot_exchange matched=8 rejected=56 page_swaps=8 rows=17 formats=2')
+        # A one-ulp peak error on the next page is invisible to the pow2
+        # scale. The direct page scale must still identify the changed row.
+        drift = expected.copy()
+        drift[16, 0] = np.nextafter(np.float32(16), np.float32(np.inf))
+        drift.tofile(path)
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'device key bit mismatch'):
+                rank_prefix(q, weights, expected, lambda b: b, device_keys=path)
+        report = json.loads(log.getvalue().removeprefix('device_keys '))
+        first = report['scale_first']
+        require(report['bit_changes'] == 1 and report['first']['col'] == 0
+                and first['pow2'] is None and first['page']['row'] == 16
+                and int(first['page']['captured'], 16) == int(first['page']['expected'], 16) + 1,
+                'missed one-ulp page scale drift')
+    print('PASS synthetic index_slot_exchange matched=8 rejected=56 page_swaps=8 scale_drift=8 rows=17 formats=2')
 
 
 def test_device_files(root):
