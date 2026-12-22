@@ -1,6 +1,7 @@
 #include "chat_http.hpp"
 #ifdef KESTREL_CHAT_TEKKEN
 #include "chat_encode.hpp"
+#include "chat_resident.hpp"
 #endif
 
 #include <sys/socket.h>
@@ -504,10 +505,15 @@ void pinned_tools(const bench::ChatCodec& codec) {
                                transcript(split, "cancelled") + transcript(split, "done"));
         std::ostringstream actions;
         ResidentChatStep worker(ids, actions, calls.size());
+        std::istringstream launch_ids(ids.str());
+        std::ostringstream commands;
+        ResidentChatStep launcher(launch_ids, commands);
         std::vector<int> prompt;
+        std::string request_wire;
         auto serve = [&](Pair& pair, const std::string& messages) {
-            pair.send_request(frame(R"({"model":"Nano","messages":[)" + messages +
-                R"(],"tools":)" + tools + R"(,"stream":)" + (stream ? "true" : "false") + "}"));
+            request_wire = frame(R"({"model":"Nano","messages":[)" + messages +
+                R"(],"tools":)" + tools + R"(,"stream":)" + (stream ? "true" : "false") + "}");
+            pair.send_request(request_wire);
             std::function<bool(unsigned)> emit;
             serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
                 [&](const ChatRequest& request) {
@@ -525,12 +531,27 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(wire.starts_with("HTTP/1.1 200 OK\r\n") && end != wire.npos);
             return wire.substr(end + 4);
         };
-        auto verify_actions = [&](std::size_t tokens) {
+        auto verify_actions = [&](std::size_t tokens, const std::string& expected_body,
+                                  bool confirmed = true) {
             std::string expected;
             for (std::size_t i = 1; i < tokens; ++i) expected += "next\n";
             if (tokens < calls.size()) expected += "cancel\n";
             check(actions.str() == expected);
             actions.str("");
+
+            // Replay the same request through the launcher. Unlike the
+            // fixed worker, it needs a full prompt line before any action.
+            Pair launched;
+            launched.send_request(request_wire);
+            bool failed = false;
+            try { bench::serve_resident_http(launched.fd[0], endpoint, "id", 1, launcher, codec); }
+            catch (const std::runtime_error&) { failed = true; }
+            check(failed != confirmed && launcher.slot.ready() == confirmed && !launcher.slot.active());
+            check(body(launched) == expected_body);
+            std::string line = std::to_string(calls.size());
+            for (int id : prompt) line += " " + std::to_string(id);
+            check(commands.str() == line + "\n" + expected);
+            commands.str("");
         };
         auto expected_calls = [&](bool bytes, bool confirmed) {
             ChatResponse ref("id", "Nano", 1, stream);
@@ -548,7 +569,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
         serve(first, user);
         const auto answer = body(first);
         check(prompt.size() == 76 && answer == expected_calls(false, true) && worker.slot.ready());
-        verify_actions(calls.size());
+        verify_actions(calls.size(), answer);
         if (!stream) {
             simdjson::dom::parser parser;
             const auto message = parser.parse(answer).value()["choices"].at(0)["message"].value();
@@ -560,24 +581,26 @@ void pinned_tools(const bench::ChatCodec& codec) {
         auto expected = prompt;
         expected.insert(expected.end(), calls.begin(), calls.end());
         expected.insert(expected.end(), {7, 11441, 8, 7, 18070, 8, 3, 14603, 2117, 1320, 1263, 1063, 4});
+        check(expected.size() == 108);
         serve(follow, history);
         ChatResponse ref("id", "Nano", 1, stream);
         auto text = ref.start();
         text += ref.text("a");
         text += ref.finish();
         check(prompt == expected && body(follow) == text && worker.slot.ready());
-        verify_actions(2);
+        verify_actions(2, text);
         // Replaying the history must skip both previous call IDs.
         serve(divided, history);
         check(prompt == expected && body(divided) == expected_calls(true, true) && worker.slot.ready());
-        verify_actions(split.size());
+        verify_actions(split.size(), expected_calls(true, true));
         // A wrong reset cannot publish tool_calls, [DONE] or buffered JSON.
         bool rejected = false;
         try { serve(broken, history); }
         catch (const std::runtime_error&) { rejected = true; }
         check(rejected && !worker.slot.ready() && body(broken) == expected_calls(true, false));
-        verify_actions(split.size());
+        verify_actions(split.size(), expected_calls(true, false), false);
         check(ids.peek() == std::char_traits<char>::eof());
+        check(launch_ids.peek() == std::char_traits<char>::eof());
     }
 }
 
