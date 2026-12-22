@@ -40,6 +40,7 @@
 #include <string_view>
 #include <system_error>
 #include <unistd.h>
+#include <vector>
 
 #ifdef KESTREL_TEST_VISION
 void test_vision_between_tokens(const kestrel::Checkpoint&, int);
@@ -84,6 +85,39 @@ std::vector<float> trace_values(const T* data, size_t count) {
 
 template<class Acc, bool keep = false, class T>
 __global__ void scaled_project(Weight w, const float* scale, const T* x, int cols, T* y);
+
+// One --logits sequence contains at most 2048 rows (24 MiB in FP32).
+// Publish a complete history without replacing an existing capture.
+struct Indexer12Trace {
+    std::vector<float> values;
+
+    void append(size_t position, const std::vector<float>& row) {
+        if (row.size() != width || position >= top_k || position * width != values.size())
+            throw std::runtime_error("invalid indexer trace position");
+        for (float value : row)
+            if (!std::isfinite(value)) throw std::runtime_error("nonfinite indexer input");
+        values.insert(values.end(), row.begin(), row.end());
+    }
+
+    void publish(const char* path, size_t rows) const {
+        if (!rows || rows > top_k || values.size() != rows * width)
+            throw std::runtime_error("incomplete indexer trace");
+        std::string tmp = std::string(path) + ".tmp.XXXXXX";
+        int fd = ::mkstemp(tmp.data());
+        if (fd < 0) throw std::runtime_error("cannot create indexer trace");
+        const auto* bytes = reinterpret_cast<const char*>(values.data());
+        size_t remaining = values.size() * sizeof(float);
+        while (remaining) {
+            const auto n = ::write(fd, bytes, remaining);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            bytes += n;
+            remaining -= n;
+        }
+        const bool ok = ::close(fd) == 0 && !remaining && ::link(tmp.c_str(), path) == 0;
+        if (::unlink(tmp.c_str()) || !ok) throw std::runtime_error("cannot publish indexer trace");
+    }
+};
 
 struct Weights {
     const kestrel::Checkpoint& source;
@@ -302,13 +336,14 @@ struct Experts {
 struct Layer {
     enum class Kind { dense, delta, attention };
     Kind kind;
+    int source;
     int state_slot;
     Weight read, norm, write, retain;
     Weight wq{}, wk{}, wv{}, gate{}, decay{}, beta{}, qconv{}, kconv{}, vconv{};
     Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
     FloatView qscale, kscale, vscale, oscale;
 
-    Layer(Weights& weights, int layer, bool fp8 = false, bool dense_fp8 = false) {
+    Layer(Weights& weights, int layer, bool fp8 = false, bool dense_fp8 = false) : source(layer) {
         const auto p = "layers." + std::to_string(layer) + ".";
         const auto& pattern = weights.source.layer_pattern();
         const char symbol = pattern.at(layer);
@@ -456,6 +491,7 @@ struct Session {
     std::ostream* const trace_out;
     std::ofstream mixer_trace;
     std::ofstream conv_trace;
+    std::optional<Indexer12Trace> indexer_trace;
     std::unique_ptr<Floats> conv_probe;
     const int delta_slots, max_rows;
     Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out,
@@ -576,6 +612,10 @@ struct Session {
             throw std::runtime_error("attention capacity exceeded");
         T* q = scratch.data();
         T* context = q + query_width;
+        // Observe the attention reader before QKV quantizes x in place.
+        // Only the host copy is narrowed to the --history FP32 format.
+        if (indexer_trace && w.source == 12)
+            indexer_trace->append(position, trace_values(x, width));
         if (w.qscale) {
             dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
             scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale.data(), x, width, q);
@@ -1338,6 +1378,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, kv_slots,
                  text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
                  fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
+    const char* indexer_path = std::getenv("KESTREL_INDEXER12_TRACE");
+    if (indexer_path) s.indexer_trace.emplace();
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -1653,10 +1695,20 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
     }
     std::cout.flush();
+    if (s.indexer_trace) s.indexer_trace->publish(indexer_path, tokens.size());
 }
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+    if (const char* path = std::getenv("KESTREL_INDEXER12_TRACE")) {
+        if (!*path || mode != "--logits" || argc < 4)
+            throw std::invalid_argument("KESTREL_INDEXER12_TRACE requires --logits and a new path");
+        if (::access(path, F_OK) == 0)
+            throw std::invalid_argument("indexer trace already exists");
+        for (int i = 3; i < argc; ++i)
+            if (std::string_view(argv[i]) == "reset")
+                throw std::invalid_argument("indexer trace requires one sequence");
+    }
     bool fp8_kv = false;
     if (const char* flag = std::getenv("KESTREL_FP8_KV")) {
         const std::string_view value(flag);

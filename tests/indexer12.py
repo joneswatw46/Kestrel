@@ -3,6 +3,10 @@
 The DSA arithmetic under test follows Basalt 39810ffd9 tools/mistral5_reference.py
 (sdsa). Use original Nano tensors, Kestrel's group-32 projection oracle and
 independent row reductions. Only the query projection is in the range cache.
+
+Capture with KESTREL_INDEXER12_TRACE=NEW_FILE kestrel-prefix --logits ROOT IDS...
+and retain stdout separately. Supply NEW_FILE as --history and stdout as
+--logits-trace. With --logits-baseline, also check capture-off stdout bitwise.
 """
 import argparse
 import hashlib
@@ -86,6 +90,15 @@ def history_rows(path):
 LOGITS_STRIDE = 248 * 3072 + 262144  # text_logits.py, including vocabulary
 
 
+def compare_capture(trace, baseline):
+    require(trace.shape == baseline.shape, 'unpaired logits shape')
+    for pos, (row, ref) in enumerate(zip(trace, baseline)):
+        require(np.isfinite(row).all(), f'nonfinite logits trace at {pos}')
+        unequal = row.view('<u4') != ref.view('<u4')
+        if unequal.any():
+            raise ValueError(f'capture changed stdout row={pos} col={unequal.argmax()}')
+
+
 def trace_input(trace, logits, norm):
     """Reconstruct the reader before in-place QKV rounding, not exact device x."""
     require(trace.ndim == 2 and trace.shape[1] == LOGITS_STRIDE and
@@ -119,7 +132,7 @@ def rank_prefix(q, weights, rows, project_keys):
     return values, order
 
 
-def reference(root, x, *, history=False, logits_trace=None):
+def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -134,6 +147,13 @@ def reference(root, x, *, history=False, logits_trace=None):
         count, tail = divmod(logits_trace.stat().st_size, 4 * LOGITS_STRIDE)
         require(not tail and 0 < count <= 2048, 'invalid --logits trace size')
         trace = np.memmap(logits_trace, mode='r', dtype='<f4', shape=(count, LOGITS_STRIDE))
+        if logits_baseline is not None:
+            require(not logits_baseline.samefile(logits_trace), 'expected separate logits captures')
+            require(logits_baseline.stat().st_size == trace.nbytes, 'unpaired logits size')
+            baseline = np.memmap(logits_baseline, mode='r', dtype='<f4', shape=trace.shape)
+            compare_capture(trace, baseline)
+            print(f'capture_stdout rows={count} bitwise_equal=true '
+                  f'sha256={hashlib.sha256(trace).hexdigest()}')
         reconstructed = trace_input(
             trace, unpack(load(tensors, 'layers.12.attention_connection.reader.read_logit')),
             unpack(load(tensors, 'layers.12.attention_norm.weight')))
@@ -232,6 +252,16 @@ def self_test():
     mixed = .001 * .5 + .002 * .75 + .003 * .25
     expected = mixed / math.sqrt(mixed**2 + 1e-5) * norm
     np.testing.assert_allclose(x, [expected, -expected], rtol=2e-7)
+    baseline = trace.copy()
+    compare_capture(trace, baseline)
+    baseline[1, -1] = -0.0
+    try:
+        compare_capture(trace, baseline)
+    except ValueError as error:
+        require(str(error) == f'capture changed stdout row=1 col={LOGITS_STRIDE-1}', error)
+    else:
+        raise AssertionError('missed capture stdout change')
+    print('PASS synthetic capture_stdout bitwise signed_zero_control')
     trace[1, 39*3072] = np.nan
     for bad in (trace[:0], trace[:, :-1], trace):
         try:
@@ -321,11 +351,15 @@ if __name__ == '__main__':
                         help='with --checkpoint: raw --logits stdout from one sequence '
                              'without reset; reconstruct from FP32 residuals for diagnostics. '
                              'With --history, compare the same capture and rank --history.')
+    parser.add_argument('--logits-baseline', type=Path,
+                        help='raw --logits stdout for the same tokens with capture disabled')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
     if args.logits_trace and not args.checkpoint:
         parser.error('--logits-trace requires --checkpoint')
+    if args.logits_baseline and not (args.history and args.logits_trace):
+        parser.error('--logits-baseline requires --history and --logits-trace')
     self_test()
     if not args.self_test:
         root = args.checkpoint or args.sample
@@ -338,7 +372,8 @@ if __name__ == '__main__':
                 'unexpected DSA configuration')
         if args.logits_trace or args.history:
             x = history_rows(args.history) if args.history else None
-            reference(root, x, history=True, logits_trace=args.logits_trace)
+            reference(root, x, history=True, logits_trace=args.logits_trace,
+                      logits_baseline=args.logits_baseline)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
