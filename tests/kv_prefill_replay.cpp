@@ -48,8 +48,8 @@ int main() {
         }));
     auto uninterrupted = baseline.read(reference_key);
     std::vector<float> scores(prompt);
-    auto fill = [&](std::size_t first, bool interrupt) {
-        return slot.prefill(key, first, prompt - first, 1, 7, finish,
+    auto fill = [&](std::size_t first, std::size_t end, bool interrupt) {
+        return slot.prefill(key, first, end - first, 1, 7, finish,
             [&](std::size_t layer, std::size_t token, Placement p) {
                 auto row = fixture(layer, token);
                 if (interrupt && token == 2048) {
@@ -63,7 +63,19 @@ int main() {
                 return !(interrupt && token == 2048 && layer == 6);
             });
     };
-    check(!fill(0, true));
+    // Stop one row before the page and ranking boundary. The next row
+    // shares a physical page but must not be selectable until it commits.
+    check(fill(0, 2047, false));
+    {
+        auto prefix = slot.read(key);
+        check(prefix.size() == 2047 && prefix.delta() == 2047 && prefix.table().size() == 128);
+        check(prefix.select(scores, 2046) == uninterrupted.select(reference, 2046));
+        try {
+            (void)prefix.select(reference, 2047);
+            check(false);
+        } catch (const std::out_of_range&) {}
+    }
+    check(!fill(2047, prompt, true));
     {
         auto prefix = slot.read(key);
         check(prefix.size() == 2048 && prefix.delta() == 2048);
@@ -71,7 +83,7 @@ int main() {
         check(scores.back() == -448);
         check(prefix.select(scores, 2047) == uninterrupted.select(reference, 2047));
     }
-    check(fill(2048, false));
+    check(fill(2048, prompt, false));
     auto view = slot.read(key);
     check(view.size() == prompt && view.delta() == prompt && view.table().size() == 129);
     check(view.delta() == uninterrupted.delta() && scores == reference);
