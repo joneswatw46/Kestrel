@@ -624,6 +624,31 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(json.loads(good_result.stdout), summarize(CSV))
         self.assertEqual(self.path.read_bytes(), raw)
 
+    def test_loader_pair_retry(self):
+        baseline = summarize(CSV)
+        for i in range(len(ROWS)):
+            with self.subTest(i=i):
+                corrupt_rows = [row[:] for row in ROWS]
+                corrupt_rows[i] = list(ROWS[(i + 1) % len(ROWS)])
+                path = self.write([row[:] for row in reversed(corrupt_rows)])
+                corrupt_bytes = path.read_bytes()
+                bad = self.cli(path)
+                self.assertEqual(bad.returncode, 1)
+                self.assertEqual(bad.stdout, "")
+                err_lines = bad.stderr.splitlines()
+                self.assertEqual(len(err_lines), 1)
+                self.assertTrue(err_lines[0].strip())
+                self.assertNotIn("Traceback", bad.stderr)
+                self.assertEqual(path.read_bytes(), corrupt_bytes)
+                restored_path = self.write([row[:] for row in reversed(ROWS)])
+                self.assertEqual(restored_path, path)
+                valid_bytes = path.read_bytes()
+                good = self.cli(path)
+                self.assertEqual(good.returncode, 0)
+                self.assertEqual(good.stderr, "")
+                self.assertEqual(json.loads(good.stdout), baseline)
+                self.assertEqual(path.read_bytes(), valid_bytes)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
