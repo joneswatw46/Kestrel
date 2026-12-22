@@ -196,23 +196,27 @@ def recorded(rows, draft, ids):
           'terminal faults', faults, 'order faults', order_faults)
 
 
-def paired(rows, draft, ids, controls):
+def paired(rows, draft, ids, controls, tail):
     """Pair by budget and price, never by elapsed time or output IDs alone."""
     assert len(draft) + 1 == len(ids) and ids[-1] == 2
     assert 2 not in draft[:-1] + ids[:-1]
     rows = iter(rows)
+    boundary = {}
     for adaptive in (False, True):
         pairs = changed = saved = rewinds = writes = 0
         accepted_eos = corrected_eos = 0
-        for budget in [*range(1, len(ids) + 2), 1024]:
+        for budget in [*range(len(ids) if tail else 1, len(ids) + 2), 1024]:
             for depth, trial in enumerate((50, 94, 95, 100)):
                 paths = []
                 for early in (False, True):
                     for stream in (False, True):
                         row = dict(f.split('=', 1) for f in next(rows).split())
                         assert row['reject_first'] == str(int(early))
+                        cap = None if adaptive else depth
                         path = check_recorded(row, draft, ids, budget, trial, stream,
-                                              cap=None if adaptive else depth, reject_first=early)
+                                              cap=cap, reject_first=early)
+                        if budget >= len(ids):
+                            boundary[budget, trial, stream, cap, early] = row, path
                         if stream:
                             assert path == paths[-1]
                         paths.append(path)
@@ -246,18 +250,74 @@ def paired(rows, draft, ids, controls):
               'skipped', saved, 'avoided rewinds', rewinds,
               'accepted EOS', accepted_eos, 'corrected EOS', corrected_eos)
     assert next(rows, None) is None
+    return boundary
 
 
-def run_paired(exe, draft, ids, controls=None):
+def run_paired(exe, draft, ids, controls=None, *, tail=False):
     # Stream one trace at a time. The full panel includes discarded writes
     # and phase counts for both paths, with and without synchronous flushes.
-    with subprocess.Popen([exe, '--replay-paired'], stdin=subprocess.PIPE,
+    mode = '--replay-tail' if tail else '--replay-paired'
+    with subprocess.Popen([exe, mode], stdin=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True,
                           env=dict(os.environ, KESTREL_CPU_TRACE='1')) as proc:
         print(len(ids), *draft, *ids, file=proc.stdin)
         proc.stdin.close()
-        paired(proc.stderr, draft, ids, controls)
+        boundary = paired(proc.stderr, draft, ids, controls, tail)
         assert proc.wait() == 0
+    return boundary
+
+
+def check_tail(exe, draft, ids, baseline):
+    """Replace only the final proposal. Never change the target or its continuation."""
+    altered = draft[:-1] + [3]
+    corrected = run_paired(exe, altered, ids, tail=True)
+    assert baseline.keys() == corrected.keys() and len(corrected) == 96
+    changes = repeated = discarded = rejected = 0
+    for key, (row, path) in corrected.items():
+        budget, trial, stream, cap, early = key
+        old, original = baseline[key]
+        assert original[:-1] == path[:-1]
+        assert old.get('commits') == row.get('commits')
+        for field in ('depths', 'decode_ns', 'restores', 'calls', 'proposed'):
+            assert old[field] == row[field]
+        assert all(old[k] == row[k] for k in old if k.endswith('_count'))
+        before, after = (r['physical'].rstrip(',').split(',') for r in (old, row))
+        assert len(before) == len(after) and before[-1] == after[-1] == '371:2'
+        diff = [(a, b) for a, b in zip(before, after) if a != b]
+        if not diff:
+            assert original == path
+            continue
+        assert budget > len(ids)
+        # Fixed depth three can visit the same row in a discarded suffix
+        # and again in the last trial. The continuation is unchanged.
+        twice = cap == 3 and not early
+        assert diff == [('371:2', '371:3')] * (2 if twice else 1)
+        repeated += twice
+        faults = [old]
+        if original == path:
+            assert cap is None and trial == 50 and not early
+            discarded += 1
+        else:
+            changes += 1
+            assert original[-1][2:5] == (2, 2, 2) and path[-1][2:5] == (2, 1, 2)
+            assert original[-1][-1] == path[-1][-1] == 3 * trial
+            assert after[-3] == '370:restore'
+            after[-3], after[-2] = after[-2], after[-3]
+            faults.extend([dict(row, physical=','.join(after) + ','),
+                           dict(row, physical=old['physical']),
+                           dict(row, physical=row['physical'] + '371:2,'),
+                           dict(row, correction_count=str(int(row['correction_count']) + 1)),
+                           dict(row, accepted=old['accepted'], keeps=old['keeps'])])
+        for bad in faults:
+            try:
+                check_recorded(bad, altered, ids, budget, trial, stream, cap=cap, reject_first=early)
+            except AssertionError:
+                rejected += 1
+            else:
+                raise AssertionError(('missed EOS trace mismatch', key))
+    assert (changes, repeated, discarded, rejected) == (24, 4, 4, 148)
+    print('PASS tail pairs', len(corrected), 'corrected', changes, 'repeated', repeated,
+          'discarded only', discarded, 'faults', rejected)
 
 
 def offline(exe):
@@ -324,7 +384,8 @@ if __name__ == '__main__':
             run.check_returncode()
         recorded((dict(f.split('=', 1) for f in line.split())
                   for line in run.stderr.decode().splitlines()), values[:371], values[371:])
-        run_paired(sys.argv[1], values[:371], values[371:])
+        boundary = run_paired(sys.argv[1], values[:371], values[371:])
+        check_tail(sys.argv[1], values[:371], values[371:], boundary)
     else:
         assert len(sys.argv) == 2
         offline(sys.argv[1])

@@ -706,7 +706,8 @@ void check_reset_probe(const kestrel::CpuController& previous, int previous_ns) 
 // Replay the recorded one-step proposals at their original offsets. After
 // a mismatch the discarded branch has no reference logits. Poison it until
 // restore, and validate the cache separately from the printed answer.
-void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive, bool paired = false) {
+void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive,
+                         bool paired = false, bool tail = false) {
     using namespace std::chrono_literals;
     check(ids.size() == draft.size() + 1 && ids.back() == 2, "missing terminal EOS");
     const bool trace = paired || (adaptive && std::getenv("KESTREL_CPU_TRACE"));
@@ -715,7 +716,7 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive, bool p
         std::streambuf *out, *err;
         ~Redirect() { std::cout.rdbuf(out); std::cerr.rdbuf(err); }
     } redirect{std::cout.rdbuf(output.rdbuf()), std::cerr.rdbuf(log.rdbuf())};
-    for (std::size_t limit = 1; limit <= ids.size() + 2; ++limit) {
+    for (std::size_t limit = tail ? ids.size() : 1; limit <= ids.size() + 2; ++limit) {
         const auto budget = limit == ids.size() + 2 ? 1024 : limit;
         const auto n = std::min(budget, ids.size());
         std::ostringstream expected;
@@ -1399,7 +1400,8 @@ int main(int argc, char** argv) try {
         recursive_paths(argv[1], reject_first_miss);
         return 0;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "--replay-paired") {
+    if (argc == 2 && (std::string_view(argv[1]) == "--replay-paired" ||
+                      std::string_view(argv[1]) == "--replay-tail")) {
         // Also accept short synthetic EOS controls. The driver pins the
         // recorded long panel independently before supplying it here.
         std::size_t size = 0;
@@ -1411,8 +1413,9 @@ int main(int argc, char** argv) try {
         check(bool(std::cin), "incomplete panel");
         std::cin >> std::ws;
         check(std::cin.eof(), "extra panel data");
+        const bool tail = std::string_view(argv[1]) == "--replay-tail";
         for (bool adaptive : {false, true})
-            recorded_boundaries(draft, target, adaptive, true);
+            recorded_boundaries(draft, target, adaptive, true, tail);
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--replay" ||
