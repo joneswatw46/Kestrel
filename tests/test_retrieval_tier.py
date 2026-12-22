@@ -37,6 +37,26 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(retry.stderr, b"")
             self.assertEqual(retry.stdout, b"PASS retrieval inputs and answers count=8190 cases=6\n")
 
+    def test_cli_bad_exit_keeps_first_difference(self):
+        import subprocess
+        import sys
+
+        cli = Path(__file__).with_name("retrieval_tier.py").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = Path(tmp) / "prompt"
+            prompt.write_bytes(retrieval_prompt(8190, 2, 1)[0])
+            for slot, expected in (("3", b"unexpected or repeated record (3, 1)"),
+                                   ("0", b"record (0, 1): prompt digest mismatch"),
+                                   ("2", b"record (2, 1): resident exit 'unknown'")):
+                with self.subTest(slot=slot):
+                    result = subprocess.run(
+                        [sys.executable, "-B", cli, "8190", "--capture", slot, "1",
+                         "unknown", prompt, "missing.out", "missing.err"],
+                        cwd=tmp, capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(expected, result.stderr)
+
     def test_same_tier_weight_bytes(self):
         count = 8190
         with tempfile.TemporaryDirectory() as d:
