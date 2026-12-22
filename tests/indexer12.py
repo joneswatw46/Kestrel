@@ -1102,6 +1102,29 @@ def test_device_files(root):
     print('PASS synthetic device_files formats=2 rows=2050 valid=8 bad_ranks=8 swapped_pairs=8')
 
 
+def test_long_device_order():
+    # Known absolute winners span three distant pages. Position 65535
+    # stays unselected so losing the high bits yields a legal, unique ID.
+    for n in (8192, 32768, 131072, 262144):
+        mid = n // 2
+        scores = np.zeros(n, dtype='<f4')
+        scores[:2045] = 1
+        scores[[mid, mid + 1, n - 1]] = [2, 2, 3]
+        order = np.array([n - 1, mid, mid + 1, *range(2045)], dtype='<u4')
+        reference = scores.astype(np.float64)
+        raw = scores.tobytes()
+        check_device_scores(raw, order.tobytes(), reference)
+        for rank, replacement in ((0, (n - 1) & 0xffff if n > 65536 else n - 17),
+                                  (1, mid + 1), (2047, n - 2)):
+            wrong = order.copy()
+            if rank == 1:
+                wrong[2] = mid
+            wrong[rank] = replacement
+            with np.testing.assert_raises_regex(ValueError, f'order mismatch rank={rank} '):
+                check_device_scores(raw, wrong.tobytes(), reference)
+    print('PASS synthetic long_device_order prefixes=4 rejected=12')
+
+
 def test_rank_aliases(root):
     # One zero key produces identical bytes for the pow2 scale, score
     # and sole position. Check file identity without rejecting equal data.
@@ -1745,6 +1768,7 @@ if __name__ == '__main__':
             test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
             test_device_files(Path(tmp))
+            test_long_device_order()
             test_rank_aliases(Path(tmp))
             test_permuted_heads(Path(tmp))
             test_mixed_device_files(Path(tmp))
