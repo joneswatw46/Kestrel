@@ -119,27 +119,31 @@ void committed_table_boundary() {
     check(state.attempts == 1 && state.uploaded == 129 * sizeof(std::uint32_t));
 }
 
-void retry_smaller_table() {
+void retry_resized_table(std::size_t original, std::size_t replacement,
+                         std::size_t interrupted_bytes, std::size_t pages) {
     using namespace kestrel;
-    constexpr std::size_t large = 2049, small = 1024;
-    State state{paged_budget(pending, large, 0).required()};
+    State state{paged_budget(pending, original, 0).required()};
     const auto previous = state.free;
     state.fault = Fault::partial_upload;
-    rejects<std::runtime_error>([&] { Storage pool(large, pending, Host{state}); });
-    check(!state.live && state.free == previous && state.uploaded == 258);
-    // Shrink across two table blocks after losing the original allocation.
-    // Even the last partial entry must be replaced by the new identity map.
+    rejects<std::runtime_error>([&] { Storage pool(original, pending, Host{state}); });
+    check(!state.live && state.free == previous && state.uploaded == interrupted_bytes);
+    // Cross two table blocks in either direction. Even the last partial
+    // entry must be replaced by the new identity map.
     state.fault = Fault::none;
-    state.free = paged_budget(pending, small, 0).required();
+    const auto needed = paged_budget(pending, replacement, 0).required();
+    state.free = needed - 1;
+    rejects<std::runtime_error>([&] { Storage retry(replacement, pending, Host{state}); });
+    check(state.attempts == 1 && state.free == needed - 1 && !state.live);
+    state.free = needed;
     {
-        Storage retry(small, pending, Host{state});
-        check(state.free == pending.required() && state.uploaded == 258 + 256);
-        check(retry.table().size() == 64 && retry.pages().size() == 64 * kPageBytes);
+        Storage retry(replacement, pending, Host{state});
+        check(state.free == pending.required() && state.uploaded == interrupted_bytes + 4 * pages);
+        check(retry.table().size() == pages && retry.pages().size() == pages * kPageBytes);
         for (std::size_t i = 0; i < retry.table().size(); ++i) check(retry.table()[i] == i);
-        rejects<std::out_of_range>([&] { (void)retry.page(64); });
+        rejects<std::out_of_range>([&] { (void)retry.page(pages); });
     }
     check(!state.live && state.releases == 2 && state.attempts == 2);
-    check(state.free == paged_budget(pending, small, 0).required());
+    check(state.free == needed);
 }
 
 void resident_pool() {
@@ -482,7 +486,8 @@ void exercise(std::size_t capacity, Fault fault, std::uint64_t scratch = 0) {
 } // namespace
 
 int main() {
-    retry_smaller_table();
+    retry_resized_table(2049, 1024, 258, 64);
+    retry_resized_table(1024, 2049, 128, 129);
     committed_table_boundary();
     resident_pool();
     sibling_pools();
