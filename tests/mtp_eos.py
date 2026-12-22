@@ -240,6 +240,27 @@ def score_test():
             assert first[:2] == (row, token), (order, first)
             np.testing.assert_equal((first[3], first[5]), (actual[row, col], ref[row, col]))
         actual[row, col] = ref[row, col] = 0
+    # Keep all three blocks exactly on the inclusive tolerance edge,
+    # except for one extra ULP at each of three competing locations.
+    # Repair in history/token order, independent of block traversal.
+    for sign in (-1, 1):
+        ref.fill(624.)
+        edge = np.float32(624 + sign * .125)
+        outside = np.nextafter(edge, np.float32(sign * np.inf))
+        actual.fill(edge)
+        locations = ((14, 3), (14, 4), (389, 8))
+        for row, col in locations:
+            actual[row, col] = outside
+        for location in (*locations, None):
+            expected = None if location is None else (
+                location[0], 4092 + location[1], 'float32', float(outside), 'float64', 624.)
+            for blocks in permutations(((0, 4), (4, 8), (8, 9))):
+                first = None
+                for lo, hi in blocks:
+                    first = first_score_error(first, actual[:, lo:hi], ref[:, lo:hi], 4092 + lo)
+                assert first == expected, (blocks, first)
+            if location is not None:
+                actual[location] = edge
     # Adjacent vocabulary blocks tie after conversion to the native dtype.
     # The lower ID wins, even when the next token differs by just one ULP.
     scores = np.zeros((3, 8192), dtype='<f4')
