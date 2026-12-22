@@ -10,6 +10,24 @@ template<class E> void rejects(auto call) {
     throw std::logic_error("expected rejection");
 }
 
+void check_budget_error_priority(std::string_view pattern) {
+    constexpr uint64_t weights = 63283852200ULL;
+    constexpr uint64_t reserve = 268435456ULL;
+    const auto single_total =
+        bench::service_budget(pattern, weights, 33, 1ULL, 0ULL, reserve).device.required();
+    const uint64_t slots = (1ULL << 31) / 48ULL;
+    const uint64_t expected =
+        weights + reserve + slots * (single_total - weights - reserve);
+    check(bench::service_budget(pattern, weights, 33, slots, 0ULL, reserve).device.required() == expected);
+    rejects<std::out_of_range>([&] {
+        bench::service_budget(pattern, weights, 33, slots + 1ULL, 0ULL, reserve);
+    });
+    rejects<std::overflow_error>([&] {
+        bench::service_budget(pattern, weights, 33, slots + 1ULL, UINT64_MAX, reserve);
+    });
+    check(bench::service_budget(pattern, weights, 33, slots, 0ULL, reserve).device.required() == expected);
+}
+
 void check_projected_service(std::string_view pattern) {
     constexpr uint64_t slots = 6;
     const uint64_t weights = 63283852200ULL;
@@ -55,6 +73,7 @@ int main() {
     for (int i = 0; i < 32; ++i) pattern += i < 28 ? "ME" : "M-";
     pattern += "********";
     check_projected_service(pattern);
+    check_budget_error_priority(pattern);
     constexpr std::uint64_t weights = 63283852200ULL, reserve = 256ULL << 20;
     const auto project = [&](std::size_t context, std::uint64_t n, std::uint64_t extra = 0) {
         return bench::service_budget(pattern, weights, context, n, extra, reserve);
