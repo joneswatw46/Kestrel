@@ -375,6 +375,8 @@ def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, canc
 
 
 def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
+    from mtp_eos import check_live_reset_scores
+
     seq, ids, trace = clean
     runs = [(clean, 'A')]
     references = []
@@ -406,7 +408,7 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
                 assert not len(diff), ('batch row', i, 'first differing float', int(diff[0]))
         check_reset_pair(process, ids, index, 3, keep, live_scores is not None)
         if live_scores is not None:
-            assert Path(env['KESTREL_DRAFT_TRACE']).read_bytes() == live_scores[j].tobytes() * 2
+            check_live_reset_scores(Path(env['KESTREL_DRAFT_TRACE']).read_bytes(), live_scores[j], 3)
             print('PASS live draft', p, 'bitwise scores', live_scores[j].size,
                   'reset=bitwise', digest(live_scores[j]), flush=True)
         size = len(seq) + (3 if keep < 3 else 0)
@@ -432,9 +434,12 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
                 # Shorten the same branch, retaining exactly the same prefix.
                 short = tmp / f'short-{p}'
                 cmd = [*command, f'at={index}', '2', 'live', *parts, 'reset', *parts]
-                retry = capture_policy(cmd, dict(os.environ, KESTREL_STEP_TRACE=str(short)))
+                short_scores = tmp / f'short-draft-{p}'
+                retry = capture_policy(cmd, dict(os.environ, KESTREL_STEP_TRACE=str(short),
+                                                 KESTREL_DRAFT_TRACE=str(short_scores)))
                 hits = min(keep, 2)
                 check_reset_pair(retry, ids, index, 2, hits, True)
+                check_live_reset_scores(short_scores.read_bytes(), live_scores[j, :2], 2)
                 expected = trace if hits == 2 else np.vstack([branch[:start+2], trace[start:]])
                 actual = np.memmap(short, '<u4', 'r').reshape(2, *expected.shape)
                 for request in actual:

@@ -163,11 +163,30 @@ def check_finite_scores(scores, name, start=0):
             raise AssertionError(('nonfinite draft output', name, i, int(finite.argmin())))
 
 
-def check_live_retry_scores(src, scores, depth, writes):
+def check_live_reference(scores, depth):
     """A matching byte count alone cannot validate a shortened reference."""
     if scores.shape != (depth, 262144) or scores.dtype != '<f4' or not 1 <= depth <= 3:
         raise AssertionError(('retry reference layout', scores.shape, scores.dtype, depth))
     check_finite_scores(scores, 'retry reference')
+
+
+def check_live_reset_scores(payload, scores, depth):
+    """A shorter live window must reproduce every score before and after reset."""
+    check_live_reference(scores, depth)
+    if len(payload) != 2 * scores.nbytes:
+        raise AssertionError(('live reset score bytes', len(payload), 2 * scores.nbytes))
+    rows = np.frombuffer(payload, '<u4').reshape(2, *scores.shape)
+    for request, window in enumerate(rows):
+        for step, (actual, ref) in enumerate(zip(window, scores.view('<u4'))):
+            mismatch = actual != ref
+            if mismatch.any():
+                col = int(mismatch.argmax())
+                raise AssertionError(('live reset score', request, step, col,
+                                      hex(int(actual[col])), hex(int(ref[col]))))
+
+
+def check_live_retry_scores(src, scores, depth, writes):
+    check_live_reference(scores, depth)
     check_retry_scores(src, [row.tobytes() for row in scores], writes)
 
 
@@ -295,6 +314,30 @@ def score_test():
         assert error.args[0] == ('nonfinite draft output', 'retry reference', 0, 4096)
     else:
         raise AssertionError('matching NaN retry accepted')
+    # A nonwinning score can change sign on either short trial without
+    # affecting the accepted IDs or any of the target's hidden rows.
+    window = np.zeros((3, 262144), dtype='<f4')
+    window[:, 1] = [1., 2., 3.]
+    for depth in (2, 3):
+        pair = np.stack([window[:depth]] * 2)
+        check_live_reset_scores(pair.tobytes(), window[:depth], depth)
+        for request in range(2):
+            for step in range(depth):
+                pair[request, step, -1] = -0.
+                try:
+                    check_live_reset_scores(pair.tobytes(), window[:depth], depth)
+                except AssertionError as error:
+                    assert error.args[0] == ('live reset score', request, step, 262143, '0x80000000', '0x0')
+                else:
+                    raise AssertionError('changed live reset score accepted')
+                pair[request, step, -1] = 0.
+        for size in (pair.nbytes - 1, pair.nbytes + 1):
+            try:
+                check_live_reset_scores(bytes(size), window[:depth], depth)
+            except AssertionError as error:
+                assert error.args[0] == ('live reset score bytes', size, pair.nbytes)
+            else:
+                raise AssertionError('wrong live reset length accepted')
     # Corrupt a retry after a clean discard. Include damage on either
     # side of a vocabulary tile and a short final float on reset.
     scores = bytes(4 * 262144)
