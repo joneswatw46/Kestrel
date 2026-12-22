@@ -39,6 +39,46 @@ void launch_prompt() {
     check(worker.slot.ready() && replies.peek() == std::char_traits<char>::eof());
 }
 
+void failed_launch(bool short_write, bool exceptions) {
+    using namespace kestrel;
+    struct Broken : std::stringbuf {
+        bool partial = false;
+        std::streamsize xsputn(const char* s, std::streamsize n) override {
+            return std::stringbuf::xsputn(s, partial && n ? n - 1 : n);
+        }
+        int sync() override { return -1; }
+    } pipe;
+    pipe.partial = short_write;
+    std::ostream commands(&pipe);
+    if (exceptions) commands.exceptions(std::ios::badbit | std::ios::failbit);
+    std::istringstream replies("11\ndone\n");
+    ResidentChatStep worker(replies, commands);
+    const ChatEndpoint endpoint{"Nano", 32, 1, 1024};
+    std::string output;
+    unsigned opened = 0;
+    auto run = [&] {
+        endpoint.serve("POST", "/v1/chat/completions",
+            R"({"model":"Nano","messages":[{"role":"user","content":"code"}],"stream":true})",
+            "id", 1, worker, [](const auto&) { return std::vector<int>{1, 3, 4}; },
+            [&](std::string_view) {
+                ++opened;
+                return [&](std::string_view s) { output += s; return s.size(); };
+            },
+            [&](const auto& ids, auto count, ChatDelivery&) {
+                return worker.generate_prompt(ids, count, [](unsigned) { return false; });
+            });
+    };
+    bool failed = false;
+    try { run(); } catch (const std::runtime_error&) { failed = true; }
+    check(failed && !worker.slot.ready() && !worker.slot.active());
+    check(pipe.str() == (short_write ? "1 1 3 4" : "1 1 3 4\n"));
+    check(output.find("[DONE]") == output.npos && replies.tellg() == 0);
+    commands.clear();
+    try { run(); throw std::runtime_error("reused failed launcher"); }
+    catch (const std::logic_error&) {}
+    check(opened == 1 && replies.tellg() == 0);
+}
+
 void fixed_worker_limits() {
     using namespace kestrel;
     // Refuse to produce a reply before its command arrives. A premature
@@ -154,6 +194,9 @@ void resident_replay(std::string replies, unsigned disconnect, bool confirmed,
 int main() {
     using namespace kestrel;
     launch_prompt();
+    for (bool partial : {false, true})
+        for (bool exceptions : {false, true})
+            failed_launch(partial, exceptions);
     fixed_worker_limits();
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");
