@@ -48,6 +48,9 @@ public:
         require_idle();
         if (key_.generation == std::numeric_limits<std::uint64_t>::max())
             throw std::overflow_error("KV generation exhausted");
+        // The last reference can run a backend deleter synchronously.
+        // Do not allow it to start another request during the handoff.
+        WriteGuard guard(writing_);
         key_.identity = identity;
         ++key_.generation;
         size_ = 0;
@@ -165,6 +168,12 @@ public:
     }
 
 private:
+    struct WriteGuard {
+        bool& flag;
+        explicit WriteGuard(bool& writing) : flag(writing) { flag = true; }
+        ~WriteGuard() { flag = false; }
+    };
+
     template<class Write, class Finish>
     bool append_chunk(Key key, PrefillChunk chunk, Write& write, Finish&& finish) {
         check(key);
@@ -172,11 +181,7 @@ private:
         const auto [first, count] = chunk;
         if (first != size_ || !count || count > capacity_ - size_)
             throw std::out_of_range("invalid KV append range");
-        writing_ = true;
-        struct Guard {
-            bool& flag;
-            ~Guard() { flag = false; }
-        } guard{writing_};
+        WriteGuard guard(writing_);
 
         const auto end = first + count;
         for (auto token = first; token < end; ++token)
@@ -191,7 +196,7 @@ private:
     void check(Key key) const {
         if (!key_.generation || key != key_)
             throw std::invalid_argument("stale KV key");
-        if (writing_) throw std::logic_error("KV append in progress");
+        if (writing_) throw std::logic_error("KV write in progress");
     }
     void require_idle() const {
         if (writing_ || readers_ || complete_) throw std::logic_error("KV slot busy");

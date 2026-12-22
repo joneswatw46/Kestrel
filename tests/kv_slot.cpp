@@ -100,6 +100,32 @@ void check_interrupted_layer() {
     check(pinned.expired() && slot.read(next).delta() == 0);
 }
 
+void check_pool_replacement() {
+    struct Pool { std::size_t capacity() const { return 1; } };
+    constexpr KvIdentity model{7, 4, 1, 1};
+    KvSlot slot(1);
+    unsigned releases = 0, refused = 0;
+    auto release = [&](Pool* pool) {
+        delete pool;
+        ++releases;
+        // Returning a pool to the backend can run scheduler callbacks.
+        // A nested request must not replace the incoming generation.
+        try { (void)slot.reset({8, 5, 1, 1}); }
+        catch (const std::logic_error&) { ++refused; }
+    };
+    const auto old = slot.reset(model, std::shared_ptr<Pool>(new Pool, release));
+    auto write = [](auto, auto, auto) { return true; };
+    check(slot.append(old, 0, 1, 19, write));
+    const auto pool = std::make_shared<Pool>();
+    const auto next = slot.reset(model, pool);
+    check(releases == 1 && refused == 1);
+    check(next.generation == old.generation + 1 && next.identity == model);
+    reject<std::invalid_argument>([&] { (void)slot.read(old); });
+    check(slot.read(next, pool.get()).size() == 0 && slot.read(next).delta() == 0);
+    check(slot.append(next, 0, 1, 20, write));
+    check(slot.read(next, pool.get()).delta() == 20);
+}
+
 void check_stream_read() {
     constexpr KvIdentity model{7, 4, 1, 1};
     KvSlot slot(33);
@@ -233,6 +259,7 @@ int main() {
     check_slot_replacement();
     check_cross_slot_completion();
     check_interrupted_layer();
+    check_pool_replacement();
     check_stream_read();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
