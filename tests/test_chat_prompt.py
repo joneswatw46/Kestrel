@@ -877,6 +877,25 @@ def replay():
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
     print('PASS reject malformed second tool arguments (10), preserve interleaving, truncation and retry (3)')
+    # Escaped UTF-16 surrogates can also appear in the function name or
+    # the outer string holding an argument fragment, despite ASCII framing.
+    for token, body, prompt, good in (
+            ('nonstream:', b'{"stream":false}', '1 0\n', whole_calls('{"x":"台北"}')),
+            ('stream:', b'{"stream":true}', '2 0\n',
+             prefix + argument_frame(1, '{"x":"台北"}').replace(
+                 '"arguments":', '"name": "b", "arguments":') + argument_frame(0, '}') + end + done)):
+        invalid = [good.replace('"name": "b"', '"name": ' + name)
+                   for name in ('""', 'true', r'"b\ud800"')]
+        invalid.append(good.replace(r'\u53f0', r'\udc00'))
+        for bad in invalid:
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        result, data = launch(False, prompt, token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject invalid tool names and undecodable argument text (8), preserve Unicode retries (2)')
     # The outer reply can be entirely ASCII while the ID itself is
     # impossible to encode for the next tool result.
     for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
