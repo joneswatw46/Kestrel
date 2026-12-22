@@ -1552,6 +1552,25 @@ def test_wide_key_cutoff():
         check_device_scores(values[fmt].astype('<f4').tobytes(), expected.tobytes(), values[fmt])
     print('PASS synthetic reserved_256k low16_aliases=4 different_survivors=2')
 
+    # Swap just the two page-format losers. Both top-k lists remain
+    # unchanged and the two pow2 scores/scales are indistinguishable.
+    a, b = positions[:2]
+    for fmt in range(2):
+        stale = values[fmt].astype('<f4')
+        steps = scales[fmt].copy()
+        stale[[a, b]] = stale[[b, a]]
+        steps[[a, b]] = steps[[b, a]]
+        ranked = order[fmt].astype('<u4').tobytes()
+        if fmt == 0:
+            check_device_scores(stale.tobytes(), ranked, values[fmt])
+            check_key_scales(steps.tobytes(), scales[fmt])
+        else:
+            with np.testing.assert_raises_regex(ValueError, f'device score mismatch position={a} '):
+                check_device_scores(stale.tobytes(), ranked, values[fmt])
+            with np.testing.assert_raises_regex(ValueError, f'key scale mismatch position={a} '):
+                check_key_scales(steps.tobytes(), scales[fmt])
+    print('PASS synthetic wrapped_loser_swap unchanged_order=2 page_rejections=2')
+
 
 def test_long_device_order():
     # The resident path reserves one logical token for the last prediction.
