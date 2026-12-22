@@ -451,6 +451,47 @@ def check_choice_framing():
             raise AssertionError(f'{token_prefix} valid retry: code={result.returncode}, stdout={result.stdout!r}, expected={reply.encode()!r}, data={data!r}, stderr={result.stderr!r}')
 
 
+def check_late_usage_role():
+    from chat_resident import valid_stream
+
+    request = {"messages": []}
+    role = {"choices": [{"index": 0, "delta": {"role": "assistant"}}]}
+    text = {"choices": [{"index": 0, "delta": {"content": "héllo ☃"}}]}
+    stop = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    usage = {
+        "object": "chat.completion.chunk",
+        "choices": [],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+    shorthand_usage = {
+        "choices": [],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+    def stream_bytes(frames):
+        return b"".join(
+            [b"data: " + json.dumps(frame, ensure_ascii=False).encode("utf-8") + b"\r\n\r\n"
+             for frame in frames]
+            + [b"data: [DONE]\r\n\r\n"]
+        )
+
+    missing_role_stream = stream_bytes([text, stop, usage])
+    late_role_stream = stream_bytes([text, role, stop, usage])
+    valid_stream_bytes = stream_bytes([role, text, stop, usage])
+    shorthand_stream = stream_bytes([text, stop, shorthand_usage])
+
+    if valid_stream(missing_role_stream, True, request=request):
+        raise AssertionError("late completion declaration accepted missing initial role")
+    if valid_stream(late_role_stream, True, request=request):
+        raise AssertionError("late completion declaration accepted role after text")
+    if not valid_stream(valid_stream_bytes, True, request=request):
+        raise AssertionError("valid retry with initial assistant role was rejected")
+    if not valid_stream(missing_role_stream, True):
+        raise AssertionError("standalone replay rejected missing role without request")
+    if not valid_stream(shorthand_stream, True, request=request):
+        raise AssertionError("shorthand without completion object rejected missing role")
+
+
 def replay():
     from io import BytesIO
     from resident_frames import invalid_image_frames
@@ -1213,6 +1254,7 @@ def replay():
             raise AssertionError((valid, result, data))
     print('PASS reject lone surrogates in tool IDs (4), preserve NUL and surrogate pair (2)')
     check_choice_framing()
+    check_late_usage_role()
     check_misplaced_choice_payload()
     # A leading keepalive or metadata field must not disable SSE validation
     # when the request omitted stream.
