@@ -70,13 +70,17 @@ def codec(http):
             print('codec EOF after next', file=sys.stderr)
         return
     case = os.environ['TOKEN'].removeprefix('tail:')
-    if case in ('full', 'one-extra'):
+    if case in ('full', 'one-extra', 'one-short'):
         if token != b'0\n':
             raise ValueError('missing first ID')
-        for step in range(1, 2047):
+        for step in range(1, 2046 if case == 'one-short' else 2047):
             print('next', flush=True)
             if sys.stdin.buffer.readline() != f'{step}\n'.encode():
                 raise ValueError('wrong step')
+        if case == 'one-short':
+            # One next is still owed, even though 2,046 IDs were received.
+            os.write(1, b'response\ninvalid')
+            return
         if case == 'one-extra':
             os.write(1, b'next\nresponse\ninvalid')
             return
@@ -142,8 +146,9 @@ def worker():
             raise ValueError('unexpected forwarded command')
         print('worker failed after EOF', file=sys.stderr)
         raise SystemExit(7)
-    if token in ('full', 'one-extra'):
-        for step in range(int(fields[0])):
+    if token in ('full', 'one-extra', 'one-short'):
+        count = int(fields[0])
+        for step in range(count - 1 if token == 'one-short' else count):
             if step and sys.stdin.buffer.readline() != b'next\n':
                 raise ValueError('expected next')
             print(step, flush=True)
@@ -300,13 +305,13 @@ def replay():
     print('PASS CLI/HTTP 2046 next actions and done after 2047 distinct IDs (2)')
     for count, case, allowed in [(2, 'early-clean', b''), (3, 'after-cancel', b'cancel\n'),
                                  (3, 'double-cancel', b'cancel\n'), (1, 'after-final', b''),
-                                 (2047, 'one-extra', b'')]:
+                                 (2047, 'one-extra', b''), (2047, 'one-short', b'')]:
         result, data = launch(False, f'{count} 0\n', case)
         if (result.returncode != 1 or result.stdout or data or
                 b'worker received ' + repr(allowed).encode() not in result.stderr or
                 not result.stderr.rstrip().endswith(b'ValueError: incomplete resident exchange')):
             raise AssertionError((case, result, data))
-    print('PASS CLI clean exit cannot validate early response or actions after cancel or final ID (5)')
+    print('PASS CLI clean exit cannot validate early response or actions after cancel or final ID (6)')
     for http in (False, True):
         result, data = launch(http, '2 0\n', 'bad-action-exit')
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
