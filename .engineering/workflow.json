@@ -538,8 +538,8 @@
         "message": "最新 Evidence 為 unknown"
       }
     ],
-    "checked_at": "2026-12-22T09:41:38+00:00",
-    "checked_revision": 2023,
+    "checked_at": "2026-12-22T09:47:18+00:00",
+    "checked_revision": 2028,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3377,6 +3377,16 @@
       "summary": "單次回讀和重用通過。仍需端到端冷暖首答與失效回退，不據此採用配方。",
       "title": "Nano 七檔預載全量回讀與重用校驗",
       "updated_revision": 2023
+    },
+    {
+      "artifact": "tests/kv_gpu.cu",
+      "created_revision": 2024,
+      "id": "EVD-263",
+      "method": "ac4eed6 修正 617c4f2 的短容量測試跳過頁表檢查。抽取同一 verify_table 以 Host 代替裝置傳輸，9 種容量、18 個表項錯誤及 18 次復原通過。另以 F 生成的合成四頭資料比對反向映射、逐頁解碼、序列化排序網路和 FP64 參考 18/18。",
+      "status": "unknown",
+      "summary": "候選 ac4eed6 取代 #3523 未跑部分。短例頁表與寫入仍須 T-48 驗證，保留裝置得分、排名與長文實填門檻。",
+      "title": "短序列重播前後的裝置頁表驗證",
+      "updated_revision": 2027
     }
   ],
   "findings": [],
@@ -23494,6 +23504,56 @@
       "operation": "evidence.status",
       "revision": 2023,
       "summary": "EVD-262：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T09:47:15+00:00",
+      "changed_ids": [
+        "EVD-263"
+      ],
+      "operation": "evidence.add",
+      "revision": 2024,
+      "summary": "新增 EVD-263 短序列重播前後的裝置頁表驗證"
+    },
+    {
+      "at": "2026-12-22T09:47:15+00:00",
+      "changed_ids": [
+        "EVD-263",
+        "LINK-729",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2025,
+      "summary": "新增 produced_by：TASK-027 → EVD-263"
+    },
+    {
+      "at": "2026-12-22T09:47:16+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-263",
+        "LINK-730"
+      ],
+      "operation": "link.add",
+      "revision": 2026,
+      "summary": "新增 validates：AC-035 → EVD-263"
+    },
+    {
+      "at": "2026-12-22T09:47:16+00:00",
+      "changed_ids": [
+        "EVD-263"
+      ],
+      "operation": "evidence.status",
+      "revision": 2027,
+      "summary": "EVD-263：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T09:47:17+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2028,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -30048,6 +30108,24 @@
       "to": "EVD-262",
       "type": "validates",
       "updated_revision": 2022
+    },
+    {
+      "created_revision": 2025,
+      "from": "TASK-027",
+      "id": "LINK-729",
+      "label": "",
+      "to": "EVD-263",
+      "type": "produced_by",
+      "updated_revision": 2025
+    },
+    {
+      "created_revision": 2026,
+      "from": "AC-035",
+      "id": "LINK-730",
+      "label": "",
+      "to": "EVD-263",
+      "type": "validates",
+      "updated_revision": 2026
     }
   ],
   "phase": "implementation_validation",
@@ -30371,7 +30449,7 @@
       "updated_revision": 1963
     }
   ],
-  "revision": 2023,
+  "revision": 2028,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -30395,9 +30473,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "主機局部通過。#3523 交 T-48 核實兩種裝置寫頁與讀回，仍待實機得分、選列、長文實填與回收。",
-        "updated_at": "2026-12-22T09:41:29+00:00",
-        "updated_revision": 2008
+        "summary": "候選 ac4eed6 取代 #3523 未跑部分。短例頁表與寫入仍須 T-48 驗證，保留裝置得分、排名與長文實填門檻。",
+        "updated_at": "2026-12-22T09:47:17+00:00",
+        "updated_revision": 2028
       },
       {
         "actor": "T-47",
@@ -31093,6 +31171,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T09:41:38+00:00",
+  "updated_at": "2026-12-22T09:47:17+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
