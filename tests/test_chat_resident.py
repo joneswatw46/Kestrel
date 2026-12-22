@@ -101,14 +101,15 @@ def worker():
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
-            'split-name', 'wrong-name', 'bad-json', 'second-byte-retry', 'followup-hidden-call'):
+            'split-name', 'wrong-name', 'bad-json', 'second-byte-retry',
+            'followup-hidden-call', 'followup-hidden-reset', 'followup-hidden-reset-exit'):
         followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect', 'split-reset')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
         tokens = TOOL_HISTORY[76:95]
-        if case == 'followup-hidden-call':
+        if case.startswith('followup-hidden-'):
             tokens = [34, 3010, 9]  # [THINK], read, [TOOL_CALLS] before [/THINK]
         elif followup:
             tokens = [1097, 2]
@@ -151,13 +152,15 @@ def worker():
         if case in ('followup-reset-exit', 'followup-exit'):
             print('done' if case == 'followup-reset-exit' else ack, flush=True)
             raise SystemExit(7)
-        if case == 'calls-reset':
+        if case in ('calls-reset', 'followup-hidden-reset', 'followup-hidden-reset-exit'):
             ack = 'done' if ack == 'cancelled' else 'cancelled'
         elif case == 'duplicate-ack':
             if ack == 'cancelled' and sys.stdin.read():
                 raise ValueError('unexpected action after cancel')
             print(ack, flush=True)
         print(ack, flush=True)
+        if case == 'followup-hidden-reset-exit':
+            raise SystemExit(7)
         return
     ids = '1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4'
     if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *ids.split()]:
@@ -654,7 +657,17 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     not result.stderr.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
                 raise AssertionError((stream, limit, partial, result.stderr))
             retry_followup(body, limit, stream)
+            # Preserve the illegal [TOOL_CALLS] token as the first failure
+            # even when the reset is swapped and the worker also fails.
+            for case, status in [('followup-hidden-reset', 0), ('followup-hidden-reset-exit', 7)]:
+                failed, visible = exchange(case, limit, stream, body, end_request=True)
+                reset = f'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit={status})'
+                if (failed.returncode != 1 or visible != partial or ('fixture ' + case).encode() not in failed.stderr or
+                        b'unexpected Tekken chat token; cancellation unconfirmed' not in failed.stderr or
+                        not failed.stderr.rstrip().endswith(reset.encode())):
+                    raise AssertionError((case, stream, limit, visible, failed.stderr))
     print('PASS illegal call inside hidden follow-up with confirmed reset and text-only retries (4)')
+    print('PASS hidden call error survives wrong final or early reset and worker exit (8)')
 
     # Corrupt only the returned IDs of the two same-name calls. Neither a
     # partial history nor a duplicate or foreign result may reach generation.
