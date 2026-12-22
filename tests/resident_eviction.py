@@ -1,0 +1,53 @@
+"""Offline audit of one Nano FP8 selected --resident-greedy 2 capture.
+
+Use the number of written rows (prompt length plus one feedback token).
+This checks the diagnostic transcript, not model quality or retrieval.
+"""
+import argparse
+import math
+from pathlib import Path
+import re
+
+from eviction_report import audit_tail, greedy_pair
+from resident_fp8 import LAYOUT, WORKSPACE
+
+
+def check_capture(rows, status, stdout, stderr):
+    if status != 0:
+        raise ValueError(f'resident exit {status}')
+    ids = greedy_pair(stdout)
+    suffix = audit_tail(rows)
+    if not stderr.endswith(suffix):
+        raise ValueError('invalid selected attention counters')
+    pages = (rows + 15) // 16
+    storage = pages * 83456 + ((4 * pages + 255) // 256) * 256
+    # Replace the short probe's single page and table. Add selected scratch
+    # and a separate FP32 score for every visible position beyond short mode.
+    workspace = WORKSPACE - 83712 + storage + 16448 + 2048 * 4 + 4 + rows * 4
+    layout = (f'resident_kv format=e4m3 scale=fp32 path=selected capacity={rows} '
+              f'pages={pages} bytes={storage}\n').encode() + LAYOUT
+    timing = rb'([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
+    prefix = layout + f'workspace={workspace} reserve=268435456 free_after='.encode()
+    pattern = (prefix + rb'([1-9][0-9]*) load_ms=' + timing +
+               f'\nresident_first token={ids[0]} elapsed_ms='.encode() + timing + b'\n')
+    match = re.fullmatch(pattern, stderr[:-len(suffix)])
+    if not match:
+        raise ValueError('resident layout or first token mismatch')
+    free, load, first = match.groups()
+    if int(free) < 268435456 or not 0 < float(load) <= float(first) < math.inf:
+        raise ValueError('invalid resident reserve or first token timing')
+    return ids
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('rows', type=int)
+    parser.add_argument('exit_code', type=int)
+    parser.add_argument('stdout', type=Path)
+    parser.add_argument('stderr', type=Path)
+    args = parser.parse_args()
+    try:
+        pair = check_capture(args.rows, args.exit_code, args.stdout.read_bytes(), args.stderr.read_bytes())
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc) or 'invalid greedy ID pair')
+    print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')
