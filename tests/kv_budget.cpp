@@ -280,6 +280,45 @@ int main() {
         check(audit.verified_rows == 2 * scores.size() + 1 &&
               audit.verified_scores == audit.verified_rows, "sparse history reset");
     }
+    {
+        // The first token on a new page wins on head 0. A feedback
+        // query using head 1 must recover the row that just lost.
+        bench::IndexReadback audit;
+        bench::IndexQuery query{};
+        query[0] = query[512] = 1;
+        std::vector<float> scores(kDsaTopK + 1);
+        std::vector<std::uint32_t> ids(kDsaTopK);
+        std::iota(ids.begin() + 1, ids.end(), 0u);
+        const auto high = float(448. / std::sqrt(512.));
+        for (std::size_t t = 0; t <= kDsaTopK; ++t) {
+            std::array<float, 128> key{};
+            if (t == kDsaTopK - 1) key[1] = 448.f;
+            if (t == kDsaTopK) key[0] = 448.f;
+            audit.append(7, t, key);
+        }
+        scores.back() = high;
+        ids.front() = kDsaTopK;
+        audit.check_rank(7, query, scores, ids);
+
+        audit.append(7, kDsaTopK + 1, std::array<float, 128>{});
+        query.fill(0);
+        query[129] = query[513] = 1;
+        scores.assign(kDsaTopK + 2, 0.f);
+        auto reject_stale = [&](const char* first) {
+            try { audit.check_rank(7, query, scores, ids); check(false, "accepted stale feedback"); }
+            catch (const std::runtime_error& e) {
+                check(e.what() == std::string("resident index mismatch slot=7 query=2049 ") + first,
+                      "wrong feedback first difference");
+            }
+            check(audit.verified_scores == kDsaTopK + 1, "failed feedback advanced scores");
+        };
+        reject_stale("position=2047");
+        scores[kDsaTopK - 1] = high;
+        reject_stale("rank=0");
+        ids.front() = kDsaTopK - 1;
+        audit.check_rank(7, query, scores, ids);
+        check(audit.verified_scores == 2049 + 2050, "evicted position not recovered");
+    }
     const std::string key_prefix = "layers.12.attention.indexer.";
     std::map<std::string, Tensor> keys{
         {key_prefix + "wk.weight", {"a", "BF16", {128, 3072}, 0, 786432, {}}},
