@@ -458,6 +458,16 @@ def switch_test():
             mixed['output'][start + count + pos, 0] = -0.
             expect_replay_error(mixed, phase, count - 1, 'output', 1)
             faults += 1
+    # The first row is shared by A and B. Reusing the same stale tail
+    # in both slots would survive a comparison between those two rows.
+    reset, new = len(first), 2 * len(first)
+    for stale, field, col in ((first[-1], 'ids', 0), (second[-1], 'logits', 22)):
+        mixed = rows.copy()
+        mixed[[reset, new]] = stale
+        expect_replay_error(mixed, 'reset', 0, field, col)
+        mixed[reset] = rows[reset]
+        expect_replay_error(mixed, 'new', 0, field, col)
+        faults += 2
     # Exchange the whole first and last rows of B, including all route
     # fields. A repeatable swap survives a comparison of B with its reset.
     # Restore each displaced row in order and require the next location.
