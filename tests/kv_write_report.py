@@ -1018,6 +1018,22 @@ def self_test():
     # blocks and reciprocal blocks must remain finite in double, even
     # when the individual ratios exceed the representable FP32 range.
     large, small = high / low, low / high
+    # Numerical bounds only. Give the two paths opposite launch bias
+    # across the entire FP32 range. Overall payload speedups tie, but
+    # neither order-specific ratio may underflow, overflow or flip.
+    limits = tiny.copy()
+    for start, payload, order in ((2, 667648000, 0), (22, 532480000, 1)):
+        for i in range(start + order, start + 20, 2):
+            limits[i] = limits[i].split('event_ms=')[0] + (
+                f'event_ms={high:.9g} mean_us_per_row={high * 1000 / 1024:.9g} '
+                f'payload_B_per_s={payload / high:.9g}')
+    for path, stats in report('\n'.join(limits)).items():
+        ab, ba = (large, small) if path == 'full' else (small, large)
+        if (stats[aggregate_by_order] != {'shared_tree': ab, 'warp': ba} or
+                stats[aggregate_key] != 1. or stats[diagnostic]['by_block'] != [1.] * 5 or
+                stats[order_key]['by_block'] != [ab] * 5):
+            raise AssertionError((path, stats[aggregate_by_order], stats[order_key]))
+        json.dumps(stats, allow_nan=False)
     extremes = lines.copy()
     for start, size in [(2, 652), (22, 520)]:
         for offset in range(20):
