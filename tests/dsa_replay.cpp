@@ -63,7 +63,7 @@ void replay_shared_page() {
 
 // Fail a two-row chunk on a new or partially published page. Relocate
 // both pages, then retry one row at a time without disturbing the prefix.
-void replay_relocated_retry(std::size_t retained) {
+void replay_relocated_retry(std::size_t retained, bool move_back = false) {
     using namespace kestrel;
     const auto committed = kPageTokens + retained;
     const auto len = committed + 2;
@@ -74,12 +74,13 @@ void replay_relocated_retry(std::size_t retained) {
     std::vector<float> scores(len);
     auto finish = [](PrefillChunk c, std::uint64_t delta) { return delta + c.count; };
     auto dirty_from = committed;
+    std::size_t stop_layer = retained ? 1 : kLayers / 2;
     auto write = [&](std::size_t layer, std::size_t token, Placement p) {
         const bool dirty = token >= dirty_from;
         const auto value = (token + (dirty ? len : 0)) * kLayers + layer;
         store_row(pages.at(table.at(p.page)), p.page, layer, token, len, marker(value));
         scores[token] = dirty ? 100.f : float(token);
-        return !(dirty && token == len - 1 && layer == (retained ? 1 : kLayers / 2));
+        return !(dirty && token == len - 1 && layer == stop_layer);
     };
     auto verify = [&](std::size_t count) {
         const auto view = slot.read(key);
@@ -109,8 +110,11 @@ void replay_relocated_retry(std::size_t retained) {
         scores[committed] != 100.f || scores.back() != 100.f)
         throw std::runtime_error("second page write failure missed");
     verify(committed);
-    std::swap(pages[0], pages[1]);
-    std::swap(table[0], table[1]);
+    auto relocate = [&] {
+        std::swap(pages[0], pages[1]);
+        std::swap(table[0], table[1]);
+    };
+    relocate();
     verify(committed);
     if (retained) {
         // The same failure with a smaller chunk now commits just the first
@@ -119,6 +123,36 @@ void replay_relocated_retry(std::size_t retained) {
         if (slot.prefill(key, committed, 2, 0, 1, finish, write))
             throw std::runtime_error("relocated cancellation ignored");
         verify(len - 1);
+    }
+    if (move_back) {
+        // Finish every layer on the relocated page but lose the Delta
+        // update. Moving the dirty page back must not publish this row.
+        struct DeltaFailure {};
+        const auto last = len - 1;
+        std::size_t written = 0;
+        auto track = [&](std::size_t layer, std::size_t token, Placement p) {
+            if (token != last || layer != written++)
+                throw std::runtime_error("relocated retry skipped a layer");
+            return write(layer, token, p);
+        };
+        stop_layer = kLayers;
+        try {
+            (void)slot.prefill(key, last, 1, 0, 1,
+                [&](PrefillChunk c, std::uint64_t d) -> std::uint64_t {
+                    if (c.position != last || c.count != 1 || d != last || written != kLayers)
+                        throw std::runtime_error("premature Delta update after relocation");
+                    throw DeltaFailure{};
+                }, track);
+            throw std::runtime_error("relocated Delta failure ignored");
+        } catch (const DeltaFailure&) {}
+        verify(last);
+        relocate();
+        verify(last);
+        written = 0;
+        stop_layer = kLayers - 1;
+        if (slot.append(key, last, 1, len, track) || written != kLayers)
+            throw std::runtime_error("last-layer cancellation lost after moving back");
+        verify(last);
     }
     dirty_from = len;
     for (auto token = retained ? len - 1 : committed; token < len; ++token) {
@@ -627,8 +661,10 @@ int main() {
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
     replay_shared_page();
-    for (size_t retained : {0u, 1u, 7u, 14u})
+    for (size_t retained : {0u, 1u, 7u, 14u}) {
         replay_relocated_retry(retained);
+        if (retained) replay_relocated_retry(retained, true);
+    }
     replay_shrunk_tail();
     replay_pool_return();
     replay_reset_boundary();
