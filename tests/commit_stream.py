@@ -11,8 +11,8 @@ import tempfile
 from time import monotonic_ns
 
 from cpu_rounds import replay
-from recursive_paths import (GREEDY, check_anchor_report, check_path, check_rows, commit_stamps,
-                             decode_costs, histories, ordinary_reports)
+from recursive_paths import (GREEDY, check_anchor_report, check_path, check_rows, clear_replay_traces,
+                             commit_stamps, decode_costs, histories, ordinary_reports)
 
 
 # EVD-109 includes the discarded target rows, not just the answer.
@@ -394,20 +394,23 @@ def complete_reference(exe, checkpoint, prompt, env, trace, reference):
         check_rows(io.BytesIO(first), ROW_BYTES, [depths], reference, record=True)
 
 
-def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False, reference=None):
-    from text_recovery import drain
-
+def trial_environment(policy, stream, trace, cpu_trace):
     env = os.environ.copy()
-    env.pop('KESTREL_CPU_TRACE', None)
+    clear_replay_traces(env)
     if cpu_trace:
         assert trace and policy == 'cpu'
         env['KESTREL_CPU_TRACE'] = '1'
-    for name in ('STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING', 'COMMIT_STREAM'):
-        env.pop('KESTREL_' + name, None)
     if trace:
         env['KESTREL_STEP_TRACE'] = str(trace)
     if stream:
         env['KESTREL_COMMIT_STREAM'] = '1'
+    return env
+
+
+def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False, reference=None):
+    from text_recovery import drain
+
+    env = trial_environment(policy, stream, trace, cpu_trace)
     args = [exe, '--image-answer', '12', checkpoint]
     if policy != 'answer':
         args = [exe, '--image-policy', '12', checkpoint, policy, '3', 'live']
