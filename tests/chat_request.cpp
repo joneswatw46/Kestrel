@@ -79,9 +79,20 @@ void tools() {
     for (const auto& invalid : {turn, turn + b, turn + a + a, turn + b + "," + user + a,
                                 user + b, turn + a + b + "," + turn + a + b})
         rejects(request(invalid));
-    for (const auto* args : {"[]", "{", "null", R"({\"list\":[{\"x\":1,\"x\":2}]})"})
+    for (const auto* args : {"[]", "{", "null", R"({\"list\":[{\"x\":1,\"x\":2}]})",
+                             R"({\"list\":[{\"x\":1,\"\\u0078\":2}]})"})
         rejects(request(user + R"(,{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"x","arguments":")" +
                         args + R"("}}]})" + a));
+    // Escaped and literal keys may coexist in different sibling objects.
+    // Preserve the actual generated arguments for a second turn.
+    kestrel::ChatResponse retry("id", "Nano", 1, false);
+    retry.start();
+    retry.tool("a", "read");
+    const std::string nested = R"({"list":[{"x":1},{"\u0078":2}]})";
+    retry.arguments(0, nested);
+    const auto message = parser.parse(retry.finish()).value()["choices"].at(0)["message"].value();
+    const auto replay = parse_chat_request(request(user + "," + simdjson::minify(message) + a), 17);
+    check(replay.messages.at(1).tool_calls.at(0).arguments == nested);
     rejects(request(user + R"(,{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"read"}}]})" + a));
     rejects(request(user + R"(,{"role":"assistant","content":null,"tool_calls":[]})"));
     rejects(request(user, R"(,"tools":[)" + schema + "," + schema + "]"));
