@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -169,6 +170,9 @@ int main() {
         // the selector. Poison each interrupted marker before retrying.
         vector<bool> needed(len);
         for (auto token : want) needed[token] = true;
+        const size_t resume = len - kestrel::kPageTokens;
+        const array<size_t, 3> probes{0, resume / 2, resume - 1};
+        for (auto token : probes) needed[token] = true;
         unordered_map<size_t, vector<uint8_t>> sparse;
         kestrel::KvSlot slot(len);
         const auto key = slot.reset({1, 0, 1, 1});
@@ -202,7 +206,6 @@ int main() {
                 fail("middle cancellation changed published history");
         }
         if (fill(mid, 0, len - 1, kestrel::kPageTokens)) fail("interrupted final page committed");
-        const size_t resume = len - kestrel::kPageTokens;
         auto prefix_ranking = [&] {
             auto view = slot.read(key);
             if (view.size() != resume || view.delta() != resume || view.table().size() != pages - 1)
@@ -224,6 +227,22 @@ int main() {
                 if (writes != before || sparse != snapshot || prefix_ranking() != ranking)
                     fail("rejected prefill changed KV or ranking");
             }
+            // The published middle and tail are not top-k winners. Check
+            // their decoded planes too, before a successful retry can mask
+            // damage or expose the poisoned final page.
+            auto prefix = slot.read(key);
+            for (auto token : probes) {
+                const auto p = prefix.row(7, token);
+                const auto physical = table.at(prefix.table()[p.page]);
+                const auto data = kestrel::load_row(sparse.at(physical), p.page, 7, token, prefix.size());
+                const auto expected = marker(token);
+                if (data.k != expected.k || data.v != expected.v || data.dsa != expected.dsa)
+                    fail("rejected prefill corrupted a committed FP8 row");
+            }
+            try {
+                (void)prefix.row(7, resume);
+                fail("rejected prefill exposed the aborted page");
+            } catch (const out_of_range&) {}
         }
         // Two partial rows through layer 7 plus the full retried final page.
         if (!fill(resume, 0, len, 7) ||
