@@ -1110,6 +1110,7 @@ def test_long_device_order():
         scores = np.zeros(n, dtype='<f4')
         scores[:2045] = 1
         scores[[mid, mid + 1, n - 1]] = [2, 2, 3]
+        scores[[mid - 1, n - 2]] = [-1, -2]
         order = np.array([n - 1, mid, mid + 1, *range(2045)], dtype='<u4')
         reference = scores.astype(np.float64)
         raw = scores.tobytes()
@@ -1122,7 +1123,17 @@ def test_long_device_order():
             wrong[rank] = replacement
             with np.testing.assert_raises_regex(ValueError, f'order mismatch rank={rank} '):
                 check_device_scores(raw, wrong.tobytes(), reference)
+        # Moving either unselected score leaves the full top-k unchanged.
+        # Exercise both a dropped word and length-preserving duplicates.
+        for pos in (mid - 1, n - 2):
+            with np.testing.assert_raises_regex(ValueError, 'invalid score length'):
+                check_device_scores(raw[:4*pos] + raw[4*pos+4:], order.tobytes(), reference)
+            damaged = scores.copy()
+            damaged[pos] = damaged[pos - 1]
+            with np.testing.assert_raises_regex(ValueError, f'device score mismatch position={pos} '):
+                check_device_scores(damaged.tobytes(), order.tobytes(), reference)
     print('PASS synthetic long_device_order prefixes=4 rejected=12')
+    print('PASS synthetic long_unselected dropped=8 duplicated=8')
 
 
 def test_rank_aliases(root):
