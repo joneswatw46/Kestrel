@@ -1110,7 +1110,8 @@ struct ObservedCpu : kestrel::DepthController {
 void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_first = false,
                               bool corrected_tail = false) {
     using namespace std::chrono_literals;
-    enum class Fault { none, advance, trial, sync, write, flush, phase };
+    enum class Fault { none, advance, trial, sync, write, flush, phase, discard };
+    struct DiscardFailure {};
     // A per-operation fence precedes commit. The publication fence in
     // Fault::sync follows both commit and the controller observation.
     enum class Phase { plain, save, write, restore };
@@ -1232,8 +1233,16 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         };
         if (fault == Fault::trial) model.interrupt_after = stop;
         std::size_t fences = 0;
-        if (fault == Fault::phase) model.synchronize = [&] {
-            if (++fences != stop) return;
+        const bool fail_discard = fault == Fault::discard;
+        const bool phase_fault = fault == Fault::phase || fail_discard;
+        if (phase_fault) model.synchronize = [&] {
+            ++fences;
+            if (fail_discard && fences == stop + 1) {
+                check(phase == Phase::restore && cache.size() == sent && !wrong,
+                      "missing discard after failed stream write");
+                throw DiscardFailure{};
+            }
+            if (fences != stop) return;
             const auto& point = plan.at(stop - 1);
             check(phase == point.phase && sent == point.sent && counts.groups == point.groups &&
                   counts.writes == point.writes && reports == point.writes, "misplaced phase failure");
@@ -1321,15 +1330,30 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             check(fault == Fault::none && sent + 1 == answer.size(), "missing stream interruption");
             check(!log.str().empty(), "missing completion report");
         } catch (const bench::ReplayTarget::Interrupted&) {
-            if (fault == Fault::phase) {
+            if (phase_fault) {
                 const auto failed = plan.at(stop - 1).phase;
                 const bool plain = failed == Phase::plain;
-                const bool poisoned = plain || failed == Phase::restore;
+                const bool poisoned = plain || failed == Phase::restore || fail_discard;
                 check(!model.active && bool(model.state_error) == poisoned &&
                       fences == stop + (failed == Phase::write) &&
                       cache.size() == sent + plain && consumed == 19 + int(sent),
                       "wrong recovery after phase failure");
-                if (poisoned) {
+                if (fail_discard) {
+                    // The caller saw Interrupted. Subsequent uses must see
+                    // the failed discard, even if the cache bytes look clean.
+                    auto blocked = [&](auto use) {
+                        try {
+                            use();
+                            check(false, "reused stream target after failed discard");
+                        } catch (const DiscardFailure&) {}
+                    };
+                    blocked([&] { model.ordinary(); });
+                    blocked([&] { model.stage(proposals); });
+                    blocked([&] { model.can_verify_greedy(); });
+                    check(!model.active && model.prediction == answer.at(sent) &&
+                          counts.writes == plan.at(stop - 1).writes && fences == stop + 1 &&
+                          cache.size() == sent, "failed discard moved stream state");
+                } else if (poisoned) {
                     try {
                         model.require_ready();
                         check(false, "reused failed stream target");
@@ -1350,6 +1374,8 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                       "sync failure lost committed rows");
             }
             check(expected.find('\n') == std::string::npos, "premature final group");
+        } catch (const DiscardFailure&) {
+            check(false, "discard replaced the original stream failure");
         } catch (const std::runtime_error& error) {
             if (std::string_view(error.what()) != "policy output failed") throw;
             check(!std::cout && sent == cache.size() && out.flushed == previous,
@@ -1361,7 +1387,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                 check(fault == Fault::flush && counts.groups == stop, "missed flush failure");
             }
         }
-        if (fault != Fault::phase) committed();
+        if (!phase_fault) committed();
         check(controller.count == (policy == "cpu" ? counts.groups : 0),
               "interrupted work trained the controller");
         if (fault != Fault::none) check(log.str().empty(), "failed request reported completion");
@@ -1374,6 +1400,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         counts.bytes = out.bytes.size();
         return counts;
     };
+    std::size_t double_failures = 0;
     auto sweep_phases = [&](const Ids& proposals, std::string_view policy, auto price,
                             const Counts& control) {
         plan.clear();
@@ -1381,9 +1408,17 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         check(request(proposals, ids, policy, Fault::none, 0, price, true) == control &&
               plan.size() >= control.groups, "phase reference");
         for (std::size_t i = 1; i <= plan.size(); ++i) {
-            request(proposals, ids, policy, Fault::phase, i, price);
-            request(other_draft, other, "cpu");
-            check(run() == control, "phase retry changed work");
+            auto interrupt = [&](Fault fault) {
+                request(proposals, ids, policy, fault, i, price);
+                request(other_draft, other, "cpu");
+                check(run() == control, "phase retry changed work");
+            };
+            interrupt(Fault::phase);
+            // Only writes in an open trial require a discard on failure.
+            if (plan[i - 1].phase == Phase::write) {
+                interrupt(Fault::discard);
+                ++double_failures;
+            }
         }
         return plan.size();
     };
@@ -1440,7 +1475,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
               << " short writes=" << cases.bytes << " flush failures=" << cases.groups
               << " next+retry=" << cases.writes * (corrected_tail ? 2 : 1)
                                  + 2 * cases.groups + cases.bytes << '\n';
-    std::cout << "precommit phase stops=" << phase_stops << '\n';
+    std::cout << "precommit phase stops=" << phase_stops << " double failures=" << double_failures << '\n';
     if (corrected_tail && ids.size() == 372) {
         // With a 50 ns trial the final proposal occurs only in a rejected
         // suffix at offset 369. The last ordinary step follows in cooldown.
@@ -1473,6 +1508,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         partial[partial.size() - 3] = ids[ids.size() - 3];
         std::size_t early_stops = 0, normal_stops = 0;
         std::size_t partial_stops = 0, first_stops = 0, partial_phases = 0;
+        double_failures = 0;
         for (std::string_view policy : {"fixed", "cpu"}) {
             for (auto price : {50ns, 94ns}) {
                 Counts expected;
@@ -1532,7 +1568,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             }
         }
         std::cout << "early EOS first_reject=" << reject_first << " controls=4 last-write retries=8\n";
-        std::cout << "partial EOS phase stops=" << partial_phases << '\n';
+        std::cout << "partial EOS phase stops=" << partial_phases << " double failures=" << double_failures << '\n';
         std::cout << "EOS switch first_reject=" << reject_first << " early stops=" << early_stops
                   << " normal stops=" << normal_stops << " partial stops=" << partial_stops
                   << " first miss stops=" << first_stops << '\n';
