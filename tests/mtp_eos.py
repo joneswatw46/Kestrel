@@ -6,6 +6,7 @@ from itertools import combinations, permutations
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -203,6 +204,14 @@ def check_live_reset_scores(payload, scores, depth):
 def check_live_retry_scores(src, scores, depth, writes):
     check_live_reference(scores, depth)
     check_retry_scores(src, [row.tobytes() for row in scores], writes)
+
+
+def capture_draft_rows(exe, root, payload, count, record):
+    """Read raw logits records. The replay checker validates in row order."""
+    raw = subprocess.check_output([exe, '--mtp-logits', root], input=payload, timeout=180)
+    if len(raw) != count * record.itemsize:
+        raise AssertionError(('draft capture bytes', len(raw), count * record.itemsize))
+    return np.frombuffer(raw, record)
 
 
 def check_draft_switch(actual, first, second=None):
@@ -741,6 +750,33 @@ def switch_test():
             raise AssertionError(('missed draft replay fault', phase, row, field, col))
 
     faults = 0
+    # The actual CLI capture must not scan every score before comparing
+    # the first route. Cover both the EOS-only and switched CLI layouts.
+    from unittest.mock import patch
+    for count, reference, phase, last in ((780, None, 'reset', 389), (826, second, 'new-reset', 22)):
+        mixed = rows[:count].copy()
+        mixed['block']['ids'][14, 0] = 15
+        mixed['output'][-1, 1] = np.inf
+        for expected in (('initial', 14, 'ids', 0), (phase, last, 'output', 1)):
+            with patch.object(subprocess, 'check_output', return_value=mixed.tobytes()):
+                capture = capture_draft_rows('prefix', 'root', b'', count, rows.dtype)
+            try:
+                check_draft_switch(capture, first, reference)
+            except AssertionError as error:
+                assert error.args[0][:5] == ('draft replay', *expected)
+            else:
+                raise AssertionError(('accepted damaged draft capture', expected))
+            mixed[14] = first[14]
+            faults += 1
+        for raw in (mixed.tobytes()[:-1], mixed.tobytes() + b'x'):
+            with patch.object(subprocess, 'check_output', return_value=raw):
+                try:
+                    capture_draft_rows('prefix', 'root', b'', count, rows.dtype)
+                except AssertionError as error:
+                    assert error.args[0] == ('draft capture bytes', len(raw), mixed.nbytes)
+                else:
+                    raise AssertionError('accepted incorrect draft capture size')
+            faults += 1
     # The final two common routes can be interleaved while both reset
     # outputs still agree. Repair in capture order, including the sign
     # of a zero that changes only on reset and leaves top-1 unchanged.
@@ -1408,7 +1444,7 @@ def self_test():
 def draft_scores(exe, root, seq, ids, trace):
     from mtp_input import reader
     from mtp_moe import verify_long_draft
-    from mtp_recursive import check_reference, recursive_rows
+    from mtp_recursive import RECORD, check_reference, recursive_rows
     from text_recovery import drain
 
     tokens = seq[1:] + [ids[-1]]
@@ -1420,7 +1456,7 @@ def draft_scores(exe, root, seq, ids, trace):
 
     def run(data, count):
         drain()
-        return recursive_rows(exe, root, data, count, '--mtp-logits')
+        return capture_draft_rows(exe, root, data, count, RECORD)
 
     # EVD-087 predates the wider draft expert path in 021b8bd. Validate
     # every score independently before checking the exact 33eb81f trace.

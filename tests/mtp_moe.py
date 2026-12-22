@@ -227,6 +227,8 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
 
 def check_natural(exe, root, tmp, read, run, following=None):
     """Score adjacent predictions on the complete, previously verified first answer."""
+    from mtp_eos import check_finite_scores
+
     path = tmp / 'first.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(path)
     prompt = histories(root)['A', None][:19]
@@ -271,6 +273,7 @@ def check_natural(exe, root, tmp, read, run, following=None):
             trial.append(struct.pack('<II', p, misses[p]) + row[8:])
         trial.append(row)
     replay = run(b''.join(trial), len(trial))
+    check_finite_scores(replay['output'], 'capture')
     pos = 0
     for i, row in enumerate(replay):
         if i in wrong:
@@ -285,15 +288,16 @@ def check_natural(exe, root, tmp, read, run, following=None):
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
-    from mtp_eos import check_finite_scores
+    from mtp_eos import capture_draft_rows, check_finite_scores
 
     base, a, b, hidden, read = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
 
+    def capture(payload, count):
+        return capture_draft_rows(exe, root, payload, count, record)
+
     def run(payload, count):
-        raw = subprocess.check_output([exe, '--mtp-logits', root], input=payload, timeout=180)
-        rows = np.frombuffer(raw, record)
-        assert len(rows) == count
+        rows = capture(payload, count)
         check_finite_scores(rows['output'], 'capture')
         return rows
 
@@ -334,7 +338,9 @@ def check_head(exe, binary, root, tmp, *, natural=False):
     check_proposals(run, a, left)
     check_proposals(run, b, right)
     if natural:
-        check_natural(exe, root, tmp, read, run, (b, right))
+        # check_draft_switch validates the complete fresh and reset rows.
+        # A late nonfinite score must not hide an earlier route mismatch.
+        check_natural(exe, root, tmp, read, capture, (b, right))
 
 
 if __name__ == '__main__':
