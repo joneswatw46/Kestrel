@@ -26,11 +26,89 @@ def check(output, err, expected):
     if not (0 < load <= el):
         raise ValueError("bad load_ms")
 
+def timed_greedy(cmd, env, timeout=600):
+    import select, time
+    first = b''
+    with tempfile.TemporaryFile() as log:
+        start = time.perf_counter()
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, env=env, bufsize=0)
+        try:
+            deadline = start + timeout
+            while len(first) < 6:
+                rem = deadline - time.perf_counter()
+                if rem <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                r, _, _ = select.select([p.stdout], [], [], rem)
+                if not r:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                chunk = os.read(p.stdout.fileno(), 6 - len(first))
+                if not chunk:
+                    raise ValueError('stdout EOF before first token')
+                first += chunk
+                if not b'13125 '.startswith(first):
+                    raise ValueError('unexpected first ID')
+            first_ms = (time.perf_counter() - start) * 1000.0
+            rem = max(0.0, deadline - time.perf_counter())
+            tail, _ = p.communicate(timeout=rem)
+            if p.returncode != 0:
+                raise ValueError(f'child returncode {p.returncode}')
+            log.seek(0)
+            check(first + tail, log.read(), GREEDY)
+            return first_ms
+        except BaseException:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(timeout=5)
+            raise
+        finally:
+            if p.stdout is not None:
+                p.stdout.close()
+
+
+def test_timed_greedy(valid):
+    def run(head=b'', tail=b'', delay=None, stderr=valid, rc=0):
+        code = (
+            f"import os,sys,time\n"
+            f"os.write(1,{head!r})\n"
+            f"{f'time.sleep({delay})' if delay else ''}\n"
+            f"os.write(1,{tail!r})\n"
+            f"os.write(2,{stderr!r})\n"
+            f"sys.exit({rc})\n"
+        )
+        return [sys.executable, '-c', code]
+
+    ms = timed_greedy(run(GREEDY[:2], GREEDY[2:], .02), os.environ, 5)
+    if ms <= 0:
+        raise RuntimeError("split success must have positive ms")
+
+    cmds = (
+        run(head=b'99999\n', tail=b'\n'),
+        run(head=b'131', tail=b''),
+        run(head=GREEDY[:6], tail=b'00000\n'),
+        run(GREEDY, stderr=b'bad', rc=0),
+        run(GREEDY, rc=1),
+    )
+    for cmd in cmds:
+        try:
+            timed_greedy(cmd, os.environ, 5)
+        except ValueError:
+            continue
+        raise RuntimeError("unexpected success")
+
+    for n in (1, 6):
+        try:
+            timed_greedy(run(GREEDY[:n], tail=GREEDY[n:], delay=3), os.environ, timeout=.25)
+        except subprocess.TimeoutExpired:
+            continue
+        raise RuntimeError("unexpected timeout success")
+
+
 def self_test():
     valid = (b'resident_ready tensors=60861 bytes=63283851710 workspace=1 reserve=268435456 '
              b'free_after=268435456 load_ms=1.5\nresident_first token=13125 elapsed_ms=2.0\n')
     check(STEP, valid, STEP)
     check(GREEDY, valid, GREEDY)
+    test_timed_greedy(valid)
     cases = [
         (STEP, valid.replace(b'token=13125', b'token=13126')),
         (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283851710' + b'0')),
