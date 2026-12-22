@@ -91,6 +91,11 @@ int main(int argc, char** argv) {
         check(budget.peak().required() == peak && budget.reserve == reserve);
         budget.check(peak);
         reject<std::length_error>([&] { budget.check(peak - 1); });
+        const auto borrowed = peak - bench::VisionBudget::weight_ceiling;
+        check(budget.peak(true).required() == borrowed);
+        budget.check(borrowed, true);
+        reject<std::length_error>([&] { budget.check(borrowed - 1, true); });
+        reject<std::length_error>([&] { budget.check(borrowed); });
     }
     std::cout << "PASS resident image framing and reserve, real vocabulary=" << (argc == 2) << '\n';
 }
