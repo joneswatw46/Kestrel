@@ -351,10 +351,10 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     server.close()
                 wire = bytearray()
                 try:
-                    while wire.count(b'\n\n') < event_count:
+                    while b'\r\n\r\n' not in wire or wire.count(b'\n\n') < event_count:
                         chunk = client.recv(4096)
                         if not chunk:
-                            raise AssertionError('EOF before selected SSE delta')
+                            raise AssertionError('EOF before selected response boundary')
                         wire.extend(chunk)
                 finally:
                     if end_response:
@@ -377,7 +377,8 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     b'chat write' not in err or not err.rstrip().endswith(expected)):
                 raise AssertionError((proc.returncode, out, err))
         head, sep, prefix = bytes(wire).partition(b'\r\n\r\n')
-        if not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or b'text/event-stream' not in head:
+        content_type = b'text/event-stream' if event_count else b'application/json'
+        if not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or content_type not in head:
             raise AssertionError(head)
         return prefix
 
@@ -460,6 +461,18 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if prefix != complete_arguments or data != tool_sse:
             raise AssertionError((prefix, data))
     print('PASS isolated tool finish write failure after done or cancelled and complete retry (2)')
+    # With buffered JSON, the headers are the only visible bytes until
+    # reset. Retry must match the exact two calls in the follow-up history.
+    answer = json.loads(followup_body)['messages'][1]
+    for limit, ack in [(19, b'done'), (20, b'cancelled')]:
+        body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=False)).encode()
+        prefix = disconnect('finish-disconnect', limit, body, 0, ack, end_response=True)
+        result, data = exchange('calls', limit, False, body, end_request=True)
+        result.check_returncode()
+        if prefix or json.loads(data)['choices'] != [
+                dict(index=0, message=answer, finish_reason='tool_calls')]:
+            raise AssertionError((prefix, data))
+    print('PASS isolated JSON header-only half-close and exact tool retry after done or cancelled (2)')
     for limit in (19, 20):
         for stream in (False, True):
             body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=stream)).encode()
