@@ -76,9 +76,13 @@ T-48 在全載實例排空後獨立執行 `kestrel-vision-test CHECKPOINT`。用
 
 主機串流測試另在第一個工具 ID 後斷線並以新連線重播兩個呼叫。最後一個 token 寫入失敗時只准回覆 `done`。工具解碼或寫入失敗若遇排空異常，須保留原始錯誤。啟動器讀完回覆後分列 `ack_match` 與 `worker_exit`。模擬程序以錯誤回覆及退出碼 7 驗證兩個診斷都能保留，禁止送出完成事件。
 
-用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行 Nano 請求，明送 `max_tokens`。提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，不得當作可見答案。
+用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行 Nano 請求，明送 `max_tokens`。預設提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，不得當作可見答案。
 
 Unix 隔離測試可在上述啟動命令末尾加 `--http-fd FD`。由測試端以 `socketpair` 建立連線，透過 `pass_fds` 傳入一端，另一端並行送收一次 HTTP/1.1 請求。呼叫端負責期限和關閉，不監聽連接埠。啟動器按首行步數和提示 ID 啟動模型，轉送每一列與 next／cancel，核對唯一的 done／cancelled 和模型成功退出後才能確認結束。失敗時 SSE 可能已有片段，禁止送出完成事件或完整 JSON。以 `kestrel-chat-http-test "$CHECKPOINT"` 驗固定詞表和模擬回覆，再用同版模型驗實際生成。主機回歸以獨享檔案鎖讓模擬程序等到第一段文字送達且客戶端關閉才繼續，核對寫入錯誤、單次取消、排空與新連線的唯一終止事件。
+
+32K 僅供離線測試。CLI 在上述命令末尾加 `--selected-32k`，已連線的 HTTP 則加 `--http-fd FD --selected-32k`。同一環境須設定 `KESTREL_FP8_KV=1`、`KESTREL_FP8_INDEX_KEYS=1`、`KESTREL_FP8_INDEX_CHECK=1`、`KESTREL_FP8_INDEX_RANK=1`、`KESTREL_FP8_SELECTED=1`，且不得設定 `KESTREL_FP8_PROJECTION_TRACE`，空值也須拒絕。文字請求按分詞後的完整模板、工具宣告、歷史及回填計算，與 `max_tokens` 合計最多 32,768 個位置，輸出上限仍為 2,048。圖文含輸出維持 2,048。文字合計超過 2,048 時，啟動器改用 `--resident-step N "$CHECKPOINT" --stdin-prompt`，送一行提示 ID 與 LF，再由同一管線傳送 `next` 或 `cancel`，不自動重播。
+
+以 `python3 -B tests/test_chat_prompt.py` 離線核對兩個入口。旗標不符或超限都不得啟動模型。分詞後超限時 CLI 不得輸出回覆，HTTP 應回 400 且無正文。拒絕或取消排空後，以合法請求重試，核對 JSON、SSE、工具結果及唯一終止事件。32K 試用仍待 T-48 以同版驗短文、首個淘汰位置及 8K、32K 逐級實填，核對首中尾取回、取消重置、超限重播與記憶體，再驗實際 API 與寫碼請求。離線通過不代表已放行。
 
 工具子集接受單一 user 與具有 name、description、parameters 的 function 宣告。可接一組 assistant 呼叫、依 tool_call_id 配對的所有文字結果及下一輪 user。固定版編碼按呼叫次序整理反序結果，單輪、帶工具首輪及追問分別以 17、76、108 個 ID 對照。回填只接受既有的 role、content、tool_call_id。模型端的呼叫名稱須已宣告，參數按索引重組，客戶端提供結果。
 
