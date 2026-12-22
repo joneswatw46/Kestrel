@@ -212,16 +212,21 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
     for mode, raw in (('base', base), ('fp8', trial)):
         if len(raw) != rows * stride:
             raise ValueError(f'{mode} trace bytes={len(raw)} expected={rows * stride}')
-        for i in range(prompt):
-            pos = i * stride
-            reset = pos + prompt * stride
-            check_reset_row(raw[pos:pos + stride], raw[reset:reset + stride],
-                            f'{mode} reset mismatch at position {i}')
 
     mismatch = None
+
+    def diagnostic(reason):
+        return reason if mismatch is None else f'{mismatch}\n{reason}'
+
     hidden_changed = False
     for row in range(rows):
         start = row * stride
+        # Check each replay row when reached, after examining its prefix.
+        if prompt <= row < 2 * prompt:
+            pos = start - prompt * stride
+            for mode, raw in (('base', base), ('fp8', trial)):
+                check_reset_row(raw[pos:pos + stride], raw[start:start + stride],
+                                diagnostic(f'{mode} reset mismatch at position {row - prompt}'))
         off = struct.iter_unpack('<f', base[start:start + stride])
         on = struct.iter_unpack('<f', trial[start:start + stride])
         first = None
@@ -231,11 +236,13 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         best = [-math.inf, -math.inf]
         for col, ((a,), (b,)) in enumerate(zip(off, on)):
             if not math.isfinite(a) or not math.isfinite(b):
-                raise ValueError(f'nonfinite row={row} col={col} base={a} fp8={b}')
+                raise ValueError(diagnostic(f'nonfinite row={row} col={col} base={a} fp8={b}'))
             # Preserve a signed-zero change in the first divergence, including
             # the shared embedding and stages before the KV switch.
             if first is None and (a != b or (a == 0 and math.copysign(1., a) != math.copysign(1., b))):
                 first = (col, a, b)
+                if col < pre_kv and mismatch is None:
+                    mismatch = f'pre-KV mismatch row={row} first_diff={first}'
             delta = abs(a - b)
             logits = col >= hidden
             if delta > peak[logits]:
@@ -248,8 +255,6 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         # the first changed value and both maxima even on matching predictions.
         emit(f'row={row} first_diff={first} hidden_max_abs={peak[0]} col={peak_at[0]} '
              f'logits_max_abs={peak[1]} col={peak_at[1]} top1={top}')
-        if first is not None and first[0] < pre_kv and mismatch is None:
-            mismatch = f'pre-KV mismatch row={row} first_diff={first}'
         hidden_changed |= peak[0] > 0
         expected = step_prediction(row, prompt, ids)
         if mismatch is None and (top[0] != top[1] or (expected is not None and top[0] != expected)):
@@ -901,6 +906,24 @@ def self_test():
     replay(valid_trial)
     assert len(logs) == 5 and 'first_diff=(1, 3.0, 2.0)' in logs[-1]
     assert 'hidden_max_abs=1.0' in logs[-1] and 'logits_max_abs=1.0' in logs[-1]
+    # A later reset failure or nonfinite value must not erase the first
+    # divergence. Report both diagnostics in trace order.
+    for first_row, reason in (
+        (row(1, 2, 0, 99), 'pre-KV mismatch row=0 first_diff=(0, 42.0, 99.0)'),
+        (row(1, 0, 2), 'Top-1 mismatch row=0 top1=[0, 1] expected=None'),
+    ):
+        pair = first_row + prompt[16:]
+        for sample, later in (
+            (pair + first_row + row(7, 0, 3) + valid_trial[-16:],
+             'fp8 reset mismatch at position 1 word=1 before=0x40000000 after=0x40e00000'),
+            (pair * 2 + row(2, math.nan, 0), 'nonfinite row=4 col=2 base=4.0 fp8=nan'),
+        ):
+            try:
+                replay(sample)
+            except ValueError as exc:
+                assert str(exc).splitlines() == [reason, later], str(exc)
+            else:
+                raise AssertionError('accepted two trace failures')
     # The later hidden and logit changes must not mask a pre-KV sign flip.
     for a, b in ((0., -0.), (-0., 0.)):
         try:
