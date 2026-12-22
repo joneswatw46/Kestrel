@@ -1,5 +1,6 @@
 #include "kv_storage.hpp"
 #include "kv_page_codec.hpp"
+#include "kv_scratch.hpp"
 
 #include <cstring>
 #include <limits>
@@ -291,12 +292,15 @@ void committed_read() {
     slot.reset(model);
 }
 
-void exercise(std::size_t capacity, Fault fault) {
+void exercise(std::size_t capacity, Fault fault, std::uint64_t scratch = 0) {
     const auto count = (capacity + 15) / 16;
     const auto bytes = count * 83456 + ((count + 63) / 64) * 256;
-    const auto needed = pending.required() + bytes;
+    const auto needed = pending.required() + bytes + scratch;
+    check(kestrel::paged_budget(pending, capacity, scratch).required() == needed);
+    auto remaining = pending;
+    remaining.workspace += scratch;
     State state{needed - 1};
-    auto create = [&] { return Storage(capacity, pending, Host{state}); };
+    auto create = [&] { return Storage(capacity, remaining, Host{state}); };
     rejects<std::runtime_error>(create);
     check(state.attempts == 0 && !state.live);
 
@@ -315,7 +319,7 @@ void exercise(std::size_t capacity, Fault fault) {
         auto pool = create();
         check(pool.allocation_bytes() == bytes && state.live == bytes);
         check(state.uploaded == uploaded + count * 4);
-        check(state.free == pending.required());
+        check(state.free == pending.required() + scratch);
         check(pool.pages().size() == count * 83456 && pool.table().size() == count);
         check(reinterpret_cast<std::uintptr_t>(pool.table().data()) % 256 == 0);
         check(reinterpret_cast<const std::uint8_t*>(pool.table().data()) ==
@@ -357,4 +361,8 @@ int main() {
     for (auto capacity : {8192, 32768, 131072, 262144})
         for (auto fault : {Fault::partial_upload, Fault::lost_byte})
             exercise(capacity, fault);
+    // Keep the upcoming scorer allocation in the admission check even
+    // when only its score count changes within an already allocated page.
+    for (auto capacity : {2047, 2048, 2049, 8192, 32768, 131072, 262144})
+        exercise(capacity, Fault::lost_byte, device::scored_kv_scratch_bytes(capacity));
 }
