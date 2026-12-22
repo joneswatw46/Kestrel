@@ -16,6 +16,11 @@ def split_command(line):
         time.sleep(0.002)
 
 
+def token_case():
+    name, _, value = os.environ['TOKEN'].partition(':')
+    return value if name in ('tail', 'exit', 'cr', 'empty') else os.environ['TOKEN']
+
+
 def codec(http):
     if not http and sys.stdin.buffer.readline() != b'{}\n':
         raise ValueError('missing request')
@@ -76,7 +81,7 @@ def codec(http):
         if not sys.stdin.buffer.read():
             print('codec EOF after next', file=sys.stderr)
         return
-    case = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:').removeprefix('cr:')
+    case = token_case()
     if case == 'eof-reset':
         count = int(os.environ['PROMPT'].split()[0])
         if token != b'42\n':
@@ -144,6 +149,11 @@ def codec(http):
         elif os.environ['TOKEN'].startswith('cr:'):
             os.write(1, b'\r' if http else b'response\n\r')
             print('stray CR after reset', file=sys.stderr)
+        elif os.environ['TOKEN'].startswith('empty:'):
+            os.write(1, b'response')
+            time.sleep(0.002)
+            os.write(1, b'\n')
+            print('split marker without body', file=sys.stderr)
         elif case.startswith('second:'):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             print('partial second marker after reset', file=sys.stderr)
@@ -169,7 +179,7 @@ def worker():
     fields = os.environ['PROMPT'].split()
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
-    token = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:').removeprefix('cr:')
+    token = token_case()
     if token == 'eof-reset':
         # A worker may verify the command pipe before confirming reset.
         # Require EOF after a lone final ID, a final next, or a cancel.
@@ -439,6 +449,13 @@ def replay():
                     not result.stderr.rstrip().endswith(b'RuntimeError: ' + reason)):
                 raise AssertionError((http, token, result, data))
     print('PASS CLI/HTTP lone CR after done or cancelled withheld (4)')
+    for prompt, token in (('1 0\n', 'empty:42'), ('2 0\n', 'empty:eos')):
+        result, data = launch(False, prompt, token)
+        if (result.returncode != 1 or result.stdout or data or
+                b'split marker without body' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((token, result, data))
+    print('PASS split CLI response marker with EOF instead of body after done or cancelled (2)')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
