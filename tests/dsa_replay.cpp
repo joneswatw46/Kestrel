@@ -257,7 +257,26 @@ void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
     blocked_retry();
     if (!slot.drain_read(key, 7) || polls != 3)
         throw std::runtime_error("page completion lost after poll failure");
-    if (!fill(mid + 6, 5, end, end)) throw std::runtime_error("tied prefill retry failed");
+    // Publish the first eviction, then fail Delta after staging a second
+    // winner. Neither its score nor the poisoned rows may enter the prefix.
+    struct DeltaFailure {};
+    const auto retry = mid + 11;
+    try {
+        (void)slot.prefill(key, mid + 6, end - (mid + 6), 1, 5,
+            [&](PrefillChunk c, std::uint64_t delta) {
+                if (delta != c.position || c.count != 5)
+                    throw std::runtime_error("cutoff Delta advanced before KV");
+                if (c.position == retry) throw DeltaFailure{};
+                return delta + c.count;
+            },
+            [&](std::size_t layer, std::size_t token, Placement) {
+                if (layer == 0) staged[token] = token < retry ? reference[token] : 4.f;
+                return true;
+            });
+        throw std::runtime_error("cutoff Delta failure lost");
+    } catch (const DeltaFailure&) {}
+    verify(retry);
+    if (!fill(retry, 2, end, end)) throw std::runtime_error("tied prefill retry failed");
     verify(end);
 
     // Revisit the last query on the old page with its own scores.
