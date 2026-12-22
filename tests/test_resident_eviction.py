@@ -1,6 +1,8 @@
 """Replay pinned resource budgets without running a model."""
 import hashlib
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -174,6 +176,37 @@ class Eviction(unittest.TestCase):
         long_log = self.capture(524285, 16384, 1367408640, 1438179492,
                                 549751619592, capacity=262143)
         check_reset(262143, 0, output, long_log, ids)
+
+    def test_cli_does_not_replace_failed_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            prompt, answer = retrieval_prompt(8190, 0, 0)
+            (root / 'prompt').write_bytes(prompt)
+            (root / 'out').write_bytes(f'{answer} 1\n'.encode())
+            (root / 'step').write_bytes(f'{answer}\ncancelled\n{answer}\n1\ndone\n'.encode())
+            for name, rows, scores in (('log', 8191, 268402688), ('retry', 16381, 536739848)):
+                log = self.capture(rows, 512, 42731520, 112486564, scores, capacity=8191)
+                (root / name).write_bytes(log.replace(b'token=0 ', f'token={answer} '.encode()))
+            cli = Path(__file__).resolve().with_name('resident_eviction.py')
+
+            def audit(*prefix):
+                return subprocess.run(
+                    [sys.executable, '-B', cli, '8191', '0', 'out', 'log', *prefix,
+                     '--prompt', 'prompt', '--prompt-sha256', hashlib.sha256(prompt).hexdigest(),
+                     '--retrieval', '0', '0', '--reset', '0', 'step', 'retry'],
+                    cwd=root, capture_output=True)
+
+            valid = audit()
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertIn(b'PASS selected reset', valid.stdout)
+            for prefix in (('--reset', '1', 'step', 'retry'), ('--rese', '1', 'step', 'retry'),
+                           ('--retrieval', '1', '0'), ('--prompt', 'out'),
+                           ('--prompt-sha256', '0' * 64)):
+                with self.subTest(option=prefix[0]):
+                    result = audit(*prefix)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b'')
+                    self.assertIn(b'duplicate', result.stderr)
 
     def test_reset_score_width(self):
         R = 32767
