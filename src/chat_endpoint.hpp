@@ -21,6 +21,7 @@ class ResidentChatStep {
     std::istream& replies_;
     std::ostream& actions_;
     std::size_t worker_count_ = 0;
+    std::size_t text_context_ = kDsaTopK;
 
     std::string line() {
         // Longest valid line is "cancelled". Keep embedded NULs visible
@@ -43,15 +44,20 @@ class ResidentChatStep {
     }
 
 public:
+    enum class TextContext { standard, selected_32k };
     ChatDelivery slot{[this](bool) { return drain(); }};
 
-    ResidentChatStep(std::istream& replies, std::ostream& actions)
-        : replies_(replies), actions_(actions) {}
+    ResidentChatStep(std::istream& replies, std::ostream& actions,
+                     TextContext context = TextContext::standard)
+        : replies_(replies), actions_(actions),
+          text_context_(context == TextContext::selected_32k ? 32768 : kDsaTopK) {}
 
     ResidentChatStep(std::istream& replies, std::ostream& actions, std::size_t count)
         : replies_(replies), actions_(actions), worker_count_(count) {
         if (!count) throw std::invalid_argument("invalid resident step count");
     }
+
+    std::size_t text_context() const { return text_context_; }
 
     void check_limit(std::size_t limit) const {
         if (worker_count_ && limit > worker_count_)
@@ -60,11 +66,13 @@ public:
 
     // Only the launcher accepts a count and prompt line. An already
     // running --resident-step process accepts next/cancel exclusively.
-    void check_prompt(std::span<const int> ids, std::size_t limit) const {
+    void check_prompt(std::span<const int> ids, std::size_t limit, bool image = false) const {
         check_limit(limit);
         const auto count = worker_count_ ? worker_count_ : limit;
-        if (!limit || ids.empty() || count > kDsaTopK || ids.size() > kDsaTopK - count)
-            throw std::invalid_argument("invalid short resident prompt length");
+        const auto context = image ? kDsaTopK : text_context_;
+        if (!limit || ids.empty() || count > kDsaTopK || ids.size() > context - count)
+            throw std::invalid_argument(context == kDsaTopK ? "invalid short resident prompt length"
+                                                          : "invalid selected resident prompt length");
         for (int id : ids)
             if (id < 0 || id >= 262144) throw std::invalid_argument("invalid Nano prompt ID");
     }
@@ -80,7 +88,7 @@ public:
                          std::string_view image_body = {}) {
         if (!slot.active() || phase_ != Phase::idle)
             throw std::logic_error("invalid resident submission");
-        check_prompt(ids, limit);
+        check_prompt(ids, limit, !image_body.empty());
         std::string command;
         if (!image_body.empty()) {
 #ifdef KESTREL_IMAGE_CHAT

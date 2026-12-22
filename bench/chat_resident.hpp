@@ -39,7 +39,7 @@ void with_resident_codec(kestrel::ResidentChatStep& worker, const ChatCodec& cod
               } else {
                   prompt = codec.encode(request);
               }
-              worker.check_prompt(prompt, request.max_tokens);
+              worker.check_prompt(prompt, request.max_tokens, !image_body.empty());
               emit = codec.decoder(worker.slot, &request);
               return prompt;
           },
@@ -65,10 +65,11 @@ inline void serve_resident_http(int fd, const kestrel::ChatEndpoint& endpoint,
 // request. The next byte starts the normal next/cancel protocol.
 inline std::string resident_chat(const ChatCodec& codec, const std::string& body,
                                  std::istream& replies, std::ostream& commands,
-                                 const std::filesystem::path& root = {}) {
-    constexpr auto context = kestrel::kDsaTopK;
-    const kestrel::ChatEndpoint endpoint{"Nano", context, context, 1 << 20};
-    kestrel::ResidentChatStep worker(replies, commands);
+                                 const std::filesystem::path& root = {},
+                                 kestrel::ResidentChatStep::TextContext context =
+                                     kestrel::ResidentChatStep::TextContext::standard) {
+    kestrel::ResidentChatStep worker(replies, commands, context);
+    const kestrel::ChatEndpoint endpoint{"Nano", worker.text_context(), kestrel::kDsaTopK, 1 << 20};
     std::string result;
     with_resident_codec(worker, codec, [&](auto encode, auto generate) {
         endpoint.serve("POST", "/v1/chat/completions", body, "id", 1, worker, encode,

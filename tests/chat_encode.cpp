@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 #if defined(__unix__) || defined(__APPLE__)
@@ -13,6 +14,24 @@
 
 namespace {
 using namespace kestrel;
+
+ResidentChatStep::TextContext resident_context(int argc, char** argv, int required) {
+    using Context = ResidentChatStep::TextContext;
+    if (argc < required || !*argv[2])
+        throw std::invalid_argument("expected a resident checkpoint and launch arguments");
+    if (argc == required) return Context::standard;
+    if (argc != required + 1 || std::string_view(argv[required]) != "--selected-32k")
+        throw std::invalid_argument("unexpected resident launch option");
+    for (auto name : {"KESTREL_FP8_KV", "KESTREL_FP8_INDEX_KEYS", "KESTREL_FP8_INDEX_CHECK",
+                      "KESTREL_FP8_INDEX_RANK", "KESTREL_FP8_SELECTED"}) {
+        const auto* flag = std::getenv(name);
+        if (!flag || std::string_view(flag) != "1")
+            throw std::invalid_argument(std::string("--selected-32k requires ") + name + "=1");
+    }
+    if (std::getenv("KESTREL_FP8_PROJECTION_TRACE"))
+        throw std::invalid_argument("--selected-32k does not support projection capture");
+    return Context::selected_32k;
+}
 
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Tekken chat encoding mismatch");
@@ -208,6 +227,50 @@ void tool_boundary() {
         for (int limit : {5, 6})
             for (bool bad_reset : {false, true})
                 for (bool bad_utf8 : {false, true}) exercise(stream, limit, bad_reset, bad_utf8);
+}
+
+void selected_launcher() {
+    using Context = ResidentChatStep::TextContext;
+    std::istringstream replies("1097\n2\ndone\n");
+    std::ostringstream commands;
+    ResidentChatStep worker(replies, commands, Context::selected_32k);
+    ResidentChatStep standard(replies, commands), fixed(replies, commands, 2);
+    std::vector<int> prompt(32766, 262143);
+    const bench::ChatCodec codec{
+        [&](const ChatRequest&) { return prompt; },
+        [](unsigned rank) -> std::string_view { check(rank == 97); return "a"; }};
+    const ChatEndpoint endpoint{"Nano", worker.text_context(), kDsaTopK, 1 << 20};
+    unsigned opened = 0;
+    auto submit = [&](unsigned cap) {
+        const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"test"}],"max_tokens":)" +
+                          std::to_string(cap) + "}";
+        bench::with_resident_codec(worker, codec, [&](auto encode, auto generate) {
+            endpoint.serve("POST", "/v1/chat/completions", body, "id", 1, worker, encode,
+                [&](std::string_view) {
+                    ++opened;
+                    return [](std::string_view bytes) { return bytes.size(); };
+                }, generate);
+        });
+    };
+    check(worker.text_context() == 32768 && standard.text_context() == 2048 && fixed.text_context() == 2048);
+    reject<std::invalid_argument>([&] { standard.check_prompt(prompt, 2); });
+    reject<std::invalid_argument>([&] { fixed.check_prompt(prompt, 2); });
+    worker.check_prompt(std::span(prompt).first(2046), 2, true);
+    reject<std::invalid_argument>([&] { worker.check_prompt(std::span(prompt).first(2047), 2, true); });
+    worker.check_prompt(std::span(prompt).first(30720), 2048);
+    reject<std::invalid_argument>([&] { worker.check_prompt(std::span(prompt).first(1), 2049); });
+    reject<std::invalid_argument>([&] { submit(2049); });
+    prompt.push_back(1);
+    reject<std::invalid_argument>([&] { submit(2); });
+    prompt.pop_back();
+    prompt.back() = 262144;
+    reject<std::invalid_argument>([&] { submit(2); });
+    check(!opened && worker.slot.ready() && commands.str().empty() && replies.tellg() == 0);
+    prompt.back() = 262143;
+    submit(2);
+    std::string expected = "2";
+    for (int id : prompt) expected += " " + std::to_string(id);
+    check(opened == 1 && worker.slot.ready() && commands.str() == expected + "\nnext\n");
 }
 
 void live_launcher() {
@@ -998,8 +1061,7 @@ int main(int argc, char** argv) {
 #if defined(__unix__) || defined(__APPLE__)
     if (argc > 1 && std::string_view(argv[1]) == "--resident-http") {
         try {
-            if (argc != 4 || !*argv[2])
-                throw std::invalid_argument("expected --resident-http CHECKPOINT FD");
+            const auto context = resident_context(argc, argv, 4);
             std::string_view number(argv[3]);
             int fd;
             const auto end = number.data() + number.size();
@@ -1015,8 +1077,8 @@ int main(int argc, char** argv) {
                 ::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &length) != 0)
                 throw std::invalid_argument("expected a connected stream socket");
             // One inherited connection. Keep stdout exclusively for the launcher.
-            const ChatEndpoint endpoint{"Nano", kDsaTopK, kDsaTopK, 1 << 20};
-            ResidentChatStep worker(std::cin, std::cout);
+            ResidentChatStep worker(std::cin, std::cout, context);
+            const ChatEndpoint endpoint{"Nano", worker.text_context(), kDsaTopK, 1 << 20};
             bench::serve_resident_http(fd, endpoint, "id", 1, worker, bench::make_chat_codec(argv[2]), argv[2]);
             return std::cout ? 0 : 1;
         } catch (const std::exception& e) {
@@ -1025,11 +1087,13 @@ int main(int argc, char** argv) {
         }
     }
 #endif
-    if (argc == 3 && std::string_view(argv[1]) == "--resident-step") {
+    if (argc > 1 && std::string_view(argv[1]) == "--resident-step") {
         try {
+            const auto context = resident_context(argc, argv, 3);
             std::string body;
             if (!std::getline(std::cin, body)) throw std::invalid_argument("expected one JSON line");
-            auto result = bench::resident_chat(bench::make_chat_codec(argv[2]), body, std::cin, std::cout, argv[2]);
+            auto result = bench::resident_chat(bench::make_chat_codec(argv[2]), body, std::cin,
+                                               std::cout, argv[2], context);
             if (std::cin.peek() != std::char_traits<char>::eof() || std::cin.bad())
                 throw std::runtime_error("unexpected trailing resident output");
             std::cout << "response\n" << result << std::flush;
@@ -1043,6 +1107,7 @@ int main(int argc, char** argv) {
     subset();
     if (argc == 1) image_request(__FILE__, nullptr);
     tool_boundary();
+    selected_launcher();
     live_launcher();
     std::cout << "PASS single-user subset and missing vocabulary\n";
     decode({{}, [](unsigned rank) -> std::string_view {
