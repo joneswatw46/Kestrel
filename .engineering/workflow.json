@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T19:41:06+00:00",
-    "checked_revision": 2632,
+    "checked_at": "2026-12-22T19:53:56+00:00",
+    "checked_revision": 2635,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -30644,6 +30644,36 @@
       "operation": "activity.checkpoint",
       "revision": 2632,
       "summary": "Checkpoint ACT-027"
+    },
+    {
+      "at": "2026-12-22T19:53:53+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2633,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T19:53:54+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2634,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T19:53:55+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2635,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -39855,7 +39885,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2632,
+  "revision": 2635,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -39878,10 +39908,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "waiting",
-        "summary": "待同版 SM120 短文、首淘汰、分級長文及重置。",
-        "updated_at": "2026-12-22T19:39:45+00:00",
-        "updated_revision": 2616
+        "state": "running",
+        "summary": "D 核對 FP8 首淘汰重置的逐欄計數、生成 ID 與首差。",
+        "updated_at": "2026-12-22T19:53:53+00:00",
+        "updated_revision": 2633
       },
       {
         "actor": "T-47",
@@ -39890,10 +39920,10 @@
         "node_id": "TASK-028",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
-        "state": "waiting",
-        "summary": "待同版圖文生成、HTTP 串流、工具回填及斷線重試。",
-        "updated_at": "2026-12-22T19:39:49+00:00",
-        "updated_revision": 2621
+        "state": "running",
+        "summary": "C 對照原生工具回填及 CLI 串流、非流式完成契約。",
+        "updated_at": "2026-12-22T19:53:54+00:00",
+        "updated_revision": 2634
       },
       {
         "actor": "T-47",
@@ -39902,10 +39932,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "waiting",
-        "summary": "待同版 SM120 預載、容量、分派與冷暖對照。實填六路純文字與混載及持續解碼仍須另驗。",
-        "updated_at": "2026-12-22T19:41:05+00:00",
-        "updated_revision": 2632
+        "state": "running",
+        "summary": "B 核對尺度檔快取頁數證據。F 單路核對延伸上下文閒置保留及位置上限，A 獨立驗證。",
+        "updated_at": "2026-12-22T19:53:55+00:00",
+        "updated_revision": 2635
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -40650,6 +40680,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T19:41:05+00:00",
+  "updated_at": "2026-12-22T19:53:55+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
