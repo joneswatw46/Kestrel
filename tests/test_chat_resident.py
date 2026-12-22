@@ -63,13 +63,14 @@ def worker():
         print('fixture disconnect cancelled', file=sys.stderr)
 
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
-                       'arg-disconnect': 8, 'second-arg-disconnect': 17}.get(case)
+                       'arg-disconnect': 8, 'second-arg-disconnect': 17,
+                       'followup-disconnect': 2}.get(case)
     if disconnect_step or case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json'):
-        history = TOOL_HISTORY if case in ('followup', 'split-name') else TOOL_HISTORY[:76]
+        history = TOOL_HISTORY if case in ('followup', 'followup-disconnect', 'split-name') else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
         tokens = TOOL_HISTORY[76:95]
-        if case == 'followup':
+        if case in ('followup', 'followup-disconnect'):
             tokens = [1097, 2]
         elif case == 'split-name':
             # Reuse the full prompt, but emit a new call. Spell each name
@@ -84,7 +85,7 @@ def worker():
             tokens = [9, 3010, 32, 1097, 2]
         for step, token in enumerate(tokens, 1):
             if step == disconnect_step:
-                # The client has the ID or the opening quote of the path.
+                # The client has the ID, opening quote or first follow-up text.
                 return lost_connection(token)
             print(token, flush=True)
             if input() != ('cancel' if step == len(tokens) else 'next'):
@@ -224,12 +225,12 @@ def replay(codec, root):
                     dict(index=0, message=dict(role='assistant', content=''.join(parts)), finish_reason=reason)]:
                 raise ValueError('invalid byte-token message')
     print('PASS resident-step complete UTF-8, NUL and EOS (8), incomplete byte rejection (4)')
-    tool_body, tool_sse = tool_replay(command, root)
+    tool_body, tool_sse, followup_body = tool_replay(command, root)
     if os.name == 'posix':
-        http_replay(command, root, tool_body, tool_sse)
+        http_replay(command, root, tool_body, tool_sse, followup_body)
 
 
-def http_replay(command, root, tool_body, tool_sse):
+def http_replay(command, root, tool_body, tool_sse, followup_body):
     def request(limit, stream, body=None):
         if body is None:
             body = json.dumps(dict(model='Nano', messages=[dict(role='user', content='aab')],
@@ -405,6 +406,22 @@ def http_replay(command, root, tool_body, tool_sse):
         if data != tool_sse:
             raise AssertionError(data)
     print('PASS isolated SSE disconnect inside each read path and exact two-call retry (2)')
+    # The first text delta is also the last one before EOS. Disconnect
+    # before EOS, require its early-stop cancellation, then replay the
+    # reverse-order results over a new connection without any tool deltas.
+    prefix = disconnect('followup-disconnect', 20, followup_body)
+    result, data = exchange('followup', 20, True, followup_body)
+    result.check_returncode()
+    frames = data.split(b'\n\n')
+    if (len(frames) != 5 or frames[-2:] != [b'data: [DONE]', b''] or
+            prefix != b'\n\n'.join(frames[:2]) + b'\n\n'):
+        raise AssertionError((prefix, data))
+    for frame, delta, reason in zip(frames, [{'role': 'assistant'}, {'content': 'a'}, {}],
+                                    [None, None, 'stop']):
+        if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
+                dict(index=0, delta=delta, finish_reason=reason)]:
+            raise AssertionError(frame)
+    print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
 
 
 def tool_replay(command, root):
@@ -475,7 +492,7 @@ def tool_replay(command, root):
                 raise ValueError('invalid tool generation accepted')
     print('PASS two same-name calls, JSON/SSE, reverse results and follow-up (3), rejection (4)')
     body = dict(model='Nano', messages=[first], tools=[tool], stream=True, max_tokens=20)
-    return json.dumps(body).encode(), tool_sse
+    return json.dumps(body).encode(), tool_sse, json.dumps(dict(body, messages=history)).encode()
 
 
 if __name__ == '__main__':
