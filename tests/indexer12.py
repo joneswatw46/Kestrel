@@ -78,8 +78,8 @@ def scores(q, k, weights, *, key_format=dynamic, key_scales=None):
     require(q.shape == (4, 128) and weights.shape == (4,), 'query heads')
     require(k.ndim == 2 and k.shape[1] == 128 and 0 < len(k) <= 262144, 'history')
     require(all(np.isfinite(v).all() for v in (q, k, weights)), 'nonfinite indexer')
-    qs, qd = dynamic(q.astype(np.float32))
-    ks, kd = key_format(k.astype(np.float32))
+    qs, qd = dynamic(finite_fp32(q, 'score query'))
+    ks, kd = key_format(finite_fp32(k, 'score key'))
     if key_scales is not None:
         key_scales[:] = ks
     qd, kd = qd.astype(np.float64), kd.astype(np.float64)
@@ -352,8 +352,7 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
                 'overlapping diagnostic outputs')
         staged_scores = np.empty_like(head_scores)
         # dsa_score.cuh receives four float weights before FP64 reduction.
-        heads = weights.astype(np.float32)
-        require(np.isfinite(heads).all(), 'nonfinite FP32 head weight')
+        heads = finite_fp32(weights, 'head weight')
     for start in range(0, len(rows), 512):
         block = rows[start:start+512]
         require(np.isfinite(block).all(), 'nonfinite history input')
@@ -1602,6 +1601,19 @@ def test_last_tile_failure():
                         key_scales=scales, head_scores=heads)
         require((scales == -1).all() and (heads == -2).all(), 'published overflowing score')
     print('PASS synthetic final_page_score_overflow rejected=2 preserved_formats=2')
+    # Out-of-range values in the final column cannot enter the FP8
+    # scale table even if the dot product would ignore that column.
+    for label in ('score query', 'score key', 'head weight'):
+        q = np.eye(4, 128)
+        history, weights = keys.astype(np.float64), np.ones(4)
+        for sign in (-1., 1.):
+            operand = {'score query': q, 'score key': history, 'head weight': weights}[label]
+            operand.flat[-1] = sign * 2.**128
+            with np.testing.assert_raises_regex(ValueError, f'nonfinite FP32 {label}'):
+                rank_prefix(q, weights, history, lambda b: b,
+                            key_scales=scales, head_scores=heads)
+            require((scales == -1).all() and (heads == -2).all(), 'published partial scales')
+    print('PASS synthetic FP32 score_inputs rejected=6 preserved_formats=2')
     values, order = rank(keys, lambda b: b)
     for i, fmt in enumerate((dynamic, page_keys)):
         np.testing.assert_array_equal(order[i], [2048, *range(2047)])
