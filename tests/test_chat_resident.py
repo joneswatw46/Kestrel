@@ -310,6 +310,24 @@ def replay(codec, root):
         http_replay(command, root, tool_body, tool_sse, followup_body)
 
 
+def tool_events(frames):
+    if len(frames) < 5 or frames[-2:] != [b'data: [DONE]', b'']:
+        raise ValueError('tool completion missing')
+    events = []
+    for frame in frames[:-2]:
+        if not frame.startswith(b'data: '):
+            raise ValueError('missing tool SSE data prefix')
+        event, = json.loads(frame[6:])['choices']
+        if event['index'] != 0:
+            raise ValueError('wrong tool choice index')
+        events.append(event)
+    if (events[0]['delta'] != {'role': 'assistant'} or
+            any(event['finish_reason'] is not None for event in events[:-1]) or
+            events[-1] != dict(index=0, delta={}, finish_reason='tool_calls')):
+        raise ValueError('wrong tool events')
+    return events
+
+
 def http_replay(command, root, tool_body, tool_sse, followup_body):
     def request(limit, stream, body=None):
         if body is None:
@@ -836,12 +854,9 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     result, data = exchange('split-name', 32, True, body)
     result.check_returncode()
     frames = data.split(b'\n\n')
-    if (prefix != b'\n\n'.join(frames[:11]) + b'\n\n' or
-            frames[-2:] != [b'data: [DONE]', b'']):
+    if prefix != b'\n\n'.join(frames[:11]) + b'\n\n':
         raise AssertionError((prefix, data))
-    events = [json.loads(frame.removeprefix(b'data: '))['choices'][0] for frame in frames[:-2]]
-    if events[0]['delta'] != {'role': 'assistant'} or events[-1]['finish_reason'] != 'tool_calls':
-        raise AssertionError(events)
+    events = tool_events(frames)
     call, = events[1]['delta']['tool_calls']
     if call['index'] != 0 or not call['id'] or call['function'] != dict(name='read', arguments=''):
         raise AssertionError(call)
@@ -978,11 +993,7 @@ def tool_replay(command, root):
     result.check_returncode()
     tool_sse = result.stdout
     frames = tool_sse.split(b'\n\n')
-    if frames[-2:] != [b'data: [DONE]', b'']:
-        raise ValueError('tool completion missing')
-    events = [json.loads(frame.removeprefix(b'data: '))['choices'][0] for frame in frames[:-2]]
-    if events[0]['delta'] != {'role': 'assistant'} or events[-1]['finish_reason'] != 'tool_calls':
-        raise ValueError('wrong tool events')
+    events = tool_events(frames)
     merged = []
     for event in events[1:-1]:
         piece, = event['delta']['tool_calls']
