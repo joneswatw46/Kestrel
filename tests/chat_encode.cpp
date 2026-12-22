@@ -951,7 +951,7 @@ int main(int argc, char** argv) {
             // One inherited connection. Keep stdout exclusively for the launcher.
             const ChatEndpoint endpoint{"Nano", kDsaTopK, kDsaTopK, 1 << 20};
             ResidentChatStep worker(std::cin, std::cout);
-            bench::serve_resident_http(fd, endpoint, "id", 1, worker, bench::make_chat_codec(argv[2]));
+            bench::serve_resident_http(fd, endpoint, "id", 1, worker, bench::make_chat_codec(argv[2]), argv[2]);
             return std::cout ? 0 : 1;
         } catch (const std::exception& e) {
             std::cerr << e.what() << '\n';
@@ -963,7 +963,7 @@ int main(int argc, char** argv) {
         try {
             std::string body;
             if (!std::getline(std::cin, body)) throw std::invalid_argument("expected one JSON line");
-            auto result = bench::resident_chat(bench::make_chat_codec(argv[2]), body, std::cin, std::cout);
+            auto result = bench::resident_chat(bench::make_chat_codec(argv[2]), body, std::cin, std::cout, argv[2]);
             if (std::cin.peek() != std::char_traits<char>::eof() || std::cin.bad())
                 throw std::runtime_error("unexpected trailing resident output");
             std::cout << "response\n" << result << std::flush;

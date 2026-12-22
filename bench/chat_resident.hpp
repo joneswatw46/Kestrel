@@ -13,16 +13,32 @@ namespace bench {
 // buffered CLI and the synchronous connection handler. The callbacks
 // must finish before returning so no decoder state survives a request.
 template<class Serve>
-void with_resident_codec(kestrel::ResidentChatStep& worker, const ChatCodec& codec, Serve serve) {
+void with_resident_codec(kestrel::ResidentChatStep& worker, const ChatCodec& codec, Serve serve,
+                         const std::filesystem::path& root = {}) {
     std::function<bool(unsigned)> emit;
-    serve([&](const kestrel::ChatRequest& request) {
-              auto prompt = codec.encode(request);
+    std::string image_body;
+    serve([&](const kestrel::ChatRequest& request, const std::string& body = {}) {
+              image_body.clear();
+              std::vector<int> prompt;
+#ifdef KESTREL_IMAGE_CHAT
+              if (std::any_of(request.messages.begin(), request.messages.end(),
+                              [](const auto& message) { return !message.parts.empty(); })) {
+                  if (root.empty()) throw std::invalid_argument("expected image checkpoint");
+                  worker.check_image_request(body, request.max_tokens);
+                  prompt = encode_image_chat(root, request,
+                      {8, 64U << 20, 64U << 20, kestrel::kDsaTopK}, 1U << 20).tokens;
+                  image_body = body;
+              } else
+#endif
+              {
+                  prompt = codec.encode(request);
+              }
               worker.check_prompt(prompt, request.max_tokens);
               emit = codec.decoder(worker.slot, &request);
               return prompt;
           },
           [&](const auto& ids, auto count, kestrel::ChatDelivery&) {
-              return worker.generate_prompt(ids, count, std::move(emit));
+              return worker.generate_prompt(ids, count, std::move(emit), image_body);
           });
 }
 
@@ -31,18 +47,19 @@ void with_resident_codec(kestrel::ResidentChatStep& worker, const ChatCodec& cod
 // Emit SSE deltas as tokens arrive. The final event still requires reset.
 inline void serve_resident_http(int fd, const kestrel::ChatEndpoint& endpoint,
                                 std::string_view id, std::int64_t created,
-                                kestrel::ResidentChatStep& worker, const ChatCodec& codec) {
+                                kestrel::ResidentChatStep& worker, const ChatCodec& codec,
+                                const std::filesystem::path& root = {}) {
     with_resident_codec(worker, codec, [&](auto encode, auto generate) {
         kestrel::serve_chat_http(fd, endpoint, id, created, worker, encode, generate);
-    });
+    }, root);
 }
 #endif
 
-// One short, single-user request. The launcher consumes the first line as
-// N and prompt IDs for --resident-step N CHECKPOINT ID ... . Subsequent
-// lines are the worker's normal next/cancel protocol, never prompt text.
+// The launcher consumes either a text ID line or a length-prefixed image
+// request. The next byte starts the normal next/cancel protocol.
 inline std::string resident_chat(const ChatCodec& codec, const std::string& body,
-                                 std::istream& replies, std::ostream& commands) {
+                                 std::istream& replies, std::ostream& commands,
+                                 const std::filesystem::path& root = {}) {
     constexpr auto context = kestrel::kDsaTopK;
     const kestrel::ChatEndpoint endpoint{"Nano", context, context, 1 << 20};
     kestrel::ResidentChatStep worker(replies, commands);
@@ -55,7 +72,7 @@ inline std::string resident_chat(const ChatCodec& codec, const std::string& body
                     return bytes.size();
                 };
             }, generate);
-    });
+    }, root);
     return result;
 }
 } // namespace bench
