@@ -58,13 +58,15 @@ def page_keys(k):
     return scale, round_e4m3(normalized) * scale[:, None]
 
 
-def scores(q, k, weights, *, key_format=dynamic):
+def scores(q, k, weights, *, key_format=dynamic, key_scales=None):
     """Last query vs its visible prefix, without constructing a T x T matrix."""
     require(q.shape == (4, 128) and weights.shape == (4,), 'query heads')
     require(k.ndim == 2 and k.shape[1] == 128 and 0 < len(k) <= 262144, 'history')
     require(all(np.isfinite(v).all() for v in (q, k, weights)), 'nonfinite indexer')
     qs, qd = dynamic(q.astype(np.float32))
     ks, kd = key_format(k.astype(np.float32))
+    if key_scales is not None:
+        key_scales[:] = ks
     qd, kd = qd.astype(np.float64), kd.astype(np.float64)
     actual = np.maximum(kd @ qd.T, 0) @ weights / math.sqrt(512)
     # Independent reduction: integer-like FP8 levels then head and key scales.
@@ -139,19 +141,39 @@ def reader_difference(capture, reconstructed):
                 peak=point(diff.argmax()) if diff.any() else None)
 
 
-def rank_prefix(q, weights, rows, project_keys):
-    """Only retain two scores per row. Stable order resolves ties across blocks."""
+def rank_prefix(q, weights, rows, project_keys, *, key_scales=None):
+    """Optionally save the scales used in each tile, without re-projecting keys."""
     require(0 < len(rows) <= 262144, 'invalid prefix length')
     values = np.empty((2, len(rows)), dtype=np.float64)
+    if key_scales is not None:
+        require(key_scales.shape == values.shape and key_scales.dtype == np.float32,
+                'key scale layout')
     for start in range(0, len(rows), 512):
         block = rows[start:start+512]
         require(np.isfinite(block).all(), 'nonfinite history input')
         keys = project_keys(block)
         require(keys.shape == (len(block), 128), 'key projection shape')
-        for dest, fmt in zip(values, (dynamic, page_keys)):
-            dest[start:start+len(block)] = scores(q, keys, weights, key_format=fmt)
+        tile = slice(start, start + len(block))
+        for i, fmt in enumerate((dynamic, page_keys)):
+            scales = None if key_scales is None else key_scales[i, tile]
+            values[i, tile] = scores(q, keys, weights, key_format=fmt, key_scales=scales)
     order = np.argsort(-values, axis=1, kind='stable')[:, :2048]
     return values, order
+
+
+def key_difference(values, order, scales):
+    """Report the first score change and both positions at the first changed rank."""
+    def point(pos):
+        return dict(position=int(pos), pow2_scale=float(scales[0, pos]),
+                    page_scale=float(scales[1, pos]), pow2_score=float(values[0, pos]),
+                    page_score=float(values[1, pos]))
+
+    changed = values[0] != values[1]
+    swapped = order[0] != order[1]
+    rank = int(swapped.argmax()) if swapped.any() else None
+    positions = [] if rank is None else [point(row[rank]) for row in order]
+    return dict(first_score=point(changed.argmax()) if changed.any() else None,
+                first_rank=rank, positions=positions)
 
 
 def compare_order(raw, expected, visible):
@@ -236,15 +258,19 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
         return layer_norm(block.astype(np.float64, copy=False) @ wk.T, gain, bias)
 
     if history:
-        (row, page), (a, b) = rank_prefix(q[0], weights[0], x, project_keys)
-        diffs = np.flatnonzero(a != b)
-        first = int(diffs[0]) if diffs.size else None
+        scales = np.empty((2, len(x)), dtype=np.float32)
+        values, order = rank_prefix(q[0], weights[0], x, project_keys, key_scales=scales)
+        row, page = values
+        a, b = order
+        difference = key_difference(values, order, scales)
+        first = difference['first_rank']
         print(f'layer12 {source} sha256={hashlib.sha256(x).hexdigest()} '
               f'position={len(x)-1} visible={len(x)} selected={len(a)} '
               f'key_scale_score_differences={np.count_nonzero(row != page)} '
               f'max_abs={np.abs(row-page).max():.9g} first_rank_diff={first} '
               f'changed_members={len(np.setdiff1d(a, b))} '
               f'pow2_cutoff={a[-1]} page_cutoff={b[-1]} cuda=not_tested')
+        print('key_difference', json.dumps(difference, allow_nan=False))
         for name, order in (('pow2', a), ('page', b)):
             print(f'{name}_order_u32le_sha256={hashlib.sha256(order.astype("<u4")).hexdigest()}')
         if device_order:
@@ -361,7 +387,19 @@ def self_test():
     print('PASS synthetic key_scale_counterexample top2048_final_row pow2=2047 page=2048')
 
     for n in (2047, 2048, 2049):
-        values, order = rank_prefix(q, weights, k[:n], lambda block: block)
+        scales = np.empty((2, n), dtype=np.float32)
+        values, order = rank_prefix(q, weights, k[:n], lambda block: block, key_scales=scales)
+        np.testing.assert_array_equal(scales[0], dynamic(k[:n].astype('<f4'))[0])
+        np.testing.assert_array_equal(scales[1], page_keys(k[:n].astype('<f4'))[0])
+        delta = json.loads(json.dumps(key_difference(values, order, scales), allow_nan=False))
+        if n < 2049:
+            require(delta == dict(first_score=None, first_rank=None, positions=[]),
+                    'unexpected key divergence')
+        else:
+            require(delta['first_rank'] == 2047 and delta['first_score']['position'] == 2048 and
+                    [r['position'] for r in delta['positions']] == [2047, 2048] and
+                    delta['positions'][1] == delta['first_score'], 'key divergence location')
+            print('PASS synthetic key_difference', json.dumps(delta))
         for i, full in enumerate((baseline, page)):
             np.testing.assert_array_equal(values[i], full[:n])
             expected = np.argsort(-full[:n], kind='stable')[:2048]
@@ -382,6 +420,12 @@ def self_test():
         else:
             raise AssertionError('invalid rank capture accepted')
     print('PASS synthetic order_replay controls=6 invalid=6')
+    # A score difference alone does not imply any change to the order.
+    one, single_rank = rank_prefix(q, weights, k[-1:], lambda block: block,
+                                   key_scales=scales[:, -1:])
+    delta = key_difference(one, single_rank, scales[:, -1:])
+    require(delta['first_score']['position'] == 0 and delta['first_rank'] is None and
+            not delta['positions'], 'score-only difference')
 
     # Three tied candidates across 512-row tiles compete for two slots.
     # Admit the earlier pair, even though neither is at the end of the prefix.
