@@ -60,7 +60,7 @@ def worker():
             print('fixture disconnect tail flushed', file=sys.stderr)
             return
         if case in ('disconnect-reset-exit', 'finish-reset', 'followup-finish-reset',
-                    'first-id-reset', 'second-id-reset'):
+                    'first-id-reset', 'second-id-reset', 'followup-before-text-reset'):
             print('done', flush=True)
             print('fixture disconnect wrong ack', file=sys.stderr)
             if case == 'disconnect-reset-exit':
@@ -74,7 +74,7 @@ def worker():
                        'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'second-byte-disconnect': 19,
-                       'followup-before-text': 1,
+                       'followup-before-text': 1, 'followup-before-text-reset': 1,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
@@ -394,7 +394,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
             elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset',
-                          'first-id-reset', 'second-id-reset'):
+                          'first-id-reset', 'second-id-reset', 'followup-before-text-reset'):
                 if case == 'disconnect-reset-tail':
                     ack = b'tail flushed'
                 elif case == 'last-arg-reset':
@@ -589,6 +589,14 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if role != frames[0] + b'\n\n' or retry != data:
             raise AssertionError((half_close, role, retry))
     print('PASS reverse-result follow-up disconnect or half-close before first text and exact retry (2)')
+    # Unlike losing the finish, the first content write already failed
+    # when the worker answers cancel with done. Preserve both errors.
+    for half_close in (False, True):
+        role = disconnect('followup-before-text-reset', 20, followup_body, 1,
+                          b'wrong ack', end_response=half_close)
+        if role != frames[0] + b'\n\n':
+            raise AssertionError((half_close, role))
+    print('PASS first follow-up write and wrong cancellation ack both reported (2)')
     # Keep the request direction open at the first text delta, then use
     # a fresh socket with only the request direction closed for the retry.
     half = disconnect('followup-disconnect', 20, followup_body, end_response=True)
