@@ -1503,8 +1503,11 @@ def test_wide_key_cutoff():
         restored = peaks.copy()
         if fmt == 0:
             restored[-1] = 1
+            steps = restored / np.float32(256)
         else:
-            restored = (peaks / np.float32(448)) * np.float32(448)
+            steps = np.where(peaks == 0, np.float32(1), peaks / np.float32(448))
+            restored = np.where(peaks == 0, np.float32(0), steps * np.float32(448))
+        np.testing.assert_array_equal(scales[fmt], steps)
         scores = 4 * restored.astype(np.float64) / math.sqrt(512)
         np.testing.assert_array_equal(values[fmt], scores)
         check_device_scores(scores.astype('<f4').tobytes(), expected.tobytes(), values[fmt])
@@ -1512,6 +1515,21 @@ def test_wide_key_cutoff():
     require(delta['first_score']['position'] == 65536 and delta['first_rank'] == 2047 and
             [v['position'] for v in delta['positions']] == [0, 65536], 'wide cutoff mismatch')
     print('PASS synthetic wide_key_cutoff rows=65537 pow2=0 page=65536')
+
+    # Simulate reading row zero for the final key. Scores and ranks then
+    # agree with each other, and even pass the pow2 control. Page validation
+    # must report the absolute position independently for both streams.
+    stale_scores = values[1].astype('<f4')
+    stale_scores[-1] = stale_scores[0]
+    stale_steps = scales[1].copy()
+    stale_steps[-1] = stale_steps[0]
+    stale_order = order[0].astype('<u4').tobytes()
+    check_device_scores(stale_scores.tobytes(), stale_order, values[0])
+    with np.testing.assert_raises_regex(ValueError, 'device score mismatch position=65536 '):
+        check_device_scores(stale_scores.tobytes(), stale_order, values[1])
+    with np.testing.assert_raises_regex(ValueError, 'key scale mismatch position=65536 '):
+        check_key_scales(stale_steps.tobytes(), scales[1])
+    print('PASS synthetic wrapped_key_capture pow2_control=1 page_rejections=2')
 
 
 def test_long_device_order():
