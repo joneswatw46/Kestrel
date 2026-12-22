@@ -226,7 +226,7 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
         # An early EOS may be staged and accepted, but the cache must
         # rewind and replay only the inputs before it. At a plain length
         # limit even staging the final prediction would be incorrect.
-        assert 0 <= anchor and 1 <= depth <= count - anchor - 2
+        assert 0 <= anchor and remaining > 0 and 1 <= depth <= count - anchor - 2
         width = len(scores)
         if proposals is None:
             assert width == depth
