@@ -58,6 +58,11 @@ class Eviction(unittest.TestCase):
             for pos in (0, 1024, 2047):
                 path.write_bytes(original[:2 * pos] + b'2' + original[2 * pos + 1:])
                 self.assertRaisesRegex(ValueError, 'digest mismatch', check_prompt, 2049, path, digest)
+            for pos, bad in ((0, b'01'), (15, b'1x'), (16, b'1234567'), (2047, b'262144')):
+                raw = original[:2 * pos] + bad + original[2 * pos + 1:]
+                path.write_bytes(raw)
+                self.assertRaisesRegex(ValueError, f'position={pos}$', check_prompt,
+                                       2049, path, hashlib.sha256(raw).hexdigest())
             for bad in (b'01', b'-1', b'262144', b'\t', b'1\r', b'1\n', b'1 ', b''):
                 raw = original[:-2] + bad + b'\n'
                 path.write_bytes(raw)
