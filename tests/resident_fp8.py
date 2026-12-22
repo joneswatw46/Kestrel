@@ -63,6 +63,12 @@ def compare_index_row(left, right, row, words, *, before=None, embedding=None):
     return None
 
 
+class IndexTraceSizeError(ValueError):
+    def __init__(self, complete_rows):
+        self.complete_rows = complete_rows
+        super().__init__("trace file size mismatch")
+
+
 def check_index_sources(plain, indexed, prompt, words, feedback):
     if any(type(value) is not int for value in (prompt, words, feedback)):
         raise ValueError("trace sizes must be integers")
@@ -97,7 +103,8 @@ def check_index_sources(plain, indexed, prompt, words, feedback):
 
     expected_size = (2 * prompt + feedback) * words * 4
     if plain_stat.st_size != expected_size or indexed_stat.st_size != expected_size:
-        raise ValueError("trace file size mismatch")
+        paired = min(plain_stat.st_size, indexed_stat.st_size, expected_size)
+        raise IndexTraceSizeError(paired // (words * 4))
 
     return None
 
@@ -331,13 +338,19 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
     stride = words * 4
     rows = 2 * prompt + feedback
     with plain.open('rb') as a, indexed.open('rb') as b:
-        check_index_sources(a, b, prompt, words, feedback)
+        # Only size errors permit a prefix comparison. Invalid geometry,
+        # non-regular or aliased inputs still fail before the first read.
+        size_error = None
+        try:
+            check_index_sources(a, b, prompt, words, feedback)
+        except IndexTraceSizeError as exc:
+            size_error = exc
         if len(ids) != feedback + 1 or not 0 < vocab <= words:
             raise ValueError('invalid index prediction geometry')
         if embeddings is not None and (len(embeddings) != rows or words - vocab < 3 * 3072
                                        or any(len(e) != 3072 * 4 for e in embeddings)):
             raise ValueError('invalid index embedding geometry')
-        for i in range(rows):
+        for i in range(rows if size_error is None else size_error.complete_rows):
             left, right = a.read(stride), b.read(stride)
             before = None
             if prompt <= i < 2 * prompt:
@@ -373,6 +386,8 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 top, _ = max(enumerate(logits), key=lambda item: item[1][0])
                 if top != expected:
                     raise ValueError(f'index prediction mismatch row={i} top1={top} expected={expected}')
+        if size_error is not None:
+            raise size_error
         if a.read(1) or b.read(1):
             raise ValueError('extra index trace bytes')
 
@@ -1086,6 +1101,14 @@ def self_test():
              'index trace mismatch row=3 word=0 '),
             (record, row(1, 2, 4) + record[16:], bytes(projections),
              'index trace mismatch row=0 word=3 '),
+            (record[:-1], row(1, 2, 4) + record[16:], None,
+             'index trace mismatch row=0 word=3 '),
+            (record, row(1, 2, 4) + record[16:] + b'!', None,
+             'index trace mismatch row=0 word=3 '),
+            (stale, stale[:-1], None, 'index trace reset mismatch row 3 word=1 '),
+            (record + b'!', record, bytes(projections),
+             'projection reset mismatch token=1 slot=7 word=3715'),
+            (record, record[:48] + row(4, 7, 6)[:15], None, 'trace file size mismatch'),
         ):
             try:
                 paired(left, right, raw)
