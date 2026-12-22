@@ -184,7 +184,10 @@ def report(stdout):
             event_units = [int(v[0] * units_per_ms) for v in values]
             total_units[name] = sum(event_units)
             total_bytes = len(values) * ROWS * size
-            latency, latency_mad = center_and_mad([v[1] for v in values])
+            # Rounding the midpoint before subtracting it can bias the
+            # latency MAD for widely separated event durations.
+            latency, latency_mad = center_and_mad([
+                Fraction(elapsed * 1000, ROWS * units_per_ms) for elapsed in event_units])
             throughput, throughput_mad = center_and_mad([
                 Fraction(ROWS * size * 1000 * units_per_ms, elapsed) for elapsed in event_units])
             summary[path][name] = {
@@ -937,6 +940,22 @@ def self_test():
             values = stats[name]
             if values['aggregate_payload_B_per_s'] != 1000 * values['total_payload_B'] / (outlier + extra):
                 raise AssertionError((path, name, values['aggregate_payload_B_per_s']))
+    # Another parser boundary. The exact median and MAD of five short
+    # and five long events are half their sum and difference respectively.
+    spread = tied.copy()
+    long_ms = 5 * 2**45
+    for start, size in ((2, 652), (22, 520)):
+        for i in range(start, start + 20):
+            ms = 1 if i < start + 10 else long_ms
+            spread[i] = spread[i].split('event_ms=')[0] + (
+                f'event_ms={ms:.9g} mean_us_per_row={ms * 1000 / 1024:.9g} '
+                f'payload_B_per_s={size * 1024000 / ms:.9g}')
+    for path, stats in report('\n'.join(spread + [PASS])).items():
+        for name in REDUCTIONS:
+            values = stats[name]
+            if (values['median_us_per_row'] != (long_ms + 1) * 1000 / 2048 or
+                    values['median_absolute_deviation_us_per_row'] != (long_ms - 1) * 1000 / 2048):
+                raise AssertionError((path, name, values['median_absolute_deviation_us_per_row']))
     # Adjacent float events straddling defaultfloat's exponent switches.
     # The first three columns are literal C++ setprecision(9) output.
     # Reformatting just the boundary field retains its numeric value.
