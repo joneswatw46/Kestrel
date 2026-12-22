@@ -225,6 +225,21 @@ def self_test():
                                   a.replace('order=0', 'order=1')] + lines[i+2:])
         cases.append(lines[:i] + [a.replace('order=0', 'order=1'), b] + lines[i+2:])
         cases.append(lines[:i] + [a, b.replace('order=1', 'order=0')] + lines[i+2:])
+    for i, line in enumerate(lines[2:-1], 2):
+        # Keep event duration and row latency intact. Inject the opposite
+        # path's payload (including untouched DSA for dense), or drop the
+        # FP32 scales. Both wrong rates and internally consistent but wrong
+        # byte counts must be rejected at every sample, including the last.
+        fields = dict(item.split('=') for item in line.split()[1:])
+        elapsed = float(fields['event_ms'])
+        wrong_sizes = (520, 640) if fields['path'] == 'full' else (652, 512)
+        for wrong in wrong_sizes:
+            rate = wrong * 1024000 / elapsed
+            corrupt = line.split('payload_B_per_s=')[0] + f'payload_B_per_s={rate:.9g}'
+            cases.append(lines[:i] + [corrupt] + lines[i + 1:])
+            wrong_count = corrupt.replace('payload_B_per_row=' + fields['payload_B_per_row'],
+                                          f'payload_B_per_row={wrong}')
+            cases.append(lines[:i] + [wrong_count] + lines[i + 1:])
     for case in cases:
         try:
             report('\n'.join(case))
