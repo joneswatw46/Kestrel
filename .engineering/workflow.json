@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T08:14:00+00:00",
-    "checked_revision": 1921,
+    "checked_at": "2026-12-22T08:37:52+00:00",
+    "checked_revision": 1936,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3191,6 +3191,36 @@
       "summary": "沿 #3435 等待管理員接手七個差異。主機故障注入通過，待真實生成、圖文與持續負載。",
       "title": "兩槽短寫隔離、工具提交失敗及跨傳輸重試",
       "updated_revision": 1920
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1922,
+      "id": "EVD-249",
+      "method": "170aeb6 在量化前依 FP32 reader 以原生 BF16 WK 和 K norm 投影。主機驗 786944 B、15 個張量反例、2048×128 檔案與 512 列分塊。63c1cee 驗未入選列單一位元及錯序位元組，a7f0a23 驗縮容再擴回，ea99a1b 驗暫存退回，d493d30 驗 1262 份合成拒收和 405 個首錯。Mac 僅主機和局部語法，無完整 CUDA 編譯。",
+      "status": "unknown",
+      "summary": "沿 #3446 等候 SM120 建置與真實投影對照。兩個推算尺度不抵實機尺度，2,048 上限保留，待長文實填、選列與品質。",
+      "title": "第 12 層歸一化鍵、可見列與寫入診斷",
+      "updated_revision": 1925
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1927,
+      "id": "EVD-250",
+      "method": "5ef260c 合成 EOS 6183 個反例、換圖 826 列 221 個反例、輸入 390/23 列 20 個反例，另分塊核對 390×262144 合成分數最後兩 ID 的首選翻轉。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗。待同版 390 列完整前綴、新序列、EOS、中止重置與原生效益配對。",
+      "title": "換圖輸入與多欄錯誤的首差次序",
+      "updated_revision": 1930
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 1932,
+      "id": "EVD-251",
+      "method": "9807474、e59f7ee 分別通過 CTest 3/3 與隔離重播。4476f62、525aabd、b7cd422 拒絕完整及殘缺重複標記，末個指令後關管線。5ef3cb5 涵蓋正確及錯誤重置後工作程序退出 7。18377ef、14cd33e、df5a3ed、cb0a2be 由 local/qwen38 產生，逐件核對雜湊與 O2、ASan/UBSan，首件原模型重產。",
+      "status": "unknown",
+      "summary": "沿 #3440、#3444 待原管理員接手。隔離程序已驗，待真實斷線與重試、圖文和持續負載。",
+      "title": "反序回填半關閉、指令管線排空與重置隔離",
+      "updated_revision": 1935
     }
   ],
   "findings": [],
@@ -22298,6 +22328,156 @@
       "operation": "activity.update",
       "revision": 1921,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T08:33:31+00:00",
+      "changed_ids": [
+        "EVD-249"
+      ],
+      "operation": "evidence.add",
+      "revision": 1922,
+      "summary": "新增 EVD-249 第 12 層歸一化鍵、可見列與寫入診斷"
+    },
+    {
+      "at": "2026-12-22T08:33:31+00:00",
+      "changed_ids": [
+        "EVD-249",
+        "LINK-689",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1923,
+      "summary": "新增 produced_by：TASK-027 → EVD-249"
+    },
+    {
+      "at": "2026-12-22T08:33:32+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-249",
+        "LINK-690"
+      ],
+      "operation": "link.add",
+      "revision": 1924,
+      "summary": "新增 validates：AC-035 → EVD-249"
+    },
+    {
+      "at": "2026-12-22T08:33:33+00:00",
+      "changed_ids": [
+        "EVD-249"
+      ],
+      "operation": "evidence.status",
+      "revision": 1925,
+      "summary": "EVD-249：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:33:33+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1926,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T08:33:34+00:00",
+      "changed_ids": [
+        "EVD-250"
+      ],
+      "operation": "evidence.add",
+      "revision": 1927,
+      "summary": "新增 EVD-250 換圖輸入與多欄錯誤的首差次序"
+    },
+    {
+      "at": "2026-12-22T08:33:34+00:00",
+      "changed_ids": [
+        "EVD-250",
+        "LINK-691",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1928,
+      "summary": "新增 produced_by：TASK-017 → EVD-250"
+    },
+    {
+      "at": "2026-12-22T08:33:35+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-250",
+        "LINK-692"
+      ],
+      "operation": "link.add",
+      "revision": 1929,
+      "summary": "新增 validates：AC-025 → EVD-250"
+    },
+    {
+      "at": "2026-12-22T08:33:36+00:00",
+      "changed_ids": [
+        "EVD-250"
+      ],
+      "operation": "evidence.status",
+      "revision": 1930,
+      "summary": "EVD-250：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:33:36+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1931,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T08:37:49+00:00",
+      "changed_ids": [
+        "EVD-251"
+      ],
+      "operation": "evidence.add",
+      "revision": 1932,
+      "summary": "新增 EVD-251 反序回填半關閉、指令管線排空與重置隔離"
+    },
+    {
+      "at": "2026-12-22T08:37:50+00:00",
+      "changed_ids": [
+        "EVD-251",
+        "LINK-693",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1933,
+      "summary": "新增 produced_by：TASK-028 → EVD-251"
+    },
+    {
+      "at": "2026-12-22T08:37:50+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-251",
+        "LINK-694"
+      ],
+      "operation": "link.add",
+      "revision": 1934,
+      "summary": "新增 validates：AC-036 → EVD-251"
+    },
+    {
+      "at": "2026-12-22T08:37:51+00:00",
+      "changed_ids": [
+        "EVD-251"
+      ],
+      "operation": "evidence.status",
+      "revision": 1935,
+      "summary": "EVD-251：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:37:51+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1936,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -28492,6 +28672,60 @@
       "to": "EVD-248",
       "type": "validates",
       "updated_revision": 1919
+    },
+    {
+      "created_revision": 1923,
+      "from": "TASK-027",
+      "id": "LINK-689",
+      "label": "",
+      "to": "EVD-249",
+      "type": "produced_by",
+      "updated_revision": 1923
+    },
+    {
+      "created_revision": 1924,
+      "from": "AC-035",
+      "id": "LINK-690",
+      "label": "",
+      "to": "EVD-249",
+      "type": "validates",
+      "updated_revision": 1924
+    },
+    {
+      "created_revision": 1928,
+      "from": "TASK-017",
+      "id": "LINK-691",
+      "label": "",
+      "to": "EVD-250",
+      "type": "produced_by",
+      "updated_revision": 1928
+    },
+    {
+      "created_revision": 1929,
+      "from": "AC-025",
+      "id": "LINK-692",
+      "label": "",
+      "to": "EVD-250",
+      "type": "validates",
+      "updated_revision": 1929
+    },
+    {
+      "created_revision": 1933,
+      "from": "TASK-028",
+      "id": "LINK-693",
+      "label": "",
+      "to": "EVD-251",
+      "type": "produced_by",
+      "updated_revision": 1933
+    },
+    {
+      "created_revision": 1934,
+      "from": "AC-036",
+      "id": "LINK-694",
+      "label": "",
+      "to": "EVD-251",
+      "type": "validates",
+      "updated_revision": 1934
     }
   ],
   "phase": "implementation_validation",
@@ -28796,7 +29030,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1921,
+  "revision": 1936,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -28808,9 +29042,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "保留 EVD-114 首敗與配對門檻，待同版 390 列、新序列、EOS、中止、重置及效益實測。",
-        "updated_at": "2026-12-22T08:13:00+00:00",
-        "updated_revision": 1916
+        "summary": "保留 EVD-114 首敗。待同版 390 列完整前綴、新序列、EOS、中止重置與原生效益配對。",
+        "updated_at": "2026-12-22T08:33:36+00:00",
+        "updated_revision": 1931
       },
       {
         "actor": "T-47",
@@ -28820,9 +29054,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "保留 2048 短文限制。先對照第 12 層原始輸入的 WK、K norm 及尺度，尚待裝置索引、長文實填與品質收據。",
-        "updated_at": "2026-12-22T08:12:51+00:00",
-        "updated_revision": 1911
+        "summary": "沿 #3446 等候 SM120 建置與真實投影對照。兩個推算尺度不抵實機尺度，2,048 上限保留，待長文實填、選列與品質。",
+        "updated_at": "2026-12-22T08:33:33+00:00",
+        "updated_revision": 1926
       },
       {
         "actor": "T-47",
@@ -28832,9 +29066,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "沿 #3435 等待管理員接手七個差異。主機故障注入通過，待真實生成、圖文與持續負載。",
-        "updated_at": "2026-12-22T08:14:00+00:00",
-        "updated_revision": 1921
+        "summary": "沿 #3440、#3444 待原管理員接手。隔離程序已驗，待真實斷線與重試、圖文和持續負載。",
+        "updated_at": "2026-12-22T08:37:51+00:00",
+        "updated_revision": 1936
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -29483,6 +29717,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T08:14:00+00:00",
+  "updated_at": "2026-12-22T08:37:51+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
