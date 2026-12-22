@@ -204,11 +204,22 @@ def check_reset_row(before, after, label):
             raise ValueError(f'{label} word={word} before=0x{a:08x} after=0x{b:08x}')
 
 
+def check_embedding(vector, raw, label):
+    # Both traces may have embedded the same wrong token. The three initial
+    # residual streams must independently match its checkpoint vector.
+    for stream in range(3):
+        offset = stream * 3072 * 4
+        check_reset_row(vector, raw[offset:offset + 3072 * 4], f'{label} stream={stream}')
+
+
 def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
-            pre_kv=PRE_KV, emit=print):
+            pre_kv=PRE_KV, emit=print, embeddings=None):
     """Rows are prompt before cancel, then prompt and feedback after reset."""
     rows = 2 * prompt + len(ids) - 1
     stride = 4 * (hidden + vocab)
+    if embeddings is not None and (len(embeddings) != rows or not 3 * 3072 <= pre_kv <= hidden
+                                   or any(len(e) != 3072 * 4 for e in embeddings)):
+        raise ValueError('invalid base embedding geometry')
     for mode, raw in (('base', base), ('fp8', trial)):
         if len(raw) != rows * stride:
             raise ValueError(f'{mode} trace bytes={len(raw)} expected={rows * stride}')
@@ -221,6 +232,10 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
     hidden_changed = False
     for row in range(rows):
         start = row * stride
+        if embeddings is not None:
+            # The pre-KV check below binds the trial to this same prefix.
+            check_embedding(embeddings[row], base[start:start + 3 * 3072 * 4],
+                            diagnostic(f'base embedding mismatch row={row}'))
         # Check each replay row when reached, after examining its prefix.
         if prompt <= row < 2 * prompt:
             pos = start - prompt * stride
@@ -284,12 +299,7 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 check_reset_row(a.read(stride), left, f'index trace reset mismatch row {i}')
                 a.seek(stride * prompt, os.SEEK_CUR)
             if embeddings is not None:
-                # Both traces may have embedded the same wrong token. The
-                # first three residual streams precede all mixer updates.
-                for stream in range(3):
-                    offset = stream * 3072 * 4
-                    check_reset_row(embeddings[i], left[offset:offset + 3072 * 4],
-                                    f'index embedding mismatch row={i} stream={stream}')
+                check_embedding(embeddings[i], left, f'index embedding mismatch row={i}')
             expected = step_prediction(i, prompt, ids)
             if expected is not None:
                 # Both traces are bit-identical. The producer's max_element
@@ -314,13 +324,19 @@ def checked_index_report(stderr, rows):
 
 
 def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, selected=False):
-    from text_logits import arguments
+    from prefix import unpack
+    from text_logits import arguments, output_weights
     from text_recovery import fixture, drain
 
     prompt, _ = fixture(root)
     if len(prompt) + len(IDS) - 1 != CAPACITY:
         raise ValueError('unexpected prompt geometry')
     env = resident_environment(os.environ)
+
+    def embeddings():
+        table = output_weights(root)['tok_embeddings.weight']
+        return [unpack(table[token]).astype('<f4').tobytes()
+                for token in (*prompt, *prompt, *IDS[:-1])]
 
     def run(mode, settings, data=None):
         drain()
@@ -389,14 +405,9 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                 err = result.stderr
                 if flag == '1':
                     err = report(err, (len(prompt), CAPACITY))
-                    from prefix import unpack
-                    from text_logits import output_weights
-                    table = output_weights(root)['tok_embeddings.weight']
-                    embeddings = [unpack(table[token]).astype('<f4').tobytes()
-                                  for token in (*prompt, *prompt, *IDS[:-1])]
                     # Record the first differing word before a changed output
                     # ID ends the probe and the temporary traces disappear.
-                    compare_index_traces(plain, indexed, len(prompt), embeddings=embeddings)
+                    compare_index_traces(plain, indexed, len(prompt), embeddings=embeddings())
                 check_run(result.stdout, err, STEP, True, selected=selected and flag == '1')
             if projections:
                 from resident_projections import verify_projections
@@ -432,7 +443,7 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
         with paths[0].open('rb') as a, paths[1].open('rb') as b:
             with mmap.mmap(a.fileno(), 0, access=mmap.ACCESS_READ) as base, \
                     mmap.mmap(b.fileno(), 0, access=mmap.ACCESS_READ) as trial:
-                compare(base, trial, len(prompt))
+                compare(base, trial, len(prompt), embeddings=embeddings())
         check_run(result.stdout, result.stderr, STEP, True)
     for fp8 in (False, True):
         result = run('--resident-greedy', dict(env, KESTREL_FP8_KV=str(int(fp8))))
@@ -930,6 +941,23 @@ def self_test():
                         f'index embedding mismatch row={pos} stream={stream} word=3071 ')
                 else:
                     raise AssertionError('accepted shared embedding corruption')
+
+        # In the base/FP8 comparison a later hidden change is expected.
+        # It must not certify the same stale feedback token in both traces.
+        def compare_feedback(values):
+            def trace(delta):
+                return b''.join(e * 3 + struct.pack('<fff', delta if i == 5 else 0, i == 4, i != 4)
+                                for i, e in enumerate(values))
+            compare(trace(0), trace(1), 2, hidden=3 * 3072 + 1, pre_kv=3 * 3072,
+                    ids=(1, 0, 1), vocab=2, embeddings=vectors, emit=lambda _: None)
+
+        compare_feedback(vectors)
+        try:
+            compare_feedback(vectors[:-1] + [vectors[-2]])
+        except ValueError as exc:
+            assert str(exc).startswith('base embedding mismatch row=5 stream=0 word=0 ')
+        else:
+            raise AssertionError('accepted stale feedback in both resident traces')
 
     prompt = row(1, 2, 0) + row(2, 0, 3)
     history = prompt * 2
