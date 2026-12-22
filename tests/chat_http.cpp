@@ -802,13 +802,11 @@ void pinned_tools(const bench::ChatCodec& codec) {
         const auto answer = body(first);
         check(prompt.size() == 76 && answer == expected_calls(false, true) && worker.slot.ready());
         verify_actions(calls.size(), answer);
-        // EOS before the closing bytes of call B is invalid JSON, unlike
-        // a length stop at the same prefix. Never publish the first call
-        // as a successful group, or append a second HTTP status line.
-        auto incomplete = calls;
-        incomplete.erase(incomplete.end() - 2);
-        for (auto budget : {incomplete.size(), calls.size()}) {
-            const auto bad = transcript(incomplete, budget == incomplete.size() ? "done" : "cancelled");
+        // Never publish the first call as a successful group, or append
+        // a second HTTP status line, if call B fails to decode.
+        auto reject_second = [&](const std::vector<int>& tokens, std::size_t budget,
+                                 std::string_view reason, const std::string& prefix) {
+            const auto bad = transcript(tokens, budget == tokens.size() ? "done" : "cancelled");
             std::istringstream replies(bad + transcript(calls, "done"));
             std::ostringstream sent;
             ResidentChatStep engine(replies, sent);
@@ -818,17 +816,35 @@ void pinned_tools(const bench::ChatCodec& codec) {
             bool failed = false;
             try { bench::serve_resident_http(rejected.fd[0], turn, "id", 1, engine, codec); }
             catch (const std::invalid_argument& e) {
-                check(std::string_view(e.what()) == "expected a tool argument object");
+                check(std::string_view(e.what()) == reason);
                 failed = true;
             }
-            const auto commands = prompt_line(budget) + action_lines(incomplete.size(), budget);
+            const auto commands = prompt_line(budget) + action_lines(tokens.size(), budget);
             check(failed && engine.slot.ready() && !engine.slot.active());
-            check(body(rejected) == expected_calls(false, false, 2));
+            check(body(rejected) == prefix);
             check(sent.str() == commands && replies.tellg() == std::streamoff(bad.size()));
             retry.send_request(request_wire);
             bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
             check(body(retry) == answer && engine.slot.ready() && sent.str() == commands + launch(calls.size()));
             check(replies.peek() == std::char_traits<char>::eof());
+        };
+        // Early EOS is invalid JSON, unlike length at the same prefix.
+        auto incomplete = calls;
+        incomplete.erase(incomplete.end() - 2);
+        // The second call names "a" instead of the declared "read".
+        // Its ID must not be emitted when [ARGS] resolves the name.
+        std::vector<int> unknown(calls.begin(), calls.begin() + 10);
+        unknown.insert(unknown.end(), {1097, 32});
+        ChatResponse partial("id", "Nano", 1, stream);
+        auto prefix = partial.start();
+        prefix += partial.tool("000000001", "read");
+        for (auto piece : {"{\"", "path", "\":", " \"", "a", "\"}"})
+            prefix += partial.arguments(0, piece);
+        for (bool last : {false, true}) {
+            reject_second(incomplete, last ? incomplete.size() : calls.size(),
+                          "expected a tool argument object", expected_calls(false, false, 2));
+            reject_second(unknown, last ? unknown.size() : calls.size(),
+                          "undeclared generated tool", prefix);
         }
         if (!stream) {
             simdjson::dom::parser parser;
