@@ -151,6 +151,43 @@ void layer_completion() {
     check(slot.drain_read(key));
 }
 
+void generation_reuse() {
+    using namespace kestrel;
+    State state{pending.required() + totalPageBytes(2) + pageTableBytes(2)};
+    auto pool = std::make_shared<Storage>(2, pending, Host{state});
+    KvSlot slot(2);
+    constexpr std::size_t layer = kLayers - 1;
+    const auto old = slot.reset({1, 2, 3, 4}, pool);
+    auto write = [](auto, auto, auto) { return true; };
+    check(slot.append(old, 0, 1, 37, write));
+    struct PollError {};
+    bool fail = true;
+    device::submit_kv_read(slot, old, pool, [](auto) {}, [&] {
+        if (fail) throw PollError{};
+        return true;
+    }, layer);
+    rejects<PollError>([&] { (void)slot.drain_read(old, layer); });
+    rejects<std::logic_error>([&] { slot.reset(old.identity, pool); });
+    check(slot.read(old).delta() == 37);
+    fail = false;
+    check(slot.drain_read(old, layer));
+
+    // Reuse the same physical page, identity, layer and committed length.
+    // A delayed completion must not poll the new generation's stream.
+    const auto next = slot.reset(old.identity, pool);
+    check(next.generation == old.generation + 1 && slot.read(next).delta() == 0);
+    check(slot.append(next, 0, 1, 41, write));
+    unsigned launches = 0, polls = 0;
+    auto launch = [&](device::CommittedKv view) { ++launches; check(view.delta == 41); };
+    auto done = [&] { ++polls; return true; };
+    rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, old, pool, launch, done, layer); });
+    rejects<std::invalid_argument>([&] { slot.append(old, 1, 1, 42, write); });
+    device::submit_kv_read(slot, next, pool, launch, done, layer);
+    rejects<std::invalid_argument>([&] { (void)slot.drain_read(old, layer); });
+    check(launches == 1 && polls == 0 && slot.read(next).size() == 1);
+    check(slot.drain_read(next, layer) && polls == 1);
+}
+
 void committed_read() {
     using namespace kestrel;
     constexpr KvIdentity model{1, 2, 3, 4};
@@ -267,6 +304,7 @@ void exercise(std::size_t capacity, Fault fault) {
 int main() {
     resident_pool();
     layer_completion();
+    generation_reuse();
     committed_read();
     State state{std::numeric_limits<std::size_t>::max()};
     rejects<std::out_of_range>([&] { Storage(0, pending, Host{state}); });
