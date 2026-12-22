@@ -61,24 +61,25 @@ void replay_shared_page() {
     }
 }
 
-// Fail a write in the second chunk, relocate both pages, then retry
-// with single-row commits. The published first chunk must never change.
-void replay_relocated_retry() {
+// Fail a two-row chunk on a new or partially published page. Relocate
+// both pages, then retry one row at a time without disturbing the prefix.
+void replay_relocated_retry(std::size_t retained) {
     using namespace kestrel;
-    constexpr auto len = kPageTokens + 2;
+    const auto committed = kPageTokens + retained;
+    const auto len = committed + 2;
     KvSlot slot(len);
     const auto key = slot.reset({1, 0, 1, 1});
     std::array<std::uint32_t, 2> table{0, 1};
     std::vector<std::vector<std::uint8_t>> pages(2, std::vector<std::uint8_t>(kPageBytes));
-    std::array<float, len> scores{};
+    std::vector<float> scores(len);
     auto finish = [](PrefillChunk c, std::uint64_t delta) { return delta + c.count; };
-    bool retry = false;
+    auto dirty_from = committed;
     auto write = [&](std::size_t layer, std::size_t token, Placement p) {
-        const bool dirty = !retry && token >= kPageTokens;
+        const bool dirty = token >= dirty_from;
         const auto value = (token + (dirty ? len : 0)) * kLayers + layer;
         store_row(pages.at(table.at(p.page)), p.page, layer, token, len, marker(value));
         scores[token] = dirty ? 100.f : float(token);
-        return !(dirty && token == len - 1 && layer == kLayers / 2);
+        return !(dirty && token == len - 1 && layer == (retained ? 1 : kLayers / 2));
     };
     auto verify = [&](std::size_t count) {
         const auto view = slot.read(key);
@@ -101,14 +102,26 @@ void replay_relocated_retry() {
             }
         }
     };
-    if (slot.prefill(key, 0, len, 0, kPageTokens, finish, write) || scores.back() != 100.f)
+    const auto first = retained ? committed : 0;
+    if (first && !slot.prefill(key, 0, first, 2, kPageTokens, finish, write))
+        throw std::runtime_error("partial second page rejected");
+    if (slot.prefill(key, first, len - first, 0, kPageTokens, finish, write) ||
+        scores[committed] != 100.f || scores.back() != 100.f)
         throw std::runtime_error("second page write failure missed");
-    verify(kPageTokens);
+    verify(committed);
     std::swap(pages[0], pages[1]);
     std::swap(table[0], table[1]);
-    verify(kPageTokens);
-    retry = true;
-    for (auto token = kPageTokens; token < len; ++token) {
+    verify(committed);
+    if (retained) {
+        // The same failure with a smaller chunk now commits just the first
+        // row. The dirty final row still shares its physical page.
+        dirty_from = len - 1;
+        if (slot.prefill(key, committed, 2, 0, 1, finish, write))
+            throw std::runtime_error("relocated cancellation ignored");
+        verify(len - 1);
+    }
+    dirty_from = len;
+    for (auto token = retained ? len - 1 : committed; token < len; ++token) {
         if (!slot.append(key, token, 1, token + 1, write))
             throw std::runtime_error("relocated row retry rejected");
         verify(token + 1);
@@ -614,7 +627,8 @@ int main() {
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
     replay_shared_page();
-    replay_relocated_retry();
+    for (size_t retained : {0u, 1u, 7u, 14u})
+        replay_relocated_retry(retained);
     replay_shrunk_tail();
     replay_pool_return();
     replay_reset_boundary();
