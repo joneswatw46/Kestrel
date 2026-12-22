@@ -37,6 +37,33 @@ def audit_tail(rows):
     ).encode("ascii")
 
 
+def check_audit_tail(raw, rows):
+    """Compare exact bytes and identify the earliest bad counter or key slot."""
+    expected = audit_tail(rows)
+    if raw == expected:
+        return
+    actual = raw.split(b"\n", 4)
+    for index, line in enumerate(expected.splitlines()):
+        marker = line.partition(b" ")[0].decode("ascii")
+        if index >= len(actual):
+            raise ValueError(f"missing {marker}")
+        if line == actual[index]:
+            continue
+        fields = actual[index].split(b" ", 10)
+        wanted = line.split(b" ")
+        for pos, value in enumerate(wanted):
+            if pos < len(fields) and fields[pos] == value:
+                continue
+            if value.isdigit():
+                label = (f"slot={pos - 2}" if marker == "resident_index_keys"
+                         else wanted[pos - 1].decode("ascii"))
+                got = repr(fields[pos][:24]) if pos < len(fields) else "missing"
+                raise ValueError(f"{marker} {label} expected={value.decode('ascii')} got={got}")
+            break
+        raise ValueError(f"malformed {marker}")
+    raise ValueError("extra bytes or missing LF after resident_index_keys")
+
+
 def validate_prompt(raw, rows):
     if type(raw) is not bytes:
         raise ValueError("raw must be bytes")
