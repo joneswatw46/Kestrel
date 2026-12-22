@@ -73,6 +73,18 @@ class ReportTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 summarize(self.write(rows))
 
+    def test_cache_traffic(self):
+        mode_idx = HEADER.index("mode")
+        stage_idx = HEADER.index("stage")
+        for i, row in enumerate(ROWS):
+            for field in ("cache_read", "written"):
+                field_idx = HEADER.index(field)
+                rows = [r[:] for r in ROWS]
+                rows[i][field_idx] = "1" if rows[i][field_idx] == "0" else "0"
+                with self.subTest(mode=row[mode_idx], stage=row[stage_idx], field=field):
+                    with self.assertRaisesRegex(ValueError, field):
+                        summarize(self.write(rows))
+
     def test_memory_bounds(self):
         cases = [(10, 0, 10), (10, 10, 0), (10, 10, 10), (0, 0, 0), (10, 11, 1), (10, 0, 11)]
         for cap, bef, aft in cases:
