@@ -8,14 +8,15 @@ STEP=b'13125\ncancelled\n13125\n1046\n3339\n1460\ndone\n'
 def check_resident_header(err, workspace, token):
     """Check both resident records and return the remaining audit bytes."""
     timing = rb'([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
-    m = re.match(
+    # The ready record precedes the first prediction. Preserve its failure
+    # even when the later token echo is stale or the capture cuts off.
+    ready = re.match(
         rb'resident_ready tensors=60861 bytes=([1-9][0-9]{0,19}) ' +
         f'workspace={workspace} reserve=268435456 free_after='.encode() +
-        rb'([1-9][0-9]{0,19}) load_ms=' + timing +
-        f'\nresident_first token={token} elapsed_ms='.encode() + timing + b'\n', err)
-    if not m:
-        raise ValueError("resident layout or first token mismatch")
-    weights, free, load, first = m.groups()
+        rb'([1-9][0-9]{0,19}) load_ms=' + timing + b'\n', err)
+    if not ready:
+        raise ValueError("resident layout mismatch")
+    weights, free, load = ready.groups()
     # full_index requires 29,696 U8 expert/scale pairs sized in multiples
     # of four. Checkpoint allows only BF16 or F32 for the rest. Each can
     # add at most two padding bytes before its successor. The final tensor
@@ -30,12 +31,19 @@ def check_resident_header(err, workspace, token):
         raise ValueError("resident device byte count overflow")
     if int(free) < 268435456:
         raise ValueError("free_after below reserve")
-    if not 0 < float(load) <= float(first) < math.inf:
+    if not 0 < float(load) < math.inf:
+        raise ValueError("invalid resident timing")
+    echo = re.compile(f'resident_first token={token} elapsed_ms='.encode() +
+                      timing + b'\n').match(err, ready.end())
+    if not echo:
+        raise ValueError("resident first token mismatch")
+    first = echo.group(1)
+    if not float(load) <= float(first) < math.inf:
         raise ValueError("invalid resident timing")
     # Distinct decimal timestamps may round to the same binary double.
     if Decimal(load.decode('ascii')) > Decimal(first.decode('ascii')):
         raise ValueError("first token precedes load")
-    return err[m.end():]
+    return err[echo.end():]
 
 
 def check(output, err, expected):
