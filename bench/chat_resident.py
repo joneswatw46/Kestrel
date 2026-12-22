@@ -151,6 +151,7 @@ def check_argument_values(value):
 class ToolBindings:
     def __init__(self):
         self.completion = {}
+        self.native_completion = False
         self.standalone_payload = False
         self.index_by_id = {}
         self.id_by_index = {}
@@ -164,6 +165,8 @@ class ToolBindings:
         kind = 'chat.completion.chunk' if streaming else 'chat.completion'
         if frame.get('object', kind) != kind:
             raise ValueError('wrong completion object')
+        if 'object' in frame:
+            self.native_completion = True
         for key in ('id', 'model', 'created'):
             if key not in frame:
                 continue
@@ -321,6 +324,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     if reason == 'tool_calls':
         if not id_by_index or max(id_by_index) != len(id_by_index) - 1:
             raise ValueError('missing completed tool call')
+        # ChatResponse introduces each call as a function. If every
+        # introduction was lost, argument-only shorthand must not mask it.
+        if tool_bindings.native_completion and tool_bindings.declared != id_by_index.keys():
+            raise ValueError('missing native tool declaration')
         # Preserve argument-only streams. Once IDs are used, every
         # completed call needs one for the next turn's result lookup.
         if (index_by_id or tool_bindings.declared) and None in id_by_index.values():
