@@ -71,6 +71,39 @@ int main() {
         check(oor([&] { bench::indexer_key_bytes(incomplete, key_prefix); }), "missing key tensor");
     }
 
+    const auto scales = key_prefix + "wq_b.qscale_weight";
+    std::map<std::string, Tensor> queries{
+        {key_prefix + "q_input_norm.weight", {"a", "BF16", {3072}, 0, 6144, {}}},
+        {key_prefix + "q_input_norm.bias", {"a", "BF16", {3072}, 6144, 6144, {}}},
+        {key_prefix + "weights_proj.weight", {"a", "BF16", {4, 3072}, 12288, 24576, {}}},
+        {key_prefix + "wq_b.weight", {"a", "BF16", {512, 3072}, 36864, 3145728, scales}},
+        {scales, {"a", "F32", {512, 96}, 3182592, 196608, {}}}};
+    check(bench::indexer_query_bytes(queries, key_prefix) == 3379200, "four-head query");
+    for (auto& [name, tensor] : queries) {
+        const auto valid = tensor;
+        auto reject = [&] {
+            try {
+                (void)bench::indexer_query_bytes(queries, key_prefix);
+                check(false, "invalid query tensor accepted");
+            } catch (const std::runtime_error& e) {
+                check(std::string(e.what()).ends_with(name), "wrong query tensor");
+            }
+            tensor = valid;
+        };
+        if (tensor.shape.size() == 2) std::swap(tensor.shape[0], tensor.shape[1]);
+        else tensor.shape.push_back(1);
+        reject();
+        tensor.dtype = name == scales ? "BF16" : "F32";
+        reject();
+        --tensor.size;
+        reject();
+        tensor.scale = "layers.13.attention.indexer.wq_b.qscale_weight";
+        reject();
+        auto incomplete = queries;
+        incomplete.erase(name);
+        check(oor([&] { bench::indexer_query_bytes(incomplete, key_prefix); }), "missing query tensor");
+    }
+
     auto expected = [&](std::size_t cap) {
         const std::uint64_t pages = (static_cast<std::uint64_t>(cap) + 15ULL) / 16ULL;
         const std::uint64_t page_bytes = pages * 83456ULL;
