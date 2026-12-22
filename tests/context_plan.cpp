@@ -17,6 +17,57 @@ template<class Error> void rejects(std::string_view why, auto call) {
 }
 
 namespace {
+void check_mixed_budget(std::string_view pattern)
+{
+    using namespace bench;
+    using namespace kestrel;
+
+    ContextLimits limits{262144,1048576,1048576,1048576,1048576};
+
+    std::array<SlotDemand, 3> base{
+        SlotDemand{15,1,1,0},
+        SlotDemand{0,0,0,524288},
+        SlotDemand{1048543,32,1,262144}
+    };
+
+    constexpr uint64_t expected_total = 71972377248ULL;
+    constexpr uint64_t expected_weights = 63283852200ULL;
+    constexpr uint64_t expected_adapter = 4096ULL;
+    constexpr uint64_t expected_workspace = 8420085496ULL;
+    constexpr uint64_t expected_reserve = 268435456ULL;
+    constexpr uint64_t expected_allocated_pages = 65535ULL;
+    constexpr uint64_t expected_promised_pages = 98306ULL;
+
+    for (int i = 0; i < 3; ++i) {
+        std::array<SlotDemand, 3> slots{};
+        for (int j = 0; j < 3; ++j) {
+            slots[j] = base[(i + j) % 3];
+        }
+
+        DeviceBudget shared_short{
+            63283852200ULL, 4096ULL, 8192ULL, 256ULL << 20
+        };
+        rejects<std::runtime_error>("VRAM", [&] {
+            (void)project_context(
+                pattern, limits, slots, shared_short, expected_total - 1);
+        });
+
+        DeviceBudget shared_exact{
+            63283852200ULL, 4096ULL, 8192ULL, 256ULL << 20
+        };
+        auto result = project_context(
+            pattern, limits, slots, shared_exact, expected_total);
+
+        check(result.budget.weights == expected_weights);
+        check(result.budget.adapter == expected_adapter);
+        check(result.budget.workspace == expected_workspace);
+        check(result.budget.reserve == expected_reserve);
+        check(result.budget.required() == expected_total);
+        check(result.allocated_pages == expected_allocated_pages);
+        check(result.promised_pages == expected_promised_pages);
+    }
+}
+
 void check_prefill_resume() {
     constexpr size_t prompt = 32;
     constexpr size_t output = 1;
@@ -100,6 +151,7 @@ int main() {
     std::string pattern;
     for (int i = 0; i < 32; ++i) pattern += i < 28 ? "ME" : "M-";
     pattern += "********";
+    check_mixed_budget(pattern);
     const auto plan = [&](std::span<const SlotDemand> slots, uint64_t free = UINT64_MAX) {
         return project_context(pattern, limits, slots, shared, free);
     };
