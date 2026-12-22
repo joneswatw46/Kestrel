@@ -428,6 +428,27 @@ def self_test():
                     measured['median_payload_B_per_s'] != 4194304000 or
                     measured['total_event_ms'] != 10 * units / 1024):
                 raise AssertionError(measured)
+    # Move a single delay across all 40 timed launches. It can leave
+    # both order medians unchanged. Only one five-pair payload rate
+    # should change; the other path must remain byte-for-byte identical.
+    for i in range(2, len(tied)):
+        delayed = tied.copy()
+        delayed[i] = biased[i]
+        measured = report('\n'.join(delayed + [PASS]))
+        path, other = ('full', 'dense') if i < 22 else ('dense', 'full')
+        pair, order = divmod((i - 2) % 20, 2)
+        leader = REDUCTIONS[pair % 2]
+        name = REDUCTIONS[(pair + order) % 2]
+        ms = 4 if order == 0 else 1
+        payload = 667648000 if path == 'full' else 532480000
+        if measured[other] != equal[other] or measured[path][by_order] != equal[path][by_order]:
+            raise AssertionError(('unexpected paired change', path, pair, order))
+        for reduction in REDUCTIONS:
+            rates = dict(equal[path][reduction][rate_by_order])
+            if reduction == name:
+                rates[leader] = 5 * payload / (ms + 4 * .125)
+            if measured[path][reduction][rate_by_order] != rates:
+                raise AssertionError((path, pair, order, reduction, rates))
     # Five events at each duration put the two middle samples 100x
     # apart. Median throughput is not throughput at the median time.
     separated = tied.copy()
