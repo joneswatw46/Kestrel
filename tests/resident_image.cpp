@@ -1,6 +1,7 @@
 #include "png_prompt.hpp"
 #include "vision_budget.hpp"
 
+#include <cmath>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -30,20 +31,32 @@ int main(int argc, char** argv) {
         const auto prompts = bench::resident_image_prompts(std::cin, argc, argv);
         check(prompts.size() == 1 && prompts[0].images.size() == 2);
         const auto& images = prompts[0].images;
+        // Each input is a solid 1x1 RGB pixel. Interpolation must leave
+        // every channel constant throughout the entire projected tile.
         const auto red = [](const auto& image) {
             const auto& chw = image.pixels.chw;
             constexpr std::size_t plane = 28 * 28;
-            check(chw.size() == 3 * plane && chw[plane] < 0);
-            check((chw[0] > 0 && chw[2 * plane] < 0) ||
-                  (chw[0] < 0 && chw[2 * plane] > 0));
-            return chw[0] > 0;
+            check(image.width == 1 && image.height == 1 && image.channels == 3);
+            check(chw.size() == 3 * plane);
+            const bool is_red = chw.front() > 0;
+            constexpr double mean[] = {0.48145466, 0.4578275, 0.40821073};
+            constexpr double deviation[] = {0.26862954, 0.26130258, 0.27577711};
+            for (int c = 0; c < 3; ++c) {
+                const double channel = c == (is_red ? 0 : 2) ? 1.0 : 0.0;
+                const double expected = (channel - mean[c]) / deviation[c];
+                for (std::size_t j = 0; j < plane; ++j)
+                    check(std::abs(chw[c * plane + j] - expected) < 1e-5);
+            }
+            return is_red;
         };
-        check(red(images[0]) != red(images[1]));
+        const bool first_red = red(images[0]);
+        check(first_red != red(images[1]));
         for (std::size_t i = 0; i < images.size(); ++i) {
             check(images[i].source == i + 1);
             check(images[i].positions == std::vector<std::size_t>{16 + 2 * i});
+            check(prompts[0].tokens.at(16 + 2 * i) == 10);
         }
-        std::cout << (red(images[0]) ? 1097 : 1098) << std::endl;
+        std::cout << (first_red ? 1097 : 1098) << std::endl;
         std::string action;
         if (!std::getline(std::cin, action) || std::cin.eof() || action != "next") return 1;
         std::cout << "2\n" << std::flush;
