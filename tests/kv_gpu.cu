@@ -1,10 +1,12 @@
 #include "kv_page.cuh"
+#include "kv_read.cuh"
 #include "kv_page_codec.hpp"
 #include "kv_storage.cuh"
 #include "sm120.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -65,9 +67,39 @@ struct Fixture {
         throw std::runtime_error("accepted invalid GPU page layout");
     }
 
+    // Read the actual rejected destination before retry. Do not upload the
+    // CPU mirror: the previous row must still be consumable in this pool.
+    void verify_previous(std::size_t layer, std::size_t token, const KvRow& old) {
+        const auto number = token / kPageTokens;
+        // Reuse the completed write's inputs, poisoning all output lanes.
+        check(cudaMemset(k.ptr, 0xff, sizeof(old.k)));
+        check(cudaMemset(v.ptr, 0xff, sizeof(old.v)));
+        check(cudaMemset(dsa.ptr, 0xff, sizeof(old.dsa)));
+        device::load_kv_row(pool.page(number), number, layer, token, kMaxTokens,
+                            reinterpret_cast<float*>(k.ptr), reinterpret_cast<float*>(v.ptr),
+                            reinterpret_cast<float*>(dsa.ptr), reinterpret_cast<int*>(accepted.ptr));
+        int status = 0;
+        check(cudaMemcpy(&status, accepted.ptr, sizeof(status), cudaMemcpyDeviceToHost));
+        if (status != 1) throw std::runtime_error("previous KV row unreadable after rejection");
+        auto verify = [&](const char* name, const device::Buffer& src, const auto& values) {
+            std::array<float, 256> actual;
+            check(cudaMemcpy(actual.data(), src.ptr, values.size() * sizeof(float), cudaMemcpyDeviceToHost));
+            for (std::size_t i = 0; i < values.size(); ++i)
+                if (std::memcmp(&actual[i], &values[i], sizeof(float)))
+                    throw std::runtime_error("previous KV mismatch at layer " + std::to_string(layer) +
+                                             ", token " + std::to_string(token) + ", " + name +
+                                             " lane " + std::to_string(i));
+        };
+        verify("K", k, old.k);
+        verify("V", v, old.v);
+        verify("DSA", dsa, old.dsa);
+    }
+
     template<bool Short = false>
     void write(std::size_t layer, std::size_t token, const KvRow& row, bool valid = true) {
         const auto number = token / kPageTokens;
+        KvRow old;
+        if (!valid) old = load_row(expected.at(number), number, layer, token, kMaxTokens);
         bool cpu = true;
         try {
             store_row(expected.at(number), number, layer, token, kMaxTokens, row);
@@ -107,6 +139,7 @@ struct Fixture {
                                          std::to_string(id) + ", byte " +
                                          std::to_string(mismatch.first - actual.begin()));
         }
+        if (!valid) verify_previous(layer, token, old);
     }
 };
 
