@@ -163,6 +163,7 @@ class ToolBindings:
         self.native_completion = False
         self.standalone_payload = False
         self.needs_assistant = request is not None and 'messages' in request
+        self.request_model = request.get('model') if self.needs_assistant else None
         self.index_by_id = {}
         self.id_by_index = {}
         self.arguments = {}
@@ -209,6 +210,14 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
     # even if the codec also supplied a finish event and [DONE].
     if obj.get('error') is not None:
         raise ValueError('resident error response')
+    streaming = tool_bindings is not None
+    if not streaming:
+        tool_bindings = ToolBindings(request)
+    # ChatEndpoint admits and replies with the same model. A whole reply
+    # from another model can still have internally consistent headers.
+    if (tool_bindings.request_model is not None and 'model' in obj and
+            obj['model'] != tool_bindings.request_model):
+        raise ValueError('wrong response model')
     payload_fields = {'content', 'tool_calls', 'function', 'arguments'}
     has_payload = not payload_fields.isdisjoint(obj) or 'delta' in obj or 'message' in obj
     if 'choices' not in obj:
@@ -216,12 +225,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
         # an omitted choices field silently drops even a middle delta.
         if obj.get('object') in ('chat.completion', 'chat.completion.chunk'):
             raise ValueError('missing chat choices')
-        if has_payload and tool_bindings is not None:
+        if has_payload and streaming:
             tool_bindings.standalone_payload = True
         return None
-    streaming = tool_bindings is not None
-    if not streaming:
-        tool_bindings = ToolBindings(request)
     tool_bindings.check_completion(obj, streaming=streaming)
     # Never skip a misplaced fragment, even if the remaining arguments
     # still parse. Keep unrelated metadata and finish-only choices legal.
