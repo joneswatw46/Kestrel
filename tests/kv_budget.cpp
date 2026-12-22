@@ -78,6 +78,21 @@ int main() {
     check(paged_budget(resident, 9, attention + sizeof(int)).workspace == 69'781'348,
           "short resident FP8 control");
 
+    // Each 64th page fills a 256-byte table block. The next score adds
+    // four bytes even when the selected-row workspace stays fixed.
+    for (std::size_t n = 1024; n < kMaxTokens; n += 1024) {
+        const auto before = paged_budget(resident, n, device::selected_kv_scratch_bytes);
+        const auto after = paged_budget(resident, n + 1, device::selected_kv_scratch_bytes);
+        check(after.required() - before.required() == 83'456 + 256,
+              "new page and aligned table block");
+        const auto peak = [&](std::size_t length) {
+            return paged_budget(resident, length, device::scored_kv_scratch_bytes(length)).required();
+        };
+        check(peak(n) - peak(n - 1) == sizeof(float), "last score in full table block");
+        check(peak(n + 1) - peak(n) == 83'456 + 256 + sizeof(float),
+              "new page, table block and visible score");
+    }
+
     // One shared table and one selected-attention workspace for all eight
     // layers. Keep the selected-only control and budget the extra live
     // scorer arrays independently. Neither case includes indexer projection.
