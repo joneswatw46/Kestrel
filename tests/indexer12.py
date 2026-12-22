@@ -15,6 +15,7 @@ import io
 import json
 import math
 from pathlib import Path
+import tempfile
 
 import numpy as np
 
@@ -101,6 +102,20 @@ def compare_capture(trace, baseline):
         unequal = row.view('<u4') != ref.view('<u4')
         if unequal.any():
             raise ValueError(f'capture changed stdout row={pos} col={unequal.argmax()}')
+
+
+def capture_rows(logits_trace, logits_baseline):
+    count, tail = divmod(logits_trace.stat().st_size, 4 * LOGITS_STRIDE)
+    require(not tail and 0 < count <= 2048, 'invalid --logits trace size')
+    trace = np.memmap(logits_trace, mode='r', dtype='<f4', shape=(count, LOGITS_STRIDE))
+    if logits_baseline is not None:
+        require(not logits_baseline.samefile(logits_trace), 'expected separate logits captures')
+        require(logits_baseline.stat().st_size == trace.nbytes, 'unpaired logits size')
+        baseline = np.memmap(logits_baseline, mode='r', dtype='<f4', shape=trace.shape)
+        compare_capture(trace, baseline)
+        print(f'capture_stdout rows={count} bitwise_equal=true '
+              f'sha256={hashlib.sha256(trace).hexdigest()}')
+    return trace
 
 
 def trace_input(trace, logits, norm):
@@ -275,16 +290,7 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
 
     source = 'supplied_input'
     if logits_trace is not None:
-        count, tail = divmod(logits_trace.stat().st_size, 4 * LOGITS_STRIDE)
-        require(not tail and 0 < count <= 2048, 'invalid --logits trace size')
-        trace = np.memmap(logits_trace, mode='r', dtype='<f4', shape=(count, LOGITS_STRIDE))
-        if logits_baseline is not None:
-            require(not logits_baseline.samefile(logits_trace), 'expected separate logits captures')
-            require(logits_baseline.stat().st_size == trace.nbytes, 'unpaired logits size')
-            baseline = np.memmap(logits_baseline, mode='r', dtype='<f4', shape=trace.shape)
-            compare_capture(trace, baseline)
-            print(f'capture_stdout rows={count} bitwise_equal=true '
-                  f'sha256={hashlib.sha256(trace).hexdigest()}')
+        trace = capture_rows(logits_trace, logits_baseline)
         reconstructed = trace_input(
             trace, unpack(load(tensors, 'layers.12.attention_connection.reader.read_logit')),
             unpack(load(tensors, 'layers.12.attention_norm.weight')))
@@ -499,6 +505,40 @@ def test_score_rounding():
           'fp64_rejections=4 later_mismatch_rank=2 overflow=1')
 
 
+def test_capture_files(root):
+    on, off, history = root/'on', root/'off', root/'history'
+    rows = np.zeros((2, LOGITS_STRIDE), dtype='<f4')
+    rows[:, 39*3072:40*3072] = [[2], [-2]]
+    rows.tofile(on)
+    rows.tofile(off)
+    expected = np.full((2, 3072), 1 / math.sqrt(1 + 1e-5), dtype='<f4')
+    expected[1] *= -1
+    expected.tofile(history)
+    with redirect_stdout(io.StringIO()) as log:
+        actual = trace_input(capture_rows(on, off), np.zeros(3), np.ones(3072))
+    require(log.getvalue() == f'capture_stdout rows=2 bitwise_equal=true '
+            f'sha256={hashlib.sha256(rows).hexdigest()}\n', 'capture digest')
+    require(reader_difference(history_rows(history), actual)['bit_changes'] == 0,
+            'unpaired history rows')
+    with np.testing.assert_raises_regex(ValueError, 'expected separate logits captures'):
+        capture_rows(on, on)
+    rows[1, -1] = -0.
+    rows.tofile(off)
+    with np.testing.assert_raises_regex(ValueError, f'changed stdout row=1 col={LOGITS_STRIDE-1}'):
+        capture_rows(on, off)
+    rows[:1].tofile(off)
+    with np.testing.assert_raises_regex(ValueError, 'unpaired logits size'):
+        capture_rows(on, off)
+    with on.open('ab') as f:
+        f.write(b'x')
+    with np.testing.assert_raises_regex(ValueError, 'invalid --logits trace size'):
+        capture_rows(on, off)
+    expected[:1].tofile(history)
+    with np.testing.assert_raises_regex(ValueError, 'unpaired indexer capture'):
+        reader_difference(history_rows(history), actual)
+    print('PASS synthetic capture_files rows=2 invalid=5')
+
+
 def self_test():
     # Distinguish the three source streams, output rows and both epsilons.
     trace = np.zeros((2, LOGITS_STRIDE), dtype='<f4')
@@ -693,6 +733,9 @@ if __name__ == '__main__':
     if args.device_key_scales and not args.device_order:
         parser.error('--device-key-scales requires --device-order')
     self_test()
+    if args.self_test:
+        with tempfile.TemporaryDirectory() as tmp:
+            test_capture_files(Path(tmp))
     if not args.self_test:
         root = args.checkpoint or args.sample
         params = (root/'params.json').read_bytes()
