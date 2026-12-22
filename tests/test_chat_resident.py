@@ -69,7 +69,7 @@ def worker():
         print('fixture disconnect cancelled', file=sys.stderr)
 
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
-                       'before-second-id': 12,
+                       'before-first-id': 3, 'before-second-id': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
@@ -416,6 +416,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated SSE text disconnect, confirmed cancellation and clean retry')
+    text_retry = data
     if disconnect('last-disconnect', 2, ack=b'done') != prefix:
         raise AssertionError('final-token disconnect changed the first text event')
     print('PASS isolated final-token write failure with done and no cancel')
@@ -447,6 +448,15 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if prefix != b'\n\n'.join(frames[:count]) + b'\n\n' or data != tool_sse:
             raise AssertionError((case, prefix, data))
     print('PASS isolated response half-close before and after second ID and request half-close on exact retry (2)')
+    # Drop the socket before [ARGS] publishes the selected ID. A fresh
+    # request without tools must deliver just its own role, text and stop.
+    for case, count in [('before-first-id', 1), ('before-second-id', 8)]:
+        prefix = disconnect(case, 20, tool_body, count)
+        result, data = exchange('retry', 6, True)
+        result.check_returncode()
+        if prefix != b'\n\n'.join(frames[:count]) + b'\n\n' or data != text_retry:
+            raise AssertionError((case, prefix, data))
+    print('PASS isolated disconnect before either tool ID followed by exact tool-free text replay (2)')
     for index, (case, count) in enumerate([('arg-disconnect', 6), ('second-arg-disconnect', 13)]):
         prefix = disconnect(case, 20, tool_body, count)
         if prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
