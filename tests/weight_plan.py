@@ -223,6 +223,26 @@ class WeightPlan(unittest.TestCase):
             self.invoke("prepare")
         self.assertEqual(self.hashes, self.hashes_now())
 
+    def test_busy_cache_retry(self):
+        self.assertEqual(self.invoke("prepare").get("scope"), "host-deep")
+        snap = {p.name: p.read_bytes() for p in self.cache.iterdir()}
+        fd = os.open(self.cache, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(w, "hardware") as mock:
+                with self.assertRaises(BlockingIOError):
+                    self.invoke("verify", "--immutable")
+                mock.assert_not_called()
+                self.assertEqual(snap, {p.name: p.read_bytes() for p in self.cache.iterdir()})
+                with self.assertRaises(BlockingIOError):
+                    self.invoke("budget", "--context", "262144", "--slots", "6", "--extra-bytes", "0", "--reserve-bytes", "268435456")
+                mock.assert_not_called()
+                self.assertEqual(snap, {p.name: p.read_bytes() for p in self.cache.iterdir()})
+        finally:
+            os.close(fd)
+        self.assertEqual(self.invoke("prepare").get("scope"), "host-deep")
+        self.assertEqual(self.hashes_now(), self.hashes)
+
     def test_hardlinked_cache_retry(self):
         initial = self.invoke("prepare")
         self.assertEqual(initial["scope"], "host-deep")
