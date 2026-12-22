@@ -39,6 +39,8 @@ python3 -B tests/sm120_compare.py build/gpu/kestrel-sm120 "$CHECKPOINT" build/ca
 
 現有 TensorFold 雙 Spark、DeepSeek EXL3 的生成或 prompt cache 數據無法作此比較。要評估快慢，須兩者能讀同一份權重，在同硬體、功率、儲存、精度與 TP 條件下，配對重跑至少三輪首次、冷頁與暖頁。記錄頁駐留、掃描、雜湊、建置、命中、同步上卡、完整服務 ready 和固定輸入首答各自的起訖。尚無配對資料。
 
+用 `python3 -B tools/weight_benchmark.py docs/results/t37-sm120.csv` 重播九筆歷史資料。也可將路徑換成上述 `build/run.csv`。工具核對欄位、三種模式各三個階段、頁面駐留、命中及傳輸與回讀量。成功時依模式和階段輸出 JSON，分列 `spawn_ms` 和 `ready_ms`，並保留索引、快取、發布時間和寫入位元組。兩項時間分別從啟動程序及載入器內部起算，都只量到同步上卡。資料驗證失敗時退出非零且不輸出報告。
+
 ## 3. 新的準備與預載工具
 
 TASK-032 對應 AC-040、AC-041。請在**含本工具的提交**重新建置上節的 GPU 目標與 kestrel-inspect，使用新的專用私有目錄。前兩步只需 POSIX、Python 3.9+ 及主機版 kestrel-inspect。後兩步由同一實機入口完成，須有 nvidia-smi 且只見單張 SM120。

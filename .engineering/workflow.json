@@ -538,8 +538,8 @@
         "message": "最新 Evidence 為 unknown"
       }
     ],
-    "checked_at": "2026-12-22T09:13:27+00:00",
-    "checked_revision": 1988,
+    "checked_at": "2026-12-22T09:18:22+00:00",
+    "checked_revision": 1992,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3307,6 +3307,16 @@
       "summary": "待原 T-48 補實際 HTTP 斷線、重試及圖文、持續負載。#3484 後本地單路交回 #3477，未重派。",
       "title": "控制標記、UTF-8 回覆及跨傳輸工具重試",
       "updated_revision": 1987
+    },
+    {
+      "artifact": "tools/weight_benchmark.py",
+      "created_revision": 1989,
+      "id": "EVD-256",
+      "method": "ea69bec 整合為 e7a4cce。#3494 的 local/qwen38 單路原樣產出 SHA256 2402dbcf95834ff8d55368aa796fb306222843b4c4d301bfdde180fcc2ab6610。tests/weight_benchmark.py 4/4、tests/test_sm120_compare.py 4/4。獨立核對 t37-sm120.csv 九筆資料共 54 欄，保留 spawn_ms 與 ready_ms 原始單位。",
+      "status": "unknown",
+      "summary": "只有上卡歷史資料。尚未取得相同條件下兩套引擎從啟動到完整服務就緒的冷暖配對，仍待新工具實機驗收。",
+      "title": "原生上卡九筆歷史量測的配方稽核",
+      "updated_revision": 1992
     }
   ],
   "findings": [],
@@ -23073,6 +23083,46 @@
       "operation": "activity.update",
       "revision": 1988,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T09:18:19+00:00",
+      "changed_ids": [
+        "EVD-256"
+      ],
+      "operation": "evidence.add",
+      "revision": 1989,
+      "summary": "新增 EVD-256 原生上卡九筆歷史量測的配方稽核"
+    },
+    {
+      "at": "2026-12-22T09:18:20+00:00",
+      "changed_ids": [
+        "EVD-256",
+        "LINK-714",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 1990,
+      "summary": "新增 produced_by：TASK-032 → EVD-256"
+    },
+    {
+      "at": "2026-12-22T09:18:21+00:00",
+      "changed_ids": [
+        "AC-041",
+        "EVD-256",
+        "LINK-715"
+      ],
+      "operation": "link.add",
+      "revision": 1991,
+      "summary": "新增 validates：AC-041 → EVD-256"
+    },
+    {
+      "at": "2026-12-22T09:18:21+00:00",
+      "changed_ids": [
+        "EVD-256"
+      ],
+      "operation": "evidence.status",
+      "revision": 1992,
+      "summary": "EVD-256：not_run → unknown"
     }
   ],
   "links": [
@@ -29492,6 +29542,24 @@
       "to": "EVD-255",
       "type": "validates",
       "updated_revision": 1986
+    },
+    {
+      "created_revision": 1990,
+      "from": "TASK-032",
+      "id": "LINK-714",
+      "label": "",
+      "to": "EVD-256",
+      "type": "produced_by",
+      "updated_revision": 1990
+    },
+    {
+      "created_revision": 1991,
+      "from": "AC-041",
+      "id": "LINK-715",
+      "label": "",
+      "to": "EVD-256",
+      "type": "validates",
+      "updated_revision": 1991
     }
   ],
   "phase": "implementation_validation",
@@ -29815,7 +29883,7 @@
       "updated_revision": 1963
     }
   ],
-  "revision": 1988,
+  "revision": 1992,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -30537,6 +30605,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T09:13:26+00:00",
+  "updated_at": "2026-12-22T09:18:21+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
