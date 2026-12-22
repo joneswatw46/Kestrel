@@ -176,14 +176,19 @@ def strip_index_counts(stderr, rows):
     if type(stderr) is not bytes or type(rows) is not int or rows <= 0:
         raise ValueError
     value = str(rows).encode("ascii")
-    expected = b"resident_index_keys rows " + b" ".join([value] * 8) + b"\n"
-    if not stderr.endswith(expected):
-        raise ValueError
-    prefix = stderr[:-len(expected)]
-    if prefix and not prefix.endswith(b"\n"):
-        raise ValueError
+    prefix, marker, data = stderr.rpartition(b"resident_index_keys rows ")
+    if not marker or (prefix and not prefix.endswith(b"\n")):
+        raise ValueError("missing resident_index_keys record")
     if b"resident_index_keys" in prefix:
-        raise ValueError
+        raise ValueError("duplicate resident_index_keys record")
+    line, lf, tail = data.partition(b"\n")
+    counts = line.split(b" ", 8)
+    for slot in range(8):
+        if slot >= len(counts) or counts[slot] != value:
+            got = repr(counts[slot][:24]) if slot < len(counts) else "missing"
+            raise ValueError(f"resident_index_keys slot={slot} expected={rows} got={got}")
+    if len(counts) != 8 or not lf or tail:
+        raise ValueError("extra data or missing LF after resident_index_keys")
     return prefix
 
 
@@ -701,6 +706,18 @@ def test_index_counts():
         assert strip_index_counts(good, r) == b""
         for i in range(8):
             rejects(pre + line(r, i), r)
+        # A lost write in one layer can cancel an extra write in another.
+        # Keep the earliest slot even if the receipt is also truncated.
+        for i in range(7):
+            counts = [str(r)] * 8
+            counts[i], counts[i + 1] = str(r - 1), str(r + 1)
+            for suffix in (b"\n", b""):
+                try:
+                    checked_index_report(pre + verified + mark + " ".join(counts).encode() + suffix, r)
+                except ValueError as exc:
+                    assert str(exc) == f"resident_index_keys slot={i} expected={r} got=b'{r - 1}'"
+                else:
+                    raise AssertionError("missed shifted resident write counts")
         rejects(pre + mark + b" ".join([str(r).encode()] * 7) + b"\n", r)
         rejects(pre + mark + b" ".join([str(r).encode()] * 9) + b"\n", r)
         rejects(pre + good[:-1] + b"\r\n", r)
