@@ -252,7 +252,9 @@ def check_pairs(records):
         assert isinstance(row.get('commits'), list), index
         if has_processes:
             pid, ppid = row.get('pid'), row.get('ppid')
-            if (type(pid) is not int or type(ppid) is not int or min(pid, ppid) <= 0
+            # Linux pid_t is signed 32-bit. Check representability without
+            # applying the replay host's PID allocation limit to the capture.
+            if (not all(type(n) is int and 0 < n < 1 << 31 for n in (pid, ppid))
                     or pid == ppid or ppid != parent or pid in children):
                 raise ValueError('missing, ambiguous or mixed PAIR process identity')
             children.add(pid)
