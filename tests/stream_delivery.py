@@ -9,8 +9,62 @@ import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs)
+from draft_policy import check_sample
 from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, capture_policy, check_interrupted,
                              check_reset_pair, check_retry_scores, check_switched, decode_costs)
+
+
+def single_samples():
+    """Exercise both recorded and live report formats without the device imports."""
+    def check(report, policy, live, timed, output=ANSWER):
+        process = subprocess.CompletedProcess([], 0, output.decode(), report)
+        return check_sample(process, policy, 100, live=live, timed=timed)
+
+    assert check('', None, False, False) is None
+    faults = controls = 0
+    recorded = {'off': ([0] * 11, 0), 'fixed': ([0, 3, 3, 3, 3], 7), 'cpu': ([0, 1, 1, 1, 1, 0, 0, 0], 3)}
+    for policy in POLICIES:
+        for live, timed in ((False, False), (True, False), (True, True)):
+            depths, accepted = POLICIES[policy][:2] if live else recorded[policy]
+            fields = dict(policy=policy, decode_ns=100, decision_ns=10 if policy == 'cpu' else 0,
+                          calls=len(depths), proposed=sum(depths), accepted=accepted,
+                          depths=''.join(f'{n},' for n in depths))
+            if live and policy != 'off':
+                batches = [d for d in depths if d > 1]
+                fields.update(draft_ns=10, verify_ns=60, batch_calls=len(batches),
+                              batch_rows=sum(batches))
+            if timed:
+                keeps = {'off': [0] * 11, 'fixed': [0, 3, 1, 0, 1, 1], 'cpu': [0, 1] + [0] * 8}[policy]
+                fields['keeps'] = ''.join(f'{n},' for n in keeps)
+                for name, count in zip(('plain', 'snapshot', 'stage', 'rollback', 'replay',
+                                        'correction', 'bonus'),
+                                       {'off': (11, 0, 0, 0, 0, 0, 0), 'fixed': (1, 5, 13, 3, 2, 3, 1),
+                                        'cpu': (8, 2, 2, 1, 0, 1, 1)}[policy]):
+                    fields[name + '_count'] = fields[name + '_ns'] = count
+            line = ' '.join(f'{k}={v}' for k, v in fields.items()) + '\n'
+            result = check(line, policy, live, timed)
+            assert result['depths'] == depths and result['elapsed_ns'] == 100
+            assert all(result[k] == v for k, v in fields.items() if isinstance(v, int))
+            if timed:
+                assert result['keeps'] == keeps
+            controls += 1
+            bad = [line + line, line[:-1], line[:-1] + '\r\n', line.replace('100', '101'),
+                   line.replace('depths=0,', 'depths=0,,'), line[:-1] + ' decode_ns=1\n']
+            for key, value in fields.items():
+                if key.endswith('_ns'):
+                    pair = f' {key}={value}'
+                    bad.extend(line.replace(pair, replacement)
+                               for replacement in ('', pair + pair, pair + '.5'))
+            if live and policy != 'off':
+                bad.append(line.replace('verify_ns=60', 'verify_ns=100'))
+            for report, out in [(b, ANSWER) for b in bad] + [(line, ANSWER[:-1])]:
+                try:
+                    check(report, policy, live, timed, out)
+                except (AssertionError, ValueError):
+                    faults += 1
+                    continue
+                raise AssertionError(('missed single sample fault', report, out))
+    print('PASS single samples', controls, 'faults', faults)
 
 
 def timing():
@@ -869,6 +923,7 @@ if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('assertions are required')
     require_assertions()
+    single_samples()
     timing()
     paired_panel()
     group_delivery()
