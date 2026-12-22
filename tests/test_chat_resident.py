@@ -61,7 +61,7 @@ def worker():
         if step == limit:
             if sys.stdin.read():
                 raise ValueError('unexpected action after final token')
-            if case in ('last-arg-reset', 'finish-reset', 'followup-finish-reset'):
+            if case in ('last-arg-reset', 'second-byte-reset', 'finish-reset', 'followup-finish-reset'):
                 print('cancelled', flush=True)
                 print('fixture disconnect wrong final ack', file=sys.stderr)
                 return
@@ -78,7 +78,7 @@ def worker():
             print('fixture disconnect tail flushed', file=sys.stderr)
             return
         if case in ('disconnect-reset-exit', 'finish-reset', 'followup-finish-reset',
-                    'first-id-reset', 'second-id-reset', 'followup-before-text-reset'):
+                    'first-id-reset', 'second-id-reset', 'second-byte-reset', 'followup-before-text-reset'):
             print('done', flush=True)
             print('fixture disconnect wrong ack', file=sys.stderr)
             if case == 'disconnect-reset-exit':
@@ -91,7 +91,7 @@ def worker():
                        'before-first-id': 3, 'before-second-id': 12,
                        'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
-                       'second-byte-disconnect': 19,
+                       'second-byte-disconnect': 19, 'second-byte-reset': 19,
                        'followup-before-text': 1, 'followup-before-text-reset': 1,
                        'followup-short-ack': 1, 'followup-double-ack': 1, 'followup-ack-exit': 1,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
@@ -117,7 +117,7 @@ def worker():
                       *(1000 + b for b in '{"path":"你"}'.encode()), 2]
             if len(tokens) >= limit:
                 raise ValueError('fixture needs an early stop')
-        elif case in ('second-byte-disconnect', 'second-byte-retry'):
+        elif case in ('second-byte-disconnect', 'second-byte-reset', 'second-byte-retry'):
             # Replace only the second path value. Its third byte (step 19)
             # is the earliest point where the character can be published.
             tokens[16:17] = [1000 + b for b in '你'.encode()]
@@ -421,7 +421,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=True, worker_exit=7)'
             elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset',
                           'followup-short-ack', 'followup-double-ack',
-                          'first-id-reset', 'second-id-reset', 'followup-before-text-reset'):
+                          'first-id-reset', 'second-id-reset', 'second-byte-reset', 'followup-before-text-reset'):
                 if case == 'disconnect-reset-tail':
                     ack = b'tail flushed'
                 elif case == 'last-arg-reset':
@@ -532,6 +532,12 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     final = json.dumps(dict(json.loads(tool_body), max_tokens=19)).encode()
     if disconnect('second-byte-disconnect', 19, final, 13, b'done', end_response=True) != prefix:
         raise AssertionError('final byte write changed the visible prefix')
+    # A swapped reset must report both the write error and the failed
+    # reset, whether step 19 is final or the worker still expects cancel.
+    for limit, payload, wrong in [(19, final, b'wrong final ack'), (22, body, b'wrong ack')]:
+        if disconnect('second-byte-reset', limit, payload, 13, wrong, end_response=True) != prefix:
+            raise AssertionError(('wrong reset changed the visible prefix', limit))
+    print('PASS second UTF-8 path write and mismatched final or early reset reported together (2)')
     buffered = json.dumps(dict(json.loads(body), stream=False)).encode()
     result, data = exchange('second-byte-retry', 22, False, buffered, end_request=True)
     result.check_returncode()
