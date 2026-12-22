@@ -1443,9 +1443,10 @@ def test_first_eviction_widths():
 
 
 def test_long_device_order():
-    # Known absolute winners span three distant pages. Position 65535
-    # stays unselected so losing the high bits yields a legal, unique ID.
-    for n in (8192, 32768, 131072, 262144):
+    # The resident path reserves one logical token for the last prediction.
+    # The full 262144-row standalone ranking remains a separate control.
+    # Truncating the winning ID to 16 bits still yields a legal, unique ID.
+    for n in (8192, 32768, 131072, 262143, 262144):
         mid = n // 2
         scores = np.zeros(n, dtype='<f4')
         scores[:2045] = 1
@@ -1455,6 +1456,15 @@ def test_long_device_order():
         reference = scores.astype(np.float64)
         raw = scores.tobytes()
         check_device_scores(raw, order.tobytes(), reference)
+        if n == 262143:
+            # Charging the prediction as another page lane is wrong even
+            # if its zero score cannot affect any of the returned IDs.
+            with np.testing.assert_raises_regex(ValueError, 'invalid score length'):
+                check_device_scores(raw + bytes(4), order.tobytes(), reference)
+            future = order.copy()
+            future[0] = n
+            with np.testing.assert_raises_regex(ValueError, 'future position'):
+                check_device_scores(raw, future.tobytes(), reference)
         for rank, replacement in ((0, (n - 1) & 0xffff if n > 65536 else n - 17),
                                   (1, mid + 1), (2047, n - 2)):
             wrong = order.copy()
@@ -1493,10 +1503,10 @@ def test_long_device_order():
             check_device_scores(raw, order.tobytes(), next_reference)
         check_device_scores(next_scores.tobytes(), next_order.tobytes(), next_reference)
         check_device_scores(raw, order.tobytes(), reference)
-    print('PASS synthetic long_device_order prefixes=4 rejected=12')
-    print('PASS synthetic long_unselected dropped=8 duplicated=8')
-    print('PASS synthetic first_score unselected_prior=12 nonfinite_only=12')
-    print('PASS synthetic long_retry stale_pairs=4 fresh_pairs=4 restored=4')
+    print('PASS synthetic long_device_order prefixes=5 rejected=15 prediction_rejections=2')
+    print('PASS synthetic long_unselected dropped=10 duplicated=10')
+    print('PASS synthetic first_score unselected_prior=15 nonfinite_only=15')
+    print('PASS synthetic long_retry stale_pairs=5 fresh_pairs=5 restored=5')
 
 
 def test_mapped_alias(root):
