@@ -249,6 +249,47 @@ def gpu(exe, root):
     print('Short FP8 KV IDs, reset and Top-1 matched. Numerical review pending.')
 
 
+def test_index_ranks():
+    def bad(stderr, lengths):
+        try:
+            strip_index_ranks(stderr, lengths)
+        except ValueError:
+            return
+        assert False
+
+    line69 = b"resident_index_ranked rows 15 scores 528\n"
+    line99 = b"resident_index_ranked rows 18 scores 720\n"
+
+    assert strip_index_ranks(line69, (6, 9)) == b""
+    assert strip_index_ranks(b"\x00\xff\n" + line69, (6, 9)) == b"\x00\xff\n"
+    assert strip_index_ranks(line99, (9, 9)) == b""
+    assert strip_index_ranks(b"\x00\xff\r\n" + line99, (9, 9)) == b"\x00\xff\r\n"
+    assert strip_index_ranks(b"\n" + line69, (6, 9)) == b"\n"
+
+    bad(b"resident_index_ranked rows 15 scores 720\n", (6, 9))
+    bad(b"resident_index_ranked rows 18 scores 528\n", (9, 9))
+    bad(b"resident_index_ranked rows 15 scores 960\n", (6, 9))
+    bad(b"resident_index_ranked rows 18 scores 1368\n", (9, 9))
+    bad(b"resident_index_ranked rows 16 scores 528\n", (6, 9))
+    bad(b"resident_index_ranked rows 18 scores 720", (9, 9))
+    bad(line69 + b"unknown\n", (6, 9))
+    bad(line69 + line99, (6, 9))
+    bad(line69 + line69, (6, 9))
+    bad(b"abc" + line69, (6, 9))
+    bad(b"\x00abc" + line99, (9, 9))
+    bad(line69 + b"\n", (6, 9))
+    bad(b"resident_index_ranked rows 015 scores 528\n", (6, 9))
+    bad(b"resident_index_ranked rows 15 scores 0528\n", (6, 9))
+
+    bad(b"resident_index_ranked rows 1 scores 8\n", (True,))
+    bad(b"resident_index_ranked rows 7 scores 176\n", (6, True))
+    bad(b"resident_index_ranked rows 0 scores 0\n", (False,))
+    bad(b"resident_index_ranked rows 0 scores 0\n", (0,))
+    bad(b"resident_index_ranked rows 2049 scores 16801800\n", (2049,))
+    bad(b"resident_index_ranked rows 2058 scores 16802160\n", (9, 2049))
+    bad(b"resident_index_ranked rows 0 scores 0\n", ())
+
+
 def test_index_counts():
     mark = b"resident_index_keys rows "
     pre = b"boot\nnoise line\n"
@@ -283,6 +324,7 @@ def test_index_counts():
 
 
 def self_test():
+    test_index_ranks()
     test_index_counts()
     def rejects(fn, *args):
         try:
