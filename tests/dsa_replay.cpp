@@ -384,9 +384,10 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
     const auto partial = boundary + kPageTokens / 2;
     std::vector<std::uint32_t> mapping(table.begin(), table.end());
     int full_reads = 0;
-    std::uint32_t promote = 0;
+    std::uint32_t promote = 0, displaced = 0;
     for (auto visible : {view.size() / 2, partial, view.size(), boundary + kPageTokens,
-                         partial, boundary + 1, boundary, partial, view.size(), view.size()}) {
+                         partial, boundary + 1, boundary, partial,
+                         view.size(), view.size(), view.size()}) {
         const int pass = visible == view.size() ? ++full_reads : 0;
         if (pass == 3) scores[promote] = 18.f;  // outrank even a partial tail
         std::vector<std::uint32_t> order(visible);
@@ -431,10 +432,27 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             const auto old = pages.at(b).begin() + kPartOffsets[5] + lane * sizeof(float);
             std::fill_n(old, sizeof(float), 0);
             promote = *other;
+            displaced = winner;
         }
         order.resize(kDsaTopK);
         const auto ranked = view.select(scores, visible - 1);
         if (ranked != order) throw std::runtime_error("sparse ranking differs from full sort");
+        if (pass == 4) {
+            // Move both valid pages back after verifying the whole
+            // repaired ranking. Reusing the previous address would now
+            // silently return a different but perfectly valid row.
+            const auto logical = promote / kPageTokens;
+            auto& a = mapping[logical];
+            auto& b = mapping[displaced / kPageTokens];
+            const auto old_page = a;
+            std::swap(pages.at(a), pages.at(b));
+            std::swap(a, b);
+            if (!std::equal(mapping.begin(), mapping.end(), table.begin()))
+                throw std::runtime_error("reverse relocation did not restore table");
+            const auto stale = load_row(pages.at(old_page), logical, 5, promote, visible);
+            if (stale.dsa != marker(displaced).dsa || stale.dsa == marker(promote).dsa)
+                throw std::runtime_error("missing stale address control after repair");
+        }
         const auto rows = dsa_rows(5, visible, ranked,
                                    std::span(mapping).first(pageCount(visible)), table.size());
         if (rows.size() != order.size()) throw std::runtime_error("sparse rank count changed");
