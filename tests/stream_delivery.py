@@ -380,7 +380,10 @@ def matched_performance(records):
 
 
 def trial_traces():
+    from pathlib import Path
+    import tempfile
     from unittest.mock import patch
+    from commit_stream import trace_trials
 
     inherited = {'KESTREL_' + key: 'old' for key in (
         'STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING', 'COMMIT_STREAM',
@@ -397,6 +400,25 @@ def trial_traces():
         assert {k: traced[k] for k in inherited if k in traced} == {
             'KESTREL_CPU_TRACE': '1', 'KESTREL_STEP_TRACE': 'new', 'KESTREL_COMMIT_STREAM': '1'}
         assert inherited.items() <= os.environ.items()
+
+    # The two ordinary traces are identical. A missing off trace must
+    # never be satisfied by the preceding answer, even after a reset.
+    def capture(exe, checkpoint, prompt, policy, stream, trace, **options):
+        seen.append(policy)
+        if policy != missing:
+            trace.write_bytes(b'answer\n' * 2)
+        assert trace.read_bytes() == b'answer\n' * 2
+
+    for missing in (None, 'off'):
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp, patch('commit_stream.run', capture):
+            try:
+                trace_trials('exe', 'checkpoint', [], Path(tmp), cpu_trace=True)
+            except FileNotFoundError:
+                assert missing == 'off' and seen == ['answer', 'off']
+            else:
+                assert missing is None, 'accepted stale answer trace'
+                assert seen == ['answer', *POLICIES]
 
 
 def paired_panel():

@@ -526,6 +526,16 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
     return sample
 
 
+def trace_trials(exe, checkpoint, prompt, tmp, *, cpu_trace):
+    reference = {} if cpu_trace else None
+    for policy in ['answer', *POLICIES]:
+        # answer and off expect the same digest. Require a fresh file
+        # from each child and only retain the in-memory reference rows.
+        with tempfile.TemporaryDirectory(dir=tmp, prefix=policy + '-') as trial:
+            run(exe, checkpoint, prompt, policy, policy != 'answer', Path(trial) / 'trace',
+                cpu_trace=cpu_trace and policy == 'cpu', reference=reference)
+
+
 def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
     from PIL import Image
     from mtp_recursive import COLORS
@@ -534,10 +544,7 @@ def experiment(exe, checkpoint, tmp, *, cpu_trace=False):
     Image.new('RGB', (28, 28), COLORS['A']).save(image)
     prompt = ['text:aab', 'png:' + str(image)]
     policies = list(POLICIES)
-    reference = {} if cpu_trace else None
-    for policy in ['answer', *policies]:
-        run(exe, checkpoint, prompt, policy, policy != 'answer', tmp / 'trace',
-            cpu_trace=cpu_trace and policy == 'cpu', reference=reference)
+    trace_trials(exe, checkpoint, prompt, tmp, cpu_trace=cpu_trace)
     records = []
     for shift in range(3):
         for j, policy in enumerate(policies[shift:] + policies[:shift]):
