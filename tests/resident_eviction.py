@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 import re
 
-from eviction_report import audit_tail, greedy_pair, validate_prompt
+from eviction_report import check_audit_tail, greedy_pair, validate_prompt
 from resident_fp8 import LAYOUT, WORKSPACE
 
 
@@ -31,10 +31,9 @@ def check_prompt(rows, path, expected):
 def check_capture(rows, status, stdout, stderr):
     if type(status) is not int or status != 0:
         raise ValueError(f'resident exit {status}')
+    if type(rows) is not int or not 2049 <= rows <= 262143:
+        raise ValueError('invalid eviction row count')
     ids = greedy_pair(stdout)
-    suffix = audit_tail(rows)
-    if not stderr.endswith(suffix):
-        raise ValueError('invalid selected attention counters')
     pages = (rows + 15) // 16
     storage = pages * 83456 + ((4 * pages + 255) // 256) * 256
     # Replace the short probe's single page and table. Add selected scratch
@@ -46,7 +45,7 @@ def check_capture(rows, status, stdout, stderr):
     prefix = layout + f'workspace={workspace} reserve=268435456 free_after='.encode()
     pattern = (prefix + rb'([1-9][0-9]{0,19}) load_ms=' + timing +
                f'\nresident_first token={ids[0]} elapsed_ms='.encode() + timing + b'\n')
-    match = re.fullmatch(pattern, stderr[:-len(suffix)])
+    match = re.match(pattern, stderr)
     if not match:
         raise ValueError('resident layout or first token mismatch')
     free, load, first = match.groups()
@@ -57,6 +56,7 @@ def check_capture(rows, status, stdout, stderr):
     # Distinct decimal timestamps may round to the same binary double.
     if Decimal(load.decode('ascii')) > Decimal(first.decode('ascii')):
         raise ValueError('first token precedes load')
+    check_audit_tail(stderr[match.end():], rows)
     return ids
 
 
