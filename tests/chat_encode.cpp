@@ -113,7 +113,8 @@ void decode(const bench::ChatCodec& codec) {
 // Tekken does not interleave calls. A second [TOOL_CALLS] closes the
 // previous argument object, even when this marker uses the last token.
 void tool_boundary() {
-    const bench::ChatCodec codec{{}, [](unsigned rank) -> std::string_view {
+    const bench::ChatCodec codec{[](const ChatRequest&) { return std::vector<int>{1}; },
+                                 [](unsigned rank) -> std::string_view {
         static constexpr std::string_view pieces[]{
             "read", "{", "[]", R"({"a":1,"\u0061":2})", "{}", "\xe4"};
         return pieces[rank];
@@ -142,6 +143,48 @@ void tool_boundary() {
             }
             check(slot.ready());
         }
+    }
+
+    // At the last step the worker owes done. One token earlier the
+    // launcher must cancel. In either case restart the tool IDs on retry.
+    for (bool stream : {false, true}) for (int limit : {5, 6}) {
+        const auto body = [&](bool sse, int steps) {
+            return R"({"model":"Nano","messages":[{"role":"user","content":"x"}],"tools":[)" +
+                   request.tools.front() + R"(],"stream":)" + (sse ? "true" : "false") +
+                   R"(,"max_tokens":)" + std::to_string(steps) + "}";
+        };
+        std::string inputs = "9\n1000\n32\n1001\n9\n";
+        inputs += limit == 5 ? "done\n" : "cancelled\n";
+        std::istringstream replies(inputs + "9\n1000\n32\n1004\n2\ndone\n");
+        std::ostringstream commands;
+        ResidentChatStep worker(replies, commands);
+        std::string wire;
+        auto run = [&](const std::string& input) {
+            bench::with_resident_codec(worker, codec, [&](auto encode, auto generate) {
+                ChatEndpoint{"Nano", 16, 8, 1024}.serve(
+                    "POST", "/v1/chat/completions", input, "id", 1, worker, encode,
+                    [&](std::string_view) {
+                        wire.clear();
+                        return [&](std::string_view s) { wire += s; return s.size(); };
+                    }, generate);
+            });
+        };
+        reject<std::invalid_argument>([&] { run(body(stream, limit)); });
+        ChatResponse first("id", "Nano", 1, stream);
+        auto prefix = first.start();
+        prefix += first.tool("000000001", "read");
+        prefix += first.arguments(0, "{");
+        const std::string actions = " 1\nnext\nnext\nnext\nnext\n";
+        const auto launch = std::to_string(limit) + actions + (limit == 5 ? "" : "cancel\n");
+        check(worker.slot.ready() && wire == prefix && commands.str() == launch &&
+              replies.tellg() == std::streampos(inputs.size()));
+        run(body(!stream, 5));
+        ChatResponse retry("id", "Nano", 1, !stream);
+        auto expected = retry.start();
+        expected += retry.tool("000000001", "read");
+        expected += retry.arguments(0, "{}");
+        expected += retry.finish();
+        check(worker.slot.ready() && wire == expected && commands.str() == launch + "5" + actions);
     }
 }
 
