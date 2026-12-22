@@ -101,14 +101,16 @@ def worker():
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
-            'split-name', 'wrong-name', 'bad-json', 'second-byte-retry'):
+            'split-name', 'wrong-name', 'bad-json', 'second-byte-retry', 'followup-hidden-call'):
         followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect', 'split-reset')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
         tokens = TOOL_HISTORY[76:95]
-        if followup:
+        if case == 'followup-hidden-call':
+            tokens = [34, 3010, 9]  # [THINK], read, [TOOL_CALLS] before [/THINK]
+        elif followup:
             tokens = [1097, 2]
         elif split:
             # Reuse the full prompt, but emit a new call. Spell each name
@@ -639,6 +641,20 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         elif json.loads(retry)['choices'] != [
                 dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
             raise AssertionError(retry)
+
+    # A declared tool is still illegal inside the hidden prefix. Only
+    # the SSE role is visible, even at the worker's last step.
+    for stream in (False, True):
+        for limit in (3, 20):
+            body = json.dumps(dict(json.loads(followup_body), max_tokens=limit, stream=stream)).encode()
+            result, partial = exchange('followup-hidden-call', limit, stream, body, end_request=True)
+            if (result.returncode != 1 or partial != (frames[0] + b'\n\n' if stream else b'') or
+                    b'fixture followup-hidden-call' not in result.stderr or
+                    b'unexpected Tekken chat token' not in result.stderr or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
+                raise AssertionError((stream, limit, partial, result.stderr))
+            retry_followup(body, limit, stream)
+    print('PASS illegal call inside hidden follow-up with confirmed reset and text-only retries (4)')
 
     # Corrupt only the returned IDs of the two same-name calls. Neither a
     # partial history nor a duplicate or foreign result may reach generation.
