@@ -26,6 +26,13 @@ def codec(http):
     expected = b'{}'.ljust(1 << 20) if os.environ['TOKEN'] == 'max-body' else b'{}'
     if not http and sys.stdin.buffer.readline() != expected + b'\n':
         raise ValueError('missing request')
+    if http and os.environ['TOKEN'] in ('rejected', 'rejected-exit'):
+        # The codec answers admission failures directly on the inherited
+        # socket. No prompt on stdout must also mean no worker launch.
+        os.write(int(sys.argv[3]), b'400 Bad Request')
+        if os.environ['TOKEN'] == 'rejected-exit':
+            raise SystemExit(7)
+        return
     if os.environ['PROMPT'] == 'oversize':
         # Never terminate the line. A bounded launcher must close its
         # reader without waiting for the producer to finish writing.
@@ -350,6 +357,18 @@ def replay():
                 not result.stderr.rstrip().endswith(b'ValueError: expected one bounded JSON line')):
             raise AssertionError((ending, result, data))
     print('PASS CLI 1 MiB JSON body with and without LF accepted=2 overflow=2')
+    result, data = launch(True, '', 'rejected')
+    if result.returncode or result.stdout or result.stderr or data != b'400 Bad Request':
+        raise AssertionError((result, data))
+    result, data = launch(True, '', 'rejected-exit')
+    if (result.returncode != 1 or result.stdout or data != b'400 Bad Request' or
+            b'worker started' in result.stderr or
+            not result.stderr.rstrip().endswith(b'RuntimeError: resident HTTP admission failed')):
+        raise AssertionError((result, data))
+    # A single count byte distinguishes a broken prompt from clean EOF.
+    check_prompt(True, '1', False)
+    check_prompt(False, '', False)
+    print('PASS no worker on HTTP rejection, failed rejection, partial prompt or empty CLI prompt (4)')
     for http in (False, True):
         check_prompt(http, '1 0 262143\n', True)
         for prompt in ('1 -1\n', '1 262144\n', '1 0 262144 2\n'):
