@@ -913,13 +913,17 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(sent.str() == prompt_line(1) + launch(split.size()) &&
                   replies.peek() == std::char_traits<char>::eof());
         }
-        auto interrupted_argument = [&](bool final, bool confirmed) {
+        auto interrupted_argument = [&](unsigned index, bool final, bool confirmed) {
             // Disconnect after two bytes of 你 are pending. The third byte
             // triggers the failed write. At the last step only done can
             // clear the slot; with steps left we need cancel/cancelled.
-            const std::vector<int> partial(split.begin(), split.begin() + 13);
-            const auto budget = final ? partial.size() : calls.size();
-            const ChatEndpoint first{"Nano", 128, budget, 4096};
+            // At index one, an entire earlier call has already been sent.
+            // A retry must start again at index zero and ID 000000003.
+            std::vector<int> partial;
+            if (index) partial.insert(partial.end(), calls.begin(), calls.begin() + 9);
+            partial.insert(partial.end(), split.begin(), split.begin() + 13);
+            const auto budget = final ? partial.size() : partial.size() + 6;
+            const ChatEndpoint first{"Nano", 2048, budget, 4096};
             const auto first_actions = prompt_line(budget) + action_lines(partial.size(), budget);
             const auto first_turn = transcript(partial, confirmed == final ? "done" : "cancelled");
             std::istringstream replies(first_turn + transcript(split, "cancelled"));
@@ -932,9 +936,14 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 if (rank == 1160 - 1000) {
                     ChatResponse prefix("id", "Nano", 1, true);
                     auto bytes = prefix.start();
-                    bytes += prefix.tool("000000003", "read");
+                    if (index) {
+                        bytes += prefix.tool("000000003", "read");
+                        for (auto part : {"{\"", "path", "\":", " \"", "a", "\"}"})
+                            bytes += prefix.arguments(0, part);
+                    }
+                    bytes += prefix.tool(index ? "000000004" : "000000003", "read");
                     for (auto part : {"{\"", "path", "\":", " \""})
-                        bytes += prefix.arguments(0, part);
+                        bytes += prefix.arguments(index, part);
                     check(lost.read_until(bytes).starts_with("HTTP/1.1 200 OK\r\n"));
                     lost.expect_quiet();
                     check(::close(lost.fd[1]) == 0);
@@ -962,9 +971,10 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(replies.peek() == std::char_traits<char>::eof());
         };
         if (stream) {
-            for (bool final : {false, true})
-                for (bool confirmed : {false, true})
-                    interrupted_argument(final, confirmed);
+            for (unsigned index : {0u, 1u})
+                for (bool final : {false, true})
+                    for (bool confirmed : {false, true})
+                        interrupted_argument(index, final, confirmed);
         }
         // A wrong reset cannot publish tool_calls, [DONE] or buffered JSON.
         bool rejected = false;
