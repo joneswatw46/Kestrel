@@ -124,6 +124,24 @@ class ProjectionSizeError(ValueError):
         super().__init__(f"projection trace bytes={actual} expected={expected}")
 
 
+class NonfiniteProjection(ValueError):
+    def __init__(self, row, offset, bits):
+        self.slot, within = divmod(offset, PROJECTION_SLOT_BYTES)
+        super().__init__(f'nonfinite projection row={row} slot={self.slot} '
+                         f'word={within // 4} bits=0x{bits:08x}')
+
+
+def check_projection_finite(raw, row):
+    # The writer accepts finite values only. Check complete slots in the
+    # capture before a downstream discrepancy can abort the weight replay.
+    start = row * PROJECTION_ROW_BYTES
+    end = min(start + PROJECTION_ROW_BYTES, len(raw) - len(raw) % PROJECTION_SLOT_BYTES)
+    for word, (value,) in enumerate(struct.iter_unpack('<f', memoryview(raw)[start:end])):
+        if not math.isfinite(value):
+            bits, = struct.unpack_from('<I', raw, start + 4 * word)
+            raise NonfiniteProjection(row, 4 * word, bits)
+
+
 def check_projection_reset(raw, lengths, *, token=None, defer_tail=False):
     if type(raw) is not bytes or type(lengths) is not tuple or len(lengths) != 2:
         raise ValueError
@@ -391,11 +409,14 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                     # Delay projection length errors until the first incomplete
                     # row, or until after all feedback for trailing data.
                     if before is not None:
+                        # A bit-identical replay of a checked row is finite.
                         check_projection_reset(projections, (prompt, prompt + feedback),
                                                token=i - prompt, defer_tail=True)
-                    elif projection_error is not None and i == projection_error.row:
-                        raise projection_error
-                except (ProjectionSizeError, ProjectionResetMismatch) as error:
+                    else:
+                        check_projection_finite(projections, i)
+                        if projection_error is not None and i == projection_error.row:
+                            raise projection_error
+                except (ProjectionSizeError, ProjectionResetMismatch, NonfiniteProjection) as error:
                     prefix = words - vocab
                     if pattern is not None:
                         layers = [j for j, kind in enumerate(pattern) if kind == '*']
@@ -408,6 +429,8 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                     end = 4 * prefix
                     compare_index_row(left[:end], right[:end], i, prefix,
                                       before=before[:end] if before is not None else None, embedding=embedding)
+                    if pattern is not None and isinstance(error, NonfiniteProjection):
+                        raise ValueError(f'{error} layer={layer}') from error
                     raise
             compare_index_row(left, right, i, words, before=before, embedding=embedding)
             expected = step_prediction(i, prompt, ids)
@@ -1179,7 +1202,15 @@ def self_test():
         projections[((3 * 8 + 7) * 3716 + 3715) * 4 + 3] = 0x80
         truncated = projections[:4 * 8 * 3716 * 4 - 1]
         truncated[((3 * 8 + 6) * 3716 + 3715) * 4 + 3] = 0x80
+        bad_prompt = projections.copy()
+        struct.pack_into('<I', bad_prompt, PROJECTION_SLOT_BYTES - 4, 0x7fc00001)
+        bad_feedback = bytearray(len(projections) - 1)
+        struct.pack_into('<f', bad_feedback, 4 * PROJECTION_ROW_BYTES, -math.inf)
         for left, right, raw, reason in (
+            (record, record, bytes(bad_prompt),
+             'nonfinite projection row=0 slot=0 word=3715 bits=0x7fc00001'),
+            (record, record[:64] + row(7, 8, 10), bytes(bad_feedback),
+             'nonfinite projection row=4 slot=0 word=0 bits=0xff800000'),
             (stale, stale[:48] + row(0, 5, 7) + stale[64:], None,
              'index trace reset mismatch row 3 word=1 '),
             (stale, stale[:48] + row(0, 5, 6, 41) + stale[64:], None,
