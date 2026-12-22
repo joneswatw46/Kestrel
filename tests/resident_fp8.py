@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from resident import GREEDY, STEP, check, check_resident_header, resident_environment
+from resident import GREEDY, STEP, check, check_short_output, resident_environment
 
 
 IDS = tuple(map(int, GREEDY.split()))
@@ -246,16 +246,15 @@ def strip_index_counts(stderr, rows):
 
 def check_run(output, err, expected, fp8, *, selected=False, lengths=None, ranked=False):
     if not fp8:
-        check(output, err, expected)
         if not err.startswith(LAYOUT):
             raise ValueError(f'unpaired resident layout: {err!r}')
+        check(output, err, expected)
         return
-    if output != expected:
-        raise ValueError(f'FP8 output mismatch: {output!r}')
     if not err.startswith(MARKER + LAYOUT):
         raise ValueError(f'missing FP8 dispatch: {err!r}')
     workspace = SELECTED_WORKSPACE if selected else WORKSPACE
-    tail = check_resident_header(err[len(MARKER):], workspace, 13125)
+    tail = check_short_output(output, err[len(MARKER):], expected, workspace,
+                              f'FP8 output mismatch: {output!r}')
     if lengths is not None:
         check_short_counters(tail, lengths, ranked=ranked, selected=selected)
     elif tail:
@@ -1164,6 +1163,24 @@ def self_test():
                                     (MARKER + selected, 69805992, True)):
         def probe(data):
             check_run(STEP, data, STEP, log.startswith(MARKER), selected=ranked)
+
+        fp8 = log.startswith(MARKER)
+        mismatch = 'FP8 output mismatch' if fp8 else 'stdout mismatch'
+        stale = log.replace(b'token=13125', b'token=13124')
+        for expected in (STEP, GREEDY * 2):
+            for out, err, reason in (
+                (expected[:-1], log.replace(b'free_after=268435456', b'free_after=1'),
+                 'free_after below reserve'),
+                (expected[:5], stale, mismatch),
+                (expected[:6], stale, 'resident first token mismatch'),
+                (expected[:-1], log + b'bad counters', mismatch),
+            ):
+                try:
+                    check_run(out, err, expected, fp8, selected=ranked)
+                except ValueError as exc:
+                    assert str(exc).startswith(reason), str(exc)
+                else:
+                    raise AssertionError('lost first resident output failure')
 
         limit = (1 << 64) - 1 - 63283852200 - workspace
         probe(log.replace(b'free_after=268435456', f'free_after={limit}'.encode()))
