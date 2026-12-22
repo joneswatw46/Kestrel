@@ -302,7 +302,10 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
             scales = None if staged_scales is None else staged_scales[i, tile]
             values[i, tile] = scores(q, keys, weights, key_format=fmt, key_scales=scales)
             if head_scores is not None:
-                staged_scores[i, tile] = scores(q, keys, heads, key_format=fmt)
+                reduced = scores(q, keys, heads, key_format=fmt)
+                with np.errstate(over='ignore'):
+                    staged_scores[i, tile] = reduced
+                require(np.isfinite(staged_scores[i, tile]).all(), 'nonfinite FP32 head score')
         if capture is not None:
             capture.compare(tile, keys, staged_scales[:, tile])
     if capture is not None:
@@ -1228,6 +1231,18 @@ def test_last_tile_failure():
         with np.testing.assert_raises_regex(ValueError, error):
             rank(rows, project)
         require((scales == -1).all() and (heads == -2).all(), 'published partial ranking data')
+    # All inputs and FP64 scores are finite. The final key rounds to 22
+    # with the power-of-two scale, but the page retains 22.75 > sqrt(512).
+    # Only the final FP32 page score overflows, after the other tiles pass.
+    wide = keys.copy()
+    wide[-1, 0] = 22.75
+    for sign in (-1., 1.):
+        weights = np.array([sign * float(np.finfo(np.float32).max), 0., 0., 0.])
+        with np.testing.assert_raises_regex(ValueError, 'nonfinite FP32 head score'):
+            rank_prefix(np.eye(4, 128), weights, wide, lambda b: b,
+                        key_scales=scales, head_scores=heads)
+        require((scales == -1).all() and (heads == -2).all(), 'published overflowing score')
+    print('PASS synthetic final_page_score_overflow rejected=2 preserved_formats=2')
     values, order = rank(keys, lambda b: b)
     for i, fmt in enumerate((dynamic, page_keys)):
         np.testing.assert_array_equal(order[i], [2048, *range(2047)])
