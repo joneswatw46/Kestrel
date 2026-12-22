@@ -823,12 +823,14 @@ void pinned_tools(const bench::ChatCodec& codec) {
             generated.back() = 35;
             generated.insert(generated.end(), calls.begin(), calls.end());
             check(generated.size() == 207);
-            auto replay_original = [&](std::size_t limit, bool confirmed, bool retry_stream) {
+            auto replay_original = [&](std::size_t limit, bool confirmed, bool retry_stream,
+                                       std::string malformed = {}) {
                 const bool limited = limit < generated.size();
                 const bool done = limit <= generated.size();
                 const auto consumed = std::min(limit, generated.size());
                 const std::vector<int> tokens(generated.begin(), generated.begin() + consumed);
-                const auto turn = transcript(tokens, done == confirmed ? "done" : "cancelled");
+                const auto turn = transcript(tokens, malformed.empty()
+                        ? (done == confirmed ? "done" : "cancelled") : malformed);
                 const auto retry_turn = limited ? transcript(generated, "done") : std::string{};
                 std::istringstream replies(turn + retry_turn + transcript({11441, 2}, "cancelled"));
                 std::ostringstream sent;
@@ -928,6 +930,10 @@ void pinned_tools(const bench::ChatCodec& codec) {
             };
             for (std::size_t limit : {205, 206, 207, 208}) {
                 replay_original(limit, false, stream);
+                // Extra bytes after a plausible terminal word must never
+                // authorize the already queued retry or tool follow-up.
+                replay_original(limit, false, stream, limit <= generated.size()
+                        ? std::string("done\0ok", 7) : std::string("cancel\0ed", 9));
                 replay_original(limit, true, stream);
                 replay_original(limit, true, !stream);
             }
