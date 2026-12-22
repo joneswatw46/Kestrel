@@ -542,6 +542,13 @@ struct ShortKv {
     const int capacity;
     std::vector<IndexKey> index_keys;
     std::array<size_t, kestrel::kLayers> indexed_rows{};
+    std::optional<bench::IndexReadback> readback;
+
+    void check_pages() {
+        if (readback) readback->finish([&](size_t n, std::span<std::uint8_t> host) {
+            check(cudaMemcpy(host.data(), pool.page(n).data(), host.size(), cudaMemcpyDeviceToHost));
+        });
+    }
 
     ShortKv(int size, std::uint64_t reserve) : pool(size, {0, 0, 0, reserve}), capacity(size) {}
 
@@ -561,6 +568,8 @@ struct ShortKv {
             device::store_projected_kv(pool.page(page), page, layer, token, token + 1,
                                        k, v, context, accepted.data());
         require_accepted("FP8 KV encoding rejected");
+        // The projected key still occupies context until attention starts.
+        if (readback) readback->append(layer, token, trace_values(context, 128));
         if (!index_keys.empty()) ++indexed_rows.at(layer);
         device::attend_short_kv(pool.pages(), layer, token + 1,
                                 {q, query_width}, {context, query_width},
@@ -642,6 +651,7 @@ struct Session {
     }
 
     void finish_request(bool cancelled) {
+        if (short_kv) short_kv->check_pages();
         if (cancelled) {
             for (auto& kv : attention_cache) {
                 const size_t bytes = kv->capacity * head_dim * sizeof(T);
@@ -1302,7 +1312,8 @@ void image_chunks(const kestrel::Checkpoint& cp, const std::vector<bench::ImageP
 // Existing modes keep their FP32 buffers and their original accumulator choices.
 template<class T>
 void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
-         std::span<const size_t> cuts = {}, bool fp8_kv = false, bool index_keys = false) {
+         std::span<const size_t> cuts = {}, bool fp8_kv = false, bool index_keys = false,
+         bool check_index = false) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool resident_greedy = mode == "--resident-greedy";
     const bool resident_step = mode == "--resident-step";
@@ -1496,6 +1507,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                  text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
                  fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
     if (index_keys) {
+        if (check_index) s.short_kv->readback.emplace();
         for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern))
             s.short_kv->index_keys.emplace_back(weights, prefix);
     }
@@ -1677,7 +1689,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 #endif
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i] == -1) {
-            if (!stepped) s.reset(); // --step resets before acknowledging each request.
+            if (!stepped) { // --step resets before acknowledging each request.
+                if (check_index) s.short_kv->check_pages();
+                s.reset();
+            }
 #ifdef KESTREL_IMAGE_CHAT
             images.reset();
             if (draft) draft->rewind(0);
@@ -1823,6 +1838,13 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     std::cout.flush();
     if (index_keys) {
+        if (check_index) {
+            s.short_kv->check_pages();
+            const auto n = s.short_kv->readback->verified_rows;
+            for (auto count : s.short_kv->indexed_rows)
+                if (count != n) throw std::runtime_error("resident index readback count mismatch");
+            std::cerr << "resident_index_verified rows " << n << '\n';
+        }
         std::cerr << "resident_index_keys rows";
         for (auto count : s.short_kv->indexed_rows) std::cerr << ' ' << count;
         std::cerr << '\n';
@@ -1883,6 +1905,15 @@ int main(int argc, char** argv) try {
         index_keys = value == "1";
         if (index_keys && !fp8_kv)
             throw std::invalid_argument("KESTREL_FP8_INDEX_KEYS requires KESTREL_FP8_KV=1");
+    }
+    bool check_index = false;
+    if (const auto* flag = std::getenv("KESTREL_FP8_INDEX_CHECK")) {
+        const std::string_view value(flag);
+        if (value != "0" && value != "1")
+            throw std::invalid_argument("KESTREL_FP8_INDEX_CHECK must be 0 or 1");
+        check_index = value == "1";
+        if (check_index && !index_keys)
+            throw std::invalid_argument("KESTREL_FP8_INDEX_CHECK requires KESTREL_FP8_INDEX_KEYS=1");
     }
     if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits" ||
         mode == "--mtp-recursive" || mode == "--mtp-pair") {
@@ -1962,7 +1993,7 @@ int main(int argc, char** argv) try {
 #endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step")
-        run<double>(argc, argv, {}, {}, fp8_kv, index_keys);
+        run<double>(argc, argv, {}, {}, fp8_kv, index_keys, check_index);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
