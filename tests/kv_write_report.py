@@ -60,7 +60,7 @@ def center_and_mad(values):
 
 def report(stdout):
     lines = stdout.splitlines()
-    if len(lines) < len(REDUCTIONS) + 1 or lines[-1] != PASS:
+    if len(lines) < len(REDUCTIONS):
         raise ValueError('expected one complete benchmark with final PASS')
     compiled = {}
     for reduction, line in zip(REDUCTIONS, lines):
@@ -87,7 +87,7 @@ def report(stdout):
         for pair in range(PAIRS):
             for order in range(2):
                 name = REDUCTIONS[(pair + order) % 2]
-                times[name].append(sample(next(samples), path, pair, order, name, size))
+                times[name].append(sample(next(samples, '<end of capture>'), path, pair, order, name, size))
                 if order == 0:
                     first[name].append(pair)
             ratios.append(times['shared_tree'][-1][0] / times['warp'][-1][0])
@@ -135,9 +135,14 @@ def report(stdout):
                 'median_us_per_row': median(v[1] for v in values),
                 'median_payload_B_per_s': median(v[2] for v in values),
             }
-    end = next(samples)
-    if end != PASS or next(samples, None) is not None:
+    end = next(samples, None)
+    if end is None:
+        raise ValueError('missing final PASS after dense launches')
+    if end != PASS:
         raise ValueError(f'expected final PASS after dense launches, got {end!r}')
+    extra = next(samples, None)
+    if extra is not None:
+        raise ValueError(f'unexpected record after final PASS: {extra!r}')
     return summary
 
 
@@ -357,45 +362,42 @@ def self_test():
                 sample_data['aggregate_payload_B_per_s'] != 6676480000 / (remaining + elapsed)):
             raise AssertionError(sample_data)
     diagnosed = 0
+
+    def expect_diagnostic(case, expected):
+        nonlocal diagnosed
+        try:
+            report('\n'.join(case))
+        except ValueError as error:
+            if str(error) != expected:
+                raise AssertionError(error) from error
+            diagnosed += 1
+        else:
+            raise AssertionError(('accepted malformed capture', expected))
+
+    expect_diagnostic(lines[:-1], 'missing final PASS after dense launches')
+    expect_diagnostic(lines + [PASS], f'unexpected record after final PASS: {PASS!r}')
+    expect_diagnostic(lines + lines, f'unexpected record after final PASS: {lines[0]!r}')
+    expect_diagnostic(lines[:-1] + [lines[-2], PASS],
+                      f'expected final PASS after dense launches, got {lines[-2]!r}')
     # Dropping one complete record must name its expected launch, even
     # at the dense tail where the next record is the final marker.
     for i in range(2, len(lines) - 1):
         expected = lines[i].split('event_ms=')[0]
-        try:
-            report('\n'.join(lines[:i] + lines[i+1:]))
-        except ValueError as error:
-            if str(error) != f'expected {expected!r}, got {lines[i+1]!r}':
-                raise AssertionError(error) from error
-            diagnosed += 1
-        else:
-            raise AssertionError(('accepted missing event', i))
+        expect_diagnostic(lines[:i] + lines[i+1:], f'expected {expected!r}, got {lines[i+1]!r}')
+        expect_diagnostic(lines[:i], f"expected {expected!r}, got '<end of capture>'")
     # Exchange adjacent complete launches across every boundary, including
     # the full/dense transition. Diagnose the first displaced record.
     for i in range(2, len(lines) - 2):
         case = lines.copy()
         case[i], case[i + 1] = lines[i + 1], lines[i]
         expected = lines[i].split('event_ms=')[0]
-        try:
-            report('\n'.join(case))
-        except ValueError as error:
-            if str(error) != f'expected {expected!r}, got {case[i]!r}':
-                raise AssertionError(error) from error
-            diagnosed += 1
-        else:
-            raise AssertionError(('accepted reordered events', i))
+        expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
     for i in range(2, len(lines) - 1):
         # A single zero duration invalidates its own launch, even when
         # every other sample and the two derived fields remain positive.
         case = lines.copy()
         case[i] = re.sub(r'event_ms=\S+', 'event_ms=0', lines[i])
-        try:
-            report('\n'.join(case))
-        except ValueError as error:
-            if str(error) != f'invalid timing: {case[i]}':
-                raise AssertionError(error) from error
-            diagnosed += 1
-        else:
-            raise AssertionError(('accepted zero event', i))
+        expect_diagnostic(case, f'invalid timing: {case[i]}')
         # Keep each value numerically unchanged but corrupt its printed precision.
         # A later error on the same line or next event must not mask the first.
         for field in ('event_ms', 'mean_us_per_row', 'payload_B_per_s'):
@@ -412,7 +414,7 @@ def self_test():
                 diagnosed += 1
             else:
                 raise AssertionError('missed timing mismatch')
-    cases = [lines[:-1], lines[:2] + lines[4:], lines[:4] + lines[2:4] + lines[6:],
+    cases = [lines[:2] + lines[4:], lines[:4] + lines[2:4] + lines[6:],
              lines[:4] + [lines[5], lines[4]] + lines[6:], lines[1::-1] + lines[2:],
              [lines[0].replace('3072', '-1')] + lines[1:],
              [lines[0], lines[1].replace('64', '64.0')] + lines[2:],
@@ -421,8 +423,7 @@ def self_test():
     # Reject concatenated runs, including two sample sets that share a
     # header and final marker. A premature PASS must also fail in place
     # of any resource line or sample even if the line count is unchanged.
-    cases.extend([lines + lines, lines[:-1] + lines, lines[:-1] + lines[2:],
-                  lines + [PASS], [PASS] + lines])
+    cases.extend([lines[:-1] + lines, lines[:-1] + lines[2:], [PASS] + lines])
     for i in range(len(lines) - 1):
         cases.append(lines[:i] + [PASS] + lines[i + 1:])
     # The bytes can differ between compilations,
