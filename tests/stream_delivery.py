@@ -448,7 +448,9 @@ def matched_performance(records):
     assert rows[0]['commits'] == []
     for invalid in (False, None, 0, '', {}):
         reject(panel([dict(rows[0], commits=invalid), *rows[1:]]) + saved)
-    for key, values in [('ppid', (None, 0, 99, 100.0)), ('pid', (None, -1, True, 100, 101))]:
+    # A uniformly invalid parent still passes equality across all 18 runs.
+    reject(panel([dict(row, ppid=1 << 31) for row in rows]) + saved)
+    for key, values in [('ppid', (None, 0, 99, 100.0)), ('pid', (None, -1, True, 100, 101, 1 << 31))]:
         for value in values:
             bad = rows[-1].copy()
             if value is None:
