@@ -273,6 +273,48 @@ def gpu(exe, root):
     print('Short FP8 KV IDs, reset and Top-1 matched. Numerical review pending.')
 
 
+def test_projection_reset():
+    slot_bytes = 3716 * 4
+    block_bytes = 8 * slot_bytes
+    fixture = bytearray((6 + 9) * block_bytes)
+    fixture[-1] = 0xFF
+    raw = bytes(fixture)
+
+    def raises(data, lengths, message=None):
+        try:
+            check_projection_reset(data, lengths)
+        except ValueError as exc:
+            if message is not None:
+                assert str(exc) == message
+        else:
+            raise AssertionError("expected ValueError")
+
+    assert check_projection_reset(raw, (6, 9)) is None
+    raises(bytearray(raw), (6, 9))
+    raises(raw[:-1], (6, 9))
+    raises(raw + b"\x00", (6, 9))
+
+    raises(bytes(10 * block_bytes), (True, 9))
+    raises(bytes(9 * block_bytes), (0, 9))
+    raises(bytes(16 * block_bytes), (6, 10))
+    raises(raw, (6,))
+    raises(raw, [6, 9])
+
+    fixture[12 * block_bytes - 1] ^= 0x80
+    raises(
+        bytes(fixture),
+        (6, 9),
+        "projection reset mismatch token=5 slot=7 word=3715",
+    )
+
+    fixture[block_bytes + 2 * slot_bytes + 3200 * 4] ^= 0x01
+    raises(
+        bytes(fixture),
+        (6, 9),
+        "projection reset mismatch token=1 slot=2 word=3200",
+    )
+
+
 def test_index_ranks():
     def bad(stderr, lengths):
         try:
@@ -348,6 +390,7 @@ def test_index_counts():
 
 
 def self_test():
+    test_projection_reset()
     test_index_ranks()
     test_index_counts()
     def rejects(fn, *args):
