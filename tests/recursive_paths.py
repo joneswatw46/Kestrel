@@ -81,8 +81,12 @@ def decode_costs(row, *, live=True):
     """Check the non-overlapping totals even when per-round tracing is off."""
     def ns(name):
         value = row[name + '_ns']
-        assert value.isascii() and value.isdecimal(), (name, value)
-        return int(value)
+        # replay_policy prints signed 64-bit chrono::nanoseconds. An
+        # inflated decode interval can otherwise hide impossible totals.
+        assert len(value) <= 19 and value.isascii() and value.isdecimal(), (name, value)
+        count = int(value)
+        assert count < 1 << 63, (name, value)
+        return count
 
     elapsed, decision = ns('decode'), ns('decision')
     # Only the CPU branch runs safe_depth and controller.observe.
