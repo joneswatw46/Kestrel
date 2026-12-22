@@ -556,6 +556,7 @@ struct ShortKv {
     bench::IndexQuery query;
     std::array<size_t, kestrel::kLayers> indexed_rows{};
     std::optional<bench::IndexReadback> readback;
+    std::optional<Indexer12Trace<bench::projection_words>> projections;
 
     void check_pages() {
         if (readback) readback->finish([&](size_t n, std::span<std::uint8_t> host) {
@@ -576,6 +577,9 @@ struct ShortKv {
         if (index_queries.empty()) return;
         const auto* projected = index_queries.at(layer).compute(x, q, nullptr);
         auto values = trace_values(projected, query.size());
+        if (projections)
+            bench::append_projection(*projections, layer, trace_values(x, width),
+                                     trace_values(context, 128), values);
         std::copy(values.begin(), values.end(), query.begin());
         bench::round_index_query(query);
     }
@@ -1552,8 +1556,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, kv_slots,
                  text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
                  fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
+    const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (index_keys) {
         if (check_index) s.short_kv->readback.emplace();
+        if (projection_path) s.short_kv->projections.emplace();
         for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern)) {
             s.short_kv->index_keys.emplace_back(weights, prefix);
             if (rank_index) s.short_kv->index_queries.emplace_back(weights, prefix);
@@ -1891,6 +1897,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             const auto n = s.short_kv->readback->verified_rows;
             for (auto count : s.short_kv->indexed_rows)
                 if (count != n) throw std::runtime_error("resident index readback count mismatch");
+            if (projection_path)
+                s.short_kv->projections->publish(projection_path, n * kestrel::kLayers);
             if (rank_index)
                 std::cerr << "resident_index_ranked rows " << n
                           << " scores " << s.short_kv->readback->verified_scores << '\n';
@@ -1974,6 +1982,12 @@ int main(int argc, char** argv) try {
         rank_index = value == "1";
         if (rank_index && !check_index)
             throw std::invalid_argument("KESTREL_FP8_INDEX_RANK requires KESTREL_FP8_INDEX_CHECK=1");
+    }
+    if (const auto* path = std::getenv("KESTREL_FP8_PROJECTION_TRACE")) {
+        const auto* step = std::getenv("KESTREL_STEP_TRACE");
+        if (!rank_index || !*path || (step && std::string_view(step) == path) ||
+            ::access(path, F_OK) == 0)
+            throw std::invalid_argument("projection trace requires ranking and a separate new path");
     }
     if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits" ||
         mode == "--mtp-recursive" || mode == "--mtp-pair") {

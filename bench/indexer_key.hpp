@@ -110,6 +110,21 @@ struct IndexerRows {
     }
 };
 
+// Capture the FP32 reader and unrounded K, Q and mixing weights in slot
+// order. Position here spans resets, since the verifier compares requests.
+constexpr std::size_t projection_words = 3072 + 128 + 516;
+inline void append_projection(IndexerRows<projection_words>& trace, std::size_t slot,
+                              std::vector<float> reader, std::span<const float> key,
+                              std::span<const float> query) {
+    const auto row = trace.values.size() / projection_words;
+    if (slot != row % kestrel::kLayers || reader.size() != 3072 ||
+        key.size() != 128 || query.size() != 516)
+        throw std::runtime_error("invalid resident projection layout");
+    reader.insert(reader.end(), key.begin(), key.end());
+    reader.insert(reader.end(), query.begin(), query.end());
+    trace.append(row, reader);
+}
+
 // The key branch uses unscaled BF16, unlike the query projection.
 // Validate the complete set before opening any of the three ranges.
 inline std::uint64_t indexer_key_bytes(const std::map<std::string, kestrel::Tensor>& tensors,
