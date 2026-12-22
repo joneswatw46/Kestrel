@@ -542,13 +542,14 @@ void verify_metadata(const std::filesystem::path& root) {
            "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c");
 }
 
-// The short path visits every key. Optional DSA writes do not change selection.
+// Selected attention scores the full history but attends at most kDsaTopK rows.
 // A single reusable context scratch is safe because each operation waits
 // for a device verdict before advancing the layer's history cursor.
 struct ShortKv {
     static constexpr size_t scratch_bytes = sizeof(device::ShortKvScratch) + sizeof(int);
     Values<device::ShortKvScratch> scratch{1};
     std::optional<Values<device::SelectedKvScratch>> selected;
+    std::optional<Values<float>> long_scores;
     size_t selected_calls = 0;
     Values<int> accepted{1};
     device::KvStorage pool;
@@ -566,7 +567,9 @@ struct ShortKv {
         });
     }
 
-    ShortKv(int size, std::uint64_t reserve) : pool(size, {0, 0, 0, reserve}), capacity(size) {}
+    ShortKv(int size, std::uint64_t reserve) : pool(size, {0, 0, 0, reserve}), capacity(size) {
+        if (size > int(kestrel::kDsaTopK)) long_scores.emplace(size);
+    }
 
     void require_accepted(const char* error) {
         int status = 0;
@@ -594,26 +597,26 @@ struct ShortKv {
         static_assert(sizeof(device::ShortKvScratch::context) >=
                       limit * (sizeof(float) + sizeof(std::uint32_t)));
         static_assert(sizeof(query) <= limit * sizeof(std::uint32_t));
+        if (token >= size_t(capacity)) throw std::out_of_range("resident rank too long");
         const auto count = token + 1;
-        if (count > limit) throw std::out_of_range("resident rank too long");
-        auto* scores = scratch.data()->context;
-        auto* input = scores + limit;
+        const auto keep = std::min(count, limit);
+        auto* scores = long_scores ? long_scores->data() : scratch.data()->context;
+        auto* input = scratch.data()->context + limit;
         check(cudaMemcpy(input, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
         device::score_dsa(pool.pages(), layer, token, pool.table(), {input, 512},
                           {input + 512, 4}, {scores, count});
         auto* ids = reinterpret_cast<std::uint32_t*>(input);
-        device::select_dsa({scores, count}, token, {ids, count}, accepted.data());
+        device::select_dsa({scores, count}, token, {ids, keep}, accepted.data());
         require_accepted("resident DSA selection rejected");
-        std::vector<std::uint32_t> order(count);
-        check(cudaMemcpy(order.data(), ids, count * sizeof(*ids), cudaMemcpyDeviceToHost));
+        std::vector<std::uint32_t> order(keep);
+        check(cudaMemcpy(order.data(), ids, keep * sizeof(*ids), cudaMemcpyDeviceToHost));
         readback->check_rank(layer, query, trace_values(scores, count), order);
         if (selected) {
-            // The short prefix fits in top-k. Keep the verified selection,
-            // but accumulate in causal order to match dense FP8 bit for bit.
+            // Preserve the verified set and the causal accumulation order.
             std::sort(order.begin(), order.end());
-            check(cudaMemcpy(ids, order.data(), count * sizeof(*ids), cudaMemcpyHostToDevice));
+            check(cudaMemcpy(ids, order.data(), keep * sizeof(*ids), cudaMemcpyHostToDevice));
         }
-        return {ids, count};
+        return {ids, keep};
     }
 
     void attend(size_t layer, size_t token, const double* q, const double* k,
@@ -1463,7 +1466,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         throw std::invalid_argument("invalid branch length");
     std::vector<int> tokens;
     std::vector<int> branch_prefixes;
-    bench::KvCapacity kv_capacity(top_k);
+    // Only the checked selected path can consume a history longer than
+    // the dense kernel. The final prediction occupies no page but is
+    // still part of the logical context.
+    const int history_limit = selected_index ? int(kestrel::kMaxTokens) - 1 : top_k;
+    bench::KvCapacity kv_capacity(history_limit);
     int length = 0;
     for (const auto& prompt : prompts) {
         const auto& row = prompt.tokens;
@@ -1492,12 +1499,15 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             length = 0;
         } else {
             tokens.push_back(parse(arg));
-            if ((with_attention || with_block) && ++length > top_k)
-                throw std::invalid_argument("attention requires at most 2048 tokens per sequence");
+            if ((with_attention || with_block) && ++length > history_limit)
+                throw std::invalid_argument(selected_index ? "selected history exceeds context" :
+                                            "attention requires at most 2048 tokens per sequence");
         }
     }
     if (length) kv_capacity.include(length, count);
     const int capacity = kv_capacity.rows();
+    if (capacity > top_k && std::getenv("KESTREL_FP8_PROJECTION_TRACE"))
+        throw std::invalid_argument("projection capture requires a short prefix");
     std::optional<kestrel::Lora> lora;
     if (through || text_output || options.enabled) verify_metadata(argv[root]);
     if (options.enabled && !options.adapter.empty()) lora = kestrel::read_lora(options.adapter);
@@ -1511,7 +1521,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const auto end = pattern.begin() + last + 1;
     const int slots = std::count(pattern.begin(), end, 'M');
     const int kv_slots = std::max(1, int(std::count(pattern.begin(), end, '*')));
-    if (fp8_kv && (kv_slots != int(kestrel::kLayers) || capacity > top_k))
+    if (fp8_kv && (kv_slots != int(kestrel::kLayers) || capacity > history_limit))
         throw std::invalid_argument("FP8 KV requires short Nano attention");
     std::optional<std::string> conv_path;
     if (const char* path = std::getenv("KESTREL_CONV_TRACE")) conv_path = path;
@@ -1539,7 +1549,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             sizeof(Routing<T>),
             options.reserve_mib * 1048576ULL);
         if (fp8_kv) budget = kestrel::paged_budget(budget, capacity, ShortKv::scratch_bytes +
-            (selected_index ? sizeof(device::SelectedKvScratch) : 0));
+            (selected_index ? sizeof(device::SelectedKvScratch) : 0) +
+            (capacity > top_k ? size_t(capacity) * sizeof(float) : 0));
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
         budget.check_resident_capacity(free_bytes);
@@ -1615,7 +1626,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - resident_start).count();
         if (s.short_kv)
-            std::cerr << "resident_kv format=e4m3 scale=fp32 path=short capacity=" << capacity
+            std::cerr << "resident_kv format=e4m3 scale=fp32 path="
+                      << (capacity > top_k ? "selected" : "short") << " capacity=" << capacity
                       << " pages=" << s.short_kv->pool.table().size()
                       << " bytes=" << s.short_kv->pool.allocation_bytes() << '\n';
         std::cerr << "resident_ready tensors=" << cp.tensors().size()
