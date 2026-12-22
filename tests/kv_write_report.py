@@ -136,6 +136,13 @@ def report(stdout):
             'preserved_page_B_per_sample': PAGE_READBACK - size * ROWS,
             'compiled_static_shared_tree_minus_warp_B': compiled['shared_tree'][path] - compiled['warp'][path],
             'paired_speedup_shared_tree_ms_over_warp_ms': ratios,
+            # Count only matched launches. A single slow event can
+            # overturn the aggregate even when nine pairs agree.
+            'faster_reduction_pair_count': {
+                'warp': sum(r > 1 for r in ratios),
+                'shared_tree': sum(r < 1 for r in ratios),
+                'tie': ratios.count(1.),
+            },
             'median_paired_speedup_shared_tree_ms_over_warp_ms': center,
             'paired_speedup_median_absolute_deviation': mad,
             'paired_speedup_by_first_reduction': by_order,
@@ -273,6 +280,10 @@ def self_test():
             dense['paired_speedup_median_absolute_deviation'] != 0):
         raise AssertionError(result)
     by_order = 'paired_speedup_by_first_reduction'
+    wins = 'faster_reduction_pair_count'
+    if (full[wins] != {'shared_tree': 0, 'warp': 8, 'tie': 2} or
+            dense[wins] != {'shared_tree': 10, 'warp': 0, 'tie': 0}):
+        raise AssertionError(result)
     for name, indices, center, mad in [('shared_tree', [0, 2, 4, 6, 8], 5, 2),
                                        ('warp', [1, 3, 5, 7, 9], 3, 1)]:
         for path, value, deviation in [(full, center, mad), (dense, .25, 0)]:
@@ -305,6 +316,9 @@ def self_test():
     for path, typical, outlier, aggregate in [('full', 2, .01, 19 / 109),
                                               ('dense', .5, 100, 109 / 19)]:
         for stats, index in ((skewed[path], -1), (leading[path], 0)):
+            warp = 9 if path == 'full' else 1
+            if stats[wins] != {'shared_tree': 10 - warp, 'warp': warp, 'tie': 0}:
+                raise AssertionError(stats[wins])
             ratios, blocks = [typical] * 10, [typical] * 5
             ratios[index], blocks[index] = outlier, math.sqrt(typical * outlier)
             rate = 'aggregate_payload_B_per_s'
@@ -318,6 +332,8 @@ def self_test():
     equal = report('\n'.join(tied + [PASS]))
     for name, rate in [('full', 5341184000), ('dense', 4259840000)]:
         stats = equal[name]
+        if stats[wins] != {'shared_tree': 0, 'warp': 0, 'tie': 10}:
+            raise AssertionError(stats[wins])
         if (stats[key] != 1 or stats['paired_speedup_median_absolute_deviation'] != 0 or
                 stats['paired_speedup_shared_tree_ms_over_warp_ms'] != [1.] * 10 or
                 stats[diagnostic] != {'by_block': [1.] * 5, 'median': 1., 'median_absolute_deviation': 0.}):
