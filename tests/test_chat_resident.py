@@ -40,6 +40,22 @@ def worker():
         with open(os.environ['CHAT_GATE'], 'rb') as gate:
             fcntl.flock(gate, fcntl.LOCK_SH)
         print(token, flush=True)
+        if case in ('followup-short-ack', 'followup-double-ack', 'followup-ack-exit'):
+            # A broken response direction does not relax reset framing.
+            final = step == limit
+            if (not final and input() != 'cancel') or sys.stdin.read():
+                raise ValueError('wrong reset sequence after half-close')
+            ack = b'done\n' if final else b'cancelled\n'
+            if case == 'followup-short-ack':
+                ack = ack[:-1]
+            elif case == 'followup-double-ack':
+                ack *= 2
+            sys.stdout.buffer.write(ack)
+            sys.stdout.buffer.flush()
+            print('fixture disconnect ' + case, file=sys.stderr)
+            if case == 'followup-ack-exit':
+                raise SystemExit(7)
+            return
         if step == limit:
             if sys.stdin.read():
                 raise ValueError('unexpected action after final token')
@@ -75,6 +91,7 @@ def worker():
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'second-byte-disconnect': 19,
                        'followup-before-text': 1, 'followup-before-text-reset': 1,
+                       'followup-short-ack': 1, 'followup-double-ack': 1, 'followup-ack-exit': 1,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
@@ -393,7 +410,10 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
+            elif case == 'followup-ack-exit':
+                expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=True, worker_exit=7)'
             elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset',
+                          'followup-short-ack', 'followup-double-ack',
                           'first-id-reset', 'second-id-reset', 'followup-before-text-reset'):
                 if case == 'disconnect-reset-tail':
                     ack = b'tail flushed'
@@ -597,6 +617,13 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if role != frames[0] + b'\n\n':
             raise AssertionError((half_close, role))
     print('PASS first follow-up write and wrong cancellation ack both reported (2)')
+    for limit in (1, 20):
+        body = json.dumps(dict(json.loads(followup_body), max_tokens=limit)).encode()
+        for case in ('followup-short-ack', 'followup-double-ack', 'followup-ack-exit'):
+            role = disconnect(case, limit, body, 1, case.encode(), end_response=True)
+            if role != frames[0] + b'\n\n':
+                raise AssertionError((limit, case, role))
+    print('PASS half-close on first text rejects short, duplicate or failed-worker reset at both limits (6)')
     # Keep the request direction open at the first text delta, then use
     # a fresh socket with only the request direction closed for the retry.
     half = disconnect('followup-disconnect', 20, followup_body, end_response=True)
