@@ -1,0 +1,257 @@
+"""Offline TASK-032 tests. Only the GPU boundary and tiny recipe are substituted."""
+import csv
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import fixture
+import official
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import weights as w
+
+BUILD = Path(sys.argv.pop(1)).resolve().parent
+GPU = dict(uuid="GPU-test", name="test", sm="12.0", driver="test")
+
+
+class WeightPlan(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root, self.cache = self.base / "source", self.base / "cache"
+        self.root.mkdir()
+        # The general loader fixture includes an FP32 overflow stress case.
+        # Keep it for rejection below and use a finite group for the happy path.
+        scales = (*fixture.DATA[fixture.S][:3], bytes([0, 127, 130, 12]))
+        with patch.dict(fixture.DATA, {fixture.S: scales}):
+            fixture.write(self.root)
+        self.binary = self.base / "kestrel-sm120"
+        self.binary.write_bytes(b"fake for offline tests")
+        (self.base / "kestrel-inspect").symlink_to(BUILD / "kestrel-inspect")
+        self.hashes = self.hashes_now()
+        self.total = sum(len(d) for _, _, _, d in fixture.DATA.values())
+        substitute = patch.multiple(w, TOTAL=self.total, COUNT=len(fixture.DATA), MX=1,
+                                    recipe=lambda: self.hashes)
+        substitute.start()
+        self.addCleanup(substitute.stop)
+
+    def hashes_now(self):
+        return {p.name: w.digest(p.read_bytes()) for p in self.root.iterdir()}
+
+    def invoke(self, action, *extra):
+        return w.main([action, str(self.root), "--build", str(self.base),
+                       "--cache", str(self.cache), *extra])
+
+    def test_recipe(self):
+        self.assertEqual(w.REV, official.REV)
+        self.assertIn(w.REPO, official.URL)
+        self.assertEqual(len(PRODUCTION), 7)
+        self.assertIn("tekken.json", PRODUCTION)
+        # Production CLI has no way to label a synthetic recipe as verified.
+        r = subprocess.run([sys.executable, "-B", w.__file__, "prepare", self.root,
+                            "--build", BUILD, "--cache", self.cache], capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"consolidated-", r.stderr)
+        self.assertFalse(self.cache.exists())
+
+    def test_ir_and_layout(self):
+        self.assertEqual(self.invoke("scan")["scope"], "metadata-only")
+        self.assertFalse(self.cache.exists())
+        for mode in "ABC":
+            result = self.invoke("prepare", "--mode", mode)
+            self.assertEqual(result["samples"], [fixture.W])
+            ir = json.loads((self.cache / "model.kir").read_bytes())["tensors"]
+            for name, (shard, dtype, shape, data) in fixture.DATA.items():
+                row = ir[name]
+                start = row["offset"]
+                self.assertEqual((row["dtype"], row["shape"], row["shard"]), (dtype, shape, shard))
+                if name == fixture.S:
+                    data = bytes([0, 127, 130, 12])
+                self.assertEqual((self.root / shard).read_bytes()[start:start+row["size"]], data)
+            self.assertEqual(ir[fixture.W]["scale"], fixture.S)
+            self.assertEqual(ir[fixture.P]["scale"], fixture.Q)
+            plan = json.loads((self.cache / "execution.kplan").read_bytes())
+            self.assertEqual((plan["index_cache"], plan["page_cache"]), (mode != "A", mode == "C"))
+        self.assertEqual(self.hashes, self.hashes_now())
+
+    def test_bad_configuration(self):
+        fixture.write(self.root, "config")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke("scan")
+
+    def test_invalid_scales(self):
+        fixture.write(self.root)
+        self.hashes = self.hashes_now()
+        with self.assertRaisesRegex(ValueError, "overflow"):
+            self.invoke("prepare")
+        for name, raw in [(fixture.S, bytes([255, 127, 254, 12])), (fixture.Q, bytes(8))]:
+            with patch.dict(fixture.DATA, {name: (*fixture.DATA[name][:3], raw)}):
+                fixture.write(self.root)
+                self.hashes = self.hashes_now()
+                with self.assertRaisesRegex(ValueError, "NaN|invalid qscale"):
+                    self.invoke("prepare")
+                self.assertFalse((self.cache / "execution.kplan").exists())
+
+    def test_bad_reorder(self):
+        real = subprocess.check_output
+        self.invoke("prepare")
+
+        def bad(cmd, **kwargs):
+            data = real(cmd, **kwargs)
+            return bytes([data[0] ^ 1]) + data[1:] if "blocks" in cmd else data
+
+        with patch.object(subprocess, "check_output", bad), self.assertRaisesRegex(ValueError, "roundtrip"):
+            self.invoke("prepare")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.invoke("verify", "--immutable")
+
+    def test_stale_source(self):
+        self.invoke("prepare")
+        shard = self.root / fixture.A
+        st = shard.stat()
+        raw = shard.read_bytes()
+        shard.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        os.utime(shard, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.invoke("verify", "--immutable")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.invoke("prepare")
+        shard.rename(self.base / "old")
+        shard.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.invoke("verify")
+        self.invoke("prepare")
+        self.root = self.root.rename(self.base / "moved")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.invoke("verify")
+        self.invoke("prepare")
+        (self.root / fixture.A).rename(self.base / "outside")
+        with self.assertRaises(FileNotFoundError):
+            self.invoke("verify")
+        (self.root / fixture.A).symlink_to(self.base / "outside")
+        with self.assertRaisesRegex(ValueError, "regular"):
+            self.invoke("prepare")
+
+    def test_cache_isolation(self):
+        self.cache = self.root / "unsafe"
+        with self.assertRaisesRegex(ValueError, "separate"):
+            self.invoke("prepare")
+        self.assertFalse(self.cache.exists())
+        self.cache = self.base / "safe"
+        self.invoke("prepare")
+        fd = os.open(self.cache, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                self.invoke("prepare")
+        finally:
+            os.close(fd)
+        (self.cache / "foreign").symlink_to(self.root / fixture.A)
+        with self.assertRaisesRegex(ValueError, "unsafe"):
+            self.invoke("prepare")
+        self.assertEqual(self.hashes, self.hashes_now())
+
+    def test_foreign_cache(self):
+        self.cache.mkdir(mode=0o700)
+        other = self.cache / "model.lock"
+        other.write_bytes(b"unrelated")
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.invoke("prepare")
+        self.assertEqual(other.read_bytes(), b"unrelated")
+
+    def test_change_during_prepare(self):
+        original = w.deep
+
+        def swap(*args):
+            samples = original(*args)
+            (self.root / fixture.Z).rename(self.base / "old")
+            (self.root / fixture.Z).write_bytes((self.base / "old").read_bytes())
+            return samples
+
+        with patch.object(w, "deep", swap), self.assertRaisesRegex(ValueError, "replaced"):
+            self.invoke("prepare")
+        self.assertFalse((self.cache / "execution.kplan").exists())
+
+    def test_corruption(self):
+        for item in ["model.lock", "model.kir", "execution.kplan"]:
+            self.invoke("prepare")
+            (self.cache / item).write_bytes(b"{}")
+            with self.assertRaises(ValueError):
+                self.invoke("verify")
+        self.invoke("prepare")
+        with self.assertRaises(ValueError):
+            self.invoke("verify", "--mode", "C")
+        with patch.object(w, "REV", "different"), self.assertRaisesRegex(ValueError, "stale"):
+            self.invoke("verify")
+
+    def test_gpu_result(self):
+        ready = f"mode=A ready_ms=7 sent={self.total}"
+        check = f"exact_values={w.EXACT} verified_bytes={self.total}"
+        with patch.object(w, "hardware", return_value=GPU):
+            self.invoke("prepare")
+            with patch.object(subprocess, "check_output", return_value=ready+"\n"+check) as call:
+                self.assertFalse(self.invoke("verify")["reused"])
+                self.assertTrue(self.invoke("verify", "--reuse", "--immutable")["reused"])
+                call.assert_called_once_with([self.binary.resolve(), self.root.resolve(),
+                                              self.cache.resolve(), "A", w.REV], text=True)
+            self.binary.write_bytes(b"updated")
+            with self.assertRaisesRegex(ValueError, "matching"):
+                self.invoke("verify", "--reuse")
+            self.binary.write_bytes(b"fake for offline tests")
+            with patch.object(w, "hardware", return_value=dict(GPU, driver="new")), self.assertRaises(ValueError):
+                self.invoke("verify", "--reuse")
+            for output in (ready, ready+"\n"+check+"0", ready.replace("7 ", "nan ")+"\n"+check,
+                           ready.replace("A", "B")+"\n"+check, ready+"\nexact_values=1 verified_bytes=1"):
+                with patch.object(subprocess, "check_output", return_value=output), self.assertRaises(ValueError):
+                    self.invoke("verify")
+                with self.assertRaisesRegex(ValueError, "matching"):
+                    self.invoke("verify", "--reuse")
+
+    def test_changed_during_load(self):
+        self.invoke("prepare")
+        with patch.object(w, "hardware", return_value=GPU), patch.object(
+                w, "preload", side_effect=lambda *args: (self.root / fixture.Z).touch()):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.invoke("verify")
+        self.assertEqual(json.loads((self.cache / "validation.json").read_bytes()), {"status": "pending"})
+
+    def test_unsupported_device(self):
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0"}), patch.object(
+                subprocess, "check_output", return_value="GPU-0, test, 12.0, driver"):
+            self.assertEqual(w.hardware()["uuid"], "GPU-0")
+        for raw in ["", "GPU-0, test, 12.1, driver", "GPU-0, test, 12.0, driver\nGPU-1, test, 12.0, driver"]:
+            with patch.object(subprocess, "check_output", return_value=raw), self.assertRaises(ValueError):
+                w.hardware()
+
+
+class HistoricalRecipe(unittest.TestCase):
+    def test_replay(self):
+        raw = (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").read_bytes()
+        self.assertEqual(w.digest(raw), "f7d70b56dd25ca1a6aea34ab492968743802d85d91acbe96761b24042f7fb5c4")
+        results = {}
+        for row in csv.DictReader(raw.decode().splitlines()):
+            mode, stage = row["mode"], row["stage"]
+            self.assertEqual(int(row["present"]), int(row["total_pages"]) if stage == "warm" else 0)
+            line = " ".join(f"{k}={v}" for k, v in row.items()
+                            if k not in {"stage", "present", "total_pages", "spawn_ms",
+                                         "exact_values", "verified_bytes"})
+            check = f"exact_values={row['exact_values']} verified_bytes={row['verified_bytes']}"
+            with patch.object(subprocess, "check_output", return_value=line+"\n"+check):
+                result = w.preload("binary", "root", "cache", mode)
+            self.assertEqual(result["verified_bytes"], w.TOTAL)
+            results[stage, mode] = round(float(row["spawn_ms"])/1000, 3)
+        self.assertEqual([[results[stage, mode] for stage in ("first", "cold", "warm")]
+                          for mode in "ABC"], [[30.402, 30.364, 6.043], [30.284, 30.253, 5.966],
+                                               [32.342, 31.391, 6.407]])
+
+
+if __name__ == "__main__":
+    PRODUCTION = w.recipe()
+    unittest.main(verbosity=2)
