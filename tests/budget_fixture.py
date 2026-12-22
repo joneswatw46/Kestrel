@@ -191,3 +191,38 @@ def tight_memory_trials(header, rows):
         trial[target_index][free_before_index] = str(sent + margin + 1)
         trial[target_index][free_after_index] = str(capacity - sent)
         yield trial
+
+
+def inactive_phase_trials(header, rows):
+    mode_col = header.index("mode")
+    stage_col = header.index("stage")
+    cache_col = header.index("cache_ms")
+    publish_col = header.index("publish_ms")
+    layout_col = header.index("layout_ms")
+
+    for row_index, row in enumerate(rows):
+        mode = row[mode_col]
+        stage = row[stage_col]
+        targets = ()
+
+        if mode == "A":
+            targets = (
+                (cache_col, "cache_ms"),
+                (publish_col, "publish_ms"),
+            )
+        elif mode == "B":
+            if stage in ("cold", "warm"):
+                targets = (
+                    (publish_col, "publish_ms"),
+                )
+        elif mode == "C":
+            if stage in ("cold", "warm"):
+                targets = (
+                    (publish_col, "publish_ms"),
+                    (layout_col, "layout_ms"),
+                )
+
+        for column_index, phase in targets:
+            copied_rows = [list(copied_row) for copied_row in rows]
+            copied_rows[row_index][column_index] = "0.25"
+            yield phase, copied_rows
