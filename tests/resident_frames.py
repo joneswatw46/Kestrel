@@ -23,3 +23,31 @@ def invalid_image_frames():
         (b'image\x001 1\n', b'a'),
         (b'image 1 5\n', b'abcd'),
     )
+
+
+def image_request(stream, *, history=False):
+    import json
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "aab"},
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+                    },
+                },
+            ],
+        }
+    ]
+    if history:
+        messages.append({"role": "assistant", "content": "red"})
+        messages.append({"role": "user", "content": "再說一次"})
+    payload = {
+        "model": "Nano",
+        "stream": stream,
+        "max_tokens": 2,
+        "messages": messages,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
