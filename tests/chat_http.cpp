@@ -913,12 +913,13 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(sent.str() == prompt_line(1) + launch(split.size()) &&
                   replies.peek() == std::char_traits<char>::eof());
         }
-        if (stream) {
+        if (stream) for (bool confirmed : {false, true}) {
             // Disconnect after two bytes of 你 are pending. The third byte
-            // triggers the failed write, then a fresh connection reuses the
-            // same launcher, history and generated call ID.
+            // triggers the failed write. Only a confirmed cancellation
+            // allows the same launcher to consume the queued tool reply.
             const std::vector<int> partial(split.begin(), split.begin() + 13);
-            std::istringstream replies(transcript(partial, "cancelled") + transcript(split, "cancelled"));
+            const auto first_turn = transcript(partial, confirmed ? "cancelled" : "done");
+            std::istringstream replies(first_turn + transcript(split, "cancelled"));
             std::ostringstream sent;
             ResidentChatStep engine(replies, sent);
             Pair lost, retry;
@@ -941,9 +942,17 @@ void pinned_tools(const bench::ChatCodec& codec) {
             bool failed = false;
             try { bench::serve_resident_http(lost.fd[0], endpoint, "id", 1, engine, dropping); }
             catch (const std::system_error&) { failed = true; }
-            check(failed && lost.fd[1] == -1 && engine.slot.ready());
-            check(sent.str() == launch(partial.size()));
+            check(failed && lost.fd[1] == -1 && engine.slot.ready() == confirmed && !engine.slot.active());
+            check(sent.str() == launch(partial.size()) && replies.tellg() == std::streamoff(first_turn.size()));
             retry.send_request(request_wire);
+            if (!confirmed) {
+                bool refused = false;
+                try { bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec); }
+                catch (const std::logic_error&) { refused = true; }
+                check(refused && retry.read_until().empty() && sent.str() == launch(partial.size()));
+                check(replies.tellg() == std::streamoff(first_turn.size()));
+                continue;
+            }
             bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
             check(body(retry) == expected_calls(true, true) && engine.slot.ready());
             check(sent.str() == launch(partial.size()) + launch(split.size()));
