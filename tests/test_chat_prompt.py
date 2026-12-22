@@ -45,12 +45,13 @@ def codec(http):
         if not sys.stdin.buffer.read():
             print('codec EOF after next', file=sys.stderr)
         return
-    if os.environ['TOKEN'] == 'eos':
+    case = os.environ['TOKEN'].removeprefix('tail:')
+    if case == 'eos':
         if token != b'2\n':
             raise ValueError('missing EOS')
         print('cancel', flush=True)
         ack = b'cancelled\n'
-    elif token and os.environ['TOKEN'] != '42':
+    elif token and case != '42':
         print('forwarded', file=sys.stderr)
         return
     elif token == b'42\n':
@@ -58,7 +59,15 @@ def codec(http):
     else:
         return
     if sys.stdin.buffer.read() == ack:
-        if http:
+        if os.environ['TOKEN'].startswith('tail:'):
+            # HTTP has no stdout payload after either reset. The launcher
+            # must reject the first stray byte and release a blocked writer.
+            try:
+                for _ in range(128):
+                    os.write(1, b'x' * 8192)
+            except BrokenPipeError:
+                print('codec closed after reset', file=sys.stderr)
+        elif http:
             os.write(int(sys.argv[3]), b'ok')
         else:
             sys.stdout.buffer.write(b'response\nok')
@@ -69,7 +78,7 @@ def worker():
     fields = os.environ['PROMPT'].split()
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
-    token = os.environ['TOKEN']
+    token = os.environ['TOKEN'].removeprefix('tail:')
     if token.startswith('action:'):
         print(42, flush=True)
         if not sys.stdin.buffer.read():
@@ -170,6 +179,13 @@ def replay():
                     b'worker EOF before action' not in result.stderr):
                 raise AssertionError((http, action, result, data))
     print('PASS overlong action CLI/HTTP codec_drains=6 worker_drains=6')
+    for prompt, token in (('1 0\n', 'tail:42'), ('2 0\n', 'tail:eos')):
+        result, data = launch(True, prompt, token)
+        if (not result.returncode or result.stdout or data or
+                b'codec closed after reset' not in result.stderr or
+                b'resident HTTP delivery failed' not in result.stderr):
+            raise AssertionError((token, result, data))
+    print('PASS HTTP overlong codec tail done=1 cancelled=1')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)

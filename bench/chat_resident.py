@@ -71,7 +71,9 @@ def serve_http(codec, prefix, checkpoint, fd):
                                    f'(ack_match={ack_match}, worker_exit={worker_exit})')
         api.stdin.write(ack)
         api.stdin.close()
-        if api.stdout.read() or api.wait():
+        # The HTTP response goes to the socket. A single stdout byte is
+        # already an error. Exit the context to close the pipe before wait.
+        if api.stdout.read(1) or api.wait():
             raise RuntimeError('resident HTTP delivery failed')
 
 
