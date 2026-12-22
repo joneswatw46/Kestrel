@@ -18,7 +18,7 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit') else os.environ['TOKEN']
+    return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -163,6 +163,10 @@ def codec(http):
             if os.environ['TOKEN'].startswith('utf8-exit:'):
                 print('codec failed after done', file=sys.stderr)
                 raise SystemExit(7)
+        elif os.environ['TOKEN'].startswith('misordered:'):
+            os.write(1, 'response\n{"content":"你'.encode())
+            os.write(1, b'\xa5\xe5\xbd"}')
+            print('misordered UTF-8 after reset', file=sys.stderr)
         elif case.startswith('second:'):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             print('partial second marker after reset', file=sys.stderr)
@@ -493,6 +497,13 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((count, result, data))
     print('PASS nonzero codec exit withholds truncated and complete UTF-8 after done (2)')
+    for prompt, token in (('1 0\n', 'misordered:42'), ('2 0\n', 'misordered:eos')):
+        result, data = launch(False, prompt, token)
+        if (result.returncode != 1 or result.stdout or data or
+                b'misordered UTF-8 after reset' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((token, result, data))
+    print('PASS malformed second code point withholds valid CLI prefix for both resets (2)')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
