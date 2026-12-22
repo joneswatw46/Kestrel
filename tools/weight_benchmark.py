@@ -112,7 +112,12 @@ def _check_reuse_pages(trials):
             raise ValueError(
                 f"{mode}: total_pages mismatch cold={cold} warm={warm}"
             )
-    return None
+    # sm120_compare.py counts resident pages per file. B adds the index
+    # to A's sources. C has an equally sized index and one equal-sized
+    # file per scale blob, regardless of the host page size.
+    a, b, c = (trials[(mode, "cold")]["total_pages"] for mode in "ABC")
+    if not a < b < c or (c - b) % trials[("C", "cold")]["pages"]:
+        raise ValueError("inconsistent total_pages across A/B/C cold and warm trials")
 
 
 def summarize(path):
