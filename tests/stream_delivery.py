@@ -223,7 +223,10 @@ def check_replays(summary, costs, performance):
             assert cell.setdefault(rotation, (pid, row)) == (pid, row)
             for name in ('first_ns', 'ordinary_ns', 'line_ns', 'elapsed_ns'):
                 assert type(row[name]) is int, (key, label, name)
-            assert 0 <= row['first_ns'] <= row['ordinary_ns'] <= row['line_ns'] <= row['elapsed_ns']
+            assert 0 < row['elapsed_ns'] < 1 << 63
+            # A streamed ID cannot precede the first positive commit stamp.
+            earliest = 1 if stream else 0
+            assert earliest <= row['first_ns'] <= row['ordinary_ns'] <= row['line_ns'] <= row['elapsed_ns']
             check_field(row, 'tok_s', 2 * len(GREEDY) * 1_000_000_000 / row['elapsed_ns'])
             # A coalesced read obscures only an initial segment of reset gaps.
             previous = 0
@@ -254,7 +257,15 @@ def check_replays(summary, costs, performance):
         for i, answer in enumerate(answers):
             parts = (answer['draft_ns'], answer['decision_ns'], answer['verify_ns'])
             assert min(parts) >= 0 and (policy == 'cpu' or answer['decision_ns'] == 0)
-            bounds[i] = max(bounds[i], sum(parts) - answer['decode_delta_ns'])
+            minimum = sum(parts)
+            if policy == 'cpu':
+                # The two observed proposals need at least 2 + 1 ns.
+                # The seed and four cooldown rounds are outside draft
+                # and verification, but can include decision time.
+                assert minimum >= 3
+                spent = answer['draft_ns'] + answer['verify_ns']
+                minimum = max(minimum, 5 + max(3, spent))
+            bounds[i] = max(bounds[i], minimum - answer['decode_delta_ns'])
             assert answer['residual_ns'] == (answer['decode_delta_ns'] - answer['draft_ns']
                                                - answer['decision_ns'])
             assert answer['residual_ns'] == answer['verify_ns'] + answer['other_decode_delta_ns']
@@ -373,6 +384,20 @@ def matched_performance(records):
             raise AssertionError(('accepted mismatched replay', field))
         finally:
             source[field] = old
+    # Corrupt one nonmedian arrival and its matching delta together.
+    # Ordering and all summary values still agree.
+    changed = json.loads(json.dumps(results))
+    trial = next(p for p in changed if p['rotation'] == 1 and p['stream']
+                 and p['policy'] == 'fixed')
+    trial['candidate']['first_ns'] = 0
+    trial['delta']['first_ns'] = -trial['off']['first_ns']
+    try:
+        check_replays(summary, costs, changed)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('accepted streamed ID without a positive commit timestamp')
+
     def shift_decode(cost, side, shift):
         # Keep all residual equations intact while moving a decode delta.
         answer = cost['answers'][side]
@@ -403,8 +428,8 @@ def matched_performance(records):
             raise AssertionError(('accepted impossible timing', side, fault))
     # Rotation three, whole lines: first IDs arrived at 101/203 ns
     # (off) and 104/209 ns (fixed). Raise the off floor by shifting
-    # both comparisons, or raise fixed alone with CPU floors of 83/99.
-    for side, bounds in enumerate(((-11, 21), (-13, 20))):
+    # both comparisons, or raise fixed alone with CPU floors of 85/99.
+    for side, bounds in enumerate(((-11, 19), (-13, 20))):
         for shift in bounds:
             changed = json.loads(json.dumps(costs))
             trials = [c for c in changed if c['rotation'] == 3 and not c['stream']
@@ -419,6 +444,21 @@ def matched_performance(records):
             except AssertionError:
                 continue
             raise AssertionError(('accepted whole-line decode after first ID', side, shift))
+    # The first CPU answer spends 80 ns on proposals and 3 ns on
+    # decisions. Its minimum is 85, not 83: the off read at 101 ns
+    # leaves exactly 16 ns for the difference.
+    changed = json.loads(json.dumps(costs))
+    cpu = next(c for c in changed if c['rotation'] == 3 and not c['stream']
+               and c['policy'] == 'cpu')
+    shift_decode(cpu, 0, -16)
+    check_replays(summary, changed, results)
+    shift_decode(cpu, 0, -1)
+    try:
+        check_replays(summary, changed, results)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('accepted CPU costs without a timed seed and cooldown')
     # Fixed requires at least 140 ns before reset, CPU requires 113 ns
     # after it. Either comparison alone still fits if we add another ns.
     shared = json.loads(json.dumps(costs))
