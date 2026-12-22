@@ -2,6 +2,7 @@
 #include "dsa_score.cuh"
 #include "dsa_select.cuh"
 #include "dsa_select.hpp"
+#include "dsa_cutoff.hpp"
 #include "kv_page.cuh"
 #include "kv_page_codec.hpp"
 #include "kv_storage.cuh"
@@ -268,7 +269,7 @@ struct Fixture {
                          cudaMemcpyHostToDevice));
         check(cudaMemcpy(dq.ptr, heads.data(), sizeof(heads), cudaMemcpyHostToDevice));
         check(cudaMemcpy(dw.ptr, weights.data(), sizeof(weights), cudaMemcpyHostToDevice));
-        auto scored = [&](unsigned last, bool valid) {
+        auto scored = [&](unsigned last, bool valid, float cutoff_weight = 0) {
             const size_t visible = last + 1, count = std::min(visible, kDsaTopK);
             std::vector<std::uint32_t> actual(count, UINT32_MAX);
             check(cudaMemcpy(ids.ptr, actual.data(), count * sizeof(std::uint32_t), cudaMemcpyHostToDevice));
@@ -291,6 +292,18 @@ struct Fixture {
             }
             std::vector<float> host(visible), gpu(visible);
             check(cudaMemcpy(gpu.data(), ds.ptr, visible * sizeof(float), cudaMemcpyDeviceToHost));
+            if (cutoff_weight) {
+                // Check the FP32 interface independently of the stricter
+                // FP64 ranking oracle. A tie here is not a quality pass.
+                const auto expected = cutoff::expected(cutoff_weight);
+                if (gpu != expected || actual != select_dsa_positions(expected, last))
+                    throw std::runtime_error("DSA precision cutoff mismatch");
+                std::cout << "DSA cutoff weight=" << std::hexfloat << cutoff_weight
+                          << " scores=" << gpu.at(last - 1) << "," << gpu.at(last)
+                          << std::defaultfloat << " selected=" << actual.back()
+                          << " fp64_selected=2048\n";
+                return;
+            }
             for (size_t t = 0; t < visible; ++t) {
                 const auto p = table.at(t / kPageTokens);
                 auto page = std::span(pages).subspan(p * kPageBytes, kPageBytes);
@@ -313,6 +326,20 @@ struct Fixture {
         scored(2048, false);
         upload();
         scored(position, true);
+        {
+            auto mapped = pages;
+            cutoff::encode(mapped, table, layer);
+            check(cudaMemcpy(pool.ptr, mapped.data(), mapped.size(), cudaMemcpyHostToDevice));
+            heads.fill(0);
+            for (unsigned i = 0; i < 4; ++i) heads[128 * i + i] = 1;
+            check(cudaMemcpy(dq.ptr, heads.data(), sizeof(heads), cudaMemcpyHostToDevice));
+            for (float w : {0x1p-26f, 0x1p-20f}) {
+                const std::array<float, 4> probe{1, w, 0, 0};
+                check(cudaMemcpy(dw.ptr, probe.data(), sizeof(probe), cudaMemcpyHostToDevice));
+                scored(2048, true, w);
+            }
+            upload();
+        }
         std::vector<std::uint32_t> full(text::top_k);
         std::iota(full.rbegin(), full.rend(), 7);
         trial(full, true);
