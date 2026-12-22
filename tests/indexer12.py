@@ -170,6 +170,13 @@ def update_capture(report, actual, expected, start):
         report['max_abs'], report['peak'] = diff['max_abs'], diff['peak']
 
 
+def check_finite_tile(actual, start, label):
+    bad = ~np.isfinite(actual)
+    if bad.any():
+        row, col = divmod(int(bad.argmax()), actual.shape[1])
+        raise ValueError(f'nonfinite device {label} row={start + row} col={col}')
+
+
 def check_device_queries(path, rows, project, *, device_keys=None):
     """Compare the four FP8-projected heads and their four unquantized weights."""
     for source in (getattr(rows, 'filename', None), device_keys):
@@ -183,7 +190,7 @@ def check_device_queries(path, rows, project, *, device_keys=None):
     # queries() forms 512 x 96 FP64 partial sums per row.
     for start in range(0, count, 64):
         actual = data[start:start + 64]
-        require(np.isfinite(actual).all(), 'nonfinite device query')
+        check_finite_tile(actual, start, 'query')
         block = rows[start:start + 64].astype(np.float64)
         q, weights = project(block)
         expected = np.empty(actual.shape, dtype='<f4')
@@ -208,10 +215,7 @@ def check_device_scales(path, rows, q_gain, q_bias, key_scales, *, sources):
     report = dict(rows=count, first=None, peak=None, max_abs=0., changed=0, bit_changes=0)
     for start in range(0, count, 64):
         actual = data[start:start + 64]
-        bad = ~np.isfinite(actual)
-        if bad.any():
-            row, col = divmod(int(bad.argmax()), 98)
-            raise ValueError(f'nonfinite device scale row={start + row} col={col}')
+        check_finite_tile(actual, start, 'scale')
         block = rows[start:start + 64].astype(np.float64)
         require(np.isfinite(block).all(), 'nonfinite scale history')
         x = layer_norm(block, q_gain, q_bias).astype(np.float32)
@@ -236,7 +240,7 @@ class DeviceKeys:
 
     def compare(self, tile, keys, scales):
         actual = self.rows[tile]
-        require(np.isfinite(actual).all(), 'nonfinite device key')
+        check_finite_tile(actual, tile.start, 'key')
         report = self.report
         update_capture(report, actual, keys.astype('<f4'), tile.start)
         # These are scales derived from captured K, not an on-device
@@ -388,7 +392,9 @@ def check_device_scores(raw, ranked, reference, *, head_scores=None):
     """Separate inconsistent device ordering from loss at the FP32 boundary."""
     require(len(raw) == 4 * len(reference), 'invalid score length')
     captured = np.frombuffer(raw, dtype='<f4')
-    require(np.isfinite(captured).all(), 'nonfinite device score')
+    bad = ~np.isfinite(captured)
+    if bad.any():
+        raise ValueError(f'nonfinite device score position={bad.argmax()}')
     order = np.argsort(-captured, kind='stable')[:2048]
     compare_order(ranked, order, len(captured))
     rounded = reference.astype('<f4')
@@ -685,7 +691,7 @@ def test_score_rounding():
         for data, ranks, error in (
                 (raw[:-1], captured, 'invalid score length'),
                 (raw + b'x', captured, 'invalid score length'),
-                (raw[:-4] + np.float32(np.nan).tobytes(), captured, 'nonfinite device score'),
+                (raw[:-4] + np.float32(np.nan).tobytes(), captured, 'nonfinite device score position=2048'),
                 (raw[:-4] + bytes(4), captured, 'device score mismatch position=2048'),
                 (raw, expected, 'order mismatch rank=2047')):
             with np.testing.assert_raises_regex(ValueError, error):
@@ -778,7 +784,7 @@ def test_device_queries(root):
     for col, bad in ((511, np.inf), (512, -np.inf), (515, np.nan)):
         actual[64, col] = bad
         actual.tofile(path)
-        with np.testing.assert_raises_regex(ValueError, 'nonfinite device query'):
+        with np.testing.assert_raises_regex(ValueError, f'nonfinite device query row=64 col={col}'):
             check_device_queries(path, rows, project)
         actual[64, col] = expected[64, col]
     actual[63, 511] = -0.
@@ -985,7 +991,7 @@ def test_device_keys(root):
     for bad in (np.inf, -np.inf, np.nan):
         actual[-1, -1] = bad
         actual.tofile(path)
-        with np.testing.assert_raises_regex(ValueError, 'nonfinite device key'):
+        with np.testing.assert_raises_regex(ValueError, 'nonfinite device key row=512 col=127'):
             verify()
 
     actual[-1, -1] = 0.
