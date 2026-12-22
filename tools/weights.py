@@ -327,8 +327,12 @@ def preload(binary, root, cache, mode):
         # Each blob includes a 128-byte header. The index has variable length,
         # and reads can also include corrupt blobs that were later rebuilt.
         hit = values["hit"]
+        # A recovered index is never published again. Only missing scale
+        # pages contribute writes, even if a corrupt blob inflated reads.
+        scale_writes = (total_pages - pages) * (page_bytes + 128)
         require(values["cache_read"] >= hit * 128 + pages * (page_bytes + 128)
-                and values["written"] >= (1 - hit) * 128 + (total_pages - pages) * (page_bytes + 128),
+                and (values["written"] == scale_writes if hit
+                     else values["written"] >= scale_writes + 128),
                 "inconsistent cache traffic")
     # In full.cpp the index and scale pages recover independently. A full
     # set of scales skips layout even if the index still needs publishing.
