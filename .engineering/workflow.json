@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:52:44+00:00",
-    "checked_revision": 2316,
+    "checked_at": "2026-12-22T13:57:58+00:00",
+    "checked_revision": 2330,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3918,6 +3918,28 @@
       "summary": "主機投影與模擬 GPU 邊界通過。預留 256 MiB，extra 為 0 時六路 262144 試算 72,181,364,632 B。仍待 T-48 同版真實 KIR、裝置、配置後重查與實際 dispatch，保留 AC-043 未通過。",
       "title": "Nano 聯合計畫的載入前容量預檢及 V1 相依回歸",
       "updated_revision": 2304
+    },
+    {
+      "artifact": "tests/weight_plan.py",
+      "basis_revision": 2316,
+      "created_revision": 2317,
+      "id": "EVD-307",
+      "method": "依 #3682、T47-2140-_z8t6gn8/keep.zip 核對 19/19 分線與整合增刪，9c66193 Mac 雙版各 45/45，TP1 各 33/33。D 複核 G 的 KV 重配 40 正 40 反，C 接 H2 雙版各 28，F 單路 4 件。A 64 正例、448 缺額、9 重名反例。",
+      "status": "unknown",
+      "summary": "017 遞迴驗證、027 八槽與跨頁、028 HTTP 重試及 032 容量漏判均只收離線範圍。保留 EVD-114，缺同版 SM120、完整生成與實測，不放行。",
+      "title": "T47-2140 交接與同版離線回歸",
+      "updated_revision": 2326
+    },
+    {
+      "artifact": "tests/context_plan.cpp",
+      "basis_revision": 2326,
+      "created_revision": 2327,
+      "id": "EVD-308",
+      "method": "5a8618d Mac Release 與 ASan/UBSan 各 46/46。合成能力、256K／512K／1M 計算、64 位元尾列、跨頁取消、混合槽、六路保障、少一位元組、索引溢位與各上限拒絕。",
+      "status": "unknown",
+      "summary": "AC-043 離線延伸通過。1M 只驗合成上限與投影，Nano 路徑仍拒絕擴展。既定 SM120 配置前後及 dispatch 未驗，AC-019、030、042 不變。",
+      "title": "1M 主機規劃與 256K 邊界回歸",
+      "updated_revision": 2330
     }
   ],
   "findings": [],
@@ -26949,6 +26971,152 @@
       "operation": "design.status",
       "revision": 2316,
       "summary": "DES-016：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T13:57:49+00:00",
+      "changed_ids": [
+        "EVD-307"
+      ],
+      "operation": "evidence.add",
+      "revision": 2317,
+      "summary": "新增 EVD-307 T47-2140 交接與同版離線回歸"
+    },
+    {
+      "at": "2026-12-22T13:57:49+00:00",
+      "changed_ids": [
+        "EVD-307",
+        "LINK-842",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2318,
+      "summary": "新增 produced_by：TASK-017 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:50+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-307",
+        "LINK-843"
+      ],
+      "operation": "link.add",
+      "revision": 2319,
+      "summary": "新增 validates：AC-025 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:51+00:00",
+      "changed_ids": [
+        "EVD-307",
+        "LINK-844",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2320,
+      "summary": "新增 produced_by：TASK-027 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:52+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-307",
+        "LINK-845"
+      ],
+      "operation": "link.add",
+      "revision": 2321,
+      "summary": "新增 validates：AC-035 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:52+00:00",
+      "changed_ids": [
+        "EVD-307",
+        "LINK-846",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2322,
+      "summary": "新增 produced_by：TASK-028 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:53+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-307",
+        "LINK-847"
+      ],
+      "operation": "link.add",
+      "revision": 2323,
+      "summary": "新增 validates：AC-036 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:54+00:00",
+      "changed_ids": [
+        "EVD-307",
+        "LINK-848",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2324,
+      "summary": "新增 produced_by：TASK-032 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:54+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-307",
+        "LINK-849"
+      ],
+      "operation": "link.add",
+      "revision": 2325,
+      "summary": "新增 validates：AC-043 → EVD-307"
+    },
+    {
+      "at": "2026-12-22T13:57:55+00:00",
+      "changed_ids": [
+        "EVD-307"
+      ],
+      "operation": "evidence.status",
+      "revision": 2326,
+      "summary": "EVD-307：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T13:57:56+00:00",
+      "changed_ids": [
+        "EVD-308"
+      ],
+      "operation": "evidence.add",
+      "revision": 2327,
+      "summary": "新增 EVD-308 1M 主機規劃與 256K 邊界回歸"
+    },
+    {
+      "at": "2026-12-22T13:57:56+00:00",
+      "changed_ids": [
+        "EVD-308",
+        "LINK-850",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2328,
+      "summary": "新增 produced_by：TASK-032 → EVD-308"
+    },
+    {
+      "at": "2026-12-22T13:57:57+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-308",
+        "LINK-851"
+      ],
+      "operation": "link.add",
+      "revision": 2329,
+      "summary": "新增 validates：AC-043 → EVD-308"
+    },
+    {
+      "at": "2026-12-22T13:57:58+00:00",
+      "changed_ids": [
+        "EVD-308"
+      ],
+      "operation": "evidence.status",
+      "revision": 2330,
+      "summary": "EVD-308：not_run → unknown"
     }
   ],
   "links": [
@@ -34520,6 +34688,96 @@
       "to": "REV-016",
       "type": "reviews",
       "updated_revision": 2314
+    },
+    {
+      "created_revision": 2318,
+      "from": "TASK-017",
+      "id": "LINK-842",
+      "label": "",
+      "to": "EVD-307",
+      "type": "produced_by",
+      "updated_revision": 2318
+    },
+    {
+      "created_revision": 2319,
+      "from": "AC-025",
+      "id": "LINK-843",
+      "label": "",
+      "to": "EVD-307",
+      "type": "validates",
+      "updated_revision": 2319
+    },
+    {
+      "created_revision": 2320,
+      "from": "TASK-027",
+      "id": "LINK-844",
+      "label": "",
+      "to": "EVD-307",
+      "type": "produced_by",
+      "updated_revision": 2320
+    },
+    {
+      "created_revision": 2321,
+      "from": "AC-035",
+      "id": "LINK-845",
+      "label": "",
+      "to": "EVD-307",
+      "type": "validates",
+      "updated_revision": 2321
+    },
+    {
+      "created_revision": 2322,
+      "from": "TASK-028",
+      "id": "LINK-846",
+      "label": "",
+      "to": "EVD-307",
+      "type": "produced_by",
+      "updated_revision": 2322
+    },
+    {
+      "created_revision": 2323,
+      "from": "AC-036",
+      "id": "LINK-847",
+      "label": "",
+      "to": "EVD-307",
+      "type": "validates",
+      "updated_revision": 2323
+    },
+    {
+      "created_revision": 2324,
+      "from": "TASK-032",
+      "id": "LINK-848",
+      "label": "",
+      "to": "EVD-307",
+      "type": "produced_by",
+      "updated_revision": 2324
+    },
+    {
+      "created_revision": 2325,
+      "from": "AC-043",
+      "id": "LINK-849",
+      "label": "",
+      "to": "EVD-307",
+      "type": "validates",
+      "updated_revision": 2325
+    },
+    {
+      "created_revision": 2328,
+      "from": "TASK-032",
+      "id": "LINK-850",
+      "label": "",
+      "to": "EVD-308",
+      "type": "produced_by",
+      "updated_revision": 2328
+    },
+    {
+      "created_revision": 2329,
+      "from": "AC-043",
+      "id": "LINK-851",
+      "label": "",
+      "to": "EVD-308",
+      "type": "validates",
+      "updated_revision": 2329
     }
   ],
   "phase": "implementation_validation",
@@ -34891,7 +35149,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2316,
+  "revision": 2330,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -35674,6 +35932,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:52:44+00:00",
+  "updated_at": "2026-12-22T13:57:58+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
