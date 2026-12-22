@@ -1159,6 +1159,20 @@ def offline(exe):
     reject(reports=log + b'\xff')
 
     first, second = [line for line in log.splitlines(keepends=True) if line.startswith(b'policy=')]
+    # The numeric values still agree with both answers after int(). Check
+    # every native scalar and each position of the compound fields.
+    for request, line in enumerate((first, second)):
+        for field in line.split():
+            key, raw = field.split(b'=', 1)
+            if key == b'policy':
+                continue
+            parts = raw.split(b',')[0].split(b':')
+            for i, value in enumerate(parts):
+                offset = sum(len(part) + 1 for part in parts[:i])
+                for changed in (b'+' + value, b'0_' + value, '０'.encode() + value):
+                    bad = line.replace(field, key + b'=' + raw[:offset] + changed + raw[offset+len(value):])
+                    reports = first + bad if request else bad + second
+                    assert reject(reports=reports)['reports_read'] == request
     for marker in (b'discarded=1 interrupted=2 request=0\n', b'draft_requests=0 limits=2,\n'):
         assert reject(reports=first + marker + second)['reports_read'] == 1
     for extra in (b'request=0', b'interrupted=1', b'draft_requests=0', b'rollback_ns=1'):

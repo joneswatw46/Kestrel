@@ -62,8 +62,17 @@ def check_delivery(policy, stream, rc, output, stderr):
             for field in report.split():
                 key, value = field.split('=', 1)
                 assert key not in row and value, field
-                if key in ('depths', 'commits', 'cpu_rounds'):
-                    assert value.endswith(',') and ',,' not in value, field
+                # int() also accepts signs, underscores and Unicode digits.
+                # Check the native decimal spelling before any conversion.
+                width = {'depths': 1, 'commits': 2, 'cpu_rounds': 6}.get(key)
+                if width:
+                    assert value.endswith(','), field
+                    for entry in value[:-1].split(','):
+                        parts = entry.split(':')
+                        assert len(parts) == width and all(
+                            n.isascii() and n.isdecimal() for n in parts), field
+                elif key != 'policy':
+                    assert value.isascii() and value.isdecimal(), field
                 row[key] = value
             if not rows and policy == 'cpu' and 'cpu_rounds' in row:
                 fields.add('cpu_rounds')
