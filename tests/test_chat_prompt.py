@@ -947,6 +947,31 @@ def replay():
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
     print('PASS reject wrong tool framing, late text and unreplayable fields (6), preserve retries (2)')
+    # A valid call cannot make a malformed assistant prefix replayable.
+    # In streaming mode that prefix arrives before the first call ID.
+    for stream in (False, True):
+        def with_prefix(**fields):
+            if stream:
+                return 'data: ' + json.dumps({'choices': [{'delta': fields}]}) + '\n\n' + separate
+            obj = json.loads(typed)
+            obj['choices'][0]['message'].update(fields)
+            return json.dumps(obj)
+
+        token, body, prompt = (('stream:', b'{"stream":true}', '2 0\n') if stream else
+                               ('nonstream:', b'{"stream":false}', '1 0\n'))
+        invalid = [with_prefix(role='user'), with_prefix(content=123), with_prefix(content='\ud800')]
+        if not stream:
+            invalid.append(with_prefix(tool_call_id='a'))
+        for bad in invalid:
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        for good in (with_prefix(role='assistant', content='查詢'), with_prefix(content=None)):
+            result, data = launch(False, prompt, token + good, body=body)
+            if result.returncode or data or result.stdout != good.encode():
+                raise AssertionError((good, result, data))
+    print('PASS reject invalid assistant tool prefixes (7), preserve Unicode and null retries (4)')
     # The outer reply can be entirely ASCII while the ID itself is
     # impossible to encode for the next tool result.
     for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
