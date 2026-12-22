@@ -143,13 +143,19 @@ def reader_difference(capture, reconstructed):
                 peak=point(diff.argmax()) if diff.any() else None)
 
 
-def rank_prefix(q, weights, rows, project_keys, *, key_scales=None):
+def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=None):
     """Optionally save the scales used in each tile, without re-projecting keys."""
     require(0 < len(rows) <= 262144, 'invalid prefix length')
     values = np.empty((2, len(rows)), dtype=np.float64)
     if key_scales is not None:
         require(key_scales.shape == values.shape and key_scales.dtype == np.float32,
                 'key scale layout')
+    if head_scores is not None:
+        require(head_scores.shape == values.shape and head_scores.dtype == np.float32,
+                'head score layout')
+        # dsa_score.cuh receives four float weights before FP64 reduction.
+        heads = weights.astype(np.float32)
+        require(np.isfinite(heads).all(), 'nonfinite FP32 head weight')
     for start in range(0, len(rows), 512):
         block = rows[start:start+512]
         require(np.isfinite(block).all(), 'nonfinite history input')
@@ -159,6 +165,8 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None):
         for i, fmt in enumerate((dynamic, page_keys)):
             scales = None if key_scales is None else key_scales[i, tile]
             values[i, tile] = scores(q, keys, weights, key_format=fmt, key_scales=scales)
+            if head_scores is not None:
+                head_scores[i, tile] = scores(q, keys, heads, key_format=fmt)
     order = np.argsort(-values, axis=1, kind='stable')[:, :2048]
     return values, order
 
@@ -229,7 +237,7 @@ def check_key_scales(raw, expected):
                          f'expected={reference[i]:#010x}')
 
 
-def check_device_scores(raw, ranked, reference):
+def check_device_scores(raw, ranked, reference, *, head_scores=None):
     """Separate inconsistent device ordering from loss at the FP32 boundary."""
     require(len(raw) == 4 * len(reference), 'invalid score length')
     captured = np.frombuffer(raw, dtype='<f4')
@@ -237,6 +245,16 @@ def check_device_scores(raw, ranked, reference):
     order = np.argsort(-captured, kind='stable')[:2048]
     compare_order(ranked, order, len(captured))
     rounded = reference.astype('<f4')
+    if head_scores is not None:
+        require(head_scores.shape == rounded.shape and np.isfinite(head_scores).all(),
+                'invalid FP32 head scores')
+        changed = head_scores != rounded
+        if changed.any():
+            first = int(changed.argmax())
+            print(f'head_weight_rounding first_position={first} changed={changed.sum()} '
+                  f'fp32_heads={float(head_scores[first])} fp64_heads={float(rounded[first])} '
+                  f'capture_matches_fp32_heads={np.array_equal(captured, head_scores)}', flush=True)
+    # Weight rounding is diagnostic. Keep the original score gate.
     unequal = captured != rounded
     if unequal.any():
         i = int(unequal.argmax())
@@ -313,7 +331,9 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
 
     if history:
         scales = np.empty((2, len(x)), dtype=np.float32)
-        values, order = rank_prefix(q[0], weights[0], x, project_keys, key_scales=scales)
+        heads = np.empty_like(scales) if device_scores else None
+        values, order = rank_prefix(q[0], weights[0], x, project_keys,
+                                    key_scales=scales, head_scores=heads)
         row, page = values
         a, b = order
         difference = key_difference(values, order, scales)
@@ -341,7 +361,8 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
             if device_scores:
                 with device_scores.open('rb') as src:
                     recorded = src.read(len(x) * 4 + 1)
-                check_device_scores(recorded, raw, reference_scores)
+                check_device_scores(recorded, raw, reference_scores,
+                                    head_scores=heads[0 if fmt == 'pow2' else 1])
                 print(f'supplied_scores fp32_match=true format={fmt} count={len(x)} '
                       f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
             # The device may sort its own FP32 scores exactly and still
@@ -380,6 +401,23 @@ def sample(root, x):
 
 
 def test_score_rounding():
+    # Head 1 wins even after rounding the final score, but its weight
+    # becomes exactly one on conversion to the kernel input type.
+    heads = np.empty((2, 2), dtype=np.float32)
+    values, orders = rank_prefix(np.eye(4, 128), np.array([1., 1. + 2**-25, 0., 0.]),
+                                 np.eye(2, 128), lambda block: block, head_scores=heads)
+    for row, order, device in zip(values, orders, heads):
+        np.testing.assert_array_equal(order, [1, 0])
+        require(row.astype('<f4')[1] > row.astype('<f4')[0] and device[0] == device[1],
+                'missing weight rounding tie')
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'device score mismatch position=1'):
+                check_device_scores(device.astype('<f4').tobytes(), np.arange(2, dtype='<u4').tobytes(),
+                                    row, head_scores=device)
+        require('first_position=1 changed=1' in log.getvalue() and
+                'capture_matches_fp32_heads=True' in log.getvalue(), 'missing head diagnosis')
+    print('PASS synthetic head_weight_rounding formats=2 score_rejections=2')
+
     def rejection(row, captured, expected, message):
         with redirect_stdout(io.StringIO()) as output:
             try:
