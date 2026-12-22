@@ -1,4 +1,8 @@
 #include "png_prompt.hpp"
+#ifdef KESTREL_IMAGE_CHAT
+#include "chat_encode.hpp"
+#include "resident_options.hpp"
+#endif
 
 #include <stdexcept>
 
@@ -28,4 +32,35 @@ ImagePrompt encode_png_prompt(const std::filesystem::path& root, std::span<const
     }
     return encode_image_prompt(root, decoded, limits);
 }
+
+#ifdef KESTREL_IMAGE_CHAT
+std::vector<ImagePrompt> resident_image_prompts(std::istream& input, int argc, const char* const* argv) {
+    unsigned reserve_mib;
+    const int root = resident_root(argc, argv, reserve_mib);
+    if (std::string_view(argv[root + 1]) != "--stdin-image") return {};
+    if (std::string_view(argv[1]) != "--resident-step" || argc != root + 3)
+        throw std::invalid_argument("--stdin-image requires resident step and a single byte count");
+    constexpr unsigned context = 2048;
+    constexpr std::size_t max_bytes = 1U << 20;
+    const auto count = token_id(argv[2], context + 1);
+    if (!count) throw std::invalid_argument("invalid generation length");
+    const std::string_view length(argv[root + 2]);
+    std::size_t bytes{};
+    const auto end = length.data() + length.size();
+    const auto result = std::from_chars(length.data(), end, bytes);
+    if (result.ec != std::errc{} || result.ptr != end || !bytes || bytes > max_bytes || length.front() == '0')
+        throw std::invalid_argument("invalid image request length");
+
+    // No line terminator or EOF check here: next/cancel shares this pipe.
+    std::string body(bytes, '\0');
+    if (!input.read(body.data(), bytes))
+        throw std::invalid_argument("incomplete image request");
+    const auto request = kestrel::parse_chat_request(body, context);
+    if (request.model != "Nano" || request.max_tokens != static_cast<unsigned>(count))
+        throw std::invalid_argument("image request model or output limit mismatch");
+    std::vector<ImagePrompt> prompts;
+    prompts.push_back(encode_image_chat(argv[root], request, {8, 64U << 20, 64U << 20, context}, max_bytes));
+    return prompts;
+}
+#endif
 } // namespace bench

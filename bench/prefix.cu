@@ -20,6 +20,7 @@
 #include "resident_options.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
+#include "png_prompt.hpp"
 #include "vision_prefill.hpp"
 #endif
 #ifdef KESTREL_TEKKEN
@@ -1794,7 +1795,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         const float* image = nullptr;
 #ifdef KESTREL_IMAGE_CHAT
         if (i == begin && !prompts.empty() && !prompts.at(request).images.empty())
-            images.emplace(cp, prompts[request]);
+            images.emplace(cp, prompts[request], budget.reserve);
         if (images) image = images->at(i - begin);
 #endif
         if (!advance_request(tokens[i], i, image)) continue;
@@ -2116,9 +2117,13 @@ int main(int argc, char** argv) try {
     }
 #endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
-    else if (mode == "--resident-greedy" || mode == "--resident-step")
-        run<double>(argc, argv, {}, {}, fp8_kv, index_keys, check_index, rank_index, selected_index);
-    else run<float>(argc, argv);
+    else if (mode == "--resident-greedy" || mode == "--resident-step") {
+        std::vector<bench::ImagePrompt> prompts;
+#ifdef KESTREL_IMAGE_CHAT
+        prompts = bench::resident_image_prompts(std::cin, argc, argv);
+#endif
+        run<double>(argc, argv, prompts, {}, fp8_kv, index_keys, check_index, rank_index, selected_index);
+    } else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

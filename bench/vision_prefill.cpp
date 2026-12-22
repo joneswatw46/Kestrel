@@ -54,7 +54,8 @@ std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
     return prompts;
 }
 
-ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt)
+ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt,
+                     std::uint64_t resident_reserve)
     : by_position(prompt.tokens.size(), nullptr) {
     using device::check;
     constexpr auto row_bytes = VisionBudget::row_bytes;
@@ -69,7 +70,7 @@ ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt)
     }
     if (!rows || rows != std::size_t(std::count(prompt.tokens.begin(), prompt.tokens.end(), 10)))
         throw std::invalid_argument("invalid image placeholder count");
-    const VisionBudget budget(rows, largest);
+    const VisionBudget budget(rows, largest, resident_reserve);
     std::size_t available, total;
     check(cudaMemGetInfo(&available, &total));
     budget.check(available);
@@ -87,7 +88,7 @@ ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt)
     device::Buffer pixels(budget.pixels);
     device::Buffer features(budget.features);
     device::Buffer planes(budget.planes);
-    vision::Weights weights(cp, {budget.weight_ceiling, budget.protected_free});
+    vision::Weights weights(cp, {budget.weight_ceiling, budget.reserve});
     weights.use(nullptr, [&](const auto& views) {
         auto* dst = storage->ptr;
         for (const auto& image : prompt.images) {
