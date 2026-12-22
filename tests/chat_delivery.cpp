@@ -651,9 +651,59 @@ void duplicate_call_recovery(bool stream) {
     check(drains == 2 && cancels == 1);
 }
 
+void reentrant_tool_sink(bool stream) {
+    int drains = 0;
+    int cancels = 0;
+    std::string out;
+    bool armed = false;
+    bool attempted = false;
+    const std::string object = "{\"query\":\"ok\"}";
+
+    ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        cancels += cancel ? 1 : 0;
+        return true;
+    });
+
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        check(!bytes.empty());
+        out.push_back(bytes.front());
+        if (armed && !attempted) {
+            attempted = true;
+            fails([&] { slot.cancel(); });
+            fails([&] { slot.argument_bytes(0, "{\"query\":\"bad\"}"); });
+        }
+        return 1;
+    };
+
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("call", "lookup");
+    armed = true;
+    slot.argument_bytes(0, object);
+    check(drains == 0);
+
+    slot.finish();
+
+    check(attempted);
+    check(drains == 1);
+    check(cancels == 0);
+    check(slot.ready());
+    check(!slot.active());
+
+    kestrel::ChatResponse expected("id", "Nano", 1, stream);
+    std::string intact;
+    intact += expected.start();
+    intact += expected.tool("call", "lookup");
+    intact += expected.arguments(0, object);
+    intact += expected.finish();
+    check(out == intact);
+}
+
 } // namespace
 
 int main() {
+    reentrant_tool_sink(false);
+    reentrant_tool_sink(true);
     duplicate_call_recovery(false);
     duplicate_call_recovery(true);
     invalid_progress(false);
