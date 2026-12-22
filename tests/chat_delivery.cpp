@@ -554,9 +554,75 @@ void interleaved_length(bool stream) {
     }
 }
 
+void invalid_progress(bool stream) {
+    auto run = [&](bool confirmed) {
+        int drains = 0, cancels = 0, phase = 0;
+        std::string out;
+        kestrel::ChatDelivery slot([&](bool cancel) {
+            ++drains;
+            if (cancel) ++cancels;
+            return cancel ? confirmed : true;
+        });
+        auto sink = [&](std::string_view b) -> std::size_t {
+            if (phase == 0 &&
+                (!stream || b.find("[DONE]") != std::string_view::npos)) {
+                phase = 1;
+                out.push_back(b.front());
+                return 1;
+            }
+            if (phase == 1) {
+                phase = 2;
+                return b.size() + 1;
+            }
+            out.append(b);
+            return b.size();
+        };
+        auto fresh = [&] {
+            kestrel::ChatResponse ref("id", "Nano", 1, stream);
+            std::string result;
+            result += ref.start();
+            result += ref.tool("a", "read");
+            result += ref.arguments(0, "{}");
+            result += ref.finish();
+            return result;
+        };
+        const auto expected = fresh();
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("a", "read");
+        slot.argument_bytes(0, "{\"old\":1}");
+        fails([&] { slot.finish(); });
+        check(phase == 2);
+        check(drains == 1 && cancels == 1);
+        check(!slot.active());
+        check(out != expected);
+        check(!stream ? out.size() == 1
+                      : out.find("[DONE]") == std::string_view::npos);
+        if (confirmed) {
+            check(slot.ready());
+            out.clear();
+            slot.start(sink, "id", "Nano", 1, stream);
+            slot.tool("a", "read");
+            slot.argument_bytes(0, "{}");
+            slot.finish();
+            check(out == expected);
+            check(drains == 2 && cancels == 1);
+        } else {
+            check(!slot.ready());
+            fails([&] { slot.start(sink, "id", "Nano", 1, stream); });
+            fails([&] { slot.tool("a", "read"); });
+            fails([&] { slot.argument_bytes(0, "{}"); });
+            check(drains == 1 && cancels == 1);
+        }
+    };
+    run(true);
+    run(false);
+}
+
 } // namespace
 
 int main() {
+    invalid_progress(false);
+    invalid_progress(true);
     interleaved_length(false);
     interleaved_length(true);
     short_write_drain_failure(false);
