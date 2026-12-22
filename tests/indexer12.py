@@ -1223,6 +1223,54 @@ def test_index_slot_exchange(root):
     print('PASS synthetic index_slot_exchange matched=8 rejected=56 page_swaps=8 scale_drift=8 rows=17 formats=2')
 
 
+def test_query_slot_exchange(root):
+    # Route each synthetic slot through its own input group. Compensating
+    # head weights make even a complete Q + weights swap invisible to rank.
+    rows = np.zeros((8, 3072), dtype='<f4')
+    w = np.zeros((512, 3072), dtype='<f4')
+    scales = np.ones((512, 96), dtype='<f4')
+    gains = np.exp2(np.arange(-16, 16, dtype='<f4').reshape(8, 4))
+    for slot in range(8):
+        rows[slot, 32 * slot] = 1
+        for head in range(4):
+            col = 128 * head + head
+            w[col, 32 * slot] = scales[col, slot] = gains[slot, head]
+    q = queries(rows, w, scales)
+    expected = np.eye(4, 128, dtype='<f4')[None] * gains[:, :, None]
+    np.testing.assert_array_equal(q, expected)
+    weights = 1 / gains
+    keys = np.zeros((17, 128), dtype='<f4')
+    keys[:, :4] = 1
+    keys[15, :4] = 2
+    path = root/'slot_queries'
+    for slot in range(8):
+        values, order = rank_prefix(q[slot], weights[slot], keys, lambda b: b)
+        for score, ranked in zip(values, order):
+            np.testing.assert_array_equal(score, keys[:, 0].astype(float) * 4 / math.sqrt(512))
+            np.testing.assert_array_equal(ranked, [15, *range(15), 16])
+        # Only the first row of the next page comes from a different slot.
+        source = np.full((17, 1), slot)
+
+        def project(block):
+            indices = block[:, 0].astype(int)
+            return q[indices], weights[indices]
+
+        for other in range(8):
+            capture = source[:, 0].copy()
+            capture[-1] = other
+            np.column_stack((expected[capture].reshape(17, 512), weights[capture])).tofile(path)
+            with redirect_stdout(io.StringIO()) as log:
+                if slot == other:
+                    check_device_queries(path, source, project)
+                    continue
+                with np.testing.assert_raises_regex(ValueError, 'device query bit mismatch'):
+                    check_device_queries(path, source, project)
+            report = json.loads(log.getvalue().removeprefix('device_queries '))
+            require(report['first']['row'] == 16 and report['first']['col'] == 0
+                    and report['bit_changes'] == 8, 'missed page-boundary query slot exchange')
+    print('PASS synthetic query_slot_exchange matched=8 rejected=56 rows=17 formats=2')
+
+
 def test_evicted_capture(root):
     # The last row loses a 2,049-way tie. Its key must still be checked,
     # including bits outside every query head's support.
@@ -2230,6 +2278,7 @@ if __name__ == '__main__':
             test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
             test_index_slot_exchange(Path(tmp))
+            test_query_slot_exchange(Path(tmp))
             test_evicted_capture(Path(tmp))
             test_device_files(Path(tmp))
             test_long_device_order()
