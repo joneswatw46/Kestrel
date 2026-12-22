@@ -173,6 +173,22 @@ def self_test():
             full['preserved_page_B_per_sample'] != 0 or dense['preserved_page_B_per_sample'] != 135168 or
             any(v['untimed_page_readback_B_per_sample'] != 667648 for v in (full, dense))):
         raise AssertionError(result)
+    # Derive bytes independently from the FP8 K/V and DSA vectors plus
+    # their FP32 scales. Dense leaves DSA intact but still reads it back.
+    kv, dsa = 2 * (256 + 4), 128 + 4
+    for path, written, preserved in [(full, kv + dsa, 0), (dense, kv, dsa)]:
+        rows = path['rows_per_sample']
+        readback = path['untimed_page_readback_B_per_sample']
+        if (rows != 8 * 16 * 8 or path['payload_B_per_row'] != written or
+                rows * written != path['payload_B_per_sample'] or
+                rows * preserved != path['preserved_page_B_per_sample'] or
+                rows * (written + preserved) != readback):
+            raise AssertionError(path)
+        for name in REDUCTIONS:
+            samples = len(path[name]['event_ms_by_pair'])
+            if (samples != path['pairs'] or
+                    path[name]['total_payload_B'] + samples * rows * preserved != samples * readback):
+                raise AssertionError(path[name])
     if (full['shared_tree']['event_ms_by_pair'] != list(range(1, 11)) or
             full['warp']['event_ms_by_pair'] != [1, 2] * 5 or
             full['paired_speedup_shared_tree_ms_over_warp_ms'] != [1, 1, 3, 2, 5, 3, 7, 4, 9, 5] or
