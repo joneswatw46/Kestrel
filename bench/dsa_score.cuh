@@ -3,6 +3,7 @@
 #include "device.hpp"
 #include "kv_page.hpp"
 #include <cuda_fp8.h>
+#include <math_constants.h>
 #include <cmath>
 #include <span>
 
