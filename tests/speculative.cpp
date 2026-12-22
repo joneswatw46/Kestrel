@@ -1110,7 +1110,14 @@ struct ObservedCpu : kestrel::DepthController {
 void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_first = false,
                               bool corrected_tail = false) {
     using namespace std::chrono_literals;
-    enum class Fault { none, advance, trial, sync, write, flush };
+    enum class Fault { none, advance, trial, sync, write, flush, phase };
+    // A per-operation fence precedes commit. The publication fence in
+    // Fault::sync follows both commit and the controller observation.
+    enum class Phase { plain, save, write, restore };
+    struct Fence {
+        Phase phase;
+        std::size_t sent, groups, writes;
+    };
     struct Output : std::streambuf {
         std::string bytes;
         std::size_t flushed = 0, reject_byte = 0;
@@ -1148,9 +1155,10 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
     Ids cache;
     const Ids other{35, 42, 2}, other_draft{42, 2};
     Counts cases;
+    std::vector<Fence> plan;
     auto request = [&](const Ids& proposals, const Ids& answer, std::string_view policy,
                        Fault fault = Fault::none, std::size_t stop = 0,
-                       std::chrono::nanoseconds price = 94ns) {
+                       std::chrono::nanoseconds price = 94ns, bool record = false) {
         // Reset the model slot and open a new output channel per request.
         // Never append a second answer to a failed, unterminated line.
         cache.clear();
@@ -1168,7 +1176,9 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         bool rewind = false, batching = false;
         int consumed = 19;
         bool wrong = false;
+        Phase phase = Phase::plain;
         bench::ReplayTarget model{answer.front(), 262144, [&](int id) {
+            phase = model.active ? Phase::write : Phase::plain;
             if (model.active) {
                 const auto index = counts.writes - base;
                 const bool replay = rewind && index >= staged;
@@ -1201,9 +1211,11 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             if (wrong) return -1;
             return cache.size() == answer.size() ? 777 : answer.at(cache.size());
         }, [&] {
+            phase = Phase::save;
             check(!wrong && sent == cache.size() && reports == counts.writes, "dirty stream snapshot");
             snapshot = cache.size();
         }, [&] {
+            phase = Phase::restore;
             ++restores;
             cache.resize(snapshot);
             wrong = false;
@@ -1219,6 +1231,14 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             }
         };
         if (fault == Fault::trial) model.interrupt_after = stop;
+        std::size_t fences = 0;
+        if (fault == Fault::phase) model.synchronize = [&] {
+            if (++fences != stop) return;
+            const auto& point = plan.at(stop - 1);
+            check(phase == point.phase && sent == point.sent && counts.groups == point.groups &&
+                  counts.writes == point.writes && reports == point.writes, "misplaced phase failure");
+            throw bench::ReplayTarget::Interrupted{};
+        };
         ObservedCpu<372> controller;
         const auto source = [&](std::size_t n) {
             check(!cache.empty() && cache.size() - 1 + n <= proposals.size(), "invalid live offset");
@@ -1251,6 +1271,20 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             committed();
             check(counts.writes == base + expected_writes && reports == counts.writes &&
                   restores == std::size_t(rewind), "incomplete stream trial");
+            if (record) {
+                // Derive the fences from the requested window and prefix,
+                // without enabling timing or reading target phase counters.
+                auto add = [&](Phase kind, std::size_t writes) {
+                    plan.push_back({kind, sent, counts.groups, writes});
+                };
+                if (!proposed) add(Phase::plain, counts.writes);
+                else {
+                    add(Phase::save, base);
+                    if (staged) add(Phase::write, base + staged);
+                    if (rewind) add(Phase::restore, base + staged);
+                    for (auto n = staged; n < expected_writes; ++n) add(Phase::write, base + n + 1);
+                }
+            }
             // In the partial-hit panel the final group is "4360 1063 2\n".
             // Even if publication fails, both body rows have committed, EOS
             // is pending and the previous flush excludes the entire group.
@@ -1287,7 +1321,21 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             check(fault == Fault::none && sent + 1 == answer.size(), "missing stream interruption");
             check(!log.str().empty(), "missing completion report");
         } catch (const bench::ReplayTarget::Interrupted&) {
-            if (fault == Fault::trial || fault == Fault::advance) {
+            if (fault == Fault::phase) {
+                const auto failed = plan.at(stop - 1).phase;
+                const bool plain = failed == Phase::plain;
+                const bool poisoned = plain || failed == Phase::restore;
+                check(!model.active && bool(model.state_error) == poisoned &&
+                      fences == stop + (failed == Phase::write) &&
+                      cache.size() == sent + plain && consumed == 19 + int(sent),
+                      "wrong recovery after phase failure");
+                if (poisoned) {
+                    try {
+                        model.require_ready();
+                        check(false, "reused failed stream target");
+                    } catch (const bench::ReplayTarget::Interrupted&) {}
+                } else committed();
+            } else if (fault == Fault::trial || fault == Fault::advance) {
                 // An emit may fail after the entire batch has already been
                 // written. A failed advance has not reported the current row.
                 const bool emitting = fault == Fault::trial;
@@ -1313,7 +1361,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                 check(fault == Fault::flush && counts.groups == stop, "missed flush failure");
             }
         }
-        committed();
+        if (fault != Fault::phase) committed();
         check(controller.count == (policy == "cpu" ? counts.groups : 0),
               "interrupted work trained the controller");
         if (fault != Fault::none) check(log.str().empty(), "failed request reported completion");
@@ -1326,6 +1374,20 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         counts.bytes = out.bytes.size();
         return counts;
     };
+    auto sweep_phases = [&](const Ids& proposals, std::string_view policy, auto price,
+                            const Counts& control) {
+        plan.clear();
+        auto run = [&] { return request(proposals, ids, policy, Fault::none, 0, price); };
+        check(request(proposals, ids, policy, Fault::none, 0, price, true) == control &&
+              plan.size() >= control.groups, "phase reference");
+        for (std::size_t i = 1; i <= plan.size(); ++i) {
+            request(proposals, ids, policy, Fault::phase, i, price);
+            request(other_draft, other, "cpu");
+            check(run() == control, "phase retry changed work");
+        }
+        return plan.size();
+    };
+    std::size_t phase_stops = 0;
     for (auto policy : {"off", "fixed", "cpu"}) {
         const auto reference = request(draft, ids, policy);
         check(reference.groups && (reference.writes != 0) == (std::string_view(policy) != "off"),
@@ -1357,6 +1419,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         sweep(Fault::sync, reference.groups);
         sweep(Fault::write, reference.bytes);
         sweep(Fault::flush, reference.groups);
+        phase_stops += sweep_phases(draft, policy, 94ns, reference);
         cases.writes += reference.writes;
         cases.groups += reference.groups;
         cases.bytes += reference.bytes;
@@ -1377,6 +1440,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
               << " short writes=" << cases.bytes << " flush failures=" << cases.groups
               << " next+retry=" << cases.writes * (corrected_tail ? 2 : 1)
                                  + 2 * cases.groups + cases.bytes << '\n';
+    std::cout << "precommit phase stops=" << phase_stops << '\n';
     if (corrected_tail && ids.size() == 372) {
         // With a 50 ns trial the final proposal occurs only in a rejected
         // suffix at offset 369. The last ordinary step follows in cooldown.
@@ -1408,7 +1472,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         auto partial = premature;
         partial[partial.size() - 3] = ids[ids.size() - 3];
         std::size_t early_stops = 0, normal_stops = 0;
-        std::size_t partial_stops = 0, first_stops = 0;
+        std::size_t partial_stops = 0, first_stops = 0, partial_phases = 0;
         for (std::string_view policy : {"fixed", "cpu"}) {
             for (auto price : {50ns, 94ns}) {
                 Counts expected;
@@ -1462,11 +1526,13 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                     : Counts{reject_first ? 337u : 382u, 219, 1971, 0};
                 check(request(partial, ids, policy, Fault::none, 0, price) == split,
                       "partial EOS control");
+                partial_phases += sweep_phases(partial, policy, price, split);
                 partial_stops += switch_after(partial, split, premature, expected);
                 first_stops += switch_after(premature, expected, partial, split);
             }
         }
         std::cout << "early EOS first_reject=" << reject_first << " controls=4 last-write retries=8\n";
+        std::cout << "partial EOS phase stops=" << partial_phases << '\n';
         std::cout << "EOS switch first_reject=" << reject_first << " early stops=" << early_stops
                   << " normal stops=" << normal_stops << " partial stops=" << partial_stops
                   << " first miss stops=" << first_stops << '\n';
