@@ -153,6 +153,13 @@ def check_draft_switch(actual, first, second):
                 row, col = divmod(int(invalid.argmax()), values.shape[1])
                 if earliest is None or offset + row < earliest[0]:
                     earliest = offset + row, field, col
+        # The output follows all route fields on each row. Bound the
+        # temporary mask to one vocabulary, even on the 390-row trace.
+        stop = earliest[0] if earliest is not None else len(reference)
+        for i in range(offset, stop):
+            invalid = ~np.isfinite(reference['output'][i])
+            if invalid.any():
+                raise AssertionError(('nonfinite draft output', name, i, int(invalid.argmax())))
         if earliest is not None:
             raise AssertionError(('nonfinite draft route', name, *earliest))
     # A signed-zero change is observable in a bitwise replay but does not
@@ -551,6 +558,26 @@ def switch_test():
             else:
                 raise AssertionError(('accepted invalid route', field, phase, value))
             faults += 1
+    # Identical output bits on both replays cannot validate a nonfinite
+    # reference. A later route error must not hide an earlier output.
+    for name, row, value in (('initial', 0, np.inf), ('initial', 389, -np.inf),
+                             ('new', 14, -np.inf), ('new', 22, np.nan)):
+        a, b = first.copy(), second.copy()
+        target = a if name == 'initial' else b
+        target['output'][row, 1] = value
+        if row < 14:
+            b['output'][row, 1] = value
+        if row + 1 < len(target):
+            target['block']['weights'][row + 1, 0] = np.nan
+            if row + 1 < 14:
+                b['block']['weights'][row + 1, 0] = np.nan
+        try:
+            check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+        except AssertionError as error:
+            assert error.args[0] == ('nonfinite draft output', name, row, 1)
+        else:
+            raise AssertionError(('accepted invalid draft output', name, row))
+        faults += 1
     # The last route of A precedes the first image-dependent route of B,
     # even if B fails at a lower row, field and column. Restore A
     # and verify that the independent B fault remains observable.
