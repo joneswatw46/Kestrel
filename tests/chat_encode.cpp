@@ -186,11 +186,12 @@ void resident(const bench::ChatCodec& codec) {
     }
 }
 
-void tool_disconnect(const bench::ChatCodec& codec) {
+void tool_recovery(const bench::ChatCodec& codec) {
     // Keep the launcher streams and worker alive across both requests.
-    // Lose the first argument after the ID, then switch to plain text.
+    // Fail the first argument write or encounter an illegal tool marker
+    // after visible text, then switch to a plain text request.
     const ChatEndpoint endpoint{"Nano", kDsaTopK, 8, 1024};
-    auto exercise = [&](bool stream, int limit, bool swapped) {
+    auto exercise = [&](bool stream, int limit, bool swapped, bool mixed) {
         const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
             "tools":[{"type":"function","function":{"name":"read","description":"Read a file",
             "parameters":{"type":"object"}}}],"stream":true,"max_tokens":)" + std::to_string(limit) + "}";
@@ -200,14 +201,14 @@ void tool_disconnect(const bench::ChatCodec& codec) {
         for (int id : codec.encode(parse_chat_request(body, 8))) launch += " " + std::to_string(id);
         launch += "\nnext\nnext\nnext\n";
         if (limit == 8) launch += "cancel\n";
-        std::string first = "9\n3010\n32\n1123\n";
+        std::string first = mixed ? "34\n35\n1097\n9\n" : "9\n3010\n32\n1123\n";
         first += ((limit == 8) != swapped) ? "cancelled\n" : "done\n";
         std::istringstream replies(first + "1097\n2\ndone\n");
         std::ostringstream commands;
         ResidentChatStep worker(replies, commands);
         ChatResponse call("id", "Nano", 1, true);
         auto prefix = call.start();
-        prefix += call.tool("000000001", "read");
+        prefix += mixed ? call.text("a") : call.tool("000000001", "read");
         unsigned opened = 0;
         std::string wire;
         auto run = [&](const std::string& input) {
@@ -217,14 +218,17 @@ void tool_disconnect(const bench::ChatCodec& codec) {
                         ++opened;
                         wire.clear();
                         return [&](std::string_view chunk) -> std::size_t {
-                            if (opened == 1 && wire == prefix) return 0;
+                            if (!mixed && opened == 1 && wire == prefix) return 0;
                             wire += chunk;
                             return chunk.size();
                         };
                     }, generate);
             });
         };
-        reject<std::runtime_error>([&] { run(body); });
+        if (mixed && !swapped)
+            reject<std::invalid_argument>([&] { run(body); });
+        else
+            reject<std::runtime_error>([&] { run(body); });
         check(worker.slot.ready() == !swapped && wire == prefix && commands.str() == launch &&
               replies.tellg() == std::streampos(first.size()));
         if (swapped) {
@@ -247,8 +251,10 @@ void tool_disconnect(const bench::ChatCodec& codec) {
               replies.peek() == std::char_traits<char>::eof());
     };
     for (bool stream : {false, true}) for (int limit : {4, 8}) {
-        exercise(stream, limit, true);
-        exercise(stream, limit, false);
+        for (bool mixed : {false, true}) {
+            exercise(stream, limit, true, mixed);
+            exercise(stream, limit, false, mixed);
+        }
     }
 }
 
@@ -562,7 +568,7 @@ void replay(const std::filesystem::path& root) {
     reject_before_launch(codec);
 #endif
     tool_prompt(codec);
-    tool_disconnect(codec);
+    tool_recovery(codec);
     decode(codec);
     resident(codec);
     auto encoder = codec.encode;
