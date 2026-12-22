@@ -348,6 +348,37 @@ void verify_index_marker(std::span<const std::uint8_t> page, std::size_t token) 
         throw std::runtime_error("sparse index key bytes or scale changed");
 }
 
+// A torn page-table swap leaves both logical pages mapped to the same
+// physical page. Place the only conflicting lane at the very last rank.
+void replay_torn_swap(std::size_t visible, std::span<const std::uint32_t> order,
+                      std::span<const std::uint32_t> mapping,
+                      std::uint32_t first, std::uint32_t last) {
+    using namespace kestrel;
+    const auto a = first / kPageTokens, b = last / kPageTokens;
+    std::vector<std::uint32_t> ranked{first};
+    for (auto token : order) {
+        if (token / kPageTokens != a && token / kPageTokens != b)
+            ranked.push_back(token);
+        if (ranked.size() == kDsaTopK - 1) break;
+    }
+    if (ranked.size() != kDsaTopK - 1) throw std::runtime_error("short torn swap fixture");
+    std::vector<std::uint32_t> torn(mapping.begin(), mapping.end());
+    torn[b] = torn[a];
+    const auto prefix = dsa_rows(5, visible, ranked, torn, torn.size());
+    ranked.push_back(last);
+    try {
+        (void)dsa_rows(5, visible, ranked, torn, torn.size());
+        throw std::runtime_error("physical collision at last rank accepted");
+    } catch (const std::invalid_argument&) {}
+    const auto retried = dsa_rows(5, visible, ranked, mapping, mapping.size());
+    if (retried.size() != kDsaTopK || prefix.size() != kDsaTopK - 1 ||
+        retried.back().page != mapping[b] || retried.back().offsets != prefix.front().offsets)
+        throw std::runtime_error("failed to recover last rank after torn swap");
+    for (std::size_t i = 0; i < prefix.size(); ++i)
+        if (retried[i].page != prefix[i].page || retried[i].offsets != prefix[i].offsets)
+            throw std::runtime_error("torn swap recovery changed unaffected ranks");
+}
+
 // Scatter more than 2,048 contenders across the entire context without
 // allocating a full 256K page pool. Equal scores span unrelated pages.
 void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uint32_t> table) {
@@ -433,6 +464,8 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             std::fill_n(old, sizeof(float), 0);
             promote = *other;
             displaced = winner;
+            replay_torn_swap(visible, order, mapping, displaced, promote);
+            replay_torn_swap(visible, order, mapping, promote, displaced);
         }
         order.resize(kDsaTopK);
         const auto ranked = view.select(scores, visible - 1);
