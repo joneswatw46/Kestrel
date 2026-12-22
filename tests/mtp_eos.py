@@ -299,13 +299,13 @@ def check_draft_values(reference, name, offset, first=None):
             if bad.any():
                 row = int(bad.argmax())
                 earliest = offset + row, 'weight sum', float(totals[row])
-    # The image switch must change the route at its first dependent
-    # row. A later invalid route or score cannot hide a stale switch.
-    # A sign change on zero alone does not establish a new route.
-    if first is not None and (earliest is None or earliest[0] > offset) and all(
-            np.array_equal(first['block'][field][offset], reference['block'][field][offset])
-            for field in ('logits', 'ids', 'weights', 'routed')):
-        raise AssertionError('indistinguishable draft routes')
+        # Once the first image-dependent route is complete, check it
+        # before shared or hidden failures on that very same row.
+        # A sign change on zero alone does not establish a new route.
+        if (field == 'routed' and first is not None and (earliest is None or earliest[0] > offset)
+                and all(np.array_equal(first['block'][key][offset], reference['block'][key][offset])
+                        for key in ('logits', 'ids', 'weights', 'routed'))):
+            raise AssertionError('indistinguishable draft routes')
     # The output follows all route fields on each row. Bound the
     # temporary mask to one vocabulary, even on the 390-row trace.
     stop = earliest[0] if earliest is not None else len(reference)
@@ -1465,6 +1465,32 @@ def switch_test():
                 raise AssertionError(('missed mixed replay/reference errors', expected))
             mixed[tail] = first[-1]
             faults += 1
+    # Replay both images with a stale route and downstream damage on
+    # the same row. Clear each error in physical field order.
+    b = second.copy()
+    b[14] = first[14]
+    b['block']['routed'][14, 0] = -0.
+    b['output'][14, 1] = np.inf
+    for field in ('attention', 'shared', 'hidden'):
+        b['block'][field][14, 1] = np.nan
+    for field, expected in (
+            ('attention', ('nonfinite draft route', 'new', 14, 'attention', 1)),
+            ('ids', 'indistinguishable draft routes'),
+            ('shared', ('nonfinite draft route', 'new', 14, 'shared', 1)),
+            ('hidden', ('nonfinite draft route', 'new', 14, 'hidden', 1)),
+            ('output', ('nonfinite draft output', 'new', 14, 1))):
+        try:
+            check_draft_switch(np.concatenate([first, first, b, b]), first, b)
+        except AssertionError as error:
+            assert error.args[0] == expected, error.args[0]
+        else:
+            raise AssertionError(('missed simultaneous switch error', field))
+        if field == 'output':
+            b[field][14] = second[field][14]
+        else:
+            b['block'][field][14] = second['block'][field][14]
+        faults += 1
+    check_draft_switch(np.concatenate([first, first, b, b]), first, b)
     # A stale image-dependent route precedes either kind of poisoned
     # tail. Repair the switch alone to expose the original tail error.
     for field in ('logits', 'output'):
