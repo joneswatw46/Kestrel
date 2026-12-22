@@ -97,6 +97,8 @@ if(BUILD_TESTING)
   add_test(NAME sm120-compare COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sm120_compare.py)
   set_tests_properties(sm120-compare PROPERTIES LABELS "tp1")
+  add_test(NAME resident-report COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/resident.py --self-test)
+  set_tests_properties(resident-report PROPERTIES LABELS tp1)
   add_executable(kestrel-speculative-test tests/speculative.cpp)
   target_include_directories(kestrel-speculative-test PRIVATE bench)
   target_link_libraries(kestrel-speculative-test PRIVATE kestrel)
