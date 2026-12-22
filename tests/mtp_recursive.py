@@ -77,9 +77,12 @@ def check_reference(root, tokens, states, windows, anchors=ANCHORS):
 
 
 def recursive_rows(exe, root, payload, count, mode='--mtp-recursive'):
+    from mtp_eos import check_finite_scores
+
     raw = subprocess.check_output([exe, mode, root], input=payload, timeout=180)
     result = np.frombuffer(raw, RECORD)
-    assert len(result) == count and np.isfinite(result['output']).all()
+    assert len(result) == count
+    check_finite_scores(result['output'], mode)
     return result
 
 
