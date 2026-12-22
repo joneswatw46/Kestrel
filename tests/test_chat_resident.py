@@ -43,7 +43,7 @@ def worker():
         if step == limit:
             if sys.stdin.read():
                 raise ValueError('unexpected action after final token')
-            if case in ('last-arg-reset', 'finish-reset'):
+            if case in ('last-arg-reset', 'finish-reset', 'followup-finish-reset'):
                 print('cancelled', flush=True)
                 print('fixture disconnect wrong final ack', file=sys.stderr)
                 return
@@ -59,7 +59,7 @@ def worker():
             sys.stdout.buffer.flush()
             print('fixture disconnect tail flushed', file=sys.stderr)
             return
-        if case in ('disconnect-reset-exit', 'finish-reset'):
+        if case in ('disconnect-reset-exit', 'finish-reset', 'followup-finish-reset'):
             print('done', flush=True)
             print('fixture disconnect wrong ack', file=sys.stderr)
             if case == 'disconnect-reset-exit':
@@ -71,7 +71,7 @@ def worker():
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'before-second-id': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
-                       'followup-disconnect': 2, 'finish-disconnect': 19,
+                       'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
                   'first-utf8-eos': 7, 'second-utf8-eos': 16,
@@ -79,7 +79,7 @@ def worker():
     if disconnect_step or incomplete or case in (
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
             'split-name', 'wrong-name', 'bad-json'):
-        followup = case in ('followup', 'followup-disconnect', 'followup-reset-exit', 'followup-exit')
+        followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
@@ -385,15 +385,15 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
-            elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset'):
+            elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset'):
                 if case == 'disconnect-reset-tail':
                     ack = b'tail flushed'
                 elif case == 'last-arg-reset':
                     ack = b'wrong final ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
-            # A malformed reset before the buffered JSON response must
-            # prevent the write entirely, even if that write would fail.
-            write_expected = case != 'finish-reset'
+            # Neither buffered JSON nor the SSE finish may be attempted
+            # after a failed reset, even if the socket would reject it.
+            write_expected = case not in ('finish-reset', 'followup-finish-reset')
             if (proc.returncode != 1 or out or b'fixture disconnect ' + ack not in err or
                     (b'chat write' in err) != write_expected or not err.rstrip().endswith(expected)):
                 raise AssertionError((proc.returncode, out, err))
@@ -551,6 +551,12 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     if half != prefix or retry != data:
         raise AssertionError((half, retry))
     print('PASS isolated reverse-result follow-up half-close and exact text-only retry')
+    for limit, ack in [(2, b'wrong final ack'), (20, b'wrong ack')]:
+        body = json.dumps(dict(json.loads(followup_body), max_tokens=limit)).encode()
+        half = disconnect('followup-finish-reset', limit, body, ack=ack, end_response=True)
+        if half != prefix:
+            raise AssertionError((limit, half))
+    print('PASS follow-up half-close after first text and wrong reset withholds SSE finish (2)')
     for stream in (False, True):
         body = json.dumps(dict(json.loads(followup_body), stream=stream)).encode()
         for case, matched in [('followup-reset-exit', False), ('followup-exit', True)]:
