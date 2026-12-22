@@ -91,21 +91,30 @@ void committed_table_boundary() {
     KvSlot slot(capacity);
     for (std::size_t first : {2048, 1024, 16}) {
         const auto key = slot.reset({1, 2, 3, 4}, pool);
+        // A retained pool is already populated on later iterations, but
+        // no layer can launch against it before this generation commits.
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            rejects<std::out_of_range>([&] {
+                device::submit_kv_read(slot, key, pool, [](auto) { check(false); },
+                                       [] { return true; }, layer);
+            });
+        }
         auto write = [](auto, auto, auto) { return true; };
         check(slot.append(key, 0, first, 1, write));
-        auto inspect = [&](std::size_t n, std::uint64_t delta) {
+        auto inspect = [&](std::size_t n, std::uint64_t delta, std::size_t layer) {
             device::submit_kv_read(slot, key, pool, [&](device::CommittedKv v) {
                 check(v.length == n && v.delta == delta);
                 check(v.table.data() == pool->table().data() && v.pages.data() == pool->pages().data());
                 check(v.table.size() == (n + 15) / 16 && v.table.back() == (n - 1) / 16);
                 check(v.pages.size() == v.table.size() * kPageBytes);
-            }, [] { return true; }, kLayers - 1);
-            check(slot.drain_read(key, kLayers - 1));
+            }, [] { return true; }, layer);
+            rejects<std::invalid_argument>([&] { (void)slot.drain_read(key, (layer + 1) % kLayers); });
+            check(slot.drain_read(key, layer));
         };
         check(!slot.append(key, first, 1, 2, [](auto layer, auto, auto) { return layer != kLayers - 1; }));
-        inspect(first, 1);
+        for (std::size_t layer = 0; layer < kLayers; ++layer) inspect(first, 1, layer);
         check(slot.append(key, first, 1, 3, write));
-        inspect(first + 1, 3);
+        for (std::size_t layer = kLayers; layer > 0; --layer) inspect(first + 1, 3, layer - 1);
     }
     check(state.attempts == 1 && state.uploaded == 129 * sizeof(std::uint32_t));
 }
