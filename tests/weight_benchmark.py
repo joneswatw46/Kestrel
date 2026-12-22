@@ -114,6 +114,41 @@ class ReportTests(unittest.TestCase):
                     self.assertIn(bad, res.stderr)
                     self.assertNotIn("Traceback", res.stderr)
 
+    def test_reuse_size(self):
+        mode_idx = HEADER.index("mode")
+        stage_idx = HEADER.index("stage")
+        cache_read_idx = HEADER.index("cache_read")
+        written_idx = HEADER.index("written")
+
+        for row_idx, original_row in enumerate(ROWS):
+            rows = [list(row) for row in ROWS]
+            mode = rows[row_idx][mode_idx]
+            stage = rows[row_idx][stage_idx]
+            if mode == "A":
+                continue
+
+            if stage == "first":
+                rows[row_idx][written_idx] = str(int(rows[row_idx][written_idx]) + 1)
+            else:
+                rows[row_idx][cache_read_idx] = str(int(rows[row_idx][cache_read_idx]) + 1)
+
+            path = self.write(rows[::-1])
+            reported_stage = "cold" if stage == "first" else stage
+            expected_prefix = f"mode={mode} stage={reported_stage} cache_read="
+
+            with self.assertRaises(ValueError) as raised:
+                summarize(path)
+
+            error_text = str(raised.exception)
+            self.assertIn(expected_prefix, error_text)
+            self.assertIn("written=", error_text)
+
+            result = self.cli(path)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn(error_text, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
