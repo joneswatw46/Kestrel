@@ -1,5 +1,6 @@
 #include "checkpoint.hpp"
 #include "device.hpp"
+#include "fp8_scales.hpp"
 #include "sm120.hpp"
 #include "text.cuh"
 #include "moe.cuh"
@@ -73,20 +74,20 @@ struct Weights {
     std::vector<std::unique_ptr<Buffer>> storage;
     startup::Upload* upload;
 
-    std::unique_ptr<Floats> scales(const std::string& name, size_t count) {
-        const auto& tensor = source.at(name);
-        auto raw = source.read(tensor.scale);
-        if (raw.size() != count * sizeof(float))
-            throw std::runtime_error("invalid attention FP8 scale count");
-        for (size_t i = 0; i < raw.size(); i += sizeof(float)) {
-            float s;
-            std::memcpy(&s, raw.data() + i, sizeof(s));
-            int e;
-            if (!std::isfinite(s) || std::frexp(s, &e) != .5f)
-                throw std::runtime_error("invalid attention FP8 scale value");
-        }
+    std::unique_ptr<Floats> scales(const std::string& name, size_t count, bool attention = true) {
+        const auto& scale_name = source.at(name).scale;
+        const auto scale_size = source.at(scale_name).size;
+        if (count == 0 || scale_size / sizeof(float) != count || scale_size % sizeof(float) != 0)
+            throw std::runtime_error(attention ? "invalid attention FP8 scale count"
+                                               : "invalid FP8 scale count");
         auto result = std::make_unique<Floats>(count);
-        check(cudaMemcpy(result->ptr, raw.data(), raw.size(), cudaMemcpyHostToDevice));
+        source.read_chunks(scale_name, std::size_t{4} << 20,
+            [&](std::uint64_t offset, std::span<const std::uint8_t> piece) {
+                if (!bench::valid_fp8_scales(piece))
+                    throw std::runtime_error(attention ? "invalid attention FP8 scale value"
+                                                       : "invalid FP8 scale value");
+                check(cudaMemcpy(result->ptr + offset, piece.data(), piece.size(), cudaMemcpyHostToDevice));
+            });
         return result;
     }
 
@@ -792,20 +793,7 @@ struct Shared {
     Weight read, norm, up, down, write, retain;
     std::unique_ptr<Floats> up_scale, down_scale;
     static std::unique_ptr<Floats> scales(Weights& w, const std::string& name) {
-        const auto& t = w.source.at(name);
-        auto raw = w.source.read(t.scale);
-        if (raw.size() != width * expert_hidden / 32 * sizeof(float))
-            throw std::runtime_error("invalid FP8 scale count");
-        for (size_t i = 0; i < raw.size(); i += sizeof(float)) {
-            float s;
-            std::memcpy(&s, raw.data() + i, sizeof(s));
-            int e;
-            if (!std::isfinite(s) || std::frexp(s, &e) != .5f)
-                throw std::runtime_error("invalid FP8 scale value");
-        }
-        auto result = std::make_unique<Floats>(raw.size() / sizeof(float));
-        check(cudaMemcpy(result->ptr, raw.data(), raw.size(), cudaMemcpyHostToDevice));
-        return result;
+        return w.scales(name, width * expert_hidden / 32, false);
     }
     explicit Shared(Weights& w, bool fp8, int layer = 5) {
         const auto p = "layers." + std::to_string(layer) + ".";
