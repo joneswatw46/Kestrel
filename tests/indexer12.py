@@ -286,6 +286,34 @@ class DeviceKeys:
         require(not any(self.report['scale_first'].values()), 'derived key scale mismatch')
 
 
+def overlaps(a, b):
+    """Include distinct NumPy mappings of the same file, even via hard links."""
+    if np.shares_memory(a, b):
+        return True
+
+    def mapping(view):
+        owner = None
+        while view is not None:
+            if isinstance(view, np.memmap):
+                owner = view
+            view = getattr(view, 'base', None)
+        return owner
+
+    left, right = mapping(a), mapping(b)
+    if (left is None or right is None or left is right or
+            not os.path.samefile(left.filename, right.filename)):
+        return False
+    # Give both views a common address space without reading the payload.
+    # Byte offsets and strides preserve interleaved and reversed views.
+    backing = np.memmap(left.filename, mode='r', dtype=np.uint8)
+
+    def remap(view, owner):
+        start = owner.offset + view.ctypes.data - owner.ctypes.data
+        return np.ndarray(view.shape, view.dtype, backing, start, view.strides)
+
+    return np.shares_memory(remap(a, left), remap(b, right))
+
+
 def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=None,
                 device_keys=None):
     """Publish optional diagnostics only after both formats rank the full prefix."""
@@ -297,7 +325,8 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
             continue
         require(output.shape == values.shape and output.dtype == np.float32
                 and output.flags.writeable, f'{label} layout')
-        require(not any(np.shares_memory(output, src) for src in (rows, q, weights)),
+        require(not any(overlaps(output, src) for src in (rows, q, weights))
+                and (capture is None or not overlaps(output, capture.rows)),
                 'diagnostic output overlaps ranking input')
         # Each format must have distinct cells, including across the two rows.
         require((len(rows) == 1 or abs(output.strides[1]) >= output.itemsize)
@@ -309,7 +338,7 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
     if head_scores is not None:
         # Publishing head scores must not overwrite any committed key scale.
         # Disjoint strided views of one allocation are valid.
-        require(key_scales is None or not np.shares_memory(key_scales, head_scores),
+        require(key_scales is None or not overlaps(key_scales, head_scores),
                 'overlapping diagnostic outputs')
         staged_scores = np.empty_like(head_scores)
         # dsa_score.cuh receives four float weights before FP64 reduction.
@@ -1351,6 +1380,28 @@ def test_long_device_order():
     print('PASS synthetic long_retry stale_pairs=4 fresh_pairs=4 restored=4')
 
 
+def test_mapped_alias(root):
+    path, link = root/'mapped_keys', root/'mapped_link'
+    keys = np.ones((2, 128), dtype='<f4')
+    keys.tofile(path)
+    os.link(path, link)
+    rows = np.memmap(path, mode='r', dtype='<f4', shape=keys.shape)
+    # Reversed plain ndarray views hide both the mapping and its offset.
+    out = np.asarray(np.memmap(link, mode='r+', offset=4, dtype='<f4', shape=(2, 4)))[:, ::-2]
+    q, weights = np.eye(4, 128), np.ones(4)
+    for history, capture in ((rows, None), (keys, path)):
+        with np.testing.assert_raises_regex(ValueError, 'diagnostic output overlaps ranking input'):
+            rank_prefix(q, weights, history, lambda b: b, device_keys=capture, key_scales=out)
+    peer = np.memmap(path, mode='r+', dtype='<f4', shape=(2, 4))
+    with np.testing.assert_raises_regex(ValueError, 'overlapping diagnostic outputs'):
+        rank_prefix(q, weights, keys, lambda b: b, key_scales=out, head_scores=peer[:, ::2])
+    require(path.read_bytes() == keys.tobytes(), 'modified mapped key evidence')
+    values, _ = rank_prefix(q, weights, keys, lambda b: b, key_scales=out, head_scores=peer[:, 1::2])
+    np.testing.assert_array_equal(peer[:, 1::2], values.astype('<f4'))
+    np.testing.assert_array_equal(out, np.stack([fmt(keys)[0] for fmt in (dynamic, page_keys)]))
+    print('PASS synthetic mapped_alias rejected=3 disjoint_retry=1')
+
+
 def test_rank_aliases(root):
     # One zero key produces identical bytes for the pow2 scale, score
     # and sole position. Check file identity without rejecting equal data.
@@ -2048,6 +2099,7 @@ if __name__ == '__main__':
             test_device_files(Path(tmp))
             test_long_device_order()
             test_rank_aliases(Path(tmp))
+            test_mapped_alias(Path(tmp))
             test_permuted_heads(Path(tmp))
             test_mixed_device_files(Path(tmp))
     if not args.self_test:
