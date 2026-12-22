@@ -77,12 +77,15 @@ def check_draft_switch(actual, first, second):
             # then localize a failure without a second full history copy.
             if row.tobytes() == expected.tobytes():
                 continue
-            for field in ('logits', 'ids', 'weights', 'routed'):
-                got = row['block'][field].view('<u4')
-                ref = expected['block'][field].view('<u4')
-                if (got != ref).any():
-                    col = int((got != ref).argmax())
-                    raise AssertionError(('draft route', phase, i, field, col,
+            for field in (*reference.dtype['block'].names, 'output'):
+                actual_fields = row if field == 'output' else row['block']
+                expected_fields = expected if field == 'output' else expected['block']
+                got = actual_fields[field].view('<u4')
+                ref = expected_fields[field].view('<u4')
+                mismatch = got != ref
+                if mismatch.any():
+                    col = int(mismatch.argmax())
+                    raise AssertionError(('draft replay', phase, i, field, col,
                                           hex(int(got[col])), hex(int(ref[col]))))
             raise AssertionError(('draft replay', phase, i))
         start += len(reference)
@@ -91,8 +94,9 @@ def check_draft_switch(actual, first, second):
 def switch_test():
     # Keep the ten ordered IDs and the real request lengths. Abbreviate
     # floating-point columns so the CPU fixture needs no model weights.
-    block = np.dtype([('logits', '<f4', 2), ('ids', '<i4', 10),
-                      ('weights', '<f4', 10), ('routed', '<f4', 2)])
+    block = np.dtype([('attention', '<f4', 2), ('logits', '<f4', 2), ('ids', '<i4', 10),
+                      ('weights', '<f4', 10), ('routed', '<f4', 2),
+                      ('shared', '<f4', 2), ('hidden', '<f4', 2)])
     first = np.zeros(390, dtype=[('block', block), ('output', '<f4', 2)])
     first['block']['ids'] = np.arange(10) + np.arange(390)[:, None]
     second = first[:23].copy()
@@ -112,7 +116,7 @@ def switch_test():
         faults += 1
     for phase, start, count in (('initial', 0, 390), ('reset', 390, 390),
                                 ('new', 780, 23), ('new-reset', 803, 23)):
-        for field in ('logits', 'ids', 'weights', 'routed', 'output'):
+        for field in (*block.names, 'output'):
             data = rows[field] if field == 'output' else rows['block'][field]
             row = 14 if field == 'ids' else count - 1
             bits = data[start + row].view('<u4')
@@ -125,9 +129,9 @@ def switch_test():
                 check_draft_switch(rows, first, second)
             except AssertionError as error:
                 detail = error.args[0]
-                assert detail[1:3] == (phase, row)
-                if field != 'output':
-                    assert detail[3:5] == (field, 0 if field == 'ids' else len(bits) - 1)
+                col = 0 if field == 'ids' else len(bits) - 1
+                assert detail == ('draft replay', phase, row, field, col,
+                                  hex(int(bits[col])), hex(int(saved[col])))
             else:
                 raise AssertionError(('missed draft fault', phase, field))
             bits[:] = saved
