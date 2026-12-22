@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:38:31+00:00",
-    "checked_revision": 1763,
+    "checked_at": "2026-12-22T05:47:07+00:00",
+    "checked_revision": 1773,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2871,6 +2871,26 @@
       "summary": "f796124 對照重建的位元與數值首差、兩種尺度與外部排名。fe632cb 按先後手拆分 40 筆合成量測，82 個錯例拒絕。未以合成結果切換歸約，待同版實機、實際歷史及長文驗證。",
       "title": "頁池跨世代完成確認和有序索引對照",
       "updated_revision": 1762
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 1764,
+      "id": "EVD-217",
+      "method": "T-48 #3343，85e7b7b，RTX PRO 5000，Nano 95B 8b1fcd46，KESTREL_FP8_KV=1，512 個輸出位置，分別跑兩輪 JSON、緩衝 SSE。工具樣例報告 SHA-256 6bb9c78378c967beb75243af111b08c7425378fafc8d10e294b2090a773ee328，實際生成報告 9f292fac0827ba36214641a7fb7d2a903c4b9c5e576658a518d63cdfbe9b550e。",
+      "status": "unknown",
+      "summary": "原 EVD-214 官方對照已補，單輪 17、宣告 76、反序回填 108 個 ID。主機各版模擬 23 正例及 23 反例。實機兩個 read ID 不同，a、b 參數正確，固定結果反序回填後回答包含 first，JSON 與 SSE 重組相同。仍缺圖文、即時 HTTP 與完整負載。",
+      "title": "固定版雙工具真實生成、反序結果回填與追問",
+      "updated_revision": 1767
+    },
+    {
+      "artifact": "tests/kv_attention.cu",
+      "created_revision": 1769,
+      "id": "EVD-218",
+      "method": "T-48 #3343，b32c0a3 建置及測試 0/0，實機報告 SHA-256 b1d3ba481389311e178bde188046e59a5b14fbeb8511e199c123b2bdacf05ffe。0233b94 將四頭頁內鍵打分、單 block 排序及選列注意力串入 sm120-kv-attention，交接 #3352。",
+      "status": "unknown",
+      "summary": "FP8 短文首選 ID 相同 15/15，數值尚有差異。候選主機排序重播 21/21、8 執行緒 12/12，鍵讀取 warp 與計分整合測例僅主機模擬。待 NVCC、裝置及真實長文投影、品質與峰值驗證，保留原短文上限。",
+      "title": "短文 FP8 實際生成及跨 2048 裝置選列候選",
+      "updated_revision": 1772
     }
   ],
   "findings": [],
@@ -20398,6 +20418,106 @@
       "operation": "activity.update",
       "revision": 1763,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T05:47:01+00:00",
+      "changed_ids": [
+        "EVD-217"
+      ],
+      "operation": "evidence.add",
+      "revision": 1764,
+      "summary": "新增 EVD-217 固定版雙工具真實生成、反序結果回填與追問"
+    },
+    {
+      "at": "2026-12-22T05:47:01+00:00",
+      "changed_ids": [
+        "EVD-217",
+        "LINK-625",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1765,
+      "summary": "新增 produced_by：TASK-028 → EVD-217"
+    },
+    {
+      "at": "2026-12-22T05:47:02+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-217",
+        "LINK-626"
+      ],
+      "operation": "link.add",
+      "revision": 1766,
+      "summary": "新增 validates：AC-036 → EVD-217"
+    },
+    {
+      "at": "2026-12-22T05:47:03+00:00",
+      "changed_ids": [
+        "EVD-217"
+      ],
+      "operation": "evidence.status",
+      "revision": 1767,
+      "summary": "EVD-217：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:47:03+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1768,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T05:47:04+00:00",
+      "changed_ids": [
+        "EVD-218"
+      ],
+      "operation": "evidence.add",
+      "revision": 1769,
+      "summary": "新增 EVD-218 短文 FP8 實際生成及跨 2048 裝置選列候選"
+    },
+    {
+      "at": "2026-12-22T05:47:04+00:00",
+      "changed_ids": [
+        "EVD-218",
+        "LINK-627",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1770,
+      "summary": "新增 produced_by：TASK-027 → EVD-218"
+    },
+    {
+      "at": "2026-12-22T05:47:05+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-218",
+        "LINK-628"
+      ],
+      "operation": "link.add",
+      "revision": 1771,
+      "summary": "新增 validates：AC-035 → EVD-218"
+    },
+    {
+      "at": "2026-12-22T05:47:06+00:00",
+      "changed_ids": [
+        "EVD-218"
+      ],
+      "operation": "evidence.status",
+      "revision": 1772,
+      "summary": "EVD-218：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:47:06+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1773,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -26016,6 +26136,42 @@
       "to": "EVD-216",
       "type": "validates",
       "updated_revision": 1761
+    },
+    {
+      "created_revision": 1765,
+      "from": "TASK-028",
+      "id": "LINK-625",
+      "label": "",
+      "to": "EVD-217",
+      "type": "produced_by",
+      "updated_revision": 1765
+    },
+    {
+      "created_revision": 1766,
+      "from": "AC-036",
+      "id": "LINK-626",
+      "label": "",
+      "to": "EVD-217",
+      "type": "validates",
+      "updated_revision": 1766
+    },
+    {
+      "created_revision": 1770,
+      "from": "TASK-027",
+      "id": "LINK-627",
+      "label": "",
+      "to": "EVD-218",
+      "type": "produced_by",
+      "updated_revision": 1770
+    },
+    {
+      "created_revision": 1771,
+      "from": "AC-035",
+      "id": "LINK-628",
+      "label": "",
+      "to": "EVD-218",
+      "type": "validates",
+      "updated_revision": 1771
     }
   ],
   "phase": "implementation_validation",
@@ -26320,7 +26476,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1763,
+  "revision": 1773,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -26344,9 +26500,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "T-48 正在執行 b32c0a3。已加入逐層排空與首個尺度差異對照，待實際擷取、選列與完整生成。",
-        "updated_at": "2026-12-22T05:38:30+00:00",
-        "updated_revision": 1763
+        "summary": "T-48 短文收據已核，0233b94 裝置驗證已交接，待確認 DSA 尺度與裝置實測再接生成端。",
+        "updated_at": "2026-12-22T05:47:06+00:00",
+        "updated_revision": 1773
       },
       {
         "actor": "T-47",
@@ -26356,9 +26512,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "單輪與傳輸故障回歸通過，固定版工具模板、實際生成與串流仍需核對。",
-        "updated_at": "2026-12-22T05:28:47+00:00",
-        "updated_revision": 1753
+        "summary": "已驗固定工具對照及 85e7b7b 真實模型調用、反序回填與緩衝 SSE。接續即時 HTTP、圖文與工具覆蓋。",
+        "updated_at": "2026-12-22T05:47:03+00:00",
+        "updated_revision": 1768
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -27007,6 +27163,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:38:30+00:00",
+  "updated_at": "2026-12-22T05:47:06+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
