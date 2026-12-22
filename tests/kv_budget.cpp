@@ -1,4 +1,5 @@
 #include "kv_budget.hpp"
+#include "kv_scratch.hpp"
 #include "dsa_select.hpp"
 #include <cstdint>
 #include <iostream>
@@ -66,12 +67,13 @@ int main() {
         weights, prefix.required<double>(32, 8, 1), 28, 120, reserve);
     check(resident.workspace == nonkv + 32'768, "single projection row per layer");
 
-    // Mirror bench/kv_attention.cuh on the host. SelectedKvScratch embeds
+    // Measure the same layout compiled into the device path. SelectedKvScratch embeds
     // ShortKvScratch and adds mapped rows and a validity flag. The ranked
     // input IDs and the publication flag are separate device allocations.
-    constexpr auto attention = 4096 * sizeof(float) + 16 * sizeof(int);
+    constexpr auto attention = sizeof(device::ShortKvScratch);
     constexpr auto ids = kDsaTopK * sizeof(std::uint32_t);
-    constexpr auto selected = attention + ids + sizeof(int);
+    constexpr auto selected = sizeof(device::SelectedKvScratch);
+    static_assert(sizeof(device::SelectedKvScratch::rows) == ids);
     constexpr auto peak_scratch = ids + selected + sizeof(int);
     check(paged_budget(resident, 9, attention + sizeof(int)).workspace == 69'781'348,
           "short resident FP8 control");
