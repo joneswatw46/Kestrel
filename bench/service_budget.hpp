@@ -12,6 +12,15 @@ struct ServiceBudget {
     uint64_t pages, tables, delta, per_slot;
 };
 
+inline void check_physical_kv_pages(uint64_t pages) {
+    // map_selected stores uint32 rows, but PagedVector::pair takes an int.
+    // The last physical row of the shared pool must fit both representations.
+    constexpr auto max_row = std::min<uint64_t>(std::numeric_limits<uint32_t>::max(),
+                                                std::numeric_limits<int>::max());
+    if (pages > (max_row + 1) / kestrel::kPageTokens)
+        throw std::out_of_range("physical KV row index");
+}
+
 inline ServiceBudget project_service_budget(std::string_view pattern, uint64_t weights,
                                     size_t context, uint64_t slots, uint64_t extra,
                                     uint64_t reserve) {
@@ -37,6 +46,7 @@ inline ServiceBudget project_service_budget(std::string_view pattern, uint64_t w
     const auto all = [&](uint64_t bytes) { return device_byte_product({slots, bytes}); };
     const DeviceBudget total{weights, 0, sum_device_bytes({extra, all(one)}), reserve};
     (void)total.required();
+    check_physical_kv_pages(all(footprint.count));
     return {total, all(footprint.data), all(footprint.table),
             all(32 * work.state_size * sizeof(double)), one};
 }

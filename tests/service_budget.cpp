@@ -73,6 +73,21 @@ int main() {
     }
     check(project(16, 2).pages == 2 * 83456);
     check(project(17, 2).pages == 4 * 83456);
+    // Each slot rounds up independently, including the partial second page.
+    // Match the shared-pool ceiling used for mixed context lengths.
+    constexpr uint64_t pool_pages = (uint64_t{1} << 31) / 16;
+    for (auto length : {17u, 262144u, 524288u, 1048576u}) {
+        const auto slots = pool_pages / ((length + 15) / 16);
+        auto uniform = [&](uint64_t n) {
+            return bench::project_service_budget(pattern, weights, length, n, 0, reserve);
+        };
+        check(uniform(slots).pages == pool_pages * 83456);
+        rejects<std::out_of_range>([&]{ uniform(slots + 1); });
+        if (length <= 262144) {
+            check(project(length, slots).pages == pool_pages * 83456);
+            rejects<std::out_of_range>([&]{ project(length, slots + 1); });
+        }
+    }
     check(project(1024, 6).tables == 6 * 256 && project(1025, 6).tables == 6 * 512);
     check(project(2049, 1).per_slot - project(2048, 1).per_slot == 83456 + 256 + 2049 * 4);
     rejects<std::out_of_range>([&]{ project(0, 1); });
