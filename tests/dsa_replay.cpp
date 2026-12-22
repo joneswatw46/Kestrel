@@ -140,6 +140,71 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
         }
     }
 }
+
+// Reuse the last page of a 2,049-token prompt plus its reserved decode
+// row. The old scores beat every new score until each rewrite completes.
+void replay_reset_boundary() {
+    using namespace kestrel;
+    constexpr auto prompt = kDsaTopK + 1, capacity = prompt + 1;
+    KvSlot slot(capacity);
+    auto key = slot.reset({1, 0, 1, 1});
+    std::vector<float> scores(capacity);
+    std::vector<std::uint8_t> page(kPageBytes);
+    bool old = true, interrupt = false;
+    auto finish = [](PrefillChunk c, std::uint64_t delta) { return delta + c.count; };
+    auto write = [&](std::size_t layer, std::size_t token, Placement p) {
+        if (token >= kDsaTopK) {
+            const auto value = token * kLayers + layer + (old ? 0 : interrupt ? 2 : 1);
+            store_row(page, p.page, layer, token, capacity, marker(value));
+            if (interrupt && layer == kLayers / 2) return false;
+        }
+        if (layer == kLayers - 1)
+            scores[token] = old ? float(token + 1) : -float(token);
+        return true;
+    };
+    if (!slot.prefill(key, 0, prompt, 1, 7, finish, write) ||
+        !slot.append(key, prompt, 1, capacity, write) ||
+        slot.read(key).select(scores, prompt).front() != prompt)
+        throw std::runtime_error("old decode winner missing");
+    key = slot.reset(key.identity);
+    old = false;
+    interrupt = true;
+    if (slot.prefill(key, 0, prompt, 1, 11, finish, write))
+        throw std::runtime_error("interrupted reset published its final page");
+    std::vector<std::uint32_t> order(kDsaTopK);
+    std::iota(order.begin(), order.end(), 0u);
+    auto verify = [&](std::size_t count) {
+        const auto reader = slot.read(key);
+        if (reader.size() != count || reader.delta() != count ||
+            reader.table().size() != pageCount(count) || reader.select(scores, count - 1) != order)
+            throw std::runtime_error("old prefix score leaked across reset");
+        if (count < capacity) {
+            if (scores[count] != float(count + 1)) throw std::runtime_error("missing stale score");
+            try {
+                (void)reader.select(scores, count);
+                throw std::runtime_error("old score visible beyond committed length");
+            } catch (const std::out_of_range&) {}
+        }
+        // Both rewritten rows now fall outside the top 2,048. Inspect
+        // the backing data too so an unchanged ranking cannot hide them.
+        for (auto token = kDsaTopK; token < count; ++token) {
+            for (std::size_t layer = 0; layer < kLayers; ++layer) {
+                const auto row = load_row(page, reader.row(layer, token).page, layer, token, count);
+                const auto expected = marker(token * kLayers + layer + 1);
+                if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+                    throw std::runtime_error("stale reset page after boundary retry");
+            }
+        }
+    };
+    verify(kDsaTopK);
+    interrupt = false;
+    if (!slot.prefill(key, kDsaTopK, 1, 1, 1, finish, write))
+        throw std::runtime_error("reset prefill retry rejected");
+    verify(prompt);
+    if (!slot.append(key, prompt, 1, capacity, write))
+        throw std::runtime_error("reset decode rejected");
+    verify(capacity);
+}
 }
 
 int main() {
@@ -147,6 +212,7 @@ int main() {
     bool ok = true;
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
+    replay_reset_boundary();
     for (size_t len : {size_t{8192}, size_t{32768}, size_t{131072}, size_t{262144}}) {
         vector<float> scores(len, 0.f);
         const uint32_t mid = static_cast<uint32_t>(len / 2);
