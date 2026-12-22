@@ -282,6 +282,24 @@ def self_test():
                     stats[reduction]['median_payload_B_per_s'] != rate or
                     stats[reduction]['aggregate_payload_B_per_s'] != rate):
                 raise AssertionError(stats)
+    # Delay just the first launch of one AB and one BA by the same
+    # factor (4 / .125). They cancel only inside the same balanced block.
+    for partner in (1, 9):
+        opposite = tied.copy()
+        for start in (2, 2 + 2 * PAIRS):
+            for i in (start, start + 2 * partner):
+                opposite[i] = biased[i]
+        ratios, blocks = [1.] * PAIRS, [1.] * (PAIRS // 2)
+        ratios[0], ratios[partner] = 32., 1 / 32
+        if partner == 9:
+            blocks[0], blocks[-1] = math.sqrt(32), math.sqrt(1 / 32)
+        for path, stats in report('\n'.join(opposite + [PASS])).items():
+            if (stats['paired_speedup_shared_tree_ms_over_warp_ms'] != ratios or
+                    stats[diagnostic]['by_block'] != blocks or
+                    stats[key] != 1 or stats['paired_speedup_median_absolute_deviation'] != 0 or
+                    stats[by_order] != equal[path][by_order] or
+                    any(stats[name]['total_event_ms'] != 4 + 9 * .125 for name in REDUCTIONS)):
+                raise AssertionError(stats)
     # A tie on only one path must leave every statistic on the other
     # path intact, even when the outlier reverses total throughput.
     split = len(REDUCTIONS) + 2 * PAIRS
