@@ -1218,6 +1218,9 @@ void recursive_paths(std::string_view mode, bool reject_first_miss) {
         model.batch = [&](auto tokens, auto emit) {
             for (int token : tokens) emit(model.consume(token));
         };
+        // Enable phase counters on complete answers. The host clock is
+        // synthetic, so the wall-clock phase durations aren't comparable.
+        if (!early_eos && std::getenv("KESTREL_ROUND_TIMING")) model.synchronize = [] {};
         auto source = [&](std::size_t n) {
             ++requests_made;
             if (adaptive) write_ns = costs.at(proposal++);
@@ -1292,7 +1295,7 @@ void recursive_paths(std::string_view mode, bool reject_first_miss) {
             // already published prefix has no terminal newline.
             std::cerr << "cancelled=" << stop << ' ';
         }
-        if (adaptive) {
+        if (early_eos || (adaptive && model.synchronize)) {
             check(cpu.count <= cpu.received.size(), "extra CPU observations");
             std::cerr << "observed=";
             for (std::size_t i = 0; i < cpu.count; ++i) {

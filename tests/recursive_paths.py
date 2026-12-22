@@ -326,9 +326,34 @@ def trace_faults(layouts):
 
 def recursive_run(exe, mode, inputs, reject_first):
     args = [exe, mode] + (['--reject-first'] if reject_first else [])
+    env = dict(os.environ, KESTREL_CPU_TRACE='1')
+    if mode in ('--recursive-paths', '--recursive-cpu'):
+        env['KESTREL_ROUND_TIMING'] = '1'
     return subprocess.run(args, input='\n'.join(inputs) + '\n',
-                          capture_output=True, text=True, check=True,
-                          env=dict(os.environ, KESTREL_CPU_TRACE='1'))
+                          capture_output=True, text=True, check=True, env=env)
+
+
+def check_phases(row, rounds, reject_first):
+    """Count work for the 12-ID panel. There is no accepted EOS in these rows."""
+    counts = dict(plain=0, snapshot=0, stage=0, rollback=0, replay=0, correction=0, bonus=0)
+    assert row['keeps'] == ''.join(f'{r[3]},' for r in rounds)
+    for _, _, proposed, keep, committed, _ in rounds:
+        if not proposed:
+            counts['plain'] += 1
+            continue
+        counts['snapshot'] += 1
+        if keep < proposed:
+            counts['correction'] += 1
+            if reject_first and not keep:
+                continue
+            counts['rollback'] += 1
+            counts['replay'] += keep
+        elif committed > keep:
+            counts['bonus'] += 1
+        counts['stage'] += proposed
+    for phase, expected in counts.items():
+        value = row[phase + '_count']
+        assert value == str(expected), ('phase', phase, value, expected)
 
 
 def run_panel(exe, mode, cases, *, reject_first=False):
@@ -344,6 +369,7 @@ def run_panel(exe, mode, cases, *, reject_first=False):
         depths = list(map(int, row['depths'].removesuffix(',').split(',')))
         rounds = [tuple(map(int, r.split(':'))) for r in row['cpu_rounds'].removesuffix(',').split(',')]
         n, r = check_path(row, depths, rounds, reject_first=reject_first)
+        check_phases(row, rounds, reject_first)
         physical = []
         for key in list(histories(depths, reject_first=reject_first))[PROMPT:]:
             physical.append(f'{len(key)-1}:{key[-1]},')
