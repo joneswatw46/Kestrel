@@ -59,6 +59,10 @@ public:
             throw std::runtime_error("resident index mismatch slot=" + std::to_string(layer) +
                 " query=" + std::to_string(rows.size() - 1) + what + std::to_string(i));
         };
+        // The device rejects nonfinite inputs even on inactive heads.
+        // Checking just the final score misses dots skipped by ReLU.
+        for (std::size_t i = 0; i < query.size(); ++i)
+            if (!std::isfinite(query[i])) fail(" word=", i);
         for (std::size_t t = 0; t < rows.size(); ++t) {
             std::array<float, 128> key;
             kestrel::decode_fp8_kv(rows[t].codes, rows[t].scale, key);
