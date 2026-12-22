@@ -538,8 +538,8 @@
         "message": "最新 Evidence 為 unknown"
       }
     ],
-    "checked_at": "2026-12-22T11:13:48+00:00",
-    "checked_revision": 2110,
+    "checked_at": "2026-12-22T11:33:20+00:00",
+    "checked_revision": 2128,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3557,6 +3557,36 @@
       "summary": "保留 EVD-114 首敗。完整 390 列、新序列、EOS、中止及重置同版配對仍缺實機證據。",
       "title": "390 列單圖重置路由及縮短試算的逐詞分數",
       "updated_revision": 2109
+    },
+    {
+      "artifact": "tests/resident_fp8.py",
+      "created_revision": 2114,
+      "id": "EVD-281",
+      "method": "8f097d0 主機雙版抽取 ShortKv 模擬各 6960 分數與 3 類故障，--index-rank/--index-keys 模擬 20 次子程序，dfebce0 加驗收據邊界。indexer12 57 群，稀疏頁面 327680 列與 192 位元錯誤反例。KV 報表 40 筆、1799 拒絕。",
+      "status": "unknown",
+      "summary": "候選 #3555，#3556 請 Mira 接續。CUDA、實際 528/720 筆評分、獨立投影及長文實填待驗。",
+      "title": "八層常駐查詢與逐列分數及排名對照",
+      "updated_revision": 2117
+    },
+    {
+      "artifact": "tests/chat_http.cpp",
+      "created_revision": 2119,
+      "id": "EVD-282",
+      "method": "dfebce0 C/H 固定詞表雙版。Host 非法 12、IPv6 2、第二請求 4、第二工具名稱中斷 8，另驗 16 KiB、跨格式隔離及控制字。",
+      "status": "unknown",
+      "summary": "主機隔離測例已過，實際生成的 API 串流工具與長文仍待驗。",
+      "title": "HTTP 分段准入與工具名稱斷線的取消確認",
+      "updated_revision": 2122
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 2124,
+      "id": "EVD-283",
+      "method": "dfebce0 主機 6269 EOS、49 輸入及 295 切換反例，包含 390 列重試與新圖首差。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗，完整 390 列、新序列、EOS、中止、重置同版實測配對待驗。",
+      "title": "MTP 同列首差及原圖重置與切換順序",
+      "updated_revision": 2127
     }
   ],
   "findings": [],
@@ -24544,6 +24574,186 @@
       "operation": "activity.update",
       "revision": 2110,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T11:23:10+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2111,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T11:23:24+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2112,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T11:25:19+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2113,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T11:33:11+00:00",
+      "changed_ids": [
+        "EVD-281"
+      ],
+      "operation": "evidence.add",
+      "revision": 2114,
+      "summary": "新增 EVD-281 八層常駐查詢與逐列分數及排名對照"
+    },
+    {
+      "at": "2026-12-22T11:33:11+00:00",
+      "changed_ids": [
+        "EVD-281",
+        "LINK-765",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2115,
+      "summary": "新增 produced_by：TASK-027 → EVD-281"
+    },
+    {
+      "at": "2026-12-22T11:33:12+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-281",
+        "LINK-766"
+      ],
+      "operation": "link.add",
+      "revision": 2116,
+      "summary": "新增 validates：AC-035 → EVD-281"
+    },
+    {
+      "at": "2026-12-22T11:33:12+00:00",
+      "changed_ids": [
+        "EVD-281"
+      ],
+      "operation": "evidence.status",
+      "revision": 2117,
+      "summary": "EVD-281：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T11:33:13+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2118,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T11:33:14+00:00",
+      "changed_ids": [
+        "EVD-282"
+      ],
+      "operation": "evidence.add",
+      "revision": 2119,
+      "summary": "新增 EVD-282 HTTP 分段准入與工具名稱斷線的取消確認"
+    },
+    {
+      "at": "2026-12-22T11:33:14+00:00",
+      "changed_ids": [
+        "EVD-282",
+        "LINK-767",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2120,
+      "summary": "新增 produced_by：TASK-028 → EVD-282"
+    },
+    {
+      "at": "2026-12-22T11:33:15+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-282",
+        "LINK-768"
+      ],
+      "operation": "link.add",
+      "revision": 2121,
+      "summary": "新增 validates：AC-036 → EVD-282"
+    },
+    {
+      "at": "2026-12-22T11:33:16+00:00",
+      "changed_ids": [
+        "EVD-282"
+      ],
+      "operation": "evidence.status",
+      "revision": 2122,
+      "summary": "EVD-282：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T11:33:16+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2123,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T11:33:17+00:00",
+      "changed_ids": [
+        "EVD-283"
+      ],
+      "operation": "evidence.add",
+      "revision": 2124,
+      "summary": "新增 EVD-283 MTP 同列首差及原圖重置與切換順序"
+    },
+    {
+      "at": "2026-12-22T11:33:18+00:00",
+      "changed_ids": [
+        "EVD-283",
+        "LINK-769",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2125,
+      "summary": "新增 produced_by：TASK-017 → EVD-283"
+    },
+    {
+      "at": "2026-12-22T11:33:18+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-283",
+        "LINK-770"
+      ],
+      "operation": "link.add",
+      "revision": 2126,
+      "summary": "新增 validates：AC-025 → EVD-283"
+    },
+    {
+      "at": "2026-12-22T11:33:19+00:00",
+      "changed_ids": [
+        "EVD-283"
+      ],
+      "operation": "evidence.status",
+      "revision": 2127,
+      "summary": "EVD-283：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T11:33:19+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2128,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -31422,6 +31632,60 @@
       "to": "EVD-280",
       "type": "validates",
       "updated_revision": 2108
+    },
+    {
+      "created_revision": 2115,
+      "from": "TASK-027",
+      "id": "LINK-765",
+      "label": "",
+      "to": "EVD-281",
+      "type": "produced_by",
+      "updated_revision": 2115
+    },
+    {
+      "created_revision": 2116,
+      "from": "AC-035",
+      "id": "LINK-766",
+      "label": "",
+      "to": "EVD-281",
+      "type": "validates",
+      "updated_revision": 2116
+    },
+    {
+      "created_revision": 2120,
+      "from": "TASK-028",
+      "id": "LINK-767",
+      "label": "",
+      "to": "EVD-282",
+      "type": "produced_by",
+      "updated_revision": 2120
+    },
+    {
+      "created_revision": 2121,
+      "from": "AC-036",
+      "id": "LINK-768",
+      "label": "",
+      "to": "EVD-282",
+      "type": "validates",
+      "updated_revision": 2121
+    },
+    {
+      "created_revision": 2125,
+      "from": "TASK-017",
+      "id": "LINK-769",
+      "label": "",
+      "to": "EVD-283",
+      "type": "produced_by",
+      "updated_revision": 2125
+    },
+    {
+      "created_revision": 2126,
+      "from": "AC-025",
+      "id": "LINK-770",
+      "label": "",
+      "to": "EVD-283",
+      "type": "validates",
+      "updated_revision": 2126
     }
   ],
   "phase": "implementation_validation",
@@ -31745,7 +32009,7 @@
       "updated_revision": 1963
     }
   ],
-  "revision": 2110,
+  "revision": 2128,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -31757,9 +32021,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "保留 EVD-114 首敗。完整 390 列、新序列、EOS、中止及重置同版配對仍缺實機證據。",
-        "updated_at": "2026-12-22T11:13:47+00:00",
-        "updated_revision": 2110
+        "summary": "保留 EVD-114 首敗，完整 390 列、新序列、EOS、中止、重置同版實測配對待驗。",
+        "updated_at": "2026-12-22T11:33:19+00:00",
+        "updated_revision": 2128
       },
       {
         "actor": "T-47",
@@ -31769,9 +32033,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "已交 #3553 並於 #3554 請 Mira 接續。裝置編譯、實際 15/18 列讀回、獨立投影比對及長文稀疏選列仍待驗。",
-        "updated_at": "2026-12-22T11:13:41+00:00",
-        "updated_revision": 2100
+        "summary": "候選 #3555，#3556 請 Mira 接續。CUDA、實際 528/720 筆評分、獨立投影及長文實填待驗。",
+        "updated_at": "2026-12-22T11:33:13+00:00",
+        "updated_revision": 2118
       },
       {
         "actor": "T-47",
@@ -31781,9 +32045,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "固定詞表與模擬程序已驗。實際生成的工具往返、圖文和長文仍待 T-48。",
-        "updated_at": "2026-12-22T11:13:44+00:00",
-        "updated_revision": 2105
+        "summary": "主機隔離測例已過，實際生成的 API 串流工具與長文仍待驗。",
+        "updated_at": "2026-12-22T11:33:16+00:00",
+        "updated_revision": 2123
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -32467,6 +32731,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T11:13:47+00:00",
+  "updated_at": "2026-12-22T11:33:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
