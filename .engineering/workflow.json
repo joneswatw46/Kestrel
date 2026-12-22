@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T17:28:18+00:00",
-    "checked_revision": 2489,
+    "checked_at": "2026-12-22T17:48:46+00:00",
+    "checked_revision": 2504,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4160,6 +4160,36 @@
       "summary": "#3758 有 choices 的 CLI 拒絕缺漏、重複和順序錯誤的終止，待同版實機文字、圖文、工具及中止重試。",
       "title": "緩衝 CLI 的唯一選項終止與工具重試",
       "updated_revision": 2488
+    },
+    {
+      "artifact": "tests/commit_stream.py",
+      "created_revision": 2490,
+      "id": "EVD-331",
+      "method": "a024434 → fb469df。舊版 off 漏寫可誤讀 answer。四策略分路徑，漏寫拒絕 8/8、正常 2/2，獨立核開關兩組共八路徑與共用記憶體 reference，CPU 補錨保留。 交接 8bbdaf9b8e32beec6903edb8920291b34905dd9a，另加離線測例後 1f97480bd24fdb1d668cf4372b9baad7dd5d25ae。兩版 Mac Release、ASan/UBSan 各 49/49，T47-0140-7jn96jam。",
+      "status": "unknown",
+      "summary": "#3760 待同版實測，保留 EVD-114 首敗、390 列完整前綴、新序列、EOS、中止重置及 18 筆配對。",
+      "title": "同摘要雙答追蹤的策略隔離",
+      "updated_revision": 2493
+    },
+    {
+      "artifact": "tests/resident_eviction.py",
+      "created_revision": 2495,
+      "id": "EVD-332",
+      "method": "13e1f0f → b5d15f8。舊版重複參數可遮蔽第三行錯答。四種參數獨驗 8/8 拒絕，單筆稽核回歸 12/12。22ab92e → 1f97480 在 tests/resident_fp8.py 核對首列 Top-1 與末列第三份 embedding 最後一欄同時出錯，首差遺失三種變體全拒。 交接 8bbdaf9b8e32beec6903edb8920291b34905dd9a，另加離線測例後 1f97480bd24fdb1d668cf4372b9baad7dd5d25ae。兩版 Mac Release、ASan/UBSan 各 49/49，T47-0140-7jn96jam。",
+      "status": "unknown",
+      "summary": "#3760 長文單筆稽核不可後值覆蓋首敗，待實機逐層、首淘汰、重置及各級取回。首差測例僅離線。",
+      "title": "長文單筆重複證據與回填錯誤順序",
+      "updated_revision": 2498
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2500,
+      "id": "EVD-333",
+      "method": "18cee41 → 948dcd5，512db3c → 8bbdaf9。CLI 誤交付 18/18 已拒，獨驗 LF/CRLF 162 組。tests/test_chat_resident.py 工具事件核整數索引，90 組及獨立 42 組通過。HTTP 傳輸未變。 交接 8bbdaf9b8e32beec6903edb8920291b34905dd9a，另加離線測例後 1f97480bd24fdb1d668cf4372b9baad7dd5d25ae。兩版 Mac Release、ASan/UBSan 各 49/49，T47-0140-7jn96jam。",
+      "status": "unknown",
+      "summary": "#3760 待同版原生詞表、圖文、工具回填、串流、斷線後重試及取消實測。",
+      "title": "單回答工具串流索引和斷線後重播",
+      "updated_revision": 2503
     }
   ],
   "findings": [],
@@ -28962,6 +28992,156 @@
       "operation": "activity.update",
       "revision": 2489,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T17:48:35+00:00",
+      "changed_ids": [
+        "EVD-331"
+      ],
+      "operation": "evidence.add",
+      "revision": 2490,
+      "summary": "新增 EVD-331 同摘要雙答追蹤的策略隔離"
+    },
+    {
+      "at": "2026-12-22T17:48:36+00:00",
+      "changed_ids": [
+        "EVD-331",
+        "LINK-931",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2491,
+      "summary": "新增 produced_by：TASK-017 → EVD-331"
+    },
+    {
+      "at": "2026-12-22T17:48:37+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-331",
+        "LINK-932"
+      ],
+      "operation": "link.add",
+      "revision": 2492,
+      "summary": "新增 validates：AC-025 → EVD-331"
+    },
+    {
+      "at": "2026-12-22T17:48:37+00:00",
+      "changed_ids": [
+        "EVD-331"
+      ],
+      "operation": "evidence.status",
+      "revision": 2493,
+      "summary": "EVD-331：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T17:48:38+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2494,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T17:48:39+00:00",
+      "changed_ids": [
+        "EVD-332"
+      ],
+      "operation": "evidence.add",
+      "revision": 2495,
+      "summary": "新增 EVD-332 長文單筆重複證據與回填錯誤順序"
+    },
+    {
+      "at": "2026-12-22T17:48:40+00:00",
+      "changed_ids": [
+        "EVD-332",
+        "LINK-933",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2496,
+      "summary": "新增 produced_by：TASK-027 → EVD-332"
+    },
+    {
+      "at": "2026-12-22T17:48:40+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-332",
+        "LINK-934"
+      ],
+      "operation": "link.add",
+      "revision": 2497,
+      "summary": "新增 validates：AC-035 → EVD-332"
+    },
+    {
+      "at": "2026-12-22T17:48:41+00:00",
+      "changed_ids": [
+        "EVD-332"
+      ],
+      "operation": "evidence.status",
+      "revision": 2498,
+      "summary": "EVD-332：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T17:48:42+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2499,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T17:48:42+00:00",
+      "changed_ids": [
+        "EVD-333"
+      ],
+      "operation": "evidence.add",
+      "revision": 2500,
+      "summary": "新增 EVD-333 單回答工具串流索引和斷線後重播"
+    },
+    {
+      "at": "2026-12-22T17:48:43+00:00",
+      "changed_ids": [
+        "EVD-333",
+        "LINK-935",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2501,
+      "summary": "新增 produced_by：TASK-028 → EVD-333"
+    },
+    {
+      "at": "2026-12-22T17:48:44+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-333",
+        "LINK-936"
+      ],
+      "operation": "link.add",
+      "revision": 2502,
+      "summary": "新增 validates：AC-036 → EVD-333"
+    },
+    {
+      "at": "2026-12-22T17:48:45+00:00",
+      "changed_ids": [
+        "EVD-333"
+      ],
+      "operation": "evidence.status",
+      "revision": 2503,
+      "summary": "EVD-333：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T17:48:45+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2504,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -37334,6 +37514,60 @@
       "to": "EVD-330",
       "type": "validates",
       "updated_revision": 2487
+    },
+    {
+      "created_revision": 2491,
+      "from": "TASK-017",
+      "id": "LINK-931",
+      "label": "",
+      "to": "EVD-331",
+      "type": "produced_by",
+      "updated_revision": 2491
+    },
+    {
+      "created_revision": 2492,
+      "from": "AC-025",
+      "id": "LINK-932",
+      "label": "",
+      "to": "EVD-331",
+      "type": "validates",
+      "updated_revision": 2492
+    },
+    {
+      "created_revision": 2496,
+      "from": "TASK-027",
+      "id": "LINK-933",
+      "label": "",
+      "to": "EVD-332",
+      "type": "produced_by",
+      "updated_revision": 2496
+    },
+    {
+      "created_revision": 2497,
+      "from": "AC-035",
+      "id": "LINK-934",
+      "label": "",
+      "to": "EVD-332",
+      "type": "validates",
+      "updated_revision": 2497
+    },
+    {
+      "created_revision": 2501,
+      "from": "TASK-028",
+      "id": "LINK-935",
+      "label": "",
+      "to": "EVD-333",
+      "type": "produced_by",
+      "updated_revision": 2501
+    },
+    {
+      "created_revision": 2502,
+      "from": "AC-036",
+      "id": "LINK-936",
+      "label": "",
+      "to": "EVD-333",
+      "type": "validates",
+      "updated_revision": 2502
     }
   ],
   "phase": "implementation_validation",
@@ -37705,7 +37939,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2489,
+  "revision": 2504,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -37717,9 +37951,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "#3758 單筆發布區間驗證已交。保留 EVD-114 首敗，待同版完整前綴與 390 列、新序列、EOS、中止重置、18 筆配對。",
-        "updated_at": "2026-12-22T17:28:10+00:00",
-        "updated_revision": 2479
+        "summary": "#3760 待同版實測，保留 EVD-114 首敗、390 列完整前綴、新序列、EOS、中止重置及 18 筆配對。",
+        "updated_at": "2026-12-22T17:48:38+00:00",
+        "updated_revision": 2494
       },
       {
         "actor": "T-47",
@@ -37729,9 +37963,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "#3758 待同版實機核真正詞元、三份 embedding、逐層首差、首淘汰、重置及逐級長文取回。",
-        "updated_at": "2026-12-22T17:28:13+00:00",
-        "updated_revision": 2484
+        "summary": "#3760 長文單筆稽核不可後值覆蓋首敗，待實機逐層、首淘汰、重置及各級取回。首差測例僅離線。",
+        "updated_at": "2026-12-22T17:48:42+00:00",
+        "updated_revision": 2499
       },
       {
         "actor": "T-47",
@@ -37741,9 +37975,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "#3758 有 choices 的 CLI 拒絕缺漏、重複和順序錯誤的終止，待同版實機文字、圖文、工具及中止重試。",
-        "updated_at": "2026-12-22T17:28:17+00:00",
-        "updated_revision": 2489
+        "summary": "#3760 待同版原生詞表、圖文、工具回填、串流、斷線後重試及取消實測。",
+        "updated_at": "2026-12-22T17:48:45+00:00",
+        "updated_revision": 2504
       },
       {
         "actor": "T-47",
@@ -38500,6 +38734,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T17:28:17+00:00",
+  "updated_at": "2026-12-22T17:48:45+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
