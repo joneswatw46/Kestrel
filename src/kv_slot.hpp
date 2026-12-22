@@ -4,9 +4,11 @@
 #include "kv_prefill.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace kestrel {
@@ -81,6 +83,30 @@ public:
         return Reader(*this);
     }
 
+    // One outstanding stream per slot. submit borrows the Reader for the
+    // call only. Its table and Delta remain pinned until drain_read succeeds.
+    // Keep the stream and backing pool alive even if submit partially fails.
+    template<class Submit>
+    void submit_read(Key key, Submit&& submit, std::function<bool()> complete) {
+        check(key);
+        require_idle();
+        if (!complete) throw std::invalid_argument("missing KV completion check");
+        const Reader reader(*this);
+        complete_ = std::move(complete);
+        submit(reader);
+    }
+
+    // A failed poll or exception leaves the original completion check in
+    // place. Hold a reader during the callback to reject recursive drains.
+    [[nodiscard]] bool drain_read(Key key) {
+        check(key);
+        if (readers_ || !complete_) throw std::logic_error("no drainable KV read");
+        const Reader reader(*this);
+        if (!complete_()) return false;
+        complete_ = {};
+        return true;
+    }
+
     // write must finish each row (K, V, DSA and scales) before returning.
     // Stage Delta separately. On cancellation or exception no reader sees
     // the tail, and every row in the next append is written again.
@@ -137,7 +163,7 @@ private:
         if (writing_) throw std::logic_error("KV append in progress");
     }
     void require_idle() const {
-        if (writing_ || readers_) throw std::logic_error("KV slot busy");
+        if (writing_ || readers_ || complete_) throw std::logic_error("KV slot busy");
     }
 
     std::size_t capacity_, size_ = 0, readers_ = 0;
@@ -145,6 +171,7 @@ private:
     Key key_{};
     std::uint64_t delta_ = 0;
     bool writing_ = false;
+    std::function<bool()> complete_;
 };
 
 } // namespace kestrel

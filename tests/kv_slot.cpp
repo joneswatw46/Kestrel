@@ -20,6 +20,60 @@ void reject(F f) {
     throw std::runtime_error("unexpected KV slot acceptance");
 }
 
+void check_stream_read() {
+    constexpr KvIdentity model{7, 4, 1, 1};
+    KvSlot slot(33);
+    auto stale = slot.reset(model);
+    auto key = slot.reset(model);
+    auto write = [](auto, auto, auto) { return true; };
+    check(slot.append(key, 0, 17, 42, write));
+    std::span<const std::uint32_t> table;
+    auto submit = [&](const KvSlot::Reader& reader) {
+        check(reader.size() == 17 && reader.delta() == 42);
+        table = reader.table();
+        reject<std::logic_error>([&] { (void)slot.drain_read(key); });
+    };
+    reject<std::invalid_argument>([&] { slot.submit_read(key, submit, {}); });
+    check(table.empty());
+    struct StreamFailure {};
+    unsigned polls = 0;
+    slot.submit_read(key, submit, [&] {
+        reject<std::logic_error>([&] { (void)slot.drain_read(key); });
+        reject<std::logic_error>([&] { slot.reset(model); });
+        check(table.size() == 2 && table[0] == 0 && table[1] == 1);
+        if (++polls == 2) throw StreamFailure{};
+        return polls == 3;
+    });
+    auto busy = [&] {
+        reject<std::logic_error>([&] { slot.reset(model); });
+        reject<std::logic_error>([&] { slot.append(key, 17, 1, 43, write); });
+        reject<std::logic_error>([&] { slot.submit_read(key, submit, [] { return true; }); });
+        check(slot.read(key).size() == 17 && slot.read(key).delta() == 42);
+    };
+    reject<std::invalid_argument>([&] { (void)slot.drain_read(stale); });
+    check(!slot.drain_read(key));
+    busy();
+    reject<StreamFailure>([&] { (void)slot.drain_read(key); });
+    busy();
+    check(slot.drain_read(key) && polls == 3);
+    reject<std::logic_error>([&] { (void)slot.drain_read(key); });
+
+    // The first launch may still use the page table when the second fails.
+    reject<StreamFailure>([&] {
+        slot.submit_read(key, [&](const auto& reader) {
+            submit(reader);
+            throw StreamFailure{};
+        }, [] { return true; });
+    });
+    busy();
+    check(slot.drain_read(key));
+    auto next = slot.reset(model);
+    reject<std::invalid_argument>([&] { (void)slot.drain_read(key); });
+    check(slot.read(next).table().empty() && slot.read(next).delta() == 0);
+    check(slot.append(next, 0, 1, 1, write));
+    check(slot.read(next).size() == 1 && slot.read(next).delta() == 1);
+}
+
 void check_prefill() {
     KvSlot slot(2061);
     constexpr KvIdentity model{7, 4, 1, 1};
@@ -96,6 +150,7 @@ void check_prefill() {
 }
 
 int main() {
+    check_stream_read();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();
