@@ -9,6 +9,7 @@
 #include "tp1.hpp"
 #include "round.cuh"
 #include "image_prompt.hpp"
+#include "indexer_key.hpp"
 #include "kv_attention.cuh"
 #include "kv_capacity.hpp"
 #include "kv_page.cuh"
@@ -88,11 +89,12 @@ __global__ void scaled_project(Weight w, const float* scale, const T* x, int col
 
 // One --logits sequence contains at most 2048 rows (24 MiB in FP32).
 // Publish a complete history without replacing an existing capture.
+template<size_t Columns>
 struct Indexer12Trace {
     std::vector<float> values;
 
     void append(size_t position, const std::vector<float>& row) {
-        if (row.size() != width || position >= top_k || position * width != values.size())
+        if (row.size() != Columns || position >= top_k || position * Columns != values.size())
             throw std::runtime_error("invalid indexer trace position");
         for (float value : row)
             if (!std::isfinite(value)) throw std::runtime_error("nonfinite indexer input");
@@ -100,7 +102,7 @@ struct Indexer12Trace {
     }
 
     void publish(const char* path, size_t rows) const {
-        if (!rows || rows > top_k || values.size() != rows * width)
+        if (!rows || rows > top_k || values.size() != rows * Columns)
             throw std::runtime_error("incomplete indexer trace");
         std::string tmp = std::string(path) + ".tmp.XXXXXX";
         int fd = ::mkstemp(tmp.data());
@@ -165,6 +167,44 @@ struct Weights {
                 });
         }
         return reinterpret_cast<Weight>(w->ptr);
+    }
+};
+
+// The independent reference consumes the captured FP32 reader. Round
+// only the diagnostic copy, before the ordinary in-place QKV quantizer.
+__global__ void indexer_reader(const double* x, double* copy) {
+    for (int i = threadIdx.x; i < width; i += 128) copy[i] = double(float(x[i]));
+}
+
+__global__ void indexer_key_norm(double* key_row, Weight gain, Weight bias) {
+    const int i = threadIdx.x;
+    const double value = key_row[i];
+    const double centered = value - sum(value) / 128.;
+    const double variance = sum(centered * centered) / 128.;
+    key_row[i] = centered * inv_norm(variance) * bf(gain, i) + bf(bias, i);
+}
+
+struct Indexer12Keys {
+    Weight wk, gain, bias;
+    Indexer12Trace<128> trace;
+
+    explicit Indexer12Keys(Weights& weights) {
+        const std::string prefix = "layers.12.attention.indexer.";
+        bench::indexer_key_bytes(weights.source.tensors(), prefix);
+        wk = weights.load(prefix + "wk.weight", {128, width});
+        gain = weights.load(prefix + "k_norm.weight", {128});
+        bias = weights.load(prefix + "k_norm.bias", {128});
+    }
+
+    void append(size_t position, const double* x, double* scratch) {
+        // Reuse Q before attention writes it. Synchronize via trace_values.
+        static_assert(width + 128 <= query_width);
+        auto* row = scratch + width;
+        indexer_reader<<<1, 128>>>(x, scratch);
+        project<double><<<128, 128>>>(wk, scratch, width, row);
+        indexer_key_norm<<<1, 128>>>(row, gain, bias);
+        check(cudaGetLastError());
+        trace.append(position, trace_values(row, 128));
     }
 };
 
@@ -491,7 +531,8 @@ struct Session {
     std::ostream* const trace_out;
     std::ofstream mixer_trace;
     std::ofstream conv_trace;
-    std::optional<Indexer12Trace> indexer_trace;
+    std::optional<Indexer12Trace<width>> indexer_trace;
+    std::optional<Indexer12Keys> indexer_keys;
     std::unique_ptr<Floats> conv_probe;
     const int delta_slots, max_rows;
     Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out,
@@ -614,8 +655,11 @@ struct Session {
         T* context = q + query_width;
         // Observe the attention reader before QKV quantizes x in place.
         // Only the host copy is narrowed to the --history FP32 format.
-        if (indexer_trace && w.source == 12)
+        if (indexer_trace && w.source == 12) {
             indexer_trace->append(position, trace_values(x, width));
+            if constexpr (std::is_same_v<T, double>)
+                if (indexer_keys) indexer_keys->append(position, x, q);
+        }
         if (w.qscale) {
             dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
             scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale.data(), x, width, q);
@@ -1380,6 +1424,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                  fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
     const char* indexer_path = std::getenv("KESTREL_INDEXER12_TRACE");
     if (indexer_path) s.indexer_trace.emplace();
+    const char* key_path = std::getenv("KESTREL_INDEXER12_KEYS");
+    if (key_path) s.indexer_keys.emplace(weights);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -1696,10 +1742,16 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     std::cout.flush();
     if (s.indexer_trace) s.indexer_trace->publish(indexer_path, tokens.size());
+    if (s.indexer_keys) s.indexer_keys->trace.publish(key_path, tokens.size());
 }
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+    if (const char* keys = std::getenv("KESTREL_INDEXER12_KEYS")) {
+        const char* reader = std::getenv("KESTREL_INDEXER12_TRACE");
+        if (!reader || !*keys || std::string_view(keys) == reader || ::access(keys, F_OK) == 0)
+            throw std::invalid_argument("indexer keys require a reader trace and a distinct new path");
+    }
     if (const char* path = std::getenv("KESTREL_INDEXER12_TRACE")) {
         if (!*path || mode != "--logits" || argc < 4)
             throw std::invalid_argument("KESTREL_INDEXER12_TRACE requires --logits and a new path");
