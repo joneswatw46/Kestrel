@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T22:24:52+00:00",
-    "checked_revision": 2796,
+    "checked_at": "2026-12-22T22:39:42+00:00",
+    "checked_revision": 2808,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4770,6 +4770,36 @@
       "summary": "仍待 SM120 同版取回、容量、首差與重置實測。",
       "title": "確認六筆取回命令拒絕替換缺筆並可反序重試",
       "updated_revision": 2796
+    },
+    {
+      "artifact": "tests/resident_fp8.py",
+      "created_revision": 2797,
+      "id": "EVD-392",
+      "method": "cfe11b0、831f741 → 8ab1ed1、e9cacba。6+9 逐步首差定位 14/92 → 92/92。同列截斷曾蓋過較早完整槽，原線修正後 504/504，獨驗 3,748 組及槽界 1,050 組。c63300e → eb0a6e5 的 tests/retrieval_tier.py 保留錯誤提示及槽位先於未知退出碼，獨驗 48 組。cf4a2a6 → 709596b，四級清單 CLI 24/24，正常及 -O 模式各攔下 176/176。 收據 T47-0630-5l9db55q。",
+      "status": "unknown",
+      "summary": "僅驗離線判讀，仍需同版 SM120 短文數值、首淘汰、長文實填取回和重置。",
+      "title": "在投影尾錯之前定位短文完整槽與長文擷取的首差",
+      "updated_revision": 2800
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2801,
+      "id": "EVD-393",
+      "method": "17802bb、482a120 → 36837fe、020f1d0。generate 獨驗 132 正、216 反，漏驗 112 → 32 → 0。固定詞表回放 50 項、圖文 2 項。保留隱藏用盡預算、合法工具截斷及獨立重播。e9cacba 雙版各 49/49。 收據 T47-0630-5l9db55q。",
+      "status": "unknown",
+      "summary": "尚缺相同 SM120 生成路徑的真實工具回填與串流重試。",
+      "title": "正式回覆須有助理資料並區分空的工具槽與有效截斷",
+      "updated_revision": 2804
+    },
+    {
+      "artifact": "tests/weight_benchmark.py",
+      "created_revision": 2805,
+      "id": "EVD-394",
+      "method": "9090370 → af459da。qwen38 首答誤將 CSV 內容當作路徑，9/9 錯誤。退原模型重產，9 組拒絕和反序回復共 18 次 CLI，獨驗末組 8/8 故障均攔下，分樹 Release 49/49。 收據 T47-0630-5l9db55q。",
+      "status": "unknown",
+      "summary": "歷史檔離線重播，仍缺同版 SM120 冷暖首答及配方對照。",
+      "title": "九筆載入量測以重複試驗取代缺項時須拒絕並可同路徑重試",
+      "updated_revision": 2808
     }
   ],
   "findings": [],
@@ -32644,6 +32674,126 @@
       "operation": "evidence.status",
       "revision": 2796,
       "summary": "EVD-391：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:39:32+00:00",
+      "changed_ids": [
+        "EVD-392"
+      ],
+      "operation": "evidence.add",
+      "revision": 2797,
+      "summary": "新增 EVD-392 在投影尾錯之前定位短文完整槽與長文擷取的首差"
+    },
+    {
+      "at": "2026-12-22T22:39:33+00:00",
+      "changed_ids": [
+        "EVD-392",
+        "LINK-1055",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2798,
+      "summary": "新增 produced_by：TASK-027 → EVD-392"
+    },
+    {
+      "at": "2026-12-22T22:39:34+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-392",
+        "LINK-1056"
+      ],
+      "operation": "link.add",
+      "revision": 2799,
+      "summary": "新增 validates：AC-035 → EVD-392"
+    },
+    {
+      "at": "2026-12-22T22:39:35+00:00",
+      "changed_ids": [
+        "EVD-392"
+      ],
+      "operation": "evidence.status",
+      "revision": 2800,
+      "summary": "EVD-392：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:39:36+00:00",
+      "changed_ids": [
+        "EVD-393"
+      ],
+      "operation": "evidence.add",
+      "revision": 2801,
+      "summary": "新增 EVD-393 正式回覆須有助理資料並區分空的工具槽與有效截斷"
+    },
+    {
+      "at": "2026-12-22T22:39:36+00:00",
+      "changed_ids": [
+        "EVD-393",
+        "LINK-1057",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2802,
+      "summary": "新增 produced_by：TASK-028 → EVD-393"
+    },
+    {
+      "at": "2026-12-22T22:39:37+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-393",
+        "LINK-1058"
+      ],
+      "operation": "link.add",
+      "revision": 2803,
+      "summary": "新增 validates：AC-036 → EVD-393"
+    },
+    {
+      "at": "2026-12-22T22:39:38+00:00",
+      "changed_ids": [
+        "EVD-393"
+      ],
+      "operation": "evidence.status",
+      "revision": 2804,
+      "summary": "EVD-393：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:39:39+00:00",
+      "changed_ids": [
+        "EVD-394"
+      ],
+      "operation": "evidence.add",
+      "revision": 2805,
+      "summary": "新增 EVD-394 九筆載入量測以重複試驗取代缺項時須拒絕並可同路徑重試"
+    },
+    {
+      "at": "2026-12-22T22:39:40+00:00",
+      "changed_ids": [
+        "EVD-394",
+        "LINK-1059",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2806,
+      "summary": "新增 produced_by：TASK-032 → EVD-394"
+    },
+    {
+      "at": "2026-12-22T22:39:41+00:00",
+      "changed_ids": [
+        "AC-041",
+        "EVD-394",
+        "LINK-1060"
+      ],
+      "operation": "link.add",
+      "revision": 2807,
+      "summary": "新增 validates：AC-041 → EVD-394"
+    },
+    {
+      "at": "2026-12-22T22:39:41+00:00",
+      "changed_ids": [
+        "EVD-394"
+      ],
+      "operation": "evidence.status",
+      "revision": 2808,
+      "summary": "EVD-394：not_run → unknown"
     }
   ],
   "links": [
@@ -42132,6 +42282,60 @@
       "to": "EVD-391",
       "type": "validates",
       "updated_revision": 2795
+    },
+    {
+      "created_revision": 2798,
+      "from": "TASK-027",
+      "id": "LINK-1055",
+      "label": "",
+      "to": "EVD-392",
+      "type": "produced_by",
+      "updated_revision": 2798
+    },
+    {
+      "created_revision": 2799,
+      "from": "AC-035",
+      "id": "LINK-1056",
+      "label": "",
+      "to": "EVD-392",
+      "type": "validates",
+      "updated_revision": 2799
+    },
+    {
+      "created_revision": 2802,
+      "from": "TASK-028",
+      "id": "LINK-1057",
+      "label": "",
+      "to": "EVD-393",
+      "type": "produced_by",
+      "updated_revision": 2802
+    },
+    {
+      "created_revision": 2803,
+      "from": "AC-036",
+      "id": "LINK-1058",
+      "label": "",
+      "to": "EVD-393",
+      "type": "validates",
+      "updated_revision": 2803
+    },
+    {
+      "created_revision": 2806,
+      "from": "TASK-032",
+      "id": "LINK-1059",
+      "label": "",
+      "to": "EVD-394",
+      "type": "produced_by",
+      "updated_revision": 2806
+    },
+    {
+      "created_revision": 2807,
+      "from": "AC-041",
+      "id": "LINK-1060",
+      "label": "",
+      "to": "EVD-394",
+      "type": "validates",
+      "updated_revision": 2807
     }
   ],
   "phase": "implementation_validation",
@@ -42503,7 +42707,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2796,
+  "revision": 2808,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -43298,6 +43502,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T22:24:51+00:00",
+  "updated_at": "2026-12-22T22:39:41+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
