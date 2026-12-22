@@ -266,13 +266,16 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
 
 
 def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
-                         feedback=len(IDS) - 1, ids=IDS, vocab=262144):
+                         feedback=len(IDS) - 1, ids=IDS, vocab=262144, embeddings=None):
     stride = words * 4
     rows = 2 * prompt + feedback
     with plain.open('rb') as a, indexed.open('rb') as b:
         check_index_sources(a, b, prompt, words, feedback)
         if len(ids) != feedback + 1 or not 0 < vocab <= words:
             raise ValueError('invalid index prediction geometry')
+        if embeddings is not None and (len(embeddings) != rows or words - vocab < 3 * 3072
+                                       or any(len(e) != 3072 * 4 for e in embeddings)):
+            raise ValueError('invalid index embedding geometry')
         for i in range(rows):
             left, right = a.read(stride), b.read(stride)
             compare_index_row(left, right, i, words)
@@ -280,6 +283,13 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 a.seek(-stride * (prompt + 1), os.SEEK_CUR)
                 check_reset_row(a.read(stride), left, f'index trace reset mismatch row {i}')
                 a.seek(stride * prompt, os.SEEK_CUR)
+            if embeddings is not None:
+                # Both traces may have embedded the same wrong token. The
+                # first three residual streams precede all mixer updates.
+                for stream in range(3):
+                    offset = stream * 3072 * 4
+                    check_reset_row(embeddings[i], left[offset:offset + 3072 * 4],
+                                    f'index embedding mismatch row={i} stream={stream}')
             expected = step_prediction(i, prompt, ids)
             if expected is not None:
                 # Both traces are bit-identical. The producer's max_element
@@ -379,9 +389,14 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                 err = result.stderr
                 if flag == '1':
                     err = report(err, (len(prompt), CAPACITY))
+                    from prefix import unpack
+                    from text_logits import output_weights
+                    table = output_weights(root)['tok_embeddings.weight']
+                    embeddings = [unpack(table[token]).astype('<f4').tobytes()
+                                  for token in (*prompt, *prompt, *IDS[:-1])]
                     # Record the first differing word before a changed output
                     # ID ends the probe and the temporary traces disappear.
-                    compare_index_traces(plain, indexed, len(prompt))
+                    compare_index_traces(plain, indexed, len(prompt), embeddings=embeddings)
                 check_run(result.stdout, err, STEP, True, selected=selected and flag == '1')
             if projections:
                 from resident_projections import verify_projections
@@ -892,6 +907,29 @@ def self_test():
             assert str(exc) == 'index trace mismatch row=4 word=2 plain=0x00000000 indexed=0x80000000'
         else:
             raise AssertionError('lost signed zero mismatch')
+
+        # Two-token prompt, replay, then feed back IDs 1 and 0.
+        vectors = [struct.pack('<f', n) * 3072 for n in (1, 2, 1, 2, 2, 1)]
+        records = [e * 3 + struct.pack('<ff', i == 4, i != 4) for i, e in enumerate(vectors)]
+        def shared(raw):
+            plain.write_bytes(raw)
+            indexed.write_bytes(raw)
+            compare_index_traces(plain, indexed, 2, words=3 * 3072 + 2, feedback=2,
+                                 ids=(1, 0, 1), vocab=2, embeddings=vectors)
+
+        shared(b''.join(records))
+        for pos in (0, 1, 4, 5):
+            for stream in range(3):
+                changed = bytearray(b''.join(records))
+                for i in ((pos, pos + 2) if pos < 2 else (pos,)):
+                    changed[i * len(records[0]) + (stream * 3072 + 3071) * 4] ^= 1
+                try:
+                    shared(changed)
+                except ValueError as exc:
+                    assert str(exc).startswith(
+                        f'index embedding mismatch row={pos} stream={stream} word=3071 ')
+                else:
+                    raise AssertionError('accepted shared embedding corruption')
 
     prompt = row(1, 2, 0) + row(2, 0, 3)
     history = prompt * 2
