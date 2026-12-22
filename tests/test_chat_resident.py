@@ -1170,6 +1170,15 @@ def check_request_tools(buffered, streamed, request, history):
             retry = trace + reply.removesuffix(done) + usage + done
             if valid(b'data: {"model":"Other"}\n\n' + retry, bound):
                 raise AssertionError('accepted the wrong model in SSE metadata')
+            # A delayed usage record from the cancelled turn can arrive
+            # before or after the retry, even without an empty choices list.
+            for fields, matches in ((dict(id='previous'), False), (dict(created=2), False),
+                                    (dict(id='id', created=1), True)):
+                record = dict(usage=dict(total_tokens=5), **fields)
+                event = b'data: ' + json.dumps(record).encode() + b'\n\n'
+                for wire in (event + reply, reply.removesuffix(done) + event + done):
+                    if valid(wire, body) != matches or not valid(wire, dict(stream=True)):
+                        raise AssertionError('wrong usage binding on tool retry')
             if (valid_stream(trace, False, request=request) or
                     not valid_stream(retry, False, request=request) or not valid(retry, body)):
                 raise AssertionError('inferred SSE lost a choice or rejected metadata')
