@@ -923,6 +923,31 @@ int main() {
                 fail("page relocation changed the selected FP8 row");
         }
 
+        // Exchange just the two middle pages, then undo it. The unranked
+        // probe before mid must move too. First and last stay in place.
+        const array<uint32_t, 4> check{0, mid, static_cast<uint32_t>(probes[1]),
+                                       static_cast<uint32_t>(len - 1)};
+        const auto left = pages / 2 - 1, right = pages / 2;
+        forward[left] = sparse.at(table[left]);
+        vector<uint32_t> relocated(view.table().begin(), view.table().end());
+        for (bool moved : {true, false}) {
+            swap(relocated[left], relocated[right]);
+            swap(forward[left], forward[right]);
+            const auto rows = kestrel::dsa_rows(7, len, check, relocated, pages);
+            for (size_t i = 0; i < check.size(); ++i) {
+                const auto pos = check[i];
+                const size_t logical = pos / kestrel::kPageTokens;
+                const size_t target = moved && i == 1 ? left : moved && i == 2 ? right : logical;
+                const auto& p = rows.at(i);
+                if (p.page != target || p.offsets != kestrel::locate(7, pos, len).offsets)
+                    fail("middle page swap changed a selected address");
+                const auto row = kestrel::load_row(forward.at(p.page), logical, 7, pos, len);
+                const auto expected = marker(pos);
+                if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+                    fail("middle page swap lost a selected FP8 row");
+            }
+        }
+
         vector<uint32_t> bad_table = table;
         bad_table[0] = static_cast<uint32_t>(pages);
         const uint32_t token = 0;
