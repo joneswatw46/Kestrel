@@ -29,11 +29,7 @@ inline std::string resident_chat(const ChatCodec& codec, const std::string& body
             };
         },
         [&](const auto& ids, auto count, kestrel::ChatDelivery&) {
-            commands << count;
-            for (int id : ids) commands << ' ' << id;
-            if (!(commands << '\n' << std::flush))
-                throw std::runtime_error("resident prompt submission failed");
-            return worker.generate(count, std::move(emit));
+            return worker.generate_prompt(ids, count, std::move(emit));
         });
     return result;
 }
