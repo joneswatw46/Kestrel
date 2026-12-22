@@ -314,6 +314,19 @@ int main() {
         }, [&] { return ++polls == 2; }, kLayers - 1);
         check(false);
     } catch (const SubmitFailure&) {}
+    // A delayed completion from the cancelled generation or from any
+    // other layer must not poll the live request or release the page.
+    try {
+        (void)slot.drain_read(old, kLayers - 1);
+        check(false);
+    } catch (const std::invalid_argument&) {}
+    for (std::size_t layer = 0; layer < kLayers - 1; ++layer) {
+        try {
+            (void)slot.drain_read(key, layer);
+            check(false);
+        } catch (const std::invalid_argument&) {}
+    }
+    check(polls == 0 && std::equal(tail.begin(), tail.end(), cancelled.begin()));
     for (int attempt = 0; attempt < 2; ++attempt) {
         try {
             (void)decode(false);
