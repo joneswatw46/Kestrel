@@ -725,6 +725,16 @@ def test_last_tile_failure():
             np.testing.assert_array_equal(shared.view('<u4'), saved)
     print('PASS synthetic internal_overlap rejected=6')
 
+    # The last byte of the scales is also the first byte of the scores.
+    # No pair of float start addresses is equal.
+    shared = np.zeros((4, len(keys)), dtype='<f4')
+    scales = shared[:2]
+    heads = np.ndarray(scales.shape, '<f4', buffer=shared, offset=scales.nbytes-1)
+    with np.testing.assert_raises_regex(ValueError, 'overlapping diagnostic outputs'):
+        rank(keys, unexpected_projection)
+    require(not shared.view('<u4').any(), 'partial write into overlapping outputs')
+    print('PASS synthetic single_byte_overlap rejected=1')
+
     # Replay over an existing capture. The two disjoint views share one
     # allocation, with an untouched guard between every pair of writes.
     storage = np.full((2, len(keys), 4), -0., dtype='<f4')
