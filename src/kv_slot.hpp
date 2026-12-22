@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <span>
 #include <utility>
@@ -46,7 +47,19 @@ public:
         key_ = {identity, key_.generation + 1};
         size_ = 0;
         delta_ = 0;
+        pool_.reset();
         return key_;
+    }
+
+    // A resident generator can pin one physical pool across all layer reads
+    // of this generation. Validate the replacement before retiring old state.
+    template<class Pool>
+    Key reset(KvIdentity identity, std::shared_ptr<Pool> pool) {
+        if (!pool) throw std::invalid_argument("missing resident KV pool");
+        if (pool->capacity() < capacity_) throw std::out_of_range("undersized resident KV pool");
+        auto next = reset(identity);
+        pool_ = std::move(pool);
+        return next;
     }
 
     // Release on the scheduler only after the last device read completes.
@@ -80,6 +93,12 @@ public:
 
     [[nodiscard]] Reader read(Key key) {
         check(key);
+        return Reader(*this);
+    }
+
+    [[nodiscard]] Reader read(Key key, const void* pool) {
+        check(key);
+        if (pool_ && pool_.get() != pool) throw std::invalid_argument("wrong resident KV pool");
         return Reader(*this);
     }
 
@@ -171,6 +190,7 @@ private:
     Key key_{};
     std::uint64_t delta_ = 0;
     bool writing_ = false;
+    std::shared_ptr<const void> pool_;
     std::function<bool()> complete_;
 };
 

@@ -82,6 +82,42 @@ using Storage = device::kv_detail::Storage<Host>;
 static_assert(!std::is_copy_constructible_v<Storage> && !std::is_move_constructible_v<Storage>);
 constexpr kestrel::DeviceBudget pending{100, 20, 30, 256u << 20};
 
+void resident_pool() {
+    using namespace kestrel;
+    constexpr KvIdentity model{1, 2, 3, 4};
+    const auto budget = pending.required() + totalPageBytes(18) + pageTableBytes(18);
+    State first{budget}, second{budget}, short_pool{budget};
+    auto pool = std::make_shared<Storage>(18, pending, Host{first});
+    auto other = std::make_shared<Storage>(18, pending, Host{second});
+    auto smaller = std::make_shared<Storage>(17, pending, Host{short_pool});
+    std::weak_ptr<Storage> held = pool;
+    KvSlot slot(18);
+    const auto key = slot.reset(model, pool);
+    check(slot.append(key, 0, 1, 5, [](auto, auto, auto) { return true; }));
+    pool.reset();
+    check(!held.expired());
+    rejects<std::invalid_argument>([&] { slot.reset(model, pool); });
+    rejects<std::out_of_range>([&] { slot.reset(model, smaller); });
+    unsigned launched = 0;
+    auto launch = [&](device::CommittedKv view) {
+        ++launched;
+        check(view.delta == 5 && view.length == 1 && view.pages.data() == held.lock()->pages().data());
+    };
+    auto done = [] { return true; };
+    rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, key, other, launch, done); });
+    check(!launched);
+    device::submit_kv_read(slot, key, held.lock(), launch, done);
+    rejects<std::logic_error>([&] { slot.reset(model, other); });
+    check(launched == 1 && slot.drain_read(key));
+    check(!held.expired() && !first.releases);
+    const auto next = slot.reset(model, other);
+    check(held.expired() && first.releases == 1 && slot.read(next).size() == 0);
+    other.reset();
+    check(second.live != 0);
+    slot.reset(model);
+    check(!second.live && second.releases == 1);
+}
+
 void committed_read() {
     using namespace kestrel;
     constexpr KvIdentity model{1, 2, 3, 4};
@@ -196,6 +232,7 @@ void exercise(std::size_t capacity, Fault fault) {
 } // namespace
 
 int main() {
+    resident_pool();
     committed_read();
     State state{std::numeric_limits<std::size_t>::max()};
     rejects<std::out_of_range>([&] { Storage(0, pending, Host{state}); });

@@ -86,7 +86,7 @@ void submit_kv_read(kestrel::KvSlot& slot, kestrel::KvSlot::Key key,
                     std::shared_ptr<kv_detail::Storage<Backend>> pool,
                     Launch&& launch, std::function<bool()> complete) {
     if (!pool || !complete) throw std::invalid_argument("missing KV pool or completion");
-    const auto length = slot.read(key).size();
+    const auto length = slot.read(key, pool.get()).size();
     if (!length || length > pool->capacity())
         throw std::out_of_range("invalid committed KV length");
     slot.submit_read(key, [&](const kestrel::KvSlot::Reader& reader) {
