@@ -21,6 +21,12 @@ def project(x, tensor):
     return finite_fp32(np.column_stack((k, q.reshape(len(x), 512), mix)), 'resident projection')
 
 
+class CaptureMismatch(ValueError):
+    def __init__(self, row, message):
+        self.row = row
+        super().__init__(message)
+
+
 def verify_slot(rows, slot, layer, tensor):
     # A bad reader invalidates its own projection, not earlier rows. The
     # reference is finite, so output NaNs and infinities are bit mismatches.
@@ -33,11 +39,28 @@ def verify_slot(rows, slot, layer, tensor):
         bits = expected.view('<u4')
         if not np.array_equal(actual, bits):
             row, word = np.argwhere(actual != bits)[0]
-            raise ValueError(f'projection mismatch slot={slot} layer={layer} row={row} word={word} '
-                             f'device={actual[row, word]:08x} host={bits[row, word]:08x}')
+            raise CaptureMismatch(
+                row, f'projection mismatch slot={slot} layer={layer} row={row} word={word} '
+                     f'device={actual[row, word]:08x} host={bits[row, word]:08x}')
     if len(invalid):
         row, word = invalid[0]
-        raise ValueError(f'nonfinite capture slot={slot} layer={layer} row={row} reader={word}')
+        raise CaptureMismatch(row, f'nonfinite capture slot={slot} layer={layer} row={row} reader={word}')
+
+
+def verify_slots(data, layers, tensor_for):
+    # Weight reads are grouped by layer, but captures are token-major.
+    # Later slots can precede a known mismatch only on strictly earlier rows.
+    first = None
+    for slot, layer in enumerate(layers):
+        end = first.row if first is not None else len(data)
+        try:
+            verify_slot(data[:end, slot], slot, layer, tensor_for(layer))
+        except CaptureMismatch as error:
+            if error.row == 0:
+                raise
+            first = error
+    if first is not None:
+        raise first
 
 
 def verify_projections(root, raw, count):
@@ -53,7 +76,8 @@ def verify_projections(root, raw, count):
             require(path.stat().st_size == size and hashlib.sha256(file.read(base)).hexdigest() == digest,
                     path.name)
     data = np.frombuffer(raw, '<f4').reshape(count, 8, 3716)
-    for slot, layer in enumerate(layers):
+
+    def tensor_for(layer):
         source = index(root, layer)
 
         def tensor(suffix, shape, dtype='<u2'):
@@ -64,7 +88,9 @@ def verify_projections(root, raw, count):
             require(np.isfinite(value).all(), name)
             return value
 
-        verify_slot(data[:, slot], slot, layer, tensor)
+        return tensor
+
+    verify_slots(data, layers, tensor_for)
     print(f'PASS resident projections rows={count} slots=8 values={count * 8 * 644} '
           f'sha256={hashlib.sha256(raw).hexdigest()}')
 
@@ -112,6 +138,20 @@ def self_test():
         wrong = x.copy()
         wrong.view('<u4')[1, 3072 + word] ^= 1
         reject(wrong, f'projection mismatch slot=7 layer=64 row=1 word={word} ')
+    data = np.repeat(x[:, None, :], 2, axis=1)
+    data.view('<u4')[1, 0, 3072] ^= 1
+    for row, column, prefix in (
+            (1, 0, 'projection mismatch slot=0 layer=5 row=1 word=0 '),
+            (0, 3715, 'projection mismatch slot=1 layer=12 row=0 word=643 '),
+            (0, 2, 'nonfinite capture slot=1 layer=12 row=0 reader=2')):
+        wrong = data.copy()
+        wrong[row, 1, column] = np.inf
+        try:
+            verify_slots(wrong, (5, 12), lambda _: tensor)
+        except CaptureMismatch as error:
+            require(str(error).startswith(prefix), str(error))
+        else:
+            raise AssertionError(f'missed {prefix}')
     print('PASS synthetic projections K/Q/mix first and last words')
 
 
