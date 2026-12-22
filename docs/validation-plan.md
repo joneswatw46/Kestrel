@@ -481,6 +481,10 @@ python3 -B tests/resident_fp8.py build/gpu/kestrel-prefix "$CHECKPOINT" --index-
 
 原管理員交回單序列 `--resident-greedy 2` 的退出碼、原始 stdout 與 stderr 後，以 `python3 -B tests/resident_eviction.py 2049 "$exit_code" "$stdout_path" "$stderr_path"` 離線核對。第一個參數是寫入列數，等於提示長度加一。核對兩個詞表 ID、首答 ID、記憶體、時間、八層讀回、選列和分數計數。保留原始位元組及換行，另核版本、權重、輸入與五個開關。此工具不啟動模型，不判定取回品質。主機回歸為 `python3 -B tests/test_resident_eviction.py`。
 
+同版取消後重試使用 `--resident-step 2 "$CHECKPOINT" --stdin-replay`，只供已開五個選列開關的路徑。輸入同一行提示一次，LF 之後保留步進控制。收到第一個 ID 後送 `cancel` 加 LF，核對 `cancelled`，同一程序會自動重播原提示。再次收到首個 ID 後送 `next` 加 LF，核對第二個 ID 和 `done`。每段各自重置位置與分數，頁池只需容納其中一段。不要混用其他 ID 或重置參數。
+
+在上方離線核對指令追加 `--reset "$step_code" "$step_stdout" "$step_stderr"`。以單序列的寫入列數 R 為準，兩段分別寫 R−1、R 列，八層分數合計 8R²。首淘汰點應有 4,097 列、32,776 次選列與 33,587,208 個分數。固定測資由 [replay_prompt](../tests/eviction_counter_fixture.py) 產生，提示長度為 2,048、8,190、32,766、131,070、262,142，逐級使用 [已固定摘要](../tests/test_resident_eviction.py)。每對測試另核同版權重、執行檔及相同提示。這些輸入只驗重播，不能代替長文內容取回。
+
 若使用 `--stdin-ids`，在離線核對指令末尾加上 `--prompt "$PROMPT" --prompt-sha256 "$EXPECTED"`。摘要須從執行前固定的測資取得。首個淘汰位置的 2,048 個 ID 皆為 1，含單空格與末尾 LF 共 4,096 B，SHA-256 為 `ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4`。工具會檢查每個 ID、提示長度與原始位元組摘要。未提供這組參數時沿用舊擷取核對，只有另列 `PASS prompt` 才表示輸入檔也已核對。仍須由原執行收據確認實際使用的檔案。TP1 測試 `resident-eviction-report` 涵蓋此項。
 
 ### 12 月 22 日 17:35 HTTP 斷線與權重回讀
