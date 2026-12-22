@@ -58,11 +58,11 @@ def codec(http):
                    'double-cancel': b'cancel\ncancel\n'}
         os.write(1, actions.get(os.environ['TOKEN'], b'') + b'response\ninvalid')
         return
-    if os.environ['TOKEN'].startswith('action:'):
+    if os.environ['TOKEN'].startswith(('action:', 'action-exit:')):
         if token != b'42\n':
             raise ValueError('missing initial ID')
         try:
-            os.write(1, os.environ['TOKEN'].removeprefix('action:').encode())
+            os.write(1, os.environ['TOKEN'].partition(':')[2].encode())
             for _ in range(128):
                 os.write(1, b'x' * 8192)
         except BrokenPipeError:
@@ -152,7 +152,7 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN'].removeprefix('tail:')
-    if token == 'bad-action-exit':
+    if token == 'bad-action-exit' or token.startswith('action-exit:'):
         print(42, flush=True)
         if sys.stdin.buffer.read():
             raise ValueError('unexpected forwarded command')
@@ -286,6 +286,16 @@ def replay():
                     b'worker EOF before action' not in result.stderr):
                 raise AssertionError((http, action, result, data))
     print('PASS overlong action CLI/HTTP codec_drains=6 worker_drains=6')
+    for http in (False, True):
+        error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
+        for action in ('next', 'cancel', 'response'):
+            result, data = launch(http, '2 0\n', 'action-exit:' + action)
+            if (result.returncode != 1 or result.stdout or data or
+                    b'codec drained after action' not in result.stderr or
+                    b'worker failed after EOF' not in result.stderr or
+                    not result.stderr.rstrip().endswith(b'ValueError: ' + error)):
+                raise AssertionError((http, action, result, data))
+    print('PASS overlong unterminated action stays first error despite worker failure on CLI/HTTP (6)')
     for http in (False, True):
         check_prompt(http, '3 0\n', True, 'split')
     print('PASS split commands CLI/HTTP next=2 cancel=2 CLI_response=1')
