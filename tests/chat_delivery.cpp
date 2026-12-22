@@ -1102,9 +1102,50 @@ void reject_metadata_then_replay(bool stream) {
     check(drains == 1 && !canceled);
 }
 
+void bad_tool_name_replay(bool stream) {
+    int drains = 0, cancels = 0;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (cancel) ++cancels;
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+    const std::string_view tail("\xE4\xB8", 2);
+
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.argument_bytes(0, tail);
+    const auto before = out.size();
+    fails([&] { slot.tool("b", std::string(tail)); });
+    check(out.size() == before);
+    check(out.find("[DONE]") == std::string::npos);
+    check(slot.ready() && !slot.active());
+    check(drains == 1 && cancels == 1);
+
+    out.clear();
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("b", "write");
+    slot.argument_bytes(0, "{}");
+    slot.finish();
+    std::string expected;
+    kestrel::ChatResponse ref("id", "Nano", 1, stream);
+    expected += ref.start();
+    expected += ref.tool("b", "write");
+    expected += ref.arguments(0, "{}");
+    expected += ref.finish();
+    check(out == expected);
+    check(drains == 2 && cancels == 1);
+}
+
 } // namespace
 
 int main() {
+    bad_tool_name_replay(false);
+    bad_tool_name_replay(true);
     reject_metadata_then_replay(false);
     reject_metadata_then_replay(true);
     switch_transport_after_cancel(false);
