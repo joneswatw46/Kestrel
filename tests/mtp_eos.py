@@ -412,6 +412,10 @@ def check_draft_switch(actual, first, second=None):
 
 def check_overwrite(replay, fresh, wrong):
     """Check each discarded proposal and its repair before the next pair."""
+    # The injected and natural probes must retain their entire reference.
+    # A matching cut in replay and fresh preserves their length difference.
+    if len(fresh) not in (23, 390):
+        raise AssertionError(('draft overwrite reference length', len(fresh)))
     if len(replay) != len(fresh) + len(wrong):
         raise AssertionError(('draft overwrite length', len(replay), len(fresh), len(wrong)))
     pos = 0
@@ -924,6 +928,23 @@ def overwrite_test(first):
         rows = np.insert(fresh, positions, fresh[list(positions)])
         rows['output'][list(wrong), 1] = 2.
         check_overwrite(rows, fresh, wrong)
+
+        # Truncate before the last teacher row (including any draft at
+        # that cursor). Even a consistent rejection map cannot excuse it.
+        for cut in (len(fresh) - 1, len(fresh) - 2):
+            kept = {i: pos for i, pos in wrong.items() if pos < cut}
+            stop = cut + len(kept)
+            for actual, ref, expected in (
+                    (rows[:stop], fresh, ('draft overwrite length', stop, len(fresh), len(kept))),
+                    (rows, fresh[:cut], ('draft overwrite reference length', cut)),
+                    (rows[:stop], fresh[:cut], ('draft overwrite reference length', cut))):
+                try:
+                    check_overwrite(actual, ref, kept)
+                except AssertionError as error:
+                    assert error.args[0] == expected, error.args[0]
+                else:
+                    raise AssertionError(('accepted truncated overwrite', cut))
+                faults += 1
 
         def reject(expected):
             try:
