@@ -23,6 +23,8 @@ PRE_KV = 6 * 3 * 3072
 # Baseline without the double KV history, one projection row per attention
 # layer, ShortKvScratch, acceptance flag, one aligned data page and page table.
 WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
+# SelectedKvScratch keeps mapped rows disjoint from the ranking in ShortKvScratch.
+SELECTED_WORKSPACE = WORKSPACE + 16_448 + 2048 * 4 + 4
 
 
 def compare_index_row(left, right, row, words):
@@ -166,7 +168,7 @@ def strip_index_counts(stderr, rows):
     return prefix
 
 
-def check_run(output, err, expected, fp8):
+def check_run(output, err, expected, fp8, *, selected=False):
     if not fp8:
         check(output, err, expected)
         if not err.startswith(LAYOUT):
@@ -183,7 +185,7 @@ def check_run(output, err, expected, fp8):
     if not match:
         raise ValueError(f'invalid FP8 resident report: {err!r}')
     workspace, free, load, first = match.groups()
-    if int(workspace) != WORKSPACE or int(free) < 268435456:
+    if int(workspace) != (SELECTED_WORKSPACE if selected else WORKSPACE) or int(free) < 268435456:
         raise ValueError(f'FP8 memory accounting: {err!r}')
     if not (0 < float(load) <= float(first) < math.inf):
         raise ValueError(f'invalid FP8 timing: {err!r}')
@@ -275,7 +277,7 @@ def checked_index_report(stderr, rows):
     return prefix
 
 
-def gpu(exe, root, index_keys=False, index_rank=False, projections=None):
+def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, selected=False):
     from text_logits import arguments
     from text_recovery import fixture, drain
 
@@ -284,7 +286,7 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None):
         raise ValueError('unexpected prompt geometry')
     env = {k: v for k, v in os.environ.items()
            if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS', 'KESTREL_FP8_INDEX_CHECK',
-                        'KESTREL_FP8_INDEX_RANK')
+                        'KESTREL_FP8_INDEX_RANK', 'KESTREL_FP8_SELECTED')
            and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
 
     def run(mode, settings, data=None):
@@ -300,6 +302,13 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None):
         if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
             raise ValueError(f'invalid switch not rejected: {bad!r}')
 
+    if selected:
+        index_rank = True
+        for flag, reason in [('2', b'KESTREL_FP8_SELECTED must be 0 or 1\n'),
+                             ('1', b'KESTREL_FP8_SELECTED requires KESTREL_FP8_INDEX_RANK=1\n')]:
+            bad = run('--resident-step', dict(env, KESTREL_FP8_SELECTED=flag))
+            if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
+                raise ValueError(f'invalid selected attention switch not rejected: {bad!r}')
     if index_rank:
         if projections:
             bad = run('--resident-step', dict(env, KESTREL_FP8_PROJECTION_TRACE=''))
@@ -329,7 +338,9 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None):
                 raise ValueError(f'invalid readback not rejected: {bad!r}')
         def report(err, lengths):
             prefix = checked_index_report(err, sum(lengths))
-            return strip_index_ranks(prefix, lengths) if index_rank else prefix
+            if index_rank:
+                prefix = strip_index_ranks(prefix, lengths)
+            return strip_selected_counts(prefix, sum(lengths)) if selected else prefix
 
         with tempfile.TemporaryDirectory() as td:
             plain, indexed = (Path(td) / name for name in ('plain', 'indexed'))
@@ -338,13 +349,14 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None):
                 result = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_KEYS=flag,
                              KESTREL_FP8_INDEX_CHECK=flag,
                              KESTREL_FP8_INDEX_RANK=flag if index_rank else '0',
+                             KESTREL_FP8_SELECTED=flag if selected else '0',
                              KESTREL_STEP_TRACE=str(path), **trace), b'cancel\nnext\nnext\nnext\n')
                 print(path.name, result.stderr, result.stdout, flush=True)
                 result.check_returncode()
                 err = result.stderr
                 if flag == '1':
                     err = report(err, (len(prompt), CAPACITY))
-                check_run(result.stdout, err, STEP, True)
+                check_run(result.stdout, err, STEP, True, selected=selected and flag == '1')
             compare_index_traces(plain, indexed, len(prompt))
             if projections:
                 from resident_projections import verify_projections
@@ -353,13 +365,17 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None):
                 verify_projections(root, raw, len(prompt) + CAPACITY)
         result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1',
                                                 KESTREL_FP8_INDEX_CHECK='1',
+                                                KESTREL_FP8_SELECTED='1' if selected else '0',
                                                 KESTREL_FP8_INDEX_RANK='1' if index_rank else '0'))
         print('indexed greedy', result.stderr, result.stdout, flush=True)
         result.check_returncode()
-        check_run(result.stdout, report(result.stderr, (CAPACITY, CAPACITY)), GREEDY * 2, True)
+        check_run(result.stdout, report(result.stderr, (CAPACITY, CAPACITY)), GREEDY * 2, True,
+                  selected=selected)
         print('PASS eight resident index writers, page readback, identical FP8 traces and reset')
         if index_rank:
             print('PASS resident DSA ranking step=528 greedy=720')
+        if selected:
+            print('PASS resident selected attention step=120 greedy=144')
         return
 
     with tempfile.TemporaryDirectory() as td:
@@ -529,6 +545,10 @@ def self_test():
     check_run(STEP, base, STEP, False)
     rejects(check_run, STEP, base.replace(b'63283852200', b'63283851710'), STEP, False)
     check_run(STEP, MARKER + valid, STEP, True)
+    selected = valid.replace(b'69781348', b'69805992')
+    check_run(STEP, MARKER + selected, STEP, True, selected=True)
+    rejects(check_run, STEP, MARKER + selected, STEP, True)
+    rejects(lambda: check_run(STEP, MARKER + valid, STEP, True, selected=True))
     rejects(check_run, STEP, MARKER + valid, STEP, False)
     rejects(check_run, GREEDY, MARKER + valid, GREEDY * 2, True)
     for err in (base, valid, MARKER + base, MARKER * 2 + valid,
@@ -601,7 +621,8 @@ if __name__ == '__main__':
         parser.add_argument('checkpoint', type=Path)
         parser.add_argument('--index-keys', action='store_true')
         parser.add_argument('--index-rank', action='store_true')
+        parser.add_argument('--selected', action='store_true')
         parser.add_argument('--index-projections', type=Path, metavar='NEW_FILE')
         args = parser.parse_args()
         gpu(args.exe, args.checkpoint, args.index_keys, args.index_rank or args.index_projections is not None,
-            args.index_projections)
+            args.index_projections, selected=args.selected)
