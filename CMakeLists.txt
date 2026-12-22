@@ -95,7 +95,7 @@ endif()
 if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
   foreach(suite IN ITEMS tp1 sm120_gate full_index kv_capacity fp8_kv kv_page kv_page_codec
-                         kv_prefill kv_slot chat_response chat_request)
+                         kv_prefill kv_slot kv_prefill_replay chat_response chat_request)
     add_executable(kestrel-${suite}-test tests/${suite}.cpp)
     target_include_directories(kestrel-${suite}-test PRIVATE bench src)
     target_compile_features(kestrel-${suite}-test PRIVATE cxx_std_20)

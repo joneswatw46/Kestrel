@@ -1,0 +1,64 @@
+#include "kv_page_codec.hpp"
+#include "kv_slot.hpp"
+
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using namespace kestrel;
+
+void check(bool ok) {
+    if (!ok) throw std::runtime_error("paged prefill replay mismatch");
+}
+
+// Each position has an exact FP32 scale and one nonzero FP8 code per
+// plane. Reading every lane detects stale partial writes after cancellation.
+KvRow fixture(std::size_t layer, std::size_t token) {
+    KvRow row;
+    const float peak = 448.f * float(1 + token * kLayers + layer);
+    row.k[token % 256] = peak;
+    row.v[255 - layer] = -peak / 2;
+    row.dsa[(token + layer) % 128] = peak / 4;
+    return row;
+}
+} // namespace
+
+int main() {
+    constexpr std::size_t prompt = 2049, capacity = prompt + 1;
+    KvSlot slot(capacity);
+    auto key = slot.reset({1, 0, 1, 1});
+    std::vector<std::uint8_t> bytes(totalPageBytes(capacity), 0xa5);
+    auto page = [&](std::size_t n) {
+        return std::span(bytes).subspan(n * kPageBytes, kPageBytes);
+    };
+    auto finish = [](PrefillChunk chunk, std::uint64_t previous) {
+        check(chunk.position == previous);
+        return previous + chunk.count;
+    };
+    auto fill = [&](std::size_t first, bool interrupt) {
+        return slot.prefill(key, first, prompt - first, 1, 7, finish,
+            [&](std::size_t layer, std::size_t token, Placement p) {
+                auto row = fixture(layer, token);
+                if (interrupt && token == 2048) row.k.fill(-448);
+                store_row(page(p.page), p.page, layer, token, capacity, row);
+                return !(interrupt && token == 2048 && layer == 6);
+            });
+    };
+    check(!fill(0, true));
+    {
+        auto prefix = slot.read(key);
+        check(prefix.size() == 2048 && prefix.delta() == 2048);
+        check(prefix.table().size() == 128);
+    }
+    check(fill(2048, false));
+    auto view = slot.read(key);
+    check(view.size() == prompt && view.delta() == prompt && view.table().size() == 129);
+    for (std::size_t t = 0; t < prompt; ++t) {
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const auto p = view.row(layer, t);
+            const auto row = load_row(page(view.table()[p.page]), p.page, layer, t, prompt);
+            const auto expected = fixture(layer, t);
+            check(row.k == expected.k && row.v == expected.v && row.dsa == expected.dsa);
+        }
+    }
+}
