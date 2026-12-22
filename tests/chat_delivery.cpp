@@ -751,9 +751,51 @@ void drain_reentry(bool stream) {
     check(cancels == 1);
 }
 
+void failed_final_drain(bool stream) {
+    int drains = 0;
+    int cancels = 0;
+    std::string out;
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+
+    std::size_t mark = 0;
+    {
+        kestrel::ChatDelivery slot([&](bool cancel) {
+            ++drains;
+            cancels += cancel ? 1 : 0;
+            return false;
+        });
+
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("call", "lookup");
+        slot.argument_bytes(0, "{\"query\":\"ok\"}");
+        fails([&] { slot.finish(); });
+
+        check(drains == 1);
+        check(cancels == 0);
+        check(!slot.active());
+        check(!slot.ready());
+
+        mark = out.size();
+        fails([&] { slot.start(sink, "id", "Nano", 1, stream); });
+        check(!slot.active());
+        check(out.size() == mark);
+        check(drains == 1);
+        check(cancels == 0);
+    }
+
+    check(out.size() == mark);
+    check(drains == 1);
+    check(cancels == 0);
+}
+
 } // namespace
 
 int main() {
+    failed_final_drain(false);
+    failed_final_drain(true);
     drain_reentry(false);
     drain_reentry(true);
     reentrant_tool_sink(false);
