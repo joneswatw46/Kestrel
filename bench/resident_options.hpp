@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <charconv>
 #include <istream>
 #include <stdexcept>
@@ -15,12 +16,9 @@ inline int token_id(std::string_view s, int vocab) {
     return id;
 }
 
-// Long prompts can exceed exec's argv limit. Read a single bounded line
-// before loading weights. Step mode owns stdin for next/cancel commands.
-inline std::vector<int> resident_stdin_ids(std::istream& input, bool selected_greedy,
-                                           int arguments, int limit, int vocab) {
-    if (!selected_greedy || arguments != 1)
-        throw std::invalid_argument("--stdin-ids requires selected resident greedy and no other IDs");
+// Long prompts can exceed exec's argv limit. Stop at the first LF so a
+// stepped request can still receive commands on the same pipe.
+inline std::vector<int> resident_prompt_line(std::istream& input, int limit, int vocab) {
     std::vector<int> ids;
     char field[6]; // Nano IDs are in [0, 262143].
     std::size_t size = 0;
@@ -37,13 +35,32 @@ inline std::vector<int> resident_stdin_ids(std::istream& input, bool selected_gr
             throw std::invalid_argument("selected history exceeds context");
         ids.push_back(token_id({field, size}, vocab));
         size = 0;
-        if (c == '\n') {
-            if (input.get(c) || !input.eof() || input.bad())
-                throw std::invalid_argument("expected EOF after prompt");
-            return ids;
-        }
+        if (c == '\n') return ids;
     }
     throw std::invalid_argument("expected LF after prompt");
+}
+
+inline std::vector<int> resident_stdin_ids(std::istream& input, bool selected_greedy,
+                                           int arguments, int limit, int vocab) {
+    if (!selected_greedy || arguments != 1)
+        throw std::invalid_argument("--stdin-ids requires selected resident greedy and no other IDs");
+    auto ids = resident_prompt_line(input, limit, vocab);
+    char c;
+    if (input.get(c) || !input.eof() || input.bad())
+        throw std::invalid_argument("expected EOF after prompt");
+    return ids;
+}
+
+inline std::vector<int> resident_stdin_replay(std::istream& input, bool selected_step,
+                                              int arguments, int limit, int vocab) {
+    if (!selected_step || arguments != 1)
+        throw std::invalid_argument("--stdin-replay requires selected resident step and no other IDs");
+    auto ids = resident_prompt_line(input, limit, vocab);
+    const auto length = ids.size();
+    ids.resize(2 * length + 1);
+    ids[length] = -1; // Same reset boundary as positional prompts.
+    std::copy_n(ids.begin(), length, ids.begin() + length + 1);
+    return ids;
 }
 
 inline int resident_root(int argc, const char* const* argv, unsigned& reserve_mib) {

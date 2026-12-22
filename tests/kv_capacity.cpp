@@ -3,6 +3,8 @@
 #include "resident_options.hpp"
 #include "resident_prompt_fixture.hpp"
 
+#include <algorithm>
+#include <cstdio>
 #include <initializer_list>
 #include <limits>
 #include <sstream>
@@ -62,7 +64,7 @@ void reject(bench::KvCapacity& kv, std::size_t prompt, std::size_t predictions) 
 
 void check_stdin_ids() {
     constexpr int limit = kestrel::kMaxTokens - 1;
-    for (int count : {2048, 8190, 32766, 131070, 262142, 262143}) {
+    for (int count : {1, 2048, 8190, 32766, 131070, 262142, 262143}) {
         std::istringstream in(long_prompt(count));
         const auto ids = bench::resident_stdin_ids(in, true, 1, limit, 262144);
         if (ids.size() != std::size_t(count)) throw std::runtime_error("truncated prompt");
@@ -70,30 +72,51 @@ void check_stdin_ids() {
             const int expected = i % 16 == 0 ? 0 : i % 16 == 15 ? 262143 : i;
             if (ids[i] != expected) throw std::runtime_error("prompt ID out of order");
         }
+        std::istringstream stepped(long_prompt(count) + "cancel\nnext\n");
+        const auto replay = bench::resident_stdin_replay(stepped, true, 1, limit, 262144);
+        if (replay.size() != ids.size() * 2 + 1 || replay[count] != -1 ||
+            !std::equal(ids.begin(), ids.end(), replay.begin()) ||
+            !std::equal(ids.begin(), ids.end(), replay.begin() + count + 1))
+            throw std::runtime_error("reset changed replay prompt");
+        std::string command;
+        if (!std::getline(stepped, command) || command != "cancel" ||
+            !std::getline(stepped, command) || command != "next" || stepped.get() != EOF)
+            throw std::runtime_error("replay consumed step commands");
         bench::KvCapacity capacity(limit);
         capacity.include(ids.size(), count == limit ? 1 : 2);
+        expect(capacity, std::min(limit, count + 1));
+        capacity.include(replay.size() / 2, count == limit ? 1 : 2);
         expect(capacity, std::min(limit, count + 1));
         reject(capacity, ids.size(), limit - count + 2);
     }
     auto invalid = [&](const std::string& data, bool selected = true, int args = 1) {
-        std::istringstream in(data);
-        try {
-            bench::resident_stdin_ids(in, selected, args, limit, 262144);
-        } catch (const std::invalid_argument&) {
-            if ((!selected || args != 1) && in.tellg() != 0)
-                throw std::runtime_error("consumed step commands");
-            return;
+        for (auto read : {bench::resident_stdin_ids, bench::resident_stdin_replay}) {
+            std::istringstream in(data);
+            try {
+                read(in, selected, args, limit, 262144);
+            } catch (const std::invalid_argument&) {
+                if ((!selected || args != 1) && in.tellg() != 0)
+                    throw std::runtime_error("consumed step commands");
+                continue;
+            }
+            throw std::runtime_error("accepted invalid resident input");
         }
-        throw std::runtime_error("accepted invalid resident input");
     };
     invalid("next\n", false);
     invalid("1\n", true, 2);
     invalid(long_prompt(limit + 1));
     invalid(std::string("0\0\n", 3));
     for (auto text : {"", "\n", "1", " 1\n", "1 \n", "1  2\n", "1\t2\n", "1\r\n",
-                      "0\n1\n", "1\n\n", "00\n", "-0\n", "+1\n", "262144\n", "1234567\n",
+                      "00\n", "-0\n", "+1\n", "262144\n", "1234567\n",
                       "1 reset 2\n", "cancel\n"})
         invalid(text);
+    for (auto text : {"0\n1\n", "1\n\n", "1\ncancel\n"}) {
+        std::istringstream greedy(text);
+        try {
+            bench::resident_stdin_ids(greedy, true, 1, limit, 262144);
+            throw std::runtime_error("greedy accepted trailing input");
+        } catch (const std::invalid_argument&) {}
+    }
 }
 // The final prediction is returned without feedback. It still occupies
 // a logical position for admission, even when no new page is allocated.
