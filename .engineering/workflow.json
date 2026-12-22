@@ -557,8 +557,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:28:44+00:00",
-    "checked_revision": 2262,
+    "checked_at": "2026-12-22T13:33:17+00:00",
+    "checked_revision": 2268,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3829,6 +3829,16 @@
       "summary": "十項主機報表測試通過。尚待同版裝置冷暖首答與整模對照。",
       "title": "跨模式讀取量對帳",
       "updated_revision": 2259
+    },
+    {
+      "artifact": "bench/indexer_key.hpp",
+      "created_revision": 2264,
+      "id": "EVD-305",
+      "method": "原版以槽 1 取代槽 0 仍驗過 8 次。kv_budget 在 17 及 1 列輪替時逐槽驗重複、漏驗後寫入和結束三種拒絕，補正後讀回；O2 與 ASan/UBSan 均過。",
+      "status": "unknown",
+      "summary": "完整排名路徑逐層核對，僅核頁及抽查末列照舊。主機未編譯 CUDA，待 SM120 同版確認。",
+      "title": "長提示逐層排名完整性",
+      "updated_revision": 2267
     }
   ],
   "findings": [],
@@ -26332,6 +26342,66 @@
       "operation": "activity.update",
       "revision": 2262,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T13:31:15+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2263,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T13:33:14+00:00",
+      "changed_ids": [
+        "EVD-305"
+      ],
+      "operation": "evidence.add",
+      "revision": 2264,
+      "summary": "新增 EVD-305 長提示逐層排名完整性"
+    },
+    {
+      "at": "2026-12-22T13:33:15+00:00",
+      "changed_ids": [
+        "EVD-305",
+        "LINK-822",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2265,
+      "summary": "新增 produced_by：TASK-027 → EVD-305"
+    },
+    {
+      "at": "2026-12-22T13:33:15+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-305",
+        "LINK-823"
+      ],
+      "operation": "link.add",
+      "revision": 2266,
+      "summary": "新增 validates：AC-035 → EVD-305"
+    },
+    {
+      "at": "2026-12-22T13:33:16+00:00",
+      "changed_ids": [
+        "EVD-305"
+      ],
+      "operation": "evidence.status",
+      "revision": 2267,
+      "summary": "EVD-305：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T13:33:17+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2268,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -33723,6 +33793,24 @@
       "to": "EVD-304",
       "type": "validates",
       "updated_revision": 2258
+    },
+    {
+      "created_revision": 2265,
+      "from": "TASK-027",
+      "id": "LINK-822",
+      "label": "",
+      "to": "EVD-305",
+      "type": "produced_by",
+      "updated_revision": 2265
+    },
+    {
+      "created_revision": 2266,
+      "from": "AC-035",
+      "id": "LINK-823",
+      "label": "",
+      "to": "EVD-305",
+      "type": "validates",
+      "updated_revision": 2266
     }
   ],
   "phase": "implementation_validation",
@@ -34065,7 +34153,7 @@
       "updated_revision": 2215
     }
   ],
-  "revision": 2262,
+  "revision": 2268,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -34089,9 +34177,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "長位置映射及原始提示核對已離線驗證，SM120 沿 #3651 待接手。",
-        "updated_at": "2026-12-22T13:28:43+00:00",
-        "updated_revision": 2262
+        "summary": "主機已驗逐層排名、跨頁及重置；待原 T-48 管理員驗 SM120 及長文。",
+        "updated_at": "2026-12-22T13:33:17+00:00",
+        "updated_revision": 2268
       },
       {
         "actor": "T-47",
@@ -34820,6 +34908,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:28:43+00:00",
+  "updated_at": "2026-12-22T13:33:17+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
