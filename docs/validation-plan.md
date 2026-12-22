@@ -41,6 +41,8 @@ TASK-020 重用 027 的頁池和長文能力，驗多槽隔離與 SM120 調校�
 
 使用固定步數 `--resident-step N` 時，建構 `ResidentChatStep(ids, actions, N)` 並把轉接器傳入 `ChatEndpoint::serve`。請求上限小於 N 時，在最後一筆要求的 ID 後送 `cancel`，確認排空再回報 `length`。上限等於 N 時等候 `done`。超過 N 則在分詞、開啟串流及提交前拒絕。兩參數建構式只適用程序步數與請求上限相同的情況。
 
+`ChatDelivery::argument_bytes` 依工具呼叫索引分別保留不完整字元。`chat_delivery` 將中文和表情符號分片交錯傳入兩個索引，逐段對照完整字元的 JSON 和 SSE。殘片未完成時，改送該索引的完整片段或結束請求均須失敗，包含長度截斷。取消後的下一筆請求從空緩衝開始。
+
 另以裝有 NumPy 的 Python 執行 `python3 -B tests/mtp_eos.py --self-test`。由 390 列合成歷史重播補正、追加、首個拒絕及接受 EOS，首個拒絕分兩個深度。逐列翻轉零的符號位，檢查 6,041 種污染。實機仍須保留 EVD-114，取得完整前綴、新序列、中止續算、重置與同版配對收據。
 
 ## 單卡工期估算

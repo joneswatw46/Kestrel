@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:32:51+00:00",
-    "checked_revision": 1680,
+    "checked_at": "2026-12-22T04:34:28+00:00",
+    "checked_revision": 1686,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2711,6 +2711,16 @@
       "summary": "中途取消、末 ID、重置回執缺失拒絕重用。N=3 時上限 2、3、4 各自核對 cancel、done、提交前拒絕。另驗 Unicode 純量全部 1,112,064 個及內部切點。尚未啟動 HTTP、真實分詞或 GPU。",
       "title": "常駐步數與串流回收的隔離驗證",
       "updated_revision": 1679
+    },
+    {
+      "artifact": "tests/chat_delivery.cpp",
+      "created_revision": 1681,
+      "id": "EVD-201",
+      "method": "5f967dc Mac Release 和 ASan/UBSan 各 35/35，TP1 各 23/23。local/qwen38 單路 8aefe34、c18c0f2，未定義 bytes 由原模型修正。",
+      "status": "unknown",
+      "summary": "兩個呼叫索引分別接收中文與表情符號，逐段對照 JSON 與 SSE，取消和越界拒絕後重用、長度截斷殘片拒絕通過。完整 HTTP、分詞、真實模型及工具結果仍待驗。",
+      "title": "多工具交錯 UTF-8 串流與長度截斷",
+      "updated_revision": 1684
     }
   ],
   "findings": [],
@@ -19410,6 +19420,66 @@
       "operation": "activity.update",
       "revision": 1680,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T04:34:25+00:00",
+      "changed_ids": [
+        "EVD-201"
+      ],
+      "operation": "evidence.add",
+      "revision": 1681,
+      "summary": "新增 EVD-201 多工具交錯 UTF-8 串流與長度截斷"
+    },
+    {
+      "at": "2026-12-22T04:34:26+00:00",
+      "changed_ids": [
+        "EVD-201",
+        "LINK-593",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1682,
+      "summary": "新增 produced_by：TASK-028 → EVD-201"
+    },
+    {
+      "at": "2026-12-22T04:34:26+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-201",
+        "LINK-594"
+      ],
+      "operation": "link.add",
+      "revision": 1683,
+      "summary": "新增 validates：AC-036 → EVD-201"
+    },
+    {
+      "at": "2026-12-22T04:34:27+00:00",
+      "changed_ids": [
+        "EVD-201"
+      ],
+      "operation": "evidence.status",
+      "revision": 1684,
+      "summary": "EVD-201：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:34:27+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1685,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T04:34:28+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1686,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -24740,6 +24810,24 @@
       "to": "EVD-200",
       "type": "validates",
       "updated_revision": 1678
+    },
+    {
+      "created_revision": 1682,
+      "from": "TASK-028",
+      "id": "LINK-593",
+      "label": "",
+      "to": "EVD-201",
+      "type": "produced_by",
+      "updated_revision": 1682
+    },
+    {
+      "created_revision": 1683,
+      "from": "AC-036",
+      "id": "LINK-594",
+      "label": "",
+      "to": "EVD-201",
+      "type": "validates",
+      "updated_revision": 1683
     }
   ],
   "phase": "implementation_validation",
@@ -25044,7 +25132,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1680,
+  "revision": 1686,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25068,9 +25156,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "核對 Nano indexer 投影、容量與取消重播，#3272 待 T-48 確認是否改用 3daa568。",
-        "updated_at": "2026-12-22T04:27:19+00:00",
-        "updated_revision": 1661
+        "summary": "已驗主機稀疏首中尾及同模型重置，接核對實際 indexer 算式與頁池讀者。T-48 仍在途。",
+        "updated_at": "2026-12-22T04:34:28+00:00",
+        "updated_revision": 1686
       },
       {
         "actor": "T-47",
@@ -25080,9 +25168,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "接入 resident-step 取消與完成回執，local/qwen38 單路補多工具分片。",
-        "updated_at": "2026-12-22T04:27:19+00:00",
-        "updated_revision": 1662
+        "summary": "已離線核對固定步數排空及多工具分片。接續 Tekken 模板計數、隔離連線與實際生成。",
+        "updated_at": "2026-12-22T04:34:27+00:00",
+        "updated_revision": 1685
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -25729,6 +25817,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:32:50+00:00",
+  "updated_at": "2026-12-22T04:34:28+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
