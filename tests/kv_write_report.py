@@ -69,6 +69,14 @@ def center_and_mad(values):
     return float(center), float(median(abs(value - center) for value in values))
 
 
+def sqrt_ratio(ratio):
+    """Preserve a rational geometric mean before converting it to binary64."""
+    n, d = math.isqrt(ratio.numerator), math.isqrt(ratio.denominator)
+    if n * n == ratio.numerator and d * d == ratio.denominator:
+        return n / d
+    return math.sqrt(ratio)
+
+
 def report_bytes(capture):
     # Preserve lone CRs and expose damaged bytes in their original record.
     # No field permits backslashes, so an escape can never validate. Strict
@@ -126,15 +134,13 @@ def report(stdout):
         # Adjacent AB/BA pairs put each reduction first once. Their geometric
         # mean cancels a common multiplicative first-launch penalty within
         # that block. This diagnostic does not replace the raw paired median.
-        # The product of any two positive FP32 events is exact in
-        # binary64. Divide once so that equal products stay tied.
+        # Combine the exact event ratios so equal products stay tied.
         balanced, order_ratios = [], []
         for i in range(0, PAIRS, 2):
-            ab_tree, ba_tree = (v[0] for v in times['shared_tree'][i:i+2])
-            ab_warp, ba_warp = (v[0] for v in times['warp'][i:i+2])
-            balanced.append(math.sqrt((ab_tree * ba_tree) / (ab_warp * ba_warp)))
+            ab, ba = ratios[i:i+2]
+            balanced.append(sqrt_ratio(ab * ba))
             # The first/second launch ratio reverses numerator on BA.
-            order_ratios.append(math.sqrt((ab_tree * ba_warp) / (ab_warp * ba_tree)))
+            order_ratios.append(sqrt_ratio(ab / ba))
         balanced_center, balanced_mad = center_and_mad(balanced)
         order_center, order_mad = center_and_mad(order_ratios)
         summary[path] = {
@@ -481,6 +487,22 @@ def self_test():
         if (stats[diagnostic]['by_block'] != [1.] * 5 or
                 stats[order_key]['by_block'] != [11 / 3] * 5):
             raise AssertionError((stats[diagnostic], stats[order_key]))
+    # sqrt(9/49) rounds one ulp high if 9/49 is rounded first.
+    # On full, both reductions have a fixed 3:7 time ratio. Dense
+    # instead has the same ratio between first and second launches.
+    exact_root = tied.copy()
+    for i in range(2, len(exact_root)):
+        full_path = i < 22
+        short = 'reduction=shared_tree' in exact_root[i] if full_path else i % 2 == 0
+        size, ms = (652 if full_path else 520), (3 if short else 7)
+        exact_root[i] = exact_root[i].split('event_ms=')[0] + (
+            f'event_ms={ms} mean_us_per_row={ms * 1000 / 1024:.9g} '
+            f'payload_B_per_s={size * 1024000 / ms:.9g}')
+    exact = report('\n'.join(exact_root + [PASS]))
+    for path, field in (('full', diagnostic), ('dense', order_key)):
+        expected = {'by_block': [3 / 7] * 5, 'median': 3 / 7, 'median_absolute_deviation': 0.}
+        if exact[path][field] != expected:
+            raise AssertionError((path, field, exact[path][field]))
     # Only the warp-first penalty drifts: 1, 2, 4, 8, 16. Unequal
     # penalties must leave a residual in the adjacent AB/BA ratios.
     for stats in report('\n'.join(drifting + [PASS])).values():
