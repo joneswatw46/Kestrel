@@ -12,7 +12,7 @@ from time import monotonic_ns
 
 from cpu_rounds import replay
 from recursive_paths import (GREEDY, check_path, check_rows, commit_stamps, decode_costs, histories,
-                             policy_records)
+                             ordinary_reports)
 
 
 # EVD-109 includes the discarded target rows, not just the answer.
@@ -49,7 +49,7 @@ def check_delivery(policy, stream, rc, output, stderr):
                                   output=output, stderr=stderr))
     rows = []
     try:
-        for report in policy_records(stderr.decode(), 'policy='):
+        for report in ordinary_reports(stderr.decode()):
             row = {}
             for field in report.split():
                 key, value = field.split('=', 1)

@@ -64,6 +64,7 @@ def single_samples():
                     raise AssertionError(('missed recorded path fault', bad))
             controls += 1
             bad = [line + line, line[:-1], line[:-1] + '\r\n', line.replace('100', '101'),
+                   'discarded=1 interrupted=2 request=0\n' + line, line + 'draft_requests=0 limits=2,\n',
                    line.replace('depths=0,', 'depths=0,,'), line[:-1] + ' decode_ns=1\n']
             for key, value in fields.items():
                 if key.endswith('_ns'):
@@ -1094,6 +1095,8 @@ def offline(exe):
     reject(reports=log + b'\xff')
 
     first, second = [line for line in log.splitlines(keepends=True) if line.startswith(b'policy=')]
+    for marker in (b'discarded=1 interrupted=2 request=0\n', b'draft_requests=0 limits=2,\n'):
+        assert reject(reports=first + marker + second)['reports_read'] == 1
     for end in (b'\r', b'\r\n'):
         assert reject(reports=first[:-1] + end + second)['reports_read'] == 0
         assert reject(reports=first + second[:-1] + end)['reports_read'] == 1
