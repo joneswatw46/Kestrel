@@ -2066,6 +2066,30 @@ def test_selected_context_cutoff():
     print('PASS synthetic selected_context_cancellation rank_order_reversals=4')
 
 
+def test_selected_boundary_evictions():
+    # Track individual values around a page and a projection tile boundary.
+    # A uniform head must lose precisely one more component per new row.
+    losers = [15, 16, 511, 512]
+    index = np.zeros((2052, 128), dtype='<f4')
+    index[:, 0] = 8
+    index[losers, 0] = [1, 2, 3, 4]
+    markers = losers + list(range(2048, 2052))
+    v = np.zeros((2052, 256), dtype='<f4')
+    v[markers, np.arange(8)] = 448
+    _, values = page_keys(v)
+    for n in range(1, 5):
+        visible = 2048 + n
+        _, orders = rank_prefix(np.eye(4, 128), np.ones(4), index[:visible], lambda b: b)
+        causal = np.delete(np.arange(visible), losers[:n])
+        expected = np.zeros(256, dtype='<f4')
+        expected[n:4+n] = 448 / 2048
+        for order in orders:
+            ids = np.sort(order)
+            np.testing.assert_array_equal(ids, causal)
+            np.testing.assert_array_equal(values[ids].mean(axis=0), expected)
+    print('PASS synthetic selected_boundary_evictions lengths=2049..2052 formats=2 components=2048')
+
+
 def test_subnormal_cutoff():
     # One FP32 step in a column invisible to Q changes how the smallest
     # E4M3 subnormal in the dot product is rounded. A doubled scale
@@ -2435,6 +2459,7 @@ if __name__ == '__main__':
         test_restored_score_range()
         test_subnormal_cutoff()
         test_selected_context_cutoff()
+        test_selected_boundary_evictions()
         test_group_projection()
         test_projected_head_scales()
         with tempfile.TemporaryDirectory() as tmp:
