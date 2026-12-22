@@ -221,8 +221,10 @@ def check_replays(summary, costs, performance):
             # Both candidates in a cell must refer to the very same off run.
             cell = samples.setdefault((label, stream), {})
             assert cell.setdefault(rotation, (pid, row)) == (pid, row)
+            for name in ('first_ns', 'ordinary_ns', 'line_ns', 'elapsed_ns'):
+                assert type(row[name]) is int, (key, label, name)
             assert 0 <= row['first_ns'] <= row['ordinary_ns'] <= row['line_ns'] <= row['elapsed_ns']
-            assert row['tok_s'] == 2 * len(GREEDY) * 1_000_000_000 / row['elapsed_ns']
+            check_field(row, 'tok_s', 2 * len(GREEDY) * 1_000_000_000 / row['elapsed_ns'])
             # A coalesced read obscures only an initial segment of reset gaps.
             previous = 0
             for name in gaps:
@@ -230,6 +232,7 @@ def check_replays(summary, costs, performance):
                 if gap is None:
                     assert not previous
                 else:
+                    assert type(gap) is int, (key, label, name)
                     assert 0 < gap <= row['elapsed_ns'] - row['line_ns'] and gap >= previous
                     previous = gap
         for name, base in pair['off'].items():
@@ -239,6 +242,12 @@ def check_replays(summary, costs, performance):
         check_field(cost, 'elapsed_delta_ns', pair['delta']['elapsed_ns'])
         answers = cost['answers']
         assert len(answers) == 2
+        # Coercion during addition can hide an invalid operand even if both
+        # residuals are correct. Check every cost before doing arithmetic.
+        for record in (cost, *answers):
+            for name, value in record.items():
+                if name.endswith('_ns'):
+                    assert type(value) is int, (key, name, value)
         for answer in answers:
             assert answer['residual_ns'] == (answer['decode_delta_ns'] - answer['draft_ns']
                                                - answer['decision_ns'])
@@ -262,6 +271,14 @@ def check_replays(summary, costs, performance):
         if stream:
             check_field(group, 'groups', 6 * len(POLICIES[policy][2]))
             check_field(group, 'intervals', group['groups'] - 6)
+            unresolved = group['unresolved']
+            assert type(unresolved) is int and 0 <= unresolved <= group['intervals']
+            assert (group['group_gap_ns'] is None) == (unresolved > 0)
+            for name in ('delivery_lag_ns', 'group_gap_ns'):
+                if name == 'group_gap_ns' and unresolved:
+                    continue
+                for rank in ('p50', 'p95', 'p99', 'p100'):
+                    assert type(group[name][rank]) is int, (key, name, rank)
         if policy == 'cpu':
             total = sum(a['decision_ns'] for c in costs if (c['policy'], c['stream']) == key
                         for a in c['answers'])
@@ -295,14 +312,20 @@ def matched_performance(records):
     assert all(count == 3 for cell in resolved.values() for count in cell.values())
     # The raw records have already passed. Catch a subsequent table mix-up.
     cpu = next(row for row in summary if row['policy'] == 'cpu' and row['stream'])
+    first, retry = costs[0]['answers']
     for source, field, wrong in ((results[0], 'off_pid', results[0]['pid']),
                                  (costs[0], 'rotation', 2),
                                  (costs[0], 'rotation', float(costs[0]['rotation'])),
                                  (costs[0], 'stream', int(costs[0]['stream'])),
                                  (costs[0], 'answers', costs[0]['answers'][:1]),
+                                 (costs[0], 'residual_ns', float(costs[0]['residual_ns'])),
+                                 (retry, 'decision_ns', False),
+                                 (first, 'residual_ns', float(first['residual_ns'])),
                                  (summary[0], 'stream', int(summary[0]['stream'])),
                                  (summary[0], 'elapsed_ns', float(summary[0]['elapsed_ns'])),
                                  (cpu, 'groups', float(cpu['groups'])),
+                                 (cpu, 'unresolved', float(cpu['unresolved'])),
+                                 (cpu['delivery_lag_ns'], 'p95', float(cpu['delivery_lag_ns']['p95'])),
                                  (cpu, 'decision_total_ns', float(cpu['decision_total_ns'])),
                                  (results[0]['delta'], 'reset_line_ns', False),
                                  (summary[0], 'reset_first_ns', None),
