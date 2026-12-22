@@ -2447,7 +2447,44 @@ void short_sink_transport_roundtrip(bool stream) {
     check(drains[2] == 0);
 }
 
+void refused_reset_peer_reuse(bool stream) {
+    std::vector<int> first_drains, peer_drains;
+    std::string out;
+    auto peer_sink = [&](std::string_view bytes) -> std::size_t { out.append(bytes); return bytes.size(); };
+    auto plain_sink = [](std::string_view bytes) -> std::size_t { return bytes.size(); };
+    kestrel::ChatDelivery first([&](bool cancel) { first_drains.push_back(cancel); return false; });
+    kestrel::ChatDelivery peer([&](bool cancel) { peer_drains.push_back(cancel); return true; });
+    first.start(plain_sink, "req", "model", 42, stream);
+    first.tool("tool", "fn");
+    first.argument_bytes(0, "\xF0\x9F");
+    peer.start(peer_sink, "req", "model", 42, stream);
+    peer.tool("tool", "fn");
+    peer.argument_bytes(0, "\xF0\x9F");
+    fails([&] { first.cancel(); });
+    check(!first.ready()); check(!first.active());
+    fails([&] { first.start(plain_sink, "req", "model", 42, stream); });
+    peer.cancel();
+    check(peer.ready()); check(!peer.active());
+    out.clear();
+    const std::string payload = R"({"fresh":true})";
+    peer.start(peer_sink, "req", "model", 42, !stream);
+    peer.tool("tool", "fn");
+    peer.arguments(0, payload);
+    peer.finish();
+    kestrel::ChatResponse expected_response("req", "model", 42, !stream);
+    std::string expected;
+    expected += expected_response.start();
+    expected += expected_response.tool("tool", "fn");
+    expected += expected_response.arguments(0, payload);
+    expected += expected_response.finish();
+    check(out == expected);
+    check(first_drains == std::vector<int>{1});
+    check(peer_drains == std::vector<int>{1, 0});
+}
+
 int main() {
+    refused_reset_peer_reuse(false);
+    refused_reset_peer_reuse(true);
     short_sink_transport_roundtrip(false);
     short_sink_transport_roundtrip(true);
     both_slots_pending_reset(false);
