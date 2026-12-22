@@ -3,6 +3,7 @@ import io
 from itertools import combinations, permutations
 import json
 import os
+from statistics import median
 import struct
 import subprocess
 import sys
@@ -185,6 +186,73 @@ def matched_costs(records):
             assert answer['other_decode_delta_ns'] + row['verify_ns'][i] == answer['residual_ns']
 
 
+def check_replays(summary, costs, performance):
+    """Cross-check derived replay tables. This cannot authenticate the raw PAIR log."""
+    assert len(summary) == 6 and len(costs) == len(performance) == 12
+    samples, seen = {}, set()
+    gaps = ('reset_first_ns', 'reset_ordinary_ns', 'reset_line_ns')
+    for cost, pair in zip(costs, performance):
+        key = tuple(pair[k] for k in ('rotation', 'policy', 'stream'))
+        rotation, policy, stream = key
+        assert type(rotation) is int and rotation in (1, 2, 3) and type(stream) is bool
+        assert policy in ('cpu', 'fixed') and key not in seen
+        assert key == tuple(cost[k] for k in ('rotation', 'policy', 'stream'))
+        seen.add(key)
+        for label, pid, row in (('off', pair['off_pid'], pair['off']),
+                                (policy, pair['pid'], pair['candidate'])):
+            assert type(pid) is int and pid > 0
+            # Both candidates in a cell must refer to the very same off run.
+            cell = samples.setdefault((label, stream), {})
+            assert cell.setdefault(rotation, (pid, row)) == (pid, row)
+            assert 0 <= row['first_ns'] <= row['ordinary_ns'] <= row['line_ns'] <= row['elapsed_ns']
+            assert row['tok_s'] == 2 * len(GREEDY) * 1_000_000_000 / row['elapsed_ns']
+            # A coalesced read obscures only an initial segment of reset gaps.
+            previous = 0
+            for name in gaps:
+                gap = row[name]
+                if gap is None:
+                    assert not previous
+                else:
+                    assert 0 < gap <= row['elapsed_ns'] - row['line_ns'] and gap >= previous
+                    previous = gap
+        for name, base in pair['off'].items():
+            trial = pair['candidate'][name]
+            assert pair['delta'][name] == (None if None in (base, trial) else trial - base)
+        assert pair['speedup'] == pair['off']['elapsed_ns'] / pair['candidate']['elapsed_ns']
+        assert cost['elapsed_delta_ns'] == pair['delta']['elapsed_ns']
+        answers = cost['answers']
+        assert len(answers) == 2
+        for answer in answers:
+            assert answer['residual_ns'] == (answer['decode_delta_ns'] - answer['draft_ns']
+                                               - answer['decision_ns'])
+            assert answer['residual_ns'] == answer['verify_ns'] + answer['other_decode_delta_ns']
+        outside = cost['outside_decode_delta_ns']
+        assert cost['elapsed_delta_ns'] == outside + sum(a['decode_delta_ns'] for a in answers)
+        assert cost['residual_ns'] == outside + sum(a['residual_ns'] for a in answers)
+
+    assert len({pid for cell in samples.values() for pid, _ in cell.values()}) == 18
+    assert {(r['policy'], r['stream']) for r in summary} == set(samples)
+    resolved = {}
+    for group in summary:
+        policy, stream = key = (group['policy'], group['stream'])
+        rows = [row for _, row in samples[key].values()]
+        assert len(rows) == 3
+        resolved[key] = {name: sum(row[name] is not None for row in rows) for name in gaps}
+        for name in rows[0]:
+            values = [row[name] for row in rows]
+            assert group[name] == (None if None in values else median(values)), (key, name)
+        if stream:
+            assert group['groups'] == 6 * len(POLICIES[policy][2])
+            assert group['intervals'] == group['groups'] - 6
+        if policy == 'cpu':
+            total = sum(a['decision_ns'] for c in costs if (c['policy'], c['stream']) == key
+                        for a in c['answers'])
+            assert group['cpu_decisions'] == 6 * len(POLICIES[policy][0])
+            assert group['decision_total_ns'] == total
+            assert group['decision_mean_ns'] == total / group['cpu_decisions']
+    return resolved
+
+
 def matched_performance(records):
     # Make every off cell distinct. Fixed is slower and CPU is faster in each.
     rows = []
@@ -203,6 +271,26 @@ def matched_performance(records):
 
     saved = footer(rows)
     results = replay_performance(io.StringIO(panel(rows) + saved))
+    summary = replay_pairs(io.StringIO(panel(rows) + saved))
+    costs = replay_costs(io.StringIO(panel(rows) + saved))
+    resolved = check_replays(summary, costs, results)
+    assert all(count == 3 for cell in resolved.values() for count in cell.values())
+    # The raw records have already passed. Catch a subsequent table mix-up.
+    for source, field, wrong in ((results[0], 'off_pid', results[0]['pid']),
+                                 (costs[0], 'rotation', 2),
+                                 (costs[0], 'answers', costs[0]['answers'][:1]),
+                                 (summary[0], 'reset_first_ns', None),
+                                 (results[0]['candidate'], 'tok_s', 12e9 / results[0]['candidate']['elapsed_ns'])):
+        old = source[field]
+        source[field] = wrong
+        try:
+            check_replays(summary, costs, results)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(('accepted mismatched replay', field))
+        finally:
+            source[field] = old
     assert len(results) == 12
     for result in results:
         cell = 2 * result['rotation'] + result['stream']
@@ -224,6 +312,9 @@ def matched_performance(records):
         mixed = rows.copy()
         mixed[index] = dict(rows[index], events=events)
         comparisons = replay_performance(io.StringIO(panel(mixed) + footer(mixed)))
+        counts = check_replays(check_pairs(mixed), costs, comparisons)
+        cell = (mixed[index]['policy'], mixed[index]['stream'])
+        assert counts[cell] == dict(reset_first_ns=2, reset_ordinary_ns=3, reset_line_ns=3)
         for result in comparisons:
             affected = 101 + index in (result['pid'], result['off_pid'])
             assert (result['delta']['reset_first_ns'] is None) == affected
