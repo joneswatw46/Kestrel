@@ -36,11 +36,12 @@ def codec(http):
     if not os.environ['PROMPT'].endswith('\n'):
         return
     token = sys.stdin.buffer.readline(10)
-    if os.environ['TOKEN'] == 'early-response':
+    if os.environ['TOKEN'] in ('early-response', 'early-clean', 'after-cancel', 'after-final'):
         if token != b'42\n':
             raise ValueError('missing initial ID')
         # A response marker cannot replace the action owed to the worker.
-        os.write(1, b'response\ninvalid')
+        actions = {'after-cancel': b'cancel\nnext\n', 'after-final': b'next\n'}
+        os.write(1, actions.get(os.environ['TOKEN'], b'') + b'response\ninvalid')
         return
     if os.environ['TOKEN'].startswith('action:'):
         if token != b'42\n':
@@ -116,10 +117,11 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN'].removeprefix('tail:')
-    if token == 'early-response':
+    if token in ('early-response', 'early-clean', 'after-cancel', 'after-final'):
         print(42, flush=True)
-        if sys.stdin.buffer.read():
-            raise ValueError('unexpected action after early response')
+        print('worker received', repr(sys.stdin.buffer.read()), file=sys.stderr)
+        if token != 'early-response':
+            return
         print('worker missing action', file=sys.stderr)
         raise SystemExit(7)
     if token.startswith('action:'):
@@ -258,6 +260,14 @@ def replay():
             not result.stderr.rstrip().endswith(b'RuntimeError: resident worker failed')):
         raise AssertionError((result, data))
     print('PASS premature CLI response withheld after missing worker action')
+    for count, case, allowed in [(2, 'early-clean', b''), (3, 'after-cancel', b'cancel\n'),
+                                 (1, 'after-final', b'')]:
+        result, data = launch(False, f'{count} 0\n', case)
+        if (result.returncode != 1 or result.stdout or data or
+                b'worker received ' + repr(allowed).encode() not in result.stderr or
+                not result.stderr.rstrip().endswith(b'ValueError: incomplete resident exchange')):
+            raise AssertionError((case, result, data))
+    print('PASS CLI clean exit cannot validate early response or actions after cancel or final ID (3)')
     for prompt, token in (('1 0\n', 'tail:42'), ('2 0\n', 'tail:eos')):
         result, data = launch(True, prompt, token)
         if (not result.returncode or result.stdout or data or
