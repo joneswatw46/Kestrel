@@ -338,11 +338,14 @@ def check_head(exe, binary, root, tmp, *, natural=False):
 
 
 if __name__ == '__main__':
+    from mtp_eos import clear_replay_traces
+
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix')
     parser.add_argument('fp8')
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--natural', action='store_true')
     args = parser.parse_args()
+    clear_replay_traces()
     with tempfile.TemporaryDirectory() as tmp:
         check_head(args.prefix, args.fp8, args.checkpoint, Path(tmp), natural=args.natural)

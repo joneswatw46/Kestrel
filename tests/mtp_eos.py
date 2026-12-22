@@ -14,6 +14,14 @@ import numpy as np
 from recursive_paths import capture_policy, check_interrupted, check_retry_scores
 
 
+def clear_replay_traces():
+    """Let each MTP CLI own its diagnostic files and interruption mode."""
+    for name in ('STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING',
+                 'COMMIT_STREAM', 'CPU_TRACE', 'MIXER_TRACE', 'CONV_TRACE',
+                 'INDEXER12_TRACE', 'INDEXER12_KEYS', 'INDEXER12_QUERIES', 'INDEXER12_SCALES'):
+        os.environ.pop('KESTREL_' + name, None)
+
+
 def compare_bits(got, expected, request, phase, offset):
     """Keep extra comparison storage bounded to a single trace row."""
     if got.shape != expected.shape:
@@ -1063,6 +1071,15 @@ def switch_test():
 
 def self_test():
     """Replay the EOS layouts without weights, CUDA or external trace files."""
+    from unittest.mock import patch
+
+    inherited = {'KESTREL_' + name: 'stale' for name in (
+        'INTERRUPT_TRIALS', 'MIXER_TRACE', 'CONV_TRACE', 'DRAFT_TRACE', 'INDEXER12_TRACE',
+        'INDEXER12_KEYS', 'INDEXER12_QUERIES', 'INDEXER12_SCALES')}
+    with patch.dict(os.environ, inherited, KESTREL_FP8_KV='0'):
+        clear_replay_traces()
+        assert inherited.keys().isdisjoint(os.environ) and os.environ['KESTREL_FP8_KV'] == '0'
+
     # Row numbers distinguish causal histories. Negative IDs stand for
     # noncanonical staged rows. The second column exposes +0/-0 mismatches.
     def trace(ids):
@@ -1474,7 +1491,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError('assertions are required')
-    for name in ('STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING', 'COMMIT_STREAM'):
-        os.environ.pop('KESTREL_' + name, None)
+    clear_replay_traces()
     with tempfile.TemporaryDirectory() as tmp:
         audit(args.prefix, args.pixels, args.checkpoint, Path(tmp))
