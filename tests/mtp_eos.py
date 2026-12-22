@@ -179,6 +179,22 @@ def score_test():
                 assert error.args[0] == (*label, got.shape, expected.shape)
             else:
                 raise AssertionError(('accepted broadcast', label, got.shape, expected.shape))
+    # Bracket each tolerance edge with adjacent native scores. At 624
+    # the combined allowance is exactly 1/8 and equality must pass.
+    for value in (0., -1., 624.):
+        allowance = (1 + abs(value)) / 5000
+        for sign in (-1, 1):
+            edge = np.float32(value + sign * allowance)
+            if abs(float(edge) - value) > allowance:
+                edge = np.nextafter(edge, np.float32(value))
+            outside = np.nextafter(edge, np.float32(sign * np.inf))
+            assert abs(float(edge) - value) <= allowance < abs(float(outside) - value)
+            actual[389, -1], ref[389, -1] = edge, value
+            assert first_score_error(None, actual, ref, 4096) is None
+            actual[389, -1] = outside
+            assert first_score_error(None, actual, ref, 4096) == (
+                389, 4099, 'float32', float(outside), 'float64', value)
+    actual[389, -1] = ref[389, -1] = 0
     actual[0, 0] = 1e-4
     assert first_score_error(None, actual, ref, 0) is None
     # A later vocabulary block contains the earlier history error.
