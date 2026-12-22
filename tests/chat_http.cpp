@@ -871,11 +871,15 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 reject(follow_body, room + 1);
                 // Keep room for the entire prompt. Reusing the first result's
                 // ID or returning a foreign ID must fail before generation.
-                const auto last = follow_body.rfind(R"("tool_call_id":"000000001")");
-                check(last != follow_body.npos);
+                const auto last = follow_body.rfind(R"({"role":"tool","tool_call_id":"000000001")");
+                const auto end = follow_body.find("},", last);
+                check(last != follow_body.npos && end != follow_body.npos);
+                auto incomplete = follow_body;
+                incomplete.erase(last, end + 2 - last);
+                reject(incomplete, room);
                 for (char wrong : {'2', '3'}) {
                     auto mismatched = follow_body;
-                    mismatched.at(last + std::string_view(R"("tool_call_id":"00000000)").size()) = wrong;
+                    mismatched.at(mismatched.find("000000001", last) + 8) = wrong;
                     reject(mismatched, room);
                 }
                 Pair retry;
