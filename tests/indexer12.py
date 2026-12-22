@@ -9,7 +9,9 @@ and retain stdout separately. Supply NEW_FILE as --history and stdout as
 --logits-trace. With --logits-baseline, also check capture-off stdout bitwise.
 """
 import argparse
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -176,7 +178,29 @@ def key_difference(values, order, scales):
                 first_rank=rank, positions=positions)
 
 
-def compare_order(raw, expected, visible):
+def score_rounding(reference, actual, expected, rank):
+    """Diagnose a rejected order using rounded oracle scores, not device scores."""
+    with np.errstate(over='ignore', under='ignore'):
+        rounded = reference.astype(np.float32)
+    if not np.isfinite(rounded).all():
+        return dict(diagnosis='nonfinite_fp32_reference')
+    # Even if the first discrepancy is a rounding tie, another captured
+    # position may violate the stable FP32 order. Check the entire top K.
+    order = np.argsort(-rounded, kind='stable')[:len(expected)]
+    unequal = actual != order
+    first = int(unequal.argmax()) if unequal.any() else None
+    a, b = actual[rank], expected[rank]
+    tie = bool(reference[a] != reference[b] and rounded[a] == rounded[b])
+    return dict(source='fp64_reference',
+                diagnosis='fp32_tie_consistent' if tie and first is None
+                else 'fp32_order_mismatch',
+                captured_fp64=float(reference[a]), expected_fp64=float(reference[b]),
+                captured_fp32=float(rounded[a]), expected_fp32=float(rounded[b]),
+                first_fp32_mismatch=None if first is None else dict(
+                    rank=first, captured=int(actual[first]), expected=int(order[first])))
+
+
+def compare_order(raw, expected, visible, *, reference=None):
     """Compare one captured top-k sequence of absolute positions, in rank order."""
     count = min(visible, 2048)
     require(len(raw) == count * 4 and expected.shape == (count,), 'invalid rank length')
@@ -186,6 +210,9 @@ def compare_order(raw, expected, visible):
     unequal = actual != expected
     if unequal.any():
         rank = int(unequal.argmax())
+        if reference is not None:
+            detail = score_rounding(reference, actual, expected, rank)
+            print('score_rounding', json.dumps(detail, allow_nan=False), flush=True)
         raise ValueError(f'order mismatch rank={rank} captured={actual[rank]} '
                          f'expected={expected[rank]}')
 
@@ -277,7 +304,8 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
             fmt, path = device_order
             with Path(path).open('rb') as src:
                 raw = src.read(2048 * 4 + 1)
-            compare_order(raw, {'pow2': a, 'page': b}[fmt], len(x))
+            selected, reference_scores = {'pow2': (a, row), 'page': (b, page)}[fmt]
+            compare_order(raw, selected, len(x), reference=reference_scores)
             print(f'supplied_order match=true format={fmt} count={len(a)} '
                   f'sha256={hashlib.sha256(raw).hexdigest()}')
         return
@@ -308,6 +336,49 @@ def sample(root, x):
         require(not np.allclose(q.reshape(values.shape), values), 'insensitive query control')
     print(f'PASS real_wq_b synthetic_input max_query={np.abs(q).max():.9g} controls=3 '
           'real_keys=not_tested')
+
+
+def test_score_rounding():
+    def rejection(row, captured, expected, message):
+        with redirect_stdout(io.StringIO()) as output:
+            try:
+                compare_order(captured.astype('<u4').tobytes(), expected, len(row),
+                              reference=row)
+            except ValueError as error:
+                require(str(error) == 'order mismatch ' + message, error)
+            else:
+                raise AssertionError('accepted rounded order against FP64 reference')
+        label, payload = output.getvalue().split(' ', 1)
+        require(label == 'score_rounding', 'missing rounding diagnostic')
+        return json.loads(payload)
+
+    # The second head changes the FP64 cutoff but vanishes at the FP32
+    # score interface. Both key formats represent these inputs exactly.
+    k = np.zeros((2049, 128))
+    k[:-2, 0], k[-2:, 0], k[-1, 1] = 2, 1, 1
+    values, orders = rank_prefix(np.eye(4, 128), np.array([1., 2**-26, 0., 0.]),
+                                 k, lambda block: block)
+    captured = np.arange(2048, dtype='<u4')
+    for row, expected in zip(values, orders):
+        np.testing.assert_array_equal(row[-2:], [0.044194173824159216, 0.04419417448270373])
+        np.testing.assert_array_equal(expected, [*range(2047), 2048])
+        detail = rejection(row, captured, expected, 'rank=2047 captured=2047 expected=2048')
+        require(detail['diagnosis'] == 'fp32_tie_consistent' and
+                detail['captured_fp32'] == detail['expected_fp32'] == 0.04419417306780815
+                and detail['first_fp32_mismatch'] is None, 'missed FP32 cutoff tie')
+    # The first pair is a genuine rounding tie, but the next two rows
+    # are reversed despite distinct scores at both precisions.
+    row = np.array([1., 1. + 2**-26, .5, .25])
+    detail = rejection(row, np.array([0, 1, 3, 2]), np.array([1, 0, 2, 3]),
+                       'rank=0 captured=0 expected=1')
+    require(detail['diagnosis'] == 'fp32_order_mismatch' and
+            detail['first_fp32_mismatch'] == dict(rank=2, captured=3, expected=2),
+            'misattributed out-of-order capture to FP32 tie')
+    detail = rejection(np.array([0., 1e40]), np.array([0, 1]), np.array([1, 0]),
+                       'rank=0 captured=0 expected=1')
+    require(detail['diagnosis'] == 'nonfinite_fp32_reference', 'missing FP32 overflow')
+    print('PASS synthetic score_rounding formats=2 rank=2047 captured=2047 expected=2048 '
+          'fp64_rejections=4 later_mismatch_rank=2 overflow=1')
 
 
 def self_test():
@@ -420,6 +491,7 @@ def self_test():
         else:
             raise AssertionError('invalid rank capture accepted')
     print('PASS synthetic order_replay controls=6 invalid=6')
+    test_score_rounding()
     # A score difference alone does not imply any change to the order.
     one, single_rank = rank_prefix(q, weights, k[-1:], lambda block: block,
                                    key_scales=scales[:, -1:])
