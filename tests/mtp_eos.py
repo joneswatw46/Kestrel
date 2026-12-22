@@ -235,6 +235,7 @@ def check_draft_switch(actual, first, second=None):
     references = [('initial', 0, first)]
     if second is not None:
         references.append(('new', 14, second))
+    start = 0
     for name, offset, reference in references:
         if offset:
             compare_rows(reference[:offset], first[:offset], 'unexpected pre-image draft difference')
@@ -281,14 +282,13 @@ def check_draft_switch(actual, first, second=None):
             if field == 'weights' and np.isfinite(reference['block']['weights'][row, col]):
                 raise AssertionError(('negative draft weight', name, *earliest))
             raise AssertionError(('nonfinite draft route', name, *earliest))
-    # A signed-zero change is observable in a bitwise replay but does not
-    # establish a different route.
-    if second is not None and all(
-            np.array_equal(first['block'][field][14], second['block'][field][14])
-            for field in ('logits', 'ids', 'weights', 'routed')):
-        raise AssertionError('indistinguishable draft routes')
-    start = 0
-    for name, _, reference in references:
+        # A signed-zero change is observable in a bitwise replay but does not
+        # establish a different route.
+        if offset and all(
+                np.array_equal(first['block'][field][offset], reference['block'][field][offset])
+                for field in ('logits', 'ids', 'weights', 'routed')):
+            raise AssertionError('indistinguishable draft routes')
+        # Finish both A comparisons before moving on to B's reference.
         for phase in (name, 'reset' if name == 'initial' else 'new-reset'):
             compare_rows(actual[start:start+len(reference)], reference, 'draft replay', phase)
             start += len(reference)
@@ -1014,6 +1014,23 @@ def switch_test():
         a[row], b[row] = first[row], second[row]
         faults += 1
     check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+    # Both A runs precede the B rows in A/A/B/B replay order. A damaged
+    # A tail must be reported before even the first invalid B route.
+    for phase, tail in (('initial', 389), ('reset', 779)):
+        b = second.copy()
+        b['block']['logits'][14, 0] = np.inf
+        mixed = np.concatenate([first, first, b, b])
+        mixed['output'][tail, 1] = -0.
+        for expected in (('draft replay', phase, 389, 'output', 1, '0x80000000', '0x0'),
+                         ('nonfinite draft route', 'new', 14, 'logits', 0)):
+            try:
+                check_draft_switch(mixed, first, b)
+            except AssertionError as error:
+                assert error.args[0] == expected
+            else:
+                raise AssertionError(('missed mixed replay/reference errors', expected))
+            mixed[tail] = first[-1]
+            faults += 1
     # The last route of A precedes the first image-dependent route of B,
     # even if B fails at a lower row, field and column. Restore A
     # and verify that the independent B fault remains observable.
