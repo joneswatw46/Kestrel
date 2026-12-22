@@ -83,8 +83,19 @@ def check_reset(rows, status, stdout, stderr, ids):
                    f'resident_index_ranked rows {total} scores {scores}',
                    f'resident_index_verified rows {total}'):
         line, lf, tail = tail.partition(b'\n')
-        if not lf or line != record.encode():
-            raise ValueError(f'reset expected={record} got={line[:96]!r}')
+        if line != record.encode():
+            wanted = record.split(' ')
+            fields = line.split(b' ', len(wanted))
+            for pos, value in enumerate(wanted):
+                if pos < len(fields) and fields[pos] == value.encode():
+                    continue
+                if value.isdigit():
+                    got = repr(fields[pos][:24]) if pos < len(fields) else 'missing'
+                    raise ValueError(f'reset {wanted[0]} {wanted[pos - 1]} expected={value} got={got}')
+                break
+            raise ValueError(f'malformed reset {wanted[0]}')
+        if not lf:
+            raise ValueError(f'missing LF after reset {record.split()[0]}')
     # Check the eight counters before any missing LF or trailing diagnostics.
     line, lf, tail = tail.partition(b'\n')
     if not line.startswith(b'resident_index_keys rows '):

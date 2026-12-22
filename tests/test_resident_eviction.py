@@ -1,6 +1,7 @@
 """Replay pinned resource budgets without running a model."""
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -179,6 +180,26 @@ class Eviction(unittest.TestCase):
         long_log = self.capture(524285, 16384, 1367408640, 1438179492,
                                 549751619592, capacity=262143)
         check_reset(262143, 0, output, long_log, ids)
+
+    def test_reset_first_counter_difference(self):
+        output = b'0\ncancelled\n0\n262143\ndone\n'
+        for rows, log in (
+            (2049, self.capture(4097, scores=33587208, capacity=2049)),
+            (262143, self.capture(524285, 16384, 1367408640, 1438179492,
+                                 549751619592, capacity=262143)),
+        ):
+            # Corrupt all remaining counters and omit the final LF. Report
+            # the first bad field even if a second field on that line fails.
+            for marker, name in (('resident_selected', 'rows'), ('resident_selected', 'calls'),
+                                 ('resident_index_ranked', 'rows'), ('resident_index_ranked', 'scores'),
+                                 ('resident_index_verified', 'rows')):
+                start = log.index(marker.encode())
+                pos = log.index(name.encode() + b' ', start) + len(name) + 1
+                wanted = log[pos:].split()[0].decode()
+                damaged = log[:pos] + re.sub(rb'[0-9]+', b'0', log[pos:].partition(b'\n')[0])
+                self.assertRaisesRegex(ValueError, f"reset {marker} {name} expected={wanted} got=b'0'",
+                                       check_reset, rows, 0, output, damaged, (0, 262143))
+            check_reset(rows, 0, output, log, (0, 262143))
 
     def test_cli_does_not_replace_failed_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
