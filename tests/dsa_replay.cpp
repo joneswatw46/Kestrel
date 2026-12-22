@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <span>
@@ -191,6 +192,28 @@ int main() {
         if (view.size() != len || view.delta() != len || view.table().size() != pages ||
             view.select(scores, len - 1) != want)
             fail("resumed history changed");
+        // Even inside the last committed page, validation follows the
+        // causal query, not the end of the page or the top-k cutoff.
+        auto corrupt = scores;
+        for (const auto pos : {resume, resume + kestrel::kPageTokens / 2, len - 1}) {
+            const auto prior = view.select(scores, pos - 1);
+            using limits = numeric_limits<float>;
+            for (float bad : {limits::quiet_NaN(), limits::infinity(), -limits::infinity()}) {
+                corrupt[pos] = bad;
+                if (view.select(corrupt, pos - 1) != prior)
+                    fail("future nonfinite score changed the ranked prefix");
+                for (auto query : {pos, len - 1}) {
+                    try {
+                        (void)view.select(corrupt, query);
+                        fail("visible nonfinite score accepted on the last page");
+                    } catch (const invalid_argument&) {}
+                    if (pos == len - 1) break;
+                }
+            }
+            corrupt[pos] = scores[pos];
+            if (view.select(corrupt, len - 1) != want)
+                fail("repaired final page lost the original ranking");
+        }
         // Recompute from an empty slot one token at a time. Only encode
         // the three cancelled rows, using a separate scratch page. Compare
         // as soon as each is visible, before the next probe can be ranked.
