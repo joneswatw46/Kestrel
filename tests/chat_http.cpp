@@ -913,12 +913,15 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(sent.str() == prompt_line(1) + launch(split.size()) &&
                   replies.peek() == std::char_traits<char>::eof());
         }
-        if (stream) for (bool confirmed : {false, true}) {
+        auto interrupted_argument = [&](bool final, bool confirmed) {
             // Disconnect after two bytes of 你 are pending. The third byte
-            // triggers the failed write. Only a confirmed cancellation
-            // allows the same launcher to consume the queued tool reply.
+            // triggers the failed write. At the last step only done can
+            // clear the slot; with steps left we need cancel/cancelled.
             const std::vector<int> partial(split.begin(), split.begin() + 13);
-            const auto first_turn = transcript(partial, confirmed ? "cancelled" : "done");
+            const auto budget = final ? partial.size() : calls.size();
+            const ChatEndpoint first{"Nano", 128, budget, 4096};
+            const auto first_actions = prompt_line(budget) + action_lines(partial.size(), budget);
+            const auto first_turn = transcript(partial, confirmed == final ? "done" : "cancelled");
             std::istringstream replies(first_turn + transcript(split, "cancelled"));
             std::ostringstream sent;
             ResidentChatStep engine(replies, sent);
@@ -940,23 +943,28 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 return codec.piece(rank);
             };
             bool failed = false;
-            try { bench::serve_resident_http(lost.fd[0], endpoint, "id", 1, engine, dropping); }
+            try { bench::serve_resident_http(lost.fd[0], first, "id", 1, engine, dropping); }
             catch (const std::system_error&) { failed = true; }
             check(failed && lost.fd[1] == -1 && engine.slot.ready() == confirmed && !engine.slot.active());
-            check(sent.str() == launch(partial.size()) && replies.tellg() == std::streamoff(first_turn.size()));
+            check(sent.str() == first_actions && replies.tellg() == std::streamoff(first_turn.size()));
             retry.send_request(request_wire);
             if (!confirmed) {
                 bool refused = false;
                 try { bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec); }
                 catch (const std::logic_error&) { refused = true; }
-                check(refused && retry.read_until().empty() && sent.str() == launch(partial.size()));
+                check(refused && retry.read_until().empty() && sent.str() == first_actions);
                 check(replies.tellg() == std::streamoff(first_turn.size()));
-                continue;
+                return;
             }
             bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
             check(body(retry) == expected_calls(true, true) && engine.slot.ready());
-            check(sent.str() == launch(partial.size()) + launch(split.size()));
+            check(sent.str() == first_actions + launch(split.size()));
             check(replies.peek() == std::char_traits<char>::eof());
+        };
+        if (stream) {
+            for (bool final : {false, true})
+                for (bool confirmed : {false, true})
+                    interrupted_argument(final, confirmed);
         }
         // A wrong reset cannot publish tool_calls, [DONE] or buffered JSON.
         bool rejected = false;
