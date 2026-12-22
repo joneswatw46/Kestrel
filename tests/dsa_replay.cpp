@@ -4,9 +4,22 @@
 #include <numeric>
 #include <random>
 #include <span>
+#include <unordered_map>
 #include <vector>
 #include "dsa_select.hpp"
 #include "dsa_rows.hpp"
+#include "kv_page_codec.hpp"
+
+namespace {
+kestrel::KvRow marker(std::size_t token) {
+    kestrel::KvRow row;
+    const float peak = 448.f * float(token + 1);
+    row.k.front() = peak;
+    row.v.back() = -peak / 2;
+    row.dsa[token % row.dsa.size()] = peak / 4;
+    return row;
+}
+}
 
 int main() {
     using namespace std;
@@ -44,6 +57,26 @@ int main() {
             map_ok = placements[i].page == expected_page && placements[i].offsets[0] == expected_k;
         }
         if (!map_ok) fail("placement page/K offset mapping");
+
+        // Back only the first, middle and final markers with real FP8 pages.
+        // Write by logical position and read by ranked physical placement.
+        unordered_map<size_t, vector<uint8_t>> sparse;
+        for (size_t token : {size_t{0}, len / 2, len - 1}) {
+            const size_t logical = token / kestrel::kPageTokens;
+            auto& page = sparse[table[logical]];
+            page.resize(kestrel::kPageBytes);
+            kestrel::store_row(page, logical, 7, token, len, marker(token));
+        }
+        for (size_t rank = 0; order_ok && map_ok && rank < 3; ++rank) {
+            const auto token = selected[rank];
+            const auto logical = kestrel::locate(7, token, len);
+            const auto& physical = placements[rank];
+            if (physical.offsets != logical.offsets) fail("FP8 plane offsets");
+            const auto row = kestrel::load_row(sparse.at(physical.page), logical.page, 7, token, len);
+            const auto expected = marker(want[rank]);
+            if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+                fail("first/middle/last FP8 retrieval");
+        }
 
         vector<uint32_t> bad_table = table;
         bad_table[0] = static_cast<uint32_t>(pages);
