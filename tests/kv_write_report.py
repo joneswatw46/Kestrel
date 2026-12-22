@@ -355,6 +355,23 @@ def self_test():
                     stats[reduction]['median_payload_B_per_s'] != rate or
                     stats[reduction]['aggregate_payload_B_per_s'] != rate):
                 raise AssertionError(stats)
+    # Compare full and dense with exactly equal useful rates.
+    # Only writes scale with payload: both paths read the same page
+    # outside the timer, so charging the readback breaks this equality.
+    proportional = tied.copy()
+    for i in range(2, len(proportional)):
+        units = 163 if i < 22 else 130  # 652 / 4 and 520 / 4
+        ms = units / 1024
+        proportional[i] = proportional[i].split('event_ms=')[0] + (
+            f'event_ms={ms:.9g} mean_us_per_row={ms * 1000 / 1024:.9g} payload_B_per_s=4.194304e+09')
+    same_rate = report('\n'.join(proportional + [PASS]))
+    for reduction in REDUCTIONS:
+        for path, units in (('full', 163), ('dense', 130)):
+            measured = same_rate[path][reduction]
+            if (measured['aggregate_payload_B_per_s'] != 4194304000 or
+                    measured['median_payload_B_per_s'] != 4194304000 or
+                    measured['total_event_ms'] != 10 * units / 1024):
+                raise AssertionError(measured)
     # Five events at each duration put the two middle samples 100x
     # apart. Median throughput is not throughput at the median time.
     separated = tied.copy()
