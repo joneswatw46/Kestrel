@@ -210,13 +210,15 @@ def free_memory(gpu):
     raw = subprocess.check_output(["nvidia-smi", "--id=" + gpu["uuid"],
                                    "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                                   text=True).strip()
-    require(raw.isdecimal(), "invalid free VRAM")
-    for line in Path("/proc/meminfo").read_text().splitlines():
-        fields = line.split()
-        if len(fields) == 3 and fields[0] == "MemAvailable:" and fields[2] == "kB":
-            require(fields[1].isdecimal(), "invalid MemAvailable")
-            return int(raw) << 20, int(fields[1]) << 10
-    raise ValueError("missing MemAvailable")
+    require(raw.isascii() and raw.isdecimal() and int(raw) < 1 << 44, "invalid free VRAM")
+    lines = Path("/proc/meminfo").read_text().splitlines()
+    readings = [line.split() for line in lines if line.lstrip().startswith("MemAvailable:")]
+    require(len(readings) == 1, "missing or ambiguous MemAvailable")
+    fields = readings[0]
+    require(len(fields) == 3 and fields[0] == "MemAvailable:" and fields[2] == "kB"
+            and fields[1].isascii() and fields[1].isdecimal() and int(fields[1]) < 1 << 54,
+            "invalid MemAvailable")
+    return int(raw) << 20, int(fields[1]) << 10
 
 
 def budget(args, files, source, inspector):
@@ -230,11 +232,21 @@ def budget(args, files, source, inspector):
     raw = subprocess.check_output([inspector, args.root, "budget", str(args.context),
                                    str(args.slots), str(args.extra_bytes), str(args.reserve_bytes)])
     b = json.loads(raw)
+    # Independent layout check for the pinned Nano revision. A balanced
+    # undercount can still satisfy the total reported by the inspector.
+    count = (args.context + 15) // 16
+    pages = count * 83_456
+    tables = ((count * 4 + 255) // 256) * 256
+    scores = 4 * args.context if args.context > 2048 else 0
+    # Resident workspace, short scratch with flag, and selected scratch.
+    per_slot = 69_681_184 + 16_452 + 24_644 + pages + tables + scores
     require(isinstance(b, dict) and set(b) == {"weights", "pages", "tables", "delta",
             "per_slot", "required"} and all(type(v) is int and v > 0 for v in b.values())
             and b["required"] == b["weights"] + args.slots*b["per_slot"]
             + args.extra_bytes + args.reserve_bytes and b["required"] < 1 << 64
-            and b["pages"] + b["tables"] + b["delta"] <= args.slots*b["per_slot"],
+            and b["weights"] == 63_283_852_200 and b["per_slot"] == per_slot
+            and b["pages"] == pages * args.slots and b["tables"] == tables * args.slots
+            and b["delta"] == 32 * 247_296 * 8 * args.slots,
             "invalid budget report")
     require(consume(args.cache, source, "A") == p and hardware() == gpu and
             digest(inspector.read_bytes()) == source["inspector_sha256"], "changed during budget")
