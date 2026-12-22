@@ -22,7 +22,8 @@ def token_case():
 
 
 def codec(http):
-    if not http and sys.stdin.buffer.readline() != b'{}\n':
+    expected = b'{}'.ljust(1 << 20) if os.environ['TOKEN'] == 'max-body' else b'{}'
+    if not http and sys.stdin.buffer.readline() != expected + b'\n':
         raise ValueError('missing request')
     if os.environ['PROMPT'] == 'oversize':
         # Never terminate the line. A bounded launcher must close its
@@ -130,7 +131,7 @@ def codec(http):
             raise ValueError('missing EOS')
         print('cancel', flush=True)
         ack = b'cancelled\n'
-    elif token and case not in ('42', 'final-double-response'):
+    elif token and case not in ('42', 'final-double-response', 'max-body'):
         print('forwarded', file=sys.stderr)
         return
     elif token == b'42\n':
@@ -276,12 +277,12 @@ def worker():
             raise ValueError('action after final ID')
         print('worker drained', file=sys.stderr)
         return
-    if token == 'final-double-response':
+    if token in ('final-double-response', 'max-body'):
         token = '42'
     sys.stdout.buffer.write(token.encode() + b'\ndone\n')
 
 
-def launch(http, prompt, token='42'):
+def launch(http, prompt, token='42', *, body=b'{}'):
     script = Path(__file__).resolve()
     launcher = script.parents[1]/'bench'/'chat_resident.py'
     command = [sys.executable, '-B', launcher, script, script, 'fixture']
@@ -289,7 +290,7 @@ def launch(http, prompt, token='42'):
     with client, server:
         if http:
             command.extend(['--http-fd', str(server.fileno())])
-        result = subprocess.run(command, input=b'{}', capture_output=True, timeout=5,
+        result = subprocess.run(command, input=body, capture_output=True, timeout=5,
                                 pass_fds=(server.fileno(),) if http else (),
                                 env=dict(os.environ, PROMPT=prompt, TOKEN=token))
         server.close()
@@ -312,6 +313,18 @@ def check_prompt(http, prompt, accepted, token='42'):
 
 
 def replay():
+    # Count only the JSON line itself. An optional trailing LF must not
+    # consume one of its bytes or hide an extra byte of JSON whitespace.
+    for ending in (b'', b'\n'):
+        body = b'{}'.ljust(1 << 20)
+        result, data = launch(False, '1 0\n', 'max-body', body=body + ending)
+        if result.returncode or result.stderr != b'worker started\n' or result.stdout != b'ok' or data:
+            raise AssertionError((ending, result, data))
+        result, data = launch(False, '1 0\n', 'max-body', body=body + b' ' + ending)
+        if (result.returncode != 1 or result.stdout or data or b'worker started' in result.stderr or
+                not result.stderr.rstrip().endswith(b'ValueError: expected one bounded JSON line')):
+            raise AssertionError((ending, result, data))
+    print('PASS CLI 1 MiB JSON body with and without LF accepted=2 overflow=2')
     for http in (False, True):
         check_prompt(http, '1 0 262143\n', True)
         for prompt in ('1 -1\n', '1 262144\n', '1 0 262144 2\n'):
