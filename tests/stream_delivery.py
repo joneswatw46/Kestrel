@@ -618,7 +618,9 @@ def interrupted_pairs(exe):
         a, b, c, d = (next(log) for _ in range(4))
         validate([a, b, c, d])
         bad = [[a, c, b, d], [a, d, c, b], [c, b, a, d], [a, b, a, b],
-               [a, b, c, d[:-1]], [a, b, c, d, a]]
+               [a, b, c, d[:-1]], [a, b, c, d, a],
+               [a, b, 'draft_requests=0 limits=2,2,\n', c, d],
+               [a, b, c, d, 'draft_requests=1 limits=2,2,\n']]
         for i in (1, 3):
             lines = [a, b, c, d]
             row = lines[i]
