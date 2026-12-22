@@ -205,12 +205,31 @@ def self_test():
     fractional = lines[2].split('event_ms=')[0] + (
         'event_ms=0.100000001 mean_us_per_row=0.0976562515 payload_B_per_s=6.6764799e+09')
     report('\n'.join(lines[:2] + [fractional] + lines[3:]))
+    # Pair adjacent FP32 events. Reusing the printed decimal as a double
+    # after validation would change the ratio, timed totals and payload rate.
+    adjacent = lines[3].split('event_ms=')[0] + (
+        'event_ms=0.100000009 mean_us_per_row=0.0976562587 payload_B_per_s=6.6764794e+09')
+    precise = report('\n'.join(lines[:2] + [fractional, adjacent] + lines[4:]))['full']
+    a, b = 13421773 / 2**27, 13421774 / 2**27
+    if precise['paired_speedup_shared_tree_ms_over_warp_ms'][0] != a / b:
+        raise AssertionError(precise)
+    for name, elapsed, remaining in [('shared_tree', a, 54), ('warp', b, 14)]:
+        sample_data = precise[name]
+        if (sample_data['event_ms_by_pair'][0] != elapsed or
+                sample_data['payload_B_per_s_by_pair'][0] != 667648000 / elapsed or
+                sample_data['total_event_ms'] != remaining + elapsed or
+                sample_data['aggregate_payload_B_per_s'] != 6676480000 / (remaining + elapsed)):
+            raise AssertionError(sample_data)
     cases = [lines[:-1], lines[:2] + lines[4:], lines[:4] + lines[2:4] + lines[6:],
              lines[:4] + [lines[5], lines[4]] + lines[6:], lines[1::-1] + lines[2:],
              [lines[0].replace('3072', '-1')] + lines[1:],
              [lines[0], lines[1].replace('64', '64.0')] + lines[2:],
              [lines[0], lines[1].replace('dense_static', 'full_static')] + lines[2:],
              lines[:2] + [lines[2].replace('rows=1024', 'rows=1024 rows=1024')] + lines[3:]]
+    # Recalculating either field from the rounded event text must fail.
+    for invalid in [fractional.replace('0.0976562515', '0.097656251'),
+                    fractional.replace('6.6764799e+09', '6.67647993e+09')]:
+        cases.append(lines[:2] + [invalid, adjacent] + lines[4:])
     for old, new in [('pair=0', 'pair=1'), ('shared_tree', 'warp'), ('rows=1024', 'rows=1025'),
                      ('row=652', 'row=520'), ('ms=1', 'ms=0'), ('ms=1', 'ms=nan'),
                      ('ms=1', 'ms=1e100'), ('ms=1', 'ms=1e-100'), ('ms=1', 'ms=2'),
