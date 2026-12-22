@@ -186,14 +186,22 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     # complete message.tool_calls whose order is given by the array.
     # The next request pairs results by ID. Keep a one-to-one mapping
     # throughout this response, including frames that repeat an ID.
-    if tool_bindings is None:
+    streaming = tool_bindings is not None
+    if not streaming:
         tool_bindings = ToolBindings()
     index_by_id, id_by_index = tool_bindings.index_by_id, tool_bindings.id_by_index
     reason = choices[0].get('finish_reason')
+    # ChatResponse::text is legal before the first tool, never after it.
+    # A buffered message can contain both the prefix and completed calls.
+    delta = choices[0].get('delta')
+    if id_by_index and isinstance(delta, dict) and delta.get('content'):
+        raise ValueError('unexpected text after tool calls')
     for field in ('delta', 'message'):
         part = choices[0].get(field)
         if not isinstance(part, dict) or 'tool_calls' not in part:
             continue
+        if streaming != (field == 'delta'):
+            raise ValueError('wrong tool call framing')
         calls = part['tool_calls']
         if not isinstance(calls, list):
             raise ValueError('expected a list of tool calls')
@@ -213,10 +221,16 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                 tool_bindings.declared.add(owner)
             if whole and 'function' not in call:
                 raise ValueError('missing tool function')
+            # read_call rejects unknown fields in tool history, including
+            # the index used only to assemble deltas on the wire.
+            if whole and call.keys() - {'id', 'type', 'function'}:
+                raise ValueError('unsupported tool call field')
             if 'function' in call:
                 function = call['function']
                 if not isinstance(function, dict):
                     raise ValueError('invalid tool function')
+                if whole and function.keys() - {'name', 'arguments'}:
+                    raise ValueError('unsupported tool function field')
                 if whole or 'name' in function:
                     name = tool_text(function.get('name'))
                     if tool_bindings.names.setdefault(owner, name) != name:

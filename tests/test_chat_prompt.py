@@ -925,6 +925,28 @@ def replay():
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
     print('PASS reject missing or conflicting tool metadata (6), preserve late and repeated names (2)')
+    # Tool history rejects delta indices and unknown fields. A message
+    # cannot replace an SSE delta, nor can text resume after tool output.
+    for token, body, prompt, invalid, good in (
+            ('nonstream:', b'{"stream":false}', '1 0\n',
+             (typed.replace('"id": "b"', '"id": "b", "index": 1'),
+              typed.replace('"id": "b"', '"id": "b", "extra": 1'),
+              typed.replace('"name": "b"', '"name": "b", "extra": 1'),
+              typed.replace('"message"', '"delta"').replace('"id": "a"', '"id": "a", "index": 0')
+                   .replace('"id": "b"', '"id": "b", "index": 1')),
+             typed),
+            ('stream:', b'{"stream":true}', '2 0\n',
+             ('data: ' + typed + '\n\n' + done, separate.replace(end, delta + end)),
+             delta + separate)):
+        for bad in invalid:
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        result, data = launch(False, prompt, token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject wrong tool framing, late text and unreplayable fields (6), preserve retries (2)')
     # The outer reply can be entirely ASCII while the ID itself is
     # impossible to encode for the next tool result.
     for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
