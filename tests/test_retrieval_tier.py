@@ -60,6 +60,57 @@ class TestRetrievalTier(unittest.TestCase):
                     self.assertEqual(result.stdout, b"")
                     self.assertIn(expected, result.stderr)
 
+    def test_cli_earlier_wrong_answer_before_bad_coordinates(self):
+        import subprocess
+        import sys
+
+        count = 8190
+        cli = Path(__file__).with_name("retrieval_tier.py").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prompt_path = tmp_path / "prompt"
+            output_path = tmp_path / "output"
+            log_path = tmp_path / "missing.log"
+
+            raw, answer = retrieval_prompt(count, 0, 0)
+            _, wrong_answer = retrieval_prompt(count, 0, 1)
+            prompt_path.write_bytes(raw)
+            output_path.write_bytes(f"{wrong_answer} broken\n".encode())
+
+            bad_slot = "bad-slot"
+            bad_variant = "bad-variant"
+            bad_exit = "bad-exit"
+            command = [
+                sys.executable, "-B", str(cli), str(count),
+                "--capture", "0", "0", "0",
+                str(prompt_path), str(output_path), str(log_path),
+                "--capture", bad_slot, bad_variant, bad_exit,
+                str(prompt_path), str(output_path), str(log_path),
+            ]
+
+            earlier = subprocess.run(command, capture_output=True)
+            self.assertEqual(earlier.returncode, 2)
+            self.assertEqual(earlier.stdout, b"")
+            self.assertIn(
+                f"record (0, 0): expected={answer} got={wrong_answer}".encode(),
+                earlier.stderr,
+            )
+
+            output_path.write_bytes(f"{answer} 1\n".encode())
+            log_path.write_bytes(
+                fixtures.Eviction.capture(
+                    8191, 512, 42731520, 112486564, 268402688
+                ).replace(b"token=0 ", f"token={answer} ".encode())
+            )
+
+            later = subprocess.run(command, capture_output=True)
+            self.assertEqual(later.returncode, 2)
+            self.assertEqual(later.stdout, b"")
+            self.assertIn(
+                f"unexpected or repeated record ({bad_slot!r}, {bad_variant!r})".encode(),
+                later.stderr,
+            )
+
     def test_same_tier_weight_bytes(self):
         count = 8190
         with tempfile.TemporaryDirectory() as d:
