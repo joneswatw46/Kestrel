@@ -174,6 +174,33 @@ int main() {
         byte ^= 1;
         audit.finish(copy_page);
         check(audit.verified_rows == scores.size(), "failed sparse audit retry");
+
+        // Reuse pages for one row, then grow back past the cutoff.
+        // The former winner must lose both its score and its rank.
+        for (auto length : {std::size_t{1}, scores.size()}) {
+            for (std::size_t t = 0; t < length; ++t) {
+                auto page = t / kPageTokens;
+                auto bytes = std::span(pages).subspan(page * kPageBytes, kPageBytes);
+                for (std::size_t l = 0; l < kLayers; ++l) {
+                    KvRow row{};
+                    store_row(bytes, page, l, t, length, row);
+                    audit.append(l, t, row.dsa);
+                }
+            }
+            if (length == 1) {
+                const std::uint32_t zero = 0;
+                audit.check_rank(0, q, std::span(scores).first(1), std::span(&zero, 1));
+            } else {
+                rejected("position=2048");
+                scores.back() = 0;
+                rejected("rank=0");
+                std::iota(ids.begin(), ids.end(), 0u);
+                audit.check_rank(0, q, scores, ids);
+            }
+            audit.finish(copy_page);
+        }
+        check(audit.verified_rows == 2 * scores.size() + 1 &&
+              audit.verified_scores == audit.verified_rows, "sparse history reset");
     }
     const std::string key_prefix = "layers.12.attention.indexer.";
     std::map<std::string, Tensor> keys{
