@@ -44,8 +44,15 @@ def serve_http(codec, prefix, checkpoint, fd):
             worker.stdin.close()
             # Streaming deltas may already be visible. Withhold the reset
             # until the worker has exited cleanly with exactly one ack.
-            if worker.stdout.read(len(ack) + 1) != ack or worker.wait():
-                raise RuntimeError('unconfirmed resident HTTP reset')
+            ack_match = worker.stdout.read(len(ack)) == ack
+            # Drain unexpected output in bounded chunks before waiting.
+            # A full pipe must not prevent the worker from reporting its exit.
+            while worker.stdout.read(65536):
+                ack_match = False
+            worker_exit = worker.wait()
+            if not ack_match or worker_exit:
+                raise RuntimeError('unconfirmed resident HTTP reset '
+                                   f'(ack_match={ack_match}, worker_exit={worker_exit})')
         api.stdin.write(ack)
         api.stdin.close()
         if api.stdout.read() or api.wait():
