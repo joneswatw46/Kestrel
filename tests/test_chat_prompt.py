@@ -18,7 +18,7 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    return value if name in ('tail', 'exit', 'cr', 'empty') else os.environ['TOKEN']
+    return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -154,6 +154,12 @@ def codec(http):
             time.sleep(0.002)
             os.write(1, b'\n')
             print('split marker without body', file=sys.stderr)
+        elif os.environ['TOKEN'].startswith('utf8:'):
+            os.write(1, b'response\n{"content":"\xf0\x9f')
+            if os.environ['PROMPT'].startswith('1 '):
+                print('truncated UTF-8 after done', file=sys.stderr)
+            else:
+                os.write(1, b'\x99\x82"}')
         elif case.startswith('second:'):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             print('partial second marker after reset', file=sys.stderr)
@@ -456,6 +462,15 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((token, result, data))
     print('PASS split CLI response marker with EOF instead of body after done or cancelled (2)')
+    result, data = launch(False, '1 0\n', 'utf8:eof-reset')
+    if (result.returncode != 1 or result.stdout or data or
+            b'truncated UTF-8 after done' not in result.stderr or
+            not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+        raise AssertionError((result, data))
+    result, data = launch(False, '2 0\n', 'utf8:eof-reset')
+    if result.returncode or data or result.stdout != '{"content":"🙂"}'.encode():
+        raise AssertionError((result, data))
+    print('PASS after final done CLI rejects half UTF-8 and preserves both halves together (2)')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)

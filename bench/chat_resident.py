@@ -118,6 +118,12 @@ def generate(codec, prefix, checkpoint, body):
         if (api.wait() or not response or response.isspace() or
                 response.startswith(marker) or marker.startswith(response)):
             raise RuntimeError('resident response failed')
+        # A clean reset cannot make a truncated UTF-8 body fit for delivery.
+        # Validate after EOF so a code point may span multiple pipe writes.
+        try:
+            response.decode('utf-8')
+        except UnicodeDecodeError:
+            raise RuntimeError('resident response failed') from None
         return response
 
 
