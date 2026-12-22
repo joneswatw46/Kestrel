@@ -116,6 +116,42 @@ def serve_http(codec, prefix, checkpoint, fd):
             raise RuntimeError('resident HTTP delivery failed')
 
 
+def valid_stream(response, require_done):
+    """Check complete SSE events without rewriting the original wire bytes."""
+    def invalid_number(value):
+        raise ValueError(value)
+
+    fields = []
+    seen = done = False
+    for line in response.splitlines():
+        if done:
+            return False
+        if line:
+            name, _, value = line.partition(b':')
+            if name == b'data':
+                fields.append(value.removeprefix(b' '))
+            elif name not in (b'', b'event', b'id', b'retry'):
+                return False
+            continue
+        if not fields:
+            continue
+        # SSE joins data lines within an event with LF. A blank line
+        # dispatches it, even if the next event arrives in the same write.
+        payload = b'\n'.join(fields)
+        fields.clear()
+        if payload == b'[DONE]':
+            done = True
+            continue
+        try:
+            chunk = json.loads(payload.decode('utf-8'), parse_constant=invalid_number)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(chunk, dict):
+            return False
+        seen = True
+    return seen and not fields and (done or not require_done)
+
+
 def generate(codec, prefix, checkpoint, body):
     if not body or b'\n' in body or len(body) > 1 << 20:
         raise ValueError('expected one bounded JSON line')
@@ -169,15 +205,9 @@ def generate(codec, prefix, checkpoint, body):
             response.decode('utf-8')
         except UnicodeDecodeError:
             raise RuntimeError('resident response failed') from None
-        # A buffered stream must finish with one standalone event. Count
-        # whole lines so a literal [DONE] in generated text is harmless.
-        # Keep the bytes as received, including blank lines and CRLF.
-        if body_start.startswith(b'data:') or b'data:'.startswith(body_start):
-            lines = body_start.splitlines()
-            done = b'data: [DONE]'
-            if done in lines or json.loads(body).get('stream') is True:
-                if lines[-3:] != [b'', done, b''] or lines.count(done) != 1:
-                    raise RuntimeError('resident response failed')
+        stream = json.loads(body).get('stream') is True
+        if (stream or body_start.startswith(b'data:')) and not valid_stream(response, stream):
+            raise RuntimeError('resident response failed')
         return response
 
 
