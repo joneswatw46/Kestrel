@@ -5,6 +5,7 @@ The complete page readback is outside the events. Neither size measures DRAM tra
 Peak array sizes describe the source. Compiled sizes come from cudaFuncGetAttributes.
 """
 import argparse
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -65,7 +66,7 @@ def sample(line, path, pair, order, reduction, size):
 
 def center_and_mad(values):
     center = median(values)
-    return center, median(abs(value - center) for value in values)
+    return float(center), float(median(abs(value - center) for value in values))
 
 
 def report_bytes(capture):
@@ -111,7 +112,9 @@ def report(stdout):
                 times[name].append(sample(next(samples, '<end of capture>'), path, pair, order, name, size))
                 if order == 0:
                     first[name].append(pair)
-            ratios.append(times['shared_tree'][-1][0] / times['warp'][-1][0])
+            # Preserve exact ratios of the reconstructed binary32 events
+            # until both median and deviations have been evaluated.
+            ratios.append(Fraction(times['shared_tree'][-1][0]) / Fraction(times['warp'][-1][0]))
         center, mad = center_and_mad(ratios)
         # A launch-order effect may be masked by the aggregate median.
         # Keep the numerator fixed even when warp runs first.
@@ -140,7 +143,7 @@ def report(stdout):
             'untimed_page_readback_B_per_sample': PAGE_READBACK,
             'preserved_page_B_per_sample': PAGE_READBACK - size * ROWS,
             'compiled_static_shared_tree_minus_warp_B': compiled['shared_tree'][path] - compiled['warp'][path],
-            'paired_speedup_shared_tree_ms_over_warp_ms': ratios,
+            'paired_speedup_shared_tree_ms_over_warp_ms': list(map(float, ratios)),
             # Count only matched launches. A single slow event can
             # overturn the aggregate even when nine pairs agree.
             'faster_reduction_pair_count': {
@@ -310,6 +313,19 @@ def self_test():
                 raise AssertionError(path[by_order])
     key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
     aggregate_key = 'aggregate_speedup_shared_tree_ms_over_warp_ms'
+    # Five 1/2 and five 1/3 speedups have exact center 5/12 and
+    # absolute deviations 1/12. Rounding 1/3 first changes both.
+    halves = tied.copy()
+    for i in range(2, len(halves)):
+        size = 652 if i < 22 else 520
+        ms = 1 if 'reduction=shared_tree' in halves[i] else 2 + (i // 2) % 2
+        halves[i] = halves[i].split('event_ms=')[0] + (
+            f'event_ms={ms} mean_us_per_row={ms * 1000 / 1024:.9g} '
+            f'payload_B_per_s={size * 1024000 / ms:.9g}')
+    for stats in report('\n'.join(halves + [PASS])).values():
+        if (stats[key] != 5 / 12 or stats['paired_speedup_median_absolute_deviation'] != 1 / 12 or
+                stats['paired_speedup_shared_tree_ms_over_warp_ms'] != [1 / 3, .5] * 5):
+            raise AssertionError((stats[key], stats['paired_speedup_median_absolute_deviation']))
     # One long outlier reverses the winner by total throughput, but not by
     # median paired speedup. Reverse the reductions on dense as a sign check.
     skewed = report('\n'.join(asymmetric + [PASS]))
