@@ -329,6 +329,32 @@ class ReportTests(unittest.TestCase):
 
         self.assertEqual(ROWS, original_rows)
 
+    def test_reuse_page_sets_across_modes(self):
+        # Change cold and warm together so each mode still agrees internally.
+        def paired_totals(a, b, c):
+            rows = [row[:] for row in ROWS]
+            totals = dict(A=a, B=b, C=c)
+            for row in rows:
+                stage = row[HEADER.index("stage")]
+                if stage == "first":
+                    continue
+                pages = str(totals[row[HEADER.index("mode")]])
+                row[HEADER.index("total_pages")] = pages
+                if stage == "warm":
+                    row[HEADER.index("present")] = pages
+            return self.write(reversed(rows))
+
+        cold = {row[HEADER.index("mode")]: int(row[HEADER.index("total_pages")])
+                for row in ROWS if row[HEADER.index("stage")] == "cold"}
+        a, b, c = cold["A"], cold["B"], cold["C"]
+        for totals in ((b, b, c), (b + 1, b, c), (a, b, b), (a, b, b - 116),
+                       (a, b + 1, c), (a, b, c - 1)):
+            with self.subTest(totals=totals), self.assertRaisesRegex(ValueError, "total_pages"):
+                summarize(paired_totals(*totals))
+        # Alternate 16 KiB host pages, with each cache file rounded separately.
+        self.assertEqual(summarize(paired_totals(3863270, 3863628, 3863628 + 116 * 1537)),
+                         summarize(CSV))
+
     def test_offsetting_cache_errors(self):
         mode_col = HEADER.index("mode")
         stage_col = HEADER.index("stage")
