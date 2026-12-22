@@ -98,10 +98,18 @@ def report(stdout):
             'paired_speedup_by_first_reduction': by_order,
         }
         for name, values in times.items():
+            # Equal work per event, different durations. Aggregate only
+            # timed payload, excluding warmups and the page verification.
+            total_ms = math.fsum(v[0] for v in values)
+            total_bytes = len(values) * ROWS * size
             summary[path][name] = {
                 'peak_array_B': PLANES[path] * PEAK_COLUMNS[name] * 4,
                 'compiled_static_shared_B': compiled[name][path],
                 'event_ms_by_pair': [v[0] for v in values],
+                'payload_B_per_s_by_pair': [v[2] for v in values],
+                'total_event_ms': total_ms,
+                'total_payload_B': total_bytes,
+                'aggregate_payload_B_per_s': 1000 * total_bytes / total_ms,
                 'median_us_per_row': median(v[1] for v in values),
                 'median_payload_B_per_s': median(v[2] for v in values),
             }
@@ -125,6 +133,17 @@ def self_test():
     lines.append(PASS)
     result = report('\n'.join(lines))
     full, dense = result['full'], result['dense']
+    for path, name, elapsed, payload in [
+            (full, 'shared_tree', list(range(1, 11)), 6676480),
+            (full, 'warp', [1, 2] * 5, 6676480),
+            (dense, 'shared_tree', [1] * 10, 5324800),
+            (dense, 'warp', [4] * 10, 5324800)]:
+        measured = path[name]
+        if (measured['payload_B_per_s_by_pair'] != [payload * 100 / ms for ms in elapsed] or
+                measured['total_event_ms'] != sum(elapsed) or
+                measured['total_payload_B'] != payload or
+                measured['aggregate_payload_B_per_s'] != payload * 1000 / sum(elapsed)):
+            raise AssertionError(measured)
     # Preserve compiler differences, including a tie or an increase. A
     # resource record alone cannot qualify the alternate implementation.
     changed = [lines[0].replace('3072', '3200'), lines[1].replace('96', '3200').replace('64', '2080')]
