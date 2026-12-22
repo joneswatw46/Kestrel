@@ -1146,6 +1146,20 @@ def tool_replay(command, root):
         raise AssertionError((result, data))
     frames = tool_sse.split(b'\n\n')
     events = tool_events(frames)
+    # If both introductions disappear the argument fragments can still
+    # parse, but no result can be matched to its original call ID.
+    damaged = [frame for frame, event in zip(frames, events)
+               if not any('id' in call for call in event['delta'].get('tool_calls', []))]
+    if len(damaged) != len(events) - len(calls):
+        raise AssertionError('wrong number of tool introductions')
+    incomplete = b'\n\n'.join(damaged + frames[-2:]).decode()
+    result, data = launch(False, '2 0\n', 'stream:' + incomplete, body=b'{"stream":true}')
+    if (result.returncode != 1 or result.stdout or data or
+            not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+        raise AssertionError('accepted stream that lost all tool introductions')
+    result, data = launch(False, '2 0\n', 'stream:' + tool_sse.decode(), body=b'{"stream":true}')
+    if result.returncode or data or result.stdout != tool_sse:
+        raise AssertionError('changed complete tool stream on retry')
     merged = []
     for event in events[1:-1]:
         piece, = event['delta']['tool_calls']
