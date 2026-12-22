@@ -66,6 +66,40 @@ void check_cross_slot_completion() {
     check(left.read(a).delta() == 13 && right.read(next).delta() == 25);
 }
 
+void check_interrupted_layer() {
+    struct Pool { std::size_t capacity() const { return 1; } };
+    struct LaunchError {};
+    auto owner = std::make_shared<Pool>();
+    std::weak_ptr<Pool> pinned = owner;
+    KvSlot slot(1);
+    auto key = slot.reset({7, 4, 1, 1}, std::move(owner));
+    check(slot.append(key, 0, 1, 29, [](auto, auto, auto) { return true; }));
+    unsigned polls = 0;
+    // A launch may throw after the layer has begun reading the table.
+    reject<LaunchError>([&] {
+        slot.submit_read(key, [](const auto& r) {
+            check(r.table().size() == 1);
+            throw LaunchError{};
+        }, [&] { ++polls; return true; }, 0);
+    });
+    {
+        auto reader = slot.read(key);
+        reject<std::logic_error>([&] { (void)slot.drain_read(key, 0); });
+        check(reader.delta() == 29 && !pinned.expired() && !polls);
+    }
+    reject<std::invalid_argument>([&] { (void)slot.drain_read(key, 1); });
+    check(!polls && slot.drain_read(key, 0) && polls == 1);
+
+    // Same generation, different layer. A duplicate completion for layer
+    // zero must not poll layer one or permit replacing its resident pool.
+    slot.submit_read(key, [](const auto&) {}, [&] { ++polls; return true; }, 1);
+    reject<std::invalid_argument>([&] { (void)slot.drain_read(key, 0); });
+    reject<std::logic_error>([&] { slot.reset(key.identity); });
+    check(!pinned.expired() && polls == 1 && slot.drain_read(key, 1) && polls == 2);
+    const auto next = slot.reset(key.identity);
+    check(pinned.expired() && slot.read(next).delta() == 0);
+}
+
 void check_stream_read() {
     constexpr KvIdentity model{7, 4, 1, 1};
     KvSlot slot(33);
@@ -198,6 +232,7 @@ void check_prefill() {
 int main() {
     check_slot_replacement();
     check_cross_slot_completion();
+    check_interrupted_layer();
     check_stream_read();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
