@@ -182,6 +182,15 @@ def check_run(output, err, expected, fp8, *, selected=False):
         raise ValueError('unexpected FP8 diagnostics')
 
 
+def step_prediction(row, prompt, ids):
+    """The cancelled prompt emits once, then the reset prompt and feedback emit again."""
+    if row == prompt - 1:
+        return ids[0]
+    if row >= 2 * prompt - 1:
+        return ids[row - (2 * prompt - 1)]
+    return None
+
+
 def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
             pre_kv=PRE_KV, emit=print):
     """Rows are prompt before cancel, then prompt and feedback after reset."""
@@ -227,11 +236,7 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         if first is not None and first[0] < pre_kv and mismatch is None:
             mismatch = f'pre-KV mismatch row={row} first_diff={first}'
         hidden_changed |= peak[0] > 0
-        expected = None
-        if row == prompt - 1:
-            expected = ids[0]
-        elif row >= 2 * prompt - 1:
-            expected = ids[row - (2 * prompt - 1)]
+        expected = step_prediction(row, prompt, ids)
         if mismatch is None and (top[0] != top[1] or (expected is not None and top[0] != expected)):
             mismatch = f'Top-1 mismatch row={row} top1={top} expected={expected}'
     if mismatch is not None:
@@ -240,14 +245,25 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         raise ValueError('inconclusive: no observable KV effect in hidden trace')
 
 
-def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144, feedback=len(IDS) - 1):
+def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
+                         feedback=len(IDS) - 1, ids=IDS, vocab=262144):
     stride = words * 4
     rows = 2 * prompt + feedback
     with plain.open('rb') as a, indexed.open('rb') as b:
         check_index_sources(a, b, prompt, words, feedback)
+        if len(ids) != feedback + 1 or not 0 < vocab <= words:
+            raise ValueError('invalid index prediction geometry')
         for i in range(rows):
             left, right = a.read(stride), b.read(stride)
             compare_index_row(left, right, i, words)
+            expected = step_prediction(i, prompt, ids)
+            if expected is not None:
+                # Both traces are bit-identical. The producer's max_element
+                # selects the lowest token ID on an FP32 tie.
+                logits = struct.iter_unpack('<f', memoryview(left)[-4 * vocab:])
+                top, _ = max(enumerate(logits), key=lambda item: item[1][0])
+                if top != expected:
+                    raise ValueError(f'index prediction mismatch row={i} top1={top} expected={expected}')
             if prompt <= i < 2 * prompt:
                 a.seek(-stride * (prompt + 1), os.SEEK_CUR)
                 if a.read(stride) != left:
@@ -806,10 +822,20 @@ def self_test():
         def paired(a, b):
             plain.write_bytes(a)
             indexed.write_bytes(b)
-            compare_index_traces(plain, indexed, 2, words=4, feedback=1)
+            compare_index_traces(plain, indexed, 2, words=4, feedback=1, ids=(1, 1), vocab=2)
 
         record = (row(1, 2, 3) + row(4, 5, 6)) * 2 + row(7, 8, 9)
         paired(record, record)
+        # Matching traces and an exact reset still cannot certify an
+        # unchanged stdout if both captures lost the same prediction.
+        for pos, changed in ((1, (row(1, 2, 3) + row(4, 6, 5)) * 2 + record[-16:]),
+                             (4, record[:-16] + row(7, 9, 9))):
+            try:
+                paired(changed, changed)
+            except ValueError as exc:
+                assert str(exc) == f'index prediction mismatch row={pos} top1=0 expected=1'
+            else:
+                raise AssertionError('accepted inconsistent index prediction')
         for alias in (plain, Path(td) / 'hard', Path(td) / 'soft'):
             if alias.name == 'hard':
                 os.link(plain, alias)
