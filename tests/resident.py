@@ -16,16 +16,17 @@ def check_resident_header(err, workspace, token):
     if not m:
         raise ValueError("resident layout or first token mismatch")
     weights, free, load, first = m.groups()
-    # full_index requires 29,696 expert/scale pairs with sizes divisible
-    # by four. Only other tensors can force padding before the next one.
-    # Rounding the maximum down is safe even for an unaligned final
-    # tensor: it has no successor, so its three padding bytes are unused.
+    # full_index requires 29,696 U8 expert/scale pairs sized in multiples
+    # of four. Checkpoint allows only BF16 or F32 for the rest. Each can
+    # add at most two padding bytes before its successor. The final tensor
+    # has no trailing padding, so the allocation need only be even.
     payload = 63_283_851_710
-    max_weights = (payload + 3 * (60_861 - 2 * 29_696)) // 4 * 4
-    if not (payload <= int(weights) <= max_weights):
+    max_weights = payload + 2 * (60_861 - 2 * 29_696)
+    weights = int(weights)
+    if weights % 2 or not payload <= weights <= max_weights:
         raise ValueError("bytes out of budget")
     # The reserve is included in the measured free memory.
-    if int(weights) + workspace + int(free) >= 2**64:
+    if weights + workspace + int(free) >= 2**64:
         raise ValueError("resident device byte count overflow")
     if int(free) < 268435456:
         raise ValueError("free_after below reserve")
@@ -166,7 +167,8 @@ def self_test():
              b'free_after=268435456 load_ms=1.5\nresident_first token=13125 elapsed_ms=2.0\n')
     check(STEP, valid, STEP)
     check(GREEDY, valid, GREEDY)
-    check(STEP, valid.replace(b'63283851710', b'63283856116'), STEP)
+    check(STEP, valid.replace(b'63283851710', b'63283852200'), STEP)
+    check(STEP, valid.replace(b'63283851710', b'63283854648'), STEP)
     test_timed_greedy(valid)
     test_refusal()
     cases = [
@@ -180,6 +182,10 @@ def self_test():
         (STEP, valid.replace(b'\n', b'\n\n', 1)),
         (b'', valid),
         (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283851709')),
+        (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283851711')),
+        (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283852201')),
+        (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283854650')),
+        (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283856116')),
         (STEP, valid.replace(b'bytes=63283851710', b'bytes=63283856117')),
         (STEP, valid.replace(b'free_after=268435456', b'free_after=268435455')),
         (STEP, valid.replace(b'workspace=69943328', b'workspace=69943327')),
