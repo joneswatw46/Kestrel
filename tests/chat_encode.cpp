@@ -232,6 +232,27 @@ void tool_prompt(const bench::ChatCodec& codec) {
     std::swap(reordered.messages[2], reordered.messages[3]);
     reordered.messages[1].tool_calls[1].arguments = R"({ "path" : "b" })";
     check(codec.encode(reordered) == expected);
+    // Two identical calls can have different outcomes. The middle call's
+    // empty result must keep its own frame in every arrival order.
+    auto triple = request;
+    auto repeated = triple.messages[1].tool_calls.front();
+    repeated.id = "C00000003";
+    auto& calls = triple.messages[1].tool_calls;
+    calls.insert(calls.begin() + 1, repeated);
+    triple.messages.insert(triple.messages.begin() + 3, {"tool", "", {}, repeated.id});
+    auto three_ids = expected;
+    const auto call_a = std::find(expected.begin(), expected.end(), 9);
+    const auto call_b = std::find(call_a + 1, expected.end(), 9);
+    const auto first_end = std::find(three_ids.begin(), three_ids.end(), 8);
+    three_ids.insert(first_end + 1, {7, 8});
+    three_ids.insert(three_ids.begin() + (call_b - expected.begin()), call_a, call_b);
+    std::vector<int> order{2, 3, 4};
+    do {
+        auto arrival = triple;
+        for (std::size_t i = 0; i < order.size(); ++i)
+            arrival.messages[i + 2] = triple.messages[order[i]];
+        check(codec.encode(arrival) == three_ids);
+    } while (std::next_permutation(order.begin(), order.end()));
     // IDs are matched as complete strings even if their byte prefixes
     // before a NUL are identical. The template omits both external IDs.
     auto binary_ids = request;
