@@ -4,12 +4,24 @@ Use the number of written rows (prompt length plus one feedback token).
 This checks the diagnostic transcript, not model quality or retrieval.
 """
 import argparse
+import hashlib
 import math
 from pathlib import Path
 import re
 
-from eviction_report import audit_tail, greedy_pair
+from eviction_report import audit_tail, greedy_pair, validate_prompt
 from resident_fp8 import LAYOUT, WORKSPACE
+
+
+def check_prompt(rows, path, expected):
+    if not re.fullmatch('[0-9a-f]{64}', expected):
+        raise ValueError('expected a lowercase SHA-256 digest')
+    with path.open('rb') as stream:
+        # Six digits and one delimiter per ID, with one byte to detect overflow.
+        raw = stream.read(7 * 262142 + 1)
+    validate_prompt(raw, rows)
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError('prompt digest mismatch')
 
 
 def check_capture(rows, status, stdout, stderr):
@@ -45,9 +57,17 @@ if __name__ == '__main__':
     parser.add_argument('exit_code', type=int)
     parser.add_argument('stdout', type=Path)
     parser.add_argument('stderr', type=Path)
+    parser.add_argument('--prompt', type=Path, help='original --stdin-ids bytes')
+    parser.add_argument('--prompt-sha256', help='independently pinned input digest')
     args = parser.parse_args()
+    if (args.prompt is None) != (args.prompt_sha256 is None):
+        parser.error('supply --prompt and --prompt-sha256 together')
     try:
+        if args.prompt is not None:
+            check_prompt(args.rows, args.prompt, args.prompt_sha256)
         pair = check_capture(args.rows, args.exit_code, args.stdout.read_bytes(), args.stderr.read_bytes())
     except (ValueError, OSError) as exc:
         parser.error(str(exc) or 'invalid greedy ID pair')
     print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')
+    if args.prompt is not None:
+        print(f'PASS prompt ids={args.rows - 1} sha256={args.prompt_sha256}')
