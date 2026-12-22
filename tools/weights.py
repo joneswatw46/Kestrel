@@ -289,6 +289,17 @@ def preload(binary, root, cache, mode):
             "invalid ready time")
     ready_ms = float(timing)
     require(math.isfinite(ready_ms) and ready_ms > 0, "invalid ready time")
+    # bench/full.cpp measures both snapshots while holding the same device.
+    # Other allocations can change, so do not infer usage from the difference.
+    memory = {}
+    for key in ("free_before", "free_after", "capacity"):
+        raw = fields.get(key, "")
+        require(re.fullmatch(r"[0-9]{1,20}", raw) and int(raw) < 1 << 64,
+                f"invalid device memory: {key}")
+        memory[key] = int(raw)
+    require(TOTAL + (64 << 20) < memory["free_before"] <= memory["capacity"]
+            and memory["free_after"] + TOTAL <= memory["capacity"],
+            "inconsistent device memory")
     return dict(ready=fields, exact_values=EXACT, verified_bytes=TOTAL)
 
 
