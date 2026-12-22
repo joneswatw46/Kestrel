@@ -2291,7 +2291,94 @@ void reverse_index_reuse(bool stream) {
     check(drains == std::vector<int>{0, 0});
 }
 
+void both_slots_pending_reset(bool stream) {
+    std::vector<int> drainsA;
+    std::vector<int> drainsB;
+    std::string outA;
+    std::string outB;
+
+    kestrel::ChatDelivery slotA([&](bool cancel) {
+        drainsA.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    kestrel::ChatDelivery slotB([&](bool cancel) {
+        drainsB.push_back(cancel ? 1 : 0);
+        return true;
+    });
+
+    auto sinkA = [&](std::string_view bytes) -> std::size_t {
+        outA.append(bytes);
+        return bytes.size();
+    };
+    auto sinkB = [&](std::string_view bytes) -> std::size_t {
+        outB.append(bytes);
+        return bytes.size();
+    };
+
+    slotA.start(sinkA, "old-a", "model", 42, stream);
+    slotA.tool("a1", "tool_a1");
+    slotA.tool("a2", "tool_a2");
+    slotB.start(sinkB, "old-b", "model", 42, stream);
+    slotB.tool("b1", "tool_b1");
+    slotB.tool("b2", "tool_b2");
+
+    const std::string toolsA = outA;
+    const std::string toolsB = outB;
+
+    slotA.argument_bytes(0, "\xE4");
+    slotB.argument_bytes(1, "\xE4");
+    check(outA == toolsA);
+    check(outB == toolsB);
+
+    slotA.cancel();
+    check(outA == toolsA);
+    check(drainsA == std::vector<int>{1});
+    fails([&] { slotA.finish(); });
+    check(outA == toolsA);
+    check(slotB.active());
+    check(!slotB.ready());
+
+    outA.clear();
+    slotA.start(sinkA, "fresh-a", "model", 43, stream);
+    slotA.token_bytes("fresh-A");
+    check(slotA.active());
+
+    slotB.cancel();
+    check(outB == toolsB);
+    check(drainsB == std::vector<int>{1});
+    fails([&] { slotB.finish(); });
+    check(outB == toolsB);
+    check(slotA.active());
+
+    slotA.token_bytes("-done");
+    slotA.finish();
+    check(drainsA == std::vector<int>{1, 0});
+
+    outB.clear();
+    slotB.start(sinkB, "fresh-b", "model", 44, stream);
+    slotB.token_bytes("fresh-B");
+    slotB.finish();
+    check(drainsB == std::vector<int>{1, 0});
+
+    kestrel::ChatResponse refA("fresh-a", "model", 43, stream);
+    std::string expectedA;
+    expectedA += refA.start();
+    expectedA += refA.text("fresh-A");
+    expectedA += refA.text("-done");
+    expectedA += refA.finish();
+    check(outA == expectedA);
+
+    kestrel::ChatResponse refB("fresh-b", "model", 44, stream);
+    std::string expectedB;
+    expectedB += refB.start();
+    expectedB += refB.text("fresh-B");
+    expectedB += refB.finish();
+    check(outB == expectedB);
+}
+
 int main() {
+    both_slots_pending_reset(false);
+    both_slots_pending_reset(true);
     reverse_index_reuse(false);
     reverse_index_reuse(true);
     cancel_during_peer_write(false);
