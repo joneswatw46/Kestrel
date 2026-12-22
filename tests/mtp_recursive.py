@@ -16,7 +16,8 @@ from mtp_input import PINS, audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
-from recursive_paths import IMAGE_RESETS, check_interrupted, check_retry_scores, check_switched
+from recursive_paths import (IMAGE_RESETS, capture_policy, check_interrupted, check_retry_scores,
+                             check_switched)
 from shared_fp8 import activation
 from text_logits import output_weights
 from vision_answer import run, verify
@@ -324,12 +325,11 @@ def interrupted(args, parts, path, ids, start, keep, reference, *, anchor, score
         score_path = Path(directory) / 'scores'
         if scores is not None:
             env['KESTREL_DRAFT_TRACE'] = str(score_path)
-        result = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
-                                capture_output=True, env=env)
+        result = capture_policy([*args, *parts, 'reset', *parts], env)
         if scores is not None:
             with score_path.open('rb') as src:
                 check_retry_scores(src, [row.tobytes() for row in scores], writes)
-    assert [list(map(int, line.split())) for line in result.stdout.splitlines()] == [ids] * 2
+    assert result.stdout == (' '.join(map(str, ids)) + '\n') * 2
     # The last ID is returned unconsumed. This branch writes the prefix
     # through the seed, then the accepted proposals and one ordinary ID.
     trailing = len(ids) - 1 - (anchor + 1) - (keep + 1)
@@ -363,8 +363,7 @@ def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, canc
         draft = Path(directory) / 'draft'
         env = dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed',
                    KESTREL_STEP_TRACE=str(target), KESTREL_DRAFT_TRACE=str(draft))
-        result = subprocess.run([*command, offsets, str(depth), 'live', *left, 'reset', *right],
-                                check=True, text=True, capture_output=True, env=env)
+        result = capture_policy([*command, offsets, str(depth), 'live', *left, 'reset', *right], env)
         with target.open('rb') as rows, draft.open('rb') as scores:
             check_switched(result, ids, rows, scores, first, second, count=int(command[2]),
                            depth=depth, cancel=cancel, proposals=proposals)

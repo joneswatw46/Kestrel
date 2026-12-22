@@ -4,12 +4,11 @@ import hashlib
 import os
 from pathlib import Path
 import struct
-import subprocess
 import tempfile
 
 import numpy as np
 
-from recursive_paths import check_interrupted, check_retry_scores
+from recursive_paths import capture_policy, check_interrupted, check_retry_scores
 
 
 def check_trace(clean, actual, start, depth, writes, replay):
@@ -129,7 +128,7 @@ def audit(exe, pixels, root, tmp):
             cmd = [exe, '--image-policy', '373', root, policy, str(cap), source, *parts,
                    'reset', *parts]
             drain()
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
+            result = capture_policy(cmd, env)
             drain()
             assert result.stdout == (' '.join(map(str, ids)) + '\n') * 2
             check_interrupted(result.stderr, anchor, len(draft), keep, writes,

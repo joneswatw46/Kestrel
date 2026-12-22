@@ -102,6 +102,21 @@ def check_retry_scores(src, rows, writes):
     assert not src.read(1), 'extra draft bytes'
 
 
+def capture_policy(args, env, panel=None):
+    """Decode only after checking the exit status. Text mode rewrites CR and CRLF."""
+    data = None if panel is None else panel.encode()
+    run = subprocess.run(args, input=data, capture_output=True, check=True, env=env)
+    return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode(), run.stderr.decode())
+
+
+def policy_records(stderr, prefixes):
+    """Validate the original terminator before splitting fields on whitespace."""
+    for line in stderr.splitlines(keepends=True):
+        if line.lstrip().startswith(prefixes):
+            assert line.startswith(prefixes) and line.endswith('\n') and '\r' not in line, line
+            yield line
+
+
 def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, cancelled_writes=None):
     """Pair each completed sweep with its retry, except a cancelled first answer."""
     depths = [0] * (anchor + 1) + [depth] + [0] * trailing
@@ -114,8 +129,7 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, ca
         batches = 2 + writes - depth if depth > 1 else 0
         expected.update(batch_calls=str(batches), batch_rows=str(batches * depth))
         timing.update(('draft_ns', 'verify_ns'))
-    lines = [line for line in stderr.splitlines(keepends=True)
-             if line.lstrip().startswith(('discarded=', 'policy='))]
+    lines = list(policy_records(stderr, ('discarded=', 'policy=')))
     requests = range(2)
     if cancelled_writes is not None:
         assert len(lines) == 3, lines
@@ -127,7 +141,7 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, ca
     for request in requests:
         marker, report = lines.pop(0), lines.pop(0)
         assert marker == f'discarded=1 interrupted={writes} request={request}\n', marker
-        assert report.startswith('policy=') and report.endswith('\n'), report
+        assert report.startswith('policy='), report
         row = {}
         for field in report.split():
             key, sep, value = field.partition('=')
@@ -206,9 +220,8 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
     # requests.print follows replay_policy for each request. The cancelled
     # request has no policy report. Checking the two depth lines separately
     # would accept a delayed first report after the second interruption.
-    records = [line for line in result.stderr.splitlines(keepends=True)
-               if line.lstrip().startswith(('discarded=', 'draft_requests=', 'policy='))]
-    limits = [line for line in records if line.lstrip().startswith('draft_requests=')]
+    records = list(policy_records(result.stderr, ('discarded=', 'draft_requests=', 'policy=')))
+    limits = [line for line in records if line.startswith('draft_requests=')]
     assert limits == expected_limits, ('draft requests', limits, expected_limits)
     if cancel:
         order = [line.partition('=')[0] for line in records]

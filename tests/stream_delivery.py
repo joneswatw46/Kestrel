@@ -9,8 +9,8 @@ import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs)
-from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, check_interrupted, check_retry_scores,
-                             check_switched, decode_costs)
+from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, capture_policy, check_interrupted,
+                             check_retry_scores, check_switched, decode_costs)
 
 
 def timing():
@@ -291,6 +291,23 @@ def retry_scores(depth, writes):
         raise AssertionError('accepted wrong draft length')
 
 
+def capture_endings():
+    # Exercise real pipes. In-memory strings alone cannot catch text=True
+    # translating a lone CR or CRLF before the receiver sees it.
+    echo = ('import sys; data = sys.stdin.buffer.read(); '
+            'sys.stdout.buffer.write(data); sys.stderr.buffer.write(data)')
+    panel = '34\r1073\r\n2731\n14852'
+    result = capture_policy([sys.executable, '-B', '-c', echo], os.environ, panel)
+    assert result.stdout == result.stderr == panel
+    fail = "import sys; sys.stderr.buffer.write(b'\\xff'); sys.exit(7)"
+    try:
+        capture_policy([sys.executable, '-B', '-c', fail], os.environ)
+    except subprocess.CalledProcessError as error:
+        assert error.returncode == 7 and error.stderr == b'\xff'
+    else:
+        raise AssertionError('lost policy exit status')
+
+
 def interrupted_pairs(exe):
     # Synthetic ordinary prefix and EVD-087 terminal IDs. The rejected
     # recursive branch can itself stop early at a proposed EOS.
@@ -307,8 +324,8 @@ def interrupted_pairs(exe):
             cases.append((GREEDY, anchor, WINDOWS[anchor], live, keep, writes, trailing))
     panel = ''.join(' '.join(map(str, [len(seq), anchor, len(draft), int(live), *seq, *draft]))
                     + '\n' for seq, anchor, draft, live, *_ in cases)
-    result = subprocess.run([exe, '--interrupted-pairs'], input=panel, text=True, check=True,
-                            capture_output=True, env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
+    result = capture_policy([exe, '--interrupted-pairs'],
+                            dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'), panel)
     assert result.stdout == ''.join((' '.join(map(str, seq)) + '\n') * 2 for seq, *_ in cases)
     log = iter(result.stderr.splitlines(keepends=True))
     rejected = 0
@@ -326,7 +343,8 @@ def interrupted_pairs(exe):
         for i in (1, 3):
             lines = [a, b, c, d]
             row = lines[i]
-            changes = [row.replace('calls=', 'calls=9', 1),
+            changes = [row[:-1] + '\r', row[:-1] + '\r\n',
+                       row.replace('calls=', 'calls=9', 1),
                        row.replace('accepted=', 'accepted=99 accepted='),
                        row.replace('decision_ns=0', 'decision_ns=1')]
             if live:
@@ -364,9 +382,8 @@ def switch_trial(exe, ids, a, b, old, new, *, exact=False, count=None):
         mode = '--switch-budget'
         panel.append(count)
     panel.extend([b, *new])
-    result = subprocess.run([exe, mode], input=' '.join(map(str, panel))+'\n',
-                            text=True, check=True, capture_output=True,
-                            env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
+    result = capture_policy([exe, mode], dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'),
+                            ' '.join(map(str, panel)) + '\n')
     assert result.stdout == ' '.join(map(str, ids)) + '\n'
     lines = result.stderr.splitlines()
 
@@ -506,7 +523,7 @@ def early_eos_pairs(exe):
     """Request three steps but stop each live proposal at its own EOS."""
     ids = list(range(1000, 1369)) + [4360, 1063, 2]
     cases = faults = 0
-    crossed = shortened = misplaced = 0
+    crossed = shortened = misplaced = endings = 0
     # At 368 EOS may be rejected immediately, after one hit (correct
     # to 1063), or accepted after two hits. Never consume the final EOS.
     for tokens, keep in [([1732, 2], 0), ([1732, 1001, 2], 0), ([1732, 1001, 1002], 0),
@@ -540,6 +557,17 @@ def early_eos_pairs(exe):
             slots = [i for i, line in enumerate(lines)
                      if line.startswith(('discarded=', 'draft_requests=', 'policy='))]
             events = [lines[i] for i in slots]
+            for i in slots:
+                for end in ('\r', '\r\n', ''):
+                    broken = lines.copy()
+                    broken[i] = lines[i][:-1] + end
+                    run = subprocess.CompletedProcess(result.args, 0, result.stdout, ''.join(broken))
+                    try:
+                        check(run=run)
+                    except AssertionError:
+                        endings += 1
+                    else:
+                        raise AssertionError(('accepted invalid record ending', a, b, i, end))
             for positions in combinations(range(5), 2):
                 if positions == (1, 4):
                     continue
@@ -606,6 +634,8 @@ def early_eos_pairs(exe):
     print('PASS requested depths', 'crossed', crossed, 'shortened', shortened)
     assert misplaced == 126
     print('PASS misplaced draft reports', misplaced)
+    assert endings == 210
+    print('PASS switched report endings', endings)
 
 
 def length_pairs(exe):
@@ -667,9 +697,8 @@ def image_pairs(exe):
         if cancel:
             panel.extend([b, *WINDOWS[b][:depth]])
         mode = '--switch-pairs' if cancel else '--interrupted-pairs'
-        result = subprocess.run([exe, mode], input=' '.join(map(str, panel))+'\n',
-                                text=True, check=True, capture_output=True,
-                                env=dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'))
+        result = capture_policy([exe, mode], dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed'),
+                                ' '.join(map(str, panel)) + '\n')
         log = result.stderr.splitlines()
 
         def fixture(tag, offset, retry):
@@ -780,6 +809,9 @@ def offline(exe):
     reject(reports=log + b'\xff')
 
     first, second = [line for line in log.splitlines(keepends=True) if line.startswith(b'policy=')]
+    for end in (b'\r', b'\r\n'):
+        assert reject(reports=first[:-1] + end + second)['reports_read'] == 0
+        assert reject(reports=first + second[:-1] + end)['reports_read'] == 1
     for offset in range(len(second)):
         assert reject(reports=first + second[:offset])['reports_read'] == 1
     for bad in (first.replace(b' calls=', b' calls=999 calls='),
@@ -796,6 +828,7 @@ if __name__ == '__main__':
     timing()
     paired_panel()
     group_delivery()
+    capture_endings()
     eos_costs(sys.argv[1])
     interrupted_pairs(sys.argv[1])
     switched_pairs(sys.argv[1])
