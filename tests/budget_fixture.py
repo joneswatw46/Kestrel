@@ -226,3 +226,22 @@ def inactive_phase_trials(header, rows):
             copied_rows = [list(copied_row) for copied_row in rows]
             copied_rows[row_index][column_index] = "0.25"
             yield phase, copied_rows
+
+
+def scale_recovery_cases(total):
+    for hit in (0, 1):
+        for pages in (0, 1, 115, 116):
+            scale_size = 25165824 + 128
+            missing = 116 - pages
+            payload = total - pages * 25165824
+            cache_read = pages * scale_size + hit * 5856451
+            written = missing * scale_size + (1 - hit) * 5856451
+            yield {
+                "hit": str(hit),
+                "pages": str(pages),
+                "payload": str(payload),
+                "cache_read": str(cache_read),
+                "written": str(written),
+                "publish_ms": "1" if written else "0",
+                "layout_ms": "2" if missing else "0",
+            }
