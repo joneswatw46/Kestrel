@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T15:37:42+00:00",
-    "checked_revision": 2407,
+    "checked_at": "2026-12-22T15:45:56+00:00",
+    "checked_revision": 2413,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4010,6 +4010,16 @@
       "summary": "常駐視覺不再另載一份。修正早回卡管，補驗 MIME、末步命令、像素偏差及模型欄位。027 同提示取消重置以標準輸入支援 262142 提示 ID。未驗 SM120、實際生成、額外裝置扣量與長文取回，待原 T-48 #3730、#3733、#3735、#3742 補未覆蓋項。保留 EVD-114。",
       "title": "首淘汰取消重試、常駐視覺單副本及雙圖輸入的離線核驗",
       "updated_revision": 2404
+    },
+    {
+      "artifact": "docs/validation-plan.md",
+      "created_revision": 2409,
+      "id": "EVD-316",
+      "method": "db7b8240b39897c592914b1835f683486f105e13，T47-2320-tv_b1fa2。4 級長度各預留兩輸出，固定 Tekken 逐詞元核 24/24、輪換 12/12、參數拒絕 27/27。C 以真 CLI 及主機合成輸出交叉核對 24 正、106 反。9 項主機重播測試通過，Mac Release、ASan/UBSan 各 48/48。",
+      "status": "unknown",
+      "summary": "已補只看輸出和日誌相符卻無法識別錯答的缺口。取回驗證要求事先固定提示摘要及位置、變體、答案。#2773 的 #3747 交接，待原 T-48 核實同版生成、逐級取回、首差、對照與裝置資源。只完成離線測資與驗證工具，保留未驗項及 EVD-114。",
+      "title": "固定長文首中尾取回提示及首答判定的離線核對",
+      "updated_revision": 2412
     }
   ],
   "findings": [],
@@ -27988,6 +27998,66 @@
       "operation": "activity.update",
       "revision": 2407,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T15:42:32+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2408,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T15:45:52+00:00",
+      "changed_ids": [
+        "EVD-316"
+      ],
+      "operation": "evidence.add",
+      "revision": 2409,
+      "summary": "新增 EVD-316 固定長文首中尾取回提示及首答判定的離線核對"
+    },
+    {
+      "at": "2026-12-22T15:45:53+00:00",
+      "changed_ids": [
+        "EVD-316",
+        "LINK-897",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2410,
+      "summary": "新增 produced_by：TASK-027 → EVD-316"
+    },
+    {
+      "at": "2026-12-22T15:45:54+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-316",
+        "LINK-898"
+      ],
+      "operation": "link.add",
+      "revision": 2411,
+      "summary": "新增 validates：AC-035 → EVD-316"
+    },
+    {
+      "at": "2026-12-22T15:45:54+00:00",
+      "changed_ids": [
+        "EVD-316"
+      ],
+      "operation": "evidence.status",
+      "revision": 2412,
+      "summary": "EVD-316：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T15:45:55+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2413,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -36054,6 +36124,24 @@
       "to": "EVD-315",
       "type": "validates",
       "updated_revision": 2403
+    },
+    {
+      "created_revision": 2410,
+      "from": "TASK-027",
+      "id": "LINK-897",
+      "label": "",
+      "to": "EVD-316",
+      "type": "produced_by",
+      "updated_revision": 2410
+    },
+    {
+      "created_revision": 2411,
+      "from": "AC-035",
+      "id": "LINK-898",
+      "label": "",
+      "to": "EVD-316",
+      "type": "validates",
+      "updated_revision": 2411
     }
   ],
   "phase": "implementation_validation",
@@ -36425,7 +36513,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2407,
+  "revision": 2413,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -36449,9 +36537,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "長提示輸入與首淘汰重置已離線核對，待裝置逐級重播及首差。",
-        "updated_at": "2026-12-22T15:37:40+00:00",
-        "updated_revision": 2405
+        "summary": "首中尾固定提示與答案、取消重置判定已離線核對。原 T-48 依前置逐級測試，核對 #3747 回執及首差。",
+        "updated_at": "2026-12-22T15:45:55+00:00",
+        "updated_revision": 2413
       },
       {
         "actor": "T-47",
@@ -37220,6 +37308,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T15:37:41+00:00",
+  "updated_at": "2026-12-22T15:45:55+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
