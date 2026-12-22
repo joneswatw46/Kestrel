@@ -19,7 +19,7 @@ def split_command(line):
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
-                             'sse', 'sse-exit') else os.environ['TOKEN']
+                             'sse', 'sse-exit', 'sse-both-exit') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -169,9 +169,9 @@ def codec(http):
             os.write(1, 'response\n{"content":"你'.encode())
             os.write(1, b'\xa5\xe5\xbd"}')
             print('misordered UTF-8 after reset', file=sys.stderr)
-        elif os.environ['TOKEN'].startswith(('sse:', 'sse-exit:')):
+        elif os.environ['TOKEN'].startswith(('sse:', 'sse-exit:', 'sse-both-exit:')):
             os.write(1, b'response\ndata: {"content":"[DONE]"}\n\ndata: {"content":"\xe4\xbd')
-            if os.environ['TOKEN'].startswith('sse-exit:'):
+            if os.environ['TOKEN'].startswith(('sse-exit:', 'sse-both-exit:')):
                 print('failed inside SSE character', file=sys.stderr)
                 raise SystemExit(7)
             os.write(1, b'\xa0"}\n\ndata: [DONE]\n')
@@ -215,6 +215,9 @@ def worker():
         if sys.stdin.buffer.read():
             raise ValueError('unexpected command after reset')
         print('cancelled' if fields[0] == '3' else 'done')
+        if os.environ['TOKEN'].startswith('sse-both-exit:'):
+            print('worker failed after reset', file=sys.stderr)
+            raise SystemExit(8)
         return
     if token == 'bad-action-exit' or token.startswith('action-exit:'):
         print(42, flush=True)
@@ -537,6 +540,16 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((token, result, data))
     print('PASS buffered SSE exact terminal line (2), no prefix after mid-character codec failure (2)')
+    # Once the response marker has arrived, a worker failure takes
+    # precedence even if the codec also exits halfway through a character.
+    for count in (1, 2, 3):
+        result, data = launch(False, f'{count} 0\n', 'sse-both-exit:eof-reset')
+        if (result.returncode != 1 or result.stdout or data or
+                b'worker failed after reset' not in result.stderr or
+                b'failed inside SSE character' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident worker failed')):
+            raise AssertionError((count, result, data))
+    print('PASS failed worker before failed partial SSE body on lone ID, final next and cancel (3)')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
