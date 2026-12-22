@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T20:19:31+00:00",
-    "checked_revision": 2676,
+    "checked_at": "2026-12-22T20:38:55+00:00",
+    "checked_revision": 2700,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4490,6 +4490,46 @@
       "summary": "待同版 SM120 預載、容量、分派與冷暖對照。六路純文字及混載各 256K 實填持續解碼另驗。",
       "title": "1M 合成上限下跨 4 GiB 的 KV 位置",
       "updated_revision": 2675
+    },
+    {
+      "artifact": "tests/resident_eviction.py",
+      "created_revision": 2681,
+      "id": "EVD-364",
+      "method": "1217b4a、40fb3dd。雙入口先比首答再比後續 ID 與日誌。18/18、四級 336/336，無回呼 62393 例相符。另核 1000 組正反。 4b0a425 離線雙版各 49/49，收據 T47-0430-5od_kef8。",
+      "status": "unknown",
+      "summary": "待同版 SM120 短文、首淘汰、四級長文取回及取消重置。",
+      "title": "長文取回保留最早完整錯答",
+      "updated_revision": 2684
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2686,
+      "id": "EVD-365",
+      "method": "8c99d01、e2b8ae5。CLI 58/58，固定詞表模擬工作程序的 CLI/HTTP 50/50，工具邊界與標頭 60/60、72/72。另驗 14 個終止和 56 個漏欄。 4b0a425 離線雙版各 49/49，收據 T47-0430-5od_kef8。",
+      "status": "unknown",
+      "summary": "待同版圖文生成、HTTP 串流工具回填與斷線重試。",
+      "title": "工具終止與固定原生回放標頭",
+      "updated_revision": 2689
+    },
+    {
+      "artifact": "tests/commit_stream.py",
+      "created_revision": 2691,
+      "id": "EVD-366",
+      "method": "e93134e、93f4de1。75 組 trace 邊界，3 個錨點，拒絕不可能的延遲 12 組和 3 組可辨零間隔。另驗 256 處位元與 99 種樣本長度。 4b0a425 離線雙版各 49/49，收據 T47-0430-5od_kef8。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗，待同版 390 列完整前綴、新序列、EOS、中止、重置及 18 筆基線配對。",
+      "title": "配對重置逐列首差與串流分位數",
+      "updated_revision": 2694
+    },
+    {
+      "artifact": "tests/context_plan.cpp",
+      "created_revision": 2696,
+      "id": "EVD-367",
+      "method": "4b0a425。local/qwen38 完整首答，2047 個 1M 閒置承諾槽及兩個部分填頁槽，總位置仍小於 2^31 時多一頁須拒絕，還原重試成功。分樹 49/49。 4b0a425 離線雙版各 49/49，收據 T47-0430-5od_kef8。",
+      "status": "unknown",
+      "summary": "待同版 SM120 預載、容量、分派與冷暖對照。純文字及混載六路各 256K 實填持續解碼另驗。",
+      "title": "部分填頁多槽的實體列上限與重試",
+      "updated_revision": 2699
     }
   ],
   "findings": [],
@@ -31164,6 +31204,246 @@
       "operation": "activity.update",
       "revision": 2676,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T20:33:52+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2677,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T20:33:53+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2678,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T20:33:54+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2679,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T20:33:55+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2680,
+      "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T20:38:40+00:00",
+      "changed_ids": [
+        "EVD-364"
+      ],
+      "operation": "evidence.add",
+      "revision": 2681,
+      "summary": "新增 EVD-364 長文取回保留最早完整錯答"
+    },
+    {
+      "at": "2026-12-22T20:38:41+00:00",
+      "changed_ids": [
+        "EVD-364",
+        "LINK-999",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2682,
+      "summary": "新增 produced_by：TASK-027 → EVD-364"
+    },
+    {
+      "at": "2026-12-22T20:38:42+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-364",
+        "LINK-1000"
+      ],
+      "operation": "link.add",
+      "revision": 2683,
+      "summary": "新增 validates：AC-035 → EVD-364"
+    },
+    {
+      "at": "2026-12-22T20:38:42+00:00",
+      "changed_ids": [
+        "EVD-364"
+      ],
+      "operation": "evidence.status",
+      "revision": 2684,
+      "summary": "EVD-364：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T20:38:43+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2685,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T20:38:44+00:00",
+      "changed_ids": [
+        "EVD-365"
+      ],
+      "operation": "evidence.add",
+      "revision": 2686,
+      "summary": "新增 EVD-365 工具終止與固定原生回放標頭"
+    },
+    {
+      "at": "2026-12-22T20:38:45+00:00",
+      "changed_ids": [
+        "EVD-365",
+        "LINK-1001",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2687,
+      "summary": "新增 produced_by：TASK-028 → EVD-365"
+    },
+    {
+      "at": "2026-12-22T20:38:45+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-365",
+        "LINK-1002"
+      ],
+      "operation": "link.add",
+      "revision": 2688,
+      "summary": "新增 validates：AC-036 → EVD-365"
+    },
+    {
+      "at": "2026-12-22T20:38:46+00:00",
+      "changed_ids": [
+        "EVD-365"
+      ],
+      "operation": "evidence.status",
+      "revision": 2689,
+      "summary": "EVD-365：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T20:38:47+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2690,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T20:38:48+00:00",
+      "changed_ids": [
+        "EVD-366"
+      ],
+      "operation": "evidence.add",
+      "revision": 2691,
+      "summary": "新增 EVD-366 配對重置逐列首差與串流分位數"
+    },
+    {
+      "at": "2026-12-22T20:38:48+00:00",
+      "changed_ids": [
+        "EVD-366",
+        "LINK-1003",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2692,
+      "summary": "新增 produced_by：TASK-017 → EVD-366"
+    },
+    {
+      "at": "2026-12-22T20:38:49+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-366",
+        "LINK-1004"
+      ],
+      "operation": "link.add",
+      "revision": 2693,
+      "summary": "新增 validates：AC-025 → EVD-366"
+    },
+    {
+      "at": "2026-12-22T20:38:50+00:00",
+      "changed_ids": [
+        "EVD-366"
+      ],
+      "operation": "evidence.status",
+      "revision": 2694,
+      "summary": "EVD-366：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T20:38:51+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2695,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T20:38:52+00:00",
+      "changed_ids": [
+        "EVD-367"
+      ],
+      "operation": "evidence.add",
+      "revision": 2696,
+      "summary": "新增 EVD-367 部分填頁多槽的實體列上限與重試"
+    },
+    {
+      "at": "2026-12-22T20:38:52+00:00",
+      "changed_ids": [
+        "EVD-367",
+        "LINK-1005",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2697,
+      "summary": "新增 produced_by：TASK-032 → EVD-367"
+    },
+    {
+      "at": "2026-12-22T20:38:53+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-367",
+        "LINK-1006"
+      ],
+      "operation": "link.add",
+      "revision": 2698,
+      "summary": "新增 validates：AC-043 → EVD-367"
+    },
+    {
+      "at": "2026-12-22T20:38:54+00:00",
+      "changed_ids": [
+        "EVD-367"
+      ],
+      "operation": "evidence.status",
+      "revision": 2699,
+      "summary": "EVD-367：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T20:38:55+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2700,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -40148,6 +40428,78 @@
       "to": "EVD-363",
       "type": "validates",
       "updated_revision": 2674
+    },
+    {
+      "created_revision": 2682,
+      "from": "TASK-027",
+      "id": "LINK-999",
+      "label": "",
+      "to": "EVD-364",
+      "type": "produced_by",
+      "updated_revision": 2682
+    },
+    {
+      "created_revision": 2683,
+      "from": "AC-035",
+      "id": "LINK-1000",
+      "label": "",
+      "to": "EVD-364",
+      "type": "validates",
+      "updated_revision": 2683
+    },
+    {
+      "created_revision": 2687,
+      "from": "TASK-028",
+      "id": "LINK-1001",
+      "label": "",
+      "to": "EVD-365",
+      "type": "produced_by",
+      "updated_revision": 2687
+    },
+    {
+      "created_revision": 2688,
+      "from": "AC-036",
+      "id": "LINK-1002",
+      "label": "",
+      "to": "EVD-365",
+      "type": "validates",
+      "updated_revision": 2688
+    },
+    {
+      "created_revision": 2692,
+      "from": "TASK-017",
+      "id": "LINK-1003",
+      "label": "",
+      "to": "EVD-366",
+      "type": "produced_by",
+      "updated_revision": 2692
+    },
+    {
+      "created_revision": 2693,
+      "from": "AC-025",
+      "id": "LINK-1004",
+      "label": "",
+      "to": "EVD-366",
+      "type": "validates",
+      "updated_revision": 2693
+    },
+    {
+      "created_revision": 2697,
+      "from": "TASK-032",
+      "id": "LINK-1005",
+      "label": "",
+      "to": "EVD-367",
+      "type": "produced_by",
+      "updated_revision": 2697
+    },
+    {
+      "created_revision": 2698,
+      "from": "AC-043",
+      "id": "LINK-1006",
+      "label": "",
+      "to": "EVD-367",
+      "type": "validates",
+      "updated_revision": 2698
     }
   ],
   "phase": "implementation_validation",
@@ -40519,7 +40871,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2676,
+  "revision": 2700,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -40531,9 +40883,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "保留 EVD-114 首敗。待同版 390 列完整前綴、新序列、EOS、中止重置、18 筆和基線配對。",
-        "updated_at": "2026-12-22T18:48:45+00:00",
-        "updated_revision": 2566
+        "summary": "保留 EVD-114 首敗，待同版 390 列完整前綴、新序列、EOS、中止、重置及 18 筆基線配對。",
+        "updated_at": "2026-12-22T20:38:51+00:00",
+        "updated_revision": 2695
       },
       {
         "actor": "T-47",
@@ -40544,8 +40896,8 @@
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
         "summary": "待同版 SM120 短文、首淘汰、四級長文取回及取消重置。",
-        "updated_at": "2026-12-22T20:19:20+00:00",
-        "updated_revision": 2662
+        "updated_at": "2026-12-22T20:38:43+00:00",
+        "updated_revision": 2685
       },
       {
         "actor": "T-47",
@@ -40555,9 +40907,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "待同版圖文生成、HTTP 串流工具回填與取消後重試。",
-        "updated_at": "2026-12-22T20:19:23+00:00",
-        "updated_revision": 2667
+        "summary": "待同版圖文生成、HTTP 串流工具回填與斷線重試。",
+        "updated_at": "2026-12-22T20:38:47+00:00",
+        "updated_revision": 2690
       },
       {
         "actor": "T-47",
@@ -40567,9 +40919,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "待同版 SM120 預載、容量、分派與冷暖對照。六路純文字及混載各 256K 實填持續解碼另驗。",
-        "updated_at": "2026-12-22T20:19:30+00:00",
-        "updated_revision": 2676
+        "summary": "待同版 SM120 預載、容量、分派與冷暖對照。純文字及混載六路各 256K 實填持續解碼另驗。",
+        "updated_at": "2026-12-22T20:38:55+00:00",
+        "updated_revision": 2700
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -41314,6 +41666,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T20:19:30+00:00",
+  "updated_at": "2026-12-22T20:38:55+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
