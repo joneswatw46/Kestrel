@@ -1833,6 +1833,38 @@ def test_group_projection():
     print('PASS synthetic query grouped_projection heads=4 groups=96 values=1536')
 
 
+def test_projected_head_scales():
+    # Pin four different head peaks through a real group-32 projection.
+    # Both halfways are sums of representable terms, not rounded weights.
+    x = np.zeros((1, 3072), dtype=np.float32)
+    x[0, :3] = 1
+    w = np.zeros((512, 3072), dtype=np.float32)
+    scales = np.ones((512, 96), dtype=np.float32)
+    gains = np.exp2(np.array([-24, -8, 8, 24], dtype=np.float32))
+    for head, gain in enumerate(gains):
+        start = head * 128
+        scales[start:start + 128, 0] = gain
+        w[start + 127, 0] = 448 * gain
+        w[start + head, :3] = np.array([1, 1/16, 0 if head % 2 else 1/8]) * gain
+    q = queries(x, w, scales)[0]
+    expected = np.array([1.1875, 1.0625, 1.1875, 1.0625])
+    np.testing.assert_array_equal(q[np.arange(4), np.arange(4)], expected * gains)
+    keys = np.zeros((2049, 128), dtype=np.float32)
+    keys[:-2, :4] = 1
+    keys[-2, 0], keys[-1, 3] = 1, 1
+    weights = 1 / gains
+    values, order = rank_prefix(q, weights, keys, lambda block: block)
+    # The two halves round to 1.25 and 1 respectively. Using one scale
+    # for all four heads erases the first three and reverses the cutoff.
+    for score, ranked in zip(values, order):
+        np.testing.assert_array_equal(score, np.array([4.5] * 2047 + [1.25, 1.]) / math.sqrt(512))
+        np.testing.assert_array_equal(ranked, np.arange(2048))
+    pooled = dynamic(q.reshape(1, -1))[1].reshape(4, 128)
+    _, wrong = rank_prefix(pooled, weights, keys, lambda block: block)
+    np.testing.assert_array_equal(wrong[:, -1], [2048, 2048])
+    print('PASS synthetic projected_head_scales heads=4 formats=2 pooled_cutoff_reversals=2')
+
+
 def test_projection_range():
     x = np.zeros((2, 3072))
     w = np.zeros((512, 3072), dtype=np.float32)
@@ -2190,6 +2222,7 @@ if __name__ == '__main__':
     if args.self_test:
         test_restored_score_range()
         test_group_projection()
+        test_projected_head_scales()
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
             test_device_queries(Path(tmp))
