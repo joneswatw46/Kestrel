@@ -1116,11 +1116,18 @@ def check_request_tools(buffered, streamed, request, history):
         body = dict(request, stream=stream)
         # A clean reset and even [DONE] cannot make metadata alone a
         # reply. Keep standalone replays and usage after a real finish.
-        for obj in (b'{}', b'{"usage":{"total_tokens":5}}', b'{"content":"lost"}'):
+        for obj in (b'{}', b'{"usage":{"total_tokens":5}}', b'{"content":"lost"}',
+                    b'{"choices":[{"finish_reason":"stop"}]}'):
             packet = b'data: ' + obj + b'\n\ndata: [DONE]\n\n' if stream else obj
             if valid(packet, body) or not valid(packet, dict(stream=stream)):
-                raise AssertionError('wrong handling of a response without choices')
+                raise AssertionError('wrong handling of a response without an assistant message')
         if stream:
+            # A length stop can precede the first visible token, but
+            # ChatResponse::start still emits the assistant role.
+            role = b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+            end = b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n'
+            if valid(end, body) or not valid(role + end, body):
+                raise AssertionError('lost the initial assistant delta on an empty answer')
             trace = b': ping\n\ndata: {"trace":1}\n\n'
             usage = b'data: {"choices":[],"usage":{"total_tokens":5}}\n\n'
             done = b'data: [DONE]\n\n'

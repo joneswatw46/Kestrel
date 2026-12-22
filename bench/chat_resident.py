@@ -162,6 +162,7 @@ class ToolBindings:
         self.completion = {}
         self.native_completion = False
         self.standalone_payload = False
+        self.needs_assistant = request is not None and 'messages' in request
         self.index_by_id = {}
         self.id_by_index = {}
         self.arguments = {}
@@ -267,6 +268,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             content.encode('utf-8')
             if field == 'delta' and id_by_index and content:
                 raise ValueError('unexpected text after tool calls')
+        # A native empty answer still carries message.content="" or
+        # the initial assistant role delta before its finish event.
+        if 'role' in part or content is not None or part.get('tool_calls'):
+            tool_bindings.needs_assistant = False
         if 'tool_calls' not in part:
             if field == 'message' and content is None:
                 raise ValueError('missing assistant text')
@@ -332,6 +337,8 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
     # Match the terminal values emitted by ChatResponse::finish.
     if reason is not None and reason not in ('stop', 'length', 'tool_calls'):
         raise ValueError('invalid finish reason')
+    if reason is not None and tool_bindings.needs_assistant:
+        raise ValueError('missing assistant response')
     # Completed deltas must reconstruct a nonempty message.tool_calls
     # array without holes. Check only at finish: calls may interleave.
     if reason == 'tool_calls':
