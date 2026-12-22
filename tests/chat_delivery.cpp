@@ -316,9 +316,84 @@ void exercise(bool stream) {
         check(out == expected && done == cancels && slot.ready());
     }
 }
+void interrupted_arguments(bool stream) {
+    int drains = 0;
+    std::string out;
+    bool fail = false;
+    int phase = 0;
+
+    kestrel::ChatDelivery slot([&](bool) {
+        ++drains;
+        return true;
+    });
+
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        if (!fail || phase == 2) {
+            out.append(bytes);
+            return bytes.size();
+        }
+        if (phase == 0) {
+            phase = 1;
+            out.append(bytes.substr(0, 1));
+            return bytes.empty() ? 0 : 1;
+        }
+        phase = 2;
+        return 0;
+    };
+
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.tool("b", "write");
+
+    if (stream) {
+        fail = true;
+        fails([&] { slot.argument_bytes(0, R"({"old":0})"); });
+    } else {
+        slot.arguments(0, R"({"old":0})");
+        slot.arguments(1, R"({"old":1})");
+        fail = true;
+        fails([&] { slot.finish(); });
+    }
+
+    check(drains == 1);
+    check(slot.ready());
+    check(!slot.active());
+
+    out.clear();
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.tool("b", "write");
+
+    const std::string_view a = R"({"new":0})";
+    const std::string_view b = R"({"new":1})";
+
+    if (stream) {
+        slot.argument_bytes(0, a);
+        slot.argument_bytes(1, b);
+    } else {
+        slot.arguments(0, a);
+        slot.arguments(1, b);
+    }
+    slot.finish();
+
+    std::string expected;
+    kestrel::ChatResponse fresh("id", "Nano", 1, stream);
+    expected += fresh.start();
+    expected += fresh.tool("a", "read");
+    expected += fresh.tool("b", "write");
+    expected += fresh.arguments(0, a);
+    expected += fresh.arguments(1, b);
+    expected += fresh.finish();
+
+    check(out == expected);
+    check(drains == 2);
+}
+
 } // namespace
 
 int main() {
+    interrupted_arguments(false);
+    interrupted_arguments(true);
     failed_argument_drain(false);
     failed_argument_drain(true);
     invalid_argument_isolation(false);
