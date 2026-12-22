@@ -170,11 +170,17 @@ def update_capture(report, actual, expected, start):
         report['max_abs'], report['peak'] = diff['max_abs'], diff['peak']
 
 
-def check_finite_tile(actual, start, label):
+def check_finite_tile(actual, start, label, report):
     bad = ~np.isfinite(actual)
     if bad.any():
         row, col = divmod(int(bad.argmax()), actual.shape[1])
-        raise ValueError(f'nonfinite device {label} row={start + row} col={col}')
+        error = f'nonfinite device {label} row={start + row} col={col}'
+        # A later invalid tile prevents the final JSON report. Retain the
+        # first bit difference already found in a completed tile.
+        first = report['first']
+        if first is not None:
+            error += f" prior mismatch row={first['row']} col={first['col']}"
+        raise ValueError(error)
 
 
 def check_device_queries(path, rows, project, *, device_keys=None):
@@ -190,7 +196,7 @@ def check_device_queries(path, rows, project, *, device_keys=None):
     # queries() forms 512 x 96 FP64 partial sums per row.
     for start in range(0, count, 64):
         actual = data[start:start + 64]
-        check_finite_tile(actual, start, 'query')
+        check_finite_tile(actual, start, 'query', report)
         block = rows[start:start + 64].astype(np.float64)
         q, weights = project(block)
         expected = np.empty(actual.shape, dtype='<f4')
@@ -215,7 +221,7 @@ def check_device_scales(path, rows, q_gain, q_bias, key_scales, *, sources):
     report = dict(rows=count, first=None, peak=None, max_abs=0., changed=0, bit_changes=0)
     for start in range(0, count, 64):
         actual = data[start:start + 64]
-        check_finite_tile(actual, start, 'scale')
+        check_finite_tile(actual, start, 'scale', report)
         block = rows[start:start + 64].astype(np.float64)
         require(np.isfinite(block).all(), 'nonfinite scale history')
         x = layer_norm(block, q_gain, q_bias).astype(np.float32)
@@ -240,7 +246,7 @@ class DeviceKeys:
 
     def compare(self, tile, keys, scales):
         actual = self.rows[tile]
-        check_finite_tile(actual, tile.start, 'key')
+        check_finite_tile(actual, tile.start, 'key', self.report)
         report = self.report
         update_capture(report, actual, keys.astype('<f4'), tile.start)
         # These are scales derived from captured K, not an on-device
@@ -788,6 +794,12 @@ def test_device_queries(root):
             check_device_queries(path, rows, project)
         actual[64, col] = expected[64, col]
     actual[63, 511] = -0.
+    actual[64, 512] = np.inf
+    actual.tofile(path)
+    with np.testing.assert_raises_regex(ValueError,
+            'nonfinite device query row=64 col=512 prior mismatch row=63 col=511'):
+        check_device_queries(path, rows, project)
+    actual[64, 512] = expected[64, 512]
     actual[64, 515] += 8
     actual.tofile(path)
     with redirect_stdout(io.StringIO()) as log:
@@ -804,7 +816,7 @@ def test_device_queries(root):
     report = json.loads(log.getvalue().removeprefix('device_queries '))
     require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
             'matching device projections rejected')
-    print('PASS synthetic device_queries rows=65 invalid=8 retry=1')
+    print('PASS synthetic device_queries rows=65 invalid=9 retry=1')
 
 
 def test_device_scales(root):
