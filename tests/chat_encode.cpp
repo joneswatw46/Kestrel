@@ -232,10 +232,22 @@ void tool_recovery(const bench::ChatCodec& codec) {
                     }, generate);
             });
         };
-        if (mixed && !swapped)
+        if (mixed && swapped) {
+            // Keep the original decoder error available to typed callers,
+            // as well as the reset failure reported to the launcher.
+            try {
+                run(body);
+                check(false);
+            } catch (const std::runtime_error& error) {
+                check(std::string_view(error.what()) ==
+                      "unexpected Tekken chat token; cancellation unconfirmed");
+                reject<std::invalid_argument>([&] { std::rethrow_if_nested(error); });
+            }
+        } else if (mixed) {
             reject<std::invalid_argument>([&] { run(body); });
-        else
+        } else {
             reject<std::runtime_error>([&] { run(body); });
+        }
         check(worker.slot.ready() == !swapped && wire == prefix && commands.str() == launch &&
               replies.tellg() == std::streampos(first.size()));
         if (swapped) {
