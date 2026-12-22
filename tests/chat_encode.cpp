@@ -191,7 +191,10 @@ void tool_recovery(const bench::ChatCodec& codec) {
     // Fail the first argument write or encounter an illegal tool marker
     // after visible text, then switch to a plain text request.
     const ChatEndpoint endpoint{"Nano", kDsaTopK, 8, 1024};
-    auto exercise = [&](bool stream, int limit, bool swapped, bool mixed) {
+    enum class Failure { argument, split_utf8, mixed_text };
+    auto exercise = [&](bool stream, int limit, bool swapped, Failure failure) {
+        const bool mixed = failure == Failure::mixed_text;
+        const bool split = failure == Failure::split_utf8;
         const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
             "tools":[{"type":"function","function":{"name":"read","description":"Read a file",
             "parameters":{"type":"object"}}}],"stream":true,"max_tokens":)" + std::to_string(limit) + "}";
@@ -200,8 +203,12 @@ void tool_recovery(const bench::ChatCodec& codec) {
         std::string launch = std::to_string(limit);
         for (int id : codec.encode(parse_chat_request(body, 8))) launch += " " + std::to_string(id);
         launch += "\nnext\nnext\nnext\n";
+        if (split) launch += "next\nnext\n";
         if (limit == 8) launch += "cancel\n";
         std::string first = mixed ? "34\n35\n1097\n9\n" : "9\n3010\n32\n1123\n";
+        // No argument event is published until all three bytes of 你
+        // arrive. Fail that event and require the next request to be clean.
+        if (split) first = "9\n3010\n32\n1228\n1189\n1160\n";
         first += ((limit == 8) != swapped) ? "cancelled\n" : "done\n";
         std::istringstream replies(first + "1097\n2\ndone\n");
         std::ostringstream commands;
@@ -250,10 +257,11 @@ void tool_recovery(const bench::ChatCodec& codec) {
         check(opened == 2 && worker.slot.ready() && wire == text && commands.str() == launch &&
               replies.peek() == std::char_traits<char>::eof());
     };
-    for (bool stream : {false, true}) for (int limit : {4, 8}) {
-        for (bool mixed : {false, true}) {
-            exercise(stream, limit, true, mixed);
-            exercise(stream, limit, false, mixed);
+    for (auto failure : {Failure::argument, Failure::split_utf8, Failure::mixed_text}) {
+        const int final_step = failure == Failure::split_utf8 ? 6 : 4;
+        for (bool stream : {false, true}) for (int limit : {final_step, 8}) {
+            exercise(stream, limit, true, failure);
+            exercise(stream, limit, false, failure);
         }
     }
 }
