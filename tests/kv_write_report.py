@@ -394,6 +394,20 @@ def self_test():
         case[i], case[i + 1] = lines[i + 1], lines[i]
         expected = lines[i].split('event_ms=')[0]
         expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
+    # Reverse AB/BA on one path while dropping either launch on the
+    # other. The first displaced full launch takes precedence, whether
+    # it was swapped or missing, even at the full/dense boundary.
+    for pair in range(PAIRS):
+        full = 2 + 2 * pair
+        dense = full + 2 * PAIRS
+        for swap, drop in ((full, dense), (dense, full)):
+            for order in (0, 1):
+                case = lines.copy()
+                case[swap:swap+2] = lines[swap:swap+2][::-1]
+                del case[drop + order]
+                i = min(swap, drop + order)
+                expected = lines[i].split('event_ms=')[0]
+                expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
     for i in range(2, len(lines) - 1):
         # A single zero duration invalidates its own launch, even when
         # every other sample and the two derived fields remain positive.
