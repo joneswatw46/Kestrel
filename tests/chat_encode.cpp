@@ -782,9 +782,48 @@ void reject_before_launch(const bench::ChatCodec& codec) {
 }
 #endif
 
+void image_request(const std::filesystem::path& root, const bench::ChatCodec& codec) {
+    // A 1x1 RGB red PNG. The trailing image precedes the caption in the
+    // pinned Nano template, while keeping its original part index.
+    const auto request = parse_chat_request(R"({"model":"Nano","messages":[{"role":"user",
+        "content":[{"type":"text","text":"aab"},{"type":"image_url",
+        "image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}]}]})", 2);
+    reject<std::invalid_argument>([&] { codec.encode(request); });
+#ifdef KESTREL_IMAGE_CHAT
+    const bench::ImageLimits limits{1, 3, 3 * 28 * 28 * sizeof(float), 21};
+    const auto prompt = bench::encode_image_chat(root, request, limits, 69);
+    check(prompt.tokens.size() == 19 && prompt.images.size() == 1);
+    check(std::vector<int>(prompt.tokens.begin() + 14, prompt.tokens.end()) ==
+          std::vector<int>{10, 13, 1097, 1419, 4});
+    const auto& image = prompt.images.front();
+    check(image.source == 1 && image.positions == std::vector<std::size_t>{14} &&
+          image.width == 1 && image.height == 1 && image.pixels.chw.size() == 3 * 28 * 28);
+    auto retry = request;
+    ++retry.max_tokens;
+    reject<std::length_error>([&] { bench::encode_image_chat(root, retry, limits, 69); });
+    reject<std::length_error>([&] { bench::encode_image_chat(root, request, limits, 68); });
+    retry = request;
+    std::get<ChatMessage::Png>(retry.messages[0].parts[1]).pop_back();
+    reject<std::invalid_argument>([&] { bench::encode_image_chat(root, retry, limits, 69); });
+    retry = request;
+    retry.messages.push_back({"assistant", "ab", {}, {}});
+    retry.messages.push_back({"user", "a", {}, {}});
+    auto history = limits;
+    history.tokens = 26;
+    const auto second = bench::encode_image_chat(root, retry, history, 69);
+    check(second.images.size() == 1 && second.images.front().sha256 == image.sha256);
+    auto expected = prompt.tokens;
+    expected.insert(expected.end(), {1419, 2, 3, 1097, 4});
+    check(second.tokens == expected);
+    retry.messages[1].role = "user";
+    reject<std::invalid_argument>([&] { bench::encode_image_chat(root, retry, history, 69); });
+#endif
+}
+
 void replay(const std::filesystem::path& root) {
     // Pinned mistral-common 1.13.1 IDs from tests/text_chat.py and docs/text-chat.md.
     auto codec = bench::make_chat_codec(root);
+    image_request(root, codec);
 #if defined(__unix__) || defined(__APPLE__)
     reject_before_launch(codec);
 #endif
