@@ -1,6 +1,7 @@
 """Check one complete kestrel-kv-gpu-test --benchmark stdout capture.
 
 Events include dispatch gaps. Payload counts FP8 codes and FP32 scales only.
+The complete page readback is outside the events. Neither size measures DRAM traffic.
 """
 import argparse
 import json
@@ -15,6 +16,7 @@ REDUCTIONS = ('shared_tree', 'warp')
 PAYLOAD = {'full': 652, 'dense': 520}
 PAIRS = 10
 ROWS = 1024
+PAGE_READBACK = 8 * 83456  # eight 16-token pages with all eight layers
 PASS = 'PASS SM120 FP8 KV/DSA page bytes, rejection and retry'
 NUMBER = r'([0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)'
 
@@ -61,12 +63,19 @@ def report(stdout):
                 name = REDUCTIONS[(pair + order) % 2]
                 times[name].append(sample(next(samples), path, pair, order, name, size))
             ratios.append(times['shared_tree'][-1][0] / times['warp'][-1][0])
+        center = median(ratios)
         summary[path] = {
             'pairs': PAIRS, 'rows_per_sample': ROWS, 'payload_B_per_row': size,
-            'median_paired_speedup_shared_tree_ms_over_warp_ms': median(ratios),
+            'payload_B_per_sample': size * ROWS,
+            'untimed_page_readback_B_per_sample': PAGE_READBACK,
+            'preserved_page_B_per_sample': PAGE_READBACK - size * ROWS,
+            'paired_speedup_shared_tree_ms_over_warp_ms': ratios,
+            'median_paired_speedup_shared_tree_ms_over_warp_ms': center,
+            'paired_speedup_median_absolute_deviation': median(abs(r - center) for r in ratios),
         }
         for name, values in times.items():
             summary[path][name] = {
+                'event_ms_by_pair': [v[0] for v in values],
                 'median_us_per_row': median(v[1] for v in values),
                 'median_payload_B_per_s': median(v[2] for v in values),
             }
@@ -89,6 +98,17 @@ def self_test():
                              f'mean_us_per_row={ms / 1.024:.9g} payload_B_per_s={size * 1024000 / ms:.9g}')
     lines.append(PASS)
     result = report('\n'.join(lines))
+    full, dense = result['full'], result['dense']
+    if (full['payload_B_per_sample'] != 667648 or dense['payload_B_per_sample'] != 532480 or
+            full['preserved_page_B_per_sample'] != 0 or dense['preserved_page_B_per_sample'] != 135168 or
+            any(v['untimed_page_readback_B_per_sample'] != 667648 for v in (full, dense))):
+        raise AssertionError(result)
+    if (full['shared_tree']['event_ms_by_pair'] != list(range(1, 11)) or
+            full['warp']['event_ms_by_pair'] != [1, 2] * 5 or
+            full['paired_speedup_shared_tree_ms_over_warp_ms'] != [1, 1, 3, 2, 5, 3, 7, 4, 9, 5] or
+            full['paired_speedup_median_absolute_deviation'] != 1.5 or
+            dense['paired_speedup_median_absolute_deviation'] != 0):
+        raise AssertionError(result)
     key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
     if (result['full'][key] != 3.5 or result['dense'][key] != .25 or
             result['dense']['warp']['median_payload_B_per_s'] != 133120000 or

@@ -157,6 +157,23 @@ void exercise() {
     fixture.template write<true>(0, 16, dense, false);
     dense.k[31] = -224.f;
     fixture.template write<true>(0, 16, dense);
+    // A finite peak can fail after reduction. Exercise a scale that rounds
+    // to zero, a normalized peak past the last tie, then the tie itself.
+    // Cross warp boundaries and keep the same DSA data for both write paths.
+    for (bool key : {true, false}) {
+        auto edge = dense;
+        auto& plane = key ? edge.k : edge.v;
+        plane.fill(0.f);
+        const auto lane = key ? 32 : 223;
+        for (float multiple : {1.f, 465.f, 464.f}) {
+            plane[lane] = -multiple * limits::denorm_min();
+            const bool valid = multiple == 464.f;
+            fixture.write(0, 16, edge, valid);
+            auto shorter = edge;
+            (key ? shorter.v : shorter.k).front() = 224.f;
+            fixture.template write<true>(0, 16, shorter, valid);
+        }
+    }
     for (unsigned i = 0; i < 128; ++i) {
         row.k[128] = float(i) + .5f;
         fixture.write(i / 16, kMaxTokens - 16 + i % 16, row);
