@@ -372,8 +372,25 @@ int main() {
                         return true;
                     }))
                 fail("sequential recomputation rejected");
-            if (!probe) continue;
+            if (!probe && token < resume) continue;
             auto fresh = recomputed.read(fresh_key);
+            // The retried final page committed in chunks of 7, 7, 2.
+            // Compare all entries, including unranked pages, after each
+            // single-row publication. A shared last page grants no access
+            // to its still-unwritten suffix.
+            if (token >= resume) {
+                const auto one = fresh.table(), batched = view.table();
+                if (fresh.size() != token + 1 || fresh.delta() != token + 1 ||
+                    !equal(one.begin(), one.end(), batched.begin(), batched.end()))
+                    fail("final page table or Delta diverged on sequential commit");
+                if (token + 1 < len) {
+                    try {
+                        (void)fresh.row(7, token + 1);
+                        fail("sequential commit exposed the next row on the final page");
+                    } catch (const out_of_range&) {}
+                }
+            }
+            if (!probe) continue;
             const auto rank = fresh.select(scores, token);
             if (fresh.size() != token + 1 || fresh.delta() != token + 1 ||
                 rank != view.select(scores, token) ||
@@ -392,15 +409,15 @@ int main() {
         // across a page boundary. Either sign of zero must win by age.
         vector<float> tied(len, -1.f);
         fill_n(tied.begin(), kestrel::kDsaTopK - 1, 1.f);
-        vector<uint32_t> expected(kestrel::kDsaTopK);
-        iota(expected.begin(), expected.end(), 0u);
+        vector<uint32_t> tie_order(kestrel::kDsaTopK);
+        iota(tie_order.begin(), tie_order.end(), 0u);
         for (float first : {-0.f, 0.f}) {
             tied[resume - 1] = first;
             for (float second : {-first, numeric_limits<float>::min(),
                                  -numeric_limits<float>::min()}) {
                 tied[resume] = second;
-                expected.back() = static_cast<uint32_t>(second > first ? resume : resume - 1);
-                if (view.select(tied, resume) != expected || view.select(tied, len - 1) != expected)
+                tie_order.back() = static_cast<uint32_t>(second > first ? resume : resume - 1);
+                if (view.select(tied, resume) != tie_order || view.select(tied, len - 1) != tie_order)
                     fail("signed-zero cutoff selected the wrong page");
             }
         }
