@@ -177,6 +177,13 @@ class ReportTests(unittest.TestCase):
                 rows = [row[:] for row in ROWS]
                 duration = rows[i][HEADER.index("index_ms")]
                 rows[i][HEADER.index(phase)] = duration
+                if len(phases) == 2:
+                    # Either phase can fill the index interval only if
+                    # the other duration fits within rounding error.
+                    with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "index_ms"):
+                        summarize(self.write(rows))
+                    other = "publish_ms" if phase == "cache_ms" else "cache_ms"
+                    rows[i][HEADER.index(other)] = "0"
                 summarize(self.write(rows))
                 rows[i][HEADER.index(phase)] = duration + "000000000000000001"
                 with self.subTest(row=i, phase=phase), self.assertRaisesRegex(ValueError, "index_ms"):
