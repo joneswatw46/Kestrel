@@ -934,9 +934,10 @@ void recorded_interruptions(const Ids& draft, const Ids& ids, bool reject_first_
 
 // Replay the recorded proposals through the live callback. Distinguish
 // target commit, synchronization and the bytes flushed to the consumer.
-void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_first = false) {
+void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_first = false,
+                              bool corrected_tail = false) {
     using namespace std::chrono_literals;
-    enum class Fault { none, trial, sync, write, flush };
+    enum class Fault { none, advance, trial, sync, write, flush };
     struct Output : std::streambuf {
         std::string bytes;
         std::size_t flushed = 0, reject_byte = 0;
@@ -957,7 +958,9 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         std::streambuf *out, *err;
         ~Redirect() { std::cout.rdbuf(out); std::cerr.rdbuf(err); }
     };
-    struct Counts { std::size_t writes = 0, groups = 0, bytes = 0; };
+    struct Counts { std::size_t writes = 0, groups = 0, bytes = 0, terminal = 0; };
+    if (corrected_tail)
+        check(draft.back() == 3 && ids.back() == 2, "expected incorrect terminal draft");
     Ids cache;
     const Ids other{35, 42, 2}, other_draft{42, 2};
     Counts cases;
@@ -973,29 +976,65 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         Redirect redirect{std::cout.rdbuf(&out), std::cerr.rdbuf(log.rdbuf())};
         Counts counts;
         std::size_t snapshot = 0, sent = 0;
+        // Reconstruct the current trial from the requested proposal and target
+        // prefix. An identical answer can hide a stale, discarded last row.
+        std::size_t base = 0, staged = 0, expected_writes = 0, restores = 0, reports = 0;
+        bool rewind = false, batching = false;
         int consumed = 19;
         bool wrong = false;
         bench::ReplayTarget model{answer.front(), 262144, [&](int id) {
+            if (model.active) {
+                const auto index = counts.writes - base;
+                const bool replay = rewind && index >= staged;
+                const auto offset = snapshot + index - (replay ? staged : 0);
+                check(index < expected_writes && cache.size() == offset && restores == replay,
+                      "wrong stream trial order");
+                check(id == (index < staged ? proposals.at(offset - 1) : answer.at(offset)),
+                      "wrong stream trial token");
+                counts.terminal += offset + 1 == answer.size();
+            }
             counts.writes += model.active;
             StreamClock::current += model.active ? 94ns : 100ns;
             wrong |= id != answer.at(cache.size());
             cache.push_back(id);
+            if (model.active) {
+                if (fault == Fault::advance && counts.writes == stop)
+                    throw bench::ReplayTarget::Interrupted{};
+                if (!batching) ++reports;
+            }
             if (wrong) return -1;
             return cache.size() == answer.size() ? 777 : answer.at(cache.size());
-        }, [&] { snapshot = cache.size(); }, [&] {
+        }, [&] {
+            check(!wrong && sent == cache.size() && reports == counts.writes, "dirty stream snapshot");
+            snapshot = cache.size();
+        }, [&] {
+            ++restores;
             cache.resize(snapshot);
             wrong = false;
         }};
         model.batch = [&](auto tokens, auto emit) {
             Ids predictions;
+            batching = true;
             for (int token : tokens) predictions.push_back(model.consume(token));
-            for (int next : predictions) emit(next);
+            batching = false;
+            for (int next : predictions) {
+                ++reports;
+                emit(next);
+            }
         };
         if (fault == Fault::trial) model.interrupt_after = stop;
         kestrel::CpuController controller;
         const auto source = [&](std::size_t n) {
             check(!cache.empty() && cache.size() - 1 + n <= proposals.size(), "invalid live offset");
             const auto first = proposals.begin() + (cache.size() - 1);
+            std::size_t keep = 0;
+            while (keep < n && first[keep] == answer.at(cache.size() + keep)) ++keep;
+            base = counts.writes;
+            restores = 0;
+            staged = reject_first && !keep ? 0 : n;
+            rewind = keep < staged || cache.size() + keep == answer.size();
+            const auto written = std::min(keep + 1, answer.size() - 1 - cache.size());
+            expected_writes = written + (rewind ? staged : 0);
             return Ids(first, first + n);
         };
         std::string expected;
@@ -1007,6 +1046,8 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         };
         auto sync = [&] {
             committed();
+            check(counts.writes == base + expected_writes && reports == counts.writes &&
+                  restores == std::size_t(rewind), "incomplete stream trial");
             check(bool(std::cout), "continued after failed output");
             check(out.bytes == expected, "bytes written before sync");
             check(out.flushed == expected.size(), "previous group not flushed");
@@ -1025,8 +1066,16 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             check(fault == Fault::none && sent + 1 == answer.size(), "missing stream interruption");
             check(!log.str().empty(), "missing completion report");
         } catch (const bench::ReplayTarget::Interrupted&) {
-            if (fault == Fault::trial) {
-                check(!model.interrupt_after && cache.size() == sent, "trial did not rewind");
+            if (fault == Fault::trial || fault == Fault::advance) {
+                // An emit may fail after the entire batch has already been
+                // written. A failed advance has not reported the current row.
+                const bool emitting = fault == Fault::trial;
+                const bool replay = rewind && stop > base + staged;
+                const auto advanced = emitting ? std::max(stop, base + staged) : stop;
+                const auto reported = emitting ? stop : (stop <= base + staged ? base : stop - 1);
+                check(!model.interrupt_after && cache.size() == sent && snapshot == sent &&
+                      base < stop && counts.writes == advanced && reports == reported &&
+                      restores == 1 + std::size_t(replay), "wrong stream interruption boundary");
             } else {
                 check(fault == Fault::sync && counts.groups == stop && cache.size() > sent,
                       "sync failure lost committed rows");
@@ -1073,10 +1122,12 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                 request(draft, ids, policy, fault, i);
                 request(other_draft, other, "cpu");
                 const auto again = request(draft, ids, policy);
-                check(again.groups == reference.groups && again.writes == reference.writes,
+                check(again.groups == reference.groups && again.writes == reference.writes &&
+                      again.terminal == reference.terminal,
                       "retry changed work");
             }
         };
+        if (corrected_tail) sweep(Fault::advance, reference.writes);
         sweep(Fault::trial, reference.writes);
         sweep(Fault::sync, reference.groups);
         sweep(Fault::write, reference.bytes);
@@ -1084,15 +1135,23 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         cases.writes += reference.writes;
         cases.groups += reference.groups;
         cases.bytes += reference.bytes;
+        cases.terminal += reference.terminal;
     }
     if (ids.size() == 372)
         check(cases.writes == (reject_first ? 767 : 946) &&
               cases.groups == 785 && cases.bytes == 5913,
               "recorded stream coverage");
+    if (corrected_tail) {
+        if (ids.size() == 372)
+            check(cases.terminal == (reject_first ? 2 : 3), "terminal stream trial coverage");
+        std::cout << "corrected tail advances=" << cases.writes
+                  << " terminal visits=" << cases.terminal << ' ';
+    }
     if (reject_first) std::cout << "first rejection ";
     std::cout << "stream trial stops=" << cases.writes << " sync failures=" << cases.groups
               << " short writes=" << cases.bytes << " flush failures=" << cases.groups
-              << " next+retry=" << cases.writes + 2 * cases.groups + cases.bytes << '\n';
+              << " next+retry=" << cases.writes * (corrected_tail ? 2 : 1)
+                                 + 2 * cases.groups + cases.bytes << '\n';
 }
 
 // Use the same history as LiveDraft, substituting tagged rows for CUDA
@@ -1448,6 +1507,10 @@ int main(int argc, char** argv) try {
             recorded_interruptions(draft, target, true);
             recorded_stream_failures(draft, target);
             recorded_stream_failures(draft, target, true);
+            check(draft.back() == 2, "unexpected recorded EOS proposal");
+            draft.back() = 3;
+            recorded_stream_failures(draft, target, false, true);
+            recorded_stream_failures(draft, target, true, true);
         }
         std::cout << "recorded budgets=1..373,1024 "
                   << (adaptive ? "CPU" : "depths=0..3") << " line+stream continuation=ok\n";
@@ -1472,6 +1535,8 @@ int main(int argc, char** argv) try {
     recorded_interruptions({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
     recorded_stream_failures({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
     recorded_stream_failures({1074, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
+    for (bool early : {false, true})
+        recorded_stream_failures({1074, 1000, 35, 3}, {34, 1073, 1000, 35, 2}, early, true);
     recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2}, false);
     // At depth two the last trial accepts both 35 and EOS, then replays 35.
     recorded_boundaries({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
