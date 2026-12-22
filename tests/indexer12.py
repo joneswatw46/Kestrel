@@ -2017,6 +2017,38 @@ def test_projection_range():
     print('PASS synthetic query FP32 input_and_projection_overflow retry=1')
 
 
+def test_selected_context_cutoff():
+    # Replay one 256-wide attention head at the first real eviction.
+    # Index ranking and attention use distinct keys. All dots have at
+    # most one term, so the expected context has a closed form.
+    index_keys = np.zeros((2049, 128), dtype='<f4')
+    index_keys[:, 0] = 2
+    index_keys[-3:, 0] = [4, 1, 1.05]
+    k = np.zeros((2049, 256), dtype='<f4')
+    v = np.zeros_like(k)
+    k[-2:, 0] = [16, -16]
+    v[-2:, -1] = [448, -448]
+    _, keys = page_keys(k)
+    _, values = page_keys(v)
+    for visible in (2048, 2049):
+        _, ranked = rank_prefix(np.eye(4, 128), np.ones(4), index_keys[:visible], lambda b: b)
+        for fmt, ids in zip(('pow2', 'page'), ranked):
+            # Peak/448 distinguishes 1.05 from 1. Pow2 retains the older tie.
+            newer = visible == 2049 and fmt == 'page'
+            last = 2048 if newer else 2047
+            np.testing.assert_array_equal(ids, [2046, *range(2046), last])
+            causal = np.sort(ids)
+            np.testing.assert_array_equal(causal, [*range(2047), last])
+            logits = keys[causal, 0].astype(np.float64) / 16
+            weights = np.exp(logits - logits.max())
+            context = (weights @ values[causal].astype(np.float64)) / weights.sum()
+            sign = -1 if newer else 1
+            expected = np.zeros(256, dtype='<f4')
+            expected[-1] = sign * 448 * math.exp(sign) / (2047 + math.exp(sign))
+            np.testing.assert_array_equal(context.astype('<f4'), expected)
+    print('PASS synthetic selected_context_cutoff lengths=2048,2049 formats=2 components=1024')
+
+
 def test_subnormal_cutoff():
     # One FP32 step in a column invisible to Q changes how the smallest
     # E4M3 subnormal in the dot product is rounded. A doubled scale
@@ -2385,6 +2417,7 @@ if __name__ == '__main__':
     if args.self_test:
         test_restored_score_range()
         test_subnormal_cutoff()
+        test_selected_context_cutoff()
         test_group_projection()
         test_projected_head_scales()
         with tempfile.TemporaryDirectory() as tmp:
