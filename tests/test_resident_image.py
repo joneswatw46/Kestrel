@@ -102,6 +102,13 @@ def replay_pair(build, root):
     command = [sys.executable, '-B', launcher, build / 'kestrel-chat-encode-test',
                build / 'kestrel-resident-image-test', root]
 
+    def check_reply(raw, kind, choice):
+        # Use the pinned test endpoint's metadata. Python equality alone
+        # would accept false for index 0 and true for created 1.
+        expected = dict(id='id', model='Nano', created=1, object=kind, choices=[choice])
+        if raw != json.dumps(expected, separators=(',', ':')).encode():
+            raise AssertionError(raw)
+
     def run(http, body, reject, stream):
         if not http:
             result = subprocess.run(command, input=body, capture_output=True, timeout=20)
@@ -146,12 +153,13 @@ def replay_pair(build, root):
                         raise AssertionError(reply)
                     for frame, delta, stop in zip(frames[:3], [{'role': 'assistant'}, {'content': expected}, {}],
                                                   [None, None, 'stop']):
-                        if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
-                                dict(index=0, delta=delta, finish_reason=stop)]:
+                        if not frame.startswith(b'data: '):
                             raise AssertionError(frame)
-                elif json.loads(reply)['choices'] != [
-                        dict(index=0, message=dict(role='assistant', content=expected), finish_reason='stop')]:
-                    raise AssertionError(reply)
+                        check_reply(frame[6:], 'chat.completion.chunk',
+                                    dict(index=0, delta=delta, finish_reason=stop))
+                else:
+                    check_reply(reply, 'chat.completion',
+                                dict(index=0, message=dict(role='assistant', content=expected), finish_reason='stop'))
         print('PASS native paired PNG', 'HTTP' if http else 'CLI', 'order=4 bad CRC=2')
 
     body = paired_image_request(False)
