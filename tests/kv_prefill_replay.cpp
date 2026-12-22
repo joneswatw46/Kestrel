@@ -64,6 +64,29 @@ int main() {
                 return !(interrupt && token == 2048 && layer == 6);
             });
     };
+    // Fail twice before publishing the first page, then exercise the same
+    // request through the writer and Delta failures on its final page.
+    // The shorter second attempt leaves the first attempt's tail intact.
+    for (std::size_t count : {kPageTokens, std::size_t{3}}) {
+        std::size_t writes = 0;
+        check(!slot.prefill(key, 0, prompt, 1, count,
+            [](PrefillChunk, std::uint64_t) -> std::uint64_t {
+                throw std::runtime_error("Delta ran after first chunk cancellation");
+            },
+            [&](std::size_t layer, std::size_t token, Placement p) {
+                check(token == writes / kLayers && layer == writes % kLayers);
+                store_row(page(p.page), p.page, layer, token, capacity,
+                          fixture(layer, token + count));
+                scores[token] = std::numeric_limits<float>::quiet_NaN();
+                return ++writes != count * kLayers;
+            }));
+        auto empty = slot.read(key);
+        check(writes == count * kLayers && !empty.size() && !empty.delta() && empty.table().empty());
+        try {
+            (void)empty.select(reference, 0);
+            check(false);
+        } catch (const std::out_of_range&) {}
+    }
     // A writer can throw after staging a whole chunk inside a published
     // page. Retry with a different split, overwriting all three FP8 planes
     // and the nonfinite scores before the affected rows enter the ranking.
