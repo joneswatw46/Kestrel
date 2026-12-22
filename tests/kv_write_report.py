@@ -171,10 +171,12 @@ def report(stdout):
         for name, values in times.items():
             # Equal work per event, different durations. Aggregate only
             # timed payload, excluding warmups and the page verification.
-            total_units[name] = sum(int(v[0] * units_per_ms) for v in values)
+            event_units = [int(v[0] * units_per_ms) for v in values]
+            total_units[name] = sum(event_units)
             total_bytes = len(values) * ROWS * size
             latency, latency_mad = center_and_mad([v[1] for v in values])
-            throughput, throughput_mad = center_and_mad([v[2] for v in values])
+            throughput, throughput_mad = center_and_mad([
+                Fraction(ROWS * size * 1000 * units_per_ms, elapsed) for elapsed in event_units])
             summary[path][name] = {
                 'peak_array_B': PLANES[path] * PEAK_COLUMNS[name] * 4,
                 'compiled_static_shared_B': compiled[name][path],
@@ -326,6 +328,14 @@ def self_test():
         if (stats[key] != 5 / 12 or stats['paired_speedup_median_absolute_deviation'] != 1 / 12 or
                 stats['paired_speedup_shared_tree_ms_over_warp_ms'] != [1 / 3, .5] * 5):
             raise AssertionError((stats[key], stats['paired_speedup_median_absolute_deviation']))
+        # Warp takes 2 or 3 ms for the same payload. Its rates have
+        # the same 5/12 and 1/12 factors, each rounded only at output.
+        payload = stats['payload_B_per_sample'] * 1000
+        warp = stats['warp']
+        if (warp['median_payload_B_per_s'] != payload * 5 / 12 or
+                warp['median_absolute_deviation_payload_B_per_s'] != payload / 12):
+            raise AssertionError((payload, warp['median_payload_B_per_s'],
+                                  warp['median_absolute_deviation_payload_B_per_s']))
     # One long outlier reverses the winner by total throughput, but not by
     # median paired speedup. Reverse the reductions on dense as a sign check.
     skewed = report('\n'.join(asymmetric + [PASS]))
