@@ -45,8 +45,11 @@ def sample(line, path, pair, order, reduction, size):
     expected = (ms, ms * 1000 / ROWS, ROWS * size * 1000 / ms)
     # Compare the actual setprecision(9) fields. Parsing both sides as
     # binary64 would silently discard a corrupt decimal suffix.
-    if match.groups() != tuple(f'{x:.9g}' for x in expected):
-        raise ValueError(f'inconsistent event conversion: {line}')
+    fields = ('event_ms', 'mean_us_per_row', 'payload_B_per_s')
+    for field, actual, value in zip(fields, match.groups(), expected):
+        if actual != f'{value:.9g}':
+            raise ValueError(f'inconsistent event conversion: {field} expected {value:.9g}, '
+                             f'got {actual} in {line}')
     return expected
 
 
@@ -238,6 +241,24 @@ def self_test():
                 sample_data['total_event_ms'] != remaining + elapsed or
                 sample_data['aggregate_payload_B_per_s'] != 6676480000 / (remaining + elapsed)):
             raise AssertionError(sample_data)
+    # Keep each value numerically unchanged but corrupt its printed precision.
+    # A later error on the same line or next event must not mask the first.
+    diagnosed = 0
+    for i in range(2, len(lines) - 1):
+        for field in ('event_ms', 'mean_us_per_row', 'payload_B_per_s'):
+            case = lines.copy()
+            prefix, suffix = case[i].split(field + '=')
+            case[i] = prefix + field + '=0' + suffix.replace('=', '=0')
+            if i + 1 < len(lines) - 1:
+                case[i + 1] = case[i + 1].replace('event_ms=', 'event_ms=0')
+            try:
+                report('\n'.join(case))
+            except ValueError as error:
+                if f'conversion: {field} expected ' not in str(error) or case[i] not in str(error):
+                    raise AssertionError(error) from error
+                diagnosed += 1
+            else:
+                raise AssertionError('missed timing mismatch')
     cases = [lines[:-1], lines[:2] + lines[4:], lines[:4] + lines[2:4] + lines[6:],
              lines[:4] + [lines[5], lines[4]] + lines[6:], lines[1::-1] + lines[2:],
              [lines[0].replace('3072', '-1')] + lines[1:],
@@ -324,7 +345,8 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError('accepted a corrupt benchmark')
-    print(f'PASS synthetic KV write report: 40 samples, {len(cases)} rejected captures')
+    print(f'PASS synthetic KV write report: 40 samples, {len(cases) + diagnosed} rejected captures, '
+          f'{diagnosed} first mismatches located')
 
 
 if __name__ == '__main__':
