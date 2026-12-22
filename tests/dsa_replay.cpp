@@ -26,6 +26,41 @@ kestrel::KvRow marker(std::size_t token) {
     return row;
 }
 
+// All four positions share the same low 16 bits. Their FP8 codes and
+// lane agree, so a truncated address can only be caught via the scales.
+void replay_wide_positions() {
+    using namespace kestrel;
+    constexpr std::size_t stride = 65536, length = 4 * stride;
+    std::vector<std::uint32_t> table(pageCount(length));
+    std::iota(table.rbegin(), table.rend(), 0u);
+    std::unordered_map<std::size_t, std::vector<std::uint8_t>> pages;
+    std::vector<float> scores(length);
+    std::vector<std::uint32_t> expected;
+    for (std::uint32_t token = stride - 1; token < length; token += stride) {
+        expected.push_back(token);
+        scores[token] = 1.f;
+        const auto logical = token / kPageTokens;
+        auto& page = pages[table.at(logical)];
+        page.resize(kPageBytes);
+        for (std::size_t layer = 0; layer < kLayers; ++layer)
+            store_row(page, logical, layer, token, length, marker(token + layer * length));
+    }
+    const auto ranked = select_dsa_positions(scores, length - 1, expected.size());
+    if (ranked != expected) throw std::runtime_error("wide position tie lost");
+    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+        const auto rows = dsa_rows(layer, length, ranked, table, table.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto token = expected[i];
+            const auto& address = rows.at(i);
+            const auto actual = load_row(pages.at(address.page), token / kPageTokens,
+                                         layer, token, length);
+            const auto want = marker(token + layer * length);
+            if (actual.k != want.k || actual.v != want.v || actual.dsa != want.dsa)
+                throw std::runtime_error("aliased long-context FP8 row");
+        }
+    }
+}
+
 // Map two logical pages onto one physical page. Distinct selected
 // lanes may coexist, but the same lane must fail in either rank order.
 void replay_shared_page() {
@@ -1245,6 +1280,7 @@ int main() {
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
     replay_shared_page();
+    replay_wide_positions();
     for (size_t retained : {0u, 1u, 7u, 14u}) {
         replay_relocated_retry(retained);
         if (retained) replay_relocated_retry(retained, true);
