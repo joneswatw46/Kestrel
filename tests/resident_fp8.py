@@ -26,11 +26,13 @@ WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
 SELECTED_WORKSPACE = WORKSPACE + 16_448 + 2048 * 4 + 4
 
 
-def compare_index_row(left, right, row, words):
+def compare_index_row(left, right, row, words, *, before=None):
     expected_length = 4 * words
-    if len(left) != expected_length or len(right) != expected_length:
+    if (len(left) != expected_length or len(right) != expected_length or
+            (before is not None and len(before) != expected_length)):
         raise ValueError(f"incomplete index trace row {row}")
     identical = left == right
+    reset_changed = before is not None and before != left
     for index, (value,) in enumerate(struct.iter_unpack("<f", left)):
         if not identical:
             offset = index * 4
@@ -45,6 +47,12 @@ def compare_index_row(left, right, row, words):
         if not math.isfinite(value):
             bits = struct.unpack_from("<I", left, index * 4)[0]
             raise ValueError(f"nonfinite index trace row={row} word={index} bits=0x{bits:08x}")
+        if reset_changed:
+            previous = struct.unpack_from("<I", before, index * 4)[0]
+            current = struct.unpack_from("<I", left, index * 4)[0]
+            if previous != current:
+                raise ValueError(f'index trace reset mismatch row {row} word={index} '
+                                 f'before=0x{previous:08x} after=0x{current:08x}')
     return None
 
 
@@ -87,7 +95,7 @@ def check_index_sources(plain, indexed, prompt, words, feedback):
     return None
 
 
-def check_projection_reset(raw, lengths):
+def check_projection_reset(raw, lengths, *, token=None):
     if type(raw) is not bytes or type(lengths) is not tuple or len(lengths) != 2:
         raise ValueError
     l0, l1 = lengths
@@ -98,11 +106,16 @@ def check_projection_reset(raw, lengths):
     second_start = l0 * bytes_per_token
     if len(raw) != (l0 + l1) * bytes_per_token:
         raise ValueError
-    shared_bytes = min(l0, l1) * bytes_per_token
-    second_shared = raw[second_start:second_start + shared_bytes]
-    if raw[:shared_bytes] == second_shared:
+    start, end = 0, min(l0, l1) * bytes_per_token
+    if token is not None:
+        if type(token) is not int or not 0 <= token < min(l0, l1):
+            raise ValueError
+        start, end = token * bytes_per_token, (token + 1) * bytes_per_token
+    first = raw[start:end]
+    second = raw[second_start + start:second_start + end]
+    if first == second:
         return None
-    for offset, (left_byte, right_byte) in enumerate(zip(raw, second_shared)):
+    for offset, (left_byte, right_byte) in enumerate(zip(first, second), start):
         if left_byte != right_byte:
             token, remainder = divmod(offset, bytes_per_token)
             slot, word_offset = divmod(remainder, bytes_per_slot)
@@ -281,7 +294,8 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
 
 
 def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
-                         feedback=len(IDS) - 1, ids=IDS, vocab=262144, embeddings=None):
+                         feedback=len(IDS) - 1, ids=IDS, vocab=262144, embeddings=None,
+                         projections=None):
     stride = words * 4
     rows = 2 * prompt + feedback
     with plain.open('rb') as a, indexed.open('rb') as b:
@@ -293,11 +307,16 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
             raise ValueError('invalid index embedding geometry')
         for i in range(rows):
             left, right = a.read(stride), b.read(stride)
-            compare_index_row(left, right, i, words)
+            before = None
             if prompt <= i < 2 * prompt:
                 a.seek(-stride * (prompt + 1), os.SEEK_CUR)
-                check_reset_row(a.read(stride), left, f'index trace reset mismatch row {i}')
+                before = a.read(stride)
                 a.seek(stride * prompt, os.SEEK_CUR)
+            compare_index_row(left, right, i, words, before=before)
+            # Check each replayed projection before a later token's trace
+            # can mask its first changed K, Q or mixing weight.
+            if projections is not None and before is not None:
+                check_projection_reset(projections, (prompt, prompt + feedback), token=i - prompt)
             if embeddings is not None:
                 check_embedding(embeddings[i], left, f'index embedding mismatch row={i}')
             expected = step_prediction(i, prompt, ids)
@@ -407,12 +426,12 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                     err = report(err, (len(prompt), CAPACITY))
                     # Record the first differing word before a changed output
                     # ID ends the probe and the temporary traces disappear.
-                    compare_index_traces(plain, indexed, len(prompt), embeddings=embeddings())
+                    raw = projections.read_bytes() if projections else None
+                    compare_index_traces(plain, indexed, len(prompt), embeddings=embeddings(),
+                                         projections=raw)
                 check_run(result.stdout, err, STEP, True, selected=selected and flag == '1')
             if projections:
                 from resident_projections import verify_projections
-                raw = projections.read_bytes()
-                check_projection_reset(raw, (len(prompt), CAPACITY))
                 verify_projections(root, raw, len(prompt) + CAPACITY)
         result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1',
                                                 KESTREL_FP8_INDEX_CHECK='1',
@@ -933,13 +952,36 @@ def self_test():
 
     with tempfile.TemporaryDirectory() as td:
         plain, indexed = Path(td) / 'plain', Path(td) / 'indexed'
-        def paired(a, b):
+        def paired(a, b, projections=None):
             plain.write_bytes(a)
             indexed.write_bytes(b)
-            compare_index_traces(plain, indexed, 2, words=4, feedback=1, ids=(1, 1), vocab=2)
+            compare_index_traces(plain, indexed, 2, words=4, feedback=1, ids=(1, 1),
+                                 vocab=2, projections=projections)
 
         record = (row(1, 2, 3) + row(4, 5, 6)) * 2 + row(7, 8, 9)
         paired(record, record)
+        # Replay row 3 has both an earlier shared reset error and a later
+        # indexed logit change. Reversing their order must prefer the trace.
+        stale = record[:48] + row(0, 5, 6) + record[64:]
+        projections = bytearray(5 * 8 * 3716 * 4)
+        paired(record, record, bytes(projections))
+        projections[((3 * 8 + 7) * 3716 + 3715) * 4 + 3] = 0x80
+        for left, right, raw, reason in (
+            (stale, stale[:48] + row(0, 5, 7) + stale[64:], None,
+             'index trace reset mismatch row 3 word=1 '),
+            (stale, stale[:48] + row(0, 5, 6, 41) + stale[64:], None,
+             'index trace mismatch row=3 word=0 '),
+            (record, record[:64] + row(7, 8, 10), bytes(projections),
+             'projection reset mismatch token=1 slot=7 word=3715'),
+            (record, row(1, 2, 4) + record[16:], bytes(projections),
+             'index trace mismatch row=0 word=3 '),
+        ):
+            try:
+                paired(left, right, raw)
+            except ValueError as exc:
+                assert str(exc).startswith(reason), str(exc)
+            else:
+                raise AssertionError('accepted simultaneous index and reset errors')
         # Both captures can carry the same stale reset, even if their
         # predictions agree. A changed prediction must not hide word 1.
         for left in (5, 7):
