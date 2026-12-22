@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T07:53:11+00:00",
-    "checked_revision": 1891,
+    "checked_at": "2026-12-22T08:14:00+00:00",
+    "checked_revision": 1921,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3131,6 +3131,66 @@
       "summary": "主機案例。#3407、#3410、#3413、#3416、#3418 待管理員接手，保留同版圖文與負載驗收。",
       "title": "半行動作、中斷後反序重用工具與未閉合 EOS",
       "updated_revision": 1890
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1892,
+      "id": "EVD-243",
+      "method": "69ba02a、5955b42、b5f0cd0、1197994 主機自測 6183 個追蹤反例、826 列 210 個重播反例、390 與 23 列輸入 14 個反例。另驗 18 種首個非有限值定位與 8 組維度拒收。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗。待同版實機完整 390 列、新序列、EOS、中止、重置與效益配對。",
+      "title": "逐列重播、三段詞表和輸入列錯置",
+      "updated_revision": 1895
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1897,
+      "id": "EVD-244",
+      "method": "016e90c 修正單一輸出內部重疊，9d01afa、13cabf4 核對一位元組重疊與合法單列。e905a9c、021f5e5 兩池輪詢錯誤與末層失敗後重寫八層，37be9b1 四級長度跨頁 Delta 拋錯後重試，O2 與 ASan/UBSan 均過。81cc76c 含 40 筆合成樣本、980 個拒收與 120 個首差。",
+      "status": "unknown",
+      "summary": "主機驗證通過。短文分頁上限仍為 2048，待長文索引接入、逐級實填、峰值與品質對照。",
+      "title": "診斷輸出別名、頁池重試、跨頁回復與兩路吞吐",
+      "updated_revision": 1900
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 1902,
+      "id": "EVD-245",
+      "method": "c1160e2 修復 worker 正常退出時提早回覆及取消或末步後多餘動作。e5ec64b 雙入口 2047 步、2046 個 next。839a152、cda346d 兩次 CTest 各 3/3 與固定詞表模擬通過。",
+      "status": "unknown",
+      "summary": "沿 #3433、#3434 待原管理員實測。工具輸出、圖文、多輪和持續負載仍須同版驗收。",
+      "title": "CLI 動作數及 SSE、JSON 各自的單向關閉",
+      "updated_revision": 1905
+    },
+    {
+      "artifact": "tests/kv_storage.cpp",
+      "created_revision": 1907,
+      "id": "EVD-246",
+      "method": "e05b113 將選列對照實際提交的主機頁池，檢查全部八層在第 17、1025、2049 列重試前後的 DSA 位址與順序，O2、ASan/UBSan 通過。111ada7 核對實體列衝突。8176a3a 驗格式間僅一位元組重疊。2c64a5c 交換 40 筆合成時序。",
+      "status": "unknown",
+      "summary": "保留 2048 短文限制。先對照第 12 層原始輸入的 WK、K norm 及尺度，尚待裝置索引、長文實填與品質收據。",
+      "title": "選列映射和診斷擷取的單位元組衝突",
+      "updated_revision": 1910
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1912,
+      "id": "EVD-247",
+      "method": "32b071a 第 390 列以 0、-1、624 的兩側分別測容許與外一個 ULP，12 次判定含剛好等於 1/8 的可接受誤差，主機自測通過。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗與配對門檻，待同版 390 列、新序列、EOS、中止、重置及效益實測。",
+      "title": "FP32 容許邊界兩側的相鄰分數",
+      "updated_revision": 1915
+    },
+    {
+      "artifact": "tests/chat_delivery.cpp",
+      "created_revision": 1917,
+      "id": "EVD-248",
+      "method": "b19770a、5b6ac4a、6f1547d 均由 local/qwen38 逐件產生及核對，O2 和 ASan/UBSan 各通過。fe89ff6 驗 2047 步缺最後一次 next 即拒收。369e303 兩種錯誤確認均未嘗試寫 JSON 正文。",
+      "status": "unknown",
+      "summary": "沿 #3435 等待管理員接手七個差異。主機故障注入通過，待真實生成、圖文與持續負載。",
+      "title": "兩槽短寫隔離、工具提交失敗及跨傳輸重試",
+      "updated_revision": 1920
     }
   ],
   "findings": [],
@@ -21938,6 +21998,306 @@
       "operation": "activity.update",
       "revision": 1891,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T08:08:55+00:00",
+      "changed_ids": [
+        "EVD-243"
+      ],
+      "operation": "evidence.add",
+      "revision": 1892,
+      "summary": "新增 EVD-243 逐列重播、三段詞表和輸入列錯置"
+    },
+    {
+      "at": "2026-12-22T08:08:55+00:00",
+      "changed_ids": [
+        "EVD-243",
+        "LINK-677",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1893,
+      "summary": "新增 produced_by：TASK-017 → EVD-243"
+    },
+    {
+      "at": "2026-12-22T08:08:56+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-243",
+        "LINK-678"
+      ],
+      "operation": "link.add",
+      "revision": 1894,
+      "summary": "新增 validates：AC-025 → EVD-243"
+    },
+    {
+      "at": "2026-12-22T08:08:57+00:00",
+      "changed_ids": [
+        "EVD-243"
+      ],
+      "operation": "evidence.status",
+      "revision": 1895,
+      "summary": "EVD-243：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:08:57+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1896,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T08:09:07+00:00",
+      "changed_ids": [
+        "EVD-244"
+      ],
+      "operation": "evidence.add",
+      "revision": 1897,
+      "summary": "新增 EVD-244 診斷輸出別名、頁池重試、跨頁回復與兩路吞吐"
+    },
+    {
+      "at": "2026-12-22T08:09:07+00:00",
+      "changed_ids": [
+        "EVD-244",
+        "LINK-679",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1898,
+      "summary": "新增 produced_by：TASK-027 → EVD-244"
+    },
+    {
+      "at": "2026-12-22T08:09:08+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-244",
+        "LINK-680"
+      ],
+      "operation": "link.add",
+      "revision": 1899,
+      "summary": "新增 validates：AC-035 → EVD-244"
+    },
+    {
+      "at": "2026-12-22T08:09:09+00:00",
+      "changed_ids": [
+        "EVD-244"
+      ],
+      "operation": "evidence.status",
+      "revision": 1900,
+      "summary": "EVD-244：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:09:09+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1901,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T08:09:34+00:00",
+      "changed_ids": [
+        "EVD-245"
+      ],
+      "operation": "evidence.add",
+      "revision": 1902,
+      "summary": "新增 EVD-245 CLI 動作數及 SSE、JSON 各自的單向關閉"
+    },
+    {
+      "at": "2026-12-22T08:09:35+00:00",
+      "changed_ids": [
+        "EVD-245",
+        "LINK-681",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1903,
+      "summary": "新增 produced_by：TASK-028 → EVD-245"
+    },
+    {
+      "at": "2026-12-22T08:09:35+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-245",
+        "LINK-682"
+      ],
+      "operation": "link.add",
+      "revision": 1904,
+      "summary": "新增 validates：AC-036 → EVD-245"
+    },
+    {
+      "at": "2026-12-22T08:09:36+00:00",
+      "changed_ids": [
+        "EVD-245"
+      ],
+      "operation": "evidence.status",
+      "revision": 1905,
+      "summary": "EVD-245：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:09:37+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1906,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T08:12:49+00:00",
+      "changed_ids": [
+        "EVD-246"
+      ],
+      "operation": "evidence.add",
+      "revision": 1907,
+      "summary": "新增 EVD-246 選列映射和診斷擷取的單位元組衝突"
+    },
+    {
+      "at": "2026-12-22T08:12:49+00:00",
+      "changed_ids": [
+        "EVD-246",
+        "LINK-683",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1908,
+      "summary": "新增 produced_by：TASK-027 → EVD-246"
+    },
+    {
+      "at": "2026-12-22T08:12:50+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-246",
+        "LINK-684"
+      ],
+      "operation": "link.add",
+      "revision": 1909,
+      "summary": "新增 validates：AC-035 → EVD-246"
+    },
+    {
+      "at": "2026-12-22T08:12:51+00:00",
+      "changed_ids": [
+        "EVD-246"
+      ],
+      "operation": "evidence.status",
+      "revision": 1910,
+      "summary": "EVD-246：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:12:51+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1911,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T08:12:58+00:00",
+      "changed_ids": [
+        "EVD-247"
+      ],
+      "operation": "evidence.add",
+      "revision": 1912,
+      "summary": "新增 EVD-247 FP32 容許邊界兩側的相鄰分數"
+    },
+    {
+      "at": "2026-12-22T08:12:58+00:00",
+      "changed_ids": [
+        "EVD-247",
+        "LINK-685",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1913,
+      "summary": "新增 produced_by：TASK-017 → EVD-247"
+    },
+    {
+      "at": "2026-12-22T08:12:59+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-247",
+        "LINK-686"
+      ],
+      "operation": "link.add",
+      "revision": 1914,
+      "summary": "新增 validates：AC-025 → EVD-247"
+    },
+    {
+      "at": "2026-12-22T08:13:00+00:00",
+      "changed_ids": [
+        "EVD-247"
+      ],
+      "operation": "evidence.status",
+      "revision": 1915,
+      "summary": "EVD-247：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:13:00+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1916,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T08:13:57+00:00",
+      "changed_ids": [
+        "EVD-248"
+      ],
+      "operation": "evidence.add",
+      "revision": 1917,
+      "summary": "新增 EVD-248 兩槽短寫隔離、工具提交失敗及跨傳輸重試"
+    },
+    {
+      "at": "2026-12-22T08:13:58+00:00",
+      "changed_ids": [
+        "EVD-248",
+        "LINK-687",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1918,
+      "summary": "新增 produced_by：TASK-028 → EVD-248"
+    },
+    {
+      "at": "2026-12-22T08:13:58+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-248",
+        "LINK-688"
+      ],
+      "operation": "link.add",
+      "revision": 1919,
+      "summary": "新增 validates：AC-036 → EVD-248"
+    },
+    {
+      "at": "2026-12-22T08:13:59+00:00",
+      "changed_ids": [
+        "EVD-248"
+      ],
+      "operation": "evidence.status",
+      "revision": 1920,
+      "summary": "EVD-248：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T08:14:00+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1921,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -28024,6 +28384,114 @@
       "to": "EVD-242",
       "type": "validates",
       "updated_revision": 1889
+    },
+    {
+      "created_revision": 1893,
+      "from": "TASK-017",
+      "id": "LINK-677",
+      "label": "",
+      "to": "EVD-243",
+      "type": "produced_by",
+      "updated_revision": 1893
+    },
+    {
+      "created_revision": 1894,
+      "from": "AC-025",
+      "id": "LINK-678",
+      "label": "",
+      "to": "EVD-243",
+      "type": "validates",
+      "updated_revision": 1894
+    },
+    {
+      "created_revision": 1898,
+      "from": "TASK-027",
+      "id": "LINK-679",
+      "label": "",
+      "to": "EVD-244",
+      "type": "produced_by",
+      "updated_revision": 1898
+    },
+    {
+      "created_revision": 1899,
+      "from": "AC-035",
+      "id": "LINK-680",
+      "label": "",
+      "to": "EVD-244",
+      "type": "validates",
+      "updated_revision": 1899
+    },
+    {
+      "created_revision": 1903,
+      "from": "TASK-028",
+      "id": "LINK-681",
+      "label": "",
+      "to": "EVD-245",
+      "type": "produced_by",
+      "updated_revision": 1903
+    },
+    {
+      "created_revision": 1904,
+      "from": "AC-036",
+      "id": "LINK-682",
+      "label": "",
+      "to": "EVD-245",
+      "type": "validates",
+      "updated_revision": 1904
+    },
+    {
+      "created_revision": 1908,
+      "from": "TASK-027",
+      "id": "LINK-683",
+      "label": "",
+      "to": "EVD-246",
+      "type": "produced_by",
+      "updated_revision": 1908
+    },
+    {
+      "created_revision": 1909,
+      "from": "AC-035",
+      "id": "LINK-684",
+      "label": "",
+      "to": "EVD-246",
+      "type": "validates",
+      "updated_revision": 1909
+    },
+    {
+      "created_revision": 1913,
+      "from": "TASK-017",
+      "id": "LINK-685",
+      "label": "",
+      "to": "EVD-247",
+      "type": "produced_by",
+      "updated_revision": 1913
+    },
+    {
+      "created_revision": 1914,
+      "from": "AC-025",
+      "id": "LINK-686",
+      "label": "",
+      "to": "EVD-247",
+      "type": "validates",
+      "updated_revision": 1914
+    },
+    {
+      "created_revision": 1918,
+      "from": "TASK-028",
+      "id": "LINK-687",
+      "label": "",
+      "to": "EVD-248",
+      "type": "produced_by",
+      "updated_revision": 1918
+    },
+    {
+      "created_revision": 1919,
+      "from": "AC-036",
+      "id": "LINK-688",
+      "label": "",
+      "to": "EVD-248",
+      "type": "validates",
+      "updated_revision": 1919
     }
   ],
   "phase": "implementation_validation",
@@ -28328,7 +28796,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1891,
+  "revision": 1921,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -28340,9 +28808,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "跨請求故障重播已核。保留 EVD-114，待同版完整 390 列、新序列、EOS、中止、重置與效益。",
-        "updated_at": "2026-12-22T07:51:58+00:00",
-        "updated_revision": 1881
+        "summary": "保留 EVD-114 首敗與配對門檻，待同版 390 列、新序列、EOS、中止、重置及效益實測。",
+        "updated_at": "2026-12-22T08:13:00+00:00",
+        "updated_revision": 1916
       },
       {
         "actor": "T-47",
@@ -28352,9 +28820,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "兩診斷緩衝重疊會破壞尺度，已改為投影前拒絕。長文待同版擷取、常駐生成接入及實填。",
-        "updated_at": "2026-12-22T07:52:18+00:00",
-        "updated_revision": 1886
+        "summary": "保留 2048 短文限制。先對照第 12 層原始輸入的 WK、K norm 及尺度，尚待裝置索引、長文實填與品質收據。",
+        "updated_at": "2026-12-22T08:12:51+00:00",
+        "updated_revision": 1911
       },
       {
         "actor": "T-47",
@@ -28364,9 +28832,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "重播動作半行、未閉合 EOS 與反序工具重試，沿 #3419 待管理員核實五項差異。",
-        "updated_at": "2026-12-22T07:53:10+00:00",
-        "updated_revision": 1891
+        "summary": "沿 #3435 等待管理員接手七個差異。主機故障注入通過，待真實生成、圖文與持續負載。",
+        "updated_at": "2026-12-22T08:14:00+00:00",
+        "updated_revision": 1921
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -29015,6 +29483,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T07:53:10+00:00",
+  "updated_at": "2026-12-22T08:14:00+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
