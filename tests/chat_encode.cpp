@@ -782,6 +782,42 @@ void reject_before_launch(const bench::ChatCodec& codec) {
 }
 #endif
 
+void resident_images(const std::filesystem::path& root, const bench::ChatCodec& codec,
+                     const std::string& body) {
+    for (bool stream : {false, true}) {
+        // Vary UTF-8 byte length, whitespace and embedded LF independently
+        // of the number of decoded tokens. The last JSON byte precedes next.
+        auto input = body.substr(0, body.size() - 1) +
+                     (stream ? R"(,"stream":true)" : R"(,"stream":false)") + R"(,"max_tokens":3})";
+        input.replace(input.find("aab"), 3, "圖🚀");
+        auto bad = input;
+        bad.erase(bad.find("QmCC"), 4);
+        auto large = input;
+        large.resize((1U << 20) + 1, ' ');
+        std::istringstream replies("1097\n2\ncancelled\n");
+        std::ostringstream commands;
+        commands << std::hex;
+        reject<std::invalid_argument>([&] { bench::resident_chat(codec, input, replies, commands); });
+        reject<std::invalid_argument>([&] { bench::resident_chat(codec, large, replies, commands, root); });
+        reject<std::invalid_argument>([&] { bench::resident_chat(codec, bad, replies, commands, root); });
+        check(commands.str().empty() && replies.tellg() == 0);
+#ifdef KESTREL_IMAGE_CHAT
+        if (stream) input.resize(1U << 20, ' ');
+        const auto result = bench::resident_chat(codec, input, replies, commands, root);
+        check(commands.str() == "image 3 " + std::to_string(input.size()) + "\n" + input +
+                                "next\ncancel\n");
+        ChatResponse ref("id", "Nano", 1, stream);
+        auto expected = ref.start();
+        expected += ref.text("a");
+        expected += ref.finish();
+        check(result == expected && replies.peek() == std::char_traits<char>::eof());
+#else
+        reject<std::invalid_argument>([&] { bench::resident_chat(codec, input, replies, commands, root); });
+        check(commands.str().empty() && replies.tellg() == 0);
+#endif
+    }
+}
+
 void image_request(const std::filesystem::path& root, const bench::ChatCodec* codec) {
     // A 1x1 RGB red PNG. The trailing image precedes the caption in the
     // pinned Nano template, while keeping its original part index.
@@ -790,7 +826,10 @@ void image_request(const std::filesystem::path& root, const bench::ChatCodec* co
         "image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}]}]})";
     const auto request = parse_chat_request(body, 2);
     reject<std::invalid_argument>([&] { bench::single_user_content(request); });
-    if (codec) reject<std::invalid_argument>([&] { codec->encode(request); });
+    if (codec) {
+        reject<std::invalid_argument>([&] { codec->encode(request); });
+        resident_images(root, *codec, body);
+    }
 #ifdef KESTREL_IMAGE_CHAT
     const bench::ImageLimits limits{1, 3, 3 * 28 * 28 * sizeof(float), 21};
     // Even without a checkpoint, enforce aggregate budgets and fail before

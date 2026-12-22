@@ -3,6 +3,7 @@
 #include "chat_encode.hpp"
 #include "chat_endpoint.hpp"
 #include "dsa_select.hpp"
+#include <algorithm>
 #if defined(__unix__) || defined(__APPLE__)
 #include "chat_http.hpp"
 #endif
@@ -20,17 +21,18 @@ void with_resident_codec(kestrel::ResidentChatStep& worker, const ChatCodec& cod
     serve([&](const kestrel::ChatRequest& request, const std::string& body = {}) {
               image_body.clear();
               std::vector<int> prompt;
-#ifdef KESTREL_IMAGE_CHAT
               if (std::any_of(request.messages.begin(), request.messages.end(),
                               [](const auto& message) { return !message.parts.empty(); })) {
+#ifdef KESTREL_IMAGE_CHAT
                   if (root.empty()) throw std::invalid_argument("expected image checkpoint");
                   worker.check_image_request(body, request.max_tokens);
                   prompt = encode_image_chat(root, request,
                       {8, 64U << 20, 64U << 20, kestrel::kDsaTopK}, 1U << 20).tokens;
                   image_body = body;
-              } else
+#else
+                  throw std::invalid_argument("resident image support disabled");
 #endif
-              {
+              } else {
                   prompt = codec.encode(request);
               }
               worker.check_prompt(prompt, request.max_tokens);
