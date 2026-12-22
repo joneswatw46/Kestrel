@@ -205,7 +205,7 @@ def step_prediction(row, prompt, ids):
     return None
 
 
-def check_reset_row(before, after, label):
+def reset_difference(before, after, label):
     if before == after:
         return
     if len(before) != len(after):
@@ -214,7 +214,7 @@ def check_reset_row(before, after, label):
     for word, ((a,), (b,)) in enumerate(zip(struct.iter_unpack('<I', before),
                                             struct.iter_unpack('<I', after))):
         if a != b:
-            raise ValueError(f'{label} word={word} before=0x{a:08x} after=0x{b:08x}')
+            return word, f'{label} word={word} before=0x{a:08x} after=0x{b:08x}'
 
 
 def check_embedding(vector, raw, label):
@@ -222,7 +222,9 @@ def check_embedding(vector, raw, label):
     # residual streams must independently match its checkpoint vector.
     for stream in range(3):
         offset = stream * 3072 * 4
-        check_reset_row(vector, raw[offset:offset + 3072 * 4], f'{label} stream={stream}')
+        error = reset_difference(vector, raw[offset:offset + 3072 * 4], f'{label} stream={stream}')
+        if error:
+            raise ValueError(error[1])
 
 
 def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
@@ -245,16 +247,22 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
     hidden_changed = False
     for row in range(rows):
         start = row * stride
+        # A later base change must not hide an earlier FP8 reset error.
+        # On a tie keep the base diagnostic, including any prior failure.
+        if prompt <= row < 2 * prompt:
+            pos = start - prompt * stride
+            earliest = None
+            for mode, raw in (('base', base), ('fp8', trial)):
+                error = reset_difference(raw[pos:pos + stride], raw[start:start + stride],
+                                         f'{mode} reset mismatch at position {row - prompt}')
+                if error and (earliest is None or error[0] < earliest[0]):
+                    earliest = error
+            if earliest:
+                raise ValueError(diagnostic(earliest[1]))
         if embeddings is not None:
             # The pre-KV check below binds the trial to this same prefix.
             check_embedding(embeddings[row], base[start:start + 3 * 3072 * 4],
                             diagnostic(f'base embedding mismatch row={row}'))
-        # Check each replay row when reached, after examining its prefix.
-        if prompt <= row < 2 * prompt:
-            pos = start - prompt * stride
-            for mode, raw in (('base', base), ('fp8', trial)):
-                check_reset_row(raw[pos:pos + stride], raw[start:start + stride],
-                                diagnostic(f'{mode} reset mismatch at position {row - prompt}'))
         off = struct.iter_unpack('<f', base[start:start + stride])
         on = struct.iter_unpack('<f', trial[start:start + stride])
         first = None
@@ -1075,6 +1083,21 @@ def self_test():
     replay(valid_trial)
     assert len(logs) == 5 and 'first_diff=(1, 3.0, 2.0)' in logs[-1]
     assert 'hidden_max_abs=1.0' in logs[-1] and 'logits_max_abs=1.0' in logs[-1]
+    # Simultaneous reset errors in different streams must be ordered by
+    # FP32 word, even if the sole change in that word is the sign of zero.
+    def flipped(word):
+        data = bytearray((row(1, 2, 0, 0) + prompt[16:]) * 2 + reference[-16:])
+        data[len(prompt) + 4 * word + 3] ^= 0x80
+        return data
+
+    for base_word, trial_word, mode in ((3, 0, 'fp8'), (0, 3, 'base'), (0, 0, 'base')):
+        try:
+            replay(flipped(trial_word), flipped(base_word))
+        except ValueError as exc:
+            assert str(exc) == (f'{mode} reset mismatch at position 0 word=0 '
+                                'before=0x00000000 after=0x80000000'), str(exc)
+        else:
+            raise AssertionError('missed concurrent reset errors')
     # A later reset failure or nonfinite value must not erase the first
     # divergence. Report both diagnostics in trace order.
     for first_row, reason in (
