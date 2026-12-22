@@ -7,6 +7,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <functional>
 #include <initializer_list>
 #include <sstream>
 #include <stdexcept>
@@ -371,6 +372,106 @@ void resident(bool stream) {
     }
 }
 #ifdef KESTREL_CHAT_TEKKEN
+// The pinned 76/108-token prompts and two generated calls are independently
+// checked in chat_encode.cpp. Here they cross the HTTP and resident adapters.
+void pinned_tools(const bench::ChatCodec& codec) {
+    const std::string user = R"({"role":"user","content":"Read a and b."})";
+    const std::string tools = R"([{"type":"function","function":{"name":"read","description":"Read a file",
+        "parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}])";
+    const std::vector<int> calls{9, 3010, 32, 3745, 8261, 1557, 1418, 1097, 23665,
+                                 9, 3010, 32, 3745, 8261, 1557, 1418, 1098, 23665, 2};
+    // Same declared name as four byte tokens, then three tokens for 你.
+    const std::vector<int> split{9, 1114, 1101, 1097, 1100, 32, 3745, 8261, 1557, 1418,
+                                 1228, 1189, 1160, 23665, 2};
+    auto transcript = [](const std::vector<int>& tokens, std::string ack) {
+        std::string result;
+        for (int token : tokens) result += std::to_string(token) + "\n";
+        return result + ack + "\n";
+    };
+    std::string history;
+    for (bool stream : {false, true}) {
+        const ChatEndpoint endpoint{"Nano", 128, calls.size(), 4096};
+        std::istringstream ids(transcript(calls, "done") + transcript({1097, 2}, "cancelled") +
+                               transcript(split, "cancelled") + transcript(split, "done"));
+        std::ostringstream actions;
+        ResidentChatStep worker(ids, actions, calls.size());
+        std::vector<int> prompt;
+        auto serve = [&](Pair& pair, const std::string& messages) {
+            pair.send_request(frame(R"({"model":"Nano","messages":[)" + messages +
+                R"(],"tools":)" + tools + R"(,"stream":)" + (stream ? "true" : "false") + "}"));
+            std::function<bool(unsigned)> emit;
+            serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
+                [&](const ChatRequest& request) {
+                    emit = codec.decoder(worker.slot, &request);
+                    return codec.encode(request);
+                },
+                [&](const auto& encoded, auto count, ChatDelivery&) {
+                    prompt = encoded;
+                    return worker.generate(count, std::move(emit));
+                });
+        };
+        auto body = [](Pair& pair) {
+            auto wire = pair.read_until();
+            const auto end = wire.find("\r\n\r\n");
+            check(wire.starts_with("HTTP/1.1 200 OK\r\n") && end != wire.npos);
+            return wire.substr(end + 4);
+        };
+        auto verify_actions = [&](std::size_t tokens) {
+            std::string expected;
+            for (std::size_t i = 1; i < tokens; ++i) expected += "next\n";
+            if (tokens < calls.size()) expected += "cancel\n";
+            check(actions.str() == expected);
+            actions.str("");
+        };
+        auto expected_calls = [&](bool bytes, bool confirmed) {
+            ChatResponse ref("id", "Nano", 1, stream);
+            auto result = ref.start();
+            for (unsigned i = 0; i < (bytes ? 1u : 2u); ++i) {
+                const auto id = bytes ? "000000003" : (i ? "000000002" : "000000001");
+                result += ref.tool(id, "read");
+                for (auto piece : {"{\"", "path", "\":", " \"", bytes ? "你" : (i ? "b" : "a"), "\"}"})
+                    result += ref.arguments(i, piece);
+            }
+            if (confirmed) result += ref.finish();
+            return result;
+        };
+        Pair first, follow, divided, broken;
+        serve(first, user);
+        const auto answer = body(first);
+        check(prompt.size() == 76 && answer == expected_calls(false, true) && worker.slot.ready());
+        verify_actions(calls.size());
+        if (!stream) {
+            simdjson::dom::parser parser;
+            const auto message = parser.parse(answer).value()["choices"].at(0)["message"].value();
+            history = user + "," + simdjson::minify(message) +
+                R"(,{"role":"tool","tool_call_id":"000000002","content":"second"},
+                    {"role":"tool","tool_call_id":"000000001","content":"first"},
+                    {"role":"user","content":"What was in a?"})";
+        }
+        auto expected = prompt;
+        expected.insert(expected.end(), calls.begin(), calls.end());
+        expected.insert(expected.end(), {7, 11441, 8, 7, 18070, 8, 3, 14603, 2117, 1320, 1263, 1063, 4});
+        serve(follow, history);
+        ChatResponse ref("id", "Nano", 1, stream);
+        auto text = ref.start();
+        text += ref.text("a");
+        text += ref.finish();
+        check(prompt == expected && body(follow) == text && worker.slot.ready());
+        verify_actions(2);
+        // Replaying the history must skip both previous call IDs.
+        serve(divided, history);
+        check(prompt == expected && body(divided) == expected_calls(true, true) && worker.slot.ready());
+        verify_actions(split.size());
+        // A wrong reset cannot publish tool_calls, [DONE] or buffered JSON.
+        bool rejected = false;
+        try { serve(broken, history); }
+        catch (const std::runtime_error&) { rejected = true; }
+        check(rejected && !worker.slot.ready() && body(broken) == expected_calls(true, false));
+        verify_actions(split.size());
+        check(ids.peek() == std::char_traits<char>::eof());
+    }
+}
+
 // The literal tool marker in a user's message is plain text. The matching
 // control ID from a text-only worker must instead abort the open response.
 void tool_boundary(const bench::ChatCodec& codec, bool stream) {
@@ -525,6 +626,7 @@ int main(int argc, char** argv) {
     check(argc <= 2);
     if (argc == 2) {
         const auto codec = bench::make_chat_codec(argv[1]);
+        pinned_tools(codec);
         tekken(codec, false);
         tekken(codec, true);
         tool_boundary(codec, false);
