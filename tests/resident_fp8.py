@@ -188,13 +188,7 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144, f
         check_index_sources(a, b, prompt, words, feedback)
         for i in range(rows):
             left, right = a.read(stride), b.read(stride)
-            if len(left) != stride or len(right) != stride:
-                raise ValueError(f'incomplete index trace row {i}')
-            if left != right:
-                first = next(j for j, (x, y) in enumerate(zip(left, right)) if x != y)
-                raise ValueError(f'index trace mismatch row={i} word={first // 4}')
-            if not all(math.isfinite(x) for x, in struct.iter_unpack('<f', left)):
-                raise ValueError(f'nonfinite index trace row {i}')
+            compare_index_row(left, right, i, words)
             if prompt <= i < 2 * prompt:
                 a.seek(-stride * (prompt + 1), os.SEEK_CUR)
                 if a.read(stride) != left:
@@ -389,6 +383,12 @@ def self_test():
             rejects(paired, record, changed)
             rejects(paired, changed, changed)
         rejects(paired, record, record[:-16] + row(7, 8, 10))
+        try:
+            paired(record[:-16] + row(7, 0., 9), record[:-16] + row(7, -0., 9))
+        except ValueError as exc:
+            assert str(exc) == 'index trace mismatch row=4 word=2 plain=0x00000000 indexed=0x80000000'
+        else:
+            raise AssertionError('lost signed zero mismatch')
 
     prompt = row(1, 2, 0) + row(2, 0, 3)
     history = prompt * 2
