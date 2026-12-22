@@ -445,6 +445,21 @@ def self_test():
             invalid_end = PASS + ''.join(f'\\x{byte:02x}' for byte in damaged)
             expect_diagnostic(case, f'expected final PASS after dense launches, got {invalid_end!r}')
 
+    # Preserve the first timing discrepancy even if that very launch
+    # ends with an incomplete byte sequence. Repair the latency alone
+    # and require the damaged payload rate to become observable.
+    for i, line in enumerate(lines[2:-1], 2):
+        prefix, latency, rate = line.rsplit(' ', 2)
+        for field in (latency, rate):
+            name, value = field.split('=')
+            text = line if field == rate else f'{prefix} {name}=0 {rate}'
+            case = [row.encode() for row in lines]
+            case[i] = text.encode() + b'\xe2'
+            actual = value + r'\xe2' if field == rate else '0'
+            expect_diagnostic(b'\n'.join(case),
+                              f'inconsistent event conversion: {name} expected {value}, '
+                              f'got {actual} in {text}\\xe2')
+
     # Eight significant digits recover these same two binary32 values
     # but are not the nine-digit strings emitted by the benchmark.
     for i, exact, shorter in ((2, '0.100000001', '0.1'), (3, '0.100000009', '0.10000001')):
