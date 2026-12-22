@@ -477,12 +477,14 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     complete_arguments = b'\n\n'.join(frames[:-3]) + b'\n\n'
     for limit, ack in [(19, b'done'), (20, b'cancelled')]:
         body = json.dumps(dict(json.loads(tool_body), max_tokens=limit)).encode()
-        prefix = disconnect('finish-disconnect', limit, body, len(frames) - 3, ack)
-        result, data = exchange('calls', limit, True, body)
-        result.check_returncode()
-        if prefix != complete_arguments or data != tool_sse:
-            raise AssertionError((prefix, data))
-    print('PASS isolated tool finish write failure after done or cancelled and complete retry (2)')
+        for half_close in (False, True):
+            prefix = disconnect('finish-disconnect', limit, body, len(frames) - 3, ack,
+                                end_response=half_close)
+            result, data = exchange('calls', limit, True, body, end_request=half_close)
+            result.check_returncode()
+            if prefix != complete_arguments or data != tool_sse:
+                raise AssertionError((limit, half_close, prefix, data))
+    print('PASS isolated tool finish disconnect or half-close before EOS and complete retry (4)')
     # With buffered JSON, the headers are the only visible bytes until
     # reset. Retry must match the exact two calls in the follow-up history.
     answer = json.loads(followup_body)['messages'][1]
