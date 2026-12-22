@@ -160,10 +160,15 @@ def report(stdout):
                 'median_absolute_deviation': order_mad,
             },
         }
+        # Every finite binary32 duration is an integer multiple of
+        # 2**-149 ms. Keep sums in these units until the final division
+        # so two rounded totals cannot hide a real throughput difference.
+        units_per_ms = 2**149
+        total_units = {}
         for name, values in times.items():
             # Equal work per event, different durations. Aggregate only
             # timed payload, excluding warmups and the page verification.
-            total_ms = math.fsum(v[0] for v in values)
+            total_units[name] = sum(int(v[0] * units_per_ms) for v in values)
             total_bytes = len(values) * ROWS * size
             latency, latency_mad = center_and_mad([v[1] for v in values])
             throughput, throughput_mad = center_and_mad([v[2] for v in values])
@@ -172,9 +177,9 @@ def report(stdout):
                 'compiled_static_shared_B': compiled[name][path],
                 'event_ms_by_pair': [v[0] for v in values],
                 'payload_B_per_s_by_pair': [v[2] for v in values],
-                'total_event_ms': total_ms,
+                'total_event_ms': total_units[name] / units_per_ms,
                 'total_payload_B': total_bytes,
-                'aggregate_payload_B_per_s': 1000 * total_bytes / total_ms,
+                'aggregate_payload_B_per_s': 1000 * total_bytes * units_per_ms / total_units[name],
                 'median_us_per_row': latency,
                 'median_absolute_deviation_us_per_row': latency_mad,
                 'median_payload_B_per_s': throughput,
@@ -182,9 +187,8 @@ def report(stdout):
             }
         # Equal timed payload per reduction makes the ratio of total
         # elapsed times the aggregate warp / shared-tree throughput.
-        stats = summary[path]
-        stats['aggregate_speedup_shared_tree_ms_over_warp_ms'] = (
-            stats['shared_tree']['total_event_ms'] / stats['warp']['total_event_ms'])
+        summary[path]['aggregate_speedup_shared_tree_ms_over_warp_ms'] = (
+            total_units['shared_tree'] / total_units['warp'])
     end = next(samples, None)
     if end is None:
         raise ValueError('missing final PASS after dense launches')
@@ -838,6 +842,25 @@ def self_test():
                 path[diagnostic] != {'by_block': [large, small, 1., 1., large],
                                      'median': 1., 'median_absolute_deviation': 1.}):
             raise AssertionError(path[diagnostic])
+    # Parser precision boundary, not a physical launch duration. After
+    # one shared 2**56 outlier, nine 1 ms and nine 2 ms events produce
+    # identical rounded total times but a distinguishable speedup.
+    uneven = tied.copy()
+    outlier = 2**56
+    for start, size in ((2, 652), (22, 520)):
+        for offset in range(20):
+            i = start + offset
+            ms = outlier if offset < 2 else (1 if 'reduction=shared_tree' in uneven[i] else 2)
+            uneven[i] = uneven[i].split('event_ms=')[0] + (
+                f'event_ms={ms:.9g} mean_us_per_row={ms * 1000 / 1024:.9g} '
+                f'payload_B_per_s={size * 1024000 / ms:.9g}')
+    for path, stats in report('\n'.join(uneven + [PASS])).items():
+        if stats[aggregate_key] != (outlier + 9) / (outlier + 18):
+            raise AssertionError((path, stats[aggregate_key]))
+        for name, extra in (('shared_tree', 9), ('warp', 18)):
+            values = stats[name]
+            if values['aggregate_payload_B_per_s'] != 1000 * values['total_payload_B'] / (outlier + extra):
+                raise AssertionError((path, name, values['aggregate_payload_B_per_s']))
     # Adjacent float events straddling defaultfloat's exponent switches.
     # The first three columns are literal C++ setprecision(9) output.
     # Reformatting just the boundary field retains its numeric value.
