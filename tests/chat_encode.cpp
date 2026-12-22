@@ -219,6 +219,18 @@ void tool_prompt(const bench::ChatCodec& codec) {
     std::swap(reordered.messages[2], reordered.messages[3]);
     reordered.messages[1].tool_calls[1].arguments = R"({ "path" : "b" })";
     check(codec.encode(reordered) == expected);
+    // IDs are matched as complete strings even if their byte prefixes
+    // before a NUL are identical. The template omits both external IDs.
+    auto binary_ids = request;
+    for (std::size_t i : {0u, 1u}) {
+        const auto id = std::string("call\0", 5) + std::to_string(i);
+        binary_ids.messages[1].tool_calls[i].id = id;
+        binary_ids.messages[3 - i].tool_call_id = id;
+    }
+    check(codec.encode(binary_ids) == expected);
+    binary_ids.messages[2].tool_call_id.resize(4);
+    reject<std::invalid_argument>([&] { codec.encode(binary_ids); });
+
     // Result text can itself contain template spellings and NUL bytes.
     // Keep it in the first result, even when the wire order is reversed.
     auto literal = request;
