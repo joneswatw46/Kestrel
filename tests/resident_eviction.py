@@ -59,10 +59,7 @@ def check_header(rows, stderr, first):
 
 def check_capture(rows, status, stdout, stderr, *, verify_first=None):
     check_run(rows, status)
-    ids = greedy_pair(stdout)
-    # prefix.cu flushes the first ID before resident_first and the counters.
-    if verify_first is not None:
-        verify_first(ids[0])
+    ids = greedy_pair(stdout, verify_first=verify_first)
     check_audit_tail(check_header(rows, stderr, ids[0]), rows)
     return ids
 
