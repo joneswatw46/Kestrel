@@ -191,6 +191,12 @@ def summarize(path):
             for name in HEADERS:
                 if name in MS_FIELDS and name != "spawn_ms" and Decimal(row[name]) > ready:
                     raise ValueError(f"{name} exceeds ready_ms")
+            # B reads and publishes only the index. C also times scale pages
+            # during upload, outside the index interval.
+            if mode == "B":
+                for name in ("cache_ms", "publish_ms"):
+                    if Decimal(row[name]) > Decimal(row["index_ms"]):
+                        raise ValueError(f"{name} exceeds index_ms")
         except InvalidOperation as exc:
             raise ValueError("invalid loader timing") from exc
 

@@ -131,6 +131,22 @@ class ReportTests(unittest.TestCase):
             with self.subTest(sample=sample), self.assertRaisesRegex(ValueError, "ready_ms"):
                 summarize(self.write(rows))
 
+    def test_index_only_cache_times(self):
+        for i, original in enumerate(ROWS):
+            if original[HEADER.index("mode")] != "B":
+                continue
+            phases = ["cache_ms"]
+            if original[HEADER.index("stage")] == "first":
+                phases.append("publish_ms")
+            for phase in phases:
+                rows = [row[:] for row in ROWS]
+                duration = rows[i][HEADER.index("index_ms")]
+                rows[i][HEADER.index(phase)] = duration
+                summarize(self.write(rows))
+                rows[i][HEADER.index(phase)] = duration + "000000000000000001"
+                with self.subTest(row=i, phase=phase), self.assertRaisesRegex(ValueError, "index_ms"):
+                    summarize(self.write(rows))
+
     def test_exact_upload_headroom(self):
         expected = summarize(CSV)
         trials = list(tight_memory_trials(HEADER, ROWS))

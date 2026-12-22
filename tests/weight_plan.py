@@ -422,6 +422,22 @@ class WeightPlan(unittest.TestCase):
 
 
 class HistoricalRecipe(unittest.TestCase):
+    def test_index_only_cache_times(self):
+        with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
+            row = next(r for r in csv.DictReader(source) if r["mode"] == "B" and r["stage"] == "first")
+        check = f"exact_values={w.EXACT} verified_bytes={w.TOTAL}"
+        for phase in ("cache_ms", "publish_ms"):
+            for duration in ("1e2", "100.0000000000000001"):
+                fields = {**row, "index_ms": "100", phase: duration}
+                ready = " ".join(f"{k}={fields[k]}" for k in list(row)[4:-2])
+                with self.subTest(phase=phase, duration=duration), patch.object(
+                        subprocess, "check_output", return_value=ready+"\n"+check):
+                    if duration == "1e2":
+                        w.preload("binary", "root", "cache", "B")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "index_ms"):
+                            w.preload("binary", "root", "cache", "B")
+
     def test_index_and_scale_recovery(self):
         with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
             row = next(r for r in csv.DictReader(source) if r["mode"] == "C" and r["stage"] == "cold")
