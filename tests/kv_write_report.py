@@ -454,7 +454,12 @@ def self_test():
         fields = dict(item.split('=') for item in line.split()[1:])
         elapsed = float(fields['event_ms'])
         wrong_sizes = (520, 640) if fields['path'] == 'full' else (652, 512)
-        for wrong in wrong_sizes:
+        # The full kernel reads float K, V and DSA; the dense kernel
+        # reads double K and V. Neither those reads nor the per-row
+        # int acceptance flag count toward useful encoded payload.
+        source_bytes = (256 + 256 + 128) * 4 if fields['path'] == 'full' else (256 + 256) * 8
+        written = int(fields['payload_B_per_row'])
+        for wrong in (*wrong_sizes, written + 4, written + source_bytes, written + source_bytes + 4):
             rate = wrong * 1024000 / elapsed
             corrupt = line.split('payload_B_per_s=')[0] + f'payload_B_per_s={rate:.9g}'
             cases.append(lines[:i] + [corrupt] + lines[i + 1:])
