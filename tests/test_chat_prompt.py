@@ -19,7 +19,8 @@ def split_command(line):
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
-                             'sse', 'sse-exit', 'sse-both-exit', 'ack-tail-exit') else os.environ['TOKEN']
+                             'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
+                             'ack-tail-exit') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -182,13 +183,16 @@ def codec(http):
             os.write(1, 'response\n{"content":"你'.encode())
             os.write(1, b'\xa5\xe5\xbd"}')
             print('misordered UTF-8 after reset', file=sys.stderr)
-        elif os.environ['TOKEN'].startswith(('sse:', 'sse-exit:', 'sse-both-exit:')):
+        elif os.environ['TOKEN'].startswith(('sse:', 'sse-exit:', 'sse-both-exit:', 'sse-done-exit:')):
             os.write(1, b'response\ndata: {"content":"[DONE]"}\n\ndata: {"content":"\xe4\xbd')
             if os.environ['TOKEN'].startswith(('sse-exit:', 'sse-both-exit:')):
                 print('failed inside SSE character', file=sys.stderr)
                 raise SystemExit(7)
             os.write(1, b'\xa0"}\n\ndata: [DONE]\n')
             os.write(1, b'\n')
+            if os.environ['TOKEN'].startswith('sse-done-exit:'):
+                print('codec failed after SSE terminator', file=sys.stderr)
+                raise SystemExit(7)
         elif case.startswith('second:'):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             print('partial second marker after reset', file=sys.stderr)
@@ -581,6 +585,13 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((token, result, data))
     print('PASS buffered SSE exact terminal line (2), no prefix after mid-character codec failure (2)')
+    for count in (1, 2, 3):
+        result, data = launch(False, f'{count} 0\n', 'sse-done-exit:eof-reset')
+        if (result.returncode != 1 or result.stdout or data or
+                b'codec failed after SSE terminator' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((count, result, data))
+    print('PASS buffered SSE withheld despite complete [DONE] on codec failure after either reset (3)')
     # Once the response marker has arrived, a worker failure takes
     # precedence even if the codec also exits halfway through a character.
     for count in (1, 2, 3):
