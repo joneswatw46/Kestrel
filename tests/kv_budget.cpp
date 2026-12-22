@@ -146,6 +146,34 @@ int main() {
         --ids.back();
         audit.check_rank(0, q, scores, ids);
         check(audit.verified_scores == scores.size(), "incomplete sparse score coverage");
+        // Selection does not release the evicted key. A later query can
+        // select it again, so the page audit must still catch a bad byte.
+        std::vector<std::uint8_t> pages(totalPageBytes(scores.size()));
+        for (std::size_t t = 0; t < scores.size(); ++t) {
+            const auto page = t / kPageTokens;
+            auto bytes = std::span(pages).subspan(page * kPageBytes, kPageBytes);
+            for (std::size_t l = 0; l < kLayers; ++l) {
+                KvRow row;
+                if (t == kDsaTopK) row.dsa[0] = 448.f;
+                store_row(bytes, page, l, t, scores.size(), row);
+                if (l) audit.append(l, t, row.dsa);
+            }
+        }
+        auto copy_page = [&](std::size_t n, std::span<std::uint8_t> out) {
+            std::copy_n(pages.begin() + n * kPageBytes, out.size(), out.begin());
+        };
+        const auto loc = locate(0, kDsaTopK - 1, scores.size());
+        auto& byte = pages[loc.page * kPageBytes + loc.offsets[2] + 127];
+        byte ^= 1;
+        try { audit.finish(copy_page); check(false, "accepted corrupt evicted key"); }
+        catch (const std::runtime_error& e) {
+            check(std::string_view(e.what()) == "resident index mismatch slot=0 token=2047 byte=127",
+                  "evicted key diagnostic");
+        }
+        check(audit.verified_rows == 0, "published failed sparse audit");
+        byte ^= 1;
+        audit.finish(copy_page);
+        check(audit.verified_rows == scores.size(), "failed sparse audit retry");
     }
     const std::string key_prefix = "layers.12.attention.indexer.";
     std::map<std::string, Tensor> keys{
