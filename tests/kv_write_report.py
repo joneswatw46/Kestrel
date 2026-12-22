@@ -552,6 +552,18 @@ def self_test():
             if (values['aggregate_payload_B_per_s'] != rate or
                     values['median_payload_B_per_s'] != rate):
                 raise AssertionError(values)
+    # The exact midpoint rounds to even (zero). Just above it, the
+    # reconstructed float is positive but the event text is noncanonical.
+    halfway = low / 2
+    for i in (2, 22):
+        for value in (math.nextafter(halfway, 0.), halfway, math.nextafter(halfway, math.inf)):
+            case = tiny.copy()
+            case[i] = tiny[i].replace(f'event_ms={low:.9g}', f'event_ms={value}')
+            if value <= halfway:
+                expect_diagnostic(case, f'event outside float range: {case[i]}')
+            else:
+                expect_diagnostic(case, f'inconsistent event conversion: event_ms expected {low:.9g}, '
+                                        f'got {value} in {case[i]}')
     # Alternate extreme AB/BA launch biases. Both equal-direction
     # blocks and reciprocal blocks must remain finite in double, even
     # when the individual ratios exceed the representable FP32 range.
