@@ -10,13 +10,14 @@
 
 namespace kestrel {
 
-// Adapter for --resident-step N. The generator submits the prompt after the
-// response opens, then passes the same N here. The caller owns the streams.
+// Adapter for --resident-step N. Bind N for a fixed worker, or omit it when
+// launching a worker with exactly the request limit. The caller owns the streams.
 class ResidentChatStep {
     enum class Phase { idle, reading, action, last };
     Phase phase_ = Phase::idle;
     std::istream& replies_;
     std::ostream& actions_;
+    std::size_t worker_count_ = 0;
 
     std::string line() {
         // Longest valid line is "cancelled". Keep embedded NULs visible
@@ -44,12 +45,24 @@ public:
     ResidentChatStep(std::istream& replies, std::ostream& actions)
         : replies_(replies), actions_(actions) {}
 
+    ResidentChatStep(std::istream& replies, std::ostream& actions, std::size_t count)
+        : replies_(replies), actions_(actions), worker_count_(count) {
+        if (!count) throw std::invalid_argument("invalid resident step count");
+    }
+
+    void check_limit(std::size_t limit) const {
+        if (worker_count_ && limit > worker_count_)
+            throw std::invalid_argument("request exceeds resident step count");
+    }
+
     // emit returns true on a semantic stop (e.g. EOS). A final ID never
     // accepts an action, even if delivery fails while writing that ID.
     template<class Emit>
-    bool generate(std::size_t count, Emit emit) {
-        if (!slot.active() || phase_ != Phase::idle || !count)
+    bool generate(std::size_t limit, Emit emit) {
+        if (!slot.active() || phase_ != Phase::idle || !limit)
             throw std::logic_error("invalid resident generation");
+        check_limit(limit);
+        const auto count = worker_count_ ? worker_count_ : limit;
         for (std::size_t i = 0; ; ++i) {
             phase_ = Phase::reading;
             if (i && !(actions_ << "next\n" << std::flush))
@@ -63,7 +76,9 @@ public:
             phase_ = i + 1 == count ? Phase::last : Phase::action;
             const bool stop = emit(id);
             if (!slot.active()) throw std::runtime_error("resident delivery ended early");
-            if (stop || phase_ == Phase::last) {
+            if (stop || i + 1 == limit) {
+                // A shorter request still leaves the worker waiting for an
+                // action. Cancel the unused steps, but report a length stop.
                 // Confirm reset before the endpoint emits its final event.
                 if (!drain()) throw std::runtime_error("resident reset unconfirmed");
                 return !stop;
@@ -77,6 +92,19 @@ public:
 struct ChatEndpoint {
     std::string model;
     std::size_t context, output_limit, body_limit;
+
+    // Pass the adapter itself for fixed workers so admission happens before
+    // encoding, opening an SSE response or submitting the prompt.
+    template<class Encode, class Open, class Generate>
+    void serve(std::string_view method, std::string_view path, const std::string& body,
+               std::string_view id, std::int64_t created, ResidentChatStep& worker,
+               Encode encode, Open open, Generate generate) const {
+        serve(method, path, body, id, created, worker.slot,
+              [&](const ChatRequest& request) {
+                  worker.check_limit(request.max_tokens);
+                  return encode(request);
+              }, std::move(open), std::move(generate));
+    }
 
     template<class Encode, class Open, class Generate>
     void serve(std::string_view method, std::string_view path, const std::string& body,

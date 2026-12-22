@@ -1,11 +1,69 @@
 #include "chat_endpoint.hpp"
 
+#include <iterator>
 #include <sstream>
 #include <vector>
 
 namespace {
 void check(bool ok) {
     if (!ok) throw std::runtime_error("chat endpoint contract");
+}
+
+void fixed_worker_limits() {
+    using namespace kestrel;
+    // Refuse to produce a reply before its command arrives. A premature
+    // wait for "done" at the request cap fails here instead of hanging.
+    struct Worker : std::streambuf {
+        std::ostringstream actions;
+        std::size_t index = 0;
+        std::string reply;
+        int_type underflow() override {
+            struct Step { std::string_view expected, reply; };
+            static constexpr Step script[] = {
+                {"", "11\n"}, {"next\n", "12\n"}, {"next\ncancel\n", "cancelled\n"},
+                {"next\ncancel\n", "21\n"}, {"next\ncancel\nnext\n", "22\n"},
+                {"next\ncancel\nnext\nnext\n", "23\n"}, {"next\ncancel\nnext\nnext\n", "done\n"}};
+            if (index == std::size(script) || actions.str() != script[index].expected)
+                return traits_type::eof();
+            reply = script[index++].reply;
+            setg(reply.data(), reply.data(), reply.data() + reply.size());
+            return traits_type::to_int_type(*gptr());
+        }
+    } worker;
+    std::istream ids(&worker);
+    ResidentChatStep engine(ids, worker.actions, 3);
+    const ChatEndpoint api{"Nano", 32768, 4, 4096};
+    unsigned encoded = 0, opened = 0, submitted = 0;
+    std::string output;
+    auto run = [&](unsigned limit) {
+        api.serve("POST", "/v1/chat/completions",
+                  R"({"model":"Nano","messages":[{"role":"user","content":"code"}],"stream":true,"max_tokens":)" +
+                      std::to_string(limit) + "}",
+                  "id", 1, engine,
+                  [&](const auto&) { ++encoded; return std::vector<int>{1}; },
+                  [&](std::string_view) {
+                      ++opened;
+                      output.clear();
+                      return [&](std::string_view data) { output += data; return data.size(); };
+                  },
+                  [&](const auto&, auto cap, ChatDelivery& events) {
+                      ++submitted;
+                      return engine.generate(cap, [&](unsigned id) {
+                          events.text(std::to_string(id));
+                          return false;
+                      });
+                  });
+    };
+    try { run(4); throw std::runtime_error("oversize request admitted"); }
+    catch (const std::invalid_argument&) {}
+    check(!encoded && !opened && !submitted && !worker.index && worker.actions.str().empty());
+    run(2);
+    check(worker.index == 3 && engine.slot.ready() && output.find(R"("finish_reason":"length")") != output.npos);
+    check(output.ends_with("data: [DONE]\n\n"));
+    run(3);
+    check(worker.index == 7 && worker.actions.str() == "next\ncancel\nnext\nnext\n");
+    check(engine.slot.ready() && output.find(R"("content":"23")") != output.npos);
+    check(output.find(R"("finish_reason":"length")") != output.npos && output.ends_with("data: [DONE]\n\n"));
 }
 
 void resident_replay(std::string replies, unsigned disconnect, bool confirmed,
@@ -65,6 +123,7 @@ void resident_replay(std::string replies, unsigned disconnect, bool confirmed,
 
 int main() {
     using namespace kestrel;
+    fixed_worker_limits();
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");
     resident_replay("13125\n1046\ncancelled\n", 1046, true, "next\ncancel\n");
