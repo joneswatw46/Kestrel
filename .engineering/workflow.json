@@ -586,7 +586,7 @@
       {
         "code": "acceptance",
         "id": "AC-043",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 unknown"
       },
       {
         "code": "acceptance",
@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:36:53+00:00",
-    "checked_revision": 2300,
+    "checked_at": "2026-12-22T13:43:15+00:00",
+    "checked_revision": 2304,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3894,6 +3894,17 @@
       "summary": "完整排名路徑逐層核對，僅核頁及抽查末列照舊。主機未編譯 CUDA，待 SM120 同版確認。",
       "title": "長提示逐層排名完整性",
       "updated_revision": 2267
+    },
+    {
+      "artifact": "tests/service_budget.cpp",
+      "basis_revision": 2300,
+      "created_revision": 2301,
+      "id": "EVD-306",
+      "method": "4cb5e3b，Mac Release 和 ASan/UBSan，PNG、LOAD_BENCH、TEKKEN 開啟，完整 CTest 各 45/45。分槽 1、2、4、6、頁界、少一位元組、超限、整數溢位、MXFP4 磚塊、KIR 錯配與裝置替換。進度回歸 7/7。",
+      "status": "unknown",
+      "summary": "主機投影與模擬 GPU 邊界通過。預留 256 MiB，extra 為 0 時六路 262144 試算 72,181,364,632 B。仍待 T-48 同版真實 KIR、裝置、配置後重查與實際 dispatch，保留 AC-043 未通過。",
+      "title": "Nano 聯合計畫的載入前容量預檢及 V1 相依回歸",
+      "updated_revision": 2304
     }
   ],
   "findings": [],
@@ -26771,6 +26782,46 @@
       "operation": "design.status",
       "revision": 2300,
       "summary": "DES-015：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T13:43:13+00:00",
+      "changed_ids": [
+        "EVD-306"
+      ],
+      "operation": "evidence.add",
+      "revision": 2301,
+      "summary": "新增 EVD-306 Nano 聯合計畫的載入前容量預檢及 V1 相依回歸"
+    },
+    {
+      "at": "2026-12-22T13:43:13+00:00",
+      "changed_ids": [
+        "EVD-306",
+        "LINK-837",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2302,
+      "summary": "新增 produced_by：TASK-032 → EVD-306"
+    },
+    {
+      "at": "2026-12-22T13:43:14+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-306",
+        "LINK-838"
+      ],
+      "operation": "link.add",
+      "revision": 2303,
+      "summary": "新增 validates：AC-043 → EVD-306"
+    },
+    {
+      "at": "2026-12-22T13:43:15+00:00",
+      "changed_ids": [
+        "EVD-306"
+      ],
+      "operation": "evidence.status",
+      "revision": 2304,
+      "summary": "EVD-306：not_run → unknown"
     }
   ],
   "links": [
@@ -34297,6 +34348,24 @@
       "to": "REV-015",
       "type": "reviews",
       "updated_revision": 2298
+    },
+    {
+      "created_revision": 2302,
+      "from": "TASK-032",
+      "id": "LINK-837",
+      "label": "",
+      "to": "EVD-306",
+      "type": "produced_by",
+      "updated_revision": 2302
+    },
+    {
+      "created_revision": 2303,
+      "from": "AC-043",
+      "id": "LINK-838",
+      "label": "",
+      "to": "EVD-306",
+      "type": "validates",
+      "updated_revision": 2303
     }
   ],
   "phase": "implementation_validation",
@@ -34658,7 +34727,7 @@
       "updated_revision": 2299
     }
   ],
-  "revision": 2300,
+  "revision": 2304,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -35437,6 +35506,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:36:52+00:00",
+  "updated_at": "2026-12-22T13:43:15+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
