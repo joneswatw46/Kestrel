@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T21:19:22+00:00",
-    "checked_revision": 2728,
+    "checked_at": "2026-12-22T21:21:32+00:00",
+    "checked_revision": 2732,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4600,6 +4600,16 @@
       "summary": "待同版圖文生成、HTTP 串流工具回填與斷線重試。",
       "title": "常駐終止原因、回填文字及錯誤文件拒絕",
       "updated_revision": 2728
+    },
+    {
+      "artifact": "bench/context_plan.hpp",
+      "created_revision": 2729,
+      "id": "EVD-375",
+      "method": "690560d。512K／1M 的少 1 B 及實體列溢位，先前均被後槽遮蓋，修復 4/4，混合 15120 組。e125ea6 雙版各 49/49。79ad2a2 local/qwen38 補第二槽閒置保證與第三槽錯誤競合，退原模型精簡和修復一次等值誤判，分樹 49/49，獨立 ASan/UBSan 舊版重現、新版通過。 收據 T47-0510-l74k208z。",
+      "status": "unknown",
+      "summary": "僅離線試算。待同版 SM120 容量及分派收據，六路純文字與混載各 256K 門檻不變。",
+      "title": "逐槽累計容量與首個超限位置",
+      "updated_revision": 2732
     }
   ],
   "findings": [],
@@ -31794,6 +31804,46 @@
       "operation": "evidence.status",
       "revision": 2728,
       "summary": "EVD-374：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T21:21:29+00:00",
+      "changed_ids": [
+        "EVD-375"
+      ],
+      "operation": "evidence.add",
+      "revision": 2729,
+      "summary": "新增 EVD-375 逐槽累計容量與首個超限位置"
+    },
+    {
+      "at": "2026-12-22T21:21:29+00:00",
+      "changed_ids": [
+        "EVD-375",
+        "LINK-1021",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2730,
+      "summary": "新增 produced_by：TASK-032 → EVD-375"
+    },
+    {
+      "at": "2026-12-22T21:21:30+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-375",
+        "LINK-1022"
+      ],
+      "operation": "link.add",
+      "revision": 2731,
+      "summary": "新增 validates：AC-043 → EVD-375"
+    },
+    {
+      "at": "2026-12-22T21:21:31+00:00",
+      "changed_ids": [
+        "EVD-375"
+      ],
+      "operation": "evidence.status",
+      "revision": 2732,
+      "summary": "EVD-375：not_run → unknown"
     }
   ],
   "links": [
@@ -40976,6 +41026,24 @@
       "to": "EVD-374",
       "type": "validates",
       "updated_revision": 2727
+    },
+    {
+      "created_revision": 2730,
+      "from": "TASK-032",
+      "id": "LINK-1021",
+      "label": "",
+      "to": "EVD-375",
+      "type": "produced_by",
+      "updated_revision": 2730
+    },
+    {
+      "created_revision": 2731,
+      "from": "AC-043",
+      "id": "LINK-1022",
+      "label": "",
+      "to": "EVD-375",
+      "type": "validates",
+      "updated_revision": 2731
     }
   ],
   "phase": "implementation_validation",
@@ -41347,7 +41415,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2728,
+  "revision": 2732,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -42142,6 +42210,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T21:19:21+00:00",
+  "updated_at": "2026-12-22T21:21:31+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
