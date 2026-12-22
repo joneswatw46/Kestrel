@@ -157,9 +157,12 @@ class ToolBindings:
         self.names = {}
         self.declared = set()
 
-    def check_completion(self, frame):
+    def check_completion(self, frame, *, streaming):
         # ChatResponse reuses one header for every delta. Bind each
         # supplied field before appending any fragments to this request.
+        kind = 'chat.completion.chunk' if streaming else 'chat.completion'
+        if frame.get('object', kind) != kind:
+            raise ValueError('wrong completion object')
         for key in ('id', 'model', 'created'):
             if key not in frame:
                 continue
@@ -190,8 +193,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         raise ValueError('expected a JSON object')
     if 'choices' not in obj:
         return None
-    if tool_bindings is not None:
-        tool_bindings.check_completion(obj)
+    streaming = tool_bindings is not None
+    if not streaming:
+        tool_bindings = ToolBindings()
+    tool_bindings.check_completion(obj, streaming=streaming)
     if allow_usage and obj['choices'] == [] and 'usage' in obj:
         return None
     choices = obj['choices']
@@ -206,9 +211,6 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     # complete message.tool_calls whose order is given by the array.
     # The next request pairs results by ID. Keep a one-to-one mapping
     # throughout this response, including frames that repeat an ID.
-    streaming = tool_bindings is not None
-    if not streaming:
-        tool_bindings = ToolBindings()
     index_by_id, id_by_index = tool_bindings.index_by_id, tool_bindings.id_by_index
     reason = choices[0].get('finish_reason')
     for field in ('delta', 'message'):
