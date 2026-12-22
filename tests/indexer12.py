@@ -1132,8 +1132,21 @@ def test_long_device_order():
             damaged[pos] = damaged[pos - 1]
             with np.testing.assert_raises_regex(ValueError, f'device score mismatch position={pos} '):
                 check_device_scores(damaged.tobytes(), order.tobytes(), reference)
+        # A new request of identical length swaps the two leading scores.
+        # The old scores and ranks still agree with each other, so only the
+        # new independent reference can catch a complete stale pair.
+        next_scores = scores.copy()
+        next_scores[[mid, n - 1]] = scores[[n - 1, mid]]
+        next_reference = next_scores.astype(np.float64)
+        next_order = order.copy()
+        next_order[:3] = [mid, mid + 1, n - 1]
+        with np.testing.assert_raises_regex(ValueError, f'device score mismatch position={mid} '):
+            check_device_scores(raw, order.tobytes(), next_reference)
+        check_device_scores(next_scores.tobytes(), next_order.tobytes(), next_reference)
+        check_device_scores(raw, order.tobytes(), reference)
     print('PASS synthetic long_device_order prefixes=4 rejected=12')
     print('PASS synthetic long_unselected dropped=8 duplicated=8')
+    print('PASS synthetic long_retry stale_pairs=4 fresh_pairs=4 restored=4')
 
 
 def test_rank_aliases(root):
