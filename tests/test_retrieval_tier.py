@@ -9,6 +9,52 @@ from retrieval_tier import check_tier
 
 
 class TestRetrievalTier(unittest.TestCase):
+    def test_256k_late_answer_retry(self):
+        count = 262142
+        cases = []
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base_log = fixtures.Eviction.capture(
+                262143, 16384, 1367408640, 1438179492, 274876858368
+            )
+            for slot in range(3):
+                for variant in range(2):
+                    prompt, answer = retrieval_prompt(count, slot, variant)
+                    token = (
+                        2 if answer != 2 else 3
+                    ) if (slot, variant) == (0, 0) else answer
+                    prompt_path = root / f"prompt_{slot}_{variant}.bin"
+                    output_path = root / f"output_{slot}_{variant}.txt"
+                    log_path = root / f"log_{slot}_{variant}.txt"
+                    output_bytes = f"{token} 1\n".encode()
+                    captured = base_log.replace(
+                        b"token=0 ", f"token={token} ".encode()
+                    )
+                    prompt_path.write_bytes(prompt)
+                    output_path.write_bytes(output_bytes)
+                    log_path.write_bytes(captured)
+                    cases.append(
+                        (slot, variant, 0, prompt_path, output_path, log_path)
+                    )
+                    if (slot, variant) == (0, 0):
+                        answer0 = answer
+                        token0 = token
+                        output0 = output_path
+                        log0 = log_path
+                        correct_output0 = f"{answer0} 1\n".encode()
+                        correct_log0 = base_log.replace(
+                            b"token=0 ", f"token={answer0} ".encode()
+                        )
+            with self.assertRaises(ValueError) as cm:
+                check_tier(count, iter(reversed(cases)))
+            self.assertEqual(
+                str(cm.exception),
+                f"record (0, 0): expected={answer0} got={token0}",
+            )
+            output0.write_bytes(correct_output0)
+            log0.write_bytes(correct_log0)
+            self.assertIsNone(check_tier(count, iter(reversed(cases))))
+
     def test_late_counter_retry(self):
         count = 32766
         cases = []
