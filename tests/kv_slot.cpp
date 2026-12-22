@@ -20,6 +20,25 @@ void reject(F f) {
     throw std::runtime_error("unexpected KV slot acceptance");
 }
 
+void check_slot_replacement() {
+    constexpr KvIdentity model{7, 4, 1, 1};
+    std::optional<KvSlot> owner;
+    auto stale = owner.emplace(1).reset(model);
+    // Rebuild in the same storage with the same identity and layer. An old
+    // key must neither publish a row nor complete the replacement's read.
+    auto& slot = owner.emplace(1);
+    const auto current = slot.reset(model);
+    unsigned writes = 0, polls = 0;
+    auto write = [&](auto, auto, auto) { ++writes; return true; };
+    reject<std::invalid_argument>([&] { (void)slot.read(stale); });
+    reject<std::invalid_argument>([&] { slot.append(stale, 0, 1, 7, write); });
+    check(!writes && slot.append(current, 0, 1, 8, write));
+    slot.submit_read(current, [](const auto& view) { check(view.delta() == 8); },
+                     [&] { ++polls; return true; }, 0);
+    reject<std::invalid_argument>([&] { (void)slot.drain_read(stale, 0); });
+    check(!polls && slot.drain_read(current, 0) && polls == 1);
+}
+
 void check_stream_read() {
     constexpr KvIdentity model{7, 4, 1, 1};
     KvSlot slot(33);
@@ -150,6 +169,7 @@ void check_prefill() {
 }
 
 int main() {
+    check_slot_replacement();
     check_stream_read();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
@@ -196,7 +216,8 @@ int main() {
     check(writes == 15 * kLayers);
     for (auto identity : {KvIdentity{18, 3, 1, 2}, KvIdentity{17, 4, 1, 2},
                           KvIdentity{17, 3, 2, 2}, KvIdentity{17, 3, 1, 3}}) {
-        KvSlot::Key wrong{identity, key.generation};
+        auto wrong = key;
+        wrong.identity = identity;
         reject<std::invalid_argument>([&] { (void)slot.read(wrong); });
         reject<std::invalid_argument>([&] { slot.append(wrong, 15, 1, 12, write); });
     }
