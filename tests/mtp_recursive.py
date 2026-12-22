@@ -79,12 +79,14 @@ def check_reference(root, tokens, states, windows, anchors=ANCHORS):
 
 
 def recursive_rows(exe, root, payload, count, mode='--mtp-recursive'):
-    from mtp_eos import check_finite_scores
+    from mtp_eos import check_draft_values
 
     raw = subprocess.check_output([exe, mode, root], input=payload, timeout=180)
     result = np.frombuffer(raw, RECORD)
     assert len(result) == count
-    check_finite_scores(result['output'], mode)
+    # A reset can reproduce an invalid route bit for bit. Check every
+    # intermediate row, including discarded proposals outside the oracle windows.
+    check_draft_values(result, mode, 0)
     return result
 
 
