@@ -878,6 +878,31 @@ def test_normalized_keys():
         np.testing.assert_array_equal(restored, np.zeros_like(zero))
     print('PASS synthetic WK K_norm zero_variance near_zero_variance formats=2')
 
+    # Straddle the tile boundary. FP32 projection would lose every
+    # perturbation against this common offset before centering.
+    x = np.zeros((513, 3072), dtype=np.float32)
+    x[:, -1] = step
+    x[-1, -1] = 2 * step
+    gain, bias = np.ones(128), np.zeros(128)
+    q = np.zeros((4, 128))
+    q[:, 0] = 1
+    diff = x[:, -1:].astype(np.float64)
+    expected = diff / np.sqrt(diff**2 + 1e-6) * wk[:, -1]
+    for offset in (0, 65536):
+        x[:, 0] = offset
+        if offset:
+            np.testing.assert_array_equal(x @ wk.T, offset)
+        keys = normalized_keys(x, wk, gain, bias)
+        np.testing.assert_allclose(keys, expected, rtol=0, atol=1e-14)
+        scales = np.empty((2, len(x)), dtype='<f4')
+        values, order = rank_prefix(q, np.ones(4), x,
+                                    lambda b: normalized_keys(b, wk, gain, bias), key_scales=scales)
+        for i, fmt in enumerate((dynamic, page_keys)):
+            np.testing.assert_array_equal(scales[i], fmt(expected.astype('<f4'))[0])
+            np.testing.assert_array_equal(values[i], scores(q, expected, np.ones(4), key_format=fmt))
+            np.testing.assert_array_equal(order[i], [512, *range(512)])
+    print('PASS synthetic WK offset_invariance rows=513 formats=2')
+
 
 def self_test():
     test_normalized_keys()
