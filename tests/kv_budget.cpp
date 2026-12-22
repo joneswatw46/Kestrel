@@ -202,9 +202,20 @@ int main() {
             check(audit.verified_scores == 0, "published nonfinite sparse query");
             q[word] = 0;
         }
-        ids.push_back(kDsaTopK - 1);
-        rejected("incomplete resident index rank");
+        // At the first eviction, score count and selected count diverge.
+        // A truncated tail must identify which buffer lost a position.
+        const auto last_score = scores.back();
+        scores.pop_back();
+        rejected("incomplete resident index rank slot=0 query=2048 position=2048 expected=2049 actual=2048");
+        scores.push_back(last_score);
+        const auto last_id = ids.back();
         ids.pop_back();
+        rejected("incomplete resident index rank slot=0 query=2048 rank=2047 expected=2048 actual=2047");
+        ids.push_back(last_id);
+        ids.push_back(kDsaTopK - 1);
+        rejected("incomplete resident index rank slot=0 query=2048 rank=2048 expected=2048 actual=2049");
+        ids.pop_back();
+        check(audit.verified_scores == 0, "published incomplete sparse rank");
         scores[kDsaTopK - 1] = -1.f;
         rejected("position=2047");
         scores[kDsaTopK - 1] = 0.f;

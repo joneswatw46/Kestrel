@@ -51,9 +51,18 @@ public:
                     std::span<const float> scores, std::span<const std::uint32_t> ids) {
         const auto& rows = layers.at(layer);
         // Beyond the cutoff, even evicted rows need a score check.
-        if (rows.empty() || rows.size() != scores.size() ||
-            ids.size() != std::min(rows.size(), kestrel::kDsaTopK))
-            throw std::runtime_error("incomplete resident index rank");
+        if (rows.empty())
+            throw std::runtime_error("incomplete resident index rank slot=" + std::to_string(layer) +
+                                     " empty history");
+        auto require_size = [&](const char* what, std::size_t actual, std::size_t expected) {
+            if (actual != expected)
+                throw std::runtime_error("incomplete resident index rank slot=" + std::to_string(layer) +
+                    " query=" + std::to_string(rows.size() - 1) + what +
+                    std::to_string(std::min(actual, expected)) + " expected=" +
+                    std::to_string(expected) + " actual=" + std::to_string(actual));
+        };
+        require_size(" position=", scores.size(), rows.size());
+        require_size(" rank=", ids.size(), std::min(rows.size(), kestrel::kDsaTopK));
         require_prefix(layer, rows.size() - 1);
         auto fail = [&](const char* what, std::size_t i) {
             throw std::runtime_error("resident index mismatch slot=" + std::to_string(layer) +
