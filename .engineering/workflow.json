@@ -492,12 +492,12 @@
       {
         "code": "acceptance",
         "id": "AC-035",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 unknown"
       },
       {
         "code": "acceptance",
         "id": "AC-036",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 unknown"
       },
       {
         "code": "acceptance",
@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T03:48:21+00:00",
-    "checked_revision": 1619,
+    "checked_at": "2026-12-22T03:58:18+00:00",
+    "checked_revision": 1627,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2591,6 +2591,26 @@
       "summary": "保留 EVD-114。390 列、102,236,160 分數，max_abs 1.80364942e-6，Top-1 390/390、3,900 picks、396 位專家，重置逐位、同版摘要和三步遞迴通過。完整前綴、新序列、長答各分支中止續算與同版配對仍待完整證據。",
       "title": "原首敗輸入的獨立分數與路由重算",
       "updated_revision": 1618
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1620,
+      "id": "EVD-189",
+      "method": "31037aa 主機 Release 25/25、TP1 13/13。7c52d44 ASan/UBSan 27/27、TP1 15/15，含 cf06ab3、3932136、be8345d、44241d6。qwen38 預算測試初版誤用 void，經同一路修正並重驗。",
+      "status": "unknown",
+      "summary": "2,049 個位置共 16,392 列合成 K/V/DSA 經取消後重試全量回讀，另核 262,144 位置位址與位元組預算。31037aa 的 sm120-kv-page 已於 #2773 交接 #3254，未取得實機收據。DSA 實際選擇、長文生成、精度與峰值待驗。",
+      "title": "單槽分塊提交、容量與 SM120 單頁候選",
+      "updated_revision": 1623
+    },
+    {
+      "artifact": "docs/validation-plan.md",
+      "created_revision": 1624,
+      "id": "EVD-190",
+      "method": "7df767a，tests/chat_request.cpp。Mac Release、ASan/UBSan，使用 ChatResponse 產出兩個實際工具呼叫再反序回填，整合 31037aa Release 25/25、7c52d44 ASan/UBSan 27/27。",
+      "status": "unknown",
+      "summary": "短文字、工具 ID 關聯、重複與遺漏、無效請求和輸出上限拒絕後隔離通過。仍缺完整 schema 語意、圖文、模板與模型生成、HTTP、實際斷線回收。",
+      "title": "自用請求解析與工具結果回填",
+      "updated_revision": 1627
     }
   ],
   "findings": [],
@@ -18684,6 +18704,86 @@
       "operation": "activity.update",
       "revision": 1619,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T03:58:15+00:00",
+      "changed_ids": [
+        "EVD-189"
+      ],
+      "operation": "evidence.add",
+      "revision": 1620,
+      "summary": "新增 EVD-189 單槽分塊提交、容量與 SM120 單頁候選"
+    },
+    {
+      "at": "2026-12-22T03:58:15+00:00",
+      "changed_ids": [
+        "EVD-189",
+        "LINK-569",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1621,
+      "summary": "新增 produced_by：TASK-027 → EVD-189"
+    },
+    {
+      "at": "2026-12-22T03:58:16+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-189",
+        "LINK-570"
+      ],
+      "operation": "link.add",
+      "revision": 1622,
+      "summary": "新增 validates：AC-035 → EVD-189"
+    },
+    {
+      "at": "2026-12-22T03:58:16+00:00",
+      "changed_ids": [
+        "EVD-189"
+      ],
+      "operation": "evidence.status",
+      "revision": 1623,
+      "summary": "EVD-189：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T03:58:16+00:00",
+      "changed_ids": [
+        "EVD-190"
+      ],
+      "operation": "evidence.add",
+      "revision": 1624,
+      "summary": "新增 EVD-190 自用請求解析與工具結果回填"
+    },
+    {
+      "at": "2026-12-22T03:58:17+00:00",
+      "changed_ids": [
+        "EVD-190",
+        "LINK-571",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1625,
+      "summary": "新增 produced_by：TASK-028 → EVD-190"
+    },
+    {
+      "at": "2026-12-22T03:58:17+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-190",
+        "LINK-572"
+      ],
+      "operation": "link.add",
+      "revision": 1626,
+      "summary": "新增 validates：AC-036 → EVD-190"
+    },
+    {
+      "at": "2026-12-22T03:58:18+00:00",
+      "changed_ids": [
+        "EVD-190"
+      ],
+      "operation": "evidence.status",
+      "revision": 1627,
+      "summary": "EVD-190：not_run → unknown"
     }
   ],
   "links": [
@@ -23798,6 +23898,42 @@
       "to": "EVD-188",
       "type": "validates",
       "updated_revision": 1617
+    },
+    {
+      "created_revision": 1621,
+      "from": "TASK-027",
+      "id": "LINK-569",
+      "label": "",
+      "to": "EVD-189",
+      "type": "produced_by",
+      "updated_revision": 1621
+    },
+    {
+      "created_revision": 1622,
+      "from": "AC-035",
+      "id": "LINK-570",
+      "label": "",
+      "to": "EVD-189",
+      "type": "validates",
+      "updated_revision": 1622
+    },
+    {
+      "created_revision": 1625,
+      "from": "TASK-028",
+      "id": "LINK-571",
+      "label": "",
+      "to": "EVD-190",
+      "type": "produced_by",
+      "updated_revision": 1625
+    },
+    {
+      "created_revision": 1626,
+      "from": "AC-036",
+      "id": "LINK-572",
+      "label": "",
+      "to": "EVD-190",
+      "type": "validates",
+      "updated_revision": 1626
     }
   ],
   "phase": "implementation_validation",
@@ -24102,7 +24238,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1619,
+  "revision": 1627,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -24783,6 +24919,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T03:48:21+00:00",
+  "updated_at": "2026-12-22T03:58:18+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
