@@ -4,6 +4,7 @@ Use the number of written rows (prompt length plus one feedback token).
 This checks the diagnostic transcript, not model quality or retrieval.
 """
 import argparse
+from decimal import Decimal
 import hashlib
 import math
 from pathlib import Path
@@ -40,14 +41,17 @@ def check_capture(rows, status, stdout, stderr):
               f'pages={pages} bytes={storage}\n').encode() + LAYOUT
     timing = rb'([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
     prefix = layout + f'workspace={workspace} reserve=268435456 free_after='.encode()
-    pattern = (prefix + rb'([1-9][0-9]*) load_ms=' + timing +
+    pattern = (prefix + rb'([1-9][0-9]{0,19}) load_ms=' + timing +
                f'\nresident_first token={ids[0]} elapsed_ms='.encode() + timing + b'\n')
     match = re.fullmatch(pattern, stderr[:-len(suffix)])
     if not match:
         raise ValueError('resident layout or first token mismatch')
     free, load, first = match.groups()
-    if int(free) < 268435456 or not 0 < float(load) <= float(first) < math.inf:
+    if not 268435456 <= int(free) < 2**64 or not 0 < float(load) <= float(first) < math.inf:
         raise ValueError('invalid resident reserve or first token timing')
+    # Distinct decimal timestamps may round to the same binary double.
+    if Decimal(load.decode('ascii')) > Decimal(first.decode('ascii')):
+        raise ValueError('first token precedes load')
     return ids
 
 
