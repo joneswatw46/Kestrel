@@ -91,17 +91,23 @@ def generate(codec, prefix, checkpoint, body):
         args = [prefix, '--resident-step', count, checkpoint, *ids]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
             api.stdin.close()
+            # The first ID needs no action. Each next consumes one more
+            # step, and cancel ends the exchange before the last step.
+            remaining = int(count) - 1
             while True:
                 action = api.stdout.readline(len(b'response\n'))
                 if action == b'response\n':
                     break
-                if action not in (b'next\n', b'cancel\n'):
+                if not remaining or action not in (b'next\n', b'cancel\n'):
                     raise ValueError('incomplete resident exchange')
                 worker.stdin.write(action)
                 worker.stdin.flush()
+                remaining = 0 if action == b'cancel\n' else remaining - 1
             worker.stdin.close()
             if worker.wait():
                 raise RuntimeError('resident worker failed')
+            if remaining:
+                raise ValueError('incomplete resident exchange')
         response = api.stdout.read()
         if api.wait() or not response:
             raise RuntimeError('resident response failed')
