@@ -132,6 +132,70 @@ class WeightPlan(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             real([BUILD / "kestrel-inspect", self.root, "budget", "1", "1", "0", "0"])
 
+    def test_budget_score_boundary(self):
+        slots, extra, reserve = 2, 13, 17
+        self.invoke("prepare")
+        receipt = self.cache / "validation.json"
+        before = receipt.read_bytes()
+        staging = 4 << 20
+        real = subprocess.check_output
+        reports = {}
+        cases = ((2047, 128, 512, 0), (2048, 128, 512, 0), (2049, 129, 768, 8196))
+        raw_report = b""
+        expected_tail = []
+
+        def run(cmd, **kwargs):
+            if cmd[2] != "budget":
+                return real(cmd, **kwargs)
+            self.assertEqual(cmd[3:], expected_tail)
+            return raw_report
+
+        with patch.object(w, "hardware", return_value=GPU), patch.object(
+                subprocess, "check_output", side_effect=run), patch.object(w, "free_memory") as free:
+            for context, page_count, tables_per_slot, score in cases:
+                pages_per_slot = page_count * 83_456
+                per_slot = (69_681_184 + 16_452 + 24_644
+                            + pages_per_slot + tables_per_slot + score)
+                required = 63_283_852_200 + slots * per_slot + extra + reserve
+                report = dict(weights=63_283_852_200,
+                              pages=slots * pages_per_slot,
+                              tables=slots * tables_per_slot,
+                              delta=32 * 247_296 * 8 * slots,
+                              per_slot=per_slot, required=required)
+                reports[context] = report
+                expected_tail = [str(context), str(slots), str(extra), str(reserve)]
+                raw_report = w.encode(report)
+                free.return_value = (required, staging)
+                result = self.invoke("budget", "--context", str(context),
+                                     "--slots", str(slots),
+                                     "--extra-bytes", str(extra),
+                                     "--reserve-bytes", str(reserve))
+                self.assertEqual((result["margin_bytes"], result["scope"]),
+                                 (0, "preload-estimate-only"))
+
+            for context, score_change in ((2049, -8196), (2048, 8192)):
+                expected_tail = [str(context), str(slots), str(extra), str(reserve)]
+                expected = reports[context]
+                wrong_per_slot = expected["per_slot"] + score_change
+                wrong_required = (63_283_852_200 + slots * wrong_per_slot
+                                  + extra + reserve)
+                raw_report = w.encode(dict(expected, per_slot=wrong_per_slot,
+                                           required=wrong_required))
+                with self.subTest(context=context, score_change=score_change):
+                    with self.assertRaisesRegex(ValueError, "invalid budget report"):
+                        self.invoke("budget", "--context", str(context),
+                                    "--slots", str(slots),
+                                    "--extra-bytes", str(extra),
+                                    "--reserve-bytes", str(reserve))
+                    raw_report = w.encode(expected)
+                    free.return_value = (expected["required"], staging)
+                    result = self.invoke("budget", "--context", str(context),
+                                         "--slots", str(slots),
+                                         "--extra-bytes", str(extra),
+                                         "--reserve-bytes", str(reserve))
+                    self.assertEqual(result["margin_bytes"], 0)
+        self.assertEqual(receipt.read_bytes(), before)
+
     def test_free_memory(self):
         for gpu, host in invalid_memory_readings():
             with self.subTest(gpu=gpu, host=host), patch.object(
