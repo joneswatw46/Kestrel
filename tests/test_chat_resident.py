@@ -74,6 +74,7 @@ def worker():
                        'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'second-byte-disconnect': 19,
+                       'followup-before-text': 1,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
@@ -579,6 +580,15 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
+    # The role precedes generation. Cancel on the first attempted content
+    # write and check that the retry delivers the entire text exactly once.
+    for half_close in (False, True):
+        role = disconnect('followup-before-text', 20, followup_body, 1, end_response=half_close)
+        result, retry = exchange('followup', 20, True, followup_body, end_request=half_close)
+        result.check_returncode()
+        if role != frames[0] + b'\n\n' or retry != data:
+            raise AssertionError((half_close, role, retry))
+    print('PASS reverse-result follow-up disconnect or half-close before first text and exact retry (2)')
     # Keep the request direction open at the first text delta, then use
     # a fresh socket with only the request direction closed for the retry.
     half = disconnect('followup-disconnect', 20, followup_body, end_response=True)
