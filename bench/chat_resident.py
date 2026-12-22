@@ -180,10 +180,17 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     reason = choices[0].get('finish_reason')
     if reason is not None and (not isinstance(reason, str) or not reason):
         raise ValueError('invalid finish reason')
-    # Preserve argument-only streams. Once IDs are used, every completed
-    # call needs one for the next turn's reverse-order result lookup.
-    if reason == 'tool_calls' and index_by_id and None in id_by_index.values():
-        raise ValueError('missing tool call ID')
+    # Completed deltas must reconstruct a nonempty message.tool_calls
+    # array without holes. Check only at finish: calls may interleave.
+    if reason == 'tool_calls':
+        if not id_by_index or max(id_by_index) != len(id_by_index) - 1:
+            raise ValueError('missing completed tool call')
+        # Preserve argument-only streams. Once IDs are used, every
+        # completed call needs one for the next turn's result lookup.
+        if index_by_id and None in id_by_index.values():
+            raise ValueError('missing tool call ID')
+    elif reason == 'stop' and id_by_index:
+        raise ValueError('unexpected tool call before stop')
     return reason is not None
 
 
