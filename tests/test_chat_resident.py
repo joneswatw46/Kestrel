@@ -102,7 +102,8 @@ def worker():
     if disconnect_step or incomplete or case in (
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
             'split-name', 'wrong-name', 'bad-json', 'second-byte-retry',
-            'followup-hidden-call', 'followup-hidden-reset', 'followup-hidden-reset-exit'):
+            'followup-hidden-call', 'followup-hidden-reset', 'followup-hidden-reset-exit',
+            'followup-mixed-call'):
         followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect', 'split-reset')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
@@ -111,6 +112,8 @@ def worker():
         tokens = TOOL_HISTORY[76:95]
         if case.startswith('followup-hidden-'):
             tokens = [34, 3010, 9]  # [THINK], read, [TOOL_CALLS] before [/THINK]
+        elif case == 'followup-mixed-call':
+            tokens = [1097, 9]  # [TOOL_CALLS] after visible text
         elif followup:
             tokens = [1097, 2]
         elif split:
@@ -668,6 +671,21 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     raise AssertionError((case, stream, limit, visible, failed.stderr))
     print('PASS illegal call inside hidden follow-up with confirmed reset and text-only retries (4)')
     print('PASS hidden call error survives wrong final or early reset and worker exit (8)')
+
+    # Once the answer has started as text, a declared tool must not
+    # change its type. The retry uses the other transport on a new socket.
+    for stream in (False, True):
+        for limit in (2, 20):
+            payload = dict(json.loads(followup_body), max_tokens=limit, stream=stream)
+            failed, partial = exchange('followup-mixed-call', limit, stream, json.dumps(payload).encode(),
+                                       end_request=True)
+            if (failed.returncode != 1 or partial != (prefix if stream else b'') or
+                    b'fixture followup-mixed-call' not in failed.stderr or
+                    b'unexpected Tekken chat token' not in failed.stderr or
+                    not failed.stderr.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
+                raise AssertionError((stream, limit, partial, failed.stderr))
+            retry_followup(json.dumps(dict(payload, stream=not stream)).encode(), limit, not stream)
+    print('PASS mixed text and tool after reverse results preserves only text before cross-format retry (4)')
 
     # Corrupt only the returned IDs of the two same-name calls. Neither a
     # partial history nor a duplicate or foreign result may reach generation.
