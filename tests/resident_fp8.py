@@ -254,17 +254,15 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
     if embeddings is not None and (len(embeddings) != rows or not 3 * 3072 <= pre_kv <= hidden
                                    or any(len(e) != 3072 * 4 for e in embeddings)):
         raise ValueError('invalid base embedding geometry')
-    for mode, raw in (('base', base), ('fp8', trial)):
-        if len(raw) != rows * stride:
-            raise ValueError(f'{mode} trace bytes={len(raw)} expected={rows * stride}')
-
     mismatch = None
 
     def diagnostic(reason):
         return reason if mismatch is None else f'{mismatch}\n{reason}'
 
     hidden_changed = False
-    for row in range(rows):
+    # A damaged tail must not mask a prior divergence. Only compare complete
+    # paired rows, then reject any missing or surplus bytes in either trace.
+    for row in range(min(rows, len(base) // stride, len(trial) // stride)):
         start = row * stride
         # A later base change must not hide an earlier FP8 reset error.
         # On a tie keep the base diagnostic, including any prior failure.
@@ -318,6 +316,9 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         expected = step_prediction(row, prompt, ids)
         if mismatch is None and (top[0] != top[1] or (expected is not None and top[0] != expected)):
             mismatch = f'Top-1 mismatch row={row} top1={top} expected={expected}'
+    for mode, raw in (('base', base), ('fp8', trial)):
+        if len(raw) != rows * stride:
+            raise ValueError(diagnostic(f'{mode} trace bytes={len(raw)} expected={rows * stride}'))
     if mismatch is not None:
         raise ValueError(mismatch)
     if not hidden_changed:
@@ -1225,6 +1226,8 @@ def self_test():
             (pair + first_row + row(7, 0, 3) + valid_trial[-16:],
              'fp8 reset mismatch at position 1 word=1 before=0x40000000 after=0x40e00000'),
             (pair * 2 + row(2, math.nan, 0), 'nonfinite row=4 col=2 base=4.0 fp8=nan'),
+            (pair * 2 + valid_trial[-16:-1], 'fp8 trace bytes=79 expected=80'),
+            (pair * 2 + valid_trial[-16:] + b'!', 'fp8 trace bytes=81 expected=80'),
         ):
             try:
                 replay(sample)
@@ -1232,6 +1235,14 @@ def self_test():
                 assert str(exc).splitlines() == [reason, later], str(exc)
             else:
                 raise AssertionError('accepted two trace failures')
+        for damaged in (reference[:-1], reference + b'!'):
+            try:
+                replay(pair * 2 + valid_trial[-16:], damaged)
+            except ValueError as exc:
+                assert str(exc).splitlines() == [
+                    reason, f'base trace bytes={len(damaged)} expected=80'], str(exc)
+            else:
+                raise AssertionError('accepted damaged base after first divergence')
     # The later hidden and logit changes must not mask a pre-KV sign flip.
     for a, b in ((0., -0.), (-0., 0.)):
         try:
