@@ -34,14 +34,23 @@ def check_run(rows, status):
         raise ValueError('invalid eviction row count')
 
 
-def check_retrieval(rows, slot, variant, digest, first):
+def retrieval_verifier(rows, slot, variant, digest):
+    """Bind the input to its record before consuming any output."""
     from retrieval_fixture import retrieval_prompt
 
     prompt, answer = retrieval_prompt(rows - 1, slot, variant)
     if hashlib.sha256(prompt).hexdigest() != digest:
         raise ValueError('retrieval prompt does not match the requested record and variant')
-    if first != answer:
-        raise ValueError(f'retrieval slot={slot} variant={variant} expected={answer} got={first}')
+
+    def verify_first(first):
+        if first != answer:
+            raise ValueError(f'retrieval slot={slot} variant={variant} expected={answer} got={first}')
+
+    return verify_first
+
+
+def check_retrieval(rows, slot, variant, digest, first):
+    retrieval_verifier(rows, slot, variant, digest)(first)
 
 
 def check_header(rows, stderr, first):
@@ -171,9 +180,9 @@ if __name__ == '__main__':
     try:
         if args.prompt is not None:
             check_prompt(args.rows, args.prompt, args.prompt_sha256)
-        def verify_first(first):
-            if args.retrieval:
-                check_retrieval(args.rows, *args.retrieval, args.prompt_sha256, first)
+        verify_first = None
+        if args.retrieval:
+            verify_first = retrieval_verifier(args.rows, *args.retrieval, args.prompt_sha256)
 
         pair = check_capture_readers(args.rows, args.exit_code, args.stdout.read_bytes,
                                      args.stderr.read_bytes, verify_first=verify_first)
