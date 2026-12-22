@@ -381,6 +381,14 @@ def self_test():
     expect_diagnostic(lines + lines, f'unexpected record after final PASS: {lines[0]!r}')
     expect_diagnostic(lines[:-1] + [lines[-2], PASS],
                       f'expected final PASS after dense launches, got {lines[-2]!r}')
+    # Repeated complete pairs can mask a lost last launch and PASS in
+    # the line count. Keep the expected AB/BA parity of the duplicate.
+    for start in (2, 2 + 2 * PAIRS):
+        for pair in range(2, PAIRS):
+            i = start + 2 * pair
+            case = lines[:i] + lines[i-4:i-2] + lines[i:-2]
+            expected = lines[i].split('event_ms=')[0]
+            expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
     # Dropping one complete record must name its expected launch, even
     # at the dense tail where the next record is the final marker.
     for i in range(2, len(lines) - 1):
