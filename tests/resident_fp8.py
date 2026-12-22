@@ -365,8 +365,10 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                 err = result.stderr
                 if flag == '1':
                     err = report(err, (len(prompt), CAPACITY))
+                    # Record the first differing word before a changed output
+                    # ID ends the probe and the temporary traces disappear.
+                    compare_index_traces(plain, indexed, len(prompt))
                 check_run(result.stdout, err, STEP, True, selected=selected and flag == '1')
-            compare_index_traces(plain, indexed, len(prompt))
             if projections:
                 from resident_projections import verify_projections
                 raw = projections.read_bytes()
