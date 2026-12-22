@@ -278,15 +278,50 @@ def replay_pairs(report):
     return _read_pairs(report)[1]
 
 
+def _matched_pairs(records):
+    # A verified panel has exactly one off run per rotation and delivery mode.
+    baseline = {(r['rotation'], r['stream']): r for r in records if r['policy'] == 'off'}
+    for row in records:
+        if row['policy'] != 'off':
+            yield baseline[row['rotation'], row['stream']], row
+
+
+def replay_performance(report):
+    """Compare complete-ID delivery and end-to-end rates before aggregation.
+
+    The panel runner starts a new child for each sample. Check process provenance
+    as a necessary condition, not a substitute for the external build, checkpoint
+    and hardware receipt. Deltas are candidate minus off. A coalesced reset read
+    makes only its affected latency deltas unobservable.
+    """
+    records, _ = _read_pairs(report)
+    parent = records[0].get('ppid')
+    metrics = {}
+    for row in records:
+        pid, ppid = row.get('pid'), row.get('ppid')
+        if (type(pid) is not int or type(ppid) is not int or min(pid, ppid) <= 0
+                or pid == ppid or ppid != parent or pid in metrics):
+            raise ValueError('missing, ambiguous or mixed PAIR process identity')
+        received = check_events(row['policy'], row['stream'], row['elapsed_ns'],
+                                row['events'], row['commits'], row['decode_ns'])
+        metrics[pid] = delivery_metrics(received, row['elapsed_ns'])
+
+    comparisons = []
+    for off, row in _matched_pairs(records):
+        base, trial = metrics[off['pid']], metrics[row['pid']]
+        delta = {key: None if None in (base[key], value) else value - base[key]
+                 for key, value in trial.items()}
+        comparisons.append(dict(rotation=row['rotation'], policy=row['policy'], stream=row['stream'],
+                                off_pid=off['pid'], pid=row['pid'], off=base, candidate=trial,
+                                delta=delta, speedup=base['elapsed_ns'] / trial['elapsed_ns']))
+    return comparisons
+
+
 def replay_costs(report):
     """Compare each run to off in its own rotation and delivery mode."""
     records, _ = _read_pairs(report)
-    baseline = {(r['rotation'], r['stream']): r for r in records if r['policy'] == 'off'}
     comparisons = []
-    for row in records:
-        if row['policy'] == 'off':
-            continue
-        off = baseline[row['rotation'], row['stream']]
+    for off, row in _matched_pairs(records):
         elapsed = row['elapsed_ns'] - off['elapsed_ns']
         answers = []
         for i in range(2):
