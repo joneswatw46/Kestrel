@@ -184,9 +184,9 @@ void check_retired_pool_completion() {
 void check_pool_replacement() {
     struct Pool { std::size_t capacity() const { return 1; } };
     constexpr KvIdentity model{7, 4, 1, 1};
-    KvSlot slot(1);
     unsigned releases = 0, refused = 0, polls = 0;
     KvSlot::Key old;
+    KvSlot slot(1);
     auto release = [&](Pool* pool) {
         delete pool;
         ++releases;
@@ -334,6 +334,36 @@ void check_finish_retry() {
     }
 }
 
+void check_interleaved_prefill() {
+    constexpr KvIdentity model{7, 4, 1, 1};
+    KvSlot left(20), right(20);
+    const auto a = left.reset(model), b = right.reset(model);
+    auto write = [](auto, auto, auto) { return true; };
+    check(left.append(a, 0, 15, 3, write));
+    check(right.append(b, 0, 15, 7, write));
+    auto stage = [](PrefillChunk chunk, std::uint64_t prior) {
+        return 10 * prior + chunk.count;
+    };
+    // Both requests cross the page boundary. Reject the second chunk
+    // of the nested request during its write and the outer one at finish.
+    struct FinishError {};
+    auto finish = [&](PrefillChunk chunk, std::uint64_t prior) {
+        if (chunk.position == 15) return stage(chunk, prior);
+        check(prior == 31 && chunk.position == 16);
+        check(!right.prefill(b, 15, 4, 1, 3, stage, [](auto layer, auto token, auto) {
+            return token != 18 || layer != kLayers - 1;
+        }));
+        check(right.read(b).size() == 16 && right.read(b).delta() == 71);
+        throw FinishError{};
+    };
+    reject<FinishError>([&] { left.prefill(a, 15, 4, 1, 3, finish, write); });
+    check(left.read(a).size() == 16 && left.read(a).delta() == 31);
+    check(right.prefill(b, 16, 3, 1, 3, stage, write));
+    check(left.prefill(a, 16, 3, 1, 3, stage, write));
+    check(left.read(a).size() == 19 && left.read(a).delta() == 313);
+    check(right.read(b).size() == 19 && right.read(b).delta() == 713);
+}
+
 void check_prefill() {
     KvSlot slot(2061);
     constexpr KvIdentity model{7, 4, 1, 1};
@@ -419,6 +449,7 @@ int main() {
     check_pool_alias();
     check_stream_read();
     check_finish_retry();
+    check_interleaved_prefill();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();
