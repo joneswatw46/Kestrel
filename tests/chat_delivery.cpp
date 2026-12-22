@@ -461,9 +461,56 @@ void repeated_tool_id(bool stream) {
     check(drains == 3 && cancels == 0);
 }
 
+void short_write_drain_failure(bool stream) {
+    int drains = 0;
+    int cancel_drains = 0;
+    int armed_calls = 0;
+    bool armed = false;
+    std::string out;
+
+    ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (!cancel) return true;
+        ++cancel_drains;
+        throw std::runtime_error("drain failed");
+    });
+
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        if (!armed) {
+            out.append(bytes);
+            return bytes.size();
+        }
+        ++armed_calls;
+        if (armed_calls == 1) {
+            out.append(bytes.substr(0, 1));
+            return 1;
+        }
+        return 0;
+    };
+
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    if (!stream) slot.argument_bytes(0, "{}");
+
+    armed = true;
+    fails([&] {
+        if (stream) slot.arguments(0, "{}");
+        else slot.finish();
+    });
+
+    check(armed_calls == 2);
+    check(drains == 1 && cancel_drains == 1);
+    check(!slot.ready());
+    check(!slot.active());
+    check(out.find("[DONE]") == std::string::npos);
+    fails([&] { slot.start(sink, "id", "Nano", 1, stream); });
+}
+
 } // namespace
 
 int main() {
+    short_write_drain_failure(false);
+    short_write_drain_failure(true);
     repeated_tool_id(false);
     repeated_tool_id(true);
     interrupted_arguments(false);
