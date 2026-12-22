@@ -1,4 +1,5 @@
 #include "full_index.hpp"
+#include "resident_layout.hpp"
 #include <iostream>
 
 using namespace bench;
@@ -33,6 +34,41 @@ int main() try {
         if (valid[i].dest != offsets[i]) throw std::runtime_error("wrong destination");
     if (valid[3].source.start != 112 || valid[3].groups != 24 || valid[2].groups != 128)
         throw std::runtime_error("wrong scale layout");
+
+    // Name order differs from source order. Only the device offsets gain
+    // padding, including where a new shard follows a two-byte tensor.
+    std::map<string, kestrel::Tensor> native{
+        {"z", {"a", "BF16", {3}, 80, 6, {}}},
+        {"a", {"a", "F32", {1}, 86, 4, {}}},
+        {"y", {"a", "BF16", {1}, 90, 2, {}}},
+        {"b", {"b", "F32", {1}, 112, 4, {}}}};
+    auto resident = resident_detail::build(native, 4, 2, 16, 0);
+    if (resident.bytes != 20 || resident.offsets.at("z") != 0 ||
+        resident.offsets.at("a") != 8 || resident.offsets.at("y") != 12 ||
+        resident.offsets.at("b") != 16 || native.at("a").offset != 86)
+        throw std::runtime_error("wrong resident alignment");
+    reject("missing resident tensor", [&] { resident_detail::build(native, 5, 2, 16, 0); });
+    reject("missing resident shard", [&] { resident_detail::build(native, 4, 3, 16, 0); });
+    reject("missing resident scale", [&] { resident_detail::build(native, 4, 2, 16, 1); });
+    reject("resident source gap", [&] {
+        auto gap = native;
+        ++gap.at("a").offset;
+        resident_detail::build(gap, 4, 2, 16, 0);
+    });
+    reject("resident padding overflow", [] {
+        std::map<string, kestrel::Tensor> huge{
+            {"x", {"a", "BF16", {}, 0, UINT64_MAX - 1, {}}},
+            {"y", {"b", "U8", {}, 0, 1, {}}}};
+        resident_detail::build(huge, 2, 2, UINT64_MAX, 0);
+    });
+    const string expert = "layers.0.experts.0.w1.weight";
+    const std::map<string, kestrel::Tensor> paired{
+        {expert, {"b", "U8", {4096, 384}, 112, 1572864, expert + "_scale"}},
+        {expert + "_scale", {"a", "U8", {4096, 24}, 80, 98304, {}}}};
+    auto linear = resident_detail::build(paired, 2, 2, 1671168, 1);
+    if (linear.bytes != 1671168 || linear.offsets.at(expert + "_scale") != 0 ||
+        linear.offsets.at(expert) != 98304)
+        throw std::runtime_error("wrong resident expert layout");
 
     // A valid hit skips native metadata. Syntax and layout failures both
     // discard the whole cached candidate before reading the original once.
