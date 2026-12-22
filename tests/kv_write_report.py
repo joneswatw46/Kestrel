@@ -134,6 +134,7 @@ def self_test():
     lines = ['reduction=shared_tree full_static_shared_bytes=3072 dense_static_shared_bytes=2048',
              'reduction=warp full_static_shared_bytes=96 dense_static_shared_bytes=64']
     biased = lines.copy()
+    asymmetric = lines.copy()
     for path, size in [('full', 652), ('dense', 520)]:
         for pair in range(10):
             variants = [('shared_tree', pair + 1), ('warp', 1 + pair % 2)]
@@ -142,7 +143,10 @@ def self_test():
             if pair % 2:
                 variants.reverse()
             for order, (name, ms) in enumerate(variants):
-                for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1)]:
+                slow = (name == 'warp') == (path == 'full')
+                duration = (100 if slow else 1) if pair == 9 else (1 if slow else 2)
+                for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1),
+                                        (asymmetric, duration)]:
                     target.append(f'kv_write path={path} pair={pair} order={order} reduction={name} '
                                   f'warmup_pairs=2 rows=1024 payload_B_per_row={size} event_ms={elapsed} '
                                   f'mean_us_per_row={elapsed / 1.024:.9g} '
@@ -206,6 +210,18 @@ def self_test():
                                         'median_absolute_deviation': deviation}:
                 raise AssertionError(path[by_order])
     key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
+    # One long outlier reverses the winner by total throughput, but not by
+    # median paired speedup. Reverse the reductions on dense as a sign check.
+    skewed = report('\n'.join(asymmetric + [PASS]))
+    for path, typical, outlier, aggregate in [('full', 2, .01, 19 / 109),
+                                              ('dense', .5, 100, 109 / 19)]:
+        stats = skewed[path]
+        rate = 'aggregate_payload_B_per_s'
+        if (stats['paired_speedup_shared_tree_ms_over_warp_ms'] != [typical] * 9 + [outlier] or
+                stats[key] != typical or
+                not math.isclose(stats['warp'][rate] / stats['shared_tree'][rate], aggregate,
+                                 rel_tol=1e-15)):
+            raise AssertionError(stats)
     diagnostic = 'adjacent_ab_ba_geometric_speedup'
     if (full[diagnostic]['by_block'] != [math.sqrt(x) for x in (1, 6, 15, 28, 45)] or
             dense[diagnostic]['median'] != .25):
