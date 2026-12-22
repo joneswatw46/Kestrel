@@ -190,7 +190,7 @@ void tool_disconnect(const bench::ChatCodec& codec) {
     // Keep the launcher streams and worker alive across both requests.
     // Lose the first argument after the ID, then switch to plain text.
     const ChatEndpoint endpoint{"Nano", kDsaTopK, 8, 1024};
-    for (bool stream : {false, true}) for (int limit : {4, 8}) {
+    auto exercise = [&](bool stream, int limit, bool swapped) {
         const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
             "tools":[{"type":"function","function":{"name":"read","description":"Read a file",
             "parameters":{"type":"object"}}}],"stream":true,"max_tokens":)" + std::to_string(limit) + "}";
@@ -200,7 +200,8 @@ void tool_disconnect(const bench::ChatCodec& codec) {
         for (int id : codec.encode(parse_chat_request(body, 8))) launch += " " + std::to_string(id);
         launch += "\nnext\nnext\nnext\n";
         if (limit == 8) launch += "cancel\n";
-        const std::string first = limit == 8 ? "9\n3010\n32\n1123\ncancelled\n" : "9\n3010\n32\n1123\ndone\n";
+        std::string first = "9\n3010\n32\n1123\n";
+        first += ((limit == 8) != swapped) ? "cancelled\n" : "done\n";
         std::istringstream replies(first + "1097\n2\ndone\n");
         std::ostringstream commands;
         ResidentChatStep worker(replies, commands);
@@ -224,8 +225,16 @@ void tool_disconnect(const bench::ChatCodec& codec) {
             });
         };
         reject<std::runtime_error>([&] { run(body); });
-        check(worker.slot.ready() && wire == prefix && commands.str() == launch &&
+        check(worker.slot.ready() == !swapped && wire == prefix && commands.str() == launch &&
               replies.tellg() == std::streampos(first.size()));
+        if (swapped) {
+            // A fresh request cannot consume the queued answer while
+            // the previous worker reset remains unconfirmed.
+            reject<std::logic_error>([&] { run(plain); });
+            check(opened == 1 && !worker.slot.ready() && wire == prefix &&
+                  commands.str() == launch && replies.tellg() == std::streampos(first.size()));
+            return;
+        }
         run(plain);
         ChatResponse response("id", "Nano", 1, stream);
         auto text = response.start();
@@ -234,6 +243,10 @@ void tool_disconnect(const bench::ChatCodec& codec) {
         launch += "2 1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4\nnext\n";
         check(opened == 2 && worker.slot.ready() && wire == text && commands.str() == launch &&
               replies.peek() == std::char_traits<char>::eof());
+    };
+    for (bool stream : {false, true}) for (int limit : {4, 8}) {
+        exercise(stream, limit, true);
+        exercise(stream, limit, false);
     }
 }
 
