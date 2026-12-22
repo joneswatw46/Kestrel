@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dsa_select.hpp"
 #include "kv_prefill.hpp"
 
 #include <cstdint>
@@ -64,6 +65,14 @@ public:
         }
         Placement row(std::size_t layer, std::size_t token) const {
             return locate(layer, token, size());
+        }
+        // Pair these absolute positions with table() while this reader is
+        // pinned. An aborted prefill can leave scores for unpublished rows.
+        std::vector<std::uint32_t> select(std::span<const float> scores,
+                                          std::size_t query) const {
+            if (query >= size() || query >= scores.size())
+                throw std::out_of_range("query outside committed KV scores");
+            return select_dsa_positions(scores.first(query + 1), query);
         }
     };
 
