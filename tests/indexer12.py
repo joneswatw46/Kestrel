@@ -1407,6 +1407,24 @@ def test_device_files(root):
     print('PASS synthetic device_files formats=2 rows=2050 valid=8 bad_ranks=8 swapped_pairs=8')
 
 
+def test_first_eviction_widths():
+    # Long score storage grows by a word but the rank buffer stops at
+    # 2048. A losing tail makes a truncated score capture look plausible.
+    for n in (2047, 2048, 2049, 2050):
+        count = min(n, 2048)
+        ids = np.arange(count, dtype='<u4').tobytes()
+        reference = np.zeros(n, dtype=np.float64)
+        scores = reference.astype('<f4').tobytes()
+        check_device_scores(scores, ids, reference)
+        for bad in (scores[:-4], scores + bytes(4)):
+            with np.testing.assert_raises_regex(ValueError, 'invalid score length'):
+                check_device_scores(bad, ids, reference)
+        for bad in (ids[:-4], ids + count.to_bytes(4, 'little')):
+            with np.testing.assert_raises_regex(ValueError, 'invalid rank length'):
+                check_device_scores(scores, bad, reference)
+    print('PASS synthetic first_eviction_widths lengths=2047..2050 wrong_scores=8 wrong_ranks=8')
+
+
 def test_long_device_order():
     # Known absolute winners span three distant pages. Position 65535
     # stays unselected so losing the high bits yields a legal, unique ID.
@@ -2522,6 +2540,7 @@ if __name__ == '__main__':
             test_query_slot_exchange(Path(tmp))
             test_evicted_capture(Path(tmp))
             test_device_files(Path(tmp))
+            test_first_eviction_widths()
             test_long_device_order()
             test_rank_aliases(Path(tmp))
             test_mapped_alias(Path(tmp))
