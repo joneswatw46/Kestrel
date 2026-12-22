@@ -855,18 +855,31 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 // Reject the 124-ID follow-up one position over context.
                 // Its queued answer must survive for the exact-fit retry.
                 const auto room = 2048 - follow_ids.size();
-                auto submit = [&](Pair& target, std::size_t budget) {
-                    target.send_request(frame(follow_body));
+                auto submit = [&](Pair& target, std::size_t budget, const std::string& request_body) {
+                    target.send_request(frame(request_body));
                     const ChatEndpoint next{"Nano", 2048, budget, 4096};
                     bench::serve_resident_http(target.fd[0], next, "id", 1, engine, codec);
                 };
-                Pair overflow, retry;
-                submit(overflow, room + 1);
-                check(overflow.read_until() ==
-                      "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-                check(engine.slot.ready() && sent.str() == commands &&
-                      replies.tellg() == std::streamoff(turn.size()));
-                submit(retry, room);
+                auto reject = [&](const std::string& invalid, std::size_t budget) {
+                    Pair bad;
+                    submit(bad, budget, invalid);
+                    check(bad.read_until() ==
+                          "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    check(engine.slot.ready() && sent.str() == commands &&
+                          replies.tellg() == std::streamoff(turn.size()));
+                };
+                reject(follow_body, room + 1);
+                // Keep room for the entire prompt. Reusing the first result's
+                // ID or returning a foreign ID must fail before generation.
+                const auto last = follow_body.rfind(R"("tool_call_id":"000000001")");
+                check(last != follow_body.npos);
+                for (char wrong : {'2', '3'}) {
+                    auto mismatched = follow_body;
+                    mismatched.at(last + std::string_view(R"("tool_call_id":"00000000)").size()) = wrong;
+                    reject(mismatched, room);
+                }
+                Pair retry;
+                submit(retry, room, follow_body);
                 ChatResponse follow("id", "Nano", 1, stream);
                 auto bytes = follow.start();
                 bytes += follow.text("first");
