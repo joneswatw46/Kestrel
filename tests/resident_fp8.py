@@ -402,6 +402,38 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
     print('Short FP8 KV IDs, reset and Top-1 matched. Numerical review pending.')
 
 
+def test_selected_trace_boundary():
+    first_logit = 248 * 3072
+    words = first_logit + 262144
+    row = 14
+    left = bytes(words * 4)
+    right = bytearray(words * 4)
+    zero_word = b"\x00\x00\x00\x00"
+    negative_zero_word = struct.pack("<f", -0.0)
+
+    assert compare_index_row(left, bytes(right), row, words) is None
+
+    changed_cases = (
+        (first_logit, words - 1),
+        (first_logit - 1,),
+        (words - 1,),
+    )
+    for changed in changed_cases:
+        expected_word = min(changed)
+        expected = f"index trace mismatch row={row} word={expected_word} plain=0x00000000 indexed=0x80000000"
+        try:
+            for index in changed:
+                right[index * 4:index * 4 + 4] = negative_zero_word
+            compare_index_row(left, bytes(right), row, words)
+        except ValueError as error:
+            assert str(error) == expected
+        else:
+            raise AssertionError(expected)
+        finally:
+            for index in changed:
+                right[index * 4:index * 4 + 4] = zero_word
+
+
 def test_selected_counts():
     def line(r):
         return b"resident_selected rows %d calls %d\n" % (r, r * 8)
@@ -593,6 +625,7 @@ def test_index_counts():
 
 
 def self_test():
+    test_selected_trace_boundary()
     test_selected_counts()
     test_projection_reset()
     test_index_ranks()
