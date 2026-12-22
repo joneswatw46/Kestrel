@@ -228,11 +228,13 @@ void tool_disconnect(const bench::ChatCodec& codec) {
         check(worker.slot.ready() == !swapped && wire == prefix && commands.str() == launch &&
               replies.tellg() == std::streampos(first.size()));
         if (swapped) {
-            // A fresh request cannot consume the queued answer while
-            // the previous worker reset remains unconfirmed.
-            reject<std::logic_error>([&] { run(plain); });
-            check(opened == 1 && !worker.slot.ready() && wire == prefix &&
-                  commands.str() == launch && replies.tellg() == std::streampos(first.size()));
+            // A rejected retry must not clear quarantine. Neither the
+            // original tool request nor a new text request can drain it.
+            for (const auto* retry : {&body, &plain}) {
+                reject<std::logic_error>([&] { run(*retry); });
+                check(opened == 1 && !worker.slot.ready() && wire == prefix &&
+                      commands.str() == launch && replies.tellg() == std::streampos(first.size()));
+            }
             return;
         }
         run(plain);
