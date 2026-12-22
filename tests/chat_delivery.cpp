@@ -149,6 +149,46 @@ void escape_arguments(bool stream) {
     check(out == expected);
 }
 
+void reuse_argument_index(bool stream) {
+    ChatDelivery slot([](bool) { return true; });
+    std::string out;
+    auto sink = [&](std::string_view b) {
+        out += b;
+        return b.size();
+    };
+    auto fresh = [&] {
+        kestrel::ChatResponse ref("id", "Nano", 1, stream);
+        std::string s;
+        s += ref.start();
+        s += ref.tool("a", "read");
+        s += ref.arguments(0, "{}");
+        s += ref.finish();
+        return s;
+    };
+    const std::string_view bad("\xE4\xB8", 2);
+    const std::string_view incomplete("{\"x\":\"中文\"");
+    check(slot.ready());
+    slot.start(sink, "id", "Nano", 1, stream);
+    check(!slot.ready());
+    slot.tool("a", "read");
+    slot.argument_bytes(0, bad);
+    slot.cancel();
+    check(slot.ready());
+    slot.start(sink, "id", "Nano", 1, stream);
+    check(!slot.ready());
+    slot.tool("a", "read");
+    slot.argument_bytes(0, incomplete);
+    slot.finish(true);
+    out.clear();
+    check(slot.ready());
+    slot.start(sink, "id", "Nano", 1, stream);
+    check(!slot.ready());
+    slot.tool("a", "read");
+    slot.argument_bytes(0, "{}");
+    slot.finish();
+    check(out == fresh());
+}
+
 void exercise(bool stream) {
     kestrel::ChatResponse ref("id", "Nano", 1, stream);
     auto expected = ref.start();
@@ -192,6 +232,8 @@ void exercise(bool stream) {
 } // namespace
 
 int main() {
+    reuse_argument_index(true);
+    reuse_argument_index(false);
     escape_arguments(false);
     escape_arguments(true);
     split_tokens(true);
