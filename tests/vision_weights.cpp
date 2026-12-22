@@ -63,6 +63,68 @@ struct Gate {
 };
 struct Cancelled {};
 
+// Use the verified group as the owner for the entire borrowing operation.
+// The guard is a read-only, deliberately wrong source for one small tensor.
+void borrowed(const kestrel::Checkpoint& cp, const vision::Views& owner, cudaStream_t stream,
+              std::size_t floor, const std::uint8_t* guard, std::size_t guard_size) {
+    require(owner.size() == 276 && available() == floor, "invalid vision owner debit");
+    const auto& [key, sample] = *std::min_element(owner.begin(), owner.end(),
+        [](const auto& x, const auto& y) { return x.second.bytes < y.second.bytes; });
+    require(sample.bytes <= guard_size, "short guard for wrong view");
+    const auto bytes = cp.read(key);
+    require(std::any_of(bytes.begin(), bytes.end(), [](auto b) { return b != 90; }),
+            "guard matches sample");
+    enum class Fault { missing, wrong, none };
+    Fault fault = Fault::missing;
+    std::size_t lookups = 0;
+    auto lookup = [&](const std::string& name) -> const std::uint8_t* {
+        ++lookups;
+        if (name == key && fault == Fault::missing) return nullptr;
+        if (name == key && fault == Fault::wrong) return guard;
+        return owner.at(name).data;
+    };
+    auto reject = [](const auto&) { throw std::logic_error("published invalid borrowed views"); };
+    Weights shortfall(cp, {0, floor + 1}, {}, lookup);
+    try {
+        shortfall.use(stream, reject);
+        throw std::logic_error("borrow ignored reserve");
+    } catch (const std::length_error& e) {
+        require(std::string(e.what()) == "insufficient vision budget" && !lookups,
+                "wrong borrowed budget refusal");
+    }
+    Weights reuse(cp, {0, floor}, {}, lookup);
+    for (auto mode : {Fault::missing, Fault::wrong}) {
+        fault = mode;
+        try {
+            reuse.use(stream, reject);
+            throw std::logic_error("missing borrowed view rejection");
+        } catch (const std::runtime_error& e) {
+            const auto prefix = mode == Fault::missing ? "missing resident vision tensor: "
+                                                       : "vision readback mismatch: ";
+            require(e.what() == prefix + key, "wrong borrowed view failure");
+        }
+        require(available() == floor, "failed borrow changed owner debit");
+    }
+    fault = Fault::none;
+    lookups = 0;
+    bool submitted = false;
+    reuse.use(stream, [&](const auto& views) {
+        require(!submitted, "duplicate borrowed submission");
+        submitted = true;
+        require(lookups == owner.size() && views.size() == owner.size(), "missing borrowed tensor");
+        for (const auto& [name, view] : views) {
+            const auto& source = owner.at(name);
+            require(view.data == source.data && view.bytes == source.bytes, "wrong borrowed range");
+        }
+        require(available() == floor, "extra borrowed allocation");
+    });
+    require(submitted, "missing borrowed submission");
+    kestrel::Bytes mirror(sample.bytes);
+    check(cudaMemcpy(mirror.data(), sample.data, sample.bytes, cudaMemcpyDeviceToHost));
+    require(available() == floor && mirror == bytes, "owner changed after borrow");
+    std::cout << "borrowed=" << lookups << " extra_debit=0 rejected=3 retry=ok owner=ok\n";
+}
+
 void parallel(Weights& weights, const kestrel::Checkpoint& cp, std::size_t base,
               std::size_t charge, const Stream& a, const Stream& b) {
     Gate gate;
@@ -195,6 +257,12 @@ int main(int argc, char** argv) try {
         idle();
     }
     fault = 0;
+    reads = 0;
+    weights.use(a.handle, [&](const auto& views) {
+        borrowed(cp, views, b.handle, base - charge, guard.ptr, guard_size);
+    });
+    require(reads == 276, "unexpected owner upload count");
+    idle();
     for (int i = 0; i < 3; ++i) {
         reads = 0;
         parallel(weights, cp, base, charge, a, b);
