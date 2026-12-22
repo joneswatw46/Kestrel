@@ -934,7 +934,7 @@ void recorded_interruptions(const Ids& draft, const Ids& ids, bool reject_first_
 
 // Replay the recorded proposals through the live callback. Distinguish
 // target commit, synchronization and the bytes flushed to the consumer.
-void recorded_stream_failures(const Ids& draft, const Ids& ids) {
+void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_first = false) {
     using namespace std::chrono_literals;
     enum class Fault { none, trial, sync, write, flush };
     struct Output : std::streambuf {
@@ -1021,7 +1021,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
         };
         try {
             bench::replay_policy<StreamClock>(model, controller, {}, policy, 3,
-                answer.size() + 1, 2, consumed, std::nullopt, source, sync);
+                answer.size() + 1, 2, consumed, std::nullopt, source, sync, false, reject_first);
             check(fault == Fault::none && sent + 1 == answer.size(), "missing stream interruption");
             check(!log.str().empty(), "missing completion report");
         } catch (const bench::ReplayTarget::Interrupted&) {
@@ -1056,6 +1056,18 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
         const auto reference = request(draft, ids, policy);
         check(reference.groups && (reference.writes != 0) == (std::string_view(policy) != "off"),
               "missing live coverage");
+        // The recorded (non-callback) trace at budget 373 independently
+        // counts the discarded writes. Never lose an interruption point
+        // merely because the callback failed to execute a correction.
+        if (ids.size() == 372) {
+            const std::string_view mode = policy;
+            if (mode == "fixed")
+                check(reference.groups == 149 && reference.writes == (reject_first ? 531 : 660),
+                      "fixed stream writes");
+            if (mode == "cpu")
+                check(reference.groups == 265 && reference.writes == (reject_first ? 236 : 286),
+                      "adaptive stream writes");
+        }
         auto sweep = [&](Fault fault, std::size_t count) {
             for (std::size_t i = 1; i <= count; ++i) {
                 request(draft, ids, policy, fault, i);
@@ -1074,8 +1086,10 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids) {
         cases.bytes += reference.bytes;
     }
     if (ids.size() == 372)
-        check(cases.writes == 946 && cases.groups == 785 && cases.bytes == 5913,
+        check(cases.writes == (reject_first ? 767 : 946) &&
+              cases.groups == 785 && cases.bytes == 5913,
               "recorded stream coverage");
+    if (reject_first) std::cout << "first rejection ";
     std::cout << "stream trial stops=" << cases.writes << " sync failures=" << cases.groups
               << " short writes=" << cases.bytes << " flush failures=" << cases.groups
               << " next+retry=" << cases.writes + 2 * cases.groups + cases.bytes << '\n';
@@ -1433,6 +1447,7 @@ int main(int argc, char** argv) try {
             recorded_interruptions(draft, target);
             recorded_interruptions(draft, target, true);
             recorded_stream_failures(draft, target);
+            recorded_stream_failures(draft, target, true);
         }
         std::cout << "recorded budgets=1..373,1024 "
                   << (adaptive ? "CPU" : "depths=0..3") << " line+stream continuation=ok\n";
@@ -1456,6 +1471,7 @@ int main(int argc, char** argv) try {
     recorded_interruptions({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
     recorded_interruptions({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
     recorded_stream_failures({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2});
+    recorded_stream_failures({1074, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
     recorded_boundaries({1073, 1001, 35, 1002, 2}, {34, 1073, 1000, 35, 1002, 2}, false);
     // At depth two the last trial accepts both 35 and EOS, then replays 35.
     recorded_boundaries({1073, 1001, 35, 2}, {34, 1073, 1000, 35, 2}, true);
