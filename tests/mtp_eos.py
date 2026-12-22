@@ -421,6 +421,25 @@ def self_test():
         else:
             raise AssertionError(('stale EOS history accepted', name))
         faults += 1
+        if name == 'correction':
+            # Change only the last canonical input. All visual prefix
+            # words still match, so a stale reset first differs in the
+            # accepted span. Include every interrupted rewrite of row 389.
+            tail = clean.copy()
+            tail[389, 1] = 1.
+            switched = pair.copy()
+            switched[:, np.asarray(history) == 389, 1] = 1.
+            check_trace(tail, switched.ravel(), *args[2:])
+            for request in (0, 1):
+                stale = switched.copy()
+                stale[request] = pair[request]
+                try:
+                    check_trace(tail, stale.ravel(), *args[2:])
+                except AssertionError as error:
+                    assert error.args[0][:5] == ('EOS mismatch', request, 'accepted', 389, 1)
+                else:
+                    raise AssertionError(('stale correction accepted', request))
+                faults += 1
 
     # The two live layouts have identical physical lengths and the same final
     # answer. Substituting either request must fail before the reset check.
