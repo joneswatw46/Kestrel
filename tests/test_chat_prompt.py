@@ -18,7 +18,7 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    if name == 'json':
+    if name in ('json', 'nonstream'):
         return 'eof-reset'
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
@@ -30,6 +30,8 @@ def codec(http):
     expected = b'{}'.ljust(1 << 20) if os.environ['TOKEN'] == 'max-body' else b'{}'
     if os.environ['TOKEN'].startswith('stream:'):
         expected = b'{"stream":true}'
+    elif os.environ['TOKEN'].startswith('nonstream:'):
+        expected = b'{"stream":false}'
     if not http and sys.stdin.buffer.readline() != expected + b'\n':
         raise ValueError('missing request')
     if http and os.environ['TOKEN'] in ('rejected', 'rejected-exit'):
@@ -204,7 +206,7 @@ def codec(http):
             if os.environ['TOKEN'].startswith('sse-done-exit:'):
                 print('codec failed after SSE terminator', file=sys.stderr)
                 raise SystemExit(7)
-        elif os.environ['TOKEN'].startswith('json:'):
+        elif os.environ['TOKEN'].startswith(('json:', 'nonstream:')):
             os.write(1, b'response\n' + os.environ['TOKEN'].partition(':')[2].encode())
         elif case.startswith(('second:', 'stream:')):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
@@ -599,6 +601,19 @@ def replay():
         if result.returncode or data or result.stdout != reply.encode():
             raise AssertionError((count, result, data))
     print('PASS after done and cancel withhold malformed JSON (12), preserve exact bytes (2)')
+    # An explicit non-streaming request requires a JSON object, even if
+    # the codec emitted an otherwise complete SSE response.
+    for count in (1, 3):
+        for reply in ('[]', 'null', '"text"', 'broken', 'data: {}\n\ndata: [DONE]\n\n'):
+            result, data = launch(False, f'{count} 0\n', 'nonstream:' + reply, body=b'{"stream":false}')
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((count, reply, result, data))
+        reply = ' \n{"content":"data: [DONE]"}\r\n'
+        result, data = launch(False, f'{count} 0\n', 'nonstream:' + reply, body=b'{"stream":false}')
+        if result.returncode or data or result.stdout != reply.encode():
+            raise AssertionError((count, result, data))
+    print('PASS explicit non-streaming mode rejects non-objects (10), preserves JSON bytes (2)')
     # A partial control line fails before worker validation. Once the
     # marker is complete, the worker exit must be checked before the body.
     for case, marker, error in [
