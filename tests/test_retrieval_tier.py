@@ -9,6 +9,52 @@ from retrieval_tier import check_tier
 
 
 class TestRetrievalTier(unittest.TestCase):
+    def test_same_tier_weight_bytes(self):
+        count = 8190
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            base_log = fixtures.Eviction.capture(8191, 512, 42731520, 112486564, 268402688)
+            cases = []
+            err_paths = []
+            for slot in range(3):
+                for variant in range(2):
+                    raw, answer = retrieval_prompt(count, slot, variant)
+                    stem = f"{slot}_{variant}"
+                    prompt_path = root / f"{stem}.prompt"
+                    out_path = root / f"{stem}.out"
+                    err_path = root / f"{stem}.err"
+                    prompt_path.write_bytes(raw)
+                    out_path.write_bytes(f"{answer} 1\n".encode())
+                    err_path.write_bytes(
+                        base_log.replace(b"token=0 ", f"token={answer} ".encode())
+                    )
+                    cases.append((slot, variant, 0, prompt_path, out_path, err_path))
+                    err_paths.append(err_path)
+
+            self.assertIsNone(check_tier(count, cases))
+
+            last_err_path = err_paths[-1]
+            original_last_log = last_err_path.read_bytes()
+            last_err_path.write_bytes(
+                original_last_log.replace(
+                    b"bytes=63283852200 ", b"bytes=63283852202 "
+                )
+            )
+            with self.assertRaisesRegex(
+                ValueError, r"record \(2, 1\): resident layout mismatch"
+            ):
+                check_tier(count, cases)
+            last_err_path.write_bytes(original_last_log)
+
+            for i, err_path in enumerate(err_paths):
+                err_path.write_bytes(
+                    err_path.read_bytes().replace(
+                        b"free_after=268435456 ",
+                        f"free_after={268435456+i} ".encode(),
+                    )
+                )
+            self.assertIsNone(check_tier(count, reversed(cases)))
+
     def test_frozen_manifest(self):
         import hashlib
         from retrieval_fixture import retrieval_manifest
