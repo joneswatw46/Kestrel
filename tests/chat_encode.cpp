@@ -147,13 +147,15 @@ void tool_boundary() {
 
     // At the last step the worker owes done. One token earlier the
     // launcher must cancel. In either case restart the tool IDs on retry.
-    auto exercise = [&](bool stream, int limit, bool bad_reset) {
+    auto exercise = [&](bool stream, int limit, bool bad_reset, bool bad_utf8) {
         const auto body = [&](bool sse, int steps) {
             return R"({"model":"Nano","messages":[{"role":"user","content":"x"}],"tools":[)" +
                    request.tools.front() + R"(],"stream":)" + (sse ? "true" : "false") +
                    R"(,"max_tokens":)" + std::to_string(steps) + "}";
         };
-        std::string inputs = "9\n1000\n32\n1001\n9\n";
+        // An invalid continuation fails inside ChatDelivery, before a
+        // subsequent marker can ask the codec to validate the object.
+        std::string inputs = bad_utf8 ? "9\n1000\n32\n1005\n1001\n" : "9\n1000\n32\n1001\n9\n";
         inputs += (limit == 5) != bad_reset ? "done\n" : "cancelled\n";
         std::istringstream replies(inputs + "9\n1000\n32\n1004\n2\ndone\n");
         std::ostringstream commands;
@@ -172,7 +174,7 @@ void tool_boundary() {
         ChatResponse first("id", "Nano", 1, stream);
         auto prefix = first.start();
         prefix += first.tool("000000001", "read");
-        prefix += first.arguments(0, "{");
+        if (!bad_utf8) prefix += first.arguments(0, "{");
         const std::string actions = " 1\nnext\nnext\nnext\nnext\n";
         const auto launch = std::to_string(limit) + actions + (limit == 5 ? "" : "cancel\n");
         if (bad_reset) {
@@ -180,8 +182,9 @@ void tool_boundary() {
                 run(body(stream, limit));
                 check(false);
             } catch (const std::runtime_error& error) {
-                check(std::string_view(error.what()) ==
-                      "expected a tool argument object; cancellation unconfirmed");
+                check(std::string_view(error.what()) == (bad_utf8
+                      ? "invalid UTF-8; cancellation unconfirmed"
+                      : "expected a tool argument object; cancellation unconfirmed"));
                 reject<std::invalid_argument>([&] { std::rethrow_if_nested(error); });
             }
             // A valid reply queued after a stale ack cannot revive the slot.
@@ -203,7 +206,8 @@ void tool_boundary() {
     };
     for (bool stream : {false, true})
         for (int limit : {5, 6})
-            for (bool bad_reset : {false, true}) exercise(stream, limit, bad_reset);
+            for (bool bad_reset : {false, true})
+                for (bool bad_utf8 : {false, true}) exercise(stream, limit, bad_reset, bad_utf8);
 }
 
 void live_launcher() {
