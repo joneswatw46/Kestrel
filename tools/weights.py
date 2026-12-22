@@ -274,32 +274,56 @@ def budget(args, files, source, inspector):
 
 def preload(binary, root, cache, mode):
     output = subprocess.check_output([binary, root, cache, mode, REV], text=True)
-    ready, check = output.splitlines()
+    ready, check = output.removesuffix("\n").split("\n")
     fields = {}
-    for token in ready.split():
+    for token in ready.split(" "):
         key, value = token.split("=")
         require(key not in fields, "duplicate field")
         fields[key] = value
     require(check == f"exact_values={EXACT} verified_bytes={TOTAL}" and
             fields.get("mode") == mode and fields.get("sent") == str(TOTAL),
             "incomplete SM120 verification")
-    # Match the producer's ASCII decimal format, including scientific notation.
-    timing = fields.get("ready_ms", "")
-    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", timing),
+    # bench/full.cpp emits a complete first line even when no cache is used.
+    times = ("index_ms", "init_ms", "io_ms", "cache_ms", "publish_ms",
+             "layout_ms", "h2d_ms", "ready_ms")
+    counters = ("hit", "pages", "payload", "cache_read", "written", "sent",
+                "rss_kib", "free_before", "free_after", "capacity", "storage_read")
+    for key in times:
+        raw = fields.get(key, "")
+        require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", raw)
+                and math.isfinite(float(raw)), f"invalid timing: {key}")
+    ready_ms = float(fields["ready_ms"])
+    require(ready_ms > 0 and all(float(fields[key]) <= ready_ms for key in times),
             "invalid ready time")
-    ready_ms = float(timing)
-    require(math.isfinite(ready_ms) and ready_ms > 0, "invalid ready time")
     # bench/full.cpp measures both snapshots while holding the same device.
     # Other allocations can change, so do not infer usage from the difference.
-    memory = {}
-    for key in ("free_before", "free_after", "capacity"):
+    values = {}
+    for key in counters:
         raw = fields.get(key, "")
+        label = "device memory" if key in ("free_before", "free_after", "capacity") else "counter"
         require(re.fullmatch(r"[0-9]{1,20}", raw) and int(raw) < 1 << 64,
-                f"invalid device memory: {key}")
-        memory[key] = int(raw)
-    require(TOTAL + (64 << 20) < memory["free_before"] <= memory["capacity"]
-            and memory["free_after"] + TOTAL <= memory["capacity"],
+                f"invalid {label}: {key}")
+        values[key] = int(raw)
+    require(set(fields) == {"mode", *times, *counters}, "unexpected preload field")
+    require(TOTAL + (64 << 20) < values["free_before"] <= values["capacity"]
+            and values["free_after"] + TOTAL <= values["capacity"],
             "inconsistent device memory")
+    # Mode C can recover from a partially populated scale cache.
+    pages = values["pages"]
+    page_bytes = 256 * 98304
+    total_pages = 116 if mode == "C" else 0
+    require(values["hit"] <= int(mode != "A") and pages <= total_pages
+            and values["payload"] == TOTAL - pages * page_bytes,
+            "inconsistent preload payload")
+    if mode == "A":
+        require(values["cache_read"] == values["written"] == 0, "unexpected cache traffic")
+    else:
+        # Each blob includes a 128-byte header. The index has variable length,
+        # and reads can also include corrupt blobs that were later rebuilt.
+        hit = values["hit"]
+        require(values["cache_read"] >= hit * 128 + pages * (page_bytes + 128)
+                and values["written"] >= (1 - hit) * 128 + (total_pages - pages) * (page_bytes + 128),
+                "inconsistent cache traffic")
     return dict(ready=fields, exact_values=EXACT, verified_bytes=TOTAL)
 
 

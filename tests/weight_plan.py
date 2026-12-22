@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import fixture
 import official
-from budget_fixture import (duplicate_fields, inconsistent_budgets, invalid_gpu_rows,
+from budget_fixture import (duplicate_fields, impossible_trials, inconsistent_budgets, invalid_gpu_rows,
                             invalid_memory_fields, invalid_memory_readings, invalid_preloads)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -269,8 +269,13 @@ class WeightPlan(unittest.TestCase):
         with patch.object(w, "REV", "different"), self.assertRaisesRegex(ValueError, "stale"):
             self.invoke("verify")
 
+    def ready_fields(self):
+        return ("hit=0 pages=0 index_ms=0.5 init_ms=1 io_ms=2 cache_ms=0 publish_ms=0 "
+                f"layout_ms=0 h2d_ms=1 payload={self.total} cache_read=0 written=0 "
+                "rss_kib=1024 storage_read=0")
+
     def test_gpu_result(self):
-        ready = (f"mode=A ready_ms=7 sent={self.total} "
+        ready = (f"mode=A ready_ms=7 sent={self.total} {self.ready_fields()} "
                  "free_before=900000000 free_after=100000000 capacity=1000000000")
         check = f"exact_values={w.EXACT} verified_bytes={self.total}"
         with patch.object(w, "hardware", return_value=GPU):
@@ -287,20 +292,29 @@ class WeightPlan(unittest.TestCase):
             with patch.object(w, "hardware", return_value=dict(GPU, driver="new")), self.assertRaises(ValueError):
                 self.invoke("verify", "--reuse")
             for output in (ready, ready+"\n"+check+"0", ready.replace("7 ", "nan ")+"\n"+check,
-                           ready.replace("A", "B")+"\n"+check, ready+"\nexact_values=1 verified_bytes=1"):
+                           ready.replace("A", "B")+"\n"+check, ready+"\nexact_values=1 verified_bytes=1",
+                           ready+"\v"+check, ready.replace(" ", "\xa0", 1)+"\n"+check,
+                           ready+" verified_bytes=0\n"+check, ready+" exact_values=0\n"+check,
+                           ready.replace("hit=0", "hit=2")+"\n"+check,
+                           ready.replace("pages=0", "pages=117")+"\n"+check,
+                           ready.replace(f"payload={self.total}", "payload=0")+"\n"+check,
+                           ready.replace("cache_read=0", "cache_read=-1")+"\n"+check,
+                           ready.replace("index_ms=0.5", "index_ms=nan")+"\n"+check,
+                           ready.replace("h2d_ms=1", "h2d_ms=inf")+"\n"+check,
+                           ready.replace("io_ms=2 ", "")+"\n"+check):
                 with patch.object(subprocess, "check_output", return_value=output), self.assertRaises(ValueError):
                     self.invoke("verify")
                 with self.assertRaisesRegex(ValueError, "matching"):
                     self.invoke("verify", "--reuse")
 
     def test_preload_numbers(self):
-        memory = "free_before=900000000 free_after=100000000 capacity=1000000000"
+        memory = self.ready_fields() + " free_before=900000000 free_after=100000000 capacity=1000000000"
         for transcript in invalid_preloads(self.total, w.EXACT):
             transcript = transcript.replace("\n", f" {memory}\n", 1)
             with self.subTest(transcript=transcript), patch.object(
                     subprocess, "check_output", return_value=transcript), self.assertRaises(ValueError):
                 w.preload(self.binary, self.root, self.cache, "A")
-        for timing in ("7.25", "1.5e-05", "2E+06"):
+        for timing in ("7.25", "2.5e+01", "2E+06", "2.5e-00"):
             raw = (f"mode=A ready_ms={timing} sent={self.total} {memory}\n"
                    f"exact_values={w.EXACT} verified_bytes={self.total}\n")
             with patch.object(subprocess, "check_output", return_value=raw):
@@ -309,7 +323,8 @@ class WeightPlan(unittest.TestCase):
 
     def test_preload_memory(self):
         def read(fields):
-            raw = (f"mode=A ready_ms=7 sent={self.total} {fields}\n"
+            first = f"mode=A ready_ms=7 sent={self.total} {self.ready_fields()}"
+            raw = (f"{first}{' ' + fields if fields else ''}\n"
                    f"exact_values={w.EXACT} verified_bytes={self.total}\n")
             with patch.object(subprocess, "check_output", return_value=raw):
                 return w.preload(self.binary, self.root, self.cache, "A")
@@ -347,6 +362,35 @@ class WeightPlan(unittest.TestCase):
 
 
 class HistoricalRecipe(unittest.TestCase):
+    def test_partial_cache(self):
+        def replay(read, written, ready="10"):
+            raw = (f"mode=C hit=1 pages=1 index_ms=1 init_ms=2 io_ms=3 cache_ms=1 publish_ms=0 "
+                   f"layout_ms=0 h2d_ms=1 ready_ms={ready} payload={w.TOTAL-25165824} "
+                   f"cache_read={read} written={written} sent={w.TOTAL} rss_kib=1000 "
+                   "free_before=75991547904 free_after=12705792000 capacity=76368052224 storage_read=0\n"
+                   f"exact_values={w.EXACT} verified_bytes={w.TOTAL}\n")
+            with patch.object(subprocess, "check_output", return_value=raw):
+                w.preload("binary", "root", "cache", "C")
+        read = 128 + 25165952
+        written = 115 * 25165952
+        replay(read + 5856451, written)
+        for args in ((read-1, written), (read, written-1), (read, written, "1.5")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                replay(*args)
+
+    def test_capacity_at_each_stage(self):
+        with (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").open(newline="") as source:
+            header, *rows = csv.reader(source)
+        for i, trial in enumerate(impossible_trials(header, rows)):
+            row = dict(zip(header, trial[i // 3]))
+            check = f"exact_values={row['exact_values']} verified_bytes={row['verified_bytes']}"
+            ready = " ".join(f"{k}={row[k]}" for k in header[4:-2])
+            with self.subTest(mode=row["mode"], stage=row["stage"], fault=i % 3), patch.object(
+                    subprocess, "check_output", return_value=ready+"\n"+check), \
+                    self.assertRaisesRegex(ValueError, "device memory"):
+                w.preload("binary", "root", "cache", row["mode"])
+        self.assertEqual(i+1, 27)
+
     def test_replay(self):
         raw = (w.MANIFEST.parents[1] / "docs/results/t37-sm120.csv").read_bytes()
         self.assertEqual(w.digest(raw), "f7d70b56dd25ca1a6aea34ab492968743802d85d91acbe96761b24042f7fb5c4")
