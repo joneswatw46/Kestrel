@@ -12,6 +12,8 @@ def codec(http):
         raise ValueError('missing request')
     sys.stdout.buffer.write(os.environ['PROMPT'].encode())
     sys.stdout.buffer.flush()
+    if not os.environ['PROMPT'].endswith('\n'):
+        return
     if sys.stdin.buffer.read() == b'42\ndone\n':
         if http:
             os.write(int(sys.argv[3]), b'ok')
@@ -63,6 +65,15 @@ def replay():
         for prompt in ('1 -1\n', '1 262144\n', '1 0 262144 2\n'):
             check_prompt(http, prompt, False)
     print('PASS Nano prompt IDs CLI/HTTP accepted=2 rejected=6')
+    longest = '1' + ' 262143' * 2047
+    invalid = ('0 1\n', '2048 0\n', '1\n', '1 0', '1  2\n', '1 0\r\n',
+               '1\t2\n', '1 2 \n', '01 0\n', '1 01\n', '-1 0\n', '9' * 5000 + ' 1\n',
+               longest + ' 0\n')
+    for http in (False, True):
+        check_prompt(http, longest + '\n', True)
+        for prompt in invalid:
+            check_prompt(http, prompt, False)
+    print(f'PASS short resident protocol CLI/HTTP accepted=2 rejected={2*len(invalid)}')
 
 
 if __name__ == '__main__':

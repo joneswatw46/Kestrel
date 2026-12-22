@@ -6,26 +6,37 @@ import subprocess
 import sys
 
 
+# ResidentChatStep emits one decimal count, then at most 2047 Nano IDs.
+SHORT_CONTEXT = 2048
+MAX_PROMPT_BYTES = len(b'1\n') + (SHORT_CONTEXT - 1) * len(b' 262143')
+
+
 def nano_id(field):
-    return 1 <= len(field) <= 6 and field.isdigit() and int(field) < 262144
+    return (1 <= len(field) <= 6 and field.isdigit() and
+            (field == b'0' or not field.startswith(b'0')) and int(field) < 262144)
+
+
+def prompt_fields(line, error):
+    # Match generate_prompt's exact single-space, LF-terminated protocol.
+    count, *ids = line.removesuffix(b'\n').split(b' ')
+    if (not line.endswith(b'\n') or not ids or not 1 <= len(count) <= 4
+            or not count.isdigit() or count.startswith(b'0')
+            or int(count) + len(ids) > SHORT_CONTEXT or not all(map(nano_id, ids))):
+        raise ValueError(error)
+    return count, ids
 
 
 def serve_http(codec, prefix, checkpoint, fd):
     """Serve one connected socket. The caller owns the socket and deadlines."""
     with subprocess.Popen([codec, '--resident-http', checkpoint, str(fd)], pass_fds=(fd,),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as api:
-        prompt = api.stdout.readline()
+        prompt = api.stdout.readline(MAX_PROMPT_BYTES + 1)
         if not prompt:
             # Rejected HTTP requests finish without launching a worker.
             if api.wait():
                 raise RuntimeError('resident HTTP admission failed')
             return
-        fields = prompt.split()
-        if (not prompt.endswith(b'\n') or len(fields) < 2 or
-                not fields[0].isdigit() or not all(map(nano_id, fields[1:])) or
-                not 0 < int(fields[0]) <= 2048 - len(fields) + 1):
-            raise ValueError('invalid resident HTTP prompt')
-        count, *ids = fields
+        count, ids = prompt_fields(prompt, 'invalid resident HTTP prompt')
         args = [prefix, '--resident-step', count, checkpoint, *ids]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
             ack = b'done\n'
@@ -70,12 +81,8 @@ def generate(codec, prefix, checkpoint, body):
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as api:
         api.stdin.write(body + b'\n')
         api.stdin.flush()
-        line = api.stdout.readline()
-        fields = line.split()
-        if (not line.endswith(b'\n') or len(fields) < 2 or
-                not fields[0].isdigit() or not all(map(nano_id, fields[1:]))):
-            raise ValueError('missing resident prompt')
-        count, *ids = fields
+        line = api.stdout.readline(MAX_PROMPT_BYTES + 1)
+        count, ids = prompt_fields(line, 'missing resident prompt')
         # The model writes IDs and reset acknowledgments directly to the
         # codec. Drop the duplicate write end so a failed model produces EOF.
         args = [prefix, '--resident-step', count, checkpoint, *ids]
