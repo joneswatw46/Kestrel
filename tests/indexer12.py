@@ -1772,6 +1772,33 @@ def test_last_tile_failure():
     print('PASS synthetic projection_regrowth rows=513 retry=2049 formats=2')
 
 
+def test_group_projection():
+    # One independent dot per output. A fixed peak pins the group
+    # scale while the two endpoints exercise both halfway directions.
+    x = np.zeros((3, 96, 32))
+    w = np.zeros((512, 96, 32), dtype=np.float32)
+    scales = np.ones((512, 96), dtype=np.float32)
+    expected = np.zeros((3, 4, 128), dtype=np.float32)
+    for g in range(96):
+        scale = 2.**(g % 24 - 12)
+        x[0, g, [0, 15, 31]] = [1.0625 * scale, 448 * scale, -1.1875 * scale]
+        x[1, g] = -2 * x[0, g]
+    for output in range(512):
+        head, col = divmod(output, 128)
+        g = (col + 23 * head) % 96
+        s = 2.**(output % 11 - 5)
+        scales[output, g] = s
+        multiplier = head + 1 + col % 2
+        w[output, g, [0, 31]] = [1.1875 * s, multiplier * s]
+        # The first product rounds to 1 * 1.25 and the last to
+        # -1.25 * multiplier. The second row reverses those signs.
+        value = 1.25 * (1 - multiplier) * s * 2.**(g % 24 - 12)
+        expected[:, head, col] = [value, -2 * value, 0]
+    actual = queries(x.reshape(3, -1), w.reshape(512, -1), scales)
+    np.testing.assert_array_equal(actual, expected)
+    print('PASS synthetic query grouped_projection heads=4 groups=96 values=1536')
+
+
 def test_projection_range():
     x = np.zeros((2, 3072))
     w = np.zeros((512, 3072), dtype=np.float32)
@@ -2127,6 +2154,7 @@ if __name__ == '__main__':
         parser.error('--device-key-scales requires --device-order')
     self_test()
     if args.self_test:
+        test_group_projection()
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
             test_device_queries(Path(tmp))
