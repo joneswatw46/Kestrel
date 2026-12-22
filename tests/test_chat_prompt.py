@@ -108,7 +108,7 @@ def codec(http):
         if case != 'paired':
             split_command(b'cancel\n')
         ack = b'cancelled\n'
-    elif case == 'eos':
+    elif case in ('eos', 'double-response', 'response-content'):
         if token != b'2\n':
             raise ValueError('missing EOS')
         print('cancel', flush=True)
@@ -137,6 +137,11 @@ def codec(http):
         elif case == 'partial:response':
             os.write(1, b'response')
             print('partial response after reset', file=sys.stderr)
+        elif case == 'double-response':
+            os.write(1, b'response\nresponse\ninvalid')
+            print('two markers after reset', file=sys.stderr)
+        elif case == 'response-content':
+            os.write(1, b'response\n{"content":"response"}')
         else:
             sys.stdout.buffer.write(b'response\nok')
 
@@ -195,7 +200,7 @@ def worker():
                 print('worker EOF after next', file=sys.stderr)
             return
         token = 'eos'
-    if token == 'eos':
+    if token in ('eos', 'double-response', 'response-content'):
         print(2, flush=True)
         if sys.stdin.buffer.readline() != b'cancel\n':
             raise ValueError('missing early cancel')
@@ -327,6 +332,14 @@ def replay():
                 not result.stderr.rstrip().endswith(b'ValueError: incomplete resident exchange')):
             raise AssertionError((case, result, data))
     print('PASS CLI clean exit cannot validate early response or actions after cancel or final ID (6)')
+    result, data = launch(False, '2 0\n', 'response-content')
+    if result.returncode or data or result.stdout != b'{"content":"response"}':
+        raise AssertionError((result, data))
+    result, data = launch(False, '2 0\n', 'double-response')
+    if (result.returncode != 1 or result.stdout or data or b'two markers after reset' not in result.stderr or
+            not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+        raise AssertionError((result, data))
+    print('PASS CLI duplicate response marker after cancellation rejected, JSON content preserved')
     for http in (False, True):
         result, data = launch(http, '2 0\n', 'bad-action-exit')
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'

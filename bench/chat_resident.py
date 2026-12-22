@@ -109,7 +109,8 @@ def generate(codec, prefix, checkpoint, body):
             if remaining:
                 raise ValueError('incomplete resident exchange')
         response = api.stdout.read()
-        if api.wait() or not response:
+        # A second protocol marker cannot begin a JSON or SSE body.
+        if api.wait() or not response or response.startswith(b'response\n'):
             raise RuntimeError('resident response failed')
         return response
 
