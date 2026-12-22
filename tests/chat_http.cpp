@@ -481,6 +481,43 @@ void resident(bool stream) {
               replies.peek() == std::char_traits<char>::eof());
     }
 
+    // First-token EOS produces no content, but still needs the correct
+    // reset before publishing stop or allowing a subsequent connection.
+    for (bool spare : {false, true}) {
+        const std::string ack = spare ? "cancelled\n" : "done\n";
+        const std::string command = spare ? "cancel\n" : "";
+        for (bool confirmed : {false, true}) {
+            const auto wrong = spare ? "done\n" : "cancelled\n";
+            std::istringstream replies("2\n" + (confirmed ? ack : wrong) + "93\n" + ack);
+            std::ostringstream commands;
+            ResidentChatStep engine(replies, commands, 1 + spare);
+            Pair first, retry;
+            bool failed = false;
+            try { serve(engine, first, 1); }
+            catch (const std::runtime_error& e) {
+                failed = std::string_view(e.what()) == "cancellation unconfirmed";
+                if (!failed) throw;
+            }
+            check(failed != confirmed && engine.slot.ready() == confirmed && !engine.slot.active());
+            response(first, expected({}, false, confirmed));
+            check(commands.str() == command);
+            if (confirmed) {
+                serve(engine, retry, 1);
+                response(retry, expected({93}, true, true));
+                check(commands.str() == command + command && engine.slot.ready());
+                check(replies.peek() == std::char_traits<char>::eof());
+            } else {
+                const auto before = encoded;
+                bool refused = false;
+                try { serve(engine, retry, 1); }
+                catch (const std::logic_error&) { refused = true; }
+                check(refused && encoded == before && retry.read_until().empty());
+                std::string pending;
+                check(commands.str() == command && std::getline(replies, pending) && pending == "93");
+            }
+        }
+    }
+
     // The same worker receives a semantic stop, a client length stop and
     // a full worker-length request. Each starts only after the previous ack.
     std::istringstream ids("11\n2\ncancelled\n21\n22\ncancelled\n31\n32\n33\ndone\n");
