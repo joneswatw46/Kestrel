@@ -216,6 +216,21 @@ class Eviction(unittest.TestCase):
             self.assertRaises(ValueError, check_capture, 2049, 0, b'0 ' + suffix, log)
         self.assertEqual(check_capture(2049, 0, b'0 1\n', log), (0, 1))
 
+    def test_ready_failure_before_stale_or_missing_first_echo(self):
+        greedy = self.capture()
+        reset = self.capture(4097, scores=33587208, capacity=2049)
+        for old, new, reason in (
+                (b'free_after=268435456', b'free_after=268435455', 'free_after below reserve'),
+                (b'free_after=268435456', b'free_after=18446744073709551615', 'byte count overflow'),
+                (b'load_ms=5.2e+04', b'load_ms=0', 'invalid resident timing')):
+            for echo in (b'', b'resident_first token=7 elapsed_ms=52000\n'):
+                with self.subTest(new=new, echo=echo):
+                    bad = greedy.replace(old, new).partition(b'resident_first')[0] + echo
+                    self.assertRaisesRegex(ValueError, reason, check_capture, 2049, 0, b'0 1\n', bad)
+                    bad = reset.replace(old, new).partition(b'resident_first')[0] + echo
+                    self.assertRaisesRegex(ValueError, reason, check_reset, 2049, 0,
+                                           b'0\ncancelled\n0\n1\ndone\n', bad, (0, 1))
+
     def test_retrieval_first_answer_before_damaged_second_id(self):
         prompt, _ = retrieval_prompt(8190, 0, 0)
         digest = hashlib.sha256(prompt).hexdigest()
