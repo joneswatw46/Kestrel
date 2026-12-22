@@ -242,11 +242,20 @@ def switch_input_test():
         faults += 1
     signed_zero = a[:23].copy()
     signed_zero[14, -1] = 0x80000000
+    # A producer can renumber swapped payloads correctly. Check the
+    # token, shared prefix and image boundary independently of position.
+    swapped_tokens, crossed_prefix, late_image = (b.copy() for _ in range(3))
+    swapped_tokens[[14, 22], 1:] = b[[22, 14], 1:]
+    crossed_prefix[[13, 14], 2:] = b[[14, 13], 2:]
+    late_image[[14, 22], 2:] = b[[22, 14], 2:]
     for left, right, expected in (
         (first[:-1], second, 'draft input length'),
         (first, second + b'x', 'draft input length'),
         (first, a[:23].tobytes(), 'stale input image row'),
         (first, signed_zero.tobytes(), 'stale input image row'),
+        (first, swapped_tokens.tobytes(), ('EOS mismatch', 1, 'input token', 14, 0, '0x7a', '0x72')),
+        (first, crossed_prefix.tobytes(), ('EOS mismatch', 1, 'input hidden', 13, 3071, '0x3f800000', '0x0')),
+        (first, late_image.tobytes(), 'stale input image row'),
     ):
         try:
             check_switch_inputs(left, right)
