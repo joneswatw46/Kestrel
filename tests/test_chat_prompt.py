@@ -382,6 +382,33 @@ def check_prompt(http, prompt, accepted, token='42'):
             raise AssertionError((http, result, data))
 
 
+def check_choice_framing():
+    for streaming in (False, True):
+        prompt = '2 0\n' if streaming else '1 0\n'
+        token_prefix = 'stream:' if streaming else 'nonstream:'
+        body = b'{"stream":true}' if streaming else b'{"stream":false}'
+        good = 'delta' if streaming else 'message'
+        bad = 'delta' if not streaming else 'message'
+        invalid = [
+            {bad: {'content': 'ok'}},
+            {good: {'role': 'assistant'}, bad: {'content': 'ok'}},
+            {good: False},
+            {good: []},
+            {good: None},
+        ]
+        for index, extra in enumerate(invalid):
+            payload = {'choices': [{'finish_reason': 'stop', **extra}]}
+            reply = ('data: ' + json.dumps(payload) + '\n\ndata: [DONE]\n\n') if streaming else json.dumps(payload)
+            result, data = launch(False, prompt, token_prefix + reply, body=body)
+            if result.returncode != 1 or result.stdout != b'' or data or not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed'):
+                raise AssertionError(f'{token_prefix} invalid case {index}: code={result.returncode}, stdout={result.stdout!r}, data={data!r}, stderr={result.stderr!r}')
+        payload = {'choices': [{'finish_reason': 'stop', good: {'content': 'ok'}}]}
+        reply = ('data: ' + json.dumps(payload) + '\n\ndata: [DONE]\n\n') if streaming else json.dumps(payload)
+        result, data = launch(False, prompt, token_prefix + reply, body=body)
+        if result.returncode != 0 or data or result.stdout != reply.encode():
+            raise AssertionError(f'{token_prefix} valid retry: code={result.returncode}, stdout={result.stdout!r}, expected={reply.encode()!r}, data={data!r}, stderr={result.stderr!r}')
+
+
 def replay():
     from io import BytesIO
     from resident_frames import invalid_image_frames
@@ -1044,6 +1071,7 @@ def replay():
         if result.returncode or data or result.stdout != valid.encode():
             raise AssertionError((valid, result, data))
     print('PASS reject lone surrogates in tool IDs (4), preserve NUL and surrogate pair (2)')
+    check_choice_framing()
     # A leading keepalive or metadata field must not disable SSE validation
     # when the request omitted stream.
     for prefix in (': keepalive\n\n', 'event: message\n', 'id: 1\n', 'retry: 30\n',
