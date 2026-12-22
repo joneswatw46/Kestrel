@@ -3,6 +3,7 @@
 #include "kv_storage.cuh"
 #include "sm120.hpp"
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -11,12 +12,14 @@
 namespace {
 using namespace kestrel;
 using device::check;
+using device::KvReduction;
 
 // Keep complete CPU mirrors of the touched pages and adjacent guards.
 // The pool has a real final page, but no full-length host cache is needed.
+template<KvReduction Reduction>
 struct Fixture {
     std::map<std::size_t, std::vector<std::uint8_t>> expected;
-    device::Buffer k{256 * sizeof(float)}, v{256 * sizeof(float)},
+    device::Buffer k{256 * sizeof(double)}, v{256 * sizeof(double)},
                    dsa{128 * sizeof(float)}, accepted{sizeof(int)};
     device::KvStorage pool{kMaxTokens, {0, 0, 0, 256u << 20}};
 
@@ -49,7 +52,7 @@ struct Fixture {
 
     void reject_layout(std::size_t size, std::size_t number, std::size_t token) {
         try {
-            device::store_kv_row(pool.page(number).first(size), number, 0, token, kMaxTokens,
+            device::store_kv_row<Reduction>(pool.page(number).first(size), number, 0, token, kMaxTokens,
                                  reinterpret_cast<float*>(k.ptr), reinterpret_cast<float*>(v.ptr),
                                  reinterpret_cast<float*>(dsa.ptr), reinterpret_cast<int*>(accepted.ptr));
         } catch (const std::invalid_argument&) {
@@ -58,6 +61,7 @@ struct Fixture {
         throw std::runtime_error("accepted invalid GPU page layout");
     }
 
+    template<bool Short = false>
     void write(std::size_t layer, std::size_t token, const KvRow& row, bool valid = true) {
         const auto number = token / kPageTokens;
         bool cpu = true;
@@ -67,15 +71,26 @@ struct Fixture {
             cpu = false;
         }
         if (cpu != valid) throw std::runtime_error("unexpected CPU verdict");
-        auto upload = [](device::Buffer& dst, const auto& src) {
-            check(cudaMemcpy(dst.ptr, src.data(), src.size() * sizeof(float), cudaMemcpyHostToDevice));
-            return reinterpret_cast<const float*>(dst.ptr);
-        };
         int status = -1;
         check(cudaMemcpy(accepted.ptr, &status, sizeof(status), cudaMemcpyHostToDevice));
-        device::store_kv_row(pool.page(number), number, layer, token, kMaxTokens,
-                             upload(k, row.k), upload(v, row.v), upload(dsa, row.dsa),
-                             reinterpret_cast<int*>(accepted.ptr));
+        if constexpr (Short) {
+            auto widen = [](device::Buffer& dst, const auto& src) {
+                std::array<double, 256> values;
+                std::copy(src.begin(), src.end(), values.begin());
+                check(cudaMemcpy(dst.ptr, values.data(), sizeof(values), cudaMemcpyHostToDevice));
+                return reinterpret_cast<const double*>(dst.ptr);
+            };
+            device::store_short_kv<Reduction>(pool.page(number), number, layer, token, 2048,
+                widen(k, row.k), widen(v, row.v), reinterpret_cast<int*>(accepted.ptr));
+        } else {
+            auto upload = [](device::Buffer& dst, const auto& src) {
+                check(cudaMemcpy(dst.ptr, src.data(), src.size() * sizeof(float), cudaMemcpyHostToDevice));
+                return reinterpret_cast<const float*>(dst.ptr);
+            };
+            device::store_kv_row<Reduction>(pool.page(number), number, layer, token, kMaxTokens,
+                upload(k, row.k), upload(v, row.v), upload(dsa, row.dsa),
+                reinterpret_cast<int*>(accepted.ptr));
+        }
         check(cudaMemcpy(&status, accepted.ptr, sizeof(status), cudaMemcpyDeviceToHost));
         if (status != int(valid)) throw std::runtime_error("unexpected GPU verdict");
         std::vector<std::uint8_t> actual(kPageBytes);
@@ -90,13 +105,12 @@ struct Fixture {
         }
     }
 };
-} // namespace
 
-int main() try {
-    cudaDeviceProp prop{};
-    check(cudaGetDeviceProperties(&prop, 0));
-    device::require_sm120(prop.major, prop.minor);
-    Fixture fixture;
+// Each variant starts from the same guards and must match the same CPU
+// page bytes, including untouched bytes after a rejected write.
+template<KvReduction Reduction>
+void exercise() {
+    Fixture<Reduction> fixture;
     fixture.reject_layout(kPageBytes - 1, 0, 0);
     fixture.reject_layout(kPageBytes, 0, 16);
     fixture.reject_layout(kPageBytes, 1, 15);
@@ -120,6 +134,25 @@ int main() try {
     row.k[128] = -448.f;
     fixture.write(7, 15, row);
     fixture.write(0, 16, row);
+    // Preserve the nonzero DSA payload and its scale across dense writes.
+    // Move the unique maximum through every warp and both lane boundaries.
+    using limits = std::numeric_limits<float>;
+    auto dense = row;
+    for (unsigned group = 0; group < 8; ++group) {
+        dense.k.fill(1.f);
+        dense.v.fill(-1.f);
+        dense.k[group * 32] = 448.f;
+        dense.v[group * 32 + 31] = -896.f;
+        fixture.template write<true>(0, 16, dense);
+    }
+    dense.k.front() = 112.f;
+    dense.v.back() = limits::infinity();
+    fixture.template write<true>(0, 16, dense, false);
+    dense.v.back() = 448.f;
+    dense.k[31] = limits::quiet_NaN();
+    fixture.template write<true>(0, 16, dense, false);
+    dense.k[31] = -224.f;
+    fixture.template write<true>(0, 16, dense);
     for (unsigned i = 0; i < 128; ++i) {
         row.k[128] = float(i) + .5f;
         fixture.write(i / 16, kMaxTokens - 16 + i % 16, row);
@@ -129,7 +162,6 @@ int main() try {
     row.k.fill(1.f);
     row.v.fill(-1.f);
     row.dsa.fill(0.f);
-    using limits = std::numeric_limits<float>;
     for (float value : {limits::quiet_NaN(), -limits::infinity(), limits::denorm_min(),
                         465.f * limits::denorm_min()}) {
         row.dsa.back() = value;
@@ -138,6 +170,21 @@ int main() try {
     row.dsa.back() = 464.f * limits::denorm_min();
     fixture.write(7, kMaxTokens - 1, row);
     fixture.verify_table();
+    cudaFuncAttributes full{}, dense_attr{};
+    check(cudaFuncGetAttributes(&full, device::kv_detail::encode_row<3, float, Reduction>));
+    check(cudaFuncGetAttributes(&dense_attr, device::kv_detail::encode_row<2, double, Reduction>));
+    std::cout << "reduction=" << (Reduction == KvReduction::warp ? "warp" : "shared_tree")
+              << " full_static_shared_bytes=" << full.sharedSizeBytes
+              << " dense_static_shared_bytes=" << dense_attr.sharedSizeBytes << '\n';
+}
+} // namespace
+
+int main() try {
+    cudaDeviceProp prop{};
+    check(cudaGetDeviceProperties(&prop, 0));
+    device::require_sm120(prop.major, prop.minor);
+    exercise<KvReduction::shared_tree>();
+    exercise<KvReduction::warp>();
     std::cout << "PASS SM120 FP8 KV/DSA page bytes, rejection and retry\n";
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
