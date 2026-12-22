@@ -861,7 +861,13 @@ void replay_split_delta() {
     using namespace kestrel;
     constexpr auto len = kDsaTopK + 2;
     KvSlot slot(len);
-    const auto key = slot.reset({1, 0, 1, 1});
+    const auto old = slot.reset({1, 0, 1, 1});
+    if (!slot.append(old, 0, kDsaTopK, 71, [](auto, auto, Placement) { return true; }))
+        throw std::runtime_error("old selection prefix rejected");
+    slot.submit_read(old, [](const auto&) {}, [] { return true; }, kLayers - 1);
+    if (!slot.drain_read(old, kLayers - 1))
+        throw std::runtime_error("old selection did not drain");
+    const auto key = slot.reset(old.identity);
     std::vector<float> scores(len, 0.f);
     if (!slot.append(key, 0, kDsaTopK - 1, 70, [](auto, auto, Placement) { return true; }))
         throw std::runtime_error("split Delta prefix rejected");
@@ -910,21 +916,40 @@ void replay_split_delta() {
         // Between retries an asynchronous read of the last layer pins
         // the current selection, even after its first completion poll.
         if (count < len) {
-            bool done = false;
+            struct PollFailure {};
+            unsigned polls = 0;
             slot.submit_read(key, [&](const KvSlot::Reader& active) {
                 if (active.select(scores, count - 1) != expected)
                     throw std::runtime_error("in-flight selection included a dirty score");
-            }, [&] { return done; }, kLayers - 1);
+            }, [&] {
+                if (++polls == 2) throw PollFailure{};
+                return polls == 3;
+            }, kLayers - 1);
             if (slot.drain_read(key, kLayers - 1))
                 throw std::runtime_error("pending split selection drained early");
+            auto check_pinned = [&] {
+                try {
+                    slot.append(key, count, 1, 99, [](auto, auto, Placement) -> bool {
+                        throw std::runtime_error("retry overwrote pinned scores");
+                    });
+                    throw std::runtime_error("retry entered a pinned slot");
+                } catch (const std::logic_error&) {}
+            };
+            check_pinned();
             try {
-                slot.append(key, count, 1, 99, [](auto, auto, Placement) -> bool {
-                    throw std::runtime_error("retry overwrote pinned scores");
-                });
-                throw std::runtime_error("retry entered a pinned slot");
-            } catch (const std::logic_error&) {}
-            done = true;
-            if (!slot.drain_read(key, kLayers - 1))
+                (void)slot.drain_read(key, kLayers - 1);
+                throw std::runtime_error("split selection lost its completion error");
+            } catch (const PollFailure&) {}
+            // A delayed duplicate from the previous generation has the
+            // same layer and identity. It must not consume the ready poll.
+            try {
+                (void)slot.drain_read(old, kLayers - 1);
+                throw std::runtime_error("stale completion drained the new selection");
+            } catch (const std::invalid_argument&) {}
+            if (polls != 2 || slot.read(key).select(scores, count - 1) != expected)
+                throw std::runtime_error("stale completion changed selected scores");
+            check_pinned();
+            if (!slot.drain_read(key, kLayers - 1) || polls != 3)
                 throw std::runtime_error("ready split selection did not drain");
         }
         const auto view = slot.read(key);
