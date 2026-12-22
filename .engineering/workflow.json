@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T01:42:25+00:00",
-    "checked_revision": 1426,
+    "checked_at": "2026-12-22T01:59:06+00:00",
+    "checked_revision": 1436,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2360,6 +2360,26 @@
       "summary": "分開驗深度與中止時漏判 126/126，依序核對後漏判 0/126，正例 14/14。Release 與 ASan／UBSan 各 16/16，預設 14/14。EVD-114 保留，AC-025 待 T-48 同版實機完整前綴、取消回退及配對。",
       "title": "取消換答時依實際請求順序核對深度紀錄",
       "updated_revision": 1425
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1428,
+      "id": "EVD-175",
+      "method": "c7f9c1e，主機子程序 --switch-budget、--interrupted-pairs、--recursive-cpu。T37-0945-4jis4iu3，85e16127→83220d56、f94fdc85→d4096f44。Release 及 ASan／UBSan 各 16/16，雙版長答 0222937b、c216efb2，收據 2a2025e9。",
+      "status": "unknown",
+      "summary": "372 個合成 ID、上限 374、七種尾段雙向，正常 14/14，CR、CRLF 與缺 LF 反例漏 168/252→0/252。另查兩筆重試和兩筆串流，漏 4/12→0/12。僅主機重播。",
+      "title": "取消換答原始管線行尾與重試、串流紀錄",
+      "updated_revision": 1431
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1432,
+      "id": "EVD-176",
+      "method": "70e81c4，--interrupted-pairs 關閉中止，主機重播錄製及即時替身各四組、縮短兩組。T37-0945-4jis4iu3，27e9d29a→b3ba8111、2add27f2、c4d56a25。",
+      "status": "unknown",
+      "summary": "原文字計數條件漏 104/110，逐答核對後漏 0/110，正常 10/10。另隔離原 interrupted 函式配合子程序及每列四字合成資料，8/8 正例，末答 CR、CRLF、缺 LF 漏 24→0。Release 及 ASan／UBSan 各 16/16，預設 14/14。EVD-114 保留，AC-025 待 T-48 同版完整前綴、新序列、重置與端到端配對。",
+      "title": "正常重置雙答的分項核對與原中止函式回歸",
+      "updated_revision": 1435
     }
   ],
   "findings": [],
@@ -16550,6 +16570,106 @@
       "operation": "activity.update",
       "revision": 1426,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T01:46:58+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1427,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T01:56:08+00:00",
+      "changed_ids": [
+        "EVD-175"
+      ],
+      "operation": "evidence.add",
+      "revision": 1428,
+      "summary": "新增 EVD-175 取消換答原始管線行尾與重試、串流紀錄"
+    },
+    {
+      "at": "2026-12-22T01:56:22+00:00",
+      "changed_ids": [
+        "EVD-175",
+        "LINK-504",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1429,
+      "summary": "新增 produced_by：TASK-017 → EVD-175"
+    },
+    {
+      "at": "2026-12-22T01:56:23+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-175",
+        "LINK-505"
+      ],
+      "operation": "link.add",
+      "revision": 1430,
+      "summary": "新增 validates：AC-025 → EVD-175"
+    },
+    {
+      "at": "2026-12-22T01:56:23+00:00",
+      "changed_ids": [
+        "EVD-175"
+      ],
+      "operation": "evidence.status",
+      "revision": 1431,
+      "summary": "EVD-175：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T01:57:02+00:00",
+      "changed_ids": [
+        "EVD-176"
+      ],
+      "operation": "evidence.add",
+      "revision": 1432,
+      "summary": "新增 EVD-176 正常重置雙答的分項核對與原中止函式回歸"
+    },
+    {
+      "at": "2026-12-22T01:57:03+00:00",
+      "changed_ids": [
+        "EVD-176",
+        "LINK-506",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1433,
+      "summary": "新增 produced_by：TASK-017 → EVD-176"
+    },
+    {
+      "at": "2026-12-22T01:57:03+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-176",
+        "LINK-507"
+      ],
+      "operation": "link.add",
+      "revision": 1434,
+      "summary": "新增 validates：AC-025 → EVD-176"
+    },
+    {
+      "at": "2026-12-22T01:57:03+00:00",
+      "changed_ids": [
+        "EVD-176"
+      ],
+      "operation": "evidence.status",
+      "revision": 1435,
+      "summary": "EVD-176：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T01:59:06+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1436,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -21079,6 +21199,42 @@
       "to": "EVD-174",
       "type": "validates",
       "updated_revision": 1424
+    },
+    {
+      "created_revision": 1429,
+      "from": "TASK-017",
+      "id": "LINK-504",
+      "label": "",
+      "to": "EVD-175",
+      "type": "produced_by",
+      "updated_revision": 1429
+    },
+    {
+      "created_revision": 1430,
+      "from": "AC-025",
+      "id": "LINK-505",
+      "label": "",
+      "to": "EVD-175",
+      "type": "validates",
+      "updated_revision": 1430
+    },
+    {
+      "created_revision": 1433,
+      "from": "TASK-017",
+      "id": "LINK-506",
+      "label": "",
+      "to": "EVD-176",
+      "type": "produced_by",
+      "updated_revision": 1433
+    },
+    {
+      "created_revision": 1434,
+      "from": "AC-025",
+      "id": "LINK-507",
+      "label": "",
+      "to": "EVD-176",
+      "type": "validates",
+      "updated_revision": 1434
     }
   ],
   "phase": "implementation_validation",
@@ -21318,7 +21474,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1426,
+  "revision": 1436,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -21330,9 +21486,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017，EVD-172–174，bffa91f、5095353、c1d911d，雙錯各 4025，785 次錯稿，跨請求錯序漏 126→0。09:45 先核對原串、活動、排程、T-48。空閒接續驗取消換答的真實子程序輸出，檢查文字模式是否隱藏末尾 CR 或缺 LF，保留原輸出、完整前綴及所有新增序列門檻。EVD-114 未解，實機依 #2760 由 T-48，同版驗收前不合併。依 ~/Default-Workspace/task-closeout/README.md 記基線附前後收據，T37-0930-ndlh0wzh。",
-        "updated_at": "2026-12-22T01:42:25+00:00",
-        "updated_revision": 1426
+        "summary": "T-37 TASK-017，EVD-175、176，c7f9c1e、70e81c4，管線漏 168→0、雙答漏 104→0，長答雙版 830107b7。10:00 先核實排程、原串、工作樹、活動與 T-48。空閒時接續真實即時草稿測試的同條件計時核對，驗 tests/draft_policy.py 單答遺失或重複欄位是否扭曲關閉、固定與自適應配對。完整前綴及新增序列不降門檻，EVD-114 保留，#2760 實機 T-48 統排，未驗不合併。續辦依 ~/Default-Workspace/task-closeout/README.md 記基線附前後收據，T37-0945-4jis4iu3。",
+        "updated_at": "2026-12-22T01:59:06+00:00",
+        "updated_revision": 1436
       },
       {
         "actor": "T-47",
@@ -21875,6 +22031,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T01:42:25+00:00",
+  "updated_at": "2026-12-22T01:59:06+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
