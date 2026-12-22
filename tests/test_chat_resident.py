@@ -66,7 +66,8 @@ def worker():
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'followup-disconnect': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18}.get(case)
-    incomplete = {'first-path-eos': 8, 'second-path-eos': 17}.get(case)
+    incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
+                  'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
             'calls', 'calls-reset', 'followup', 'split-name', 'wrong-name', 'bad-json'):
         followup = case in ('followup', 'followup-disconnect')
@@ -88,6 +89,9 @@ def worker():
             tokens = [9, 1097, 32]
         elif case == 'bad-json':
             tokens = [9, 3010, 32, 1097, 2]
+        elif incomplete and case.endswith('-name-eos'):
+            # Stop after [TOOL_CALLS] and three of the four name bytes.
+            tokens = tokens[:incomplete] + [1000 + b for b in b'rea'] + [2]
         elif incomplete:
             # End the call after the path value but before its closing quote.
             tokens = tokens[:incomplete] + [2]
@@ -442,16 +446,19 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS isolated wrong reset withholds JSON and SSE completion after both read arguments (4)')
     # The worker confirms an early stop. A truncated JSON argument must
     # still fail, even if a previous call in the same response is valid.
-    for case, count in [('first-path-eos', 7), ('second-path-eos', 14)]:
+    for case, count in [('first-path-eos', 7), ('second-path-eos', 14),
+                        ('first-name-eos', 1), ('second-name-eos', 8)]:
+        error = (b'unexpected Tekken chat token' if case.endswith('-name-eos')
+                 else b'expected a tool argument object')
         for stream in (False, True):
             body = json.dumps(dict(json.loads(tool_body), stream=stream)).encode()
             result, data = exchange(case, 20, stream, body)
             visible = b'\n\n'.join(frames[:count]) + b'\n\n' if stream else b''
             if (result.returncode != 1 or data != visible or ('fixture ' + case).encode() not in result.stderr or
-                    b'expected a tool argument object' not in result.stderr or
+                    error not in result.stderr or
                     not result.stderr.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
                 raise AssertionError((case, stream, data, result.stderr))
-    print('PASS isolated early EOS inside either read path rejects JSON and withholds SSE completion (4)')
+    print('PASS isolated early EOS inside either read name or path rejects JSON and withholds SSE completion (8)')
     # The first text delta is also the last one before EOS. Disconnect
     # before EOS, require its early-stop cancellation, then replay the
     # reverse-order results over a new connection without any tool deltas.
