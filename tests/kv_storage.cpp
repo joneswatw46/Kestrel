@@ -83,6 +83,33 @@ using Storage = device::kv_detail::Storage<Host>;
 static_assert(!std::is_copy_constructible_v<Storage> && !std::is_move_constructible_v<Storage>);
 constexpr kestrel::DeviceBudget pending{100, 20, 30, 256u << 20};
 
+void committed_table_boundary() {
+    using namespace kestrel;
+    constexpr std::size_t capacity = 2049;
+    State state{pending.required() + totalPageBytes(capacity) + pageTableBytes(capacity)};
+    auto pool = std::make_shared<Storage>(capacity, pending, Host{state});
+    KvSlot slot(capacity);
+    for (std::size_t first : {2048, 1024, 16}) {
+        const auto key = slot.reset({1, 2, 3, 4}, pool);
+        auto write = [](auto, auto, auto) { return true; };
+        check(slot.append(key, 0, first, 1, write));
+        auto inspect = [&](std::size_t n, std::uint64_t delta) {
+            device::submit_kv_read(slot, key, pool, [&](device::CommittedKv v) {
+                check(v.length == n && v.delta == delta);
+                check(v.table.data() == pool->table().data() && v.pages.data() == pool->pages().data());
+                check(v.table.size() == (n + 15) / 16 && v.table.back() == (n - 1) / 16);
+                check(v.pages.size() == v.table.size() * kPageBytes);
+            }, [] { return true; }, kLayers - 1);
+            check(slot.drain_read(key, kLayers - 1));
+        };
+        check(!slot.append(key, first, 1, 2, [](auto layer, auto, auto) { return layer != kLayers - 1; }));
+        inspect(first, 1);
+        check(slot.append(key, first, 1, 3, write));
+        inspect(first + 1, 3);
+    }
+    check(state.attempts == 1 && state.uploaded == 129 * sizeof(std::uint32_t));
+}
+
 void resident_pool() {
     using namespace kestrel;
     constexpr KvIdentity model{1, 2, 3, 4};
@@ -403,6 +430,7 @@ void exercise(std::size_t capacity, Fault fault, std::uint64_t scratch = 0) {
 } // namespace
 
 int main() {
+    committed_table_boundary();
     resident_pool();
     sibling_pools();
     layer_completion();
