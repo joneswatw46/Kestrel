@@ -13,7 +13,7 @@ import re
 
 from eviction_report import check_audit_tail, greedy_pair, validate_prompt
 from resident import check_resident_header
-from resident_fp8 import LAYOUT, WORKSPACE, checked_index_report
+from resident_fp8 import LAYOUT, WORKSPACE
 
 
 def check_prompt(rows, path, expected):
@@ -69,10 +69,21 @@ def check_reset(rows, status, stdout, stderr, ids):
     # Sum both triangular score counts per layer, never one continuous history.
     total = 2 * rows - 1
     scores = 8 * rows * rows
-    counters = checked_index_report(tail, total)
-    if counters != (f'resident_selected rows {total} calls {8 * total}\n'
-                    f'resident_index_ranked rows {total} scores {scores}\n').encode():
-        raise ValueError(f'reset counter mismatch rows={total} calls={8 * total} scores={scores}')
+    for record in (f'resident_selected rows {total} calls {8 * total}',
+                   f'resident_index_ranked rows {total} scores {scores}',
+                   f'resident_index_verified rows {total}'):
+        line, lf, tail = tail.partition(b'\n')
+        if not lf or line != record.encode():
+            raise ValueError(f'reset expected={record} got={line[:96]!r}')
+    if not tail.startswith(b'resident_index_keys rows ') or not tail.endswith(b'\n'):
+        raise ValueError('malformed reset resident_index_keys')
+    keys = tail[len(b'resident_index_keys rows '):-1].split(b' ', 8)
+    for slot in range(8):
+        if slot >= len(keys) or keys[slot] != str(total).encode():
+            got = repr(keys[slot][:24]) if slot < len(keys) else 'missing'
+            raise ValueError(f'reset resident_index_keys slot={slot} expected={total} got={got}')
+    if len(keys) != 8:
+        raise ValueError('extra reset resident_index_keys')
 
 
 if __name__ == '__main__':
