@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T20:38:55+00:00",
-    "checked_revision": 2700,
+    "checked_at": "2026-12-22T20:59:12+00:00",
+    "checked_revision": 2716,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4530,6 +4530,46 @@
       "summary": "待同版 SM120 預載、容量、分派與冷暖對照。純文字及混載六路各 256K 實填持續解碼另驗。",
       "title": "部分填頁多槽的實體列上限與重試",
       "updated_revision": 2699
+    },
+    {
+      "artifact": "tests/resident_fp8.py",
+      "created_revision": 2701,
+      "id": "EVD-368",
+      "method": "7535b7e。前綴先判，缺漏及超長仍拒絕。582、4074、624 組邊界與 5 個別名反例。前兩件作者外 8112 項，索引檔案描述符採模擬。 7535b7e 離線雙版各 49/49。 收據 T47-0450-tzgnjswv。",
+      "status": "unknown",
+      "summary": "待同版 SM120 短文、首淘汰、四級長文取回及取消重置。",
+      "title": "完整短文列、索引及投影重置首差",
+      "updated_revision": 2704
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2705,
+      "id": "EVD-369",
+      "method": "6969953、326e12c。8 個標頭與 9 個缺終止漏判已修，864 組矩陣及 CLI 58/58 通過。Release 本機詞表模擬 CLI/HTTP 50/50。 7535b7e 離線雙版各 49/49。 收據 T47-0450-tzgnjswv。",
+      "status": "unknown",
+      "summary": "待同版圖文生成、HTTP 串流工具回填與斷線重試。",
+      "title": "工具回覆標頭與推斷串流終止",
+      "updated_revision": 2708
+    },
+    {
+      "artifact": "tools/weight_benchmark.py",
+      "created_revision": 2709,
+      "id": "EVD-370",
+      "method": "3ecfad7。9/9 矛盾報表原會放行，現核對階段下界並保留索引重疊與六位捨入。24/24，合成 12150 正及 12150 反。 7535b7e 離線雙版各 49/49。 收據 T47-0450-tzgnjswv。",
+      "status": "unknown",
+      "summary": "待同版 SM120 預載、容量、分派與冷暖對照。純文字及混載六路各 256K 實填持續解碼另驗。",
+      "title": "冷暖 ready 工時與各序列階段對帳",
+      "updated_revision": 2712
+    },
+    {
+      "artifact": "tests/kv_capacity.cpp",
+      "created_revision": 2713,
+      "id": "EVD-371",
+      "method": "6817113。local/qwen38 首答分樹 49/49，重複檢查退原模型精簡，重驗 49/49。三種 I/O 失敗與一次保留後續命令。 收據 T47-0450-tzgnjswv。",
+      "status": "unknown",
+      "summary": "待同版 SM120 短文、首淘汰、四級長文取回及取消重置。",
+      "title": "常駐提示輸入區別 I/O 錯誤、正常 EOF 與重播邊界",
+      "updated_revision": 2716
     }
   ],
   "findings": [],
@@ -31444,6 +31484,166 @@
       "operation": "activity.update",
       "revision": 2700,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T20:58:59+00:00",
+      "changed_ids": [
+        "EVD-368"
+      ],
+      "operation": "evidence.add",
+      "revision": 2701,
+      "summary": "新增 EVD-368 完整短文列、索引及投影重置首差"
+    },
+    {
+      "at": "2026-12-22T20:59:00+00:00",
+      "changed_ids": [
+        "EVD-368",
+        "LINK-1007",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2702,
+      "summary": "新增 produced_by：TASK-027 → EVD-368"
+    },
+    {
+      "at": "2026-12-22T20:59:00+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-368",
+        "LINK-1008"
+      ],
+      "operation": "link.add",
+      "revision": 2703,
+      "summary": "新增 validates：AC-035 → EVD-368"
+    },
+    {
+      "at": "2026-12-22T20:59:01+00:00",
+      "changed_ids": [
+        "EVD-368"
+      ],
+      "operation": "evidence.status",
+      "revision": 2704,
+      "summary": "EVD-368：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T20:59:02+00:00",
+      "changed_ids": [
+        "EVD-369"
+      ],
+      "operation": "evidence.add",
+      "revision": 2705,
+      "summary": "新增 EVD-369 工具回覆標頭與推斷串流終止"
+    },
+    {
+      "at": "2026-12-22T20:59:03+00:00",
+      "changed_ids": [
+        "EVD-369",
+        "LINK-1009",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2706,
+      "summary": "新增 produced_by：TASK-028 → EVD-369"
+    },
+    {
+      "at": "2026-12-22T20:59:04+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-369",
+        "LINK-1010"
+      ],
+      "operation": "link.add",
+      "revision": 2707,
+      "summary": "新增 validates：AC-036 → EVD-369"
+    },
+    {
+      "at": "2026-12-22T20:59:04+00:00",
+      "changed_ids": [
+        "EVD-369"
+      ],
+      "operation": "evidence.status",
+      "revision": 2708,
+      "summary": "EVD-369：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T20:59:05+00:00",
+      "changed_ids": [
+        "EVD-370"
+      ],
+      "operation": "evidence.add",
+      "revision": 2709,
+      "summary": "新增 EVD-370 冷暖 ready 工時與各序列階段對帳"
+    },
+    {
+      "at": "2026-12-22T20:59:06+00:00",
+      "changed_ids": [
+        "EVD-370",
+        "LINK-1011",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2710,
+      "summary": "新增 produced_by：TASK-032 → EVD-370"
+    },
+    {
+      "at": "2026-12-22T20:59:07+00:00",
+      "changed_ids": [
+        "AC-041",
+        "EVD-370",
+        "LINK-1012"
+      ],
+      "operation": "link.add",
+      "revision": 2711,
+      "summary": "新增 validates：AC-041 → EVD-370"
+    },
+    {
+      "at": "2026-12-22T20:59:08+00:00",
+      "changed_ids": [
+        "EVD-370"
+      ],
+      "operation": "evidence.status",
+      "revision": 2712,
+      "summary": "EVD-370：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T20:59:08+00:00",
+      "changed_ids": [
+        "EVD-371"
+      ],
+      "operation": "evidence.add",
+      "revision": 2713,
+      "summary": "新增 EVD-371 常駐提示輸入區別 I/O 錯誤、正常 EOF 與重播邊界"
+    },
+    {
+      "at": "2026-12-22T20:59:09+00:00",
+      "changed_ids": [
+        "EVD-371",
+        "LINK-1013",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2714,
+      "summary": "新增 produced_by：TASK-027 → EVD-371"
+    },
+    {
+      "at": "2026-12-22T20:59:10+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-371",
+        "LINK-1014"
+      ],
+      "operation": "link.add",
+      "revision": 2715,
+      "summary": "新增 validates：AC-035 → EVD-371"
+    },
+    {
+      "at": "2026-12-22T20:59:11+00:00",
+      "changed_ids": [
+        "EVD-371"
+      ],
+      "operation": "evidence.status",
+      "revision": 2716,
+      "summary": "EVD-371：not_run → unknown"
     }
   ],
   "links": [
@@ -40500,6 +40700,78 @@
       "to": "EVD-367",
       "type": "validates",
       "updated_revision": 2698
+    },
+    {
+      "created_revision": 2702,
+      "from": "TASK-027",
+      "id": "LINK-1007",
+      "label": "",
+      "to": "EVD-368",
+      "type": "produced_by",
+      "updated_revision": 2702
+    },
+    {
+      "created_revision": 2703,
+      "from": "AC-035",
+      "id": "LINK-1008",
+      "label": "",
+      "to": "EVD-368",
+      "type": "validates",
+      "updated_revision": 2703
+    },
+    {
+      "created_revision": 2706,
+      "from": "TASK-028",
+      "id": "LINK-1009",
+      "label": "",
+      "to": "EVD-369",
+      "type": "produced_by",
+      "updated_revision": 2706
+    },
+    {
+      "created_revision": 2707,
+      "from": "AC-036",
+      "id": "LINK-1010",
+      "label": "",
+      "to": "EVD-369",
+      "type": "validates",
+      "updated_revision": 2707
+    },
+    {
+      "created_revision": 2710,
+      "from": "TASK-032",
+      "id": "LINK-1011",
+      "label": "",
+      "to": "EVD-370",
+      "type": "produced_by",
+      "updated_revision": 2710
+    },
+    {
+      "created_revision": 2711,
+      "from": "AC-041",
+      "id": "LINK-1012",
+      "label": "",
+      "to": "EVD-370",
+      "type": "validates",
+      "updated_revision": 2711
+    },
+    {
+      "created_revision": 2714,
+      "from": "TASK-027",
+      "id": "LINK-1013",
+      "label": "",
+      "to": "EVD-371",
+      "type": "produced_by",
+      "updated_revision": 2714
+    },
+    {
+      "created_revision": 2715,
+      "from": "AC-035",
+      "id": "LINK-1014",
+      "label": "",
+      "to": "EVD-371",
+      "type": "validates",
+      "updated_revision": 2715
     }
   ],
   "phase": "implementation_validation",
@@ -40871,7 +41143,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2700,
+  "revision": 2716,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -41666,6 +41938,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T20:38:55+00:00",
+  "updated_at": "2026-12-22T20:59:11+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
