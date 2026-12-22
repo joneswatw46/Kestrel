@@ -653,11 +653,14 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             raise AssertionError(frame)
     print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
 
+    # Preserve the validated text-only wire across later tool exchanges.
+    followup_sse = data
+
     def retry_followup(body, limit, stream, *, end_request=False):
         result, retry = exchange('followup', limit, stream, body, end_request=end_request)
         result.check_returncode()
         if stream:
-            if retry != data:
+            if retry != followup_sse:
                 raise AssertionError(retry)
         elif json.loads(retry)['choices'] != [
                 dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
@@ -868,7 +871,9 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                              b'followup-pair-double-ack', end_response=True)
         if partial != b'\n\n'.join(expected_wire.split(b'\n\n')[:8]) + b'\n\n':
             raise AssertionError((limit, partial))
+        retry_followup(payload, limit, True, end_request=True)
     print('PASS double reset at second sparse tool ID preserves half-close failure and first call (2)')
+    print('PASS new SSE connection after duplicate reset replays only the follow-up text (2)')
 
 
 def tool_replay(command, root):
