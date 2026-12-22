@@ -3,8 +3,12 @@
 #include "chat_resident.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <iostream>
 #include <sstream>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/socket.h>
+#endif
 
 namespace {
 using namespace kestrel;
@@ -300,6 +304,36 @@ void replay(const std::filesystem::path& root) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(__unix__) || defined(__APPLE__)
+    if (argc > 1 && std::string_view(argv[1]) == "--resident-http") {
+        try {
+            if (argc != 4 || !*argv[2])
+                throw std::invalid_argument("expected --resident-http CHECKPOINT FD");
+            std::string_view number(argv[3]);
+            int fd;
+            const auto end = number.data() + number.size();
+            const auto [p, ec] = std::from_chars(number.data(), end, fd);
+            if (ec != std::errc{} || p != end || fd <= 2)
+                throw std::invalid_argument("invalid HTTP descriptor");
+            int type;
+            socklen_t size = sizeof(type);
+            sockaddr_storage peer{};
+            socklen_t length = sizeof(peer);
+            if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 ||
+                size != sizeof(type) || type != SOCK_STREAM ||
+                ::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &length) != 0)
+                throw std::invalid_argument("expected a connected stream socket");
+            // One inherited connection. Keep stdout exclusively for the launcher.
+            const ChatEndpoint endpoint{"Nano", kDsaTopK, kDsaTopK, 1 << 20};
+            ResidentChatStep worker(std::cin, std::cout);
+            bench::serve_resident_http(fd, endpoint, "id", 1, worker, bench::make_chat_codec(argv[2]));
+            return std::cout ? 0 : 1;
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << '\n';
+            return 1;
+        }
+    }
+#endif
     if (argc == 3 && std::string_view(argv[1]) == "--resident-step") {
         try {
             std::string body;
