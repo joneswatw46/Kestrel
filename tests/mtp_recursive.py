@@ -17,7 +17,7 @@ from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
 from recursive_paths import (IMAGE_RESETS, capture_policy, check_interrupted, check_reset_pair,
-                             check_retry_scores, check_switched)
+                             check_switched)
 from shared_fp8 import activation
 from text_logits import output_weights
 from vision_answer import run, verify
@@ -330,8 +330,9 @@ def interrupted(args, parts, path, ids, start, keep, reference, *, anchor, score
             env['KESTREL_DRAFT_TRACE'] = str(score_path)
         result = capture_policy([*args, *parts, 'reset', *parts], env)
         if scores is not None:
+            from mtp_eos import check_live_retry_scores
             with score_path.open('rb') as src:
-                check_retry_scores(src, [row.tobytes() for row in scores], writes)
+                check_live_retry_scores(src, scores, 3, writes)
     assert result.stdout == (' '.join(map(str, ids)) + '\n') * 2
     # The last ID is returned unconsumed. This branch writes the prefix
     # through the seed, then the accepted proposals and one ordinary ID.

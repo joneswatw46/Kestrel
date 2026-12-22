@@ -163,6 +163,14 @@ def check_finite_scores(scores, name, start=0):
             raise AssertionError(('nonfinite draft output', name, i, int(finite.argmin())))
 
 
+def check_live_retry_scores(src, scores, depth, writes):
+    """A matching byte count alone cannot validate a shortened reference."""
+    if scores.shape != (depth, 262144) or scores.dtype != '<f4' or not 1 <= depth <= 3:
+        raise AssertionError(('retry reference layout', scores.shape, scores.dtype, depth))
+    check_finite_scores(scores, 'retry reference')
+    check_retry_scores(src, [row.tobytes() for row in scores], writes)
+
+
 def check_draft_switch(actual, first, second):
     """Compare A/A/B/B to independent captures, including expert order and bits."""
     if len(first) != 390 or len(second) != 23:
@@ -263,6 +271,25 @@ def score_test():
             raise AssertionError(('missed score', row, token))
         logits[row, token] = 0
     check_finite_scores(logits, 'capture')
+    # The same bytes can describe one full vocabulary, two half rows,
+    # or uint32 words. Validate the independent live oracle first.
+    capture = logits[:1].tobytes() * 6
+    check_live_retry_scores(io.BytesIO(capture), logits[:1], 1, 1)
+    for ref, depth in ((logits[:0], 0), (logits[:1], 2),
+                       (logits[:1].reshape(2, -1), 2), (logits[:1].view('<u4'), 1)):
+        try:
+            check_live_retry_scores(io.BytesIO(capture), ref, depth, 1)
+        except AssertionError as error:
+            assert error.args[0] == ('retry reference layout', ref.shape, ref.dtype, depth)
+        else:
+            raise AssertionError(('bad retry reference accepted', ref.shape, ref.dtype, depth))
+    logits[0, 4096] = np.nan
+    try:
+        check_live_retry_scores(io.BytesIO(logits[:1].tobytes() * 6), logits[:1], 1, 1)
+    except AssertionError as error:
+        assert error.args[0] == ('nonfinite draft output', 'retry reference', 0, 4096)
+    else:
+        raise AssertionError('matching NaN retry accepted')
     # Corrupt a retry after a clean discard. Include damage on either
     # side of a vocabulary tile and a short final float on reset.
     scores = bytes(4 * 262144)
@@ -1320,7 +1347,7 @@ def audit(exe, pixels, root, tmp):
             if scores is not None:
                 # Each discarded, interrupted and final trial proposes afresh.
                 with score.open('rb') as src:
-                    check_retry_scores(src, [row.tobytes() for row in scores], writes)
+                    check_live_retry_scores(src, scores, len(draft), writes)
             actual = np.memmap(path, '<f4', 'r')
             staged = check_trace(trace, actual, start, len(draft), writes, replay, keep).copy()
             del actual
