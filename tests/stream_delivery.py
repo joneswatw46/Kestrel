@@ -9,7 +9,7 @@ import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs)
-from draft_policy import check_sample
+from draft_policy import check_sample, recorded_rows
 from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, capture_policy, check_interrupted,
                              check_reset_pair, check_retry_scores, check_switched, decode_costs)
 
@@ -47,6 +47,19 @@ def single_samples():
             assert all(result[k] == v for k, v in fields.items() if isinstance(v, int))
             if timed:
                 assert result['keeps'] == keeps
+            if not live:
+                # The recorded source uses the first proposal from each seed.
+                candidates = [window[0] for window in WINDOWS]
+                index, cursor = recorded_rows(policy, candidates, result)
+                assert len(index) == 30 and index[-1] == cursor - 1
+                assert cursor == {'off': 30, 'fixed': 36, 'cpu': 31}[policy]
+                for bad in (dict(result, depths=depths[:-1]), dict(result, depths=depths + [0]),
+                            dict(result, accepted=accepted + 1)):
+                    try:
+                        recorded_rows(policy, candidates, bad)
+                    except AssertionError:
+                        continue
+                    raise AssertionError(('missed recorded path fault', bad))
             controls += 1
             bad = [line + line, line[:-1], line[:-1] + '\r\n', line.replace('100', '101'),
                    line.replace('depths=0,', 'depths=0,,'), line[:-1] + ' decode_ns=1\n']

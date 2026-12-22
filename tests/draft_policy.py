@@ -7,7 +7,7 @@ import statistics
 import tempfile
 from time import perf_counter_ns
 
-from recursive_paths import GREEDY, capture_policy, decode_costs, policy_records
+from recursive_paths import GREEDY, LIMIT, PROMPT, capture_policy, decode_costs, policy_records
 
 
 def check_sample(p, policy, elapsed, *, live, timed):
@@ -68,6 +68,29 @@ def check_sample(p, policy, elapsed, *, live, timed):
     return dict(metrics, depths=depths, elapsed_ns=elapsed)
 
 
+def recorded_rows(policy, candidates, result):
+    """Replay the committed prefix even for timed samples without a trace."""
+    index = list(range(PROMPT))
+    cursor, hits = PROMPT, 0
+    for depth in result['depths']:
+        pos = len(index) - PROMPT
+        assert pos < LIMIT, (pos, depth)
+        available = min(3, LIMIT - pos) if pos else 0
+        assert depth <= available and (policy != 'fixed' or depth == available), (pos, depth)
+        keep = 0
+        while keep < depth and candidates[pos - 1 + keep] == GREEDY[pos + keep]:
+            keep += 1
+        hits += keep
+        if keep < depth:
+            # A refused trial replays accepted inputs from the saved boundary.
+            cursor += depth
+        count = min(keep + 1, LIMIT - pos)
+        index.extend(range(cursor, cursor + count))
+        cursor += count
+    assert hits == result['accepted'] and len(index) == PROMPT + LIMIT, result
+    return index, cursor
+
+
 def experiment(exe, root, tmp, live=None, *, round_timing=False):
     import numpy as np
     from PIL import Image
@@ -123,22 +146,8 @@ def experiment(exe, root, tmp, live=None, *, round_timing=False):
                 scores = tmp / (policy + '.prefill')
                 live.check(policy, clean, None, scores, run(policy, draft=scores))
             continue
-        # A refused trial replays its accepted inputs from the saved boundary.
-        index = list(range(19))
-        cursor = 19
-        hits = 0
-        for depth in result['depths']:
-            pos = len(index) - 19
-            keep = 0
-            while keep < depth and candidates[pos - 1 + keep] == GREEDY[pos + keep]:
-                keep += 1
-            hits += keep
-            if keep < depth:
-                cursor += depth
-            count = min(keep + 1, 11 - pos)
-            index.extend(range(cursor, cursor + count))
-            cursor += count
-        assert hits == result['accepted'] and cursor == len(actual) and len(index) == 30
+        index, cursor = recorded_rows(policy, candidates, result)
+        assert cursor == len(actual)
         for pos, row in enumerate(index):
             np.testing.assert_array_equal(actual[row], clean[pos])
         print('PASS committed rows', policy, len(index), 'trial rows', cursor - len(index),
@@ -157,6 +166,8 @@ def experiment(exe, root, tmp, live=None, *, round_timing=False):
                 data = run(policy, timed=timed)
                 if live:
                     live.check(policy, clean, None, None, data)
+                else:
+                    recorded_rows(policy, candidates, data)
                 if not timed:
                     samples[policy].append(data)
                 print('PROFILE' if timed else 'SAMPLE', policy, json.dumps(data), flush=True)
