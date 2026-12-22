@@ -1,4 +1,5 @@
 #include "kv_storage.hpp"
+#include "dsa_rows.hpp"
 #include "kv_page_codec.hpp"
 #include "kv_scratch.hpp"
 
@@ -101,12 +102,25 @@ void committed_table_boundary() {
         }
         auto write = [](auto, auto, auto) { return true; };
         check(slot.append(key, 0, first, 1, write));
+        // The unpublished row has the highest score. Resolve winners
+        // against the uploaded table slice, including the 2049th row
+        // where admitting that winner first evicts an older position.
+        std::vector<float> scores(capacity, 0.f);
+        scores[first] = 1.f;
         auto inspect = [&](std::size_t n, std::uint64_t delta, std::size_t layer) {
+            const auto selected = slot.read(key).select(scores, n - 1);
             device::submit_kv_read(slot, key, pool, [&](device::CommittedKv v) {
                 check(v.length == n && v.delta == delta);
                 check(v.table.data() == pool->table().data() && v.pages.data() == pool->pages().data());
                 check(v.table.size() == (n + 15) / 16 && v.table.back() == (n - 1) / 16);
                 check(v.pages.size() == v.table.size() * kPageBytes);
+                const auto rows = dsa_rows(layer, v.length, selected, v.table, v.pages.size() / kPageBytes);
+                check(rows.size() == std::min(n, kDsaTopK));
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    const auto token = n == first ? i : (i == 0 ? first : i - 1);
+                    check(selected[i] == token && rows[i].page == token / 16);
+                    check(rows[i].offsets[2] == 65536 + (layer * 16 + token % 16) * 128);
+                }
             }, [] { return true; }, layer);
             rejects<std::invalid_argument>([&] { (void)slot.drain_read(key, (layer + 1) % kLayers); });
             check(slot.drain_read(key, layer));
