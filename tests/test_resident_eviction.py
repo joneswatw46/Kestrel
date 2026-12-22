@@ -187,6 +187,25 @@ class Eviction(unittest.TestCase):
                                 549751619592, capacity=262143)
         check_reset(262143, 0, output, long_log, ids)
 
+    def test_retrieval_first_answer_before_damaged_second_id(self):
+        prompt, _ = retrieval_prompt(8190, 0, 0)
+        digest = hashlib.sha256(prompt).hexdigest()
+        log = self.capture(8191, 512, 42731520, 112486564, 268402688)
+        log = log.replace(b'token=0 ', b'token=6309 ')
+
+        def verify(first):
+            check_retrieval(8191, 0, 0, digest, first)
+
+        for suffix in (b'', b'1', b'262144\n', b'01\n', b'1\n\n', b'1 3\n'):
+            self.assertRaisesRegex(ValueError, 'expected=6309 got=2', check_capture,
+                                   8191, 0, b'2 ' + suffix, log, verify_first=verify)
+            self.assertRaises(ValueError, check_capture,
+                              8191, 0, b'6309 ' + suffix, log, verify_first=verify)
+
+        # Without a valid, space-terminated first ID there is no answer to compare.
+        for raw in (b'2', b'2\n', b'02 1\n', b'262144 1\n', b' 1\n'):
+            self.assertRaises(ValueError, check_capture, 8191, 0, raw, log, verify_first=self.fail)
+
     def test_reset_oracle_ids(self):
         log = self.capture(4097, scores=33587208, capacity=2049)
         for bad in (-1, 262144, True, 1.0, '01'):

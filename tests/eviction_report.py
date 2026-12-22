@@ -1,8 +1,8 @@
 """Byte-level fields for the single-sequence resident eviction probe."""
 
 
-def greedy_pair(raw):
-    if type(raw) is not bytes or len(raw) < 4 or raw[-1:] != b"\n" or raw.count(b"\n") != 1:
+def greedy_pair(raw, *, verify_first=None):
+    if type(raw) is not bytes:
         raise ValueError
 
     def parse_id(s):
@@ -17,10 +17,17 @@ def greedy_pair(raw):
             raise ValueError
         return value
 
-    first, sep, second = raw[:-1].partition(b" ")
-    if not sep:
+    # prefix.cu flushes the first ID with a space before predicting the next.
+    # Never infer an answer from a truncated prefix without that delimiter.
+    sep = raw.find(b" ", 0, 7)
+    if sep < 0:
         raise ValueError
-    return parse_id(first), parse_id(second)
+    first = parse_id(raw[:sep])
+    if verify_first is not None:
+        verify_first(first)
+    if not raw.endswith(b"\n") or len(raw) > sep + 8:
+        raise ValueError
+    return first, parse_id(raw[sep + 1:-1])
 
 
 def audit_tail(rows):
