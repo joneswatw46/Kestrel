@@ -217,6 +217,31 @@ int main() {
             check(false);
         } catch (const std::out_of_range&) {}
     }
+    // Retry the cancelled lane with a bad final element in each plane.
+    // An encoder may already have computed the other scales, but the
+    // physical page must retain every byte until the whole row is valid.
+    const std::vector<std::uint8_t> cancelled(tail.begin(), tail.end());
+    for (int plane = 0; plane < 3; ++plane) {
+        bool attempted = false;
+        try {
+            (void)slot.append(key, prompt, 1, capacity,
+                [&](std::size_t layer, std::size_t token, Placement p) {
+                    check(layer == 0 && token == prompt && p.page == 128);
+                    auto row = fixture(layer, token);
+                    auto& last = plane == 0 ? row.k.back() :
+                                 plane == 1 ? row.v.back() : row.dsa.back();
+                    last = std::numeric_limits<float>::quiet_NaN();
+                    attempted = true;
+                    store_row(tail, p.page, layer, token, capacity, row);
+                    return true;
+                });
+            check(false);
+        } catch (const std::invalid_argument&) {}
+        check(attempted && std::equal(tail.begin(), tail.end(), cancelled.begin()));
+        auto prefix = slot.read(key);
+        check(prefix.size() == prompt && prefix.delta() == prompt);
+        check(prefix.select(scores, prompt - 1) == uninterrupted.select(reference, prompt - 1));
+    }
     check(decode(false));
     scores.back() = load_row(tail, 128, 0, prompt, capacity).dsa[prompt % 128];
     check(scores.back() == fixture(0, prompt).dsa[prompt % 128]);
