@@ -7,6 +7,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <functional>
 #include <initializer_list>
 #include <sstream>
@@ -61,6 +62,12 @@ struct Pair {
         }
         check(result.ends_with(suffix));
         return result;
+    }
+
+    void expect_quiet() const {
+        char byte;
+        auto n = ::recv(fd[1], &byte, 1, MSG_DONTWAIT);
+        check(n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
     }
 };
 
@@ -260,6 +267,44 @@ void tool_roundtrip(bool stream) {
     check(exchange(follow(b + a)) == expected(stream, "二一"));
     check(exchange(request(!stream, "", 0, 8, "新")) == expected(!stream, "新"));
     check(encoded == 3 && completed == 3);
+}
+
+// The next reply is unavailable until the client has read this step's
+// complete event. A buffered response cannot pass by flushing at finish.
+void incremental_text() {
+    const ChatEndpoint endpoint{"Nano", 11, 8, 1024};
+    for (bool spare : {false, true}) {
+        std::istringstream ids("11\n");
+        std::ostringstream actions;
+        ResidentChatStep worker(ids, actions, spare ? 3 : 2);
+        Pair pair;
+        pair.send_request(request(true, "", 0, 2));
+        ChatResponse ref("id", "Nano", 1, true);
+        serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
+            [](const auto&) { return std::vector<int>{1}; },
+            [&](const auto&, auto count, ChatDelivery& events) {
+                check(pair.read_until(ref.start()).starts_with("HTTP/1.1 200 OK\r\n"));
+                return worker.generate(count, [&](unsigned id) {
+                    const auto text = std::to_string(id);
+                    events.text(text);
+                    const auto delta = ref.text(text);
+                    check(pair.read_until(delta) == delta);
+                    pair.expect_quiet();
+                    check(worker.slot.active() && !worker.slot.ready());
+                    if (id == 11) {
+                        check(actions.str().empty());
+                        ids.str("12\n");
+                    } else {
+                        check(id == 12 && actions.str() == "next\n");
+                        ids.str(spare ? "cancelled\n" : "done\n");
+                    }
+                    return false;
+                });
+            });
+        check(pair.read_until() == ref.finish(true));
+        check(worker.slot.ready() && ids.peek() == std::char_traits<char>::eof());
+        check(actions.str() == (spare ? "next\ncancel\n" : "next\n"));
+    }
 }
 
 void resident(bool stream) {
@@ -640,6 +685,7 @@ int main(int argc, char** argv) {
     replay(false);
     tool_roundtrip(true);
     tool_roundtrip(false);
+    incremental_text();
     resident(true);
     resident(false);
 }
