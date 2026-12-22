@@ -1110,7 +1110,7 @@ struct ObservedCpu : kestrel::DepthController {
 void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_first = false,
                               bool corrected_tail = false) {
     using namespace std::chrono_literals;
-    enum class Fault { none, advance, trial, sync, write, flush, phase, discard };
+    enum class Fault { none, advance, trial, sync, write, flush, phase, discard, restore };
     struct DiscardFailure {};
     // A per-operation fence precedes commit. The publication fence in
     // Fault::sync follows both commit and the controller observation.
@@ -1157,6 +1157,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
     const Ids other{35, 42, 2}, other_draft{42, 2};
     Counts cases;
     std::vector<Fence> plan;
+    std::size_t restore_failures = 0, dirty_rows = 0, wrong_suffixes = 0;
     auto request = [&](const Ids& proposals, const Ids& answer, std::string_view policy,
                        Fault fault = Fault::none, std::size_t stop = 0,
                        std::chrono::nanoseconds price = 94ns, bool record = false) {
@@ -1174,7 +1175,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         // prefix. An identical answer can hide a stale, discarded last row.
         std::size_t base = 0, staged = 0, expected_writes = 0, restores = 0, reports = 0;
         std::size_t proposed = 0, keep = 0;
-        bool rewind = false, batching = false;
+        bool rewind = false, batching = false, write_failed = false;
         int consumed = 19;
         bool wrong = false;
         Phase phase = Phase::plain;
@@ -1218,6 +1219,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         }, [&] {
             phase = Phase::restore;
             ++restores;
+            if (write_failed && fault == Fault::restore) throw DiscardFailure{};
             cache.resize(snapshot);
             wrong = false;
         }};
@@ -1233,7 +1235,8 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         };
         if (fault == Fault::trial) model.interrupt_after = stop;
         std::size_t fences = 0;
-        const bool fail_discard = fault == Fault::discard;
+        const bool dirty = fault == Fault::restore;
+        const bool fail_discard = fault == Fault::discard || dirty;
         const bool phase_fault = fault == Fault::phase || fail_discard;
         if (phase_fault) model.synchronize = [&] {
             ++fences;
@@ -1246,6 +1249,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             const auto& point = plan.at(stop - 1);
             check(phase == point.phase && sent == point.sent && counts.groups == point.groups &&
                   counts.writes == point.writes && reports == point.writes, "misplaced phase failure");
+            write_failed = phase == Phase::write;
             throw bench::ReplayTarget::Interrupted{};
         };
         ObservedCpu<372> controller;
@@ -1334,9 +1338,12 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                 const auto failed = plan.at(stop - 1).phase;
                 const bool plain = failed == Phase::plain;
                 const bool poisoned = plain || failed == Phase::restore || fail_discard;
+                // A failed restore action never reaches its fence. In this
+                // case the slot still contains the uncommitted physical rows.
+                const auto expected_fences = stop + (failed == Phase::write && !dirty);
                 check(!model.active && bool(model.state_error) == poisoned &&
-                      fences == stop + (failed == Phase::write) &&
-                      cache.size() == sent + plain && consumed == 19 + int(sent),
+                      fences == expected_fences && consumed == 19 + int(sent) &&
+                      (dirty ? cache.size() > sent : cache.size() == sent + plain),
                       "wrong recovery after phase failure");
                 if (fail_discard) {
                     // The caller saw Interrupted. Subsequent uses must see
@@ -1350,9 +1357,16 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                     blocked([&] { model.ordinary(); });
                     blocked([&] { model.stage(proposals); });
                     blocked([&] { model.can_verify_greedy(); });
+                    // Budget one can publish the pending prediction without
+                    // entering ordinary() or stage(). Check the policy entry.
+                    blocked([&] {
+                        bench::replay_policy<StreamClock>(model, controller, {}, policy, 3,
+                            1, 2, consumed, std::nullopt, source,
+                            [] { check(false, "published poisoned prediction"); });
+                    });
                     check(!model.active && model.prediction == answer.at(sent) &&
-                          counts.writes == plan.at(stop - 1).writes && fences == stop + 1 &&
-                          cache.size() == sent, "failed discard moved stream state");
+                          counts.writes == plan.at(stop - 1).writes && fences == expected_fences &&
+                          consumed == 19 + int(sent), "failed discard moved stream state");
                 } else if (poisoned) {
                     try {
                         model.require_ready();
@@ -1393,7 +1407,21 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         if (fault != Fault::none) check(log.str().empty(), "failed request reported completion");
         check(out.failed == (fault == Fault::write || fault == Fault::flush), "wrong output failure");
         check(!out.retried, "reused failed stream");
-        check(std::equal(cache.begin(), cache.end(), answer.begin()), "wrong stream prefix");
+        if (dirty) {
+            const auto writes = counts.writes - base;
+            const bool replay = rewind && writes > staged;
+            const auto pending = writes - (replay ? staged : 0);
+            check(sent && sent + pending <= answer.size() && restores == 1 + std::size_t(replay) &&
+                  snapshot == sent && cache.size() == sent + pending, "wrong uncommitted length");
+            const auto first = writes == staged ? proposals.begin() + (sent - 1) : answer.begin() + sent;
+            check(std::equal(cache.begin(), cache.begin() + sent, answer.begin()) &&
+                  std::equal(cache.begin() + sent, cache.end(), first), "wrong uncommitted suffix");
+            ++restore_failures;
+            dirty_rows += pending;
+            wrong_suffixes += wrong;
+        } else {
+            check(std::equal(cache.begin(), cache.end(), answer.begin()), "wrong stream prefix");
+        }
         check(out.bytes == expected, "wrong published bytes");
         if (fault != Fault::write && fault != Fault::flush)
             check(out.flushed == expected.size(), "unflushed stream prefix");
@@ -1417,6 +1445,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             // Only writes in an open trial require a discard on failure.
             if (plan[i - 1].phase == Phase::write) {
                 interrupt(Fault::discard);
+                interrupt(Fault::restore);
                 ++double_failures;
             }
         }
@@ -1475,7 +1504,14 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
               << " short writes=" << cases.bytes << " flush failures=" << cases.groups
               << " next+retry=" << cases.writes * (corrected_tail ? 2 : 1)
                                  + 2 * cases.groups + cases.bytes << '\n';
-    std::cout << "precommit phase stops=" << phase_stops << " double failures=" << double_failures << '\n';
+    auto report = [&](std::string_view name, std::size_t stops) {
+        std::cout << name << " phase stops=" << stops << " double failures=" << double_failures
+                  << " restore failures=" << restore_failures << " dirty rows=" << dirty_rows
+                  << " wrong suffixes=" << wrong_suffixes << '\n';
+        check(restore_failures == double_failures, "missing restore failures");
+        double_failures = restore_failures = dirty_rows = wrong_suffixes = 0;
+    };
+    report("precommit", phase_stops);
     if (corrected_tail && ids.size() == 372) {
         // With a 50 ns trial the final proposal occurs only in a rejected
         // suffix at offset 369. The last ordinary step follows in cooldown.
@@ -1508,7 +1544,6 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         partial[partial.size() - 3] = ids[ids.size() - 3];
         std::size_t early_stops = 0, normal_stops = 0;
         std::size_t partial_stops = 0, first_stops = 0, partial_phases = 0;
-        double_failures = 0;
         for (std::string_view policy : {"fixed", "cpu"}) {
             for (auto price : {50ns, 94ns}) {
                 Counts expected;
@@ -1568,7 +1603,7 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
             }
         }
         std::cout << "early EOS first_reject=" << reject_first << " controls=4 last-write retries=8\n";
-        std::cout << "partial EOS phase stops=" << partial_phases << " double failures=" << double_failures << '\n';
+        report("partial EOS", partial_phases);
         std::cout << "EOS switch first_reject=" << reject_first << " early stops=" << early_stops
                   << " normal stops=" << normal_stops << " partial stops=" << partial_stops
                   << " first miss stops=" << first_stops << '\n';
