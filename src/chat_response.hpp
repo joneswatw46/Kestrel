@@ -124,20 +124,24 @@ public:
         return bytes;
     }
 
+    void check_arguments(std::size_t index, simdjson::dom::parser& parser) const {
+        active();
+        if (index >= calls_.size()) throw std::invalid_argument("unknown tool index");
+        auto parsed = parser.parse(calls_[index].args);
+        if (parsed.error() || !parsed.value().is_object())
+            throw std::invalid_argument("expected a tool argument object");
+        // Completed calls must survive the same duplicate-key check as
+        // tool history on the following request.
+        chat_input::fields(parsed.value());
+    }
+
     std::string finish(bool length_limit = false) {
         active();
         // Never signal a completed call with truncated or malformed arguments.
         // Schema checks and execution are separate from response framing.
         if (!length_limit && !calls_.empty()) {
             simdjson::dom::parser parser;
-            for (const auto& call : calls_) {
-                auto parsed = parser.parse(call.args);
-                if (parsed.error() || !parsed.value().is_object())
-                    throw std::invalid_argument("expected a tool argument object");
-                // Completed calls must survive the same duplicate-key
-                // check as tool history on the following request.
-                chat_input::fields(parsed.value());
-            }
+            for (std::size_t i = 0; i < calls_.size(); ++i) check_arguments(i, parser);
         }
         const std::string reason = length_limit ? R"("length")" :
                                    calls_.empty() ? R"("stop")" : R"("tool_calls")";

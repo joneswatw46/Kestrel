@@ -78,6 +78,17 @@ public:
             return response_->arguments(index, complete);
         });
     }
+    // Sequential decoders may know that an argument ended before EOS.
+    // Other producers can continue interleaving fragments until finish().
+    void check_arguments(std::size_t index) {
+        ensure_active();
+        if (index >= argument_utf8_.size())
+            throw std::invalid_argument("argument index out of range");
+        argument_utf8_[index].finish();
+        simdjson::dom::parser parser;
+        response_->check_arguments(index, parser);
+    }
+
     void finish(bool length_limit = false) {
         send([&] {
             utf8_.finish();

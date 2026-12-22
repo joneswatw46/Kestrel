@@ -269,6 +269,9 @@ std::function<bool(unsigned)> ChatCodec::decoder(kestrel::ChatDelivery& slot,
             phase = Phase::body;
         } else if (id == 9 && !names.empty() &&
                    (phase == Phase::start || phase == Phase::body || phase == Phase::arguments)) {
+            // A second marker makes the previous arguments final. Do not
+            // publish another tool or let a later length stop mask them.
+            if (phase == Phase::arguments) slot.check_arguments(count - 1);
             name.clear();
             phase = Phase::name;
         } else if (id == 32 && phase == Phase::name) {
