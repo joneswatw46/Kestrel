@@ -901,13 +901,31 @@ def test_scale_boundaries(root):
                                                          reconstructed='0x3f800000'),
             'equal K scale errors must retain the earliest peak')
     # A later invalid input must suppress even a partial mismatch report.
+    def reject(message, reference=scales):
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, message):
+                check_device_scales(path, rows, gain, bias, reference, sources=())
+        require(not log.getvalue(), 'partial scale report after invalid input')
+
+    # In particular a singleton format or tail can silently broadcast.
+    for invalid in (scales.T, scales[:1], scales[:, :1], scales[:, :-1]):
+        reject('invalid reference key scales', invalid)
     for pos, bad in ((0, np.inf), (64, np.nan)):
         rows[pos, 0] = bad
-        with redirect_stdout(io.StringIO()) as log:
-            with np.testing.assert_raises_regex(ValueError, 'nonfinite scale history'):
-                verify()
-        require(not log.getvalue(), 'partial scale report after invalid input')
+        reject('nonfinite scale history')
         rows[pos, 0] = 0
+    # A single outlier on the tail row has normalized magnitude > 1.
+    # All operands are finite, only the final cast to FP32 overflows.
+    rows[64, -1] = 1
+    gain[-1] = np.finfo(np.float32).max
+    with np.errstate(over='ignore'):
+        reject('nonfinite query input')
+    rows[64, 0] = np.nan
+    swapped[64, 97] = np.inf
+    swapped.tofile(path)
+    reject('nonfinite device scale row=64 col=97')
+    rows[64] = 0
+    gain[-1] = 1
     expected.tofile(path)
     with redirect_stdout(io.StringIO()) as log:
         verify()
@@ -938,7 +956,7 @@ def test_scale_boundaries(root):
     expected.tofile(path)
     with redirect_stdout(io.StringIO()):
         verify()
-    print('PASS synthetic scale_boundaries groups=96 key_swaps=2 query_swaps=96 invalid_inputs=2 retry=2')
+    print('PASS synthetic scale_boundaries groups=96 key_swaps=2 query_swaps=96 invalid_inputs=8 retry=2')
 
 
 def test_device_keys(root):
