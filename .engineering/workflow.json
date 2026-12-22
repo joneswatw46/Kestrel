@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:55:19+00:00",
-    "checked_revision": 1781,
+    "checked_at": "2026-12-22T06:17:19+00:00",
+    "checked_revision": 1800,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2911,6 +2911,46 @@
       "summary": "固定詞表分線重播通過，重置未確認時不送結束事件、[DONE] 或完整 JSON。保留 85e7b7b 實機收據。主機測試使用重播 token，HTTP 即時模型串接、圖文及完整工作負載仍待驗。",
       "title": "工具名稱逐位元組重播與 HTTP 工具傳輸隔離",
       "updated_revision": 1781
+    },
+    {
+      "artifact": "tests/kv_attention.cu",
+      "created_revision": 1783,
+      "id": "EVD-221",
+      "method": "70be633 主機 7/7，T48-3382（#3384）14:11:54–14:12:02，SM120 5/5，報告 SHA-256 eb49e33e0b2a9aff8007680e89b781c731c0ccb8c66cc4c69f26321433df02ba。含 kv_slot、kv_storage、kv_budget、dsa_select、sm120-kv-attention。",
+      "status": "unknown",
+      "summary": "舊槽重建首驗退出 134，3484549 加生命週期識別後通過。主機 8/32/128/256K 亂序讀回與重置，非實填。裝置 2049 列的第二頭權重 2^-26、2^-20 時末選 2047、2048，FP64 均選 2048。保留第一組品質落差，待實投影與長文峰值。",
+      "title": "槽位重建、跨頁回復及裝置選列精度",
+      "updated_revision": 1786
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1787,
+      "id": "EVD-222",
+      "method": "5861114 以前三筆 E 線增量，python3 -B tests/mtp_eos.py --self-test。",
+      "status": "unknown",
+      "summary": "5 布局 6053 個反例，826 列 36 個反例，390/23 列輸入 7 個反例，跨詞表首歧及非有限值檢查通過。保留 EVD-114，未重跑真實全前綴、取消重置或配對，MTP 不啟用。",
+      "title": "完整草稿切換與最早分歧",
+      "updated_revision": 1790
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 1791,
+      "id": "EVD-223",
+      "method": "d66c745 固定詞表，kestrel-chat-http-test、kestrel-chat-encode-test 和 tests/test_chat_resident.py，連線與子程序測試。",
+      "status": "unknown",
+      "summary": "76/108 提示 ID、反序工具、逐步 SSE、斷線及短寫回復。合成程序 CLI 24 正 23 反，HTTP 6 正 8 反。實際模型沿 #3388 交接，圖文、端到端負載仍待。",
+      "title": "隔離 HTTP 接入常駐步進及退出確認",
+      "updated_revision": 1794
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1797,
+      "id": "EVD-224",
+      "method": "606e00f，indexer12.py --self-test，pow2 和 page 各通過一組 2049 列截點和五個拒絕，--device-scores 未配對時退出 2。",
+      "status": "unknown",
+      "summary": "保留原 FP64 誤差。裝置次序需符合實際分數，所有可見分數須與轉為 FP32 的參考值一致。實機尚無完整同版第 12 層分數檔。",
+      "title": "區分實際分數、排序與 FP64 截止位置",
+      "updated_revision": 1800
     }
   ],
   "findings": [],
@@ -20618,6 +20658,196 @@
       "operation": "evidence.status",
       "revision": 1781,
       "summary": "EVD-220：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:07:29+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1782,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T06:14:29+00:00",
+      "changed_ids": [
+        "EVD-221"
+      ],
+      "operation": "evidence.add",
+      "revision": 1783,
+      "summary": "新增 EVD-221 槽位重建、跨頁回復及裝置選列精度"
+    },
+    {
+      "at": "2026-12-22T06:14:29+00:00",
+      "changed_ids": [
+        "EVD-221",
+        "LINK-633",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1784,
+      "summary": "新增 produced_by：TASK-027 → EVD-221"
+    },
+    {
+      "at": "2026-12-22T06:14:30+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-221",
+        "LINK-634"
+      ],
+      "operation": "link.add",
+      "revision": 1785,
+      "summary": "新增 validates：AC-035 → EVD-221"
+    },
+    {
+      "at": "2026-12-22T06:14:31+00:00",
+      "changed_ids": [
+        "EVD-221"
+      ],
+      "operation": "evidence.status",
+      "revision": 1786,
+      "summary": "EVD-221：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:14:31+00:00",
+      "changed_ids": [
+        "EVD-222"
+      ],
+      "operation": "evidence.add",
+      "revision": 1787,
+      "summary": "新增 EVD-222 完整草稿切換與最早分歧"
+    },
+    {
+      "at": "2026-12-22T06:14:32+00:00",
+      "changed_ids": [
+        "EVD-222",
+        "LINK-635",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1788,
+      "summary": "新增 produced_by：TASK-017 → EVD-222"
+    },
+    {
+      "at": "2026-12-22T06:14:32+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-222",
+        "LINK-636"
+      ],
+      "operation": "link.add",
+      "revision": 1789,
+      "summary": "新增 validates：AC-025 → EVD-222"
+    },
+    {
+      "at": "2026-12-22T06:14:33+00:00",
+      "changed_ids": [
+        "EVD-222"
+      ],
+      "operation": "evidence.status",
+      "revision": 1790,
+      "summary": "EVD-222：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:14:33+00:00",
+      "changed_ids": [
+        "EVD-223"
+      ],
+      "operation": "evidence.add",
+      "revision": 1791,
+      "summary": "新增 EVD-223 隔離 HTTP 接入常駐步進及退出確認"
+    },
+    {
+      "at": "2026-12-22T06:14:34+00:00",
+      "changed_ids": [
+        "EVD-223",
+        "LINK-637",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1792,
+      "summary": "新增 produced_by：TASK-028 → EVD-223"
+    },
+    {
+      "at": "2026-12-22T06:14:35+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-223",
+        "LINK-638"
+      ],
+      "operation": "link.add",
+      "revision": 1793,
+      "summary": "新增 validates：AC-036 → EVD-223"
+    },
+    {
+      "at": "2026-12-22T06:14:35+00:00",
+      "changed_ids": [
+        "EVD-223"
+      ],
+      "operation": "evidence.status",
+      "revision": 1794,
+      "summary": "EVD-223：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:17:15+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1795,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T06:17:16+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1796,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T06:17:17+00:00",
+      "changed_ids": [
+        "EVD-224"
+      ],
+      "operation": "evidence.add",
+      "revision": 1797,
+      "summary": "新增 EVD-224 區分實際分數、排序與 FP64 截止位置"
+    },
+    {
+      "at": "2026-12-22T06:17:17+00:00",
+      "changed_ids": [
+        "EVD-224",
+        "LINK-639",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1798,
+      "summary": "新增 produced_by：TASK-027 → EVD-224"
+    },
+    {
+      "at": "2026-12-22T06:17:18+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-224",
+        "LINK-640"
+      ],
+      "operation": "link.add",
+      "revision": 1799,
+      "summary": "新增 validates：AC-035 → EVD-224"
+    },
+    {
+      "at": "2026-12-22T06:17:19+00:00",
+      "changed_ids": [
+        "EVD-224"
+      ],
+      "operation": "evidence.status",
+      "revision": 1800,
+      "summary": "EVD-224：not_run → unknown"
     }
   ],
   "links": [
@@ -26308,6 +26538,78 @@
       "to": "EVD-220",
       "type": "validates",
       "updated_revision": 1780
+    },
+    {
+      "created_revision": 1784,
+      "from": "TASK-027",
+      "id": "LINK-633",
+      "label": "",
+      "to": "EVD-221",
+      "type": "produced_by",
+      "updated_revision": 1784
+    },
+    {
+      "created_revision": 1785,
+      "from": "AC-035",
+      "id": "LINK-634",
+      "label": "",
+      "to": "EVD-221",
+      "type": "validates",
+      "updated_revision": 1785
+    },
+    {
+      "created_revision": 1788,
+      "from": "TASK-017",
+      "id": "LINK-635",
+      "label": "",
+      "to": "EVD-222",
+      "type": "produced_by",
+      "updated_revision": 1788
+    },
+    {
+      "created_revision": 1789,
+      "from": "AC-025",
+      "id": "LINK-636",
+      "label": "",
+      "to": "EVD-222",
+      "type": "validates",
+      "updated_revision": 1789
+    },
+    {
+      "created_revision": 1792,
+      "from": "TASK-028",
+      "id": "LINK-637",
+      "label": "",
+      "to": "EVD-223",
+      "type": "produced_by",
+      "updated_revision": 1792
+    },
+    {
+      "created_revision": 1793,
+      "from": "AC-036",
+      "id": "LINK-638",
+      "label": "",
+      "to": "EVD-223",
+      "type": "validates",
+      "updated_revision": 1793
+    },
+    {
+      "created_revision": 1798,
+      "from": "TASK-027",
+      "id": "LINK-639",
+      "label": "",
+      "to": "EVD-224",
+      "type": "produced_by",
+      "updated_revision": 1798
+    },
+    {
+      "created_revision": 1799,
+      "from": "AC-035",
+      "id": "LINK-640",
+      "label": "",
+      "to": "EVD-224",
+      "type": "validates",
+      "updated_revision": 1799
     }
   ],
   "phase": "implementation_validation",
@@ -26612,7 +26914,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1781,
+  "revision": 1800,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -26636,9 +26938,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "T-48 短文收據已核，0233b94 裝置驗證已交接，待確認 DSA 尺度與裝置實測再接生成端。",
-        "updated_at": "2026-12-22T05:47:06+00:00",
-        "updated_revision": 1773
+        "summary": "T48-3382 同版裝置 5/5，首組 FP32 和 FP64 末位不同。已加逐列分數與排序對照，待第 12 層實際投影及長文。",
+        "updated_at": "2026-12-22T06:17:15+00:00",
+        "updated_revision": 1795
       },
       {
         "actor": "T-47",
@@ -26648,9 +26950,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "已驗固定工具對照及 85e7b7b 真實模型調用、反序回填與緩衝 SSE。接續即時 HTTP、圖文與工具覆蓋。",
-        "updated_at": "2026-12-22T05:47:03+00:00",
-        "updated_revision": 1768
+        "summary": "d66c745 隔離 HTTP 已串接步進，固定詞表和模擬模型通過，實際生成 #3388 待管理員批號。續核斷線與工具重置。",
+        "updated_at": "2026-12-22T06:17:16+00:00",
+        "updated_revision": 1796
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -27299,6 +27601,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:55:19+00:00",
+  "updated_at": "2026-12-22T06:17:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
