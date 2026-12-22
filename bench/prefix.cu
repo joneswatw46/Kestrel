@@ -160,7 +160,7 @@ struct Weights {
 };
 
 // The independent reference consumes the captured FP32 reader. Round
-// only the diagnostic copy, before the ordinary in-place QKV quantizer.
+// only a copy, before the ordinary in-place QKV quantizer.
 __global__ void indexer_reader(const double* x, double* copy) {
     for (int i = threadIdx.x; i < width; i += 128) copy[i] = double(float(x[i]));
 }
@@ -182,25 +182,34 @@ __global__ void indexer_key_scales(const double* row, float* out) {
     out[1] = peak == 0.f ? 1.f : __fdiv_rn(peak, 448.f);
 }
 
-struct Indexer12Keys {
+struct IndexKey {
     Weight wk, gain, bias;
-    Indexer12Trace<128> trace;
 
-    explicit Indexer12Keys(Weights& weights) {
-        const std::string prefix = "layers.12.attention.indexer.";
+    IndexKey(Weights& weights, const std::string& prefix) {
         bench::indexer_key_bytes(weights.source.tensors(), prefix);
         wk = weights.load(prefix + "wk.weight", {128, width});
         gain = weights.load(prefix + "k_norm.weight", {128});
         bias = weights.load(prefix + "k_norm.bias", {128});
     }
 
-    void append(size_t position, const double* x, double* scratch, float* capture) {
-        // Reuse Q before attention writes it. Synchronize via trace_values.
-        static_assert(width + 128 <= query_width);
-        auto* row = scratch + width;
+    void compute(const double* x, double* scratch, double* row) const {
+        static_assert(width <= query_width);
         indexer_reader<<<1, 128>>>(x, scratch);
         project<double><<<128, 128>>>(wk, scratch, width, row);
         indexer_key_norm<<<1, 128>>>(row, gain, bias);
+        check(cudaGetLastError());
+    }
+};
+
+struct Indexer12Keys : IndexKey {
+    Indexer12Trace<128> trace;
+
+    explicit Indexer12Keys(Weights& weights) : IndexKey(weights, "layers.12.attention.indexer.") {}
+
+    void append(size_t position, const double* x, double* scratch, float* capture) {
+        static_assert(width + 128 <= query_width);
+        auto* row = scratch + width;
+        compute(x, scratch, row);
         if (capture) indexer_key_scales<<<1, 1>>>(row, capture + width / 32);
         check(cudaGetLastError());
         trace.append(position, trace_values(row, 128));
@@ -522,7 +531,7 @@ void verify_metadata(const std::filesystem::path& root) {
            "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c");
 }
 
-// The short path visits every key. No DSA rows are read or produced.
+// The short path visits every key. Optional DSA writes do not change selection.
 // A single reusable context scratch is safe because each operation waits
 // for a device verdict before advancing the layer's history cursor.
 struct ShortKv {
@@ -531,6 +540,8 @@ struct ShortKv {
     Values<int> accepted{1};
     device::KvStorage pool;
     const int capacity;
+    std::vector<IndexKey> index_keys;
+    std::array<size_t, kestrel::kLayers> indexed_rows{};
 
     ShortKv(int size, std::uint64_t reserve) : pool(size, {0, 0, 0, reserve}), capacity(size) {}
 
@@ -543,9 +554,14 @@ struct ShortKv {
     void attend(size_t layer, size_t token, const double* q, const double* k,
                 const double* v, double* context) {
         const size_t page = token / kestrel::kPageTokens;
-        device::store_short_kv(pool.page(page), page, layer, token, token + 1,
-                               k, v, accepted.data());
+        if (index_keys.empty())
+            device::store_short_kv(pool.page(page), page, layer, token, token + 1,
+                                   k, v, accepted.data());
+        else
+            device::store_projected_kv(pool.page(page), page, layer, token, token + 1,
+                                       k, v, context, accepted.data());
         require_accepted("FP8 KV encoding rejected");
+        if (!index_keys.empty()) ++indexed_rows.at(layer);
         device::attend_short_kv(pool.pages(), layer, token + 1,
                                 {q, query_width}, {context, query_width},
                                 scratch.data(), accepted.data());
@@ -710,6 +726,12 @@ struct Session {
                 if (indexer_queries) indexer_queries->append(position, x, q, capture);
                 if (capture) indexer_scales.append(position, trace_values(capture, scale_columns));
             }
+        }
+        if constexpr (std::is_same_v<T, double>) {
+            // Keep the index key in the first 128 context lanes until the
+            // page write completes, before attention reuses those lanes.
+            if (short_kv && !short_kv->index_keys.empty())
+                short_kv->index_keys.at(w.state_slot).compute(x, q, context);
         }
         if (w.qscale) {
             dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
@@ -1280,7 +1302,7 @@ void image_chunks(const kestrel::Checkpoint& cp, const std::vector<bench::ImageP
 // Existing modes keep their FP32 buffers and their original accumulator choices.
 template<class T>
 void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
-         std::span<const size_t> cuts = {}, bool fp8_kv = false) {
+         std::span<const size_t> cuts = {}, bool fp8_kv = false, bool index_keys = false) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool resident_greedy = mode == "--resident-greedy";
     const bool resident_step = mode == "--resident-step";
@@ -1473,6 +1495,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, kv_slots,
                  text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
                  fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
+    if (index_keys) {
+        for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern))
+            s.short_kv->index_keys.emplace_back(weights, prefix);
+    }
     const char* indexer_path = std::getenv("KESTREL_INDEXER12_TRACE");
     if (indexer_path) s.indexer_trace.emplace();
     const char* key_path = std::getenv("KESTREL_INDEXER12_KEYS");
@@ -1796,6 +1822,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
     }
     std::cout.flush();
+    if (index_keys) {
+        std::cerr << "resident_index_keys rows";
+        for (auto count : s.short_kv->indexed_rows) std::cerr << ' ' << count;
+        std::cerr << '\n';
+    }
     if (s.indexer_trace) s.indexer_trace->publish(indexer_path, tokens.size());
     if (s.indexer_keys) s.indexer_keys->trace.publish(key_path, tokens.size());
     if (s.indexer_queries) s.indexer_queries->trace.publish(query_path, tokens.size());
@@ -1843,6 +1874,15 @@ int main(int argc, char** argv) try {
         fp8_kv = value == "1";
         if (fp8_kv && mode != "--resident-greedy" && mode != "--resident-step")
             throw std::invalid_argument("KESTREL_FP8_KV requires --resident-greedy or --resident-step");
+    }
+    bool index_keys = false;
+    if (const auto* flag = std::getenv("KESTREL_FP8_INDEX_KEYS")) {
+        const std::string_view value(flag);
+        if (value != "0" && value != "1")
+            throw std::invalid_argument("KESTREL_FP8_INDEX_KEYS must be 0 or 1");
+        index_keys = value == "1";
+        if (index_keys && !fp8_kv)
+            throw std::invalid_argument("KESTREL_FP8_INDEX_KEYS requires KESTREL_FP8_KV=1");
     }
     if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits" ||
         mode == "--mtp-recursive" || mode == "--mtp-pair") {
@@ -1922,7 +1962,7 @@ int main(int argc, char** argv) try {
 #endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step")
-        run<double>(argc, argv, {}, {}, fp8_kv);
+        run<double>(argc, argv, {}, {}, fp8_kv, index_keys);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
