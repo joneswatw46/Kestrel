@@ -274,11 +274,17 @@ def check_replays(summary, costs, performance):
             unresolved = group['unresolved']
             assert type(unresolved) is int and 0 <= unresolved <= group['intervals']
             assert (group['group_gap_ns'] is None) == (unresolved > 0)
+            last_read = max(r['line_ns'] + (r['reset_line_ns'] or 0) for r in rows)
             for name in ('delivery_lag_ns', 'group_gap_ns'):
                 if name == 'group_gap_ns' and unresolved:
                     continue
-                for rank in ('p50', 'p95', 'p99', 'p100'):
-                    assert type(group[name][rank]) is int, (key, name, rank)
+                ranks = [group[name][rank] for rank in ('p50', 'p95', 'p99', 'p100')]
+                assert all(type(value) is int for value in ranks), (key, name, ranks)
+                # At most 66 groups in this panel. Nearest-rank p99 must
+                # equal the maximum. A zero gap would be unresolved.
+                low = 1 if name == 'group_gap_ns' else 0
+                p50, p95, p99, maximum = ranks
+                assert low <= p50 <= p95 <= p99 == maximum <= last_read, (key, name, ranks)
         if policy == 'cpu':
             total = sum(a['decision_ns'] for c in costs if (c['policy'], c['stream']) == key
                         for a in c['answers'])
@@ -313,6 +319,7 @@ def matched_performance(records):
     # The raw records have already passed. Catch a subsequent table mix-up.
     cpu = next(row for row in summary if row['policy'] == 'cpu' and row['stream'])
     first, retry = costs[0]['answers']
+    lag = cpu['delivery_lag_ns']
     for source, field, wrong in ((results[0], 'off_pid', results[0]['pid']),
                                  (costs[0], 'rotation', 2),
                                  (costs[0], 'rotation', float(costs[0]['rotation'])),
@@ -325,7 +332,11 @@ def matched_performance(records):
                                  (summary[0], 'elapsed_ns', float(summary[0]['elapsed_ns'])),
                                  (cpu, 'groups', float(cpu['groups'])),
                                  (cpu, 'unresolved', float(cpu['unresolved'])),
-                                 (cpu['delivery_lag_ns'], 'p95', float(cpu['delivery_lag_ns']['p95'])),
+                                 (lag, 'p95', float(lag['p95'])),
+                                 (lag, 'p50', -1),
+                                 (lag, 'p95', lag['p99'] + 1),
+                                 (lag, 'p100', lag['p99'] + 1),
+                                 (cpu, 'delivery_lag_ns', dict.fromkeys(lag, 1000)),
                                  (cpu, 'decision_total_ns', float(cpu['decision_total_ns'])),
                                  (results[0]['delta'], 'reset_line_ns', False),
                                  (summary[0], 'reset_first_ns', None),
@@ -354,6 +365,36 @@ def matched_performance(records):
         for field in ('elapsed_ns', 'first_ns', 'ordinary_ns', 'line_ns', 'reset_first_ns'):
             assert result['delta'][field] == shift - cell
         assert result['delta']['reset_line_ns'] == 0
+
+    # With one read per commit, zero lag is possible but no gap can be zero.
+    def read_groups(row):
+        tokens = (ANSWER * 2).split()
+        events = []
+        previous = 0
+        for end, stamp in row['commits']:
+            size = sum(len(token) + 1 for token in tokens[previous:end])
+            events.append([stamp, size, end - previous])
+            previous = end
+        return dict(row, events=events)
+
+    spaced = [read_groups(r) if r['stream'] else r for r in rows]
+    stats = check_pairs(spaced)
+    pairs = replay_performance(io.StringIO(panel(spaced) + footer(spaced)))
+    check_replays(stats, costs, pairs)
+    for group in stats:
+        if group['stream']:
+            assert group['delivery_lag_ns']['p100'] == 0
+            gaps = group['group_gap_ns']
+            old = gaps['p50']
+            gaps['p50'] = 0
+            try:
+                check_replays(stats, costs, pairs)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError('accepted zero gap in resolved stream')
+            finally:
+                gaps['p50'] = old
 
     # One unresolved reset in either run invalidates only that observed gap.
     for index in (0, 3):
