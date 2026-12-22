@@ -1461,6 +1461,23 @@ def test_first_eviction_widths():
         check_device_scores(current.tobytes(), rank, reference)
     print('PASS synthetic first_eviction_reset stale_rank=2 stale_pair=2 restored=2')
 
+    # Shorten across a page boundary. The old winner is still in range
+    # and ties the new winner numerically. Its positive sign cannot give
+    # it priority over the earlier negative zero at the previous page end.
+    longer = np.full(2065, -1, dtype='<f4')
+    longer[:2047] = 1
+    longer[2048] = 0.
+    shorter = longer[:2049].copy()
+    shorter[2047] = -0.
+    earlier = np.arange(2048, dtype='<u4').tobytes()
+    later = np.array([*range(2047), 2048], dtype='<u4').tobytes()
+    for row, valid, stale in ((shorter, earlier, later), (longer, later, earlier)):
+        reference = row.astype(np.float64)
+        check_device_scores(row.tobytes(), valid, reference)
+        with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=2047 '):
+            check_device_scores(row.tobytes(), stale, reference)
+    print('PASS synthetic signed_zero_reset lengths=2049,2065 stale_last_seat=2')
+
 
 def test_long_device_order():
     # The resident path reserves one logical token for the last prediction.
