@@ -595,6 +595,40 @@ void pinned_tools(const bench::ChatCodec& codec) {
         text += ref.finish();
         check(prompt == expected && body(follow) == text && worker.slot.ready());
         verify_actions(2, text);
+        if (stream) {
+            // After the reversed tool results the answer is plain text.
+            // Disconnect between two visible pieces and replay the same
+            // 108-token prompt without carrying over any text or tool ID.
+            std::istringstream replies(transcript({1097, 1098}, "cancelled") +
+                                       transcript({1097, 1098, 2}, "cancelled"));
+            std::ostringstream sent;
+            ResidentChatStep engine(replies, sent);
+            Pair lost, retry;
+            ChatResponse answer("id", "Nano", 1, true);
+            auto bytes = answer.start();
+            bytes += answer.text("a");
+            auto dropping = codec;
+            dropping.piece = [&](unsigned rank) {
+                if (rank == 1098 - 1000) {
+                    check(lost.read_until(bytes).starts_with("HTTP/1.1 200 OK\r\n"));
+                    lost.expect_quiet();
+                    check(::close(lost.fd[1]) == 0);
+                    lost.fd[1] = -1;
+                }
+                return codec.piece(rank);
+            };
+            lost.send_request(request_wire);
+            bool failed = false;
+            try { bench::serve_resident_http(lost.fd[0], endpoint, "id", 1, engine, dropping); }
+            catch (const std::system_error&) { failed = true; }
+            check(failed && lost.fd[1] == -1 && engine.slot.ready() && sent.str() == launch(2));
+            retry.send_request(request_wire);
+            bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
+            bytes += answer.text("b");
+            bytes += answer.finish();
+            check(body(retry) == bytes && engine.slot.ready() && !engine.slot.active());
+            check(sent.str() == launch(2) + launch(3) && replies.peek() == std::char_traits<char>::eof());
+        }
         // Replaying the history must skip both previous call IDs.
         serve(divided, history);
         check(prompt == expected && body(divided) == expected_calls(true, true) && worker.slot.ready());
