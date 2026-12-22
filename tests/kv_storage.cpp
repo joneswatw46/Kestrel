@@ -325,6 +325,14 @@ void generation_reuse() {
     rejects<std::invalid_argument>([&] { (void)slot.drain_read(old, layer); });
     check(launches == 1 && polls == 0 && slot.read(next).size() == 1);
     check(slot.drain_read(next, layer) && polls == 1);
+    // All eight writes landed, but the final layer reported failure.
+    // The resident pool must hide this row and overwrite it on retry.
+    value = -448;
+    check(!slot.append(next, 1, 1, 99, [&](auto l, auto t, auto p) {
+        return write(l, t, p) && l != layer;
+    }));
+    device::submit_kv_read(slot, next, pool, launch, done, layer);
+    check(launches == 2 && slot.drain_read(next, layer) && polls == 2);
     value = 112;
     check(slot.append(next, 1, 1, 42, write));
     device::submit_kv_read(slot, next, pool, [&](auto view) {
@@ -332,7 +340,8 @@ void generation_reuse() {
         verify(view, 0, 224);
         verify(view, 1, 112);
     }, done, layer);
-    check(slot.drain_read(next, layer) && polls == 2);
+    check(slot.drain_read(next, layer) && polls == 3);
+    check(state.attempts == 1 && !state.releases);
 }
 
 void committed_read() {
