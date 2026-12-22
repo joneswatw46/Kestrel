@@ -119,6 +119,37 @@ void resident_pool() {
     check(!second.live && second.releases == 1);
 }
 
+void sibling_pools() {
+    using namespace kestrel;
+    const auto budget = pending.required() + totalPageBytes(1) + pageTableBytes(1);
+    State a{budget}, b{budget};
+    struct Pair {
+        Storage first, second;
+        Pair(State& a, State& b) : first(1, pending, Host{a}), second(1, pending, Host{b}) {}
+    };
+    auto owner = std::make_shared<Pair>(a, b);
+    std::shared_ptr<Storage> left(owner, &owner->first), right(owner, &owner->second);
+    KvSlot slot(1);
+    const auto key = slot.reset({1, 2, 3, 4}, left);
+    auto write = [](auto, auto, auto) { return true; };
+    check(slot.append(key, 0, 1, 3, write));
+    unsigned launches = 0;
+    auto launch = [&](device::CommittedKv view) {
+        ++launches;
+        check(view.pages.data() == right->pages().data() && view.delta == 4);
+    };
+    auto done = [] { return true; };
+    // One allocation owner is not evidence that two pools have the same pages.
+    rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, key, right, launch, done); });
+    const auto next = slot.reset(key.identity, right);
+    check(slot.append(next, 0, 1, 4, write));
+    rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, next, left, launch, done); });
+    rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, key, right, launch, done); });
+    check(launches == 0);
+    device::submit_kv_read(slot, next, right, launch, done);
+    check(launches == 1 && slot.drain_read(next));
+}
+
 void layer_completion() {
     using namespace kestrel;
     State state{pending.required() + totalPageBytes(1) + pageTableBytes(1)};
@@ -353,6 +384,7 @@ void exercise(std::size_t capacity, Fault fault, std::uint64_t scratch = 0) {
 
 int main() {
     resident_pool();
+    sibling_pools();
     layer_completion();
     generation_reuse();
     committed_read();
