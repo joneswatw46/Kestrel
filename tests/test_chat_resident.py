@@ -1128,6 +1128,14 @@ def check_request_tools(buffered, streamed, request, history):
             end = b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n'
             if valid(end, body) or not valid(role + end, body):
                 raise AssertionError('lost the initial assistant delta on an empty answer')
+            partial = b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]}}]}\n\n'
+            for call in (dict(index=0), dict(index=0, function={}),
+                         dict(index=0, type='function', function=dict(arguments=''))):
+                fragment = dict(choices=[dict(delta=dict(tool_calls=[call]))])
+                slot = b'data: ' + json.dumps(fragment).encode() + b'\n\n'
+                if (valid(slot + end, body) or not valid(slot + end, dict(stream=True)) or
+                        not valid(slot + partial + end, body)):
+                    raise AssertionError('confused an empty tool slot with a partial call')
             trace = b': ping\n\ndata: {"trace":1}\n\n'
             usage = b'data: {"choices":[],"usage":{"total_tokens":5}}\n\n'
             done = b'data: [DONE]\n\n'
