@@ -408,6 +408,18 @@ def self_test():
                 i = min(swap, drop + order)
                 expected = lines[i].split('event_ms=')[0]
                 expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
+    # Keep both resource records, twenty complete pairs, and the proper
+    # alternating order on each path. A 9/11 split still fails at the
+    # boundary, even if the extra pair follows the correct local index.
+    boundary = 2 + 2 * PAIRS
+    for short, long in ((0, 1), (1, 0)):
+        paths = [lines[2:boundary], lines[boundary:-1]]
+        del paths[short][-2:]
+        paths[long].extend(line.replace('pair=0 ', 'pair=10 ') for line in paths[long][:2])
+        case = lines[:2] + paths[0] + paths[1] + [PASS]
+        i = boundary - 2 if short == 0 else boundary
+        expected = lines[i].split('event_ms=')[0]
+        expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
     for i in range(2, len(lines) - 1):
         # A single zero duration invalidates its own launch, even when
         # every other sample and the two derived fields remain positive.
@@ -519,9 +531,6 @@ def self_test():
             first = report('\n'.join(candidate))[path]['shared_tree']
             if first['event_ms_by_pair'][0] != exact or first['payload_B_per_s_by_pair'][0] != payload * 1000 / exact:
                 raise AssertionError(first)
-    # Alternate extreme AB/BA launch biases. Both equal-direction
-    # blocks and reciprocal blocks must remain finite in double, even
-    # when the individual ratios exceed the representable FP32 range.
     low, high = 2**-149, 2**128 - 2**104
     # A positive binary64 duration can round to zero in CUDA float.
     # Reject before taking a reciprocal, which would overflow even
@@ -543,6 +552,9 @@ def self_test():
             if (values['aggregate_payload_B_per_s'] != rate or
                     values['median_payload_B_per_s'] != rate):
                 raise AssertionError(values)
+    # Alternate extreme AB/BA launch biases. Both equal-direction
+    # blocks and reciprocal blocks must remain finite in double, even
+    # when the individual ratios exceed the representable FP32 range.
     large, small = high / low, low / high
     extremes = lines.copy()
     for start, size in [(2, 652), (22, 520)]:
