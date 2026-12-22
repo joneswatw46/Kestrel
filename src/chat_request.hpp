@@ -36,6 +36,7 @@ struct ChatRequest {
     std::uint64_t max_tokens = 0;
     std::vector<ChatMessage> messages;
     std::vector<std::string> tools; // JSON function definitions for the prompt template
+    bool explicit_max_tokens = false; // Either supported wire spelling.
 };
 
 namespace chat_input {
@@ -212,7 +213,8 @@ inline ChatRequest parse_chat_request(const std::string& body, std::uint64_t out
             if (!limit.error()) throw std::invalid_argument("conflicting output limits");
             limit = legacy;
         }
-        request.max_tokens = limit.error() ? output_limit : limit.get_uint64().value();
+        request.explicit_max_tokens = !limit.error();
+        request.max_tokens = request.explicit_max_tokens ? limit.get_uint64().value() : output_limit;
         if (!request.max_tokens || request.max_tokens > output_limit)
             throw std::invalid_argument("invalid output limit");
         if (auto tools = root["tools"]; !tools.error())

@@ -25,6 +25,10 @@ void with_resident_codec(kestrel::ResidentChatStep& worker, const ChatCodec& cod
                               [](const auto& message) { return !message.parts.empty(); })) {
 #ifdef KESTREL_IMAGE_CHAT
                   if (root.empty()) throw std::invalid_argument("expected image checkpoint");
+                  // The image worker receives the exact JSON, without the
+                  // endpoint's model name or local default generation cap.
+                  if (request.model != "Nano" || !request.explicit_max_tokens)
+                      throw std::invalid_argument("expected Nano with explicit image output limit");
                   worker.check_image_request(body, request.max_tokens);
                   prompt = encode_image_chat(root, request,
                       {8, 64U << 20, 64U << 20, kestrel::kDsaTopK}, 1U << 20).tokens;

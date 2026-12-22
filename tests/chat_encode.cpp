@@ -784,6 +784,33 @@ void reject_before_launch(const bench::ChatCodec& codec) {
 
 void resident_images(const std::filesystem::path& root, const bench::ChatCodec& codec,
                      const std::string& body) {
+#ifdef KESTREL_IMAGE_CHAT
+    // The worker re-parses the original JSON with a 2048 default. A
+    // smaller endpoint default must not make a missing limit look explicit.
+    const ChatEndpoint capped{"Nano", kDsaTopK, 2, 1024};
+    std::istringstream answers("1097\n2\ndone\n1097\n2\ndone\n");
+    std::ostringstream sent;
+    ResidentChatStep worker(answers, sent);
+    unsigned opened = 0;
+    auto submit = [&](const std::string& input) {
+        bench::with_resident_codec(worker, codec, [&](auto encode, auto generate) {
+            capped.serve("POST", "/v1/chat/completions", input, "id", 1, worker, encode,
+                [&](std::string_view) {
+                    ++opened;
+                    return [](std::string_view data) { return data.size(); };
+                }, generate);
+        }, root);
+    };
+    reject<std::invalid_argument>([&] { submit(body); });
+    check(!opened && worker.slot.ready() && sent.str().empty() && answers.tellg() == 0);
+    for (auto key : {R"(,"max_tokens":2})", R"(,"max_completion_\u0074okens":2})"}) {
+        auto input = body.substr(0, body.size() - 1) + key;
+        submit(input);
+        check(sent.str() == "image 2 " + std::to_string(input.size()) + "\n" + input + "next\n");
+        sent.str("");
+    }
+    check(opened == 2 && worker.slot.ready() && answers.peek() == std::char_traits<char>::eof());
+#endif
     for (bool stream : {false, true}) {
         // Vary UTF-8 byte length, whitespace and embedded LF independently
         // of the number of decoded tokens. The last JSON byte precedes next.
