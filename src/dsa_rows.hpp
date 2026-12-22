@@ -20,7 +20,7 @@ inline std::vector<Placement> dsa_rows(
     const auto logical_pages = pageCount(len);
     if (table.size() < logical_pages)
         throw std::invalid_argument("page table too short");
-    std::unordered_set<std::uint32_t> seen;
+    std::unordered_set<std::uint64_t> seen;
     seen.reserve(selected.size());
     for (const auto token : selected) {
         if (token >= len)
@@ -30,6 +30,7 @@ inline std::vector<Placement> dsa_rows(
     }
     std::vector<Placement> result;
     result.reserve(selected.size());
+    seen.clear();
     for (const auto token : selected) {
         Placement placement = locate(layer, token, len);
         if (placement.page >= table.size())
@@ -37,6 +38,13 @@ inline std::vector<Placement> dsa_rows(
         const auto physical = table[placement.page];
         if (physical >= physical_pages)
             throw std::invalid_argument("physical page out of range");
+        const std::uint64_t row =
+            static_cast<std::uint64_t>(physical) * static_cast<std::uint64_t>(kPageTokens) +
+            static_cast<std::uint64_t>(token % kPageTokens);
+        if (!seen.insert(row).second) {
+            throw std::invalid_argument(
+                "dsa_rows refused: distinct logical tokens map onto one physical row");
+        }
         placement.page = physical;
         result.push_back(placement);
     }

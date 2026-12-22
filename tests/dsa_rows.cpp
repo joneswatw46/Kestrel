@@ -36,6 +36,9 @@ int main() {
     ok &= rejects([&] { (void)dsa_rows(0, n, many, table, table.size()); });
     std::vector<std::uint32_t> bad_table(pageCount(n), static_cast<std::uint32_t>(table.size()));
     ok &= rejects([&] { (void)dsa_rows(0, n, selected, bad_table, table.size()); });
+    auto alias_table = table;
+    alias_table[1] = alias_table[0];
+    ok &= rejects([&] { (void)dsa_rows(0, n, selected, alias_table, table.size()); });
     if (!ok) std::cout << "FAIL\n";
     else std::cout << "PASS\n";
     return ok ? 0 : 1;
