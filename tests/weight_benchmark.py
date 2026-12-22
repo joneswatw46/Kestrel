@@ -345,6 +345,12 @@ class ReportTests(unittest.TestCase):
             path = self.write(rows)
             summarize(path)
 
+            # First publication need not measure the same files as reuse,
+            # but all four source shards are present even before caching.
+            changed_row[total_col] = str(63283851710 // 4096)
+            with self.subTest(first=base_row[mode_col]), self.assertRaisesRegex(ValueError, "total_pages"):
+                summarize(self.write(rows))
+
         self.assertEqual(ROWS, original_rows)
 
     def test_reuse_page_sets_across_modes(self):
