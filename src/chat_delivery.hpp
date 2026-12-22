@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <optional>
+#include <vector>
 
 namespace kestrel {
 
@@ -54,15 +55,33 @@ public:
     void tool(std::string id, std::string name) {
         send([&] {
             utf8_.finish();
-            return response_->tool(std::move(id), std::move(name));
+            auto result = response_->tool(std::move(id), std::move(name));
+            argument_utf8_.emplace_back();
+            return result;
         });
     }
     void arguments(std::size_t index, std::string_view value) {
-        send([&] { return response_->arguments(index, value); });
+        send([&] {
+            if (index >= argument_utf8_.size())
+                throw std::invalid_argument("argument index out of range");
+            argument_utf8_[index].finish();
+            return response_->arguments(index, value);
+        });
+    }
+
+    void argument_bytes(std::size_t index, std::string_view bytes) {
+        send([&] {
+            if (index >= argument_utf8_.size())
+                throw std::invalid_argument("argument index out of range");
+            auto complete = argument_utf8_[index].push(bytes);
+            if (complete.empty()) return std::string{};
+            return response_->arguments(index, complete);
+        });
     }
     void finish(bool length_limit = false) {
         send([&] {
             utf8_.finish();
+            for (auto& utf8 : argument_utf8_) utf8.finish();
             return response_->finish(length_limit);
         });
         if (!close(false)) throw std::runtime_error("completion unconfirmed");
@@ -75,6 +94,7 @@ public:
 private:
     Drain drain_;
     ChatUtf8 utf8_;
+    std::vector<ChatUtf8> argument_utf8_;
     Sink sink_;
     std::optional<ChatResponse> response_;
     bool ready_ = true, writing_ = false;
@@ -85,6 +105,7 @@ private:
 
     bool close(bool cancel) noexcept {
         utf8_.cancel();
+        argument_utf8_.clear();
         response_.reset();
         sink_ = {};
         try { ready_ = drain_(cancel); }
