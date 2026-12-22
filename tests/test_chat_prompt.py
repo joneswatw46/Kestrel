@@ -899,6 +899,31 @@ def replay():
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
     print('PASS reject invalid tool names and undecodable argument text (8), preserve Unicode retries (2)')
+    # ChatResponse introduces a function once, then interleaves argument
+    # fragments. A second name on the same index cannot change the target.
+    typed = whole_calls('{}').replace('"function":', '"type":"function","function":')
+    introduction = second.replace('"id":"b"', '"id":"b","type":"function"')
+    name = 'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"read"}}]}}]}\n\n'
+    complete = first + introduction + tools
+    for token, body, prompt, invalid, good in (
+            ('nonstream:', b'{"stream":false}', '1 0\n',
+             (typed.replace('"name": "b", ', ''),
+              typed.replace('"type":"function","function": {"name": "b", "arguments": "{}"}', '"type":"function"'),
+              typed.replace('"type":"function"', '"type":"other"', 1)),
+             typed),
+            ('stream:', b'{"stream":true}', '2 0\n',
+             (complete + end + done,
+              complete + name + name.replace('read', 'write') + end + done),
+             complete + name + name.replace('read', r'r\u0065ad') + end + done)):
+        for bad in invalid:
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        result, data = launch(False, prompt, token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject missing or conflicting tool metadata (5), preserve late and repeated names (2)')
     # The outer reply can be entirely ASCII while the ID itself is
     # impossible to encode for the next tool result.
     for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),

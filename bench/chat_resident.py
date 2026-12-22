@@ -148,6 +148,15 @@ def check_argument_values(value):
         raise ValueError('tool number out of range')
 
 
+class ToolBindings:
+    def __init__(self):
+        self.index_by_id = {}
+        self.id_by_index = {}
+        self.arguments = {}
+        self.names = {}
+        self.declared = set()
+
+
 def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     """Return None for a frame without a choice, or the single choice's end state."""
     def invalid_number(value):
@@ -178,8 +187,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     # The next request pairs results by ID. Keep a one-to-one mapping
     # throughout this response, including frames that repeat an ID.
     if tool_bindings is None:
-        tool_bindings = ({}, {}, {})
-    index_by_id, id_by_index, arguments = tool_bindings
+        tool_bindings = ToolBindings()
+    index_by_id, id_by_index = tool_bindings.index_by_id, tool_bindings.id_by_index
+    reason = choices[0].get('finish_reason')
     for field in ('delta', 'message'):
         part = choices[0].get(field)
         if not isinstance(part, dict) or 'tool_calls' not in part:
@@ -187,19 +197,31 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         calls = part['tool_calls']
         if not isinstance(calls, list):
             raise ValueError('expected a list of tool calls')
+        # Preserve ID-only messages. If any function is present, the
+        # complete array must be replayable, including its last call.
+        whole = field == 'message' and reason == 'tool_calls' and any(
+            isinstance(call, dict) and ('function' in call or 'type' in call) for call in calls)
         for position, call in enumerate(calls):
             if not isinstance(call, dict):
                 raise ValueError('invalid tool call')
             owner = call.get('index') if field == 'delta' else position
             if type(owner) is not int or owner < 0:
                 raise ValueError('invalid tool call index')
+            if 'type' in call:
+                if call['type'] != 'function':
+                    raise ValueError('unsupported tool type')
+                tool_bindings.declared.add(owner)
+            if whole and 'function' not in call:
+                raise ValueError('missing tool function')
             if 'function' in call:
                 function = call['function']
                 if not isinstance(function, dict):
                     raise ValueError('invalid tool function')
-                if 'name' in function:
-                    tool_text(function['name'])
-                parts = arguments.setdefault(owner, [])
+                if whole or 'name' in function:
+                    name = tool_text(function.get('name'))
+                    if tool_bindings.names.setdefault(owner, name) != name:
+                        raise ValueError('conflicting tool name')
+                parts = tool_bindings.arguments.setdefault(owner, [])
                 if 'arguments' in function:
                     parts.append(tool_text(function['arguments'], allow_empty=True))
             if field == 'delta' and 'id' not in call:
@@ -211,7 +233,6 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                     id_by_index.get(owner) not in (None, call_id)):
                 raise ValueError('conflicting tool call ID')
             id_by_index[owner] = call_id
-    reason = choices[0].get('finish_reason')
     if reason is not None and (not isinstance(reason, str) or not reason):
         raise ValueError('invalid finish reason')
     # Completed deltas must reconstruct a nonempty message.tool_calls
@@ -221,11 +242,14 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             raise ValueError('missing completed tool call')
         # Preserve argument-only streams. Once IDs are used, every
         # completed call needs one for the next turn's result lookup.
-        if index_by_id and None in id_by_index.values():
+        if (index_by_id or tool_bindings.declared) and None in id_by_index.values():
             raise ValueError('missing tool call ID')
+        # A typed SSE introduction can arrive separately from the name.
+        if not tool_bindings.declared.issubset(tool_bindings.names):
+            raise ValueError('missing tool name')
         # Match ChatResponse::finish and the next request's parser.
         # Only complete calls need a JSON object, not length truncations.
-        for parts in arguments.values():
+        for parts in tool_bindings.arguments.values():
             args = json.loads(''.join(parts), parse_constant=invalid_number,
                               object_pairs_hook=unique_fields)
             if not isinstance(args, dict):
@@ -246,7 +270,7 @@ def valid_json_object(payload):
 def valid_stream(response, require_done):
     """Check complete SSE events without rewriting the original wire bytes."""
     fields = []
-    tool_bindings = ({}, {}, {})
+    tool_bindings = ToolBindings()
     seen = done = False
     finished = None
     for line in response.splitlines():
