@@ -686,7 +686,8 @@ void replay_eos() {
 // Challenge a copy of the completed controller with the start of a second
 // answer. The first proposal matches and the target supplies a bonus. Stop
 // at the first different decision, before the two histories can diverge.
-void check_reset_probe(const kestrel::CpuController& previous, int previous_ns) {
+void check_reset_probe(const kestrel::CpuController& previous, int previous_ns,
+                       bool matched_before_eos) {
     for (int trial : {50, 94, 95, 100}) {
         auto diverges = [&](int seed) {
             kestrel::CpuController fresh, stale = previous;
@@ -698,8 +699,17 @@ void check_reset_probe(const kestrel::CpuController& previous, int previous_ns) 
                 policy->observe({1, 1, 2, std::chrono::nanoseconds(2 * trial)});
             return fresh.suggest(3) != stale.suggest(3);
         };
-        check(diverges(100) == (previous_ns != 100), "unchanged seed control");
-        check(diverges(trial == 100 ? 106 : trial), "missed controller reuse");
+        // Matching 4360 before an early EOS changes the last feedback:
+        // at 50 ns the controller retains a partial hit, at 95 ns a full
+        // one-step hit. The old 106 ns probe alone then misses the former.
+        const bool partial = matched_before_eos && previous_ns == 50;
+        const bool single = matched_before_eos && previous_ns == 95;
+        const bool same = diverges(100);
+        const bool shifted = diverges(trial == 100 ? 106 : trial);
+        const bool expected = partial ? trial >= 95 : single ? trial == 100 : previous_ns != 100;
+        check(same == expected, "unchanged seed control");
+        check(shifted == !(partial && trial == 100), "shifted seed control");
+        check(same || shifted, "missed controller reuse");
     }
 }
 
@@ -772,8 +782,12 @@ void recorded_boundaries(const Ids& draft, const Ids& ids, bool adaptive,
                     depth, budget, 2, consumed, std::nullopt, {}, flush, false, reject_first);
                 check(output.str() == expected.str(), "recorded answer");
                 committed();
-                if (adaptive && !stream && ids.size() == 372 && budget >= ids.size())
-                    check_reset_probe(controller, trial_ns[i]);
+                if (adaptive && !stream && ids.size() == 372 && budget >= ids.size()) {
+                    const auto end = draft.size();
+                    const bool matched = draft[end - 3] == ids[end - 2] &&
+                                         draft[end - 2] == 2 && draft.back() == 3;
+                    check_reset_probe(controller, trial_ns[i], matched);
+                }
                 check(cache.size() == n-1 && model.ordinary() == ids[n-1] &&
                       cache.size() == n && std::equal(cache.begin(), cache.end(), ids.begin()),
                       "wrong continuation after recorded answer");
@@ -1230,7 +1244,10 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
         // No policy may stage the suffix. The last target ID remains pending.
         auto premature = draft;
         premature[premature.size() - 2] = 2;
+        auto partial = premature;
+        partial[partial.size() - 3] = ids[ids.size() - 3];
         std::size_t early_stops = 0, normal_stops = 0;
+        std::size_t partial_stops = 0;
         for (std::string_view policy : {"fixed", "cpu"}) {
             for (auto price : {50ns, 94ns}) {
                 Counts expected;
@@ -1273,11 +1290,29 @@ void recorded_stream_failures(const Ids& draft, const Ids& ids, bool reject_firs
                 };
                 early_stops += switch_after(premature, expected, accepted, normal);
                 normal_stops += switch_after(accepted, normal, premature, expected);
+
+                // At 94 ns the CPU never requests offset 369. At 50 ns
+                // and fixed depth three it stages [4360, EOS], restores,
+                // replays 4360 and corrects to 1063. Interrupt each of
+                // those four writes and reports, including with fast reject.
+                if (policy == "cpu" && price == 94ns) continue;
+                const Counts split = policy == "fixed"
+                    ? Counts{reject_first ? 531u : 657u, 148, 1971, 0}
+                    : Counts{reject_first ? 337u : 382u, 219, 1971, 0};
+                auto resume = [&] { return request(partial, ids, policy, Fault::none, 0, price); };
+                check(resume() == split, "partial EOS control");
+                for (auto fault : {Fault::advance, Fault::trial})
+                    for (std::size_t i = split.writes - 3; i <= split.writes; ++i) {
+                        request(partial, ids, policy, fault, i, price);
+                        check(run() == expected, "partial to first rejection");
+                        check(resume() == split, "partial EOS retry");
+                        ++partial_stops;
+                    }
             }
         }
         std::cout << "early EOS first_reject=" << reject_first << " controls=4 last-write retries=8\n";
         std::cout << "EOS switch first_reject=" << reject_first << " early stops=" << early_stops
-                  << " normal stops=" << normal_stops << '\n';
+                  << " normal stops=" << normal_stops << " partial stops=" << partial_stops << '\n';
     }
 }
 

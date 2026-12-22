@@ -342,14 +342,16 @@ def check_premature(exe, draft, ids, baseline):
     # to construct an internally consistent, untrimmed EOS report.
     full = run_paired(exe, draft[:-2] + [4, 3], ids, tail=True)
     assert clipped.keys() == full.keys() == baseline.keys() and len(clipped) == 96
+
+    def ends(trace):
+        return [v.split(':')[0] for v in trace['commits'].rstrip(',').split(',')]
+
     untrimmed = stale = 0
     for key, (row, path) in clipped.items():
         budget, trial, stream, cap, skip = key
         old, original = baseline[key]
         other, _ = full[key]
         if stream:
-            def ends(trace):
-                return [v.split(':')[0] for v in trace['commits'].rstrip(',').split(',')]
             assert ends(row) == ends(old)
         assert row['physical'].endswith('371:2,') and '371:3,' not in row['physical']
         faults = []
@@ -367,6 +369,31 @@ def check_premature(exe, draft, ids, baseline):
             raise AssertionError(('missed premature EOS report', key))
     assert (untrimmed, stale) == (32, 58)
     print('PASS premature EOS traces', len(clipped), 'untrimmed', untrimmed, 'stale', stale)
+
+    # Force a partial hit at the same snapshot instead of a first miss.
+    # Even fast rejection must now replay 4360 before correcting to 1063.
+    split = early[:-3] + [ids[-3], 2, 3]
+    partial = run_paired(exe, split, ids, tail=True, premature=True)
+    assert partial.keys() == clipped.keys()
+    rejects = 0
+    for key, (row, path) in partial.items():
+        budget, trial, stream, cap, skip = key
+        if cap != 3 and not (cap is None and trial == 50):
+            continue
+        assert path[-1][2:] == (2, 1, 2, 4 * trial)
+        suffix = '369:save,369:4360,370:2,369:restore,369:4360,370:1063,371:2,'
+        assert row['physical'].endswith(suffix)
+        # Reordering restore and replay keeps every phase count intact.
+        wrong = suffix.replace('369:restore,369:4360,', '369:4360,369:restore,')
+        bad = dict(row, physical=row['physical'].removesuffix(suffix) + wrong)
+        try:
+            check_recorded(bad, split, ids, budget, trial, stream, cap=cap, reject_first=skip)
+        except AssertionError:
+            rejects += 1
+        else:
+            raise AssertionError(('missed partial EOS replay before rewind', key))
+    assert rejects == 24
+    print('PASS partial EOS traces', len(partial), 'reordered', rejects)
 
 
 def offline(exe):
