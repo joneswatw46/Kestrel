@@ -1741,9 +1741,84 @@ void unfinished_both_length(bool stream) {
     check(retryOut == expected);
 }
 
+void short_argument_throw(bool stream) {
+    std::string failed;
+    std::string retry;
+    std::string fresh;
+    int armedCalls = 0;
+    int cancels = 0;
+    int completions = 0;
+    bool armed = false;
+
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        if (cancel) ++cancels;
+        else ++completions;
+        return true;
+    });
+
+    auto failedSink = [&](std::string_view bytes) -> std::size_t {
+        if (!armed) {
+            failed.append(bytes);
+            return bytes.size();
+        }
+        ++armedCalls;
+        if (armedCalls == 1) {
+            failed.append(bytes.substr(0, 1));
+            return 1;
+        }
+        throw std::runtime_error("argument slice failure");
+    };
+    auto retrySink = [&](std::string_view bytes) -> std::size_t {
+        retry.append(bytes);
+        return bytes.size();
+    };
+    auto freshSink = [&](std::string_view bytes) -> std::size_t {
+        fresh.append(bytes);
+        return bytes.size();
+    };
+
+    slot.start(failedSink, "req", "Nano", 1, true);
+    slot.tool("call", "read");
+    armed = true;
+
+    const std::size_t before = failed.size();
+    bool threw = false;
+    try {
+        slot.arguments(0, "{}");
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+
+    check(threw);
+    check(armedCalls == 2);
+    check(failed.size() == before + 1);
+    check(slot.ready() && !slot.active());
+    check(cancels == 1);
+    check(completions == 0);
+
+    slot.start(retrySink, "req", "Nano", 1, stream);
+    slot.tool("call", "read");
+    slot.arguments(0, "{\"ok\":true}");
+    slot.finish();
+
+    check(cancels == 1);
+    check(completions == 1);
+    check(slot.ready() && !slot.active());
+
+    kestrel::ChatResponse reference("req", "Nano", 1, stream);
+    fresh += reference.start();
+    fresh += reference.tool("call", "read");
+    fresh += reference.arguments(0, "{\"ok\":true}");
+    fresh += reference.finish();
+    check(retry == fresh);
+    check(failed.size() == before + 1);
+}
+
 } // namespace
 
 int main() {
+    short_argument_throw(false);
+    short_argument_throw(true);
     unfinished_both_length(false);
     unfinished_both_length(true);
     failed_cancel_peer(false);
