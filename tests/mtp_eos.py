@@ -457,6 +457,28 @@ def score_test():
             raise AssertionError(('missed score', row, token))
         logits[row, token] = 0
     check_finite_scores(logits, 'capture')
+    # Exercise all 64 tiles in the production comparator. The first tile
+    # sees row 2 fail, then the last tile shortens the valid prefix to
+    # row 0. Its one-ULP winner change must still precede both bad scores.
+    baseline = np.zeros_like(logits, dtype='<f8')
+    baseline[0, [0, -1]] = logits[0, [0, -1]] = 1.
+    logits[0, -1] = np.nextafter(np.float32(1), np.float32(2))
+    logits[1, -1], logits[2, 0] = -1., 2.
+    for row, token, expected in (
+            (0, 262143, ('draft top1', 0, 262143, 0)),
+            (1, 262143, ('draft score mismatch', 1, 262143, 'float32', -1., 'float64', 0.)),
+            (2, 0, ('draft score mismatch', 2, 0, 'float32', 2., 'float64', 0.))):
+        try:
+            check_draft_scores(logits, lambda block: baseline[:, block])
+        except AssertionError as error:
+            assert error.args[0] == expected, error.args[0]
+        else:
+            raise AssertionError(('accepted damaged tiled scores', expected))
+        logits[row, token] = baseline[row, token]
+    best, delta = check_draft_scores(logits, lambda block: baseline[:, block])
+    np.testing.assert_array_equal(best, [0, 0, 0])
+    assert delta == 0.
+    logits.fill(0.)
     # The same bytes can describe one full vocabulary, two half rows,
     # or uint32 words. Validate the independent live oracle first.
     capture = logits[:1].tobytes() * 6
