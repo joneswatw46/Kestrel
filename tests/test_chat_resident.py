@@ -324,13 +324,21 @@ def replay(codec, root):
 
 
 def tool_events(frames):
+    def unique_fields(pairs):
+        # JSON escapes are decoded before the hook. A later field must not
+        # hide an earlier choice, call index or finish reason on replay.
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('duplicate tool event field')
+        return obj
+
     if len(frames) < 5 or frames[-2:] != [b'data: [DONE]', b'']:
         raise ValueError('tool completion missing')
     events = []
     for frame in frames[:-2]:
         if not frame.startswith(b'data: '):
             raise ValueError('missing tool SSE data prefix')
-        event, = json.loads(frame[6:])['choices']
+        event, = json.loads(frame[6:], object_pairs_hook=unique_fields)['choices']
         # Dict equality alone treats false and 0.0 as the integer index 0.
         if type(event['index']) is not int or event['index'] != 0:
             raise ValueError('wrong tool choice index')
@@ -343,6 +351,28 @@ def tool_events(frames):
             events[-1] != dict(index=0, delta={}, finish_reason='tool_calls')):
         raise ValueError('wrong tool events')
     return events
+
+
+def check_duplicate_tool_fields():
+    frames = [
+        b'data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}',
+        br'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"ind\u0065x":0}]},"finish_reason":null}]}',
+        b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+        b'data: [DONE]', b'',
+    ]
+    for pos, key, extra in ((0, b'"index"', b'"index":1,'),
+                            (1, br'"ind\u0065x"', b'"index":-1,'),
+                            (2, b'"finish_reason"', br'"finish_\u0072eason":"stop",')):
+        invalid = frames.copy()
+        invalid[pos] = frames[pos].replace(key, extra + key)
+        try:
+            tool_events(invalid)
+        except ValueError as error:
+            if str(error) != 'duplicate tool event field':
+                raise
+        else:
+            raise AssertionError(f'accepted duplicate field in tool event {pos}')
+    tool_events(frames)
 
 
 def http_replay(command, root, tool_body, tool_sse, followup_body):
@@ -979,6 +1009,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
 
 
 def tool_replay(command, root):
+    check_duplicate_tool_fields()
     tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
         type='object', properties=dict(path=dict(type='string')), required=['path'])))
     first = dict(role='user', content='Read a and b.')
