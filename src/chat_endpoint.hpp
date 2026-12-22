@@ -110,7 +110,10 @@ private:
             unsigned id;
             const auto end = value.data() + value.size();
             const auto [p, ec] = std::from_chars(value.data(), end, id);
-            if (ec != std::errc{} || p != end || id >= 262144)
+            // Match the HTTP launcher's canonical decimal Nano IDs. An
+            // ambiguous reply must not be treated as a valid EOS or reset.
+            if (ec != std::errc{} || p != end || id >= 262144 ||
+                (value.size() > 1 && value.front() == '0'))
                 throw std::runtime_error("invalid Nano token ID");
             phase_ = i + 1 == count ? Phase::last : Phase::action;
             const bool stop = emit(id);

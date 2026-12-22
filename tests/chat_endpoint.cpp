@@ -209,6 +209,9 @@ int main() {
     resident_replay("13125\ncancelledX\n", 13125, false, "cancel\n");
     resident_replay(std::string("12\0\n", 4), 0, false, "");
     resident_replay("262144\n", 0, false, "");
+    resident_replay("00\n", 0, false, "");
+    resident_replay("0\n000002\ncancelled\n", 0, false, "next\n", 2);
+    resident_replay("262143\n0\n2\ncancelled\n", 0, true, "next\nnext\ncancel\n", 2);
     resident_replay("12x\n", 0, false, "");
     const ChatEndpoint api{"Nano", 32768, 16, 4096};
     int cancelled = 0, finished = 0, opened = 0;
