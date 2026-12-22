@@ -105,6 +105,53 @@ void decode(const bench::ChatCodec& codec) {
     slot.finish();
 }
 
+void live_launcher() {
+    // Unavailable or invalid inputs must not open a stream. For valid
+    // prompts, the second lookup observes the first delta before EOS.
+    const ChatEndpoint endpoint{"Nano", 32768, 16, 1024};
+    std::istringstream replies("1097\n1419\n2\ncancelled\n1097\n1419\ncancelled\n");
+    std::ostringstream commands;
+    ResidentChatStep worker(replies, commands, 4);
+    std::string output;
+    std::vector<int> prompt;
+    unsigned opened = 0;
+    bench::ChatCodec codec{
+        [&](const ChatRequest&) { return prompt; },
+        [&](unsigned rank) -> std::string_view {
+            if (rank == 97) return "a";
+            check(rank == 419 && output.find(R"("content":"a")") != output.npos);
+            check(output.find("[DONE]") == output.npos);
+            return "ab";
+        }};
+    auto run = [&](unsigned cap) {
+        const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],"stream":true,"max_tokens":)" +
+                          std::to_string(cap) + "}";
+        bench::with_resident_codec(worker, codec, [&](auto encode, auto generate) {
+            endpoint.serve("POST", "/v1/chat/completions", body, "id", 1, worker, encode,
+                [&](std::string_view) {
+                    ++opened;
+                    output.clear();
+                    return [&](std::string_view bytes) { output += bytes; return bytes.size(); };
+                }, generate);
+        });
+    };
+    prompt = {1, -1};
+    reject<std::invalid_argument>([&] { run(2); });
+    prompt.assign(kDsaTopK - 3, 1); // Two requested steps fit, four worker steps do not.
+    reject<std::invalid_argument>([&] { run(2); });
+    check(!opened && worker.slot.ready() && commands.str().empty() && replies.tellg() == 0);
+    prompt = {1, 3, 1097, 1419, 4};
+    run(4);
+    check(worker.slot.ready() && output.find(R"("finish_reason":"stop")") != output.npos);
+    check(output.ends_with("data: [DONE]\n\n"));
+    check(commands.str() == "4 1 3 1097 1419 4\nnext\nnext\ncancel\n");
+    commands.str("");
+    run(2);
+    check(opened == 2 && worker.slot.ready() && output.find(R"("finish_reason":"length")") != output.npos);
+    check(output.ends_with("data: [DONE]\n\n"));
+    check(commands.str() == "4 1 3 1097 1419 4\nnext\ncancel\n");
+}
+
 void resident(const bench::ChatCodec& codec) {
     for (bool stream : {false, true}) {
         auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],"stream":)" +
@@ -269,6 +316,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 2) throw std::invalid_argument("expected an optional checkpoint directory");
     subset();
+    live_launcher();
     std::cout << "PASS single-user subset and missing vocabulary\n";
     decode({{}, [](unsigned rank) -> std::string_view {
         switch (rank) {
