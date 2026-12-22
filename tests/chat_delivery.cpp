@@ -2138,7 +2138,52 @@ void cross_index_short_sinks(bool stream) {
     check(outB == expectedB);
 }
 
+void peer_after_drain_exception(bool stream) {
+    int drainA = 0, drainB = 0;
+    bool cancelA = false, cancelB = false;
+    kestrel::ChatDelivery first([&](bool cancel) {
+        ++drainA;
+        cancelA = cancel;
+        if (cancel) throw std::runtime_error("drain");
+        return true;
+    });
+    kestrel::ChatDelivery second([&](bool cancel) {
+        ++drainB;
+        cancelB = cancel;
+        return true;
+    });
+    std::string output;
+    auto discard = [](std::string_view bytes) { return bytes.size(); };
+    auto sink = [&](std::string_view bytes) {
+        output.append(bytes);
+        return bytes.size();
+    };
+    first.start(discard, "first", "model-a", 1, stream);
+    second.start(sink, "second", "model-b", 2, stream);
+    second.tool("call", "read");
+    second.argument_bytes(0, "{\"text\":\"\xE4\xB8");
+    fails([&] { first.cancel(); });
+    check(!first.ready());
+    check(!first.active());
+    second.argument_bytes(0, "\x96\"}");
+    second.finish();
+    check(!first.active());
+    fails([&] { first.start(discard, "first", "model-a", 1, stream); });
+    check(drainA == 1 && cancelA);
+    check(drainB == 1 && !cancelB);
+    kestrel::ChatResponse expected("second", "model-b", 2, stream);
+    std::string bytes;
+    bytes += expected.start();
+    bytes += expected.tool("call", "read");
+    bytes += expected.arguments(0, "{\"text\":\"");
+    bytes += expected.arguments(0, "\xE4\xB8\x96\"}");
+    bytes += expected.finish();
+    check(output == bytes);
+}
+
 int main() {
+    peer_after_drain_exception(false);
+    peer_after_drain_exception(true);
     cross_index_short_sinks(false);
     cross_index_short_sinks(true);
     partial_to_complete_retry(false);
