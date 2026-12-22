@@ -118,6 +118,39 @@ void resident_pool() {
     check(!second.live && second.releases == 1);
 }
 
+void layer_completion() {
+    using namespace kestrel;
+    State state{pending.required() + totalPageBytes(1) + pageTableBytes(1)};
+    auto pool = std::make_shared<Storage>(1, pending, Host{state});
+    KvSlot slot(1);
+    const auto key = slot.reset({1, 2, 3, 4}, pool);
+    check(slot.append(key, 0, 1, 5, [&](std::size_t layer, auto, auto) {
+        KvRow row;
+        row.k[0] = float(layer + 1);
+        store_row(pool->page(0), 0, layer, 0, 1, row);
+        return true;
+    }));
+    std::size_t launches = 0, polls = 0;
+    auto launch = [&](device::CommittedKv view) {
+        check(load_row(view.pages, 0, launches, 0, view.length).k[0] == float(launches + 1));
+        ++launches;
+    };
+    auto done = [&] { return ++polls % 2 == 0; };
+    rejects<std::out_of_range>([&] { device::submit_kv_read(slot, key, pool, launch, done, kLayers); });
+    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+        device::submit_kv_read(slot, key, pool, launch, done, layer);
+        rejects<std::invalid_argument>([&] { (void)slot.drain_read(key); });
+        check(!slot.drain_read(key, layer));
+        rejects<std::invalid_argument>([&] { (void)slot.drain_read(key, (layer + 1) % kLayers); });
+        rejects<std::logic_error>([&] { slot.reset(key.identity, pool); });
+        check(launches == layer + 1 && polls == 2 * layer + 1);
+        check(slot.drain_read(key, layer));
+    }
+    device::submit_kv_read(slot, key, pool, [](auto) {}, [] { return true; });
+    rejects<std::invalid_argument>([&] { (void)slot.drain_read(key, 0); });
+    check(slot.drain_read(key));
+}
+
 void committed_read() {
     using namespace kestrel;
     constexpr KvIdentity model{1, 2, 3, 4};
@@ -233,6 +266,7 @@ void exercise(std::size_t capacity, Fault fault) {
 
 int main() {
     resident_pool();
+    layer_completion();
     committed_read();
     State state{std::numeric_limits<std::size_t>::max()};
     rejects<std::out_of_range>([&] { Storage(0, pending, Host{state}); });
