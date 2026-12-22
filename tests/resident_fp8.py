@@ -507,7 +507,32 @@ def test_index_counts():
         rejects(pre + line(r + 1), r)
 
 
+def test_trace_capacity():
+    words = 2
+    with tempfile.TemporaryFile() as plain, tempfile.TemporaryFile() as indexed:
+        for prompt, feedback in ((2048, 0), (2047, 1), (2048, 1), (2047, 2)):
+            size = (2 * prompt + feedback) * words * 4
+            plain.truncate(size)
+            indexed.truncate(size)
+            plain.seek(7)
+            indexed.seek(11)
+            plain_pos = plain.tell()
+            indexed_pos = indexed.tell()
+            if prompt + feedback <= 2048:
+                assert check_index_sources(plain, indexed, prompt, words, feedback) is None
+            else:
+                try:
+                    check_index_sources(plain, indexed, prompt, words, feedback)
+                except ValueError as exc:
+                    assert str(exc) == "prompt and feedback exceed limit"
+                else:
+                    raise AssertionError("ValueError not raised")
+            assert plain.tell() == plain_pos
+            assert indexed.tell() == indexed_pos
+
+
 def self_test():
+    test_trace_capacity()
     test_selected_trace_boundary()
     test_selected_counts()
     test_projection_reset()
