@@ -170,6 +170,15 @@ def check_draft_switch(actual, first, second):
             if invalid.any():
                 row, col = divmod(int(invalid.argmax()), values.shape[1])
                 earliest = offset + row, field, col
+            if field == 'weights':
+                # Only sum complete, valid rows. text::route applies 3.16
+                # after ranking, independently of the selected experts.
+                stop = earliest[0] if earliest is not None else len(reference)
+                totals = values[:stop-offset].sum(axis=1, dtype=np.float64)
+                bad = ~np.isclose(totals, 3.16, atol=2e-4, rtol=2e-4)
+                if bad.any():
+                    row = int(bad.argmax())
+                    earliest = offset + row, 'weight sum', float(totals[row])
         # The output follows all route fields on each row. Bound the
         # temporary mask to one vocabulary, even on the 390-row trace.
         stop = earliest[0] if earliest is not None else len(reference)
@@ -180,7 +189,10 @@ def check_draft_switch(actual, first, second):
         if earliest is not None:
             if earliest[1] == 'ids':
                 raise AssertionError(('invalid draft expert', name, *earliest))
-            if earliest[1] == 'weights' and np.isfinite(reference['block']['weights'][earliest[0], earliest[2]]):
+            row, field, col = earliest
+            if field == 'weight sum':
+                raise AssertionError(('draft weight sum', name, row, col))
+            if field == 'weights' and np.isfinite(reference['block']['weights'][row, col]):
                 raise AssertionError(('negative draft weight', name, *earliest))
             raise AssertionError(('nonfinite draft route', name, *earliest))
     # A signed-zero change is observable in a bitwise replay but does not
@@ -480,7 +492,8 @@ def switch_test():
     first = np.zeros(390, dtype=[('block', block), ('output', '<f4', 2)])
     first['block']['ids'] = np.arange(10) + np.arange(390)[:, None]
     first['block']['logits'][14, 14:16] = 2.
-    first['block']['weights'][14, :2] = .25
+    first['block']['weights'][:] = .316
+    first['block']['weights'][14] = [.46] * 2 + [.32] * 7 + [0.]
     # The leading eight experts on row 22 have identical nonzero scores
     # and weights. The independent reference still fixes their rank order.
     first['block']['logits'][22, 22:30] = 1.
@@ -692,6 +705,23 @@ def switch_test():
                 assert error.args[0] == ('negative draft weight', phase, len(target)-1, 'weights', 1)
             else:
                 raise AssertionError(('accepted negative draft weight', phase))
+            faults += 1
+    # A zeroed or unnormalized row is invalid even when repeated in
+    # both references and resets. Row sums precede downstream failures.
+    for phase in ('initial', 'new'):
+        a, b = first.copy(), second.copy()
+        target = a if phase == 'initial' else b
+        for pos, weight in ((14, .3161), (len(target)-1, 0.), (len(target)-1, .317)):
+            saved = target[pos].copy()
+            target['block']['weights'][pos] = weight
+            target['block']['routed'][pos, 0] = np.nan
+            try:
+                check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+            except AssertionError as error:
+                assert error.args[0] == ('draft weight sum', phase, pos, 10 * float(np.float32(weight)))
+            else:
+                raise AssertionError(('accepted invalid draft weight sum', phase, pos))
+            target[pos] = saved
             faults += 1
     # A repeated expert can leave scores, weights and output unchanged.
     # Check both ends of the ID range and the last rank on each tail.
