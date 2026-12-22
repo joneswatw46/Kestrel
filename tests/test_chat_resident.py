@@ -115,6 +115,11 @@ def worker():
     print(ack, flush=True)
     if case == 'trailing':
         print(1097)
+    if case == 'long-tail':
+        # Force multiple pipe reads after a correct done/cancelled ack.
+        sys.stdout.buffer.write(b'1097\n' * 32768)
+        sys.stdout.buffer.flush()
+        print('fixture tail flushed', file=sys.stderr)
     if case in ('exit', 'tool-reset-exit'):
         raise SystemExit(7)
 
@@ -262,15 +267,19 @@ def http_replay(command, root, tool_body, tool_sse):
                     raise AssertionError(data)
             if choice['finish_reason'] != reason:
                 raise AssertionError(data)
+            prefix = b'\n\n'.join(frames[:2]) + b'\n\n' if stream else b''
+            error = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
             if limit in (4, 5):
                 # The last token consumes the entire budget, whether it is
                 # visible text or EOS. A cancelled ack cannot replace done.
-                prefix = b'\n\n'.join(frames[:2]) + b'\n\n' if stream else b''
                 failed, partial = exchange('final-reset', limit, stream)
-                error = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
                 if (failed.returncode != 1 or partial != prefix or
                         b'fixture final-reset' not in failed.stderr or not failed.stderr.rstrip().endswith(error)):
                     raise AssertionError((limit, partial, failed.stderr))
+            failed, partial = exchange('long-tail', limit, stream)
+            if (failed.returncode != 1 or partial != prefix or
+                    b'fixture tail flushed' not in failed.stderr or not failed.stderr.rstrip().endswith(error)):
+                raise AssertionError((limit, partial, failed.stderr))
         for case in ('reset', 'trailing', 'exit', 'eof', 'tool-reset', 'tool-reset-exit'):
             result, data = exchange(case, 6, stream)
             if (not result.returncode or ('fixture ' + case).encode() not in result.stderr or
@@ -291,7 +300,7 @@ def http_replay(command, root, tool_body, tool_sse):
                 if stream and (data.count(b'\n\n') != 2 or b'"content":"a"' not in data):
                     raise AssertionError((case, data))
     print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12), '
-          'cancelled after final text/EOS rejection (4)')
+          'cancelled after final text/EOS rejection (4), 160 KiB trailing rejection (6)')
 
     def disconnect(case, limit, tool_body=None):
         client, server = socket.socketpair()
