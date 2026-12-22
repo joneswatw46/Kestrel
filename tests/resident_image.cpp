@@ -45,8 +45,10 @@ int main(int argc, char** argv) {
         }
         std::cout << (red(images[0]) ? 1097 : 1098) << std::endl;
         std::string action;
-        check(std::getline(std::cin, action) && action == "next");
-        std::cout << "2\ndone\n" << std::flush;
+        if (!std::getline(std::cin, action) || std::cin.eof() || action != "next") return 1;
+        std::cout << "2\n" << std::flush;
+        if (std::cin.peek() != std::char_traits<char>::eof() || std::cin.bad()) return 1;
+        std::cout << "done\n" << std::flush;
         return 0;
     }
     const char* root = argc == 2 ? argv[1] : "unused";

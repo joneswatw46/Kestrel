@@ -102,7 +102,7 @@ def replay_pair(build, root):
     command = [sys.executable, '-B', launcher, build / 'kestrel-chat-encode-test',
                build / 'kestrel-resident-image-test', root]
 
-    def run(http, body, reject):
+    def run(http, body, reject, stream):
         if not http:
             result = subprocess.run(command, input=body, capture_output=True, timeout=20)
             if reject:
@@ -110,6 +110,8 @@ def replay_pair(build, root):
                     raise AssertionError(result)
             else:
                 result.check_returncode()
+                if result.stderr:
+                    raise AssertionError(result)
             return result.stdout
         client, server = socket.socketpair()
         with client, server:
@@ -122,18 +124,22 @@ def replay_pair(build, root):
             server.close()
             with client.makefile('rb') as response:
                 head, sep, reply = response.read().partition(b'\r\n\r\n')
-        status = b'400 Bad Request' if reject else b'200 OK'
-        if result.stdout or result.stderr or not sep or not head.startswith(b'HTTP/1.1 ' + status + b'\r\n'):
+        if reject:
+            expected = b'HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0'
+        else:
+            content_type = b'text/event-stream' if stream else b'application/json'
+            expected = b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ' + content_type
+        if result.stdout or result.stderr or not sep or head != expected:
             raise AssertionError((result, head))
         return reply
 
     for http in (False, True):
         for stream in (False, True):
-            if run(http, broken_second_image(stream), True):
+            if run(http, broken_second_image(stream), True, stream):
                 raise AssertionError('invalid second image opened a response body')
             for reverse, expected in ((False, 'a'), (True, 'b')):
                 body = paired_image_request(stream, reverse=reverse)
-                reply = run(http, body, False)
+                reply = run(http, body, False, stream)
                 if stream:
                     frames = reply.split(b'\n\n')
                     if len(frames) != 5 or frames[-2:] != [b'data: [DONE]', b'']:
@@ -147,6 +153,15 @@ def replay_pair(build, root):
                         dict(index=0, message=dict(role='assistant', content=expected), finish_reason='stop')]:
                     raise AssertionError(reply)
         print('PASS native paired PNG', 'HTTP' if http else 'CLI', 'order=4 bad CRC=2')
+
+    body = paired_image_request(False)
+    for action in (b'next', b'next\ncancel\n', b'next\nnext\n'):
+        result = subprocess.run([build / 'kestrel-resident-image-test', '--resident-step', '2',
+                                 root, '--stdin-image', str(len(body))],
+                                input=body + action, capture_output=True, timeout=20)
+        if result.returncode != 1 or b'done' in result.stdout:
+            raise AssertionError(result)
+    print('PASS rejected missing LF and trailing commands (3)')
 
 
 if __name__ == '__main__':
