@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <span>
@@ -493,6 +494,54 @@ void replay_shrunk_tail() {
     verify(larger.read(next), capacity);
 }
 
+// Reattach the original score pool after an intervening generation.
+// Neither pointer equality nor an identical prefix can revive the old key.
+void replay_pool_return() {
+    using namespace kestrel;
+    constexpr auto len = kDsaTopK + 1;
+    auto pool = std::make_shared<std::vector<float>>(len);
+    auto other = std::make_shared<std::vector<float>>(len);
+    KvSlot slot(len);
+    const auto first = slot.reset({1, 0, 1, 1}, pool);
+    const auto seed = [](auto, auto, Placement) { return true; };
+    if (!slot.append(first, 0, kDsaTopK, 71, seed))
+        throw std::runtime_error("initial prefix rejected");
+    const auto second = slot.reset(first.identity, other);
+    const auto key = slot.reset(first.identity, pool);
+    if (!slot.append(key, 0, kDsaTopK, 71, seed))
+        throw std::runtime_error("reattached prefix rejected");
+    struct DeltaFailure {};
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        for (auto stale : {first, second}) {
+            try {
+                (void)slot.read(stale, pool.get());
+                throw std::runtime_error("old key read the reattached score pool");
+            } catch (const std::invalid_argument&) {}
+        }
+        try {
+            const bool done = slot.prefill(key, kDsaTopK, 1, 0, 1,
+                [&](PrefillChunk, std::uint64_t previous) {
+                    if (previous != 71) throw std::runtime_error("failed Delta survived retry");
+                    if (attempt < 2) throw DeltaFailure{};
+                    return previous + 1;
+                },
+                [&](auto layer, auto token, Placement) {
+                    if (layer == kLayers - 1) pool->at(token) = float(3 - attempt);
+                    return true;
+                });
+            if (!done || attempt != 2) throw std::runtime_error("missing Delta rejection");
+        } catch (const DeltaFailure&) {
+            if (attempt == 2) throw;
+        }
+        const auto view = slot.read(key, pool.get());
+        const auto count = attempt == 2 ? len : kDsaTopK;
+        if (view.size() != count || view.table().size() != pageCount(count) ||
+            view.delta() != (attempt == 2 ? 72u : 71u) || pool->back() != float(3 - attempt) ||
+            view.select(*pool, count - 1).front() != (attempt == 2 ? kDsaTopK : 0))
+            throw std::runtime_error("reattached pool published a failed Delta or stale winner");
+    }
+}
+
 // Reuse the last page of a 2,049-token prompt plus its reserved decode
 // row. The old scores beat every new score until each rewrite completes.
 void replay_reset_boundary() {
@@ -567,6 +616,7 @@ int main() {
     replay_shared_page();
     replay_relocated_retry();
     replay_shrunk_tail();
+    replay_pool_return();
     replay_reset_boundary();
     for (size_t len : {size_t{8192}, size_t{32768}, size_t{131072}, size_t{262144}}) {
         vector<float> scores(len, 0.f);
