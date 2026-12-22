@@ -50,7 +50,9 @@ TASK-020 重用 027 的頁池和長文能力，驗多槽隔離與 SM120 調校�
 
 沿用 [TP1 集中回歸](sm120.md#tp1-集中回歸) 的建置選項。`kv_prefill`、`kv_slot`、`kv_prefill_replay`、`kv_budget` 分別驗分塊、世代與讀者生命週期、取消後逐列讀回及容量。裝置另跑 [SM120 單頁核對](sm120.md#單槽-fp8-頁面驗證)。
 
-`chat_request` 以 [請求解析器](../src/chat_request.hpp) 驗文字、輸出上限、工具定義及工具結果依 ID 反序回填。沿用 `chat_response` 的實際編碼，拒絕缺失及重複結果。仍需驗圖文、模板與實際分詞後長度、工具 schema 語意、生成器、HTTP 和實際斷線回收。
+`chat_request` 以 [請求解析器](../src/chat_request.hpp) 驗文字、輸出上限、工具定義及工具結果依 ID 反序回填。沿用 `chat_response` 的實際編碼，拒絕缺失及重複結果。純文字 user 陣列先拼接再分詞。圖文陣列按順序保留文字與內嵌的 PNG data URL，拒絕外部圖片網址。
+
+啟用 `KESTREL_TEKKEN`、`KESTREL_PNG` 和 `BUILD_TESTING` 後，以 `"$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 驗圖文與歷史。核對展開位置、像素對應及生成預留，JSON 和 SSE 的生成回呼都須收到完整的 `ImagePrompt`。超限時不得開啟回應或啟動生成，下一筆合法請求須能重試。現有 `--resident-step` 僅傳文字 ID，含圖請求須拒絕。AC-036 仍需驗同版圖文實際生成、工具語意、斷線排空及回收。
 
 `chat_endpoint` 以隔離的輸入輸出串流重播 [ResidentChatStep](../src/chat_endpoint.hpp)。回覆中途斷線要送一次 `cancel` 並等到 `cancelled`，末 ID 之後只等 `done`。錯誤、截斷或未確認重置的回覆都不可重用。這項測試未啟動 HTTP 或 GPU 程序。`chat_utf8` 逐一檢查 1,112,064 個 Unicode 純量值及每個多位元組字元內的切分點。
 
