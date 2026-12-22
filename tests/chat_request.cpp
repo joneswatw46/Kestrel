@@ -125,6 +125,13 @@ void tools() {
     for (const auto& invalid : {turn, turn + b, turn + a + a, turn + b + "," + user + a,
                                 user + b, turn + a + b + "," + turn + a + b})
         rejects(request(invalid));
+    {
+        rejects(request(user + R"(,{"role":"assistant","tool_calls":[
+            {"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},
+            {"id":"\u0061","type":"function","function":{"name":"read","arguments":"{}"}}
+        ]})" + a));
+        check(parse().messages.size() == 4);
+    }
     // IDs are decoded strings. A surrogate pair and its literal UTF-8
     // spelling refer to the same call, including after an embedded NUL.
     const auto unicode = user + R"(,{"role":"assistant","tool_calls":[
