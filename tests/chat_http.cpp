@@ -178,7 +178,8 @@ void replay(bool stream) {
 void resident(bool stream) {
     const ChatEndpoint endpoint{"Nano", 11, 8, 1024};
     unsigned encoded = 0;
-    auto serve = [&](ResidentChatStep& worker, Pair& pair, unsigned limit) {
+    auto serve = [&](ResidentChatStep& worker, Pair& pair, unsigned limit,
+                     std::string_view disconnect_after = {}) {
         pair.send_request(request(stream, "", 0, limit));
         serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
             [&](const ChatRequest&) {
@@ -187,10 +188,19 @@ void resident(bool stream) {
             },
             [&](const auto&, auto count, ChatDelivery& events) {
                 check(count == limit);
+                unsigned seen = 0;
                 return worker.generate(count, [&](unsigned id) {
-                    if (id == 2) return true;
-                    events.text(std::to_string(id));
-                    return false;
+                    ++seen;
+                    if (id != 2) events.text(std::to_string(id));
+                    if (!disconnect_after.empty() && (seen == limit || id == 2)) {
+                        // The peer has seen the last body delta (or just JSON
+                        // headers). The worker has not consumed its reset yet.
+                        auto wire = pair.read_until(disconnect_after);
+                        check(wire.starts_with("HTTP/1.1 200 OK\r\n"));
+                        check(::close(pair.fd[1]) == 0);
+                        pair.fd[1] = -1;
+                    }
+                    return id == 2;
                 });
             });
     };
@@ -224,6 +234,34 @@ void resident(bool stream) {
     response(full, expected({31, 32, 33}, true, true));
     check(worker.slot.ready() && ids.peek() == std::char_traits<char>::eof());
     check(actions.str() == "next\ncancel\nnext\ncancel\nnext\nnext\n");
+
+    // A failed finish write must not cancel a second time or consume the
+    // next request's first token. Cover both worker termination protocols.
+    for (bool stop : {false, true}) {
+        for (bool spare : {false, true}) {
+            const unsigned limit = stop ? 2 : 1;
+            const unsigned steps = limit + spare;
+            std::string transcript = stop ? "51\n2\n" : "51\n";
+            transcript += spare ? "cancelled\n" : "done\n";
+            transcript += steps > 1 ? "61\ncancelled\n" : "61\ndone\n";
+            std::istringstream replies(transcript);
+            std::ostringstream commands;
+            ResidentChatStep engine(replies, commands, steps);
+            Pair lost, retry;
+            bool failed = false;
+            try { serve(engine, lost, limit, stream ? expected({51}, false, false) : "\r\n\r\n"); }
+            catch (const std::system_error&) { failed = true; }
+            check(failed && lost.fd[1] == -1 && engine.slot.ready() && !engine.slot.active());
+            std::string sent = stop ? "next\n" : "";
+            if (spare) sent += "cancel\n";
+            check(commands.str() == sent);
+            serve(engine, retry, 1);
+            response(retry, expected({61}, true, true));
+            if (steps > 1) sent += "cancel\n";
+            check(commands.str() == sent && engine.slot.ready() &&
+                  replies.peek() == std::char_traits<char>::eof());
+        }
+    }
 
     // Neither a mismatched ack nor a truncated final line can authorize a
     // finish event or another connection. A buffered JSON response stays empty.
