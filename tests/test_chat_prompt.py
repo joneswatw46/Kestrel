@@ -21,7 +21,7 @@ def token_case():
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
                              'ack-tail-exit', 'ack-nul', 'ack-crlf', 'ack-split',
-                             'ack-split-exit', 'extra-next', 'extra-cancel') else os.environ['TOKEN']
+                             'ack-split-exit', 'ack-overlong', 'extra-next', 'extra-cancel') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -152,7 +152,8 @@ def codec(http):
     else:
         return
     received = sys.stdin.buffer.read()
-    if os.environ['TOKEN'].startswith(('ack-tail-exit:', 'ack-nul:', 'ack-crlf:', 'ack-split-exit:')):
+    if os.environ['TOKEN'].startswith(('ack-tail-exit:', 'ack-nul:', 'ack-crlf:',
+                                       'ack-split-exit:', 'ack-overlong:')):
         if received:
             raise ValueError('forwarded unconfirmed reset')
         print('codec EOF without reset', file=sys.stderr)
@@ -238,6 +239,13 @@ def worker():
         if sys.stdin.buffer.read():
             raise ValueError('unexpected command after reset')
         ack = b'cancelled' if fields[0] == '3' else b'done'
+        if os.environ['TOKEN'].startswith('ack-overlong:'):
+            # The first line itself is too long. It has no terminating LF
+            # and must drain to EOF without being accepted as a reset.
+            sys.stdout.buffer.write(ack + b'x' * (160 << 10))
+            sys.stdout.buffer.flush()
+            print('overlong reset flushed', file=sys.stderr)
+            return
         if os.environ['TOKEN'].startswith(('ack-split:', 'ack-split-exit:')):
             split_command(ack + b'\n')
             if os.environ['TOKEN'].startswith('ack-split-exit:'):
@@ -419,6 +427,14 @@ def replay():
                     b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)')):
             raise AssertionError((count, result, data))
     print('PASS HTTP 160 KiB tail and failed exit withhold valid ack after lone ID, final next or cancel (3)')
+    for count in (1, 2, 3):
+        result, data = launch(True, f'{count} 0\n', 'ack-overlong:eof-reset')
+        if (result.returncode != 1 or result.stdout or data or
+                b'overlong reset flushed' not in result.stderr or
+                b'codec EOF without reset' not in result.stderr or not result.stderr.rstrip().endswith(
+                    b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)')):
+            raise AssertionError((count, result, data))
+    print('PASS HTTP unterminated 160 KiB reset drained without delivery on clean exit (3)')
     for count in (1, 2, 3):
         for kind in ('ack-nul', 'ack-crlf'):
             result, data = launch(True, f'{count} 0\n', kind + ':eof-reset')
