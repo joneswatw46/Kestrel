@@ -26,6 +26,25 @@ def prompt_fields(line, error):
     return count, ids
 
 
+def launch_fields(line, source, error):
+    """Keep image JSON out of argv and leave later control bytes unread."""
+    if not line.startswith(b'image '):
+        count, ids = prompt_fields(line, error)
+        return count, ids, b''
+    fields = line.removesuffix(b'\n').split(b' ')
+    if len(fields) != 3 or not line.endswith(b'\n'):
+        raise ValueError(error)
+    _, count, length = fields
+    if (not 1 <= len(count) <= 4 or not count.isdigit() or count.startswith(b'0')
+            or int(count) >= SHORT_CONTEXT or not 1 <= len(length) <= 7
+            or not length.isdigit() or length.startswith(b'0') or int(length) > 1 << 20):
+        raise ValueError(error)
+    body = source.read(int(length))
+    if len(body) != int(length):
+        raise ValueError(error)
+    return count, ['--stdin-image', length], body
+
+
 def serve_http(codec, prefix, checkpoint, fd):
     """Serve one connected socket. The caller owns the socket and deadlines."""
     with subprocess.Popen([codec, '--resident-http', checkpoint, str(fd)], pass_fds=(fd,),
@@ -36,9 +55,12 @@ def serve_http(codec, prefix, checkpoint, fd):
             if api.wait():
                 raise RuntimeError('resident HTTP admission failed')
             return
-        count, ids = prompt_fields(prompt, 'invalid resident HTTP prompt')
-        args = [prefix, '--resident-step', count, checkpoint, *ids]
+        count, fields, image = launch_fields(prompt, api.stdout, 'invalid resident HTTP prompt')
+        args = [prefix, '--resident-step', count, checkpoint, *fields]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+            if image:
+                worker.stdin.write(image)
+                worker.stdin.flush()
             ack = b'done\n'
             for step in range(int(count)):
                 token = worker.stdout.readline(len(b'262143\n'))
@@ -85,13 +107,16 @@ def generate(codec, prefix, checkpoint, body):
         api.stdin.write(body + b'\n')
         api.stdin.flush()
         line = api.stdout.readline(MAX_PROMPT_BYTES + 1)
-        count, ids = prompt_fields(line, 'missing resident prompt')
+        count, fields, image = launch_fields(line, api.stdout, 'missing resident prompt')
         # The model writes IDs and reset acknowledgments directly to the
         # codec. Drop the duplicate write end so a failed model produces EOF.
-        args = [prefix, '--resident-step', count, checkpoint, *ids]
+        args = [prefix, '--resident-step', count, checkpoint, *fields]
         marker = b'response\n'
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
             api.stdin.close()
+            if image:
+                worker.stdin.write(image)
+                worker.stdin.flush()
             # The first ID needs no action. Each next consumes one more
             # step, and cancel ends the exchange before the last step.
             remaining = int(count) - 1
