@@ -1,0 +1,86 @@
+"""TASK-032 / AC-041. Check loader timing reports against the recorded SM120 trials."""
+import csv
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "tools/weight_benchmark.py"
+CSV = ROOT / "docs/results/t37-sm120.csv"
+sys.path.insert(0, str(CLI.parent))
+from weight_benchmark import summarize
+
+with CSV.open(encoding="utf-8", newline="") as source:
+    HEADER, *ROWS = csv.reader(source)
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "report.csv"
+
+    def write(self, rows, header=HEADER):
+        with self.path.open("w", encoding="utf-8", newline="") as out:
+            writer = csv.writer(out)
+            writer.writerow(header)
+            writer.writerows(rows)
+        return self.path
+
+    def cli(self, path):
+        return subprocess.run([sys.executable, "-B", CLI, path], text=True,
+                              capture_output=True, timeout=10)
+
+    def test_historical_receipts(self):
+        expected = {}
+        for values in ROWS:
+            r = dict(zip(HEADER, values))
+            entry = {k: float(r[k]) for k in ("spawn_ms", "ready_ms", "index_ms", "cache_ms", "publish_ms")}
+            entry["written"] = int(r["written"])
+            expected.setdefault(r["mode"], {})[r["stage"]] = entry
+        self.assertEqual(summarize(CSV), expected)
+        self.write([row[::-1] for row in reversed(ROWS)], HEADER[::-1])
+        before = self.path.read_bytes()
+        result = self.cli(self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), expected)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_structure(self):
+        for header, rows in [(HEADER, ROWS[:-1]), (HEADER, ROWS + ROWS[:1]),
+                             (HEADER, ROWS[:1] + ROWS[:-1]), (HEADER, [ROWS[0][:-1]] + ROWS[1:]),
+                             (HEADER, [ROWS[0] + ["x"]] + ROWS[1:]),
+                             (HEADER[:-1] + ["mode"], ROWS), (HEADER[1:], ROWS),
+                             (HEADER + ["extra"], [row + ["1"] for row in ROWS])]:
+            with self.subTest(header=header, n=len(rows)), self.assertRaises(ValueError):
+                summarize(self.write(rows, header))
+
+    def test_invalid_results(self):
+        faults = [(0, "mode", "D"), (0, "stage", "hot"), (0, "present", "1"),
+                  (0, "hit", "1"), (0, "total_pages", "0"), (6, "present", "0"),
+                  (6, "pages", "115"), (6, "payload", "63283851710"), (6, "hit", "0"),
+                  (0, "sent", "0"), (0, "exact_values", "9437183"), (0, "verified_bytes", "0"),
+                  (0, "storage_read", ""), (0, "rss_kib", "１２"), (0, "written", "-1"),
+                  (0, "spawn_ms", "1"), (0, "ready_ms", "0"), (0, "cache_ms", " 1"),
+                  (0, "publish_ms", "1_0"), (0, "init_ms", "1e999"), (0, "layout_ms", "-0.2"),
+                  (0, "h2d_ms", "nan"), (0, "io_ms", "inf")]
+        for index, field, value in faults:
+            rows = [r.copy() for r in ROWS]
+            rows[index][HEADER.index(field)] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                summarize(self.write(rows))
+
+    def test_cli_failure(self):
+        for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
+            result = self.cli(path)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertTrue(result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
