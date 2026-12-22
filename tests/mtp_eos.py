@@ -321,6 +321,23 @@ def check_draft_values(reference, name, offset, first=None):
         raise AssertionError(('nonfinite draft route', name, *earliest))
 
 
+def check_short_reference(actual, blocks, name):
+    """Check each --mtp-logits block against --mtp-moe before its vocabulary."""
+    if len(actual) != 23 or len(blocks) != 23:
+        raise AssertionError(('short draft reference layout', name, len(actual), len(blocks)))
+    for pos, (row, ref) in enumerate(zip(actual, blocks)):
+        if row['block'].tobytes() != ref.tobytes():
+            for field in blocks.dtype.names:
+                got, want = row['block'][field].view('<u4'), ref[field].view('<u4')
+                mismatch = got != want
+                if mismatch.any():
+                    col = int(mismatch.argmax())
+                    raise AssertionError(('short draft block', name, pos, field, col,
+                                          hex(int(got[col])), hex(int(want[col]))))
+            raise AssertionError(('short draft block layout', name, pos))
+        check_finite_row(row['output'], ('nonfinite draft output', name, pos))
+
+
 def check_short_switch(actual, first, second):
     """Check the two 23-row image histories and return to A in capture order."""
     if (len(actual), len(first), len(second)) != (69, 23, 23):
@@ -997,6 +1014,27 @@ def switch_test():
     # both images select token zero there.
     second['block']['ids'][22, -2:] = first['block']['ids'][22, -2:][::-1]
     second['output'][22, 1] = -1.
+    for name, expected in (('initial', first[:23]), ('new', second)):
+        captured = expected.copy()
+        check_short_reference(captured, expected['block'], name)
+        captured['output'][22, 1] = np.inf
+        for field in block.names:
+            bits = captured['block'][field][14].view('<u4')
+            bits[-1] ^= 1
+            try:
+                check_short_reference(captured, expected['block'], name)
+            except AssertionError as error:
+                assert error.args[0][:5] == ('short draft block', name, 14, field, len(bits)-1)
+            else:
+                raise AssertionError(('missed short reference mismatch', name, field))
+            bits[-1] ^= 1
+        try:
+            check_short_reference(captured, expected['block'], name)
+        except AssertionError as error:
+            assert error.args[0] == ('nonfinite draft output', name, 22, 1)
+        else:
+            raise AssertionError(('accepted invalid short output', name))
+    print('PASS short draft references rows 46 faults 16')
     short = np.concatenate([first[:23], second, first[:23]])
     check_short_switch(short, first[:23], second)
     # A late invalid score must not mask any earlier misplaced image,
