@@ -942,6 +942,30 @@ def replay():
                 if result.returncode or data or result.stdout != good.encode():
                     raise AssertionError((good, result, data))
     print('PASS reject missing interleaved functions (4), preserve late functions and length (8)')
+    # Even a syntactically complete argument object is invalid if one
+    # fragment came from another request using the same tool index.
+    def identified(frame, **changes):
+        obj = json.loads(frame.removeprefix('data: '))
+        obj.update(id='chatcmpl-current', model='Nano', created=4294967297)
+        obj.update(changes)
+        return 'data: ' + json.dumps(obj) + '\n\n'
+
+    start = identified(first) + identified(argument_frame(0, '{"file":'))
+    fragment = argument_frame(0, '"a"}')
+    finish = identified(end) + done
+    for token, body in (('stream:', b'{"stream":true}'), ('json:', b'{}')):
+        for changes in (dict(id='chatcmpl-other'), dict(model='Other'), dict(created=1),
+                        dict(created=4294967297.0), dict(id=''), dict(model='\ud800')):
+            bad = start + identified(fragment, **changes) + finish
+            result, data = launch(False, '2 0\n', token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        good = start + identified(fragment).replace('Nano', r'N\u0061no') + finish
+        result, data = launch(False, '2 0\n', token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS reject mismatched completion headers (12), preserve escaped metadata on retry (2)')
     # Tool history rejects delta indices and unknown fields. A message
     # cannot replace an SSE delta, nor can text resume after tool output.
     for token, body, prompt, invalid, good in (
