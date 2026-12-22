@@ -125,10 +125,20 @@ void check_interrupted_layer() {
 
     // Same generation, different layer. A duplicate completion for layer
     // zero must not poll layer one or permit replacing its resident pool.
-    slot.submit_read(key, [](const auto&) {}, [&] { ++polls; return true; }, 1);
+    struct PollError {};
+    slot.submit_read(key, [](const auto&) {}, [&] {
+        if (++polls == 2) throw PollError{};
+        return true;
+    }, 1);
     reject<std::invalid_argument>([&] { (void)slot.drain_read(key, 0); });
     reject<std::logic_error>([&] { slot.reset(key.identity); });
-    check(!pinned.expired() && polls == 1 && slot.drain_read(key, 1) && polls == 2);
+    check(!pinned.expired() && polls == 1);
+    reject<PollError>([&] { (void)slot.drain_read(key, 1); });
+    reject<std::logic_error>([&] { slot.reset(key.identity, std::make_shared<Pool>()); });
+    reject<std::invalid_argument>([&] { (void)slot.drain_read(key, 0); });
+    check(!pinned.expired() && slot.read(key, pinned.lock().get()).delta() == 29);
+    check(polls == 2 && slot.drain_read(key, 1) && polls == 3);
+    check(!pinned.expired());
     const auto next = slot.reset(key.identity);
     check(pinned.expired() && slot.read(next).delta() == 0);
 }
