@@ -73,6 +73,35 @@ class ReportTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 summarize(self.write(rows))
 
+    def test_memory_bounds(self):
+        cases = [(10, 0, 10), (10, 10, 0), (10, 10, 10), (0, 0, 0), (10, 11, 1), (10, 0, 11)]
+        for cap, bef, aft in cases:
+            with self.subTest(capacity=cap, free_before=bef, free_after=aft):
+                rows = [r[:] for r in ROWS]
+                for name, val in zip(("capacity", "free_before", "free_after"), (cap, bef, aft)):
+                    rows[-1][HEADER.index(name)] = str(val)
+                path = self.write(rows)
+                bad = (
+                    "capacity"
+                    if cap <= 0
+                    else "free_before"
+                    if bef > cap
+                    else "free_after"
+                    if aft > cap
+                    else None
+                )
+                if bad is None:
+                    self.assertIsInstance(summarize(path), dict)
+                else:
+                    with self.assertRaises(ValueError) as cm:
+                        summarize(path)
+                    self.assertIn(bad, str(cm.exception))
+                    res = self.cli(path)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertEqual(res.stdout, "")
+                    self.assertIn(bad, res.stderr)
+                    self.assertNotIn("Traceback", res.stderr)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
