@@ -2,6 +2,7 @@
 #include "kv_slot.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -63,9 +64,36 @@ int main() {
                 return !(interrupt && token == 2048 && layer == 6);
             });
     };
+    // A writer can throw after staging a whole chunk inside a published
+    // page. Retry with a different split, overwriting all three FP8 planes
+    // and the nonfinite scores before the affected rows enter the ranking.
+    constexpr std::size_t start = 2039, dirty = 6;
+    check(fill(0, start, false));
+    struct WriteFailure {};
+    try {
+        (void)slot.prefill(key, start, prompt - start, 1, dirty, finish,
+            [&](std::size_t layer, std::size_t token, Placement p) {
+                const auto poison = fixture(layer, token + 1);
+                store_row(page(p.page), p.page, layer, token, capacity, poison);
+                scores[token] = std::numeric_limits<float>::quiet_NaN();
+                if (token == start + dirty - 1 && layer == kLayers - 1)
+                    throw WriteFailure{};
+                return true;
+            });
+        check(false);
+    } catch (const WriteFailure&) {}
+    {
+        auto prefix = slot.read(key);
+        check(prefix.size() == start && prefix.delta() == start);
+        check(prefix.select(scores, start - 1) == uninterrupted.select(reference, start - 1));
+        try {
+            (void)prefix.row(0, start);
+            check(false);
+        } catch (const std::out_of_range&) {}
+    }
     // Stop one row before the page and ranking boundary. The next row
     // shares a physical page but must not be selectable until it commits.
-    check(fill(0, 2047, false));
+    check(fill(start, 2047, false));
     {
         auto prefix = slot.read(key);
         check(prefix.size() == 2047 && prefix.delta() == 2047 && prefix.table().size() == 128);
