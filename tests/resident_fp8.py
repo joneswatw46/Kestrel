@@ -25,6 +25,45 @@ PRE_KV = 6 * 3 * 3072
 WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
 
 
+def check_index_sources(plain, indexed, prompt, words, feedback):
+    if any(type(value) is not int for value in (prompt, words, feedback)):
+        raise ValueError("trace sizes must be integers")
+    if prompt <= 0 or words <= 0 or feedback < 0:
+        raise ValueError("invalid trace parameters")
+    if prompt + feedback > 2048:
+        raise ValueError("prompt and feedback exceed limit")
+
+    try:
+        plain_fd = plain.fileno()
+        indexed_fd = indexed.fileno()
+        if type(plain_fd) is not int or type(indexed_fd) is not int:
+            raise ValueError("invalid file descriptor")
+        if plain_fd < 0 or indexed_fd < 0:
+            raise ValueError("invalid file descriptor")
+        plain_stat = os.fstat(plain_fd)
+        indexed_stat = os.fstat(indexed_fd)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("invalid trace files") from exc
+
+    regular_type = 0o100000
+    file_type_mask = 0o170000
+    if plain_stat.st_mode & file_type_mask != regular_type:
+        raise ValueError("plain trace is not a regular file")
+    if indexed_stat.st_mode & file_type_mask != regular_type:
+        raise ValueError("indexed trace is not a regular file")
+
+    if plain_stat.st_dev == indexed_stat.st_dev and plain_stat.st_ino == indexed_stat.st_ino:
+        raise ValueError("plain and indexed traces alias the same file")
+
+    expected_size = (2 * prompt + feedback) * words * 4
+    if plain_stat.st_size != expected_size or indexed_stat.st_size != expected_size:
+        raise ValueError("trace file size mismatch")
+
+    return None
+
+
 def strip_index_counts(stderr, rows):
     if type(stderr) is not bytes or type(rows) is not int or rows <= 0:
         raise ValueError
