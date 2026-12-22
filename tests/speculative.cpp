@@ -313,6 +313,53 @@ void replay_failures() {
     std::cout << "replay discard/cancel+retry=7 restore failures=3\n";
 }
 
+void ordinary_failures() {
+    // An ordinary step has no trial snapshot. A failed write or its sync
+    // may have advanced the cache without returning a token to the caller.
+    struct Failure { int site; };
+    const Ids proposal{1063};
+    for (int site : {1, 2}) {
+        Ids cache;
+        int saves = 0;
+        bool inject = true;
+        auto make_target = [&] {
+            bench::ReplayTarget target{4360, 262144, [&](int id) {
+                cache.push_back(id);
+                if (inject && site == 1) throw Failure{site};
+                return id == 4360 ? 1063 : 2;
+            }, [&] { ++saves; }, [&] { cache.resize(1); }};
+            target.synchronize = [&] {
+                if (inject && site == 2) throw Failure{site};
+            };
+            return target;
+        };
+        auto target = make_target();
+        auto expect_failure = [&](auto action) {
+            try {
+                action();
+                check(false, "continued after failed ordinary step");
+            } catch (const Failure& error) {
+                check(error.site == site, "lost ordinary failure");
+            }
+        };
+        expect_failure([&] { target.ordinary(); });
+        inject = false;
+        expect_failure([&] { target.ordinary(); });
+        expect_failure([&] { target.stage(proposal); });
+        expect_failure([&] { target.can_verify_greedy(); });
+        check(cache == Ids{4360} && !saves && !target.plain.count,
+              "failed ordinary step mutated on retry");
+
+        cache.clear();
+        auto fresh = make_target();
+        check(fresh.ordinary() == 4360 && fresh.plain.count == 1, "ordinary reset");
+        auto trial = fresh.stage(proposal);
+        trial.commit(1, std::nullopt);
+        check(cache == Ids{4360, 1063} && saves == 1 && fresh.prediction == 2,
+              "trial after ordinary reset");
+    }
+}
+
 void batch_boundaries() {
     using bench::ReplayTarget;
     struct Cancelled {};
@@ -1687,6 +1734,7 @@ int main(int argc, char** argv) try {
     failures();
     first_rejection_boundaries();
     replay_failures();
+    ordinary_failures();
     batch_boundaries();
     timing_boundaries();
     answer_boundary();

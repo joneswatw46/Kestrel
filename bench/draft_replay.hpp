@@ -59,9 +59,9 @@ struct ReplayTarget {
     std::function<int(int)> consume;
     std::function<void()> save, restore;
     // The device has one snapshot. Never overwrite it during an open trial
-    // or reuse a cache whose restoration failed during stack unwinding.
+    // or reuse a cache after an unprotected write or restoration failed.
     bool active = false;
-    std::exception_ptr restore_error{};
+    std::exception_ptr state_error{};
     using Emit = std::function<void(int)>;
     std::function<void(std::span<const int>, const Emit&)> batch{};
     std::size_t batch_calls = 0, batch_rows = 0;
@@ -101,7 +101,7 @@ struct ReplayTarget {
         if (interrupt_after && !--interrupt_after) throw Interrupted{};
     }
     void require_ready() const {
-        if (restore_error) std::rethrow_exception(restore_error);
+        if (state_error) std::rethrow_exception(state_error);
         if (active) throw std::logic_error("trial already active");
     }
     bool can_verify_greedy() const { require_ready(); return true; }
@@ -109,7 +109,14 @@ struct ReplayTarget {
     int ordinary() {
         require_ready();
         const int id = prediction;
-        measure(plain, 1, [&] { prediction = consume(id); });
+        try {
+            measure(plain, 1, [&] { prediction = consume(id); });
+        } catch (...) {
+            // No snapshot covers an ordinary step. Either consume or its
+            // synchronization may fail after the cache has already advanced.
+            state_error = std::current_exception();
+            throw;
+        }
         return id;
     }
     class Trial {
@@ -126,7 +133,7 @@ struct ReplayTarget {
             try {
                 target.measure(target.rollback, 1, target.restore);
             } catch (...) {
-                target.restore_error = std::current_exception();
+                target.state_error = std::current_exception();
                 finish();
                 throw;
             }
