@@ -100,6 +100,13 @@ def check_switch_inputs(first, second):
         for i, row in enumerate(rows):
             if row[0] != i:
                 raise AssertionError(('draft input position', name, i, int(row[0])))
+            # Equal A/B token words alone cannot verify either capture.
+            # The first generated prediction follows the 19-token prompt.
+            token = int(row[1])
+            if token >= 262144:
+                raise AssertionError(('draft input vocabulary', name, i, token))
+            if i >= 18 and (token == 2) != (i == len(a) - 1):
+                raise AssertionError(('draft input EOS', name, i, token))
             if rows is b:
                 compare_bits(b[i:i+1, 1:2], a[i:i+1, 1:2], 1, 'input token', i)
             hidden = row[2:].view('<f4')
@@ -366,6 +373,8 @@ def switch_input_test():
     a = np.zeros((390, 3074), dtype='<u4')
     a[:, 0] = np.arange(len(a))
     a[:, 1] = np.arange(len(a)) + 100
+    a[388, 1] = 262143
+    a[389, 1] = 2
     b = a[:23].copy()
     b[14, -1] = 0x3f800000
     first, second = a.tobytes(), b.tobytes()
@@ -374,6 +383,11 @@ def switch_input_test():
     for rows, i, j, bits, expected in (
         (a, 389, 0, 388, ('draft input position', 'initial', 389)),
         (b, 0, 0, 1, ('draft input position', 'new', 0)),
+        (a, 23, 1, 262144, ('draft input vocabulary', 'initial', 23, 262144)),
+        (b, 14, 1, 0xffffffff, ('draft input vocabulary', 'new', 14, 0xffffffff)),
+        (a, 388, 1, 2, ('draft input EOS', 'initial', 388, 2)),
+        (a, 389, 1, 262143, ('draft input EOS', 'initial', 389, 262143)),
+        (b, 22, 1, 2, ('draft input EOS', 'new', 22, 2)),
         (b, 22, 1, 123, ('EOS mismatch', 1, 'input token', 22, 0)),
         (b, 13, -1, 1, ('EOS mismatch', 1, 'input hidden', 13, 3071)),
         (a, 389, -1, 0xff800000, ('nonfinite draft input', 'initial', 389, 3071)),
@@ -389,6 +403,17 @@ def switch_input_test():
         else:
             raise AssertionError(('missed input fault', i, j))
         rows[i, j] = saved
+        faults += 1
+    for i, token, reason in ((0, 262144, 'draft input vocabulary'), (18, 2, 'draft input EOS')):
+        saved = a[i, 1]
+        a[i, 1] = b[i, 1] = token
+        try:
+            check_switch_inputs(a.tobytes(), b.tobytes())
+        except AssertionError as error:
+            assert error.args[0] == (reason, 'initial', i, token)
+        else:
+            raise AssertionError(('accepted shared invalid token', i, token))
+        a[i, 1] = b[i, 1] = saved
         faults += 1
     for name, rows in (('initial', a), ('new', b)):
         damaged = rows.copy()
