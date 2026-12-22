@@ -4,11 +4,46 @@
 #include "kv_page_codec.hpp"
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <istream>
 #include <string>
 #include <string_view>
 
 namespace indexer_test {
+// Q is captured before the final per-head dynamic round. Only the last
+// query competes against the full prefix. Its four mixing weights stay FP32.
+using Query = std::array<float, 516>;
+inline Query read_last_query(std::istream& input, std::size_t count) {
+    if (!count || count > kestrel::kDsaTopK)
+        throw std::invalid_argument("invalid query count");
+    Query q;
+    for (std::size_t t = 0; t < count; ++t) {
+        if (!input.read(reinterpret_cast<char*>(q.data()), q.size() * sizeof(float)))
+            throw std::runtime_error("incomplete query at token " + std::to_string(t));
+        for (float value : q)
+            if (!std::isfinite(value))
+                throw std::runtime_error("nonfinite query at token " + std::to_string(t));
+    }
+    if (input.peek() != std::char_traits<char>::eof() || input.bad())
+        throw std::runtime_error("invalid query tail");
+    for (std::size_t offset = 0; offset < 512; offset += 128) {
+        auto head = std::span(q).subspan(offset, 128);
+        float peak = 0;
+        for (float v : head) peak = std::max(peak, std::abs(v));
+        const float ratio = peak / 448.f;
+        int exponent;
+        const float fraction = std::frexp(ratio, &exponent);
+        const float scale = ratio == 0 ? 0 :
+            std::max(0x1p-126f, std::ldexp(1.f, exponent - (fraction == .5f)));
+        for (auto& v : head) {
+            using namespace kestrel::fp8_kv_detail;
+            v = scale == 0 ? std::copysign(0.f, v) : decode(encode(v / scale)) * scale;
+            if (!std::isfinite(v)) throw std::runtime_error("FP8 query overflow");
+        }
+    }
+    return q;
+}
+
 // Raw K and S files contain no length field. Bind both to the original
 // prompt count so equal, whole-row truncations cannot pass as a shorter run.
 inline std::vector<kestrel::KvRow> read_keys(std::istream& keys, std::istream& scales,

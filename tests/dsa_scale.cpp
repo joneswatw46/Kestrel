@@ -46,6 +46,35 @@ void capture_test() {
     auto bytes = [](const auto& data) {
         return std::string(reinterpret_cast<const char*>(data.data()), data.size() * sizeof(float));
     };
+    indexer_test::Query query{};
+    auto first = bytes(query);
+    query[0] = -336.f;
+    query[127] = 1.0625f;
+    query[128] = 112.f;
+    query[256] = -0.f;
+    query[511] = 449.f;
+    query[512] = -1.0625f;
+    query[515] = .123f;
+    const auto capture = first + bytes(query);
+    std::istringstream stream(capture);
+    auto last = indexer_test::read_last_query(stream, 2);
+    query[0] = -320.f;
+    query[127] = 1.f;
+    query[511] = 448.f;
+    check(last == query && std::signbit(last[256]));
+    auto reject_query = [](std::string raw) {
+        std::istringstream bad(raw);
+        try { indexer_test::read_last_query(bad, 2); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("accepted invalid query capture");
+    };
+    reject_query(first);
+    reject_query(capture.substr(0, capture.size() - 1));
+    reject_query(capture + 'x');
+    query[515] = INFINITY;
+    reject_query(bytes(query) + first);
+    query[515] = NAN;
+    reject_query(first + bytes(query));
     scale[97] = 1.f;
     auto keys = bytes(key);
     auto scales = bytes(scale);
