@@ -192,29 +192,39 @@ void tool_recovery(const bench::ChatCodec& codec) {
     // after visible text, then switch to a plain text request.
     const ChatEndpoint endpoint{"Nano", kDsaTopK, 8, 1024};
     enum class Failure { argument, split_utf8, mixed_text };
-    enum class Retry { none, failed_write, short_write, buffered_mixed };
+    enum class Retry { none, failed_write, short_write, buffered_mixed, changed_limit };
     auto exercise = [&](bool stream, int limit, bool swapped, Failure failure, Retry retry = Retry::none) {
         const bool repeat = retry != Retry::none;
         const bool partial = retry == Retry::short_write;
         const bool mixed = failure == Failure::mixed_text;
         const bool split = failure == Failure::split_utf8;
-        const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
-            "tools":[{"type":"function","function":{"name":"read","description":"Read a file",
-            "parameters":{"type":"object"}}}],"stream":true,"max_tokens":)" + std::to_string(limit) + "}";
+        const auto tool_body = [](int steps, bool sse) {
+            return R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
+                "tools":[{"type":"function","function":{"name":"read","description":"Read a file",
+                "parameters":{"type":"object"}}}],"stream":)" + std::string(sse ? "true" : "false") +
+                R"(,"max_tokens":)" + std::to_string(steps) + "}";
+        };
+        const auto body = tool_body(limit, true);
         const auto plain = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
             "max_tokens":2,"stream":)" + std::string(stream ? "true}" : "false}");
-        std::string launch = std::to_string(limit);
-        for (int id : codec.encode(parse_chat_request(body, 8))) launch += " " + std::to_string(id);
-        launch += "\nnext\nnext\nnext\n";
-        if (split) launch += "next\nnext\n";
-        if (limit == 8) launch += "cancel\n";
+        std::string prompt;
+        for (int id : codec.encode(parse_chat_request(body, 8))) prompt += " " + std::to_string(id);
+        prompt += "\nnext\nnext\nnext\n";
+        if (split) prompt += "next\nnext\n";
+        auto transcript = [&](int steps) {
+            return std::to_string(steps) + prompt + (steps == 8 ? "cancel\n" : "");
+        };
+        auto launch = transcript(limit);
         std::string first = mixed ? "34\n35\n1097\n9\n" : "9\n3010\n32\n1123\n";
         // No argument event is published until all three bytes of 你
         // arrive. Fail that event and require the next request to be clean.
         if (split) first = "9\n3010\n32\n1228\n1189\n1160\n";
         // Only the last reset may be wrong. A repeated request always
         // follows a confirmed first reset on the same launcher.
-        const auto last = first + (((limit == 8) != swapped) ? "cancelled\n" : "done\n");
+        // Changing the limit changes the required reset at the same
+        // token. A stale copy of the previous reply must quarantine it.
+        const int retry_limit = retry == Retry::changed_limit ? (limit == 8 ? 4 : 8) : limit;
+        const auto last = first + (((retry_limit == 8) != swapped) ? "cancelled\n" : "done\n");
         first += limit == 8 ? "cancelled\n" : "done\n";
         const auto failures = repeat ? first + last : last;
         std::istringstream replies(failures + "1097\n2\ndone\n");
@@ -279,10 +289,8 @@ void tool_recovery(const bench::ChatCodec& codec) {
                   replies.tellg() == std::streampos(first.size()));
             // A second illegal tool marker after visible text must not
             // publish even that text when the retry uses buffered JSON.
-            auto second = body;
-            if (retry == Retry::buffered_mixed) second.replace(body.find("true"), 4, "false");
-            fail(second, swapped);
-            launch += launch;
+            fail(tool_body(retry_limit, retry != Retry::buffered_mixed), swapped);
+            launch += transcript(retry_limit);
         }
         auto check_pending = [&] {
             check(opened == (repeat ? 2u : 1u) && worker.slot.ready() == !swapped &&
@@ -324,6 +332,8 @@ void tool_recovery(const bench::ChatCodec& codec) {
             if (failure == Failure::mixed_text) {
                 exercise(stream, limit, false, failure, Retry::buffered_mixed);
                 exercise(stream, limit, true, failure, Retry::buffered_mixed);
+                exercise(stream, limit, false, failure, Retry::changed_limit);
+                exercise(stream, limit, true, failure, Retry::changed_limit);
             } else {
                 for (auto retry : {Retry::failed_write, Retry::short_write}) {
                     exercise(stream, limit, false, failure, retry);
