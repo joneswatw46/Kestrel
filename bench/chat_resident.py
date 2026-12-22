@@ -285,7 +285,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         # type=function on every complete call for chat_input::read_call.
         if whole and tool_bindings.declared and any('type' not in call for call in calls):
             raise ValueError('missing tool type')
-    if reason is not None and (not isinstance(reason, str) or not reason):
+    # A worker's cancellation acknowledgement is not a choice finish.
+    # Match the terminal values emitted by ChatResponse::finish.
+    if reason is not None and reason not in ('stop', 'length', 'tool_calls'):
         raise ValueError('invalid finish reason')
     # Completed deltas must reconstruct a nonempty message.tool_calls
     # array without holes. Check only at finish: calls may interleave.
