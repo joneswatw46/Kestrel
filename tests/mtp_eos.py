@@ -99,15 +99,18 @@ def first_score_error(first, actual, reference, start):
     return first
 
 
-def check_draft_top1(actual, reference):
-    """A within-tolerance score change can still flip the selected token."""
+def check_draft_top1(actual, reference, *, first_error=None):
+    """Check token selection before the first row with an invalid score."""
     if actual.shape != reference.shape:
         raise AssertionError(('draft top1 shape', actual.shape, reference.shape))
-    best, expected = actual.argmax(axis=1), reference.argmax(axis=1)
+    stop = len(actual) if first_error is None else first_error[0]
+    best, expected = actual[:stop].argmax(axis=1), reference[:stop].argmax(axis=1)
     changed = best != expected
     if changed.any():
         row = int(changed.argmax())
         raise AssertionError(('draft top1', row, int(best[row]), int(expected[row])))
+    if first_error is not None:
+        raise AssertionError(('draft score mismatch', *first_error))
     return best
 
 
@@ -548,6 +551,23 @@ def score_test():
             assert error.args[0] == ('draft top1', 1, 4096, 4095)
         else:
             raise AssertionError('accepted changed token across vocabulary blocks')
+    # A within-tolerance flip in the image prefix can precede an
+    # out-of-tolerance EOS score. The bad row itself has no valid winner.
+    reference = np.zeros((390, 2), dtype='<f4')
+    native = reference.copy()
+    native[14, 1] = np.nextafter(np.float32(0), np.float32(1))
+    for pos in (389, 14, 0):
+        native[pos, 0] = -1.
+        first = first_score_error(None, native, reference, 0)
+        assert first[:2] == (pos, 0)
+        try:
+            check_draft_top1(native, reference, first_error=first)
+        except AssertionError as error:
+            expected = ('draft top1', 14, 1, 0) if pos > 14 else ('draft score mismatch', *first)
+            assert error.args[0] == expected, error.args[0]
+        else:
+            raise AssertionError(('accepted damaged draft history', pos))
+        native[pos, 0] = 0.
     # Retain only the first row of a fresh request and its reset, but
     # use the entire vocabulary. A last-block winner can become a tie
     # on reset while every score still passes the numerical threshold.
