@@ -299,6 +299,21 @@ def self_test():
                   lines + [PASS], [PASS] + lines])
     for i in range(len(lines) - 1):
         cases.append(lines[:i] + [PASS] + lines[i + 1:])
+    # The bytes can differ between compilations,
+    # but both paths must be present exactly once and in the emitted order.
+    for i in range(2):
+        reduction, full_bytes, dense_bytes = lines[i].split()
+        for fields in [(dense_bytes, full_bytes), (full_bytes, dense_bytes, full_bytes),
+                       (dense_bytes,), (full_bytes,)]:
+            cases.append(lines[:i] + [' '.join((reduction, *fields))] + lines[i + 1:])
+        cases.append(lines[:i] + [lines[i].replace('full_static', 'dense_static')] + lines[i + 1:])
+    for indices in [(0,), (1,), (0, 1)]:
+        candidate = lines.copy()
+        for i in indices:
+            reduction, full_bytes, dense_bytes = lines[i].split()
+            candidate[i] = ' '.join([reduction, full_bytes.replace('full', 'dense'),
+                                     dense_bytes.replace('dense', 'full')])
+        cases.append(candidate)
     # Compiled bytes are unsigned ASCII integers. Zero is valid and
     # must not be replaced by the theoretical peak array size.
     for i, reduction in enumerate(REDUCTIONS):
