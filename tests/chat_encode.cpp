@@ -209,8 +209,12 @@ void tool_recovery(const bench::ChatCodec& codec) {
         // No argument event is published until all three bytes of 你
         // arrive. Fail that event and require the next request to be clean.
         if (split) first = "9\n3010\n32\n1228\n1189\n1160\n";
-        first += ((limit == 8) != swapped) ? "cancelled\n" : "done\n";
-        std::istringstream replies((repeat ? first + first : first) + "1097\n2\ndone\n");
+        // Only the last reset may be wrong. A repeated request always
+        // follows a confirmed first reset on the same launcher.
+        const auto last = first + (((limit == 8) != swapped) ? "cancelled\n" : "done\n");
+        first += limit == 8 ? "cancelled\n" : "done\n";
+        const auto failures = repeat ? first + last : last;
+        std::istringstream replies(failures + "1097\n2\ndone\n");
         std::ostringstream commands;
         ResidentChatStep worker(replies, commands);
         ChatResponse call("id", "Nano", 1, true);
@@ -248,32 +252,34 @@ void tool_recovery(const bench::ChatCodec& codec) {
         } else {
             reject<std::runtime_error>([&] { run(body); });
         }
-        check(worker.slot.ready() == !swapped && wire == prefix && commands.str() == launch &&
-              replies.tellg() == std::streampos(first.size()));
+        if (repeat) {
+            check(opened == 1 && worker.slot.ready() && wire == prefix && commands.str() == launch &&
+                  replies.tellg() == std::streampos(first.size()));
+            reject<std::runtime_error>([&] { run(body); });
+            launch += launch;
+        }
+        auto check_pending = [&] {
+            check(opened == (repeat ? 2u : 1u) && worker.slot.ready() == !swapped &&
+                  wire == prefix && commands.str() == launch &&
+                  replies.tellg() == std::streampos(failures.size()));
+        };
+        check_pending();
         if (swapped) {
             // A rejected retry must not clear quarantine. Neither the
             // original tool request nor a new text request can drain it.
             for (const auto* retry : {&body, &plain}) {
                 reject<std::logic_error>([&] { run(*retry); });
-                check(opened == 1 && !worker.slot.ready() && wire == prefix &&
-                      commands.str() == launch && replies.tellg() == std::streampos(first.size()));
+                check_pending();
             }
             return;
         }
         if (repeat) {
-            // Retry the same call on the same slot. Its ID and exact
-            // cancellation sequence must survive a second failed write.
-            reject<std::runtime_error>([&] { run(body); });
-            launch += launch;
-            check(opened == 2 && worker.slot.ready() && wire == prefix && commands.str() == launch &&
-                  replies.tellg() == std::streampos(2 * first.size()));
             // An out-of-budget request between failed writes and the
             // final retry must leave the pending worker reply untouched.
             reject<std::invalid_argument>([&] {
                 run(R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],"max_tokens":9})");
             });
-            check(opened == 2 && worker.slot.ready() && wire == prefix && commands.str() == launch &&
-                  replies.tellg() == std::streampos(2 * first.size()));
+            check_pending();
         }
         run(plain);
         ChatResponse response("id", "Nano", 1, stream);
@@ -289,7 +295,10 @@ void tool_recovery(const bench::ChatCodec& codec) {
         for (bool stream : {false, true}) for (int limit : {final_step, 8}) {
             exercise(stream, limit, true, failure);
             exercise(stream, limit, false, failure);
-            if (failure != Failure::mixed_text) exercise(stream, limit, false, failure, true);
+            if (failure != Failure::mixed_text) {
+                exercise(stream, limit, false, failure, true);
+                exercise(stream, limit, true, failure, true);
+            }
         }
     }
 }
