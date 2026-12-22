@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T02:19:43+00:00",
-    "checked_revision": 1453,
+    "checked_at": "2026-12-22T02:29:06+00:00",
+    "checked_revision": 1461,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2410,6 +2410,16 @@
       "summary": "三項測試通過，涵蓋九組階段與模式、欄位次序與字串、十八組錯誤輸入，包含命中一致而模式不符、跨行重名、驗證欄位錯置。未執行實機或原生首答，AC-027 完整結果仍待 T-48。",
       "title": "SM120 全量載入報表的模式與驗證欄位離線回歸",
       "updated_revision": 1452
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1456,
+      "id": "EVD-180",
+      "method": "a3411a6，依次整合 018bdee、945c81a、b23b16a、89b69de。AppleClang Debug ASan+UBSan，PNG、LOAD_BENCH 開，ctest -L tp1 及完整 CTest。",
+      "status": "unknown",
+      "summary": "主機 5/5、17/17。新增卷積追蹤預算 270336 B，兩種官方 MXFP4 每矩陣預計 6144 blocks，無裝置速率結論。索引重建及報表反例通過。未有 CUDA 編譯及實機證據，原生載入至首答與回復未通過整體驗收。",
+      "title": "TP1 工作區、成對解碼、索引回退與報表整合",
+      "updated_revision": 1459
     }
   ],
   "findings": [],
@@ -16870,6 +16880,86 @@
       "operation": "activity.update",
       "revision": 1453,
       "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T02:25:26+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1454,
+      "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T02:25:26+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1455,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T02:29:04+00:00",
+      "changed_ids": [
+        "EVD-180"
+      ],
+      "operation": "evidence.add",
+      "revision": 1456,
+      "summary": "新增 EVD-180 TP1 工作區、成對解碼、索引回退與報表整合"
+    },
+    {
+      "at": "2026-12-22T02:29:05+00:00",
+      "changed_ids": [
+        "EVD-180",
+        "LINK-514",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1457,
+      "summary": "新增 produced_by：TASK-019 → EVD-180"
+    },
+    {
+      "at": "2026-12-22T02:29:05+00:00",
+      "changed_ids": [
+        "AC-027",
+        "EVD-180",
+        "LINK-515"
+      ],
+      "operation": "link.add",
+      "revision": 1458,
+      "summary": "新增 validates：AC-027 → EVD-180"
+    },
+    {
+      "at": "2026-12-22T02:29:06+00:00",
+      "changed_ids": [
+        "EVD-180"
+      ],
+      "operation": "evidence.status",
+      "revision": 1459,
+      "summary": "EVD-180：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T02:29:06+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1460,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T02:29:06+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1461,
+      "summary": "更新 ACT-021"
     }
   ],
   "links": [
@@ -21489,6 +21579,24 @@
       "to": "EVD-179",
       "type": "validates",
       "updated_revision": 1451
+    },
+    {
+      "created_revision": 1457,
+      "from": "TASK-019",
+      "id": "LINK-514",
+      "label": "",
+      "to": "EVD-180",
+      "type": "produced_by",
+      "updated_revision": 1457
+    },
+    {
+      "created_revision": 1458,
+      "from": "AC-027",
+      "id": "LINK-515",
+      "label": "",
+      "to": "EVD-180",
+      "type": "validates",
+      "updated_revision": 1458
     }
   ],
   "phase": "implementation_validation",
@@ -21728,21 +21836,21 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1453,
+  "revision": 1461,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
       {
-        "actor": "",
+        "actor": "T-47",
         "created_revision": 929,
         "id": "ACT-020",
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017，EVD-177、178，3af9ea1、09c366f，單答計時及錄製輪次反例漏判歸零，長答雙版 7cd6502c。#3140 原事項已歸檔，保持原狀。10:15 接續先核最新方向、排程、工作樹及 T-48 實測。有授權且空閒則重播 EVD-114 實機首敗的原始輸出，核對串流第一個分歧及丟失的逐輪時間能否分辨成因；實機只由 T-48 統排。保留完整前綴、新序列、重置及同版配對，未驗不合併。依 ~/Default-Workspace/task-closeout/README.md 留前後收據，本輪 T37-1000-190dojtx。",
-        "updated_at": "2026-12-22T02:12:50+00:00",
-        "updated_revision": 1447
+        "summary": "T-47 承接 TASK-017。T-37 歸檔，434683f、收據 3599539b 25/25，T-48 三次 test_exit=1。EVD-114 與完整數值復原門檻列入 docs/sm120.md，保護解除前不送測。",
+        "updated_at": "2026-12-22T02:29:06+00:00",
+        "updated_revision": 1460
       },
       {
         "actor": "T-47",
@@ -21752,9 +21860,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
         "state": "waiting",
-        "summary": "T-47 TASK-019，2872bac，EVD-179 離線驗收腳本回歸通過。原生全量載入到首答仍待整合。實機由 T-48 唯一排隊，勿重複送測。續辦依 ~/Default-Workspace/task-closeout/README.md 先記基線，每輪附 closeout.py 磁碟、記憶體前後與殘留收據，保留未合併成果和共用鎖。",
-        "updated_at": "2026-12-22T02:19:43+00:00",
-        "updated_revision": 1453
+        "summary": "T-47 第二批 a3411a6，EVD-180。接續先核開發與保護狀態，沿 TASK-019 分工補原生全量載入到首答，F 保持 local/qwen38 單路，實機限 T-48。每輪依 ~/Default-Workspace/task-closeout/README.md 先記基線與前後磁碟、記憶體及殘留收據。",
+        "updated_at": "2026-12-22T02:29:06+00:00",
+        "updated_revision": 1461
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -22285,6 +22393,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T02:19:43+00:00",
+  "updated_at": "2026-12-22T02:29:06+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
