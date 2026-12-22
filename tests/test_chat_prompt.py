@@ -15,6 +15,13 @@ def codec(http):
     if not os.environ['PROMPT'].endswith('\n'):
         return
     token = sys.stdin.buffer.readline(10)
+    if os.environ['TOKEN'].startswith('next:'):
+        if token != b'262143\n':
+            raise ValueError('missing initial ID')
+        print('next', flush=True)
+        if not sys.stdin.buffer.read():
+            print('codec EOF after next', file=sys.stderr)
+        return
     if os.environ['TOKEN'] == 'eos':
         if token != b'2\n':
             raise ValueError('missing EOS')
@@ -40,6 +47,15 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN']
+    if token.startswith('next:'):
+        print(262143, flush=True)
+        if sys.stdin.buffer.readline() != b'next\n':
+            raise ValueError('missing next')
+        print(token.removeprefix('next:'), flush=True)
+        if sys.stdin.buffer.read():
+            raise ValueError('action after invalid ID')
+        print('worker EOF after invalid ID', file=sys.stderr)
+        return
     if token == 'eos':
         print(2, flush=True)
         if sys.stdin.buffer.readline() != b'cancel\n':
@@ -110,6 +126,15 @@ def replay():
         check_prompt(http, '2047 0\n', True, 'eos')
         check_prompt(http, '2047 0 1\n', False, 'eos')
     print('PASS maximum resident steps CLI/HTTP early_EOS=2 overflow=2')
+    for count in (2, 3):
+        for token in ('262144', '0042', '-1'):
+            result, data = launch(True, f'{count} 0\n', 'next:' + token)
+            if (not result.returncode or result.stdout or data or
+                    b'codec EOF after next' not in result.stderr or
+                    b'worker EOF after invalid ID' not in result.stderr or
+                    b'missing resident token' not in result.stderr):
+                raise AssertionError((count, token, result, data))
+    print('PASS HTTP invalid ID after next final=3 nonfinal=3')
     for token in ('262144', '0000042', 'oversize'):
         result, data = launch(True, '1 1\n', token)
         if (not result.returncode or result.stdout or data or b'forwarded' in result.stderr or
