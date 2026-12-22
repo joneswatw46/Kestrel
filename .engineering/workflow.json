@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T21:21:32+00:00",
-    "checked_revision": 2732,
+    "checked_at": "2026-12-22T21:40:18+00:00",
+    "checked_revision": 2748,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4610,6 +4610,46 @@
       "summary": "僅離線試算。待同版 SM120 容量及分派收據，六路純文字與混載各 256K 門檻不變。",
       "title": "逐槽累計容量與首個超限位置",
       "updated_revision": 2732
+    },
+    {
+      "artifact": "tests/eviction_report.py",
+      "created_revision": 2733,
+      "id": "EVD-376",
+      "method": "62a4caa 貪婪尾端四行 20/20，單元 21/21。四級取回 24 筆輪替、48 組重置、144 個異常計數及 48 組重試。162d8ad 雙版各 49/49。 收據 T47-0530-tejcvo4i。",
+      "status": "unknown",
+      "summary": "待同版 SM120 實填、首淘汰及四級取回和重置。",
+      "title": "四級首淘汰計數截斷保留原行首差",
+      "updated_revision": 2736
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2737,
+      "id": "EVD-377",
+      "method": "e45dcb0、ae10b9b 原誤收分別 6、8 筆，修後全拒，合法重試 6/6。CLI 與 HTTP 63/63，固定詞表模擬 50 項及圖文重播通過。162d8ad 雙版各 49/49。 收據 T47-0530-tejcvo4i。",
+      "status": "unknown",
+      "summary": "同版 SM120 原生圖文、串流工具、回填與斷線重試待實測。",
+      "title": "拒絕錯位工具參數分片及缺少 choices 的原生回覆",
+      "updated_revision": 2740
+    },
+    {
+      "artifact": "tools/weight_benchmark.py",
+      "created_revision": 2741,
+      "id": "EVD-378",
+      "method": "68dc06e 初版在十次方下界漏拒 56/168。e045ddf 修正後 168/168、10000 個合法時鐘和 34 個整體界限通過。162d8ad 原 local/qwen38 測例先重現合計超時，最終 26/26，雙版各 49/49。 收據 T47-0530-tejcvo4i。",
+      "status": "unknown",
+      "summary": "待原冷暖讀寫、預載與首答對照，不推定效能。",
+      "title": "核對索引讀寫總時間與十次方捨入",
+      "updated_revision": 2744
+    },
+    {
+      "artifact": "tests/stream_delivery.py",
+      "created_revision": 2745,
+      "id": "EVD-379",
+      "method": "7aea075、b030436、8203656、ad70056。原始與衍生 PID 超界 114+18 例、84 個計時錯誤、12 個共用基線超時均拒絕。100 組合法面板 1800 列。162d8ad 雙版各 49/49，ad70056 單項雙版再驗通過。 收據 T47-0530-tejcvo4i。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗。待同版 390 列完整前綴、新序列、EOS、中止、重置及 18 筆配對。",
+      "title": "同版 MTP 配對重播的程序身分與共用基線耗時",
+      "updated_revision": 2748
     }
   ],
   "findings": [],
@@ -31844,6 +31884,166 @@
       "operation": "evidence.status",
       "revision": 2732,
       "summary": "EVD-375：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T21:40:05+00:00",
+      "changed_ids": [
+        "EVD-376"
+      ],
+      "operation": "evidence.add",
+      "revision": 2733,
+      "summary": "新增 EVD-376 四級首淘汰計數截斷保留原行首差"
+    },
+    {
+      "at": "2026-12-22T21:40:06+00:00",
+      "changed_ids": [
+        "EVD-376",
+        "LINK-1023",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2734,
+      "summary": "新增 produced_by：TASK-027 → EVD-376"
+    },
+    {
+      "at": "2026-12-22T21:40:06+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-376",
+        "LINK-1024"
+      ],
+      "operation": "link.add",
+      "revision": 2735,
+      "summary": "新增 validates：AC-035 → EVD-376"
+    },
+    {
+      "at": "2026-12-22T21:40:07+00:00",
+      "changed_ids": [
+        "EVD-376"
+      ],
+      "operation": "evidence.status",
+      "revision": 2736,
+      "summary": "EVD-376：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T21:40:08+00:00",
+      "changed_ids": [
+        "EVD-377"
+      ],
+      "operation": "evidence.add",
+      "revision": 2737,
+      "summary": "新增 EVD-377 拒絕錯位工具參數分片及缺少 choices 的原生回覆"
+    },
+    {
+      "at": "2026-12-22T21:40:09+00:00",
+      "changed_ids": [
+        "EVD-377",
+        "LINK-1025",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2738,
+      "summary": "新增 produced_by：TASK-028 → EVD-377"
+    },
+    {
+      "at": "2026-12-22T21:40:10+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-377",
+        "LINK-1026"
+      ],
+      "operation": "link.add",
+      "revision": 2739,
+      "summary": "新增 validates：AC-036 → EVD-377"
+    },
+    {
+      "at": "2026-12-22T21:40:10+00:00",
+      "changed_ids": [
+        "EVD-377"
+      ],
+      "operation": "evidence.status",
+      "revision": 2740,
+      "summary": "EVD-377：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T21:40:11+00:00",
+      "changed_ids": [
+        "EVD-378"
+      ],
+      "operation": "evidence.add",
+      "revision": 2741,
+      "summary": "新增 EVD-378 核對索引讀寫總時間與十次方捨入"
+    },
+    {
+      "at": "2026-12-22T21:40:12+00:00",
+      "changed_ids": [
+        "EVD-378",
+        "LINK-1027",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2742,
+      "summary": "新增 produced_by：TASK-032 → EVD-378"
+    },
+    {
+      "at": "2026-12-22T21:40:13+00:00",
+      "changed_ids": [
+        "AC-041",
+        "EVD-378",
+        "LINK-1028"
+      ],
+      "operation": "link.add",
+      "revision": 2743,
+      "summary": "新增 validates：AC-041 → EVD-378"
+    },
+    {
+      "at": "2026-12-22T21:40:14+00:00",
+      "changed_ids": [
+        "EVD-378"
+      ],
+      "operation": "evidence.status",
+      "revision": 2744,
+      "summary": "EVD-378：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T21:40:14+00:00",
+      "changed_ids": [
+        "EVD-379"
+      ],
+      "operation": "evidence.add",
+      "revision": 2745,
+      "summary": "新增 EVD-379 同版 MTP 配對重播的程序身分與共用基線耗時"
+    },
+    {
+      "at": "2026-12-22T21:40:15+00:00",
+      "changed_ids": [
+        "EVD-379",
+        "LINK-1029",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2746,
+      "summary": "新增 produced_by：TASK-017 → EVD-379"
+    },
+    {
+      "at": "2026-12-22T21:40:16+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-379",
+        "LINK-1030"
+      ],
+      "operation": "link.add",
+      "revision": 2747,
+      "summary": "新增 validates：AC-025 → EVD-379"
+    },
+    {
+      "at": "2026-12-22T21:40:17+00:00",
+      "changed_ids": [
+        "EVD-379"
+      ],
+      "operation": "evidence.status",
+      "revision": 2748,
+      "summary": "EVD-379：not_run → unknown"
     }
   ],
   "links": [
@@ -41044,6 +41244,78 @@
       "to": "EVD-375",
       "type": "validates",
       "updated_revision": 2731
+    },
+    {
+      "created_revision": 2734,
+      "from": "TASK-027",
+      "id": "LINK-1023",
+      "label": "",
+      "to": "EVD-376",
+      "type": "produced_by",
+      "updated_revision": 2734
+    },
+    {
+      "created_revision": 2735,
+      "from": "AC-035",
+      "id": "LINK-1024",
+      "label": "",
+      "to": "EVD-376",
+      "type": "validates",
+      "updated_revision": 2735
+    },
+    {
+      "created_revision": 2738,
+      "from": "TASK-028",
+      "id": "LINK-1025",
+      "label": "",
+      "to": "EVD-377",
+      "type": "produced_by",
+      "updated_revision": 2738
+    },
+    {
+      "created_revision": 2739,
+      "from": "AC-036",
+      "id": "LINK-1026",
+      "label": "",
+      "to": "EVD-377",
+      "type": "validates",
+      "updated_revision": 2739
+    },
+    {
+      "created_revision": 2742,
+      "from": "TASK-032",
+      "id": "LINK-1027",
+      "label": "",
+      "to": "EVD-378",
+      "type": "produced_by",
+      "updated_revision": 2742
+    },
+    {
+      "created_revision": 2743,
+      "from": "AC-041",
+      "id": "LINK-1028",
+      "label": "",
+      "to": "EVD-378",
+      "type": "validates",
+      "updated_revision": 2743
+    },
+    {
+      "created_revision": 2746,
+      "from": "TASK-017",
+      "id": "LINK-1029",
+      "label": "",
+      "to": "EVD-379",
+      "type": "produced_by",
+      "updated_revision": 2746
+    },
+    {
+      "created_revision": 2747,
+      "from": "AC-025",
+      "id": "LINK-1030",
+      "label": "",
+      "to": "EVD-379",
+      "type": "validates",
+      "updated_revision": 2747
     }
   ],
   "phase": "implementation_validation",
@@ -41415,7 +41687,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2732,
+  "revision": 2748,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -42210,6 +42482,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T21:21:31+00:00",
+  "updated_at": "2026-12-22T21:40:17+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
