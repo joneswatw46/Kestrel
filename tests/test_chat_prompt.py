@@ -14,7 +14,11 @@ def codec(http):
     sys.stdout.buffer.flush()
     if not os.environ['PROMPT'].endswith('\n'):
         return
-    if sys.stdin.buffer.read() == b'42\ndone\n':
+    token = sys.stdin.buffer.readline(10)
+    if token and os.environ['TOKEN'] != '42':
+        print('forwarded', file=sys.stderr)
+        return
+    if token == b'42\n' and sys.stdin.buffer.read() == b'done\n':
         if http:
             os.write(int(sys.argv[3]), b'ok')
         else:
@@ -26,10 +30,23 @@ def worker():
     fields = os.environ['PROMPT'].split()
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
-    sys.stdout.buffer.write(b'42\ndone\n')
+    token = os.environ['TOKEN']
+    if token == 'oversize':
+        # Exceed the pipe capacity. On failure both launchers must close
+        # their channels before waiting, even on the final step.
+        try:
+            for _ in range(128):
+                os.write(1, b'1' * 8192)
+        except BrokenPipeError:
+            pass
+        if sys.stdin.buffer.read():
+            raise ValueError('action after final ID')
+        print('worker drained', file=sys.stderr)
+        return
+    sys.stdout.buffer.write(token.encode() + b'\ndone\n')
 
 
-def launch(http, prompt):
+def launch(http, prompt, token='42'):
     script = Path(__file__).resolve()
     launcher = script.parents[1]/'bench'/'chat_resident.py'
     command = [sys.executable, '-B', launcher, script, script, 'fixture']
@@ -39,7 +56,7 @@ def launch(http, prompt):
             command.extend(['--http-fd', str(server.fileno())])
         result = subprocess.run(command, input=b'{}', capture_output=True, timeout=5,
                                 pass_fds=(server.fileno(),) if http else (),
-                                env=dict(os.environ, PROMPT=prompt))
+                                env=dict(os.environ, PROMPT=prompt, TOKEN=token))
         server.close()
         client.settimeout(2)
         data = client.recv(16)
@@ -74,6 +91,19 @@ def replay():
         for prompt in invalid:
             check_prompt(http, prompt, False)
     print(f'PASS short resident protocol CLI/HTTP accepted=2 rejected={2*len(invalid)}')
+    for token in ('262144', '0000042', 'oversize'):
+        result, data = launch(True, '1 1\n', token)
+        if (not result.returncode or result.stdout or data or b'forwarded' in result.stderr or
+                b'missing resident token' not in result.stderr or
+                (token == 'oversize' and b'worker drained' not in result.stderr)):
+            raise AssertionError((token, result, data))
+    # CLI connects worker stdout to the codec directly, which closes the
+    # pipe on an overlong line. No response is permitted after that EOF.
+    result, data = launch(False, '1 1\n', 'oversize')
+    if (not result.returncode or result.stdout or data or b'forwarded' not in result.stderr or
+            b'worker drained' not in result.stderr or b'incomplete resident exchange' not in result.stderr):
+        raise AssertionError((result, data))
+    print('PASS invalid final token HTTP=3 CLI=1 pipe_drains=2')
 
 
 if __name__ == '__main__':
