@@ -1,0 +1,58 @@
+"""Freeze or audit one complete six-case Nano retrieval tier, offline.
+
+Keep build, checkpoint and environment provenance with the original captures.
+Only the raw inputs, answers and per-run resource counters are checked here.
+"""
+import argparse
+from pathlib import Path
+
+from resident_eviction import check_capture, check_prompt
+from retrieval_fixture import retrieval_manifest
+
+
+def check_tier(count, captures):
+    remaining = {(s, v): (digest, answer)
+                 for s, v, digest, answer in retrieval_manifest(count)}
+    sources = {}
+    for slot, variant, status, prompt, output, log in captures:
+        case = (slot, variant)
+        if case not in remaining:
+            raise ValueError(f'unexpected or repeated record {case}')
+        digest, answer = remaining.pop(case)
+        try:
+            check_prompt(count + 1, prompt, digest)
+            # Rotations share correct answers. Equal bytes are legitimate,
+            # but the same physical capture cannot prove two executions.
+            for path in (output, log):
+                stat = path.stat()
+                source = stat.st_dev, stat.st_ino
+                if source in sources:
+                    raise ValueError(f'capture file reused from {sources[source]}')
+                sources[source] = case
+            first, _ = check_capture(count + 1, status, output.read_bytes(), log.read_bytes())
+            if first != answer:
+                raise ValueError(f'expected={answer} got={first}')
+        except (ValueError, OSError) as exc:
+            raise ValueError(f'record {case}: {exc or "invalid capture"}') from exc
+    if remaining:
+        raise ValueError(f'missing records {sorted(remaining)}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('count', type=int, choices=(8190, 32766, 131070, 262142))
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--manifest', action='store_true', help='print expected inputs only')
+    mode.add_argument('--capture', action='append', nargs=6,
+                      metavar=('SLOT', 'VARIANT', 'EXIT', 'PROMPT', 'STDOUT', 'STDERR'))
+    args = parser.parse_args()
+    if args.manifest:
+        for entry in retrieval_manifest(args.count):
+            print(*entry)
+    else:
+        try:
+            check_tier(args.count, ((int(s), int(v), int(code), Path(p), Path(out), Path(err))
+                                    for s, v, code, p, out, err in args.capture))
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f'PASS retrieval inputs and answers count={args.count} cases=6')

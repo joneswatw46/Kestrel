@@ -77,6 +77,36 @@ class Eviction(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'prompt', check_retrieval,
                                            8191, other, rotation, digest, expected)
 
+    def test_reused_capture_for_same_color(self):
+        import os
+        from retrieval_tier import check_tier
+
+        # A in the original and B in the rotation both expect red. The two
+        # captures may have identical contents but must be independent files.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = self.capture(8191, 512, 42731520, 112486564, 268402688)
+            captures = []
+            for slot, variant in ((0, 0), (1, 1)):
+                raw, answer = retrieval_prompt(8190, slot, variant)
+                prompt = root / f'prompt{slot}'
+                prompt.write_bytes(raw)
+                out, err = root / f'out{slot}', root / f'err{slot}'
+                if slot == 0:
+                    out.write_bytes(f'{answer} 1\n'.encode())
+                    err.write_bytes(log.replace(b'token=0 ', f'token={answer} '.encode()))
+                else:
+                    os.link(root / 'out0', out)
+                    err.symlink_to(root / 'err0')
+                captures.append((slot, variant, 0, prompt, out, err))
+            with self.assertRaisesRegex(ValueError, 'capture file reused'):
+                check_tier(8190, captures)
+            other = root / 'independent-out'
+            other.write_bytes(out.read_bytes())
+            captures[1] = (1, 1, 0, prompt, other, err)
+            with self.assertRaisesRegex(ValueError, 'capture file reused'):
+                check_tier(8190, captures)
+
     def test_prompt_receipt(self):
         digest = 'ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4'
         original = b'1 ' * 2047 + b'1\n'
