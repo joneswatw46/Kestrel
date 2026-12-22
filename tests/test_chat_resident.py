@@ -32,6 +32,8 @@ def worker():
     # Behave like prefix.cu. A non-final EOS still requires an action.
     signal.alarm(10)
     case = os.environ['CHAT_FIXTURE']
+    if case == 'reject-history':
+        raise AssertionError('worker started for rejected tool history')
     limit = int(os.environ['CHAT_LIMIT'])
 
     def lost_connection(token, step):
@@ -318,6 +320,11 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             while chunk := client.recv(4096):
                 wire.extend(chunk)
         head, sep, data = bytes(wire).partition(b'\r\n\r\n')
+        if case == 'reject-history':
+            if (result.returncode or result.stdout or result.stderr or
+                    wire != b'HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'):
+                raise AssertionError((wire, result))
+            return result, data
         if result.stdout or not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n'):
             raise AssertionError((head, result.stderr))
         return result, data
@@ -600,6 +607,26 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
+    # Corrupt only the returned IDs of the two same-name calls. Neither a
+    # partial history nor a duplicate or foreign result may reach generation.
+    history = json.loads(followup_body)['messages']
+    second, first = history[2:4]
+    for stream in (False, True):
+        for results in ([second], [second, dict(first, tool_call_id=second['tool_call_id'])],
+                        [second, dict(first, tool_call_id='999999999')]):
+            invalid = history[:2] + results + history[4:]
+            body = json.dumps(dict(json.loads(followup_body), messages=invalid, stream=stream)).encode()
+            exchange('reject-history', 20, stream, body, end_request=True)
+        body = json.dumps(dict(json.loads(followup_body), stream=stream)).encode()
+        result, retry = exchange('followup', 20, stream, body)
+        result.check_returncode()
+        if stream:
+            if retry != data:
+                raise AssertionError(retry)
+        elif json.loads(retry)['choices'] != [
+                dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
+            raise AssertionError(retry)
+    print('PASS missing, duplicate and foreign tool results rejected before worker (6), exact retries (2)')
     # The role precedes generation. Cancel on the first attempted content
     # write and check that the retry delivers the entire text exactly once.
     for half_close in (False, True):
