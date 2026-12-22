@@ -47,6 +47,30 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertIsNone(check_tier(count, cases))
             self.assertIsNone(check_tier(count, list(reversed(cases))))
 
+            for field in (4, 5):
+                direct_cases = list(cases)
+                direct_cases[3] = direct_cases[3][:field] + (cases[0][field],) + direct_cases[3][field + 1:]
+                with self.assertRaisesRegex(ValueError, "capture file reused"):
+                    check_tier(count, list(reversed(direct_cases)))
+
+            for field, label in ((4, "stdout"), (5, "stderr")):
+                hardlink_path = root / ("hardlink_" + label)
+                hardlink_path.hardlink_to(cases[0][field].resolve())
+                linked_cases = list(cases)
+                linked_cases[3] = linked_cases[3][:field] + (hardlink_path,) + linked_cases[3][field + 1:]
+                with self.assertRaisesRegex(ValueError, "capture file reused"):
+                    check_tier(count, list(reversed(linked_cases)))
+
+            for field, label in ((4, "stdout"), (5, "stderr")):
+                symlink_path = root / ("symlink_" + label)
+                symlink_path.symlink_to(cases[0][field].resolve())
+                linked_cases = list(cases)
+                linked_cases[3] = linked_cases[3][:field] + (symlink_path,) + linked_cases[3][field + 1:]
+                with self.assertRaisesRegex(ValueError, "capture file reused"):
+                    check_tier(count, list(reversed(linked_cases)))
+
+            self.assertIsNone(check_tier(count, list(reversed(cases))))
+
             with self.assertRaises(ValueError):
                 check_tier(count, cases[:-1])
 
