@@ -196,6 +196,13 @@ int main() {
     {
         auto prefix = slot.read(key);
         check(scores.back() > reference.back());
+        // Delta failed only after the eighth poisoned layer arrived.
+        // Verify the retry below really replaces all planes and scales.
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const auto row = load_row(page(128), 128, layer, 2048, capacity);
+            const auto poison = fixture(layer, 2048 + 256);
+            check(row.k == poison.k && row.v == poison.v && row.dsa == poison.dsa);
+        }
         check(prefix.size() == 2048 && prefix.delta() == 2048 && prefix.table().size() == 128);
         check(prefix.select(scores, 2047) == uninterrupted.select(reference, 2047));
         try {
@@ -226,6 +233,10 @@ int main() {
         auto prefix = slot.read(key);
         check(prefix.size() == prompt && prefix.delta() == prompt && prefix.table().size() == 129);
         check(prefix.delta() == uninterrupted.delta() && scores == reference);
+        std::vector<std::uint8_t> expected(dirty_page);
+        for (std::size_t layer = 0; layer < kLayers; ++layer)
+            store_row(expected, 128, layer, 2048, capacity, fixture(layer, 2048));
+        check(std::equal(tail.begin(), tail.end(), expected.begin()));
     }
     // Decode shares the prompt's last page. Cancel after staging all
     // layers, then overwrite the same lane before it can win the top-k.
