@@ -32,6 +32,19 @@ def worker():
     # Behave like prefix.cu. A non-final EOS still requires an action.
     signal.alarm(10)
     case = os.environ['CHAT_FIXTURE']
+    if case == 'premature-image-output':
+        # Neither end of a pipe can hold the entire 1 MiB transfer.
+        # A launcher that waits for the write before checking stdout
+        # would be released only by this worker's alarm.
+        if sys.argv[4:] != ['--stdin-image', str(1 << 20)]:
+            raise AssertionError('missing maximum image payload')
+        print('fixture premature image output', file=sys.stderr)
+        try:
+            sys.stdout.buffer.write(b'1' * (1 << 20))
+            sys.stdout.buffer.flush()
+        except BrokenPipeError:
+            print('fixture image reader closed', file=sys.stderr)
+        return
     if case == 'reject-history':
         raise AssertionError('worker started for rejected tool history')
     limit = int(os.environ['CHAT_LIMIT'])
@@ -1038,7 +1051,28 @@ def tool_replay(command, root):
     return json.dumps(body).encode(), tool_sse, json.dumps(dict(body, messages=history)).encode()
 
 
+def premature_image_output():
+    from test_resident_image import CASES, CHECKPOINT
+    script = Path(__file__).resolve()
+    command = [sys.executable, '-B', script.parents[1] / 'bench' / 'chat_resident.py',
+               script.with_name('test_resident_image.py'), script, CHECKPOINT]
+    case = next(i for i, (_, size, _) in enumerate(CASES) if size == 1 << 20)
+    client, server = socket.socketpair()
+    with client, server:
+        result = subprocess.run([*command, '--http-fd', str(server.fileno())], stdin=subprocess.DEVNULL,
+                                pass_fds=(server.fileno(),), capture_output=True, timeout=15,
+                                env=dict(os.environ, IMAGE_CASE=str(case), CHAT_FIXTURE='premature-image-output'))
+        server.close()
+        client.settimeout(2)
+        if (result.returncode != 1 or result.stdout or client.recv(1) or
+                b'fixture image reader closed' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'ValueError: premature resident image reply')):
+            raise AssertionError(result)
+    print('PASS HTTP premature output during 1 MiB image submission rejected without blocking')
+
+
 def replay_images(codec, root):
+    premature_image_output()
     from resident_frames import image_request
     for stream in (False, True):
         for history in (False, True):
