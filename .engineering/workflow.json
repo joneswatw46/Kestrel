@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:46:32+00:00",
-    "checked_revision": 1704,
+    "checked_at": "2026-12-22T04:47:15+00:00",
+    "checked_revision": 1710,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2751,6 +2751,16 @@
       "summary": "補正 5 個及追加 2 個中止點重置逐位一致。主機 5 種配置 6041 個故障、逐字與整列截斷及負零首差定位通過。保留 EVD-114，新歷史、剩餘分支與同條件配對未簽驗。",
       "title": "EOS 中止點回報與首個分歧定位",
       "updated_revision": 1703
+    },
+    {
+      "artifact": "tests/kv_gpu.cu",
+      "created_revision": 1705,
+      "id": "EVD-205",
+      "method": "a08303b、438ea00、95161da、5ea4db7。主機兩種建置、Clang 主機側替身、52 種歸約案例及 40 筆合成 event 換算。",
+      "status": "unknown",
+      "summary": "頁表、尾頁重試及拒絕後狀態對照通過。雙路位元與吞吐量入口就緒，峰值暫存陣列預計 3072→96 B、2048→64 B。無真實 CUDA event 或實測加速，長文仍未填滿。",
+      "title": "八路頁池與 FP8 寫入正確性及配對量測準備",
+      "updated_revision": 1708
     }
   ],
   "findings": [],
@@ -19688,6 +19698,66 @@
       "operation": "activity.update",
       "revision": 1704,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T04:47:12+00:00",
+      "changed_ids": [
+        "EVD-205"
+      ],
+      "operation": "evidence.add",
+      "revision": 1705,
+      "summary": "新增 EVD-205 八路頁池與 FP8 寫入正確性及配對量測準備"
+    },
+    {
+      "at": "2026-12-22T04:47:13+00:00",
+      "changed_ids": [
+        "EVD-205",
+        "LINK-601",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1706,
+      "summary": "新增 produced_by：TASK-027 → EVD-205"
+    },
+    {
+      "at": "2026-12-22T04:47:13+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-205",
+        "LINK-602"
+      ],
+      "operation": "link.add",
+      "revision": 1707,
+      "summary": "新增 validates：AC-035 → EVD-205"
+    },
+    {
+      "at": "2026-12-22T04:47:14+00:00",
+      "changed_ids": [
+        "EVD-205"
+      ],
+      "operation": "evidence.status",
+      "revision": 1708,
+      "summary": "EVD-205：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:47:15+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1709,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T04:47:15+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1710,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -25090,6 +25160,24 @@
       "to": "EVD-204",
       "type": "validates",
       "updated_revision": 1702
+    },
+    {
+      "created_revision": 1706,
+      "from": "TASK-027",
+      "id": "LINK-601",
+      "label": "",
+      "to": "EVD-205",
+      "type": "produced_by",
+      "updated_revision": 1706
+    },
+    {
+      "created_revision": 1707,
+      "from": "AC-035",
+      "id": "LINK-602",
+      "label": "",
+      "to": "EVD-205",
+      "type": "validates",
+      "updated_revision": 1707
     }
   ],
   "phase": "implementation_validation",
@@ -25394,7 +25482,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1704,
+  "revision": 1710,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25418,9 +25506,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "八路已開工。核對第 12 層查詢投影與 DSA 鍵尺度選列差異，並行驗證 G 可選 warp 歸約。",
-        "updated_at": "2026-12-22T04:44:44+00:00",
-        "updated_revision": 1689
+        "summary": "B 與 G 分線對照完成。保留鍵尺度翻轉反例，續驗真實頁表選列、索引鍵與配對實測。",
+        "updated_at": "2026-12-22T04:47:15+00:00",
+        "updated_revision": 1709
       },
       {
         "actor": "T-47",
@@ -25430,9 +25518,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "已接 Tekken 單輪入口與隔離 HTTP，H 接續常駐步數及取消確認，F 單路交錯工具參數回歸。",
-        "updated_at": "2026-12-22T04:44:45+00:00",
-        "updated_revision": 1690
+        "summary": "C、H 隔離連線與已知步數的常駐協定重播通過。接續真實詞表、生成及工具模板。",
+        "updated_at": "2026-12-22T04:47:15+00:00",
+        "updated_revision": 1710
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -26081,6 +26169,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:46:31+00:00",
+  "updated_at": "2026-12-22T04:47:15+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
