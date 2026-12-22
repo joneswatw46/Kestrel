@@ -36,6 +36,13 @@ def codec(http):
     if not os.environ['PROMPT'].endswith('\n'):
         return
     token = sys.stdin.buffer.readline(10)
+    if os.environ['TOKEN'] == 'bad-action-exit':
+        if token != b'42\n':
+            raise ValueError('missing initial ID')
+        os.write(1, b'skip\n')
+        if not sys.stdin.buffer.read():
+            print('codec EOF after skip', file=sys.stderr)
+        return
     if os.environ['TOKEN'] in ('early-response', 'early-clean', 'after-cancel', 'after-final'):
         if token != b'42\n':
             raise ValueError('missing initial ID')
@@ -117,6 +124,12 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN'].removeprefix('tail:')
+    if token == 'bad-action-exit':
+        print(42, flush=True)
+        if sys.stdin.buffer.read():
+            raise ValueError('unexpected forwarded command')
+        print('worker failed after EOF', file=sys.stderr)
+        raise SystemExit(7)
     if token in ('early-response', 'early-clean', 'after-cancel', 'after-final'):
         print(42, flush=True)
         print('worker received', repr(sys.stdin.buffer.read()), file=sys.stderr)
@@ -268,6 +281,14 @@ def replay():
                 not result.stderr.rstrip().endswith(b'ValueError: incomplete resident exchange')):
             raise AssertionError((case, result, data))
     print('PASS CLI clean exit cannot validate early response or actions after cancel or final ID (3)')
+    for http in (False, True):
+        result, data = launch(http, '2 0\n', 'bad-action-exit')
+        error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
+        if (result.returncode != 1 or result.stdout or data or
+                b'codec EOF after skip' not in result.stderr or b'worker failed after EOF' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'ValueError: ' + error)):
+            raise AssertionError((http, result, data))
+    print('PASS CLI/HTTP invalid command preserved despite worker failure during teardown (2)')
     for prompt, token in (('1 0\n', 'tail:42'), ('2 0\n', 'tail:eos')):
         result, data = launch(True, prompt, token)
         if (not result.returncode or result.stdout or data or
