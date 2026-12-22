@@ -388,6 +388,22 @@ int main() {
         }
         replay_cutoff(len, table);
         replay_sparse(view, table);
+        // Leave exactly one place for the last lane and its neighbour
+        // across a page boundary. Either sign of zero must win by age.
+        vector<float> tied(len, -1.f);
+        fill_n(tied.begin(), kestrel::kDsaTopK - 1, 1.f);
+        vector<uint32_t> expected(kestrel::kDsaTopK);
+        iota(expected.begin(), expected.end(), 0u);
+        for (float first : {-0.f, 0.f}) {
+            tied[resume - 1] = first;
+            for (float second : {-first, numeric_limits<float>::min(),
+                                 -numeric_limits<float>::min()}) {
+                tied[resume] = second;
+                expected.back() = static_cast<uint32_t>(second > first ? resume : resume - 1);
+                if (view.select(tied, resume) != expected || view.select(tied, len - 1) != expected)
+                    fail("signed-zero cutoff selected the wrong page");
+            }
+        }
         // Reserve the last position of the penultimate page and all of
         // the final page for decode. Reserved rows must stay unpublished.
         const size_t output = kestrel::kPageTokens + 1;
