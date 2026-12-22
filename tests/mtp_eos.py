@@ -412,7 +412,9 @@ def check_overwrite(replay, fresh, wrong):
                 raise AssertionError(('unchanged draft proposal', i, pos))
         else:
             compare_draft_rows(replay[i:i+1], fresh[pos:pos+1], 'draft overwrite', i, start=pos)
-            check_finite_scores(replay['output'][i:i+1], 'capture', i)
+            # A deterministic invalid route can be identical in both
+            # captures, including the corrected row immediately after a miss.
+            check_draft_values(replay[:i+1], 'capture', i)
             pos += 1
     if pos != len(fresh):
         raise AssertionError(('draft overwrite count', pos, len(fresh)))
@@ -953,6 +955,21 @@ def overwrite_test(first):
             reject(('draft overwrite', i+1, pos, 'output', 0, '0x80000000', '0x0'))
             rows['output'][i+1, 0] = 0.
             faults += 1
+            # Preserve every prediction and both bitwise copies of the
+            # repair. The independent route invariants must still hold.
+            for field in fresh.dtype['block'].names:
+                actual = rows['block'][field][i+1]
+                reference = fresh['block'][field][pos]
+                saved = reference[-1]
+                if field == 'ids':
+                    actual[-1] = reference[-1] = reference[0]
+                    reason = 'invalid draft expert'
+                else:
+                    actual[-1] = reference[-1] = np.nan
+                    reason = 'nonfinite draft route'
+                reject((reason, 'capture', i+1, field, len(actual)-1))
+                actual[-1] = reference[-1] = saved
+                faults += 1
         check_overwrite(rows, fresh, wrong)
     print('PASS synthetic draft overwrite rows 23 390 faults', faults)
 
