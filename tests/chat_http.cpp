@@ -898,7 +898,10 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 auto bytes = follow.start();
                 bytes += follow.text("first");
                 bytes += follow.finish();
-                check(body(retry) == bytes && engine.slot.ready() && !engine.slot.active());
+                const std::string header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ";
+                const auto type = retry_stream ? "text/event-stream" : "application/json";
+                check(retry.read_until() == header + type + "\r\n\r\n" + bytes);
+                check(engine.slot.ready() && !engine.slot.active());
                 std::string next_line = std::to_string(room);
                 for (int id : follow_ids) next_line += " " + std::to_string(id);
                 check(sent.str() == commands + next_line + "\nnext\ncancel\n" &&
