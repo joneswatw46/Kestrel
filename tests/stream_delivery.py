@@ -199,6 +199,11 @@ def matched_costs(records):
 
 def check_replays(summary, costs, performance):
     """Cross-check derived replay tables. This cannot authenticate the raw PAIR log."""
+    def check_field(row, name, expected):
+        # Plain equality also accepts False for zero and floats for counts.
+        value = row[name]
+        assert type(value) is type(expected) and value == expected, (name, value, expected)
+
     assert len(summary) == 6 and len(costs) == len(performance) == 12
     samples, seen = {}, set()
     gaps = ('reset_first_ns', 'reset_ordinary_ns', 'reset_line_ns')
@@ -207,7 +212,8 @@ def check_replays(summary, costs, performance):
         rotation, policy, stream = key
         assert type(rotation) is int and rotation in (1, 2, 3) and type(stream) is bool
         assert policy in ('cpu', 'fixed') and key not in seen
-        assert key == tuple(cost[k] for k in ('rotation', 'policy', 'stream'))
+        for name in ('rotation', 'policy', 'stream'):
+            check_field(cost, name, pair[name])
         seen.add(key)
         for label, pid, row in (('off', pair['off_pid'], pair['off']),
                                 (policy, pair['pid'], pair['candidate'])):
@@ -228,9 +234,9 @@ def check_replays(summary, costs, performance):
                     previous = gap
         for name, base in pair['off'].items():
             trial = pair['candidate'][name]
-            assert pair['delta'][name] == (None if None in (base, trial) else trial - base)
-        assert pair['speedup'] == pair['off']['elapsed_ns'] / pair['candidate']['elapsed_ns']
-        assert cost['elapsed_delta_ns'] == pair['delta']['elapsed_ns']
+            check_field(pair['delta'], name, None if None in (base, trial) else trial - base)
+        check_field(pair, 'speedup', pair['off']['elapsed_ns'] / pair['candidate']['elapsed_ns'])
+        check_field(cost, 'elapsed_delta_ns', pair['delta']['elapsed_ns'])
         answers = cost['answers']
         assert len(answers) == 2
         for answer in answers:
@@ -246,21 +252,22 @@ def check_replays(summary, costs, performance):
     resolved = {}
     for group in summary:
         policy, stream = key = (group['policy'], group['stream'])
+        assert type(stream) is bool
         rows = [row for _, row in samples[key].values()]
         assert len(rows) == 3
         resolved[key] = {name: sum(row[name] is not None for row in rows) for name in gaps}
         for name in rows[0]:
             values = [row[name] for row in rows]
-            assert group[name] == (None if None in values else median(values)), (key, name)
+            check_field(group, name, None if None in values else median(values))
         if stream:
-            assert group['groups'] == 6 * len(POLICIES[policy][2])
-            assert group['intervals'] == group['groups'] - 6
+            check_field(group, 'groups', 6 * len(POLICIES[policy][2]))
+            check_field(group, 'intervals', group['groups'] - 6)
         if policy == 'cpu':
             total = sum(a['decision_ns'] for c in costs if (c['policy'], c['stream']) == key
                         for a in c['answers'])
-            assert group['cpu_decisions'] == 6 * len(POLICIES[policy][0])
-            assert group['decision_total_ns'] == total
-            assert group['decision_mean_ns'] == total / group['cpu_decisions']
+            check_field(group, 'cpu_decisions', 6 * len(POLICIES[policy][0]))
+            check_field(group, 'decision_total_ns', total)
+            check_field(group, 'decision_mean_ns', total / group['cpu_decisions'])
     return resolved
 
 
@@ -287,9 +294,17 @@ def matched_performance(records):
     resolved = check_replays(summary, costs, results)
     assert all(count == 3 for cell in resolved.values() for count in cell.values())
     # The raw records have already passed. Catch a subsequent table mix-up.
+    cpu = next(row for row in summary if row['policy'] == 'cpu' and row['stream'])
     for source, field, wrong in ((results[0], 'off_pid', results[0]['pid']),
                                  (costs[0], 'rotation', 2),
+                                 (costs[0], 'rotation', float(costs[0]['rotation'])),
+                                 (costs[0], 'stream', int(costs[0]['stream'])),
                                  (costs[0], 'answers', costs[0]['answers'][:1]),
+                                 (summary[0], 'stream', int(summary[0]['stream'])),
+                                 (summary[0], 'elapsed_ns', float(summary[0]['elapsed_ns'])),
+                                 (cpu, 'groups', float(cpu['groups'])),
+                                 (cpu, 'decision_total_ns', float(cpu['decision_total_ns'])),
+                                 (results[0]['delta'], 'reset_line_ns', False),
                                  (summary[0], 'reset_first_ns', None),
                                  (results[0]['candidate'], 'tok_s', 12e9 / results[0]['candidate']['elapsed_ns'])):
         old = source[field]
