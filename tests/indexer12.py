@@ -735,6 +735,17 @@ def test_last_tile_failure():
     require(not shared.view('<u4').any(), 'partial write into overlapping outputs')
     print('PASS synthetic single_byte_overlap rejected=1')
 
+    # A size-one dimension with zero stride repeats no cell. Interleave
+    # both formats and both output types in four adjacent floats.
+    pair = np.full((2, 2), np.nan, dtype='<f4')
+    scales, heads = pair[:, 0, None], pair[:, 1, None]
+    single, selected = rank(keys[-1:], lambda b: b)
+    np.testing.assert_array_equal(selected, [[0], [0]])
+    np.testing.assert_array_equal(heads, single.astype('<f4'))
+    for i, fmt in enumerate((dynamic, page_keys)):
+        np.testing.assert_array_equal(scales[i], fmt(keys[-1:])[0])
+    print('PASS synthetic singleton_zero_stride formats=2')
+
     # Replay over an existing capture. The two disjoint views share one
     # allocation, with an untouched guard between every pair of writes.
     storage = np.full((2, len(keys), 4), -0., dtype='<f4')
