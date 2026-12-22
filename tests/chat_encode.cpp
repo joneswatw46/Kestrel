@@ -187,12 +187,12 @@ void resident(const bench::ChatCodec& codec) {
 }
 
 void tool_recovery(const bench::ChatCodec& codec) {
-    // Keep the launcher streams and worker alive across both requests.
+    // Keep the launcher streams and worker alive across requests.
     // Fail the first argument write or encounter an illegal tool marker
     // after visible text, then switch to a plain text request.
     const ChatEndpoint endpoint{"Nano", kDsaTopK, 8, 1024};
     enum class Failure { argument, split_utf8, mixed_text };
-    auto exercise = [&](bool stream, int limit, bool swapped, Failure failure) {
+    auto exercise = [&](bool stream, int limit, bool swapped, Failure failure, bool repeat = false) {
         const bool mixed = failure == Failure::mixed_text;
         const bool split = failure == Failure::split_utf8;
         const auto body = R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],
@@ -210,7 +210,7 @@ void tool_recovery(const bench::ChatCodec& codec) {
         // arrive. Fail that event and require the next request to be clean.
         if (split) first = "9\n3010\n32\n1228\n1189\n1160\n";
         first += ((limit == 8) != swapped) ? "cancelled\n" : "done\n";
-        std::istringstream replies(first + "1097\n2\ndone\n");
+        std::istringstream replies((repeat ? first + first : first) + "1097\n2\ndone\n");
         std::ostringstream commands;
         ResidentChatStep worker(replies, commands);
         ChatResponse call("id", "Nano", 1, true);
@@ -225,7 +225,7 @@ void tool_recovery(const bench::ChatCodec& codec) {
                         ++opened;
                         wire.clear();
                         return [&](std::string_view chunk) -> std::size_t {
-                            if (!mixed && opened == 1 && wire == prefix) return 0;
+                            if (!mixed && opened <= (repeat ? 2u : 1u) && wire == prefix) return 0;
                             wire += chunk;
                             return chunk.size();
                         };
@@ -260,13 +260,21 @@ void tool_recovery(const bench::ChatCodec& codec) {
             }
             return;
         }
+        if (repeat) {
+            // Retry the same call on the same slot. Its ID and exact
+            // cancellation sequence must survive a second failed write.
+            reject<std::runtime_error>([&] { run(body); });
+            launch += launch;
+            check(opened == 2 && worker.slot.ready() && wire == prefix && commands.str() == launch &&
+                  replies.tellg() == std::streampos(2 * first.size()));
+        }
         run(plain);
         ChatResponse response("id", "Nano", 1, stream);
         auto text = response.start();
         text += response.text("a");
         text += response.finish();
         launch += "2 1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4\nnext\n";
-        check(opened == 2 && worker.slot.ready() && wire == text && commands.str() == launch &&
+        check(opened == (repeat ? 3u : 2u) && worker.slot.ready() && wire == text && commands.str() == launch &&
               replies.peek() == std::char_traits<char>::eof());
     };
     for (auto failure : {Failure::argument, Failure::split_utf8, Failure::mixed_text}) {
@@ -274,6 +282,7 @@ void tool_recovery(const bench::ChatCodec& codec) {
         for (bool stream : {false, true}) for (int limit : {final_step, 8}) {
             exercise(stream, limit, true, failure);
             exercise(stream, limit, false, failure);
+            if (failure != Failure::mixed_text) exercise(stream, limit, false, failure, true);
         }
     }
 }
