@@ -148,6 +148,49 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
     }
 }
 
+// A one-lane tail has no published page yet. Longer tails already
+// expose the page but must still hide the last row until all layers land.
+void replay_tail_failure(std::size_t capacity) {
+    using namespace kestrel;
+    KvSlot slot(capacity);
+    const auto key = slot.reset({1, 0, 1, 1});
+    const auto last = capacity - 1;
+    if (!slot.prefill(key, 0, last, 1, kPageTokens,
+                      [](PrefillChunk c, std::uint64_t d) { return d + c.count; },
+                      [](auto, auto, auto) { return true; }))
+        throw std::runtime_error("tail prefix rejected");
+    std::vector<std::uint8_t> page(kPageBytes);
+    for (std::size_t stop = 0; stop <= kLayers; ++stop) {
+        std::size_t written = 0;
+        const bool committed = slot.append(key, last, 1, capacity,
+            [&](std::size_t layer, std::size_t token, Placement p) {
+                if (token != last || layer != written++)
+                    throw std::runtime_error("tail retry skipped a layer");
+                const auto value = stop < kLayers ? layer + kLayers : layer;
+                store_row(page, p.page, layer, token, capacity, marker(value));
+                return layer != stop;
+            });
+        const auto view = slot.read(key);
+        const auto visible = stop == kLayers ? capacity : last;
+        if (committed != (stop == kLayers) || written != std::min(kLayers, stop + 1) ||
+            view.size() != visible || view.delta() != visible || view.table().size() != pageCount(visible))
+            throw std::runtime_error("tail failure changed the committed prefix");
+        if (!committed) {
+            try {
+                (void)view.row(stop, last);
+                throw std::runtime_error("failed layer visible in tail");
+            } catch (const std::out_of_range&) {}
+        }
+    }
+    const auto view = slot.read(key);
+    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+        const auto row = load_row(page, view.row(layer, last).page, layer, last, capacity);
+        const auto expected = marker(layer);
+        if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+            throw std::runtime_error("stale layer after tail retry");
+    }
+}
+
 // Reuse the last page of a 2,049-token prompt plus its reserved decode
 // row. The old scores beat every new score until each rewrite completes.
 void replay_reset_boundary() {
@@ -417,6 +460,7 @@ int main() {
         replay_sparse(view, table);
         for (size_t lanes : {1u, 8u, 15u}) {
             const auto capacity = resume + lanes;
+            replay_tail_failure(capacity);
             kestrel::KvSlot short_pool(capacity);
             const auto id = short_pool.reset(key.identity);
             if (!short_pool.prefill(id, 0, capacity, 0, 7,
