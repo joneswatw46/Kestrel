@@ -11,8 +11,8 @@ import tempfile
 from time import monotonic_ns
 
 from cpu_rounds import replay
-from recursive_paths import (GREEDY, check_anchor_report, check_path, check_rows, clear_replay_traces,
-                             commit_stamps, decode_costs, histories, ordinary_reports)
+from recursive_paths import (GREEDY, check_anchor_report, check_path, check_rows, check_trace_row,
+                             clear_replay_traces, commit_stamps, decode_costs, histories, ordinary_reports)
 
 
 # EVD-109 includes the discarded target rows, not just the answer.
@@ -419,6 +419,17 @@ def replay_costs(report):
     return comparisons
 
 
+def read_trace_pair(src, policy, rows):
+    """Keep the first answer for its digest and locate the first reset difference."""
+    first = src.read(rows * ROW_BYTES)
+    assert len(first) == rows * ROW_BYTES, ('short trace', policy, 0, *divmod(len(first), ROW_BYTES))
+    for row in range(rows):
+        start = row * ROW_BYTES
+        check_trace_row(src, first[start:start + ROW_BYTES], ('reset mismatch', policy, 1, row), 'word')
+    assert not src.read(1), ('extra trace bytes', policy, 1, rows)
+    return first
+
+
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):
     """Fill the one rejected window absent from the fixed-depth trace."""
     from text_recovery import drain
@@ -436,8 +447,7 @@ def complete_reference(exe, checkpoint, prompt, env, trace, reference):
     assert result.stderr.count(b'proposed=3 accepted=0 ') == 2
     depths = [0] * 6 + [3] + [0] * 4
     with path.open('rb') as src:
-        first = src.read(33 * ROW_BYTES)
-        assert len(first) == 33 * ROW_BYTES and src.read(len(first) + 1) == first, 'anchor reset'
+        first = read_trace_pair(src, 'at=5', 33)
         digest = hashlib.sha256(memoryview(first)[:28 * ROW_BYTES]).hexdigest()
         assert digest == ANCHOR_23, ('anchor 23', digest)
         check_rows(io.BytesIO(first), ROW_BYTES, [depths], reference, record=True)
@@ -532,10 +542,8 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         check_pair_events(sample)
     if trace:
         rows_per_answer, expected = TRACES['answer' if policy == 'off' else policy]
-        size = rows_per_answer * ROW_BYTES
         with trace.open('rb') as src:
-            raw = src.read(size)
-            assert len(raw) == size and src.read() == raw
+            raw = read_trace_pair(src, policy, rows_per_answer)
         assert hashlib.sha256(raw).hexdigest() == expected
         if reference is not None and policy == 'fixed':
             check_rows(io.BytesIO(raw), ROW_BYTES, [paths[0]], reference, record=True)

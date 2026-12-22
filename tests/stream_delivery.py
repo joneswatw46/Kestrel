@@ -421,7 +421,34 @@ def trial_traces():
     from pathlib import Path
     import tempfile
     from unittest.mock import patch
-    from commit_stream import trace_trials
+    from commit_stream import read_trace_pair, trace_trials
+
+    # Keep the first bad physical row and FP32 word, even with another
+    # later mismatch or a reset truncated in the middle of that word.
+    first = bytes(range(36))
+    with patch('commit_stream.ROW_BYTES', 12):
+        assert read_trace_pair(io.BytesIO(first * 2), 'fixed', 3) == first
+        for offset in range(len(first)):
+            row, byte = divmod(offset, 12)
+            changed = bytearray(first)
+            changed[offset] ^= 1
+            changed[-1] ^= 2
+            for reset in (changed, first[:offset]):
+                try:
+                    read_trace_pair(io.BytesIO(first + reset), 'fixed', 3)
+                except AssertionError as error:
+                    word = offset - offset % 4
+                    assert error.args[0] == ('reset mismatch', 'fixed', 1, row,
+                                             min(12, len(reset) - row * 12), 'word', byte // 4,
+                                             reset[word:word+4].hex(), first[word:word+4].hex())
+                else:
+                    raise AssertionError(('missed reset difference', offset))
+        for bad in (first[:-1], first * 2 + b'x'):
+            try:
+                read_trace_pair(io.BytesIO(bad), 'fixed', 3)
+            except AssertionError:
+                continue
+            raise AssertionError('accepted wrong trace length')
 
     inherited = {'KESTREL_' + key: 'old' for key in (
         'STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING', 'COMMIT_STREAM',
