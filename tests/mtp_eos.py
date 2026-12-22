@@ -473,10 +473,16 @@ def self_test():
             for stop, offset in enumerate(attempts[1:-1], 1):
                 locations.extend(('retry', offset + j) for j in range(len(draft), stop))
             locations.extend(('replay', attempts[-1] + j) for j in range(len(draft), len(retry)))
-            for request in (0, 1):
-                for phase, row in locations:
+            for phase, row in locations:
+                # A second fault in the reset request can be earlier in
+                # its local history. Report the initial request first.
+                probes = [(0, None), (1, None)]
+                probes.extend((0, other) for _, other in locations if other != row)
+                for request, reset_row in probes:
                     damaged = pair.copy()
                     damaged[request, row, col] = stale_value
+                    if reset_row is not None:
+                        damaged[1, reset_row, 1] = -0.0
                     actual_bits = hex(int(damaged.view('<u4')[request, row, col]))
                     expected_bits = hex(int(pair.view('<u4')[request, row, col]))
                     try:
@@ -485,7 +491,7 @@ def self_test():
                         assert error.args[0] == ('EOS mismatch', request, phase, row, col,
                                                  actual_bits, expected_bits)
                     else:
-                        raise AssertionError(('missed EOS write', name, request, phase, row))
+                        raise AssertionError(('missed EOS write', name, request, phase, row, reset_row))
                     faults += 1
         if name == 'correction':
             # Change only the last canonical input. All visual prefix
