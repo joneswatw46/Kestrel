@@ -143,6 +143,10 @@ void replay(bool stream) {
     auto padded = frame(wire.substr(wire.find("\r\n\r\n") + 4) + " ");
     padded.pop_back();
     reject(padded);
+    // A queued second frame must not depend on whether its first byte
+    // fits in the initial 4096-byte read of the connection.
+    reject(wire + wire);
+    reject(request(stream, "", endpoint.body_limit) + wire);
     auto no_host = request(stream);
     constexpr std::string_view host = "Host: local\r\n";
     no_host.erase(no_host.find(host), host.size());
