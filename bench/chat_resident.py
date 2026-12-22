@@ -352,6 +352,9 @@ def valid_stream(response, require_done):
         except (ValueError, RecursionError):
             return False
         if state is not None:
+            # Inferred SSE can carry standalone metadata. A chat choice
+            # still requires [DONE], even when its finish reason arrived.
+            require_done = True
             # Only metadata may follow the terminal choice before [DONE].
             if finished:
                 return False

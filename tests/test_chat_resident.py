@@ -1132,6 +1132,18 @@ def tool_replay(command, root):
     result = run('calls', [first], True)
     result.check_returncode()
     tool_sse = result.stdout
+    # Reuse the native two-call reply after reset. If stream was omitted,
+    # a complete finish_reason cannot make up for a lost final [DONE].
+    from test_chat_prompt import launch
+    inferred = ': keepalive\n\n' + tool_sse.decode()
+    truncated = inferred.removesuffix('data: [DONE]\n\n')
+    result, data = launch(False, '2 0\n', 'json:' + truncated)
+    if (result.returncode != 1 or result.stdout or data or
+            not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+        raise AssertionError((result, data))
+    result, data = launch(False, '2 0\n', 'json:' + inferred)
+    if result.returncode or data or result.stdout != inferred.encode():
+        raise AssertionError((result, data))
     frames = tool_sse.split(b'\n\n')
     events = tool_events(frames)
     merged = []
