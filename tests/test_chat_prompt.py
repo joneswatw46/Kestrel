@@ -859,7 +859,9 @@ def replay():
         return json.dumps({'choices': [{'message': {'tool_calls': calls}, 'finish_reason': 'tool_calls'}]})
 
     prefix = first + second + argument_frame(0, '{')
-    for value in ('{', '[]', 'null', '{"x":[{"a":1,"a":2}]}', {}):
+    for value in ('{', '[]', 'null', '{"x":[{"a":1,"a":2}]}', {},
+                  r'{"x":"\ud800"}', r'{"x":[{"\udcff":"v"}]}', '{"x":1e999}',
+                  '{"x":18446744073709551616}', '{"x":-9223372036854775809}'):
         for token, body, prompt, bad in (
                 ('nonstream:', b'{"stream":false}', '1 0\n', whole_calls(value)),
                 ('stream:', b'{"stream":true}', '2 0\n',
@@ -869,14 +871,15 @@ def replay():
                     not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
                 raise AssertionError((bad, result, data))
     partial = prefix + argument_frame(1, '{"x":') + argument_frame(0, '}')
+    bounds = r'[-9223372036854775808,18446744073709551615,"\ud83d\ude80",true,null]}'
     for token, body, prompt, good in (
-            ('stream:', b'{"stream":true}', '2 0\n', partial + argument_frame(1, '1}') + end + done),
+            ('stream:', b'{"stream":true}', '2 0\n', partial + argument_frame(1, bounds) + end + done),
             ('stream:', b'{"stream":true}', '2 0\n', partial + end.replace('"tool_calls"', '"length"') + done),
-            ('nonstream:', b'{"stream":false}', '1 0\n', whole_calls('{"x":1}'))):
+            ('nonstream:', b'{"stream":false}', '1 0\n', whole_calls('{"x":' + bounds))):
         result, data = launch(False, prompt, token + good, body=body)
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
-    print('PASS reject malformed second tool arguments (10), preserve interleaving, truncation and retry (3)')
+    print('PASS reject malformed second tool arguments (20), preserve interleaving, truncation and retry (3)')
     # Escaped UTF-16 surrogates can also appear in the function name or
     # the outer string holding an argument fragment, despite ASCII framing.
     for token, body, prompt, good in (
