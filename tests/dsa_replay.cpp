@@ -45,11 +45,12 @@ void replay_wide_positions() {
         for (std::size_t layer = 0; layer < kLayers; ++layer)
             store_row(page, logical, layer, token, length, marker(token + layer * length));
     }
-    const auto ranked = select_dsa_positions(scores, length - 1, expected.size());
-    if (ranked != expected) throw std::runtime_error("wide position tie lost");
-    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+    auto verify = [&](std::size_t layer, std::size_t width) {
+        const auto ranked = select_dsa_positions(scores, length - 1, width);
+        if (ranked.size() != width || !std::equal(ranked.begin(), ranked.end(), expected.begin()))
+            throw std::runtime_error("wide position tie lost");
         const auto rows = dsa_rows(layer, length, ranked, table, table.size());
-        for (std::size_t i = 0; i < expected.size(); ++i) {
+        for (std::size_t i = 0; i < width; ++i) {
             const auto token = expected[i];
             const auto& address = rows.at(i);
             const auto actual = load_row(pages.at(address.page), token / kPageTokens,
@@ -58,7 +59,29 @@ void replay_wide_positions() {
             if (actual.k != want.k || actual.v != want.v || actual.dsa != want.dsa)
                 throw std::runtime_error("aliased long-context FP8 row");
         }
+    };
+    for (std::size_t layer = 0; layer < kLayers; ++layer) verify(layer, expected.size());
+
+    // Rotate all four physical pages. A stale address still resolves to a
+    // valid lane, but misses a fault on the relocated last layer and row.
+    for (std::size_t i = 1; i < expected.size(); ++i) {
+        auto& a = table.at(expected[i - 1] / kPageTokens);
+        auto& b = table.at(expected[i] / kPageTokens);
+        std::swap(pages.at(a), pages.at(b));
+        std::swap(a, b);
     }
+    auto& tail = pages.at(table.back());
+    const auto offset = locate(kLayers - 1, length - 1, length).offsets[5];
+    float saved;
+    std::memcpy(&saved, tail.data() + offset, sizeof saved);
+    std::memset(tail.data() + offset, 0, sizeof saved);
+    verify(kLayers - 1, expected.size() - 1);
+    try {
+        verify(kLayers - 1, expected.size());
+        throw std::runtime_error("relocated tail scale error missed");
+    } catch (const std::invalid_argument&) {}
+    std::memcpy(tail.data() + offset, &saved, sizeof saved);
+    for (std::size_t layer = 0; layer < kLayers; ++layer) verify(layer, expected.size());
 }
 
 // Map two logical pages onto one physical page. Distinct selected
