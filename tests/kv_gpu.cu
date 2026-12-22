@@ -33,8 +33,8 @@ struct Fixture {
 
     explicit Fixture(std::size_t capacity = kMaxTokens)
         : pool(capacity, {0, 0, 0, 256u << 20}) {
-        if (capacity != kMaxTokens) return;
         verify_table();
+        if (capacity != kMaxTokens) return;
         for (unsigned number : {0u, 1u, 2u, 126u, 127u, 128u, 129u, 16382u, 16383u})
             seed(number);
     }
@@ -47,8 +47,11 @@ struct Fixture {
 
     void verify_table() {
         const auto table = pool.table();
-        if (table.size() != 16384 || pool.pages().size() != 16384 * kPageBytes ||
-            pool.allocation_bytes() != pool.pages().size() + 65536 ||
+        const auto count = (pool.capacity() + kPageTokens - 1) / kPageTokens;
+        const auto table_bytes = (count * sizeof(std::uint32_t) + kAlign - 1) / kAlign * kAlign;
+        if (table.size() != count || pool.pages().size() != count * kPageBytes ||
+            pool.allocation_bytes() != pool.pages().size() + table_bytes ||
+            (pool.capacity() == kMaxTokens && (count != 16384 || table_bytes != 65536)) ||
             reinterpret_cast<std::uintptr_t>(table.data()) % kAlign ||
             reinterpret_cast<const std::uint8_t*>(table.data()) != pool.pages().data() + pool.pages().size())
             throw std::runtime_error("invalid GPU KV table layout");
@@ -163,8 +166,9 @@ void replay_indexer(const std::vector<KvRow>& rows) {
         }
         f.write(layer, t, rows[t]);
     }
-    // Recheck the entire prefix after the last write to catch stale
-    // mappings or an overwrite of an earlier physical page.
+    // Direct page reads bypass the address table. Check the device copy
+    // independently, then catch overwrites of earlier physical pages.
+    f.verify_table();
     for (std::size_t t = 0; t < rows.size(); ++t) {
         KvRow decoded;
         std::array<std::uint8_t, 128> codes;
@@ -172,6 +176,7 @@ void replay_indexer(const std::vector<KvRow>& rows) {
         decode_fp8_kv(codes, scale, decoded.dsa);
         f.verify_previous(layer, t, decoded);
     }
+    f.verify_table();
     std::cout << "PASS indexer12 page rows=" << rows.size() << " reduction="
               << (Reduction == KvReduction::warp ? "warp" : "shared_tree") << '\n';
 }
