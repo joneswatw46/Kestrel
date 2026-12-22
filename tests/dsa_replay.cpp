@@ -385,6 +385,23 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             auto& b = mapping[*other / kPageTokens];
             std::swap(pages.at(a), pages.at(b));
             std::swap(a, b);
+            // Fault the relocated cutoff row, leaving its old address
+            // intact. A stale address or a partial decode would miss it.
+            const auto moved = dsa_rows(5, visible, std::span(order).first(kDsaTopK),
+                                        mapping, table.size()).back();
+            if (moved.page != a) throw std::runtime_error("stale cutoff address");
+            auto& page = pages.at(a);
+            const auto lane = 5 * kPageTokens + winner % kPageTokens;
+            for (std::size_t plane = 0; plane < 3; ++plane) {
+                auto& byte = page.at(kPartOffsets[plane] + (lane + 1) * kVecBytes[plane] - 1);
+                const auto saved = byte;
+                byte = 0x7f;
+                try {
+                    (void)load_row(pages.at(moved.page), winner / kPageTokens, 5, winner, visible);
+                    throw std::runtime_error("accepted corrupt relocated cutoff row");
+                } catch (const std::invalid_argument&) {}
+                byte = saved;
+            }
         }
         order.resize(kDsaTopK);
         const auto ranked = view.select(scores, visible - 1);
