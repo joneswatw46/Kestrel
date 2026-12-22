@@ -8,9 +8,13 @@ namespace device {
 // Keep the native, linear MXFP4 scales consumed by expert_project.
 // The sink must finish consuming each borrowed chunk before returning.
 inline void upload_resident(const auto& cp, const auto& layout, auto copy) {
-    for (const auto& entry : cp.tensors()) {
-        const auto& name = entry.first;
-        const auto& tensor = entry.second;
+    // The checkpoint map is keyed by name. Follow the validated shard/offset order.
+    const auto& tensors = cp.tensors();
+    const auto order = layout.source_order();
+    if (order.size() != tensors.size())
+        throw std::runtime_error("resident tensor count mismatch");
+    for (const auto& name : order) {
+        const auto& tensor = tensors.at(name);
         const auto base = layout.offset(name);
         if (base > layout.bytes || !tensor.size || tensor.size > layout.bytes - base)
             throw std::runtime_error("resident tensor out of bounds: " + name);

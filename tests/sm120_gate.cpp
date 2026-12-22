@@ -14,6 +14,7 @@ struct UploadFixture {
     std::uint8_t data[8]{};
 
     const auto& tensors() const { return table; }
+    auto source_order() const { return std::vector<std::string>{table.begin()->first}; }
     std::uint64_t offset(const std::string&) const { return start; }
     void read_chunks(const std::string&, std::size_t chunk, auto sink) const {
         if (chunk != 4u << 20) throw std::logic_error("incorrect upload chunk size");
