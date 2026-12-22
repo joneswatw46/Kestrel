@@ -87,7 +87,8 @@ def worker():
         if input() != 'next':
             raise ValueError('expected next after first text')
         return lost_connection(1098)
-    tokens = {'tool': [9], 'mixed': [1097, 9], 'tool-reset': [1097, 9], 'utf8': [1097, 1228],
+    tokens = {'tool': [9], 'mixed': [1097, 9], 'tool-reset': [1097, 9],
+              'tool-reset-exit': [1097, 9], 'utf8': [1097, 1228],
               'retry': [1097, 1098, 2],
               'bytes': [1228, 1189, 1160, 1000, 2]}.get(
         case, [34, 1073, 35, 1097, 2])
@@ -101,12 +102,12 @@ def worker():
     ack = 'cancelled' if limit > len(tokens) else 'done'
     if case != 'ok':
         print('fixture ' + case, file=sys.stderr)
-    if case in ('reset', 'tool-reset'):
+    if case in ('reset', 'tool-reset', 'tool-reset-exit'):
         ack = 'done' if ack == 'cancelled' else 'cancelled'
     print(ack, flush=True)
     if case == 'trailing':
         print(1097)
-    if case == 'exit':
+    if case in ('exit', 'tool-reset-exit'):
         raise SystemExit(7)
 
 
@@ -253,12 +254,26 @@ def http_replay(command, root, tool_body, tool_sse):
                     raise AssertionError(data)
             if choice['finish_reason'] != reason:
                 raise AssertionError(data)
-        for case in ('reset', 'trailing', 'exit', 'eof'):
+        for case in ('reset', 'trailing', 'exit', 'eof', 'tool-reset', 'tool-reset-exit'):
             result, data = exchange(case, 6, stream)
             if (not result.returncode or ('fixture ' + case).encode() not in result.stderr or
                     (not stream and data) or b'[DONE]' in data or b'"finish_reason":"stop"' in data):
                 raise AssertionError((case, data, result.stderr))
-    print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (8)')
+            if case != 'eof':
+                matched = case == 'exit'
+                status = 7 if case in ('exit', 'tool-reset-exit') else 0
+                failure = ('RuntimeError: unconfirmed resident HTTP reset '
+                           f'(ack_match={matched}, worker_exit={status})')
+                if result.returncode != 1 or not result.stderr.rstrip().endswith(failure.encode()):
+                    raise AssertionError((case, result.returncode, result.stderr))
+            if case in ('tool-reset', 'tool-reset-exit'):
+                # Malformed tool control, failed drain and process exit are
+                # independent signals. Preserve the first error even on exit 7.
+                if b'unexpected Tekken chat token; cancellation unconfirmed' not in result.stderr:
+                    raise AssertionError((case, result.stderr))
+                if stream and (data.count(b'\n\n') != 2 or b'"content":"a"' not in data):
+                    raise AssertionError((case, data))
+    print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12)')
 
     def disconnect(case, limit, tool_body=None):
         client, server = socket.socketpair()
