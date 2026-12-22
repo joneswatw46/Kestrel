@@ -178,6 +178,21 @@ void replay(bool stream) {
                             request(stream, "hOsT: another\r\n"),
                             request(stream, "", endpoint.body_limit + 1), no_host})
         reject(bad);
+    // Only the UTF-8 spelling is supported. Field and value case and
+    // surrounding horizontal whitespace must not change the JSON bytes.
+    constexpr std::string_view media = "Content-Type: application/json\r\n";
+    auto with_type = [&](std::string_view field) {
+        auto input = wire;
+        input.replace(input.find(media), media.size(), field);
+        return input;
+    };
+    reject(with_type(""));
+    reject(with_type("Content-Type: application/json; charset=utf-16\r\n"));
+    {
+        Pair pair;
+        pair.send_request(with_type("cONTENT-tYPE:\tApplication/JSON; Charset=UTF-8 \t\r\n"));
+        check(chat_http::read_body(pair.fd[0], endpoint.body_limit) == wire.substr(wire.find("\r\n\r\n") + 4));
+    }
     {
         // A valid frame can still exceed the prompt + completion budget.
         Pair pair;
