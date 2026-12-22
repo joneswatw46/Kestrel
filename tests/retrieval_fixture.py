@@ -33,3 +33,15 @@ def retrieval_prompt(count, slot, variant):
 
     prompt = (" ".join(str(token_id) for token_id in ids) + "\n").encode("ascii")
     return prompt, answers[slot]
+
+
+def retrieval_manifest(count):
+    """Freeze all six slot/variant records before running a tier."""
+    import hashlib
+    records = []
+    for slot in range(3):
+        for variant in range(2):
+            raw_prompt_bytes, answer_int = retrieval_prompt(count, slot, variant)
+            digest = hashlib.sha256(raw_prompt_bytes).hexdigest()
+            records.append((slot, variant, digest, answer_int))
+    return tuple(records)
