@@ -61,7 +61,10 @@ def center_and_mad(values):
 
 
 def report(stdout):
-    samples = iter(stdout.splitlines())
+    # splitlines() also accepts vertical tabs and Unicode separators.
+    # Only LF and CRLF delimit records in a benchmark stdout capture.
+    text = stdout.replace('\r\n', '\n')
+    samples = iter(text.removesuffix('\n').split('\n') if text else ())
     compiled = {}
     for reduction in REDUCTIONS:
         line = next(samples, '<end of capture>')
@@ -180,6 +183,10 @@ def self_test():
                                   f'payload_B_per_s={size * 1024000 / elapsed:.9g}')
     lines.append(PASS)
     result = report('\n'.join(lines))
+    for ending in ('\n', '\r\n'):
+        capture = ending.join(lines)
+        if report(capture) != result or report(capture + ending) != result:
+            raise AssertionError('line endings changed benchmark results')
     full, dense = result['full'], result['dense']
     for path, name, elapsed, payload in [
             (full, 'shared_tree', list(range(1, 11)), 6676480),
@@ -530,6 +537,10 @@ def self_test():
              [lines[0], lines[1].replace('64', '64.0')] + lines[2:],
              [lines[0], lines[1].replace('dense_static', 'full_static')] + lines[2:],
              lines[:2] + [lines[2].replace('rows=1024', 'rows=1024 rows=1024')] + lines[3:]]
+    # Corrupt only one boundary. All values and the final PASS survive.
+    for separator in ('\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'):
+        for i in (0, 1, 2, 1 + 2 * PAIRS, len(lines) - 2):
+            cases.append(lines[:i] + [separator.join(lines[i:i + 2])] + lines[i + 2:])
     # Reject concatenated runs, including two sample sets that share a
     # header and final marker. A premature PASS must also fail in place
     # of any resource line or sample even if the line count is unchanged.
@@ -773,6 +784,7 @@ if __name__ == '__main__':
         self_test()
     else:
         try:
-            print(json.dumps(report(args.capture.read_text()), indent=2, allow_nan=False))
+            # Universal-newline decoding would erase lone CR corruption.
+            print(json.dumps(report(args.capture.read_bytes().decode('utf-8')), indent=2, allow_nan=False))
         except (OSError, ValueError) as error:
             parser.error(str(error))
