@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T18:09:42+00:00",
-    "checked_revision": 2522,
+    "checked_at": "2026-12-22T18:14:41+00:00",
+    "checked_revision": 2533,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4220,6 +4220,26 @@
       "summary": "待同版圖文實際生成、工具回填、HTTP 串流、斷線重試及取消。",
       "title": "工具回放重複欄位與單一回答索引",
       "updated_revision": 2521
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 2524,
+      "id": "EVD-337",
+      "method": "a137ddb → da8763992908e715d6bae9203bcbb63715513060。單幀獨驗 27 反例及重試，另查 SSE 24、JSON 18、外層索引 12。Mac Release 固定 tekken.json 經摘要核對，test_chat_resident.py 模擬工作程序重播 50 組，未用實機。 T47-0200-3m4z1bjs。",
+      "status": "unknown",
+      "summary": "沿 #3762 待原生圖文、工具、HTTP 斷線重試與取消實測。單幀補驗屬離線，不新增 GPU 工作。",
+      "title": "局部 SSE 重試工具索引及固定詞表重播",
+      "updated_revision": 2527
+    },
+    {
+      "artifact": "bench/context_plan.hpp",
+      "created_revision": 2529,
+      "id": "EVD-338",
+      "method": "核對 tests/sm120.sha256、params.json 71eac6d5 與 8b1fcd46。max_position_embeddings=1048576，nope，DSA topk 2048，kMaxTokens 262144。雙版 context_plan 與架構表 256K、512K、1M 和六槽 256K 共 8 項估算相符。未改服務、硬體、路徑上限或自動解析。 T47-0200-3m4z1bjs。",
+      "status": "unknown",
+      "summary": "模型宣告與路徑上限分開。容量為主機估算，尚待 SM120 配置峰值、實際 dispatch、六槽同版證據。",
+      "title": "固定 Nano 設定與離線容量交叉檢查",
+      "updated_revision": 2532
     }
   ],
   "findings": [],
@@ -29352,6 +29372,116 @@
       "operation": "activity.update",
       "revision": 2522,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T18:13:38+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2523,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T18:14:33+00:00",
+      "changed_ids": [
+        "EVD-337"
+      ],
+      "operation": "evidence.add",
+      "revision": 2524,
+      "summary": "新增 EVD-337 局部 SSE 重試工具索引及固定詞表重播"
+    },
+    {
+      "at": "2026-12-22T18:14:34+00:00",
+      "changed_ids": [
+        "EVD-337",
+        "LINK-943",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2525,
+      "summary": "新增 produced_by：TASK-028 → EVD-337"
+    },
+    {
+      "at": "2026-12-22T18:14:35+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-337",
+        "LINK-944"
+      ],
+      "operation": "link.add",
+      "revision": 2526,
+      "summary": "新增 validates：AC-036 → EVD-337"
+    },
+    {
+      "at": "2026-12-22T18:14:36+00:00",
+      "changed_ids": [
+        "EVD-337"
+      ],
+      "operation": "evidence.status",
+      "revision": 2527,
+      "summary": "EVD-337：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T18:14:36+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2528,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T18:14:37+00:00",
+      "changed_ids": [
+        "EVD-338"
+      ],
+      "operation": "evidence.add",
+      "revision": 2529,
+      "summary": "新增 EVD-338 固定 Nano 設定與離線容量交叉檢查"
+    },
+    {
+      "at": "2026-12-22T18:14:38+00:00",
+      "changed_ids": [
+        "EVD-338",
+        "LINK-945",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2530,
+      "summary": "新增 produced_by：TASK-032 → EVD-338"
+    },
+    {
+      "at": "2026-12-22T18:14:39+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-338",
+        "LINK-946"
+      ],
+      "operation": "link.add",
+      "revision": 2531,
+      "summary": "新增 validates：AC-043 → EVD-338"
+    },
+    {
+      "at": "2026-12-22T18:14:40+00:00",
+      "changed_ids": [
+        "EVD-338"
+      ],
+      "operation": "evidence.status",
+      "revision": 2532,
+      "summary": "EVD-338：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T18:14:40+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2533,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -37832,6 +37962,42 @@
       "to": "EVD-336",
       "type": "validates",
       "updated_revision": 2520
+    },
+    {
+      "created_revision": 2525,
+      "from": "TASK-028",
+      "id": "LINK-943",
+      "label": "",
+      "to": "EVD-337",
+      "type": "produced_by",
+      "updated_revision": 2525
+    },
+    {
+      "created_revision": 2526,
+      "from": "AC-036",
+      "id": "LINK-944",
+      "label": "",
+      "to": "EVD-337",
+      "type": "validates",
+      "updated_revision": 2526
+    },
+    {
+      "created_revision": 2530,
+      "from": "TASK-032",
+      "id": "LINK-945",
+      "label": "",
+      "to": "EVD-338",
+      "type": "produced_by",
+      "updated_revision": 2530
+    },
+    {
+      "created_revision": 2531,
+      "from": "AC-043",
+      "id": "LINK-946",
+      "label": "",
+      "to": "EVD-338",
+      "type": "validates",
+      "updated_revision": 2531
     }
   ],
   "phase": "implementation_validation",
@@ -38203,7 +38369,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2522,
+  "revision": 2533,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -38239,9 +38405,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "#3762 待同版圖文實際生成、工具回填、HTTP 串流、斷線重試及取消。",
-        "updated_at": "2026-12-22T18:09:41+00:00",
-        "updated_revision": 2522
+        "summary": "沿 #3762 待原生圖文、工具、HTTP 斷線重試與取消實測。單幀補驗屬離線，不新增 GPU 工作。",
+        "updated_at": "2026-12-22T18:14:36+00:00",
+        "updated_revision": 2528
       },
       {
         "actor": "T-47",
@@ -38251,9 +38417,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "通用配置只接受 63283851710 至 63283854648 B 的偶數，固定 FP8 與長文仍須 63283852200 B。裝置配置及峰值待實測。",
-        "updated_at": "2026-12-22T16:48:16+00:00",
-        "updated_revision": 2459
+        "summary": "模型宣告與路徑上限分開。容量為主機估算，尚待 SM120 配置峰值、實際 dispatch、六槽同版證據。",
+        "updated_at": "2026-12-22T18:14:40+00:00",
+        "updated_revision": 2533
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -38998,6 +39164,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T18:09:41+00:00",
+  "updated_at": "2026-12-22T18:14:40+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
