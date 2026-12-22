@@ -45,6 +45,59 @@ void split_tokens(bool stream) {
     check(out == expected && slot.ready() && cancelled == 4);
 }
 
+void split_arguments(bool stream) {
+    int cancelled = 0;
+    ChatDelivery slot([&](bool cancel) { cancelled += cancel; return true; });
+    std::string out;
+    auto start = [&] {
+        out.clear();
+        slot.start([&](std::string_view bytes) { out += bytes; return bytes.size(); },
+                   "id", "Nano", 1, stream);
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        start();
+        slot.tool("a", "read");
+        slot.tool("b", "edit");
+        const auto before = out;
+        slot.argument_bytes(0, std::string_view("\xE4", 1));
+        if (i == 0) slot.cancel();
+        if (i == 1) fails([&] { slot.finish(); });
+        if (i == 2) fails([&] { slot.arguments(0, "x"); });
+        if (i == 3) fails([&] { slot.argument_bytes(2, "x"); });
+        check(slot.ready() && cancelled == i + 1 && out == before);
+    }
+
+    const std::string argA = "{\"q\":\"中文\"}";
+    const std::string argB = "{\"n\":\"🙂\"}";
+    start();
+    slot.tool("a", "read");
+    slot.tool("b", "edit");
+
+    kestrel::ChatResponse ref("id", "Nano", 1, stream);
+    auto expected = ref.start();
+    expected += ref.tool("a", "read");
+    expected += ref.tool("b", "edit");
+    check(out == expected);
+
+    auto feed = [&](int index, std::string_view piece, std::string_view emitted) {
+        slot.argument_bytes(index, piece);
+        if (!emitted.empty()) expected += ref.arguments(index, emitted);
+        check(out == expected);
+    };
+
+    feed(0, argA.substr(0, 7), "{\"q\":\"");
+    feed(1, argB.substr(0, 8), "{\"n\":\"");
+    feed(0, argA.substr(7, 2), "中");
+    feed(1, argB.substr(8, 4), "🙂\"}");
+    feed(0, argA.substr(9, 1), "");
+    feed(0, argA.substr(10, 4), "文\"}");
+
+    slot.finish();
+    expected += ref.finish();
+    check(out == expected && slot.ready() && cancelled == 4);
+}
+
 void exercise(bool stream) {
     kestrel::ChatResponse ref("id", "Nano", 1, stream);
     auto expected = ref.start();
@@ -90,6 +143,8 @@ void exercise(bool stream) {
 int main() {
     split_tokens(true);
     split_tokens(false);
+    split_arguments(true);
+    split_arguments(false);
     exercise(true);
     exercise(false);
     auto sink = [](std::string_view bytes) { return bytes.size(); };
