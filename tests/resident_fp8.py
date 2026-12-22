@@ -183,6 +183,17 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144, f
             raise ValueError('extra index trace bytes')
 
 
+def checked_index_report(stderr, rows):
+    prefix = strip_index_counts(stderr, rows)
+    verified = f'resident_index_verified rows {rows}\n'.encode('ascii')
+    if not prefix.endswith(verified):
+        raise ValueError('missing resident index readback')
+    prefix = prefix[:-len(verified)]
+    if b'resident_index_verified' in prefix or (prefix and not prefix.endswith(b'\n')):
+        raise ValueError('ambiguous resident index readback')
+    return prefix
+
+
 def gpu(exe, root, index_keys=False):
     from text_logits import arguments
     from text_recovery import fixture, drain
@@ -191,7 +202,7 @@ def gpu(exe, root, index_keys=False):
     if len(prompt) + len(IDS) - 1 != CAPACITY:
         raise ValueError('unexpected prompt geometry')
     env = {k: v for k, v in os.environ.items()
-           if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS')
+           if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS', 'KESTREL_FP8_INDEX_CHECK')
            and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
 
     def run(mode, settings, data=None):
@@ -216,23 +227,32 @@ def gpu(exe, root, index_keys=False):
             if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
                 raise ValueError(f'invalid index dispatch not rejected: {bad!r}')
         settings = dict(env, KESTREL_FP8_KV='1')
+        for flag, reason in [
+            ('2', b'KESTREL_FP8_INDEX_CHECK must be 0 or 1\n'),
+            ('1', b'KESTREL_FP8_INDEX_CHECK requires KESTREL_FP8_INDEX_KEYS=1\n'),
+        ]:
+            bad = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_CHECK=flag))
+            if bad.returncode != 1 or bad.stdout or bad.stderr != reason:
+                raise ValueError(f'invalid readback not rejected: {bad!r}')
         with tempfile.TemporaryDirectory() as td:
             plain, indexed = (Path(td) / name for name in ('plain', 'indexed'))
             for flag, path in [('0', plain), ('1', indexed)]:
                 result = run('--resident-step', dict(settings, KESTREL_FP8_INDEX_KEYS=flag,
+                             KESTREL_FP8_INDEX_CHECK=flag,
                              KESTREL_STEP_TRACE=str(path)), b'cancel\nnext\nnext\nnext\n')
                 print(path.name, result.stderr, result.stdout, flush=True)
                 result.check_returncode()
                 err = result.stderr
                 if flag == '1':
-                    err = strip_index_counts(err, len(prompt) + CAPACITY)
+                    err = checked_index_report(err, len(prompt) + CAPACITY)
                 check_run(result.stdout, err, STEP, True)
             compare_index_traces(plain, indexed, len(prompt))
-        result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1'))
+        result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1',
+                                                KESTREL_FP8_INDEX_CHECK='1'))
         print('indexed greedy', result.stderr, result.stdout, flush=True)
         result.check_returncode()
-        check_run(result.stdout, strip_index_counts(result.stderr, 2 * CAPACITY), GREEDY * 2, True)
-        print('PASS eight resident index writers, identical FP8 traces and reset')
+        check_run(result.stdout, checked_index_report(result.stderr, 2 * CAPACITY), GREEDY * 2, True)
+        print('PASS eight resident index writers, page readback, identical FP8 traces and reset')
         return
 
     with tempfile.TemporaryDirectory() as td:
@@ -278,6 +298,15 @@ def test_index_counts():
 
     for r in (15, 18):
         good = line(r)
+        verified = f'resident_index_verified rows {r}\n'.encode('ascii')
+        assert checked_index_report(pre + verified + good, r) == pre
+        for invalid in (b'', verified * 2, verified[:-1], b'x' + verified,
+                        verified.replace(str(r).encode(), b'8')):
+            try:
+                checked_index_report(pre + invalid + good, r)
+            except ValueError:
+                continue
+            raise AssertionError('accepted invalid readback count')
         assert strip_index_counts(pre + good, r) == pre
         assert strip_index_counts(good, r) == b""
         for i in range(8):
