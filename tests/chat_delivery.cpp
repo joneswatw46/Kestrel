@@ -2376,7 +2376,80 @@ void both_slots_pending_reset(bool stream) {
     check(outB == expectedB);
 }
 
+void short_sink_transport_roundtrip(bool stream) {
+    std::vector<int> drains;
+    std::string out;
+    std::size_t budget = static_cast<std::size_t>(-1);
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        drains.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        if (budget == 0) return 0;
+        const std::size_t take =
+            bytes.size() < budget ? bytes.size() : budget;
+        out.append(bytes.substr(0, take));
+        budget -= take;
+        return take;
+    };
+
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("call-a", "alpha");
+    slot.tool("call-b", "beta");
+    slot.arguments(0, R"({"i":0})");
+
+    const std::size_t before_failure = out.size();
+    budget = 1;
+    fails([&] {
+        slot.arguments(1, R"({"j":1})");
+        slot.finish();
+    });
+
+    check(out.size() == before_failure + 1);
+    check(!slot.active());
+    check(slot.ready());
+    check(drains.size() == 1);
+    check(drains[0] == 1);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const bool mode = attempt == 0 ? !stream : stream;
+        const std::string payload0 =
+            attempt == 0 ? R"({"a":10})" : R"({"a":20})";
+        const std::string payload1 =
+            attempt == 0 ? R"({"b":11})" : R"({"b":21})";
+
+        out.clear();
+        budget = static_cast<std::size_t>(-1);
+        slot.start(sink, "req", "model", 42, mode);
+        slot.tool("call-a", "alpha");
+        slot.tool("call-b", "beta");
+        slot.arguments(0, payload0);
+        slot.arguments(1, payload1);
+        slot.finish();
+
+        check(!slot.active());
+        check(slot.ready());
+
+        kestrel::ChatResponse expected("req", "model", 42, mode);
+        std::string bytes;
+        bytes += expected.start();
+        bytes += expected.tool("call-a", "alpha");
+        bytes += expected.tool("call-b", "beta");
+        bytes += expected.arguments(0, payload0);
+        bytes += expected.arguments(1, payload1);
+        bytes += expected.finish();
+        check(out == bytes);
+    }
+
+    check(drains.size() == 3);
+    check(drains[0] == 1);
+    check(drains[1] == 0);
+    check(drains[2] == 0);
+}
+
 int main() {
+    short_sink_transport_roundtrip(false);
+    short_sink_transport_roundtrip(true);
     both_slots_pending_reset(false);
     both_slots_pending_reset(true);
     reverse_index_reuse(false);
