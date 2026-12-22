@@ -39,6 +39,12 @@ int main(int argc, char** argv) {
             {"prefix", "--resident-step", "2", "--reserve-mib", "255", root, "--stdin-image", "1"}})
         reject([&] { read_frame(untouched, args); });
     check(untouched.tellg() == 0);
+    // Reject malformed or impossible command lines before waiting on stdin.
+    for (const char* steps : {"02", "2048"}) {
+        std::istringstream commands("cancel\n");
+        reject([&] { read_frame(commands, {"prefix", "--resident-step", steps, root, "--stdin-image", "1"}); });
+        check(commands.tellg() == 0);
+    }
     std::istringstream truncated("{}");
     reject([&] { read_frame(truncated, {"prefix", "--resident-step", "2", root, "--stdin-image", "3"}); });
 
