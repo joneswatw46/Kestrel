@@ -174,6 +174,23 @@ void replay(bool stream) {
     constexpr std::string_view length = "Content-Length: ";
     const auto start = wire.find(length) + length.size();
     const auto digits = wire.substr(start, wire.find("\r\n", start) - start);
+    // Even an identical length cannot be repeated across a receive boundary.
+    // A same-size extension field at that position must leave the body intact.
+    const auto line_end = start + digits.size() + 2;
+    const std::string repeated = "cOnTeNt-LeNgTh: " + digits + "\r\n";
+    for (std::size_t split = 0; split <= repeated.size(); ++split) {
+        auto input = wire;
+        const auto offset = 4096 - split;
+        std::string padding = "X-Pad: ";
+        padding.resize(offset - line_end - 2, 'x');
+        input.insert(line_end, padding + "\r\n" + repeated);
+        check(input.substr(offset, repeated.size()) == repeated);
+        reject(input);
+        input.replace(offset, 2, "X-");
+        Pair pair;
+        pair.send_request(input);
+        check(chat_http::read_body(pair.fd[0], endpoint.body_limit) == wire.substr(line_end + 2));
+    }
     for (const auto& bad : {"+" + digits, digits + "x", digits + ", " + digits,
                             digits + "00000000000000000000"})
         reject(std::string(wire).replace(start, digits.size(), bad));
