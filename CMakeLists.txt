@@ -110,7 +110,7 @@ if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
   foreach(suite IN ITEMS tp1 sm120_gate full_index kv_capacity fp8_kv kv_page kv_page_codec
                          kv_prefill kv_slot kv_prefill_replay kv_budget kv_storage dsa_select dsa_rows dsa_replay
-                         chat_response chat_request chat_delivery chat_endpoint)
+                         chat_response chat_request chat_utf8 chat_delivery chat_endpoint)
     add_executable(kestrel-${suite}-test tests/${suite}.cpp)
     target_include_directories(kestrel-${suite}-test PRIVATE bench src)
     target_compile_features(kestrel-${suite}-test PRIVATE cxx_std_20)
@@ -119,6 +119,7 @@ if(BUILD_TESTING)
   endforeach()
   target_link_libraries(kestrel-chat_response-test PRIVATE simdjson::simdjson)
   target_link_libraries(kestrel-chat_request-test PRIVATE simdjson::simdjson)
+  target_link_libraries(kestrel-chat_utf8-test PRIVATE simdjson::simdjson)
   target_link_libraries(kestrel-chat_delivery-test PRIVATE simdjson::simdjson)
   target_link_libraries(kestrel-chat_endpoint-test PRIVATE simdjson::simdjson)
   add_test(NAME sm120-compare COMMAND Python3::Interpreter -B
