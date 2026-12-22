@@ -226,8 +226,13 @@ def check_pairs(records):
         # clock. Relative intervals alone would admit a shifted panel.
         assert previous_end < 1 << 63, (index, start, elapsed)
         fields = timing_fields(policy)
-        if policy == 'off':
-            assert 'draft_ns' not in row and 'verify_ns' not in row
+        # Only successful, untraced runs produce PAIR rows. Never ignore
+        # conflicting interruption, failure or diagnostic fields in a replay.
+        expected = {'rotation', 'policy', 'stream', 'start_ns', 'elapsed_ns',
+                    'events', 'commits', *fields}
+        if has_processes:
+            expected.update(('pid', 'ppid'))
+        assert row.keys() == expected, (index, row.keys() ^ expected)
         for field in fields:
             values = row.get(field)
             assert isinstance(values, list) and len(values) == 2, (index, field)
