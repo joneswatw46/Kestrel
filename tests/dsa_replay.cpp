@@ -855,6 +855,67 @@ void replay_pool_return() {
     }
 }
 
+// One decode row evicts a different absolute position in each layer.
+// Stage it through the very last layer before aborting. Retry must
+// rewrite even the earlier layers before their new winners are visible.
+void replay_layer_evictions() {
+    using namespace kestrel;
+    constexpr auto capacity = kDsaTopK + 1;
+    constexpr std::array<std::uint32_t, kLayers> losers{0, 15, 16, 511, 512, 1023, 1024, 2047};
+    KvSlot slot(capacity);
+    const auto key = slot.reset({1, 0, 1, 1});
+    std::vector<std::uint32_t> table(pageCount(capacity));
+    std::iota(table.rbegin(), table.rend(), 0u);
+    std::vector<std::uint8_t> pool(table.size() * kPageBytes);
+    auto page = [&](std::size_t physical) {
+        return std::span(pool).subspan(physical * kPageBytes, kPageBytes);
+    };
+    bool abort = false;
+    auto write = [&](std::size_t layer, std::size_t token, Placement logical) {
+        const auto tag = (token + (abort ? capacity : 0)) * kLayers + layer;
+        store_row(page(table.at(logical.page)), logical.page, layer, token, capacity, marker(tag));
+        return !abort || layer != kLayers - 1;
+    };
+    auto verify = [&](std::size_t count) {
+        const auto reader = slot.read(key);
+        if (reader.size() != count || reader.delta() != count ||
+            reader.table().size() != pageCount(count))
+            throw std::runtime_error("layer eviction exposed unpublished KV");
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            std::vector<float> scores(capacity, 0.f);
+            scores[losers[layer]] = -1.f;
+            scores.back() = 1.f;
+            auto ids = reader.select(scores, count - 1);
+            if (ids.size() != kDsaTopK ||
+                (count == capacity ? ids.front() != kDsaTopK : ids.back() != losers[layer]))
+                throw std::runtime_error("wrong layer-specific winner or loser");
+            std::sort(ids.begin(), ids.end());
+            const auto rows = dsa_rows(layer, count, ids,
+                                       std::span(table).first(reader.table().size()), table.size());
+            for (std::size_t i = 0; i < kDsaTopK; ++i) {
+                const auto token = i + (count == capacity && i >= losers[layer]);
+                if (ids[i] != token || rows.at(i).page != table.at(token / kPageTokens))
+                    throw std::runtime_error("wrong causal selection after layer retry");
+                const auto row = load_row(page(rows[i].page), token / kPageTokens,
+                                          layer, token, count);
+                const auto expected = marker(token * kLayers + layer);
+                if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+                    throw std::runtime_error("stale selected FP8 row after layer retry");
+            }
+        }
+    };
+    if (!slot.append(key, 0, kDsaTopK, kDsaTopK, write))
+        throw std::runtime_error("layer eviction prefill failed");
+    abort = true;
+    if (slot.append(key, kDsaTopK, 1, capacity, write))
+        throw std::runtime_error("aborted layer eviction accepted");
+    verify(kDsaTopK);
+    abort = false;
+    if (!slot.append(key, kDsaTopK, 1, capacity, write))
+        throw std::runtime_error("layer eviction retry rejected");
+    verify(capacity);
+}
+
 // Reuse the last page of a 2,049-token prompt plus its reserved decode
 // row. The old scores beat every new score until each rewrite completes.
 void replay_reset_boundary() {
@@ -954,6 +1015,7 @@ int main() {
     }
     replay_shrunk_tail();
     replay_pool_return();
+    replay_layer_evictions();
     replay_reset_boundary();
     for (size_t len : {size_t{8192}, size_t{32768}, size_t{131072}, size_t{262144}}) {
         vector<float> scores(len, 0.f);
