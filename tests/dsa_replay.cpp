@@ -352,6 +352,13 @@ int main() {
                     } catch (const invalid_argument&) {}
                     if (pos == len - 1) break;
                 }
+                // Rewind on the same reader, leaving the invalid score
+                // in place. Even the winner on the middle page must
+                // disappear when the causal query crosses that page.
+                if (view.select(corrupt, pos - 1) != prior ||
+                    view.select(corrupt, mid - 1) != kestrel::select_dsa_positions(scores, mid - 1) ||
+                    view.select(corrupt, pos - 1) != prior)
+                    fail("rejected final score poisoned a rewound prefix");
             }
             corrupt[pos] = scores[pos];
             if (view.select(corrupt, len - 1) != want)
