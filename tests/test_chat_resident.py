@@ -8,11 +8,44 @@ import subprocess
 import sys
 
 
+# mistral-common 1.13.1, tiktoken 0.12.0, pinned Nano 8b1fcd46.
+# The second result was submitted first. The model sees call order.
+TOOL_HISTORY = [
+    1, 5, 1091, 3745, 4999, 1557, 1418, 3980, 1588, 1418, 3980, 1557,
+    6333, 2061, 1557, 1418, 3010, 1588, 1418, 8490, 1557, 1418, 9758, 1263,
+    4035, 1588, 1418, 27766, 1557, 6333, 4999, 1557, 1418, 6692, 1588, 1418,
+    58455, 1557, 6333, 8261, 1557, 6333, 4999, 1557, 1418, 3711, 23665, 2424,
+    1418, 21036, 1557, 10003, 8261, 6230, 3500, 11686, 6, 36, 3745, 69242,
+    1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 9758, 1263,
+    1413, 1308, 1046, 4, 9, 3010, 32, 3745, 8261, 1557, 1418, 1097,
+    23665, 9, 3010, 32, 3745, 8261, 1557, 1418, 1098, 23665, 2, 7,
+    11441, 8, 7, 18070, 8, 3, 14603, 2117, 1320, 1263, 1063, 4,
+]
+
+
 def worker():
     # Behave like prefix.cu. A non-final EOS still requires an action.
     signal.alarm(10)
     case = os.environ['CHAT_FIXTURE']
     limit = int(os.environ['CHAT_LIMIT'])
+    if case in ('calls', 'followup', 'wrong-name', 'bad-json'):
+        history = TOOL_HISTORY if case == 'followup' else TOOL_HISTORY[:76]
+        if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
+            raise ValueError('wrong tool history')
+        tokens = TOOL_HISTORY[76:95]
+        if case == 'followup':
+            tokens = [1097, 2]
+        elif case == 'wrong-name':
+            tokens = [9, 1097, 32]
+        elif case == 'bad-json':
+            tokens = [9, 3010, 32, 1097, 2]
+        for step, token in enumerate(tokens, 1):
+            print(token, flush=True)
+            if input() != ('cancel' if step == len(tokens) else 'next'):
+                raise ValueError('wrong tool action')
+        print('fixture ' + case, file=sys.stderr)
+        print('cancelled', flush=True)
+        return
     ids = '1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4'
     if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *ids.split()]:
         raise ValueError('wrong resident arguments')
@@ -129,6 +162,66 @@ def replay(codec, root):
                     dict(index=0, message=dict(role='assistant', content=''.join(parts)), finish_reason=reason)]:
                 raise ValueError('invalid byte-token message')
     print('PASS resident-step complete UTF-8, NUL and EOS (8), incomplete byte rejection (4)')
+    tool_replay(command, root)
+
+
+def tool_replay(command, root):
+    tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
+        type='object', properties=dict(path=dict(type='string')), required=['path'])))
+    first = dict(role='user', content='Read a and b.')
+
+    def run(case, messages, stream):
+        request = dict(model='Nano', messages=messages, tools=[tool], stream=stream, max_tokens=20)
+        result = subprocess.run(command, input=json.dumps(request).encode(), timeout=20, capture_output=True,
+                                env=dict(os.environ, CHAT_FIXTURE=case, CHAT_ROOT=root, CHAT_LIMIT='20'))
+        if ('fixture ' + case).encode() not in result.stderr:
+            raise ValueError((case, result.stderr))
+        return result
+
+    result = run('calls', [first], False)
+    result.check_returncode()
+    choice, = json.loads(result.stdout)['choices']
+    answer = choice['message']
+    calls = answer['tool_calls']
+    if (choice['finish_reason'] != 'tool_calls' or answer['content'] is not None or
+            len({c['id'] for c in calls}) != 2 or
+            [c['function'] for c in calls] != [dict(name='read', arguments=json.dumps(dict(path=p)))
+                                              for p in ('a', 'b')]):
+        raise ValueError('wrong generated calls')
+    result = run('calls', [first], True)
+    result.check_returncode()
+    frames = result.stdout.split(b'\n\n')
+    if frames[-2:] != [b'data: [DONE]', b'']:
+        raise ValueError('tool completion missing')
+    events = [json.loads(frame.removeprefix(b'data: '))['choices'][0] for frame in frames[:-2]]
+    if events[0]['delta'] != {'role': 'assistant'} or events[-1]['finish_reason'] != 'tool_calls':
+        raise ValueError('wrong tool events')
+    merged = []
+    for event in events[1:-1]:
+        piece, = event['delta']['tool_calls']
+        index = piece.pop('index')
+        if 'id' in piece:
+            if index != len(merged):
+                raise ValueError('wrong tool index')
+            merged.append(piece)
+        else:
+            merged[index]['function']['arguments'] += piece['function']['arguments']
+    if merged != calls:
+        raise ValueError('stream differs from complete calls')
+    history = [first, answer, dict(role='tool', tool_call_id=calls[1]['id'], content='second'),
+               dict(role='tool', tool_call_id=calls[0]['id'], content='first'),
+               dict(role='user', content='What was in a?')]
+    result = run('followup', history, False)
+    result.check_returncode()
+    if json.loads(result.stdout)['choices'] != [
+            dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
+        raise ValueError('tool history leaked into answer')
+    for stream in (False, True):
+        for case in ('wrong-name', 'bad-json'):
+            result = run(case, [first], stream)
+            if not result.returncode or result.stdout:
+                raise ValueError('invalid tool generation accepted')
+    print('PASS two same-name calls, JSON/SSE, reverse results and follow-up (3), rejection (4)')
 
 
 if __name__ == '__main__':

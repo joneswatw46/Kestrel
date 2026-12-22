@@ -15,15 +15,20 @@ inline std::string resident_chat(const ChatCodec& codec, const std::string& body
     const kestrel::ChatEndpoint endpoint{"Nano", context, context, 1 << 20};
     kestrel::ResidentChatStep worker(replies, commands);
     std::string result;
-    endpoint.serve("POST", "/v1/chat/completions", body, "id", 1, worker, codec.encode,
+    std::function<bool(unsigned)> emit;
+    endpoint.serve("POST", "/v1/chat/completions", body, "id", 1, worker,
+        [&](const kestrel::ChatRequest& request) {
+            auto prompt = codec.encode(request);
+            emit = codec.decoder(worker.slot, &request);
+            return prompt;
+        },
         [&](std::string_view) {
             return [&](std::string_view bytes) {
                 result += bytes;
                 return bytes.size();
             };
         },
-        [&](const auto& ids, auto count, kestrel::ChatDelivery& slot) {
-            auto emit = codec.decoder(slot);
+        [&](const auto& ids, auto count, kestrel::ChatDelivery&) {
             commands << count;
             for (int id : ids) commands << ' ' << id;
             if (!(commands << '\n' << std::flush))

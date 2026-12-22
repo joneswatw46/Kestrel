@@ -245,21 +245,53 @@ kestrel::ImageLayout checked_layout(const DecodedImage& image) {
 }
 } // namespace
 
-std::function<bool(unsigned)> ChatCodec::decoder(kestrel::ChatDelivery& slot) const {
+std::function<bool(unsigned)> ChatCodec::decoder(kestrel::ChatDelivery& slot,
+                                                  const kestrel::ChatRequest* request) const {
+    std::set<string> allowed, used;
+    if (request) {
+        simdjson::dom::parser parser;
+        for (const auto& raw : request->tools) {
+            const auto fn = kestrel::chat_input::function(parser.parse(raw).value());
+            allowed.insert(kestrel::chat_input::identifier(fn["name"].value()));
+        }
+        for (const auto& message : request->messages)
+            for (const auto& call : message.tool_calls) used.insert(call.id);
+    }
     // Tekken v15 can start a reply with [THINK] ... [/THINK]. As in
     // tests/vision_answer.py, only the visible body belongs to the user.
-    enum class Phase { start, thinking, body, text, done };
-    return [&slot, lookup = piece, phase = Phase::start](unsigned id) mutable {
+    enum class Phase { start, thinking, body, text, name, arguments, done };
+    return [&slot, lookup = piece, phase = Phase::start, names = std::move(allowed),
+            ids = std::move(used), serial = 0u, count = size_t{0}, name = string{}](unsigned id) mutable {
         if (phase == Phase::done) throw std::logic_error("token after EOS");
         if (id == 34 && phase == Phase::start) {
             phase = Phase::thinking;
         } else if (id == 35 && phase == Phase::thinking) {
             phase = Phase::body;
-        } else if (id == image_eos && phase == Phase::text) {
+        } else if (id == 9 && !names.empty() &&
+                   (phase == Phase::start || phase == Phase::body || phase == Phase::arguments)) {
+            name.clear();
+            phase = Phase::name;
+        } else if (id == 32 && phase == Phase::name) {
+            if (!names.contains(name)) throw std::invalid_argument("undeclared generated tool");
+            // The pinned template omits external IDs. Generate a stable,
+            // unique nine-character ID, skipping previous calls in this chat.
+            string call;
+            do {
+                call = std::to_string(++serial);
+                call.insert(0, 9 - call.size(), '0');
+            } while (!ids.insert(call).second);
+            slot.tool(std::move(call), name);
+            ++count;
+            phase = Phase::arguments;
+        } else if (id == image_eos && (phase == Phase::text || phase == Phase::arguments)) {
             phase = Phase::done;
             return true;
         } else if (id < first_id || id >= vocabulary) {
             throw std::invalid_argument("unexpected Tekken chat token");
+        } else if (phase == Phase::name) {
+            name += lookup(id - first_id);
+        } else if (phase == Phase::arguments) {
+            slot.argument_bytes(count - 1, lookup(id - first_id));
         } else if (phase != Phase::thinking) {
             slot.token_bytes(lookup(id - first_id));
             phase = Phase::text;
