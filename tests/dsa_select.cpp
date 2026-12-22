@@ -1,5 +1,6 @@
 #include "dsa_select.hpp"
 #include "dsa_select.cuh"
+#include "dsa_cutoff.hpp"
 
 #include <array>
 #include <bit>
@@ -108,6 +109,17 @@ void compare_history(std::uint32_t length) {
 
 int main() {
     boundaries();
+    std::vector<std::uint32_t> table(kestrel::pageCount(2049));
+    std::iota(table.begin(), table.end(), 0u);
+    std::swap(table.front(), table.back());
+    std::vector<std::uint8_t> pages(kestrel::totalPageBytes(2049));
+    cutoff::encode(pages, table, 7);
+    for (float w : {0x1p-26f, 0x1p-20f}) {
+        auto scores = cutoff::expected(w);
+        const auto ranked = select_dsa_positions(scores, 2048);
+        check(ranked.back() == (w == 0x1p-26f ? 2047u : 2048u));
+        compare_network(scores, 2049, ranked);
+    }
     for (auto n : {15u, 16u, 17u, 2047u, 2048u, 2049u, 4095u, 4096u, 4097u,
                    8192u, 32768u, 131072u, 262144u})
         compare_history(n);
