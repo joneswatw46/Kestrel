@@ -191,6 +191,35 @@ int main() {
         if (view.size() != len || view.delta() != len || view.table().size() != pages ||
             view.select(scores, len - 1) != want)
             fail("resumed history changed");
+        // Recompute from an empty slot one token at a time. Only encode
+        // the three cancelled rows, using a separate scratch page. Compare
+        // as soon as each is visible, before the next probe can be ranked.
+        kestrel::KvSlot recomputed(len);
+        const auto fresh_key = recomputed.reset(key.identity);
+        vector<uint8_t> scratch(kestrel::kPageBytes);
+        for (size_t token = 0; token < len; ++token) {
+            const bool probe = token == 0 || token == mid || token == len - 1;
+            if (!recomputed.append(fresh_key, token, 1, token + 1,
+                    [&](size_t layer, size_t t, kestrel::Placement p) {
+                        if (probe && layer == 7)
+                            kestrel::store_row(scratch, p.page, layer, t, len, marker(t));
+                        return true;
+                    }))
+                fail("sequential recomputation rejected");
+            if (!probe) continue;
+            auto fresh = recomputed.read(fresh_key);
+            const auto rank = fresh.select(scores, token);
+            if (fresh.size() != token + 1 || fresh.delta() != token + 1 ||
+                rank != view.select(scores, token) ||
+                rank.at(token == 0 ? 0 : token == mid ? 1 : 2) != token)
+                fail("retained prefix differs from sequential recomputation");
+            const auto p = fresh.row(7, token);
+            const auto page = table.at(view.table()[p.page]);
+            const auto a = kestrel::load_row(scratch, p.page, 7, token, fresh.size());
+            const auto b = kestrel::load_row(sparse.at(page), p.page, 7, token, view.size());
+            if (a.k != b.k || a.v != b.v || a.dsa != b.dsa)
+                fail("retried FP8 row differs from sequential recomputation");
+        }
         replay_cutoff(len, table);
         // Reserve the last position of the penultimate page and all of
         // the final page for decode. Reserved rows must stay unpublished.
