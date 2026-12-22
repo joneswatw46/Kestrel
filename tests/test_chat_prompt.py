@@ -484,6 +484,16 @@ def check_late_usage_role():
         raise AssertionError("late completion declaration accepted missing initial role")
     if valid_stream(late_role_stream, True, request=request):
         raise AssertionError("late completion declaration accepted role after text")
+
+    duplicate_role_stream = stream_bytes([role, text, role, text, stop, usage])
+    duplicate_shorthand_stream = stream_bytes([role, text, role, text, stop, shorthand_usage])
+    if valid_stream(duplicate_role_stream, True, request=request):
+        raise AssertionError("duplicate initial assistant role accepted with late usage declaration")
+    if not valid_stream(duplicate_role_stream, True):
+        raise AssertionError("standalone replay rejected duplicate initial assistant role")
+    if not valid_stream(duplicate_shorthand_stream, True, request=request):
+        raise AssertionError("shorthand without completion object rejected duplicate initial assistant role")
+
     if not valid_stream(valid_stream_bytes, True, request=request):
         raise AssertionError("valid retry with initial assistant role was rejected")
     if not valid_stream(missing_role_stream, True):
