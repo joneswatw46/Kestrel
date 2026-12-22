@@ -137,12 +137,11 @@ def check_draft_switch(actual, first, second):
                     raise AssertionError((*label, i, field, col, hex(int(got[col])), hex(int(ref[col]))))
             raise AssertionError((*label, i))
 
-    # The image placeholder is common. Its target hidden state changes at
-    # 14. A stale A reference for B would make the switch unobservable.
-    compare_rows(second[:14], first[:14], 'unexpected pre-image draft difference')
-    # Repeated NaNs or infinities can match bitwise. Check each independent
-    # reference once, omitting the shared prefix already matched above.
+    # Validate A before relying on it to check B's common prefix. A
+    # later difference in B must not mask repeated nonfinite words in A.
     for name, offset, reference in (('initial', 0, first), ('new', 14, second)):
+        if offset:
+            compare_rows(reference[:offset], first[:offset], 'unexpected pre-image draft difference')
         # Report the earliest affected history row across all route fields.
         # Keep native field order when several columns fail on the same row.
         earliest = None
@@ -590,6 +589,25 @@ def switch_test():
         else:
             raise AssertionError(('accepted invalid draft output', name, row))
         faults += 1
+    # A shared nonfinite output precedes both a signed-zero mismatch in
+    # the common prefix and a broken route where the image changes.
+    a, b = first.copy(), second.copy()
+    a['output'][12, 1] = b['output'][12, 1] = np.nan
+    b['output'][13, 1] = -0.
+    b['block']['logits'][14, 0] = np.inf
+    for row, expected in (
+            (12, ('nonfinite draft output', 'initial', 12, 1)),
+            (13, ('unexpected pre-image draft difference', 13, 'output', 1, '0x80000000', '0x0')),
+            (14, ('nonfinite draft route', 'new', 14, 'logits', 0))):
+        try:
+            check_draft_switch(np.concatenate([a, a, b, b]), a, b)
+        except AssertionError as error:
+            assert error.args[0] == expected
+        else:
+            raise AssertionError(('missed reference error', expected))
+        a[row], b[row] = first[row], second[row]
+        faults += 1
+    check_draft_switch(np.concatenate([a, a, b, b]), a, b)
     # The last route of A precedes the first image-dependent route of B,
     # even if B fails at a lower row, field and column. Restore A
     # and verify that the independent B fault remains observable.
