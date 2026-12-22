@@ -2,6 +2,7 @@
 
 Events include dispatch gaps. Payload counts FP8 codes and FP32 scales only.
 The complete page readback is outside the events. Neither size measures DRAM traffic.
+Peak array sizes describe the source. Compiled sizes come from cudaFuncGetAttributes.
 """
 import argparse
 import json
@@ -13,6 +14,8 @@ import struct
 
 
 REDUCTIONS = ('shared_tree', 'warp')
+PEAK_COLUMNS = {'shared_tree': 256, 'warp': 8}
+PLANES = {'full': 3, 'dense': 2}
 PAYLOAD = {'full': 652, 'dense': 520}
 PAIRS = 10
 ROWS = 1024
@@ -49,10 +52,14 @@ def report(stdout):
     lines = stdout.splitlines()
     if len(lines) != 2 + 4 * PAIRS + 1 or lines[-1] != PASS:
         raise ValueError('expected one complete benchmark with final PASS')
+    compiled = {}
     for reduction, line in zip(REDUCTIONS, lines):
-        if not re.fullmatch(f'reduction={reduction} ' +
-                            r'full_static_shared_bytes=[0-9]+ dense_static_shared_bytes=[0-9]+', line):
+        match = re.fullmatch(f'reduction={reduction} ' +
+                             r'full_static_shared_bytes=(?P<full>[0-9]+) '
+                             r'dense_static_shared_bytes=(?P<dense>[0-9]+)', line)
+        if not match:
             raise ValueError(f'missing {reduction} resource record: {line!r}')
+        compiled[reduction] = {path: int(value) for path, value in match.groupdict().items()}
     samples = iter(lines[2:-1])
     summary = {}
     for path, size in PAYLOAD.items():
@@ -69,12 +76,15 @@ def report(stdout):
             'payload_B_per_sample': size * ROWS,
             'untimed_page_readback_B_per_sample': PAGE_READBACK,
             'preserved_page_B_per_sample': PAGE_READBACK - size * ROWS,
+            'compiled_static_shared_tree_minus_warp_B': compiled['shared_tree'][path] - compiled['warp'][path],
             'paired_speedup_shared_tree_ms_over_warp_ms': ratios,
             'median_paired_speedup_shared_tree_ms_over_warp_ms': center,
             'paired_speedup_median_absolute_deviation': median(abs(r - center) for r in ratios),
         }
         for name, values in times.items():
             summary[path][name] = {
+                'peak_array_B': PLANES[path] * PEAK_COLUMNS[name] * 4,
+                'compiled_static_shared_B': compiled[name][path],
                 'event_ms_by_pair': [v[0] for v in values],
                 'median_us_per_row': median(v[1] for v in values),
                 'median_payload_B_per_s': median(v[2] for v in values),
@@ -99,6 +109,17 @@ def self_test():
     lines.append(PASS)
     result = report('\n'.join(lines))
     full, dense = result['full'], result['dense']
+    # Preserve compiler differences, including a tie or an increase. A
+    # resource record alone cannot qualify the alternate implementation.
+    changed = [lines[0].replace('3072', '3200'), lines[1].replace('96', '3200').replace('64', '2080')]
+    padded = report('\n'.join(changed + lines[2:]))
+    for path, peaks, sizes, delta in [('full', [3072, 96], [3200, 3200], 0),
+                                     ('dense', [2048, 64], [2048, 2080], -32)]:
+        values = padded[path]
+        if ([values[r]['peak_array_B'] for r in REDUCTIONS] != peaks or
+                [values[r]['compiled_static_shared_B'] for r in REDUCTIONS] != sizes or
+                values['compiled_static_shared_tree_minus_warp_B'] != delta):
+            raise AssertionError(values)
     if (full['payload_B_per_sample'] != 667648 or dense['payload_B_per_sample'] != 532480 or
             full['preserved_page_B_per_sample'] != 0 or dense['preserved_page_B_per_sample'] != 135168 or
             any(v['untimed_page_readback_B_per_sample'] != 667648 for v in (full, dense))):
@@ -122,6 +143,9 @@ def self_test():
     report('\n'.join(lines[:2] + [fractional] + lines[3:]))
     cases = [lines[:-1], lines[:2] + lines[4:], lines[:4] + lines[2:4] + lines[6:],
              lines[:4] + [lines[5], lines[4]] + lines[6:], lines[1::-1] + lines[2:],
+             [lines[0].replace('3072', '-1')] + lines[1:],
+             [lines[0], lines[1].replace('64', '64.0')] + lines[2:],
+             [lines[0], lines[1].replace('dense_static', 'full_static')] + lines[2:],
              lines[:2] + [lines[2].replace('rows=1024', 'rows=1024 rows=1024')] + lines[3:]]
     for old, new in [('pair=0', 'pair=1'), ('shared_tree', 'warp'), ('rows=1024', 'rows=1025'),
                      ('row=652', 'row=520'), ('ms=1', 'ms=0'), ('ms=1', 'ms=nan'),
