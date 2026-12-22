@@ -87,12 +87,21 @@ void replay_relocated_retry(std::size_t retained, bool move_back = false) {
         if (view.size() != count || view.delta() != count || view.table().size() != pageCount(count))
             throw std::runtime_error("relocated retry published the wrong prefix");
         const auto ranked = view.select(scores, count - 1);
+        // Reverse only committed scores. The cancelled tail keeps its
+        // winning values, even when it shares the same physical page.
+        auto reversed = scores;
+        for (std::size_t i = 0; i < count; ++i) reversed[i] = -scores[i];
+        const auto oldest = view.select(reversed, count - 1);
         for (std::size_t layer = 0; layer < kLayers; ++layer) {
             const auto rows = dsa_rows(layer, count, ranked, table, pages.size());
+            const auto reverse_rows = dsa_rows(layer, count, oldest, table, pages.size());
             for (std::size_t rank = 0; rank < count; ++rank) {
                 const auto token = count - 1 - rank;
                 const auto logical = token / kPageTokens;
                 const auto& p = rows.at(rank);
+                const auto& back = reverse_rows.at(token);
+                if (oldest.at(token) != token || back.page != p.page || back.offsets != p.offsets)
+                    throw std::runtime_error("reversing rank order changed a relocated row");
                 if (ranked.at(rank) != token || p.page != table[logical] ||
                     p.offsets != view.row(layer, token).offsets)
                     throw std::runtime_error("retry used an old page mapping or score");
