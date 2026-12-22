@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import fixture
 import official
-from budget_fixture import duplicate_fields, inconsistent_budgets, invalid_memory_readings
+from budget_fixture import duplicate_fields, inconsistent_budgets, invalid_gpu_rows, invalid_memory_readings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import weights as w
@@ -300,6 +300,11 @@ class WeightPlan(unittest.TestCase):
         self.assertEqual(json.loads((self.cache / "validation.json").read_bytes()), {"status": "pending"})
 
     def test_unsupported_device(self):
+        for raw in invalid_gpu_rows():
+            with self.subTest(raw=raw), patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0"}), \
+                    patch.object(subprocess, "check_output", return_value=raw), \
+                    self.assertRaisesRegex(ValueError, "unsupported GPU"):
+                w.hardware()
         with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0"}), patch.object(
                 subprocess, "check_output", return_value="GPU-0, test, 12.0, driver"):
             self.assertEqual(w.hardware()["uuid"], "GPU-0")

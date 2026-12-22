@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import subprocess
@@ -207,7 +208,10 @@ def hardware():
                                     "--format=csv,noheader"], text=True).splitlines()
     require(len(rows) == 1, "require one isolated SM120 device")
     uuid, name, cap, driver = map(str.strip, rows[0].split(","))
-    require(uuid.startswith("GPU-") and cap == "12.0" and name and driver, "unsupported GPU")
+    # nvidia-smi may return a diagnostic instead of a field even on success.
+    require(re.fullmatch(r"GPU-[0-9a-fA-F]+(?:-[0-9a-fA-F]+)*", uuid) and cap == "12.0"
+            and all(value and value.casefold() != "n/a" and not value.startswith("[")
+                    for value in (name, driver)), "unsupported GPU")
     require(os.environ.get("CUDA_VISIBLE_DEVICES", "0") in ("0", uuid), "GPU selection mismatch")
     return dict(uuid=uuid, name=name, sm=cap, driver=driver)
 
