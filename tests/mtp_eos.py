@@ -101,6 +101,14 @@ def check_draft_top1(actual, reference):
     return best
 
 
+def check_teacher_token(name, i, token):
+    # The first generated prediction follows the 19-token prompt.
+    if token >= 262144:
+        raise AssertionError(('draft input vocabulary', name, i, token))
+    if i >= 18 and (token == 2) != (i == 389):
+        raise AssertionError(('draft input EOS', name, i, token))
+
+
 def check_long_inputs(payload, tokens, hidden):
     """Check all 390 serialized teacher rows against the target capture."""
     if (len(tokens) != 390 or hidden.shape != (390, 3072) or hidden.dtype != '<f4'
@@ -110,6 +118,12 @@ def check_long_inputs(payload, tokens, hidden):
     for i, row in enumerate(rows):
         if row[0] != i or int(row[1]) != tokens[i]:
             raise AssertionError(('long input header', i, int(row[0]), int(row[1]), tokens[i]))
+        # A repeatable error can contaminate both the target and payload.
+        # The EOS-only run has no second image to cross-check against.
+        check_teacher_token('initial', i, int(row[1]))
+        invalid = ~np.isfinite(hidden[i])
+        if invalid.any():
+            raise AssertionError(('nonfinite draft input', 'initial', i, int(invalid.argmax())))
         compare_bits(rows[i:i+1, 2:], hidden[i:i+1].view('<u4'), 0, 'long input', i)
 
 
@@ -126,12 +140,7 @@ def check_switch_inputs(first, second):
             if row[0] != i:
                 raise AssertionError(('draft input position', name, i, int(row[0])))
             # Equal A/B token words alone cannot verify either capture.
-            # The first generated prediction follows the 19-token prompt.
-            token = int(row[1])
-            if token >= 262144:
-                raise AssertionError(('draft input vocabulary', name, i, token))
-            if i >= 18 and (token == 2) != (i == len(a) - 1):
-                raise AssertionError(('draft input EOS', name, i, token))
+            check_teacher_token(name, i, int(row[1]))
             if rows is b:
                 compare_bits(b[i:i+1, 1:2], a[i:i+1, 1:2], 1, 'input token', i)
             hidden = row[2:].view('<f4')
@@ -470,6 +479,22 @@ def switch_input_test():
     # activation, can be common to both inputs or fall outside B.
     tokens, hidden = a[:, 1].tolist(), a[:, 2:].view('<f4')
     check_long_inputs(first, tokens, hidden)
+    for i, word, value, expected in (
+            (0, 1, 262144, 'draft input vocabulary'),
+            (18, 1, 2, 'draft input EOS'),
+            (388, 1, 2, 'draft input EOS'),
+            (389, 1, 262143, 'draft input EOS'),
+            (14, 2, 0x7fc00000, 'nonfinite draft input'),
+            (389, 3073, 0xff800000, 'nonfinite draft input')):
+        damaged = a.copy()
+        damaged[i, word] = value
+        try:
+            check_long_inputs(damaged.tobytes(), damaged[:, 1].tolist(), damaged[:, 2:].view('<f4'))
+        except AssertionError as error:
+            assert error.args[0] == (expected, 'initial', i, value if word == 1 else word - 2)
+        else:
+            raise AssertionError(('accepted invalid teacher reference', i, word))
+        faults += 1
     for i in (0, 14, 22, 23, 388, 389):
         damaged = a.copy()
         damaged[i, -1] = 0x80000000
