@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T02:29:06+00:00",
-    "checked_revision": 1461,
+    "checked_at": "2026-12-22T02:36:26+00:00",
+    "checked_revision": 1468,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2420,6 +2420,16 @@
       "summary": "主機 5/5、17/17。新增卷積追蹤預算 270336 B，兩種官方 MXFP4 每矩陣預計 6144 blocks，無裝置速率結論。索引重建及報表反例通過。未有 CUDA 編譯及實機證據，原生載入至首答與回復未通過整體驗收。",
       "title": "TP1 工作區、成對解碼、索引回退與報表整合",
       "updated_revision": 1459
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1464,
+      "id": "EVD-181",
+      "method": "780469a、42a9728 依序整合至 c480f80。Debug ASan+UBSan，PNG、LOAD_BENCH 開，各輪 CTest 17/17，第二輪 TP1 5/5。",
+      "status": "unknown",
+      "summary": "主機 Checkpoint 驗 3/3/2 尾片、位移、重組、零長拒絕、回呼失敗與重讀。FP8 尺度驗有限正二次冪與異常位元。一般 BF16 單次主機讀取緩衝上限 4 MiB，未量整機尖峰。實機 CUDA 複製、完整數值及同程序首答待驗，AC-027 保留 unknown。",
+      "title": "一般 BF16 與 FP8 尺度分片傳輸的離線驗證",
+      "updated_revision": 1467
     }
   ],
   "findings": [],
@@ -16960,6 +16970,76 @@
       "operation": "activity.update",
       "revision": 1461,
       "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T02:31:55+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1462,
+      "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T02:34:43+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1463,
+      "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T02:36:24+00:00",
+      "changed_ids": [
+        "EVD-181"
+      ],
+      "operation": "evidence.add",
+      "revision": 1464,
+      "summary": "新增 EVD-181 一般 BF16 與 FP8 尺度分片傳輸的離線驗證"
+    },
+    {
+      "at": "2026-12-22T02:36:24+00:00",
+      "changed_ids": [
+        "EVD-181",
+        "LINK-516",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1465,
+      "summary": "新增 produced_by：TASK-019 → EVD-181"
+    },
+    {
+      "at": "2026-12-22T02:36:25+00:00",
+      "changed_ids": [
+        "AC-027",
+        "EVD-181",
+        "LINK-517"
+      ],
+      "operation": "link.add",
+      "revision": 1466,
+      "summary": "新增 validates：AC-027 → EVD-181"
+    },
+    {
+      "at": "2026-12-22T02:36:25+00:00",
+      "changed_ids": [
+        "EVD-181"
+      ],
+      "operation": "evidence.status",
+      "revision": 1467,
+      "summary": "EVD-181：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T02:36:25+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1468,
+      "summary": "更新 ACT-021"
     }
   ],
   "links": [
@@ -21597,6 +21677,24 @@
       "to": "EVD-180",
       "type": "validates",
       "updated_revision": 1458
+    },
+    {
+      "created_revision": 1465,
+      "from": "TASK-019",
+      "id": "LINK-516",
+      "label": "",
+      "to": "EVD-181",
+      "type": "produced_by",
+      "updated_revision": 1465
+    },
+    {
+      "created_revision": 1466,
+      "from": "AC-027",
+      "id": "LINK-517",
+      "label": "",
+      "to": "EVD-181",
+      "type": "validates",
+      "updated_revision": 1466
     }
   ],
   "phase": "implementation_validation",
@@ -21836,7 +21934,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1461,
+  "revision": 1468,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -21860,9 +21958,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
         "state": "waiting",
-        "summary": "T-47 第二批 a3411a6，EVD-180。接續先核開發與保護狀態，沿 TASK-019 分工補原生全量載入到首答，F 保持 local/qwen38 單路，實機限 T-48。每輪依 ~/Default-Workspace/task-closeout/README.md 先記基線與前後磁碟、記憶體及殘留收據。",
-        "updated_at": "2026-12-22T02:29:06+00:00",
-        "updated_revision": 1461
+        "summary": "T-47 TASK-019 EVD-181，BF16 與 FP8 兩件離線已驗。下一輪沿原巡檢核實單路 local/qwen38、工作樹及鎖，再接同程序載入、預算到首答。實機保護中，僅 T-48。交接續辦依 ~/Default-Workspace/task-closeout/README.md 先記基線及前後磁碟記憶體與殘留收據。",
+        "updated_at": "2026-12-22T02:36:25+00:00",
+        "updated_revision": 1468
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -22393,6 +22491,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T02:29:06+00:00",
+  "updated_at": "2026-12-22T02:36:25+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
