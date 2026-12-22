@@ -28,6 +28,9 @@ public:
     struct Key {
         KvIdentity identity;
         std::uint64_t generation;
+        // Keep a unique lifetime token, never the page pool. A replacement
+        // slot can reuse both this object's address and its generation number.
+        std::shared_ptr<const void> lifetime{};
         bool operator==(const Key&) const = default;
     };
 
@@ -45,7 +48,8 @@ public:
         require_idle();
         if (key_.generation == std::numeric_limits<std::uint64_t>::max())
             throw std::overflow_error("KV generation exhausted");
-        key_ = {identity, key_.generation + 1};
+        key_.identity = identity;
+        ++key_.generation;
         size_ = 0;
         delta_ = 0;
         pool_.reset();
@@ -195,7 +199,7 @@ private:
 
     std::size_t capacity_, size_ = 0, readers_ = 0;
     std::vector<std::uint32_t> pages_;
-    Key key_{};
+    Key key_{{}, 0, std::make_shared<char>()};
     std::uint64_t delta_ = 0;
     bool writing_ = false;
     std::shared_ptr<const void> pool_;
