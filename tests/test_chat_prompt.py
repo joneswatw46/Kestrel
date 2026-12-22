@@ -768,6 +768,30 @@ def replay():
     if result.returncode or data or result.stdout != message.encode():
         raise AssertionError((result, data))
     print('PASS reject missing, repeated or out-of-order choice finish (9), JSON and SSE retry with usage (2)')
+    # A native completion cannot act as metadata if its choices are lost.
+    # Surround the damaged chunk with valid start and finish events.
+    for stream in (False, True):
+        kind = 'chat.completion.chunk' if stream else 'chat.completion'
+        frame = delta.removeprefix('data: ') if stream else message
+        choice = json.loads(frame)['choices']
+        for key in (None, 'choice', 'choices'):
+            obj = {'object': kind}
+            if key:
+                obj[key] = choice
+            reply = json.dumps(obj)
+            if stream:
+                reply = delta + 'data: ' + reply + '\n\n' + final + usage + done
+            token, body = (('stream:', b'{"stream":true}') if stream else
+                           ('nonstream:', b'{"stream":false}'))
+            for mode, request in ((token, body), ('json:', b'{}')):
+                result, data = launch(False, '2 0\n' if stream else '1 0\n', mode + reply, body=request)
+                if key == 'choices':
+                    if result.returncode or data or result.stdout != reply.encode():
+                        raise AssertionError((reply, result, data))
+                elif (result.returncode != 1 or result.stdout or data or
+                      not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                    raise AssertionError((reply, result, data))
+    print('PASS reject native completions missing choices (8), preserve explicit and inferred retries (4)')
     error = '{"error":{"message":"worker failed","type":"server_error"}}'
     failure = 'data: ' + error + '\n\n'
     for token, body, prompt, invalid, good in (
