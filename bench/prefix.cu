@@ -10,6 +10,7 @@
 #include "round.cuh"
 #include "image_prompt.hpp"
 #include "kv_capacity.hpp"
+#include "resident.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
 #include "vision_prefill.hpp"
@@ -51,6 +52,16 @@ struct Values : Buffer {
 };
 using Floats = Values<float>;
 
+struct FloatView {
+    std::unique_ptr<Floats> owned;
+    const float* borrowed = nullptr;
+    FloatView() = default;
+    explicit FloatView(std::unique_ptr<Floats> o) : owned(std::move(o)), borrowed(nullptr) {}
+    explicit FloatView(const float* b) : owned(nullptr), borrowed(b) {}
+    const float* data() const { return owned ? owned->data() : borrowed; }
+    explicit operator bool() const { return owned || borrowed; }
+};
+
 template<class T>
 __global__ void embed_image(const float* row, T* residual) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -73,13 +84,19 @@ struct Weights {
     const kestrel::Checkpoint& source;
     std::vector<std::unique_ptr<Buffer>> storage;
     startup::Upload* upload;
+    const device::Resident* resident = nullptr;
 
-    std::unique_ptr<Floats> scales(const std::string& name, size_t count, bool attention = true) {
+    FloatView scales(const std::string& name, size_t count, bool attention = true) {
         const auto& scale_name = source.at(name).scale;
         const auto scale_size = source.at(scale_name).size;
         if (count == 0 || scale_size / sizeof(float) != count || scale_size % sizeof(float) != 0)
             throw std::runtime_error(attention ? "invalid attention FP8 scale count"
                                                : "invalid FP8 scale count");
+        if (resident) {
+            const auto* p = resident->at(scale_name);
+            if (!p) throw std::runtime_error("missing resident FP8 scale: " + scale_name);
+            return FloatView(reinterpret_cast<const float*>(p));
+        }
         auto result = std::make_unique<Floats>(count);
         source.read_chunks(scale_name, std::size_t{4} << 20,
             [&](std::uint64_t offset, std::span<const std::uint8_t> piece) {
@@ -88,13 +105,18 @@ struct Weights {
                                                        : "invalid FP8 scale value");
                 check(cudaMemcpy(result->ptr + offset, piece.data(), piece.size(), cudaMemcpyHostToDevice));
             });
-        return result;
+        return FloatView(std::move(result));
     }
 
     Weight load(const std::string& name, std::vector<uint64_t> shape) {
         const auto& t = source.at(name);
         if (t.dtype != "BF16" || t.shape != shape)
             throw std::runtime_error("unexpected BF16 layout: " + name);
+        if (resident) {
+            const auto* p = resident->at(name);
+            if (!p) throw std::runtime_error("missing resident BF16 tensor: " + name);
+            return reinterpret_cast<Weight>(p);
+        }
         auto& w = storage.emplace_back(std::make_unique<Buffer>(t.size));
         if (upload) upload->copy(t, w->ptr);
         else {
@@ -110,7 +132,7 @@ struct Weights {
 template<class T>
 struct Gate {
     Weight gate;
-    Floats bias{experts};
+    FloatView bias;
     Values<T> logits{experts};
     Buffer result{sizeof(Routing<T>)};
 
@@ -120,12 +142,20 @@ struct Gate {
         const auto& t = w.source.at(name);
         if (t.dtype != "F32" || t.shape != std::vector<uint64_t>{experts})
             throw std::runtime_error("unexpected router bias layout");
+        if (w.resident) {
+            const auto* rp = w.resident->at(name);
+            if (!rp) throw std::runtime_error("missing resident router bias");
+            bias = FloatView(reinterpret_cast<const float*>(rp));
+            return;
+        }
         auto host = w.source.read(name);
         float values[experts];
         std::memcpy(values, host.data(), sizeof(values));
         for (float v : values)
             if (!std::isfinite(v)) throw std::runtime_error("invalid router bias");
-        check(cudaMemcpy(bias.ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+        auto owned = std::make_unique<Floats>(experts);
+        check(cudaMemcpy(owned->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+        bias = FloatView(std::move(owned));
     }
 
     template<class Acc = float>
@@ -177,6 +207,7 @@ struct Experts {
     bool reporting = true;
     const kestrel::Checkpoint& source;
     const std::string prefix;
+    const device::Resident* resident;
     Weight down, norm, up;
     Values<T> input{latent}, hidden_rows{expert_hidden}, outputs{selected * latent};
     Values<T> merged{latent}, normalized{latent}, result{width};
@@ -184,7 +215,7 @@ struct Experts {
     explicit Experts(Weights& w, int layer = 5)
         : Experts(w, "layers." + std::to_string(layer) + ".") {}
 
-    Experts(Weights& w, const std::string& p) : source(w.source), prefix(p) {
+    Experts(Weights& w, const std::string& p) : source(w.source), prefix(p), resident(w.resident) {
         down = w.load(prefix + "routed_expert_down_proj.weight", {latent, width});
         norm = w.load(prefix + "routed_expert_norm.weight", {latent});
         up = w.load(prefix + "routed_expert_up_proj.weight", {width, latent});
@@ -199,22 +230,41 @@ struct Experts {
 
     template<class Acc>
     void matrix(const std::string& name, int rows, int cols, const T* x, T* y) {
-        auto load = [&](const std::string& n, int c) {
+        auto check_layout = [&](const std::string& n, int c) {
             const auto& t = source.at(n);
             if (t.dtype != "U8" || t.shape != std::vector<uint64_t>{uint64_t(rows), uint64_t(c)})
                 throw std::runtime_error("unexpected MXFP4 layout: " + n);
-            auto host = source.read(n);
-            auto b = std::make_unique<Buffer>(host.size());
-            check(cudaMemcpy(b->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
-            return b;
         };
-        auto packed = load(name, cols / 2);
-        auto scale = load(name + "_scale", cols / 32);
-        expert_project<Acc><<<rows, 128>>>(reinterpret_cast<const uint8_t*>(packed->ptr),
-                                     reinterpret_cast<const uint8_t*>(scale->ptr), x, cols, y);
+        check_layout(name, cols / 2);
+        check_layout(name + "_scale", cols / 32);
+        const uint8_t* packed;
+        const uint8_t* scale;
+        std::unique_ptr<Buffer> packed_buf, scale_buf;
+        if (resident) {
+            const auto* p = resident->at(name);
+            const auto* s = resident->at(name + "_scale");
+            if (!p || !s)
+                throw std::runtime_error("missing resident MXFP4 tensor: " + name);
+            packed = reinterpret_cast<const uint8_t*>(p);
+            scale = reinterpret_cast<const uint8_t*>(s);
+        } else {
+            auto load = [&](const std::string& n) {
+                auto host = source.read(n);
+                auto b = std::make_unique<Buffer>(host.size());
+                check(cudaMemcpy(b->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+                return b;
+            };
+            packed_buf = load(name);
+            scale_buf = load(name + "_scale");
+            packed = reinterpret_cast<const uint8_t*>(packed_buf->ptr);
+            scale = reinterpret_cast<const uint8_t*>(scale_buf->ptr);
+        }
+        expert_project<Acc><<<rows, 128>>>(packed, scale, x, cols, y);
         check(cudaGetLastError());
-        // The matrix is local to this call; finish its consumer before release.
-        check(cudaDeviceSynchronize());
+        if (!resident) {
+            // Temporary buffers are local to this call; finish its consumer before release.
+            check(cudaDeviceSynchronize());
+        }
     }
 
     template<class Acc = float>
@@ -251,7 +301,7 @@ struct Layer {
     Weight read, norm, write, retain;
     Weight wq{}, wk{}, wv{}, gate{}, decay{}, beta{}, qconv{}, kconv{}, vconv{};
     Weight log_a{}, bias{}, out_norm{}, wo{}, up{}, down{};
-    std::unique_ptr<Floats> qscale, kscale, vscale, oscale;
+    FloatView qscale, kscale, vscale, oscale;
 
     Layer(Weights& weights, int layer, bool fp8 = false, bool dense_fp8 = false) {
         const auto p = "layers." + std::to_string(layer) + ".";
@@ -481,9 +531,9 @@ struct Session {
         T* context = q + query_width;
         if (w.qscale) {
             dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
-            scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale->data(), x, width, q);
-            scaled_project<double><<<head_dim, 128>>>(w.wk, w.kscale->data(), x, width, keys.data() + position * head_dim);
-            scaled_project<double><<<head_dim, 128>>>(w.wv, w.vscale->data(), x, width, values.data() + position * head_dim);
+            scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale.data(), x, width, q);
+            scaled_project<double><<<head_dim, 128>>>(w.wk, w.kscale.data(), x, width, keys.data() + position * head_dim);
+            scaled_project<double><<<head_dim, 128>>>(w.wv, w.vscale.data(), x, width, values.data() + position * head_dim);
         } else {
             linear(query_width, w.wq, x, width, q);
             linear(head_dim, w.wk, x, width, keys.data() + position * head_dim);
@@ -493,7 +543,7 @@ struct Session {
         if (w.qscale) {
             attend<double><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
             dynamic_round<<<1, 128>>>(context, nullptr, context, query_width / 32);
-            scaled_project<double><<<width, 128>>>(w.wo, w.oscale->data(), context, query_width, y);
+            scaled_project<double><<<width, 128>>>(w.wo, w.oscale.data(), context, query_width, y);
         } else {
             attend<><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
             linear(width, w.wo, context, query_width, y);
@@ -510,12 +560,12 @@ struct Session {
                 throw std::logic_error("missing batch projection scales");
             if (w.qscale) {
                 dynamic_round<<<(rows * width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), rows * width / 32);
-                scaled_project<double><<<dim3(hidden, rows), 128>>>(w.up, w.qscale->data(), input.data(), width, scratch.data());
+                scaled_project<double><<<dim3(hidden, rows), 128>>>(w.up, w.qscale.data(), input.data(), width, scratch.data());
             } else linear(hidden, w.up, input.data(), width, scratch.data());
             activation<<<dim3(hidden / 128, rows), 128>>>(scratch.data());
             if (w.oscale) {
                 dynamic_round<<<(rows * hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), rows * hidden / 32);
-                scaled_project<double><<<dim3(width, rows), 128>>>(w.down, w.oscale->data(), scratch.data(), hidden, update.data());
+                scaled_project<double><<<dim3(width, rows), 128>>>(w.down, w.oscale.data(), scratch.data(), hidden, update.data());
             } else linear(width, w.down, scratch.data(), hidden, update.data());
         } else {
             // A layer owns one causal history. Advance its rows in order before
@@ -583,14 +633,14 @@ __global__ void draft_merge(double* routed, const float* shared, const float* re
 struct DraftProjection {
     int rows, cols;
     Weight weight;
-    std::unique_ptr<Floats> scales;
+    FloatView scales;
 
     DraftProjection(Weights& w, const std::string& name, int m, int n)
         : rows(m), cols(n), weight(w.load(name, {uint64_t(m), uint64_t(n)})),
           scales(w.scales(name, m * n / 32)) {}
 
     void apply(const float* rounded, float* out) {
-        scaled_project<double><<<rows, 128>>>(weight, scales->data(), rounded, cols, out);
+        scaled_project<double><<<rows, 128>>>(weight, scales.data(), rounded, cols, out);
     }
 };
 
@@ -791,8 +841,8 @@ void draft_attention(const std::filesystem::path& root, std::string_view mode) {
 
 struct Shared {
     Weight read, norm, up, down, write, retain;
-    std::unique_ptr<Floats> up_scale, down_scale;
-    static std::unique_ptr<Floats> scales(Weights& w, const std::string& name) {
+    FloatView up_scale, down_scale;
+    static FloatView scales(Weights& w, const std::string& name) {
         return w.scales(name, width * expert_hidden / 32, false);
     }
     explicit Shared(Weights& w, bool fp8, int layer = 5) {
@@ -809,22 +859,22 @@ struct Shared {
         retain = w.load(p + "ffn_connection.writer.discount.retention_logit", {streams});
     }
     template<class Acc, class T>
-    static void apply(Weight w, Floats* scale, T* input, int cols, int rows, T* output) {
+    static void apply(Weight w, const FloatView& scale, T* input, int cols, int rows, T* output) {
         if (!scale) {
             project<T><<<rows, 128>>>(w, input, cols, output);
             return;
         }
         // Each thread owns its entire group, so the scratch input can be reused in place.
         dynamic_round<<<(cols / 32 + 127) / 128, 128>>>(input, nullptr, input, cols / 32);
-        scaled_project<Acc, true><<<rows, 128>>>(w, scale->data(), input, cols, output);
+        scaled_project<Acc, true><<<rows, 128>>>(w, scale.data(), input, cols, output);
     }
     template<class Acc, class T>
     void step(Session<T>& s, T* residual, T* routed, std::ostream* sink) {
         if (up_scale) read_mix<double><<<1, 128>>>(residual, read, norm, s.input.data(), s.eps);
         else read_mix<T><<<1, 128>>>(residual, read, norm, s.input.data(), s.eps);
-        apply<Acc>(up, up_scale.get(), s.input.data(), width, expert_hidden, s.scratch.data());
+        apply<Acc>(up, up_scale, s.input.data(), width, expert_hidden, s.scratch.data());
         expert_activation<<<expert_hidden / 128, 128>>>(s.scratch.data());
-        apply<Acc>(down, down_scale.get(), s.scratch.data(), expert_hidden, width, s.update.data());
+        apply<Acc>(down, down_scale, s.scratch.data(), expert_hidden, width, s.update.data());
         if (down_scale && sink) {
             auto row = trace_values(s.update.data(), width);
             for (float x : row)
