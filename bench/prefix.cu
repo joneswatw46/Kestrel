@@ -9,7 +9,10 @@
 #include "tp1.hpp"
 #include "round.cuh"
 #include "image_prompt.hpp"
+#include "kv_attention.cuh"
 #include "kv_capacity.hpp"
+#include "kv_page.cuh"
+#include "kv_storage.cuh"
 #include "resident.hpp"
 #include "resident_options.hpp"
 #ifdef KESTREL_IMAGE_CHAT
@@ -401,6 +404,37 @@ void verify_metadata(const std::filesystem::path& root) {
            "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c");
 }
 
+// The short path visits every key. No DSA rows are read or produced.
+// A single reusable context scratch is safe because each operation waits
+// for a device verdict before advancing the layer's history cursor.
+struct ShortKv {
+    static constexpr size_t scratch_bytes = sizeof(device::ShortKvScratch) + sizeof(int);
+    Values<device::ShortKvScratch> scratch{1};
+    Values<int> accepted{1};
+    device::KvStorage pool;
+    const int capacity;
+
+    ShortKv(int size, std::uint64_t reserve) : pool(size, {0, 0, 0, reserve}), capacity(size) {}
+
+    void require_accepted(const char* error) {
+        int status = 0;
+        check(cudaMemcpy(&status, accepted.ptr, sizeof(status), cudaMemcpyDeviceToHost));
+        if (status != 1) throw std::runtime_error(error);
+    }
+
+    void attend(size_t layer, size_t token, const double* q, const double* k,
+                const double* v, double* context) {
+        const size_t page = token / kestrel::kPageTokens;
+        device::store_short_kv(pool.page(page), page, layer, token, token + 1,
+                               k, v, accepted.data());
+        require_accepted("FP8 KV encoding rejected");
+        device::attend_short_kv(pool.pages(), layer, token + 1,
+                                {q, query_width}, {context, query_width},
+                                scratch.data(), accepted.data());
+        require_accepted("FP8 KV attention rejected");
+    }
+};
+
 template<class T>
 struct Session {
     struct KV {
@@ -415,6 +449,7 @@ struct Session {
     Values<T> cache, residual, input, update, scratch;
     Values<T> gates{out}, ab{heads * (1 + steps)}, mixed{out};
     std::vector<std::unique_ptr<KV>> attention_cache;
+    std::unique_ptr<ShortKv> short_kv;
 
     bool wide;
     const double eps;
@@ -424,11 +459,14 @@ struct Session {
     std::unique_ptr<Floats> conv_probe;
     const int delta_slots, max_rows;
     Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out,
-            const std::optional<std::string>& conv_path, int rows = 1)
+            const std::optional<std::string>& conv_path, int rows = 1,
+            std::optional<std::uint64_t> short_reserve = {})
         : cache(slots * state_size), residual(rows * streams * width), input(rows * width),
           update(rows * width), scratch(std::max(channels, rows * hidden)),
           wide(wide), eps(eps), trace_out(trace_out), delta_slots(slots), max_rows(rows) {
-        for (int i = 0; i < attentions; ++i) attention_cache.push_back(std::make_unique<KV>(capacity));
+        // The paged path retains just one K/V projection row per layer.
+        for (int i = 0; i < attentions; ++i)
+            attention_cache.push_back(std::make_unique<KV>(short_reserve ? 1 : capacity));
         if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
             mixer_trace.open(path, std::ios::binary | std::ios::out);
             if (!mixer_trace) throw std::runtime_error("cannot open mixer trace");
@@ -438,6 +476,7 @@ struct Session {
             if (!conv_trace) throw std::runtime_error("cannot open convolve trace");
             conv_probe = std::make_unique<Floats>(probe_size);
         }
+        if (short_reserve) short_kv = std::make_unique<ShortKv>(capacity, *short_reserve);
     }
 
     // Opt-in first-mixer diagnostics. Synchronous copies preserve the normal
@@ -468,6 +507,10 @@ struct Session {
                 const size_t bytes = kv->capacity * head_dim * sizeof(T);
                 check(cudaMemset(kv->keys.ptr, 0, bytes));
                 check(cudaMemset(kv->values.ptr, 0, bytes));
+            }
+            if (short_kv) {
+                auto pages = short_kv->pool.pages();
+                check(cudaMemset(pages.data(), 0, pages.size()));
             }
         }
         reset();
@@ -528,26 +571,35 @@ struct Session {
         auto& keys = kv.keys;
         auto& values = kv.values;
         auto& position = kv.position;
-        if (position >= kv.capacity) throw std::runtime_error("attention capacity exceeded");
+        const int row = short_kv ? 0 : position;
+        if (position >= (short_kv ? short_kv->capacity : kv.capacity))
+            throw std::runtime_error("attention capacity exceeded");
         T* q = scratch.data();
         T* context = q + query_width;
         if (w.qscale) {
             dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
             scaled_project<double><<<query_width, 128>>>(w.wq, w.qscale.data(), x, width, q);
-            scaled_project<double><<<head_dim, 128>>>(w.wk, w.kscale.data(), x, width, keys.data() + position * head_dim);
-            scaled_project<double><<<head_dim, 128>>>(w.wv, w.vscale.data(), x, width, values.data() + position * head_dim);
+            scaled_project<double><<<head_dim, 128>>>(w.wk, w.kscale.data(), x, width, keys.data() + row * head_dim);
+            scaled_project<double><<<head_dim, 128>>>(w.wv, w.vscale.data(), x, width, values.data() + row * head_dim);
         } else {
             linear(query_width, w.wq, x, width, q);
-            linear(head_dim, w.wk, x, width, keys.data() + position * head_dim);
-            linear(head_dim, w.wv, x, width, values.data() + position * head_dim);
+            linear(head_dim, w.wk, x, width, keys.data() + row * head_dim);
+            linear(head_dim, w.wv, x, width, values.data() + row * head_dim);
+        }
+        if (short_kv) {
+            if constexpr (std::is_same_v<T, double>)
+                short_kv->attend(w.state_slot, position, q, keys.data(), values.data(), context);
+            else throw std::logic_error("short KV requires double projections");
+        } else if (w.qscale) {
+            attend<double><<<query_heads, 128>>>(q, keys.data(), values.data(), position + 1, context);
+        } else {
+            attend<><<<query_heads, 128>>>(q, keys.data(), values.data(), position + 1, context);
         }
         ++position;
         if (w.qscale) {
-            attend<double><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
             dynamic_round<<<1, 128>>>(context, nullptr, context, query_width / 32);
             scaled_project<double><<<width, 128>>>(w.wo, w.oscale.data(), context, query_width, y);
         } else {
-            attend<><<<query_heads, 128>>>(q, keys.data(), values.data(), position, context);
             linear(width, w.wo, context, query_width, y);
         }
     }
@@ -1093,11 +1145,13 @@ void image_chunks(const kestrel::Checkpoint& cp, const std::vector<bench::ImageP
 // Existing modes keep their FP32 buffers and their original accumulator choices.
 template<class T>
 void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
-         std::span<const size_t> cuts = {}) {
+         std::span<const size_t> cuts = {}, bool fp8_kv = false) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool resident_greedy = mode == "--resident-greedy";
     const bool resident_step = mode == "--resident-step";
     const bool resident = resident_greedy || resident_step;
+    if (fp8_kv && (!resident || !std::is_same_v<T, double>))
+        throw std::invalid_argument("FP8 KV requires resident double decoding");
     const bool through = mode == "--through-stage";
     const bool stepped = mode == "--step" || resident_step;
     const bool rewind = mode == "--image-rewind";
@@ -1220,6 +1274,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const auto end = pattern.begin() + last + 1;
     const int slots = std::count(pattern.begin(), end, 'M');
     const int kv_slots = std::max(1, int(std::count(pattern.begin(), end, '*')));
+    if (fp8_kv && (kv_slots != int(kestrel::kLayers) || capacity > top_k))
+        throw std::invalid_argument("FP8 KV requires short Nano attention");
     std::optional<std::string> conv_path;
     if (const char* path = std::getenv("KESTREL_CONV_TRACE")) conv_path = path;
     const kestrel::PrefixWorkspace work{
@@ -1241,10 +1297,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         layout.emplace(cp);
         budget = kestrel::resident_budget<T>(
             layout->bytes,
-            work.required<T>(slots, kv_slots, capacity),
+            work.required<T>(slots, kv_slots, fp8_kv ? 1 : capacity),
             std::count(pattern.begin(), end, 'E'),
             sizeof(Routing<T>),
             options.reserve_mib * 1048576ULL);
+        if (fp8_kv) budget = kestrel::paged_budget(budget, capacity, ShortKv::scratch_bytes);
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
         budget.check_resident_capacity(free_bytes);
@@ -1279,7 +1336,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
     }
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, kv_slots,
-                 text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows);
+                 text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
+                 fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -1300,6 +1358,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         const double load_ms =
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - resident_start).count();
+        if (s.short_kv)
+            std::cerr << "resident_kv format=e4m3 scale=fp32 path=short capacity=" << capacity
+                      << " pages=" << s.short_kv->pool.table().size()
+                      << " bytes=" << s.short_kv->pool.allocation_bytes() << '\n';
         std::cerr << "resident_ready tensors=" << cp.tensors().size()
                   << " bytes=" << layout->bytes
                   << " workspace=" << budget.workspace
@@ -1595,6 +1657,15 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+    bool fp8_kv = false;
+    if (const char* flag = std::getenv("KESTREL_FP8_KV")) {
+        const std::string_view value(flag);
+        if (value != "0" && value != "1")
+            throw std::invalid_argument("KESTREL_FP8_KV must be 0 or 1");
+        fp8_kv = value == "1";
+        if (fp8_kv && mode != "--resident-greedy" && mode != "--resident-step")
+            throw std::invalid_argument("KESTREL_FP8_KV requires --resident-greedy or --resident-step");
+    }
     if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits" ||
         mode == "--mtp-recursive" || mode == "--mtp-pair") {
         if (argc != 3) throw std::invalid_argument("usage: kestrel-prefix --mtp-attention|--mtp-moe|--mtp-logits|--mtp-recursive|--mtp-pair CHECKPOINT");
@@ -1673,7 +1744,7 @@ int main(int argc, char** argv) try {
 #endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step")
-        run<double>(argc, argv);
+        run<double>(argc, argv, {}, {}, fp8_kv);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
