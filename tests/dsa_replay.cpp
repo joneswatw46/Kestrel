@@ -140,6 +140,13 @@ int main() {
             page.resize(kestrel::kPageBytes);
             kestrel::store_row(page, p.page, 6, token, len, marker(value));
         };
+        auto matches = [&](kestrel::Placement physical, size_t token, size_t value, size_t size) {
+            const auto logical = view.row(6, token);
+            const auto data = kestrel::load_row(sparse.at(physical.page), logical.page, 6, token, size);
+            const auto ref = marker(value);
+            return physical.page == table[logical.page] && physical.offsets == logical.offsets &&
+                   data.k == ref.k && data.v == ref.v && data.dsa == ref.dsa;
+        };
         size_t written = 0;
         auto write = [&](size_t layer, size_t token, kestrel::Placement p) {
             if (token != written / kestrel::kLayers || layer != written % kestrel::kLayers ||
@@ -208,13 +215,7 @@ int main() {
                     fail("decode evicted the wrong ranked row or read the wrong page");
                     break;
                 }
-                const auto logical = view.row(6, expected);
-                const auto& physical = mapped.at(i);
-                const auto data = kestrel::load_row(sparse.at(physical.page), logical.page,
-                                                    6, expected, step.size());
-                const auto ref = marker(expected);
-                if (physical.page != table[logical.page] || physical.offsets != logical.offsets ||
-                    data.k != ref.k || data.v != ref.v || data.dsa != ref.dsa) {
+                if (!matches(mapped.at(i), expected, expected, step.size())) {
                     fail("shuffled decode FP8 row differs after retry");
                     break;
                 }
@@ -237,7 +238,10 @@ int main() {
         auto reused = scores;
         if (!split.prefill(next, 0, shorter, 1, 5,
                 [](kestrel::PrefillChunk c, uint64_t delta) { return delta + c.count; },
-                [&](size_t layer, size_t token, kestrel::Placement) {
+                [&](size_t layer, size_t token, kestrel::Placement p) {
+                    // Change all three scales and shift the nonzero DSA lane
+                    // to expose stale codes as well as stale scales.
+                    if (layer == 6) stage(token, p, len + 1 + token);
                     if (layer == 7) reused.at(token) = token == shorter - 1 ? 0.5f : -1.f;
                     return true;
                 }))
@@ -246,10 +250,20 @@ int main() {
         vector<uint32_t> reset_order(kestrel::kDsaTopK);
         reset_order[0] = shorter - 1;
         iota(reset_order.begin() + 1, reset_order.end(), 0u);
+        const auto reset_ranks = fresh.select(reused, shorter - 1);
         if (fresh.size() != shorter || fresh.delta() != shorter ||
             fresh.table().size() != kestrel::pageCount(shorter) ||
-            fresh.select(reused, shorter - 1) != reset_order)
+            reset_ranks != reset_order)
             fail("long prompt leaked into the next ranking");
+        const auto reset_rows = kestrel::dsa_rows(6, fresh.size(), reset_ranks,
+            span(table).first(fresh.table().size()), pages);
+        for (size_t rank = 0; rank < reset_order.size(); ++rank) {
+            const auto pos = reset_order[rank];
+            if (!matches(reset_rows.at(rank), pos, len + 1 + pos, fresh.size())) {
+                fail("stale FP8 row after resetting the decode pool");
+                break;
+            }
+        }
         for (size_t rank = 0; order_ok && map_ok && rank < want.size(); ++rank) {
             const auto token = selected[rank];
             const auto logical = kestrel::locate(7, token, len);
