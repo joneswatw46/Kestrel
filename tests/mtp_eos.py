@@ -1,6 +1,7 @@
 """Replay the end of EVD-087 on the existing SM120 --image-policy entry."""
 import argparse
 import hashlib
+from itertools import permutations
 import os
 from pathlib import Path
 import struct
@@ -173,6 +174,21 @@ def score_test():
     assert first_score_error(first, actual, ref, 12288)[:2] == (2, 12288)
     ref[0, 1] = np.nan
     assert first_score_error(first, actual, ref, 16384)[:2] == (0, 16385)
+    # Split the same history around token 4096 in different orders. The
+    # earlier row beats a lower ID, then the lower ID breaks the row tie.
+    actual = np.zeros((390, 9), dtype='<f4')
+    ref = np.zeros_like(actual, dtype='<f8')
+    actual[389, 0] = -2.
+    actual[14, 3], ref[14, 3] = 1., -1.
+    actual[14, 4] = np.nan
+    ref[15, 8] = np.inf
+    expected = (14, 4095, 'float32', 1., 'float64', -1.)
+    for bounds in ((0, 4, 7, 9), (0, 3, 4, 9)):
+        for blocks in permutations(zip(bounds, bounds[1:])):
+            first = None
+            for lo, hi in blocks:
+                first = first_score_error(first, actual[:, lo:hi], ref[:, lo:hi], 4092 + lo)
+            assert first == expected, (blocks, first)
     # Adjacent vocabulary blocks tie after conversion to the native dtype.
     # The lower ID wins, even when the next token differs by just one ULP.
     scores = np.zeros((3, 8192), dtype='<f4')
