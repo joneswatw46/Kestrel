@@ -416,6 +416,22 @@ def self_test():
                                   a.replace('order=0', 'order=1')] + lines[i+2:])
         cases.append(lines[:i] + [a.replace('order=0', 'order=1'), b] + lines[i+2:])
         cases.append(lines[:i] + [a, b.replace('order=1', 'order=0')] + lines[i+2:])
+    # kv_gpu.cu chooses the reduction before subtracting the two warmup
+    # pairs from the displayed index. Reject other warmup counts even
+    # when every AB/BA record follows the corresponding launch parity.
+    for warmup in (0, 1, 3, 4):
+        for paths in [('full',), ('dense',), ('full', 'dense')]:
+            candidate = lines.copy()
+            for i in range(2, len(lines) - 1, 2):
+                if lines[i].split()[1].removeprefix('path=') not in paths:
+                    continue
+                pair = lines[i:i + 2]
+                if warmup % 2:
+                    pair.reverse()
+                for order, record in enumerate(pair):
+                    candidate[i + order] = re.sub('order=[01]', f'order={order}', record).replace(
+                        'warmup_pairs=2', f'warmup_pairs={warmup}')
+            cases.append(candidate)
     # Exchange complete full/dense headers on one or both launches and
     # across both entire blocks. Also swap matching timing triplets, so
     # even perfectly self-consistent records must fail on the wrong path.
