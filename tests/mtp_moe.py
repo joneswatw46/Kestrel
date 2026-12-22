@@ -265,7 +265,8 @@ def check_natural(exe, root, tmp, read, run, following=None):
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
-    from mtp_eos import capture_draft_rows, check_draft_scores, check_finite_scores, check_short_switch
+    from mtp_eos import (capture_draft_rows, check_draft_scores, check_finite_scores,
+                         check_image_repair, check_short_switch)
 
     base, a, b, hidden, read = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
@@ -304,19 +305,12 @@ def check_head(exe, binary, root, tmp, *, natural=False):
 
     # Keep one stale image row, then repair the prefix in the same process.
     size = 4 * (3072 + 2)
-    for first, second, target in [(a, b, right), (b, a, left)]:
-        rows = run(first + second[15*size:] + second[14*size:], 23 + 8 + 9)
-        stale, want = rows[23:31], target[15:]
-        assert rows[31:].tobytes() == target[14:].tobytes()
-        for name in ('logits', 'ids', 'weights', 'routed'):
-            assert stale['block'][name].tobytes() == want['block'][name].tobytes(), name
-        for name in ('shared', 'hidden'):
-            assert changed(stale['block'][name], want['block'][name]).all(), name
-        delta = changed(stale['output'], want['output'])
-        assert delta.all()
-        same = stale['output'].argmax(axis=1) == want['output'].argmax(axis=1)
-        print('stale draft output changed', delta.sum(), 'top1 unchanged', same.sum(),
-              'max_abs', np.max(np.abs(stale['output'] - want['output'])), 'repaired=bitwise', 9)
+    for first, second, source, target in [(a, b, left, right), (b, a, right, left)]:
+        rows = capture(first + second[15*size:] + second[14*size:], 23 + 8 + 9)
+        stale, want = check_image_repair(rows, source, target)
+        same = stale.argmax(axis=1) == want.argmax(axis=1)
+        print('stale draft output changed', len(stale), 'top1 unchanged', same.sum(),
+              'max_abs', np.max(np.abs(stale - want)), 'repaired=bitwise', 9)
     check_proposals(capture, a, left)
     check_proposals(capture, b, right)
     if natural:

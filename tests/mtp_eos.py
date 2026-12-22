@@ -329,6 +329,29 @@ def check_short_switch(actual, first, second):
         compare_draft_rows(actual[start:start+23], ref, 'short draft replay', phase)
 
 
+def check_image_repair(actual, first, second):
+    """Verify the original history, stale suffix and repaired image independently."""
+    if (len(actual), len(first), len(second)) != (40, 23, 23):
+        raise AssertionError(('draft repair layout', len(actual), len(first), len(second)))
+    compare_draft_rows(actual[:23], first, 'draft repair', 'prefix')
+    stale, want = actual[23:31], second[15:]
+    for pos, (row, expected) in enumerate(zip(stale, want), 15):
+        for field in ('logits', 'ids', 'weights', 'routed'):
+            if row['block'][field].tobytes() != expected['block'][field].tobytes():
+                raise AssertionError(('stale route mismatch', pos, field))
+        # Only the image was left stale. Each affected row must still
+        # differ from the clean sequence in both states and output.
+        for field in ('shared', 'hidden', 'output'):
+            got = row[field] if field == 'output' else row['block'][field]
+            ref = expected[field] if field == 'output' else expected['block'][field]
+            if not np.isfinite(got).all() or not np.isfinite(ref).all():
+                raise AssertionError(('nonfinite stale draft', pos, field))
+            if np.isclose(got, ref, atol=2e-4, rtol=2e-4).all():
+                raise AssertionError(('unchanged stale draft', pos, field))
+    compare_draft_rows(actual[31:], second[14:], 'draft repair', 'repaired', start=14)
+    return stale['output'], want['output']
+
+
 def check_draft_switch(actual, first, second=None):
     """Compare A/A or A/A/B/B to independent captures, including expert order and bits."""
     other = 0 if second is None else len(second)
@@ -961,6 +984,50 @@ def switch_test():
         assert error.args[0][:5] == ('short draft replay', 'reset', 22, 'output', 1)
     else:
         raise AssertionError('accepted nonfinite short reset')
+    for source, target in ((first[:23], second), (second, first[:23])):
+        repair = np.concatenate([source, target[15:], target[14:]])
+        for field in ('shared', 'hidden'):
+            repair['block'][field][23:31, 0] += 1.
+        repair['output'][23:31, 0] += 1.
+        check_image_repair(repair, source, target)
+        # A clean repair cannot excuse an earlier prefix mismatch.
+        for i in range(40):
+            saved = repair['output'][i].copy()
+            if i < 23:
+                repair['output'][i, 0] = -0.
+                expected = ('draft repair', 'prefix', i, 'output', 0)
+            elif i < 31:
+                repair['output'][i, 0] = 0.
+                expected = ('unchanged stale draft', i-8, 'output')
+            else:
+                repair['output'][i, 0] = -0.
+                expected = ('draft repair', 'repaired', i-17, 'output', 0)
+            try:
+                check_image_repair(repair, source, target)
+            except AssertionError as error:
+                assert error.args[0][:len(expected)] == expected, error.args[0]
+            else:
+                raise AssertionError(('missed draft repair fault', i))
+            repair['output'][i] = saved
+        # A damaged final score must not hide a stale route or state.
+        repair['output'][-1, 0] = np.inf
+        for field in ('logits', 'ids', 'weights', 'routed', 'shared', 'hidden', 'output'):
+            values = repair['output'] if field == 'output' else repair['block'][field]
+            saved = values[30, 0]
+            if field in ('shared', 'hidden', 'output'):
+                values[30, 0] = np.nan
+                reason = 'nonfinite stale draft'
+            else:
+                values[30, 0] += 1
+                reason = 'stale route mismatch'
+            try:
+                check_image_repair(repair, source, target)
+            except AssertionError as error:
+                assert error.args[0] == (reason, 22, field), error.args[0]
+            else:
+                raise AssertionError(('missed stale draft field', field))
+            values[30, 0] = saved
+    print('PASS synthetic image repair rows 40 directions 2 faults 94')
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
     check_draft_switch(rows[:780], first)
