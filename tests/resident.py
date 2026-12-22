@@ -134,7 +134,28 @@ def test_refusal():
         raise RuntimeError("expected ValueError")
 
 
+def resident_environment(source):
+    """Only this probe selects FP8 dispatch and owns its capture files."""
+    # prefix checks the indexer sidecars before inspecting FP8 flags.
+    # Removing the reader trace alone leaves all three sidecars invalid.
+    return {k: v for k, v in source.items()
+            if k not in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS', 'KESTREL_FP8_INDEX_CHECK',
+                         'KESTREL_FP8_INDEX_RANK', 'KESTREL_FP8_SELECTED',
+                         'KESTREL_INDEXER12_KEYS', 'KESTREL_INDEXER12_QUERIES',
+                         'KESTREL_INDEXER12_SCALES')
+            and not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
+
+
 def self_test():
+    keep = {'CUDA_VISIBLE_DEVICES': '0', 'OTHER_TRACE': 'log', 'KESTREL_MODEL': 'native'}
+    stale = {'KESTREL_' + name: 'stale' for name in (
+        'STEP_TRACE', 'FP8_PROJECTION_TRACE', 'INDEXER12_TRACE', 'INDEXER12_KEYS',
+        'INDEXER12_QUERIES', 'INDEXER12_SCALES', 'FP8_KV', 'FP8_INDEX_KEYS',
+        'FP8_INDEX_CHECK', 'FP8_INDEX_RANK', 'FP8_SELECTED')}
+    parent = dict(keep, **stale)
+    env = resident_environment(parent)
+    if env != keep or parent != dict(keep, **stale):
+        raise AssertionError('resident probe inherited diagnostics or changed parent settings')
     valid = (b'resident_ready tensors=60861 bytes=63283851710 workspace=69943328 reserve=268435456 '
              b'free_after=268435456 load_ms=1.5\nresident_first token=13125 elapsed_ms=2.0\n')
     check(STEP, valid, STEP)
@@ -169,7 +190,7 @@ def gpu(exe, root):
     from text_logits import arguments
     root = Path(root)
     p, _ = fixture(root)
-    env = {k: v for k, v in os.environ.items() if not (k.startswith('KESTREL_') and k.endswith('TRACE'))}
+    env = resident_environment(os.environ)
 
     def run(cmd, data=None, env=env):
         drain()
