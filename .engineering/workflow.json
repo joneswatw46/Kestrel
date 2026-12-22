@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-21T23:58:03+00:00",
-    "checked_revision": 1330,
+    "checked_at": "2026-12-22T00:12:53+00:00",
+    "checked_revision": 1344,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2160,6 +2160,36 @@
       "summary": "試算為零時首投影失敗仍先寫主模型一列，修正錯判。2,220 窗中 642 首拒，免試算 1,284 列，保留原 6,566 中止，新增 5,282 中止及 2,220 投影失敗後重試。純 KV 48/48，故障 6/6 檢出。雙建置各 16/16，預設 14/14。只開主機測試。整答、實機前綴與效能待驗，EVD-114 保留。",
       "title": "首個 ID 錯誤時以零列試算交易補正，保留中止與重試",
       "updated_revision": 1329
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1332,
+      "id": "EVD-155",
+      "method": "1687061，T37-0800-28fvh40b initial.json 57669581，兩建置各 16/16，tests/recursive_paths.py 26bea462。固定、CPU 長答各 2,992。",
+      "status": "unknown",
+      "summary": "十個遞迴起點、12 ID，3,760 路徑寫入 56,440→47,200，1,296 組 CPU 受控成本寫入 16,188→14,472。逐輪回饋、快照、主幹與草稿歷史、重置和續答逐項驗證，選深相同。省下試算不代表實機延遲改善。保持一般解碼，EVD-114、SM120 同版完整前綴及配對仍待驗。",
+      "title": "首拒省略試算的整答、重置和 CPU 選深對照",
+      "updated_revision": 1335
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1336,
+      "id": "EVD-156",
+      "method": "8e1978a，T37-0800-28fvh40b second.json d39b007a，雙建置 462b09f0，初測 b51d2ffa、縮例 61a7adbd。",
+      "status": "unknown",
+      "summary": "原路徑保留 82 重試與對照、66 換答。略過首拒試算後仍逐一驗 74/58，兩路各 57 冷卻換答、15 提前 EOS、8 短答及 7 末組取消。故障 7/7 檢出。漏回饋首次越過成本表，另以短答直接驗證。僅主機回放，同版實機驗收待辦。",
+      "title": "首拒補正中斷與提前 EOS 的重試、切換及成本對照",
+      "updated_revision": 1339
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1340,
+      "id": "EVD-157",
+      "method": "4d6a970，收據 T37-0800-28fvh40b，2747cd3d→cb75e08c，suite.json 9ad9a269、default.json ab1416be、七項故障重測 61a7adbd。AI Lab offline 5e2920810。",
+      "status": "unknown",
+      "summary": "四條路徑各六種錯報，24 次答案一致。補正誤記為追加或普通步、漏快照、誤計試算、回退及重播原漏 6/6，逐輪核對後漏 0。只在主機整答對照啟用計數，恢復一般串流 337 處截斷檢查。雙建置各 16/16、長答各 2,992 組，預設 14/14。實機 AC-025 待驗，保留 EVD-114。",
+      "title": "首拒仍須計入快照與補正，七項分項獨立核算",
+      "updated_revision": 1343
     }
   ],
   "findings": [],
@@ -15390,6 +15420,146 @@
       "operation": "activity.update",
       "revision": 1330,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T00:01:56+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1331,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T00:06:31+00:00",
+      "changed_ids": [
+        "EVD-155"
+      ],
+      "operation": "evidence.add",
+      "revision": 1332,
+      "summary": "新增 EVD-155 首拒省略試算的整答、重置和 CPU 選深對照"
+    },
+    {
+      "at": "2026-12-22T00:06:32+00:00",
+      "changed_ids": [
+        "EVD-155",
+        "LINK-464",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1333,
+      "summary": "新增 produced_by：TASK-017 → EVD-155"
+    },
+    {
+      "at": "2026-12-22T00:06:32+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-155",
+        "LINK-465"
+      ],
+      "operation": "link.add",
+      "revision": 1334,
+      "summary": "新增 validates：AC-025 → EVD-155"
+    },
+    {
+      "at": "2026-12-22T00:06:32+00:00",
+      "changed_ids": [
+        "EVD-155"
+      ],
+      "operation": "evidence.status",
+      "revision": 1335,
+      "summary": "EVD-155：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T00:08:50+00:00",
+      "changed_ids": [
+        "EVD-156"
+      ],
+      "operation": "evidence.add",
+      "revision": 1336,
+      "summary": "新增 EVD-156 首拒補正中斷與提前 EOS 的重試、切換及成本對照"
+    },
+    {
+      "at": "2026-12-22T00:08:50+00:00",
+      "changed_ids": [
+        "EVD-156",
+        "LINK-466",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1337,
+      "summary": "新增 produced_by：TASK-017 → EVD-156"
+    },
+    {
+      "at": "2026-12-22T00:08:51+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-156",
+        "LINK-467"
+      ],
+      "operation": "link.add",
+      "revision": 1338,
+      "summary": "新增 validates：AC-025 → EVD-156"
+    },
+    {
+      "at": "2026-12-22T00:08:51+00:00",
+      "changed_ids": [
+        "EVD-156"
+      ],
+      "operation": "evidence.status",
+      "revision": 1339,
+      "summary": "EVD-156：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T00:12:36+00:00",
+      "changed_ids": [
+        "EVD-157"
+      ],
+      "operation": "evidence.add",
+      "revision": 1340,
+      "summary": "新增 EVD-157 首拒仍須計入快照與補正，七項分項獨立核算"
+    },
+    {
+      "at": "2026-12-22T00:12:36+00:00",
+      "changed_ids": [
+        "EVD-157",
+        "LINK-468",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1341,
+      "summary": "新增 produced_by：TASK-017 → EVD-157"
+    },
+    {
+      "at": "2026-12-22T00:12:36+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-157",
+        "LINK-469"
+      ],
+      "operation": "link.add",
+      "revision": 1342,
+      "summary": "新增 validates：AC-025 → EVD-157"
+    },
+    {
+      "at": "2026-12-22T00:12:37+00:00",
+      "changed_ids": [
+        "EVD-157"
+      ],
+      "operation": "evidence.status",
+      "revision": 1343,
+      "summary": "EVD-157：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T00:12:52+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1344,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -19559,6 +19729,60 @@
       "to": "EVD-154",
       "type": "validates",
       "updated_revision": 1328
+    },
+    {
+      "created_revision": 1333,
+      "from": "TASK-017",
+      "id": "LINK-464",
+      "label": "",
+      "to": "EVD-155",
+      "type": "produced_by",
+      "updated_revision": 1333
+    },
+    {
+      "created_revision": 1334,
+      "from": "AC-025",
+      "id": "LINK-465",
+      "label": "",
+      "to": "EVD-155",
+      "type": "validates",
+      "updated_revision": 1334
+    },
+    {
+      "created_revision": 1337,
+      "from": "TASK-017",
+      "id": "LINK-466",
+      "label": "",
+      "to": "EVD-156",
+      "type": "produced_by",
+      "updated_revision": 1337
+    },
+    {
+      "created_revision": 1338,
+      "from": "AC-025",
+      "id": "LINK-467",
+      "label": "",
+      "to": "EVD-156",
+      "type": "validates",
+      "updated_revision": 1338
+    },
+    {
+      "created_revision": 1341,
+      "from": "TASK-017",
+      "id": "LINK-468",
+      "label": "",
+      "to": "EVD-157",
+      "type": "produced_by",
+      "updated_revision": 1341
+    },
+    {
+      "created_revision": 1342,
+      "from": "AC-025",
+      "id": "LINK-469",
+      "label": "",
+      "to": "EVD-157",
+      "type": "validates",
+      "updated_revision": 1342
     }
   ],
   "phase": "implementation_validation",
@@ -19798,7 +20022,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1330,
+  "revision": 1344,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -19810,9 +20034,9 @@
         "stage": "rework",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017。PR #82 1bee550、9f4cab9，EVD-152–154。首拒僅開主機視窗，下一輪 08:00 先核活躍任務及 T-48，同版尚待實測。以十組真實遞迴提議對照整答首拒開關、草稿歷史、CPU 選深及重置，避免假設省下試算必定加速。原路徑、EVD-114 首敗、390 列與完整前綴、四分支、10 換圖、10 EOS、2 length、短答和串流配對全保留。一般解碼。依 ~/Default-Workspace/task-closeout/README.md 留前後資源及殘留收據。",
-        "updated_at": "2026-12-21T23:58:03+00:00",
-        "updated_revision": 1330
+        "summary": "T-37 TASK-017。PR #82 1687061、8e1978a、4d6a970，EVD-155–157。08:15 先核原串、活躍工作及 T-48。若空閒，沿主機整答首拒延伸 EVD-087 長答 371 提議、372 ID，固定及 CPU 逐餘額、整行與串流對照，核對補正 EOS、重置與續算。保留 EVD-114、390 列完整前綴與所有分支、10 換圖、10 EOS、2 length、短答、原配對和一般解碼。T-48 同版實測待驗。依 ~/Default-Workspace/task-closeout/README.md 留收據及基線，本輪 T37-0800-28fvh40b。",
+        "updated_at": "2026-12-22T00:12:52+00:00",
+        "updated_revision": 1344
       },
       {
         "actor": "T-47",
@@ -20355,6 +20579,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-21T23:58:03+00:00",
+  "updated_at": "2026-12-22T00:12:52+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
