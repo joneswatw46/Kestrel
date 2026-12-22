@@ -2030,6 +2030,20 @@ def test_selected_context_cutoff():
     v[-2:, -1] = [448, -448]
     _, keys = page_keys(k)
     _, values = page_keys(v)
+    # A second head has a zero query and therefore uniform weights.
+    # Its +1 survives only if the two large values cancel first.
+    v.fill(0)
+    v[[0, 1, 2046], 0] = [2**60, -(2**60), 1]
+    _, cancellation = page_keys(v)
+
+    def uniform_context(positions):
+        # short_context accumulates sequentially in FP64. A dot product
+        # or a pairwise reduction could silently change the test order.
+        total = 0.
+        for pos in positions:
+            total += float(cancellation[pos, 0])
+        return np.float32(total / len(positions))
+
     for visible in (2048, 2049):
         _, ranked = rank_prefix(np.eye(4, 128), np.ones(4), index_keys[:visible], lambda b: b)
         for fmt, ids in zip(('pow2', 'page'), ranked):
@@ -2039,6 +2053,8 @@ def test_selected_context_cutoff():
             np.testing.assert_array_equal(ids, [2046, *range(2046), last])
             causal = np.sort(ids)
             np.testing.assert_array_equal(causal, [*range(2047), last])
+            require(uniform_context(ids) == 0 and uniform_context(causal) == 1/2048,
+                    'rank order must lose the FP64 residual before the cancellation')
             logits = keys[causal, 0].astype(np.float64) / 16
             weights = np.exp(logits - logits.max())
             context = (weights @ values[causal].astype(np.float64)) / weights.sum()
@@ -2047,6 +2063,7 @@ def test_selected_context_cutoff():
             expected[-1] = sign * 448 * math.exp(sign) / (2047 + math.exp(sign))
             np.testing.assert_array_equal(context.astype('<f4'), expected)
     print('PASS synthetic selected_context_cutoff lengths=2048,2049 formats=2 components=1024')
+    print('PASS synthetic selected_context_cancellation rank_order_reversals=4')
 
 
 def test_subnormal_cutoff():
