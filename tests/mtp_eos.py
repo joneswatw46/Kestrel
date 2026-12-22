@@ -587,6 +587,24 @@ def self_test():
                     else:
                         raise AssertionError(('missed two corrupt correction writes', request, a, b))
                     faults += 1
+                # Cross both faults into the reset, swapping the damaged
+                # columns. Repair only the initial request and require the
+                # reset's own first differing word to become visible.
+                crossed = pair.copy()
+                crossed[0, a, 1] = crossed[1, b, 1] = -0.
+                crossed[0, b, 0] = crossed[1, a, 0] = -1.
+                for request, column in ((0, 1), (1, 0)):
+                    got = hex(int(crossed.view('<u4')[request, a, column]))
+                    ref = hex(int(pair.view('<u4')[request, a, column]))
+                    try:
+                        check_trace(clean, crossed.ravel(), *args[2:])
+                    except AssertionError as error:
+                        assert error.args[0] == ('EOS mismatch', request, phase, a, column, got, ref)
+                    else:
+                        raise AssertionError(('missed crossed EOS rewrites', request, a, b))
+                    crossed[request] = pair[request]
+                    faults += 1
+                check_trace(clean, crossed.ravel(), *args[2:])
             # Change only the last canonical input. All visual prefix
             # words still match, so a stale reset first differs in the
             # accepted span. Include every interrupted rewrite of row 389.
