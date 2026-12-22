@@ -246,12 +246,39 @@ void tool_prompt(const bench::ChatCodec& codec) {
     const auto first_end = std::find(three_ids.begin(), three_ids.end(), 8);
     three_ids.insert(first_end + 1, {7, 8});
     three_ids.insert(three_ids.begin() + (call_b - expected.begin()), call_a, call_b);
+    // The extra call takes nine tokens and the empty result still costs
+    // two delimiters. The 1,930-step request must not consume the reply
+    // queued for the exact fit (119 + 1,929).
+    check(three_ids.size() == 119);
+    std::string launch = "1929";
+    for (auto id : three_ids) launch += " " + std::to_string(id);
+    launch += "\nnext\ncancel\n";
     std::vector<int> order{2, 3, 4};
     do {
         auto arrival = triple;
         for (std::size_t i = 0; i < order.size(); ++i)
             arrival.messages[i + 2] = triple.messages[order[i]];
         check(codec.encode(arrival) == three_ids);
+        std::istringstream replies("1097\n2\ncancelled\n");
+        std::ostringstream commands;
+        ResidentChatStep worker(replies, commands);
+        bench::with_resident_codec(worker, codec, [&](auto encode, auto generate) {
+            arrival.max_tokens = 1930;
+            reject<std::invalid_argument>([&] { encode(arrival); });
+            check(worker.slot.ready() && commands.str().empty() && replies.tellg() == 0);
+            arrival.max_tokens = 1929;
+            const auto ids = encode(arrival);
+            std::string bytes;
+            worker.slot.start([&](std::string_view part) { bytes += part; return part.size(); },
+                              "id", "Nano", 1, false);
+            check(!generate(ids, arrival.max_tokens, worker.slot));
+            worker.slot.finish();
+            ChatResponse response("id", "Nano", 1, false);
+            response.start();
+            response.text("a");
+            check(bytes == response.finish() && commands.str() == launch &&
+                  worker.slot.ready() && replies.peek() == std::char_traits<char>::eof());
+        });
     } while (std::next_permutation(order.begin(), order.end()));
     // IDs are matched as complete strings even if their byte prefixes
     // before a NUL are identical. The template omits both external IDs.
