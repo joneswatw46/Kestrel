@@ -323,6 +323,16 @@ def check_device_files(device_order, device_scores, device_key_scales,
           f'sha256={hashlib.sha256(raw).hexdigest()}')
 
 
+def layer_norm(y, weight, bias):
+    centered = y - y.mean(axis=1, keepdims=True)
+    z = centered / np.sqrt((centered**2).mean(axis=1, keepdims=True) + 1e-6)
+    return z * weight + bias
+
+
+def normalized_keys(block, wk, gain, bias):
+    return layer_norm(block.astype(np.float64, copy=False) @ wk.T, gain, bias)
+
+
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
               device_order=None, device_scores=None, device_key_scales=None):
     # Check the pinned headers before mapping any tensors. The caller must
@@ -364,11 +374,6 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
             require(np.any(value), 'empty ' + key)
         return value
 
-    def layer_norm(y, weight, bias):
-        centered = y - y.mean(axis=1, keepdims=True)
-        z = centered / np.sqrt((centered**2).mean(axis=1, keepdims=True) + 1e-6)
-        return z * weight + bias
-
     query_rows = x[-1:].astype(np.float64) if history else x
     q = queries(layer_norm(query_rows, tensor('q_input_norm.weight', (3072,)),
                            tensor('q_input_norm.bias', (3072,))),
@@ -379,7 +384,7 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
     gain, bias = tensor('k_norm.weight', (128,)), tensor('k_norm.bias', (128,))
 
     def project_keys(block):
-        return layer_norm(block.astype(np.float64, copy=False) @ wk.T, gain, bias)
+        return normalized_keys(block, wk, gain, bias)
 
     if history:
         scales = np.empty((2, len(x)), dtype=np.float32)
@@ -829,7 +834,32 @@ def test_last_tile_failure():
     print('PASS synthetic projection_regrowth rows=513 retry=2049 formats=2')
 
 
+def test_normalized_keys():
+    # Equal WK outputs must reduce to the bias. A tiny, balanced
+    # perturbation in another row distinguishes the two norm epsilons.
+    wk = np.zeros((128, 3072), dtype=np.float32)
+    wk[:, 0] = 1
+    wk[:, -1] = np.tile([1, -1], 64)
+    x = np.zeros((2, 3072), dtype=np.float32)
+    x[:, 0] = [2, -2]
+    step = 2**-10
+    x[1, -1] = step
+    gain = np.linspace(.5, 1.5, 128)
+    bias = np.linspace(-1, 1, 128)
+    keys = normalized_keys(x, wk, gain, bias)
+    np.testing.assert_array_equal(keys[0], bias)
+    expected = gain * (step / math.sqrt(step**2 + 1e-6)) * wk[:, -1] + bias
+    np.testing.assert_allclose(keys[1], expected, rtol=0, atol=1e-14)
+    zero = normalized_keys(x[:1], wk, gain, np.zeros_like(bias)).astype(np.float32)
+    for fmt, scale in ((dynamic, 0), (page_keys, 1)):
+        scales, restored = fmt(zero)
+        np.testing.assert_array_equal(scales, [scale])
+        np.testing.assert_array_equal(restored, np.zeros_like(zero))
+    print('PASS synthetic WK K_norm zero_variance near_zero_variance formats=2')
+
+
 def self_test():
+    test_normalized_keys()
     # Distinguish the three source streams, output rows and both epsilons.
     trace = np.zeros((2, LOGITS_STRIDE), dtype='<f4')
     trace[:, 39*3072:42*3072] = np.array([1., -1.])[:, None] * np.repeat(
