@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -1093,14 +1094,17 @@ template<class T>
 void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
          std::span<const size_t> cuts = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+    const bool resident_greedy = mode == "--resident-greedy";
+    const bool resident_step = mode == "--resident-step";
+    const bool resident = resident_greedy || resident_step;
     const bool through = mode == "--through-stage";
-    const bool stepped = mode == "--step";
+    const bool stepped = mode == "--step" || resident_step;
     const bool rewind = mode == "--image-rewind";
     const bool policy = mode == "--image-policy";
     const bool live = policy && std::string_view(argv[6]) == "live";
     const bool trial = mode == "--image-trial" || policy;
     const bool stop_at_eos = mode == "--image-answer" || rewind || trial;
-    const bool greedy = stepped || mode == "--greedy" || !prompts.empty();
+    const bool greedy = stepped || mode == "--greedy" || resident_greedy || !prompts.empty();
     const bool text_output = greedy || mode == "--logits";
     const bool block12 = text_output || through || (argc > 1 && std::string_view(argv[1]) == "--block12");
     const bool attention12 = block12 || (argc > 1 && std::string_view(argv[1]) == "--attention12");
@@ -1121,7 +1125,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     startup::Options options;
     const int root = through || greedy ? 3 : dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--resident-greedy N|--resident-step N|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     const int count = greedy ? parse(argv[2]) : 0;
     if (greedy && (count < 1 || count > top_k))
         throw std::invalid_argument("invalid generation length");
@@ -1206,6 +1210,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     device::require_sm120(prop.major, prop.minor);
+    const auto resident_start = std::chrono::steady_clock::now();
     kestrel::Checkpoint cp(argv[root]);
     const auto& pattern = cp.layer_pattern();
     if (size_t(last) >= pattern.size()) throw std::invalid_argument("stage exceeds layer pattern");
@@ -1214,17 +1219,37 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const int kv_slots = std::max(1, int(std::count(pattern.begin(), end, '*')));
     std::optional<std::string> conv_path;
     if (const char* path = std::getenv("KESTREL_CONV_TRACE")) conv_path = path;
+    const kestrel::PrefixWorkspace work{
+        Session<T>::state_size, head_dim,
+        streams * width + 2 * width + std::max(channels, hidden) + 2 * out + heads * (1 + steps),
+        conv_path ? Session<T>::probe_size : 0};
     std::optional<startup::Upload> upload;
     if (options.enabled) {
-        // Startup options are limited to the single-row prefix path.
-        const kestrel::PrefixWorkspace work{
-            Session<T>::state_size, head_dim,
-            streams * width + 2 * width + std::max(channels, hidden) + 2 * out + heads * (1 + steps),
-            conv_path ? Session<T>::probe_size : 0};
         upload = startup::configure(options, argv[root], cp, prop, lora,
                                     work.required<T>(slots, kv_slots, capacity));
     }
-    Weights weights{cp, {}, upload ? &*upload : nullptr};
+    std::optional<bench::ResidentLayout> layout;
+    std::optional<device::Resident> resident_device;
+    bool resident_first_reported = false;
+    kestrel::DeviceBudget budget{};
+    if (resident) {
+        if (prop.integrated) throw std::runtime_error("resident mode requires discrete device");
+        [[maybe_unused]] const kestrel::Tp1 tp1{};
+        layout.emplace(cp);
+        budget = kestrel::resident_budget<T>(
+            layout->bytes,
+            work.required<T>(slots, kv_slots, capacity),
+            std::count(pattern.begin(), end, 'E'),
+            sizeof(Routing<T>),
+            options.reserve_mib * 1048576ULL);
+        size_t free_bytes = 0, total_bytes = 0;
+        check(cudaMemGetInfo(&free_bytes, &total_bytes));
+        if (free_bytes < budget.required())
+            throw std::runtime_error("insufficient VRAM for resident layout");
+        resident_device.emplace(cp, *layout);
+    }
+    Weights weights{cp, {}, upload ? &*upload : nullptr,
+                    resident_device ? &*resident_device : nullptr};
     // Keep the original serial diagnostic outside the validated live depth range.
     const int cap = live && std::string_view(argv[4]) != "off" ? parse(argv[5]) : 0;
     const int max_rows = cap >= 2 && cap <= 3 && count > 3 ? cap : 1;
@@ -1265,6 +1290,22 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto moe = with_experts || with_block ? std::make_unique<Experts<T>>(weights) : nullptr;
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
     if (with_block) moe->reporting = false;
+    if (resident) {
+        check(cudaDeviceSynchronize());
+        size_t free_bytes = 0, total_bytes = 0;
+        check(cudaMemGetInfo(&free_bytes, &total_bytes));
+        if (free_bytes < budget.reserve)
+            throw std::runtime_error("insufficient VRAM to preserve resident reservation");
+        const double load_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - resident_start).count();
+        std::cerr << "resident_ready tensors=" << cp.tensors().size()
+                  << " bytes=" << layout->bytes
+                  << " workspace=" << budget.workspace
+                  << " reserve=" << budget.reserve
+                  << " free_after=" << free_bytes
+                  << " load_ms=" << load_ms << "\n";
+    }
     // Match the wide prefix's projection accumulators at the MoE boundaries.
     auto run_routed = [&](Session<T>& s, Router<T>& r, Experts<T>& e, T* residual) {
         if (attention12) {
@@ -1495,6 +1536,13 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 int id = readout->next(s);
                 const bool last_id = n + 1 == limit || (stop_at_eos && id == bench::image_eos);
                 std::cout << id << (stepped || last_id ? '\n' : ' ') << std::flush;
+                if (resident && !resident_first_reported) {
+                    const auto elapsed_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - resident_start).count();
+                    std::cerr << "resident_first token=" << id
+                              << " elapsed_ms=" << elapsed_ms << '\n';
+                    resident_first_reported = true;
+                }
                 if (last_id) break;
                 if (stepped) {
                     std::string action;
@@ -1623,6 +1671,8 @@ int main(int argc, char** argv) try {
     }
 #endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
+    else if (mode == "--resident-greedy" || mode == "--resident-step")
+        run<double>(argc, argv);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
