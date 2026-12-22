@@ -115,7 +115,7 @@ class ProjectionResetMismatch(ValueError):
         super().__init__(f"projection reset mismatch token={token} slot={slot} word={word}")
 
 
-def check_projection_reset(raw, lengths, *, token=None):
+def check_projection_reset(raw, lengths, *, token=None, defer_tail=False):
     if type(raw) is not bytes or type(lengths) is not tuple or len(lengths) != 2:
         raise ValueError
     l0, l1 = lengths
@@ -125,16 +125,20 @@ def check_projection_reset(raw, lengths, *, token=None):
     bytes_per_token = 8 * bytes_per_slot
     second_start = l0 * bytes_per_token
     expected = (l0 + l1) * bytes_per_token
-    if len(raw) != expected:
-        raise ValueError(f"projection trace bytes={len(raw)} expected={expected}")
     start, end = 0, min(l0, l1) * bytes_per_token
     if token is not None:
         if type(token) is not int or not 0 <= token < min(l0, l1):
             raise ValueError
         start, end = token * bytes_per_token, (token + 1) * bytes_per_token
+    # A reset token is comparable once both copies are complete. Defer
+    # damage beyond that token until the end of the paired prefix.
+    complete = max(0, len(raw) - second_start) // bytes_per_token
+    end = min(end, complete * bytes_per_token)
     first = raw[start:end]
     second = raw[second_start + start:second_start + end]
     if first == second:
+        if len(raw) != expected and (not defer_tail or token is None or token >= complete):
+            raise ValueError(f"projection trace bytes={len(raw)} expected={expected}")
         return None
     for offset, (left_byte, right_byte) in enumerate(zip(first, second), start):
         if left_byte != right_byte:
@@ -362,7 +366,8 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
             # as well as all later stages, the final norm and the logits.
             if projections is not None and before is not None:
                 try:
-                    check_projection_reset(projections, (prompt, prompt + feedback), token=i - prompt)
+                    check_projection_reset(projections, (prompt, prompt + feedback),
+                                           token=i - prompt, defer_tail=i < 2 * prompt - 1)
                 except ValueError as error:
                     prefix = words - vocab
                     if pattern is not None and isinstance(error, ProjectionResetMismatch):
@@ -1109,6 +1114,14 @@ def self_test():
             (record + b'!', record, bytes(projections),
              'projection reset mismatch token=1 slot=7 word=3715'),
             (record, record[:48] + row(4, 7, 6)[:15], None, 'trace file size mismatch'),
+            (record, record, bytes(projections[:-1]),
+             'projection reset mismatch token=1 slot=7 word=3715'),
+            (record, record, bytes(projections) + b'!',
+             'projection reset mismatch token=1 slot=7 word=3715'),
+            (record, record, bytes(projections[:4 * 8 * 3716 * 4 - 1]),
+             'projection trace bytes=475647 expected=594560'),
+            (record, record, bytes(len(projections) + 1),
+             'projection trace bytes=594561 expected=594560'),
         ):
             try:
                 paired(left, right, raw)
