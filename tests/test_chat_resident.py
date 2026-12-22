@@ -43,7 +43,7 @@ def worker():
             fcntl.flock(gate, fcntl.LOCK_SH)
         print(token, flush=True)
         if case in ('followup-short-ack', 'followup-double-ack', 'followup-ack-exit',
-                    'followup-pair-double-ack', 'followup-pair-short-ack'):
+                    'followup-pair-double-ack', 'followup-pair-short-ack', 'followup-pair-ack-exit'):
             # A broken response direction does not relax reset framing.
             final = step == limit
             if (not final and input() != 'cancel') or sys.stdin.read():
@@ -56,7 +56,7 @@ def worker():
             sys.stdout.buffer.write(ack)
             sys.stdout.buffer.flush()
             print('fixture disconnect ' + case, file=sys.stderr)
-            if case == 'followup-ack-exit':
+            if case in ('followup-ack-exit', 'followup-pair-ack-exit'):
                 raise SystemExit(7)
             return
         if step == limit:
@@ -91,7 +91,7 @@ def worker():
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'before-first-id': 3, 'before-second-id': 12,
                        'followup-pair-first': 3, 'followup-pair-second': 12,
-                       'followup-pair-double-ack': 12, 'followup-pair-short-ack': 12,
+                       'followup-pair-double-ack': 12, 'followup-pair-short-ack': 12, 'followup-pair-ack-exit': 12,
                        'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'second-byte-disconnect': 19, 'second-byte-reset': 19,
@@ -428,7 +428,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
-            elif case == 'followup-ack-exit':
+            elif case in ('followup-ack-exit', 'followup-pair-ack-exit'):
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=True, worker_exit=7)'
             elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset',
                           'followup-short-ack', 'followup-double-ack',
@@ -866,15 +866,16 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS sparse follow-up interrupted before either tool ID then clean JSON text retry (4)')
     # The first complete call is already visible. A missing newline or
     # repeated acknowledgement must not turn it into a completed reply.
+    # A correct acknowledgement still requires a successful worker exit.
     for limit in (12, 20):
         payload = json.dumps(dict(sparse, max_tokens=limit)).encode()
-        for case in ('followup-pair-double-ack', 'followup-pair-short-ack'):
+        for case in ('followup-pair-double-ack', 'followup-pair-short-ack', 'followup-pair-ack-exit'):
             partial = disconnect(case, limit, payload, 8, case.encode(), end_response=True)
             if partial != b'\n\n'.join(expected_wire.split(b'\n\n')[:8]) + b'\n\n':
                 raise AssertionError((case, limit, partial))
             retry_followup(payload, limit, True, end_request=True)
-    print('PASS double or short reset at second sparse tool ID preserves half-close failure and first call (4)')
-    print('PASS new SSE connection after double or short reset replays only the follow-up text (4)')
+    print('PASS bad reset or failed worker at second sparse ID preserves half-close failure and first call (6)')
+    print('PASS new SSE connection after bad reset or failed worker replays only the follow-up text (6)')
 
 
 def tool_replay(command, root):
