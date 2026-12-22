@@ -428,6 +428,20 @@ def switch_test():
             else:
                 raise AssertionError(('accepted invalid route', field, phase, value))
             faults += 1
+    # The last route of A precedes the first image-dependent route of B,
+    # even if B fails at a lower row, field and column. Restore A
+    # and verify that the independent B fault remains observable.
+    a, b = first.copy(), second.copy()
+    a['block']['routed'][389, 1] = -np.inf
+    b['block']['logits'][14, 0] = np.nan
+    for ref, location in ((a, ('initial', 389, 'routed', 1)), (first, ('new', 14, 'logits', 0))):
+        try:
+            check_draft_switch(np.concatenate([ref, ref, b, b]), ref, b)
+        except AssertionError as error:
+            assert error.args[0] == ('nonfinite draft route', *location)
+        else:
+            raise AssertionError(('missed invalid reference', location))
+        faults += 1
     for phase in ('initial', 'new'):
         for tie in (False, True):
             a, b = first.copy(), second.copy()
