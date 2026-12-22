@@ -10,6 +10,8 @@
 #include "round.cuh"
 #include "image_prompt.hpp"
 #include "indexer_key.hpp"
+#include "dsa_score.cuh"
+#include "dsa_select.cuh"
 #include "kv_attention.cuh"
 #include "kv_capacity.hpp"
 #include "kv_page.cuh"
@@ -231,13 +233,11 @@ __global__ void indexer_query_norm(double* row, Weight gain, Weight bias) {
         row[i] = (row[i] - mean) / denom * bf(gain, i) + bf(bias, i);
 }
 
-struct Indexer12Queries {
+struct IndexQueryProjection {
     Weight gain, bias, head_weights, wq;
     FloatView scales;
-    Indexer12Trace<516> trace;
 
-    explicit Indexer12Queries(Weights& weights) {
-        const std::string prefix = "layers.12.attention.indexer.";
+    IndexQueryProjection(Weights& weights, const std::string& prefix) {
         bench::indexer_query_bytes(weights.source.tensors(), prefix);
         gain = weights.load(prefix + "q_input_norm.weight", {width});
         bias = weights.load(prefix + "q_input_norm.bias", {width});
@@ -246,7 +246,7 @@ struct Indexer12Queries {
         scales = weights.scales(prefix + "wq_b.weight", 512 * width / 32);
     }
 
-    void append(size_t position, const double* x, double* scratch, float* capture) {
+    const double* compute(const double* x, double* scratch, float* capture) const {
         static_assert(width + 512 + 4 <= query_width);
         auto* row = scratch + width;
         indexer_reader<<<1, 128>>>(x, scratch);
@@ -256,7 +256,18 @@ struct Indexer12Queries {
         dynamic_round<<<1, 128>>>(scratch, capture, scratch, width / 32);
         scaled_project<double><<<512, 128>>>(wq, scales.data(), scratch, width, row);
         check(cudaGetLastError());
-        trace.append(position, trace_values(row, 516));
+        return row;
+    }
+};
+
+struct Indexer12Queries : IndexQueryProjection {
+    Indexer12Trace<516> trace;
+
+    explicit Indexer12Queries(Weights& weights)
+        : IndexQueryProjection(weights, "layers.12.attention.indexer.") {}
+
+    void append(size_t position, const double* x, double* scratch, float* capture) {
+        trace.append(position, trace_values(compute(x, scratch, capture), 516));
     }
 };
 
@@ -541,6 +552,8 @@ struct ShortKv {
     device::KvStorage pool;
     const int capacity;
     std::vector<IndexKey> index_keys;
+    std::vector<IndexQueryProjection> index_queries;
+    bench::IndexQuery query;
     std::array<size_t, kestrel::kLayers> indexed_rows{};
     std::optional<bench::IndexReadback> readback;
 
@@ -558,6 +571,38 @@ struct ShortKv {
         if (status != 1) throw std::runtime_error(error);
     }
 
+    void project_index(size_t layer, const double* x, double* q, double* context) {
+        index_keys.at(layer).compute(x, q, context);
+        if (index_queries.empty()) return;
+        const auto* projected = index_queries.at(layer).compute(x, q, nullptr);
+        auto values = trace_values(projected, query.size());
+        std::copy(values.begin(), values.end(), query.begin());
+        bench::round_index_query(query);
+    }
+
+    void check_rank(size_t layer, size_t token) {
+        // Short attention hasn't started yet. Split its staging area into
+        // scores and input. Selection reuses the input only after scoring
+        // on the same stream. Both results drain before attention starts.
+        constexpr size_t limit = kestrel::kDsaTopK;
+        static_assert(sizeof(device::ShortKvScratch::context) >=
+                      limit * (sizeof(float) + sizeof(std::uint32_t)));
+        static_assert(sizeof(query) <= limit * sizeof(std::uint32_t));
+        const auto count = token + 1;
+        if (count > limit) throw std::out_of_range("resident rank too long");
+        auto* scores = scratch.data()->context;
+        auto* input = scores + limit;
+        check(cudaMemcpy(input, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
+        device::score_dsa(pool.pages(), layer, token, pool.table(), {input, 512},
+                          {input + 512, 4}, {scores, count});
+        auto* ids = reinterpret_cast<std::uint32_t*>(input);
+        device::select_dsa({scores, count}, token, {ids, count}, accepted.data());
+        require_accepted("resident DSA selection rejected");
+        std::vector<std::uint32_t> order(count);
+        check(cudaMemcpy(order.data(), ids, count * sizeof(*ids), cudaMemcpyDeviceToHost));
+        readback->check_rank(layer, query, trace_values(scores, count), order);
+    }
+
     void attend(size_t layer, size_t token, const double* q, const double* k,
                 const double* v, double* context) {
         const size_t page = token / kestrel::kPageTokens;
@@ -570,6 +615,7 @@ struct ShortKv {
         require_accepted("FP8 KV encoding rejected");
         // The projected key still occupies context until attention starts.
         if (readback) readback->append(layer, token, trace_values(context, 128));
+        if (!index_queries.empty()) check_rank(layer, token);
         if (!index_keys.empty()) ++indexed_rows.at(layer);
         device::attend_short_kv(pool.pages(), layer, token + 1,
                                 {q, query_width}, {context, query_width},
@@ -741,7 +787,7 @@ struct Session {
             // Keep the index key in the first 128 context lanes until the
             // page write completes, before attention reuses those lanes.
             if (short_kv && !short_kv->index_keys.empty())
-                short_kv->index_keys.at(w.state_slot).compute(x, q, context);
+                short_kv->project_index(w.state_slot, x, q, context);
         }
         if (w.qscale) {
             dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
@@ -1313,7 +1359,7 @@ void image_chunks(const kestrel::Checkpoint& cp, const std::vector<bench::ImageP
 template<class T>
 void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
          std::span<const size_t> cuts = {}, bool fp8_kv = false, bool index_keys = false,
-         bool check_index = false) {
+         bool check_index = false, bool rank_index = false) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool resident_greedy = mode == "--resident-greedy";
     const bool resident_step = mode == "--resident-step";
@@ -1508,8 +1554,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                  fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
     if (index_keys) {
         if (check_index) s.short_kv->readback.emplace();
-        for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern))
+        for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern)) {
             s.short_kv->index_keys.emplace_back(weights, prefix);
+            if (rank_index) s.short_kv->index_queries.emplace_back(weights, prefix);
+        }
     }
     const char* indexer_path = std::getenv("KESTREL_INDEXER12_TRACE");
     if (indexer_path) s.indexer_trace.emplace();
@@ -1843,6 +1891,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             const auto n = s.short_kv->readback->verified_rows;
             for (auto count : s.short_kv->indexed_rows)
                 if (count != n) throw std::runtime_error("resident index readback count mismatch");
+            if (rank_index)
+                std::cerr << "resident_index_ranked rows " << n
+                          << " scores " << s.short_kv->readback->verified_scores << '\n';
             std::cerr << "resident_index_verified rows " << n << '\n';
         }
         std::cerr << "resident_index_keys rows";
@@ -1914,6 +1965,15 @@ int main(int argc, char** argv) try {
         check_index = value == "1";
         if (check_index && !index_keys)
             throw std::invalid_argument("KESTREL_FP8_INDEX_CHECK requires KESTREL_FP8_INDEX_KEYS=1");
+    }
+    bool rank_index = false;
+    if (const auto* flag = std::getenv("KESTREL_FP8_INDEX_RANK")) {
+        const std::string_view value(flag);
+        if (value != "0" && value != "1")
+            throw std::invalid_argument("KESTREL_FP8_INDEX_RANK must be 0 or 1");
+        rank_index = value == "1";
+        if (rank_index && !check_index)
+            throw std::invalid_argument("KESTREL_FP8_INDEX_RANK requires KESTREL_FP8_INDEX_CHECK=1");
     }
     if (mode == "--mtp-attention" || mode == "--mtp-moe" || mode == "--mtp-logits" ||
         mode == "--mtp-recursive" || mode == "--mtp-pair") {
@@ -1993,7 +2053,7 @@ int main(int argc, char** argv) try {
 #endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step")
-        run<double>(argc, argv, {}, {}, fp8_kv, index_keys, check_index);
+        run<double>(argc, argv, {}, {}, fp8_kv, index_keys, check_index, rank_index);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
