@@ -316,6 +316,7 @@ def preload(binary, root, cache, mode):
                 f"invalid {label}: {key}")
         values[key] = int(raw)
     require(set(fields) == {"mode", *times, *counters}, "unexpected preload field")
+    require(values["rss_kib"] > 0, "missing peak host RSS: rss_kib must be positive")
     require(TOTAL + (64 << 20) < values["free_before"] <= values["capacity"]
             and values["free_after"] + TOTAL <= values["capacity"],
             "inconsistent device memory")

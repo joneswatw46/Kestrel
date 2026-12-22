@@ -67,6 +67,7 @@ class ReportTests(unittest.TestCase):
                   (6, "pages", "115"), (6, "payload", "63283851710"), (6, "hit", "0"),
                   (0, "sent", "0"), (0, "exact_values", "9437183"), (0, "verified_bytes", "0"),
                   (0, "storage_read", ""), (0, "rss_kib", "１２"), (0, "written", "-1"),
+                  (6, "rss_kib", "0"),
                   (0, "spawn_ms", "1"), (0, "ready_ms", "0"), (0, "cache_ms", " 1"),
                   (0, "publish_ms", "1_0"), (0, "init_ms", "1e999"), (0, "layout_ms", "-0.2"),
                   (0, "h2d_ms", "nan"), (0, "io_ms", "inf")]
