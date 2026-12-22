@@ -1,4 +1,5 @@
 #include "kv_storage.hpp"
+#include "kv_page_codec.hpp"
 
 #include <cstring>
 #include <limits>
@@ -81,6 +82,77 @@ using Storage = device::kv_detail::Storage<Host>;
 static_assert(!std::is_copy_constructible_v<Storage> && !std::is_move_constructible_v<Storage>);
 constexpr kestrel::DeviceBudget pending{100, 20, 30, 256u << 20};
 
+void committed_read() {
+    using namespace kestrel;
+    constexpr KvIdentity model{1, 2, 3, 4};
+    State state{pending.required() + totalPageBytes(33) + pageTableBytes(33)};
+    auto pool = std::make_shared<Storage>(33, pending, Host{state});
+    std::weak_ptr<Storage> observer = pool;
+    KvSlot slot(33);
+    auto key = slot.reset(model);
+    auto unexpected = [](auto) { throw std::runtime_error("unexpected launch"); };
+    auto done = [] { return true; };
+    rejects<std::out_of_range>([&] { device::submit_kv_read(slot, key, pool, unexpected, done); });
+    KvRow row;
+    auto write = [&](auto layer, auto token, Placement p) {
+        store_row(pool->page(p.page), p.page, layer, token, 33, row);
+        return true;
+    };
+    row.k[0] = 448;
+    check(slot.append(key, 0, 15, 11, write));
+    row.k[0] = 224;
+    check(!slot.append(key, 15, 2, 12, [&](auto layer, auto token, Placement p) {
+        write(layer, token, p);
+        return token != 16 || layer != 3;
+    }));
+    rejects<std::invalid_argument>([&] { device::submit_kv_read(slot, key, pool, unexpected, {}); });
+    struct LaunchError {};
+    struct PollError {};
+    int polls = 0;
+    rejects<LaunchError>([&] {
+        device::submit_kv_read(slot, key, pool, [&](device::CommittedKv view) {
+            check(view.length == 15 && view.delta == 11 && view.pages.size() == kPageBytes);
+            check(view.table.size() == 1 && view.table.data() == pool->table().data());
+            check(view.pages.data() == pool->pages().data());
+            rejects<std::out_of_range>([&] { (void)load_row(view.pages, 0, 0, 15, view.length); });
+            throw LaunchError{};
+        }, [&] {
+            if (++polls == 2) throw PollError{};
+            return polls == 3;
+        });
+    });
+    pool.reset();
+    check(!slot.drain_read(key));
+    rejects<PollError>([&] { (void)slot.drain_read(key); });
+    check(!observer.expired() && !state.releases);
+    rejects<std::logic_error>([&] { slot.reset(model); });
+    pool = observer.lock();
+    check(slot.drain_read(key));
+
+    key = slot.reset(model);
+    row.k[0] = 112;
+    check(slot.append(key, 0, 17, 1, write));
+    device::submit_kv_read(slot, key, pool, [&](device::CommittedKv view) {
+        check(view.length == 17 && view.delta == 1 && view.pages.size() == 2 * kPageBytes);
+        check(view.table.size() == 2 && state.uploaded == 3 * sizeof(std::uint32_t));
+        for (std::size_t token = 0; token < view.length; ++token) {
+            const auto n = view.table[token / kPageTokens];
+            const auto page = view.pages.subspan(n * kPageBytes, kPageBytes);
+            for (std::size_t layer = 0; layer < kLayers; ++layer)
+                check(load_row(page, n, layer, token, view.length).k[0] == 112);
+        }
+    }, done);
+    pool.reset();
+    check(!observer.expired() && slot.drain_read(key));
+    check(observer.expired() && state.releases == 1 && !state.live);
+
+    // Both lengths round to two pages. Enforce the exact token capacity.
+    auto smaller = std::make_shared<Storage>(17, pending, Host{state});
+    check(slot.append(key, 17, 1, 2, [](auto, auto, auto) { return true; }));
+    rejects<std::out_of_range>([&] { device::submit_kv_read(slot, key, smaller, unexpected, done); });
+    slot.reset(model);
+}
+
 void exercise(std::size_t capacity, Fault fault) {
     const auto count = (capacity + 15) / 16;
     const auto bytes = count * 83456 + ((count + 63) / 64) * 256;
@@ -124,6 +196,7 @@ void exercise(std::size_t capacity, Fault fault) {
 } // namespace
 
 int main() {
+    committed_read();
     State state{std::numeric_limits<std::size_t>::max()};
     rejects<std::out_of_range>([&] { Storage(0, pending, Host{state}); });
     rejects<std::out_of_range>([&] { Storage(262145, pending, Host{state}); });
