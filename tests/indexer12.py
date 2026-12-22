@@ -159,15 +159,17 @@ def reader_difference(capture, reconstructed):
 
 
 def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=None):
-    """Optionally save the scales used in each tile, without re-projecting keys."""
+    """Publish optional diagnostics only after both formats rank the full prefix."""
     require(0 < len(rows) <= 262144, 'invalid prefix length')
     values = np.empty((2, len(rows)), dtype=np.float64)
     if key_scales is not None:
-        require(key_scales.shape == values.shape and key_scales.dtype == np.float32,
-                'key scale layout')
+        require(key_scales.shape == values.shape and key_scales.dtype == np.float32
+                and key_scales.flags.writeable, 'key scale layout')
+        staged_scales = np.empty_like(key_scales)
     if head_scores is not None:
-        require(head_scores.shape == values.shape and head_scores.dtype == np.float32,
-                'head score layout')
+        require(head_scores.shape == values.shape and head_scores.dtype == np.float32
+                and head_scores.flags.writeable, 'head score layout')
+        staged_scores = np.empty_like(head_scores)
         # dsa_score.cuh receives four float weights before FP64 reduction.
         heads = weights.astype(np.float32)
         require(np.isfinite(heads).all(), 'nonfinite FP32 head weight')
@@ -178,11 +180,15 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
         require(keys.shape == (len(block), 128), 'key projection shape')
         tile = slice(start, start + len(block))
         for i, fmt in enumerate((dynamic, page_keys)):
-            scales = None if key_scales is None else key_scales[i, tile]
+            scales = None if key_scales is None else staged_scales[i, tile]
             values[i, tile] = scores(q, keys, weights, key_format=fmt, key_scales=scales)
             if head_scores is not None:
-                head_scores[i, tile] = scores(q, keys, heads, key_format=fmt)
+                staged_scores[i, tile] = scores(q, keys, heads, key_format=fmt)
     order = np.argsort(-values, axis=1, kind='stable')[:, :2048]
+    if key_scales is not None:
+        key_scales[:] = staged_scales
+    if head_scores is not None:
+        head_scores[:] = staged_scores
     return values, order
 
 
@@ -594,6 +600,37 @@ def test_device_files(root):
     print('PASS synthetic device_files formats=2 rows=2050 swapped_pairs=8')
 
 
+def test_last_tile_failure():
+    # A whole top-k is available after four tiles, but row 2048 must still
+    # participate. In the last case only the second key format fails.
+    keys = np.ones((2049, 128), dtype='<f4')
+    keys[-1, 0] = 2
+    scales = np.full((2, len(keys)), -1, dtype='<f4')
+    heads = np.full_like(scales, -2)
+
+    def rank(rows, project):
+        return rank_prefix(np.eye(4, 128), np.ones(4), rows, project,
+                           key_scales=scales, head_scores=heads)
+
+    bad = keys.copy()
+    bad[-1, 0] = np.nan
+    tiny = keys.copy()
+    tiny[-1] = np.nextafter(np.float32(0), np.float32(1))
+    for rows, project, error in (
+            (bad, lambda b: b, 'nonfinite history input'),
+            (keys, lambda b: b if len(b) == 512 else b[:0], 'key projection shape'),
+            (tiny, lambda b: b, 'page scale underflow')):
+        with np.testing.assert_raises_regex(ValueError, error):
+            rank(rows, project)
+        require((scales == -1).all() and (heads == -2).all(), 'published partial ranking data')
+    values, order = rank(keys, lambda b: b)
+    for i, fmt in enumerate((dynamic, page_keys)):
+        np.testing.assert_array_equal(order[i], [2048, *range(2047)])
+        np.testing.assert_array_equal(scales[i], fmt(keys)[0])
+        np.testing.assert_array_equal(heads[i], values[i].astype('<f4'))
+    print('PASS synthetic last_tile_failure rows=2049 invalid=3 retry_formats=2')
+
+
 def self_test():
     # Distinguish the three source streams, output rows and both epsilons.
     trace = np.zeros((2, LOGITS_STRIDE), dtype='<f4')
@@ -718,6 +755,7 @@ def self_test():
             raise AssertionError('invalid rank capture accepted')
     print('PASS synthetic order_replay controls=6 invalid=6')
     test_score_rounding()
+    test_last_tile_failure()
     # A score difference alone does not imply any change to the order.
     one, single_rank = rank_prefix(q, weights, k[-1:], lambda block: block,
                                    key_scales=scales[:, -1:])
