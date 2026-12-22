@@ -55,12 +55,16 @@ def codec(http):
             print('codec EOF after next', file=sys.stderr)
         return
     case = os.environ['TOKEN'].removeprefix('tail:')
-    if case == 'split':
+    if case == 'split' or case.startswith('partial:'):
         if token != b'42\n':
             raise ValueError('missing initial ID')
         split_command(b'next\n')
         if sys.stdin.buffer.readline() != b'2\n':
             raise ValueError('missing second EOS')
+        if case.startswith('partial:') and case != 'partial:response':
+            os.write(1, case.removeprefix('partial:').encode())
+            print('partial action sent', file=sys.stderr)
+            return
         split_command(b'cancel\n')
         ack = b'cancelled\n'
     elif case == 'eos':
@@ -89,6 +93,9 @@ def codec(http):
         elif case == 'split':
             split_command(b'response\n')
             os.write(1, b'ok')
+        elif case == 'partial:response':
+            os.write(1, b'response')
+            print('partial response after reset', file=sys.stderr)
         else:
             sys.stdout.buffer.write(b'response\nok')
 
@@ -113,10 +120,15 @@ def worker():
             raise ValueError('action after invalid ID')
         print('worker EOF after invalid ID', file=sys.stderr)
         return
-    if token == 'split':
+    if token == 'split' or token.startswith('partial:'):
         print(42, flush=True)
         if sys.stdin.buffer.readline() != b'next\n':
             raise ValueError('missing next')
+        if token.startswith('partial:') and token != 'partial:response':
+            print(2, flush=True)
+            if not sys.stdin.buffer.read():
+                print('worker EOF after next', file=sys.stderr)
+            return
         token = 'eos'
     if token == 'eos':
         print(2, flush=True)
@@ -207,6 +219,20 @@ def replay():
     for http in (False, True):
         check_prompt(http, '3 0\n', True, 'split')
     print('PASS split commands CLI/HTTP next=2 cancel=2 CLI_response=1')
+    for http in (False, True):
+        error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
+        for partial in ('ne', 'next', 'can', 'cancel'):
+            result, data = launch(http, '3 0\n', 'partial:' + partial)
+            if (not result.returncode or result.stdout or data or error not in result.stderr or
+                    b'partial action sent' not in result.stderr or
+                    b'worker EOF after next' not in result.stderr):
+                raise AssertionError((http, partial, result, data))
+    result, data = launch(False, '3 0\n', 'partial:response')
+    if (not result.returncode or result.stdout or data or
+            b'partial response after reset' not in result.stderr or
+            b'incomplete resident exchange' not in result.stderr):
+        raise AssertionError((result, data))
+    print('PASS EOF after next CLI/HTTP partial_actions=8 CLI_partial_response=1')
     for prompt, token in (('1 0\n', 'tail:42'), ('2 0\n', 'tail:eos')):
         result, data = launch(True, prompt, token)
         if (not result.returncode or result.stdout or data or
