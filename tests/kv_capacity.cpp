@@ -62,6 +62,45 @@ void reject(bench::KvCapacity& kv, std::size_t prompt, std::size_t predictions) 
     throw std::runtime_error("invalid KV request accepted");
 }
 
+void check_prompt_failure() {
+    struct FixedErrorBuf final : std::streambuf {
+        std::string text;
+        explicit FixedErrorBuf(std::string value) : text(value) {
+            char* first = text.data();
+            setg(first, first, first + text.size());
+        }
+        int_type underflow() override {
+            throw std::runtime_error("underflow");
+        }
+    };
+
+    auto expect_invalid_and_bad = [](auto read_function, std::string text) {
+        FixedErrorBuf buf{text};
+        std::istream input{&buf};
+        try {
+            read_function(input, true, 1, 262143, 262144);
+        } catch (const std::invalid_argument&) {
+            if (!input.bad())
+                throw std::runtime_error("expected badbit");
+            return;
+        }
+        throw std::runtime_error("expected invalid_argument");
+    };
+
+    expect_invalid_and_bad(bench::resident_stdin_ids, "1 23");
+    expect_invalid_and_bad(bench::resident_stdin_replay, "1 23");
+    expect_invalid_and_bad(bench::resident_stdin_ids, "1 23\n");
+
+    FixedErrorBuf buf{"1 23\n"};
+    std::istream input{&buf};
+    const auto result =
+        bench::resident_stdin_replay(input, true, 1, 262143, 262144);
+    if (!input.good())
+        throw std::runtime_error("expected good input");
+    if (result != std::vector<int>{1, 23, -1, 1, 23})
+        throw std::runtime_error("unexpected replay result");
+}
+
 void check_stdin_ids() {
     constexpr int limit = kestrel::kMaxTokens - 1;
     for (int count : {1, 2048, 8190, 32766, 131070, 262142, 262143}) {
@@ -158,6 +197,7 @@ void check_output_reservation() {
 
 int main() {
     check_resident_options();
+    check_prompt_failure();
     check_stdin_ids();
     check_output_reservation();
     bench::KvCapacity reset(2048);
