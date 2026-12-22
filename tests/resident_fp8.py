@@ -219,7 +219,41 @@ def gpu(exe, root, index_keys=False):
     print('Short FP8 KV IDs, reset and Top-1 matched. Numerical review pending.')
 
 
+def test_index_counts():
+    mark = b"resident_index_keys rows "
+    pre = b"boot\nnoise line\n"
+
+    def line(n, bad=None):
+        vals = []
+        for i in range(8):
+            vals.append(str(n + 1 if bad == i else n).encode())
+        return mark + b" ".join(vals) + b"\n"
+
+    def rejects(stderr, rows):
+        try:
+            strip_index_counts(stderr, rows)
+        except ValueError:
+            return
+        assert False
+
+    for r in (15, 18):
+        good = line(r)
+        assert strip_index_counts(pre + good, r) == pre
+        assert strip_index_counts(good, r) == b""
+        for i in range(8):
+            rejects(pre + line(r, i), r)
+        rejects(pre + mark + b" ".join([str(r).encode()] * 7) + b"\n", r)
+        rejects(pre + mark + b" ".join([str(r).encode()] * 9) + b"\n", r)
+        rejects(pre + good[:-1] + b"\r\n", r)
+        rejects(pre + good[:-1], r)
+        rejects(pre + good + good, r)
+        rejects(pre + good + b"tail\n", r)
+        rejects(pre + b"resident_index_key rows " + b" ".join([str(r).encode()] * 8) + b"\n", r)
+        rejects(pre + line(r + 1), r)
+
+
 def self_test():
+    test_index_counts()
     def rejects(fn, *args):
         try:
             fn(*args)
