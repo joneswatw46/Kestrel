@@ -231,6 +231,32 @@ void tool_prompt(const bench::ChatCodec& codec) {
     binary_ids.messages[2].tool_call_id.resize(4);
     reject<std::invalid_argument>([&] { codec.encode(binary_ids); });
 
+    // Historical IDs can have gaps. Both response formats must skip the
+    // next occupied ID each time, without leaking the serial across turns.
+    auto sparse = request;
+    sparse.messages[1].tool_calls[0].id = sparse.messages[3].tool_call_id = "000000001";
+    sparse.messages[1].tool_calls[1].id = sparse.messages[2].tool_call_id = "000000003";
+    check(codec.encode(sparse) == expected);
+    ChatDelivery slot([](bool cancel) { return !cancel; });
+    for (bool stream : {false, true}) {
+        std::string bytes;
+        slot.start([&](std::string_view data) { bytes += data; return data.size(); },
+                   "id", "Nano", 1, stream);
+        auto emit = codec.decoder(slot, &sparse);
+        ChatResponse ref("id", "Nano", 1, stream);
+        auto output = ref.start();
+        std::size_t index = 0;
+        for (auto id : {"000000002", "000000004"}) {
+            for (unsigned token : {9, 3010, 32, 1123, 1125}) check(!emit(token));
+            output += ref.tool(id, "read");
+            output += ref.arguments(index, "{");
+            output += ref.arguments(index++, "}");
+        }
+        check(emit(2));
+        slot.finish();
+        check(slot.ready() && bytes == output + ref.finish());
+    }
+
     // Result text can itself contain template spellings and NUL bytes.
     // Keep it in the first result, even when the wire order is reversed.
     auto literal = request;
