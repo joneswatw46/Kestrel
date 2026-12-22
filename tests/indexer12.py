@@ -482,24 +482,28 @@ def check_device_files(device_order, device_scores, device_key_scales,
     count = len(reference_scores)
     with Path(path).open('rb') as src:
         raw = src.read(2048 * 4 + 1)
+    # Keep first-difference diagnostics on failure, but only publish
+    # positive receipts after all supplied files pass the same ranking.
+    receipts = []
     if device_key_scales:
         with device_key_scales.open('rb') as src:
             recorded = src.read(count * 4 + 1)
         check_key_scales(recorded, scales[index])
-        print(f'supplied_key_scales bitwise_match=true format={fmt} count={count} '
-              f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
+        receipts.append(f'supplied_key_scales bitwise_match=true format={fmt} count={count} '
+                        f'sha256={hashlib.sha256(recorded).hexdigest()}')
     if device_scores:
         with device_scores.open('rb') as src:
             recorded = src.read(count * 4 + 1)
         check_device_scores(recorded, raw, reference_scores,
                             head_scores=heads[index])
-        print(f'supplied_scores fp32_match=true format={fmt} count={count} '
-              f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
+        receipts.append(f'supplied_scores fp32_match=true format={fmt} count={count} '
+                        f'sha256={hashlib.sha256(recorded).hexdigest()}')
     # The device may sort its own FP32 scores exactly and still
     # disagree with the unrounded ranking. Always run both checks.
     compare_order(raw, selected, count, reference=reference_scores)
-    print(f'supplied_order match=true format={fmt} count={len(selected)} '
-          f'sha256={hashlib.sha256(raw).hexdigest()}')
+    receipts.append(f'supplied_order match=true format={fmt} count={len(selected)} '
+                    f'sha256={hashlib.sha256(raw).hexdigest()}')
+    print(*receipts, sep='\n', flush=True)
 
 
 def layer_norm(y, weight, bias):
@@ -1304,7 +1308,7 @@ def test_device_files(root):
             with redirect_stdout(io.StringIO()) as log:
                 with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=2046 '):
                     verify(score, scale)
-            require('supplied_order' not in log.getvalue(), 'accepted permuted ranking')
+            require('supplied_' not in log.getvalue(), 'accepted permuted ranking')
             positions.tofile(ranks)
         # Cross the tile boundary and then swap only rows outside top-k.
         for pos in (511, 2048):
@@ -1318,7 +1322,7 @@ def test_device_files(root):
                 with redirect_stdout(io.StringIO()) as log:
                     with np.testing.assert_raises_regex(ValueError, error):
                         verify()
-                require('supplied_order' not in log.getvalue(), 'accepted permuted capture')
+                require('supplied_' not in log.getvalue(), 'accepted permuted capture')
                 data.tofile(path)
     print('PASS synthetic device_files formats=2 rows=2050 valid=8 bad_ranks=8 swapped_pairs=8')
 
@@ -1405,8 +1409,9 @@ def test_mapped_alias(root):
 def test_rank_aliases(root):
     # One zero key produces identical bytes for the pow2 scale, score
     # and sole position. Check file identity without rejecting equal data.
-    paths = [root/name for name in ('zero_rank', 'zero_score', 'zero_scale')]
+    paths = [root/name/'zero.bin' for name in ('zero_rank', 'zero_score', 'zero_scale')]
     for path in paths:
+        path.parent.mkdir()
         path.write_bytes(bytes(4))
     scales = np.empty((2, 1), dtype='<f4')
     heads = np.empty_like(scales)
@@ -1428,12 +1433,19 @@ def test_rank_aliases(root):
                     verify(*pair)
             require(not log.getvalue(), 'reported a reused ranking capture')
     rank, score, scale = paths
+    for path, label in zip(paths, ('rank', 'score', 'key scale')):
+        path.write_bytes(bytes(2))
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, f'invalid {label} length'):
+                verify(*paths)
+        require('supplied_' not in log.getvalue(), 'published a partial ranking receipt')
+        path.write_bytes(bytes(4))
     for score_file, scale_file in product((score, None), (scale, None)):
         with redirect_stdout(io.StringIO()) as log:
             verify(rank, score_file, scale_file)
         count = 1 + (score_file is not None) + (scale_file is not None)
         require(len(log.getvalue().splitlines()) == count, 'rejected equal independent files')
-    print('PASS synthetic rank_aliases rejected=6 independent_combinations=4')
+    print('PASS synthetic rank_aliases rejected=6 truncated=3 independent_combinations=4')
 
 
 def test_permuted_heads(root):
@@ -1541,7 +1553,7 @@ def test_mixed_device_files(root):
                 error = 'device score mismatch position=2048 '
             with np.testing.assert_raises_regex(ValueError, error):
                 check_device_files(*args)
-            require('supplied_order' not in log.getvalue(), 'accepted mixed capture')
+            require('supplied_' not in log.getvalue(), 'accepted mixed capture')
     print('PASS synthetic mixed_device_files valid=2 rejected=14')
 
 
