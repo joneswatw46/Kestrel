@@ -548,6 +548,8 @@ void verify_metadata(const std::filesystem::path& root) {
 struct ShortKv {
     static constexpr size_t scratch_bytes = sizeof(device::ShortKvScratch) + sizeof(int);
     Values<device::ShortKvScratch> scratch{1};
+    std::optional<Values<device::SelectedKvScratch>> selected;
+    size_t selected_calls = 0;
     Values<int> accepted{1};
     device::KvStorage pool;
     const int capacity;
@@ -584,7 +586,7 @@ struct ShortKv {
         bench::round_index_query(query);
     }
 
-    void check_rank(size_t layer, size_t token) {
+    std::span<const std::uint32_t> check_rank(size_t layer, size_t token) {
         // Short attention hasn't started yet. Split its staging area into
         // scores and input. Selection reuses the input only after scoring
         // on the same stream. Both results drain before attention starts.
@@ -605,6 +607,13 @@ struct ShortKv {
         std::vector<std::uint32_t> order(count);
         check(cudaMemcpy(order.data(), ids, count * sizeof(*ids), cudaMemcpyDeviceToHost));
         readback->check_rank(layer, query, trace_values(scores, count), order);
+        if (selected) {
+            // The short prefix fits in top-k. Keep the verified selection,
+            // but accumulate in causal order to match dense FP8 bit for bit.
+            std::sort(order.begin(), order.end());
+            check(cudaMemcpy(ids, order.data(), count * sizeof(*ids), cudaMemcpyHostToDevice));
+        }
+        return {ids, count};
     }
 
     void attend(size_t layer, size_t token, const double* q, const double* k,
@@ -619,12 +628,22 @@ struct ShortKv {
         require_accepted("FP8 KV encoding rejected");
         // The projected key still occupies context until attention starts.
         if (readback) readback->append(layer, token, trace_values(context, 128));
-        if (!index_queries.empty()) check_rank(layer, token);
-        if (!index_keys.empty()) ++indexed_rows.at(layer);
-        device::attend_short_kv(pool.pages(), layer, token + 1,
-                                {q, query_width}, {context, query_width},
-                                scratch.data(), accepted.data());
+        std::span<const std::uint32_t> ids;
+        if (!index_queries.empty()) ids = check_rank(layer, token);
+        if (selected) {
+            // ids lives in scratch until the verdict. Mapping and publication
+            // use a disjoint buffer, including on cancellation and reset.
+            device::attend_selected_kv(pool.pages(), layer, token + 1, token, ids, pool.table(),
+                                       {q, query_width}, {context, query_width},
+                                       selected->data(), accepted.data());
+        } else {
+            device::attend_short_kv(pool.pages(), layer, token + 1,
+                                    {q, query_width}, {context, query_width},
+                                    scratch.data(), accepted.data());
+        }
         require_accepted("FP8 KV attention rejected");
+        if (selected) ++selected_calls;
+        if (!index_keys.empty()) ++indexed_rows.at(layer);
     }
 };
 
@@ -1363,7 +1382,7 @@ void image_chunks(const kestrel::Checkpoint& cp, const std::vector<bench::ImageP
 template<class T>
 void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
          std::span<const size_t> cuts = {}, bool fp8_kv = false, bool index_keys = false,
-         bool check_index = false, bool rank_index = false) {
+         bool check_index = false, bool rank_index = false, bool selected_index = false) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool resident_greedy = mode == "--resident-greedy";
     const bool resident_step = mode == "--resident-step";
@@ -1519,7 +1538,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             std::count(pattern.begin(), end, 'E'),
             sizeof(Routing<T>),
             options.reserve_mib * 1048576ULL);
-        if (fp8_kv) budget = kestrel::paged_budget(budget, capacity, ShortKv::scratch_bytes);
+        if (fp8_kv) budget = kestrel::paged_budget(budget, capacity, ShortKv::scratch_bytes +
+            (selected_index ? sizeof(device::SelectedKvScratch) : 0));
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
         budget.check_resident_capacity(free_bytes);
@@ -1559,6 +1579,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (index_keys) {
         if (check_index) s.short_kv->readback.emplace();
+        if (selected_index) s.short_kv->selected.emplace(1);
         if (projection_path) s.short_kv->projections.emplace();
         for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern)) {
             s.short_kv->index_keys.emplace_back(weights, prefix);
@@ -1897,8 +1918,13 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             const auto n = s.short_kv->readback->verified_rows;
             for (auto count : s.short_kv->indexed_rows)
                 if (count != n) throw std::runtime_error("resident index readback count mismatch");
+            if (selected_index && s.short_kv->selected_calls != n * kestrel::kLayers)
+                throw std::runtime_error("resident selected attention count mismatch");
             if (projection_path)
                 s.short_kv->projections->publish(projection_path, n * kestrel::kLayers);
+            if (selected_index)
+                std::cerr << "resident_selected rows " << n
+                          << " calls " << s.short_kv->selected_calls << '\n';
             if (rank_index)
                 std::cerr << "resident_index_ranked rows " << n
                           << " scores " << s.short_kv->readback->verified_scores << '\n';
@@ -1982,6 +2008,15 @@ int main(int argc, char** argv) try {
         rank_index = value == "1";
         if (rank_index && !check_index)
             throw std::invalid_argument("KESTREL_FP8_INDEX_RANK requires KESTREL_FP8_INDEX_CHECK=1");
+    }
+    bool selected_index = false;
+    if (const auto* flag = std::getenv("KESTREL_FP8_SELECTED")) {
+        const std::string_view value(flag);
+        if (value != "0" && value != "1")
+            throw std::invalid_argument("KESTREL_FP8_SELECTED must be 0 or 1");
+        selected_index = value == "1";
+        if (selected_index && !rank_index)
+            throw std::invalid_argument("KESTREL_FP8_SELECTED requires KESTREL_FP8_INDEX_RANK=1");
     }
     if (const auto* path = std::getenv("KESTREL_FP8_PROJECTION_TRACE")) {
         const auto* step = std::getenv("KESTREL_STEP_TRACE");
@@ -2067,7 +2102,7 @@ int main(int argc, char** argv) try {
 #endif
     if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step")
-        run<double>(argc, argv, {}, {}, fp8_kv, index_keys, check_index, rank_index);
+        run<double>(argc, argv, {}, {}, fp8_kv, index_keys, check_index, rank_index, selected_index);
     else run<float>(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
