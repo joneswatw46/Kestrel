@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T01:13:02+00:00",
-    "checked_revision": 1402,
+    "checked_at": "2026-12-22T01:26:32+00:00",
+    "checked_revision": 1412,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2310,6 +2310,26 @@
       "summary": "無快照普通步失敗會重複或跳列。原錯誤重拋 6/6，重置重建 2/2。Release、ASan／UBSan 各 16/16，預設 14/14，長答各 2992 對、148 錯報，兩版重播一致。保留 EVD-114、全前綴及 T-48 同版實機驗收，一般解碼預設不變。",
       "title": "一般步寫入及同步失敗後拒絕重用",
       "updated_revision": 1401
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1404,
+      "id": "EVD-170",
+      "method": "2794127，ctest -R speculative-greedy，對照 7c14687，收據 T37-0915-0bww7_rz，phase.py、verified.log a38ee2f5。",
+      "status": "unknown",
+      "summary": "快照、試算、回退、重播和補正逐項注入同步故障。逐列與兩列批次共 18 例，9 例重試成功，另 9 例拒絕重用 27 次，其中 7 例保留首錯並記住還原失敗。錯誤副本攔下 4/6 → 6/6。主機重播，SM120 待 T-48。",
+      "title": "部分命中分項同步故障與雙重失敗隔離",
+      "updated_revision": 1407
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1408,
+      "id": "EVD-171",
+      "method": "a79eadc，EVD-087 f5e64124，--replay 與 --replay-tail、cpu_rounds.py --recorded。收據 T37-0915-0bww7_rz，2ea4f85e、241b5ce1、5f4f0b6d、c3b1c151、54b26d83，AI Lab offline c01615a03。",
+      "status": "unknown",
+      "summary": "主機原稿、末列猜錯各 2848 次，部分命中 3288 次，共 8984 次中止換答重試，故障副本檢出 0/4 → 4/4。Release 及 ASan／UBSan 各 16/16，預設 14/14，原長答兩組各 2992 對，148 反例保留。EVD-114 未解除，AC-025 仍待 T-48 的完整前綴、回退與配對實測。",
+      "title": "長答提交前同步中止與串流、選深回饋隔離",
+      "updated_revision": 1411
     }
   ],
   "findings": [],
@@ -16260,6 +16280,106 @@
       "operation": "activity.update",
       "revision": 1402,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T01:16:47+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1403,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T01:24:21+00:00",
+      "changed_ids": [
+        "EVD-170"
+      ],
+      "operation": "evidence.add",
+      "revision": 1404,
+      "summary": "新增 EVD-170 部分命中分項同步故障與雙重失敗隔離"
+    },
+    {
+      "at": "2026-12-22T01:24:22+00:00",
+      "changed_ids": [
+        "EVD-170",
+        "LINK-494",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1405,
+      "summary": "新增 produced_by：TASK-017 → EVD-170"
+    },
+    {
+      "at": "2026-12-22T01:24:23+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-170",
+        "LINK-495"
+      ],
+      "operation": "link.add",
+      "revision": 1406,
+      "summary": "新增 validates：AC-025 → EVD-170"
+    },
+    {
+      "at": "2026-12-22T01:24:23+00:00",
+      "changed_ids": [
+        "EVD-170"
+      ],
+      "operation": "evidence.status",
+      "revision": 1407,
+      "summary": "EVD-170：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T01:26:05+00:00",
+      "changed_ids": [
+        "EVD-171"
+      ],
+      "operation": "evidence.add",
+      "revision": 1408,
+      "summary": "新增 EVD-171 長答提交前同步中止與串流、選深回饋隔離"
+    },
+    {
+      "at": "2026-12-22T01:26:05+00:00",
+      "changed_ids": [
+        "EVD-171",
+        "LINK-496",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1409,
+      "summary": "新增 produced_by：TASK-017 → EVD-171"
+    },
+    {
+      "at": "2026-12-22T01:26:06+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-171",
+        "LINK-497"
+      ],
+      "operation": "link.add",
+      "revision": 1410,
+      "summary": "新增 validates：AC-025 → EVD-171"
+    },
+    {
+      "at": "2026-12-22T01:26:07+00:00",
+      "changed_ids": [
+        "EVD-171"
+      ],
+      "operation": "evidence.status",
+      "revision": 1411,
+      "summary": "EVD-171：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T01:26:32+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1412,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -20699,6 +20819,42 @@
       "to": "EVD-169",
       "type": "validates",
       "updated_revision": 1400
+    },
+    {
+      "created_revision": 1405,
+      "from": "TASK-017",
+      "id": "LINK-494",
+      "label": "",
+      "to": "EVD-170",
+      "type": "produced_by",
+      "updated_revision": 1405
+    },
+    {
+      "created_revision": 1406,
+      "from": "AC-025",
+      "id": "LINK-495",
+      "label": "",
+      "to": "EVD-170",
+      "type": "validates",
+      "updated_revision": 1406
+    },
+    {
+      "created_revision": 1409,
+      "from": "TASK-017",
+      "id": "LINK-496",
+      "label": "",
+      "to": "EVD-171",
+      "type": "produced_by",
+      "updated_revision": 1409
+    },
+    {
+      "created_revision": 1410,
+      "from": "AC-025",
+      "id": "LINK-497",
+      "label": "",
+      "to": "EVD-171",
+      "type": "validates",
+      "updated_revision": 1410
     }
   ],
   "phase": "implementation_validation",
@@ -20938,7 +21094,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1402,
+  "revision": 1412,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -20950,9 +21106,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017，3b2f0d5、f4945de、7ee1f8f，EVD-167–169。錯誤重試拒絕 6698，雙向換答各 20076，普通步故障禁止重用 6/6。09:15 查原串、活動、T-48。空閒接續部分命中的分項同步故障，區分儲存、試算、回退、重播及補正，驗原始例外、成功還原後重試及還原失敗不得復用。保留 EVD-114 與全前綴，待 T-48 同版驗收。續辦依 ~/Default-Workspace/task-closeout/README.md 記基線與前後收據，T37-0900-hul4kvg2。",
-        "updated_at": "2026-12-22T01:13:02+00:00",
-        "updated_revision": 1402
+        "summary": "T-37 TASK-017，2794127、a79eadc，EVD-170、171。部分命中同步故障 18/18，雙錯 7，長答提交前中止後換答 8984，故障副本 6/6 與 4/4。09:30 查原串、排程、活動及 T-48。空閒接續串流試算或補正同步失敗後還原也失敗，逐組驗首錯、禁止重用、未提交不回饋、換答及恢復。保留 EVD-114 及完整前綴，T-48 同版驗收前不合併。續辦依 ~/Default-Workspace/task-closeout/README.md 記基線和前後收據，T37-0915-0bww7_rz。",
+        "updated_at": "2026-12-22T01:26:32+00:00",
+        "updated_revision": 1412
       },
       {
         "actor": "T-47",
@@ -21495,6 +21651,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T01:13:02+00:00",
+  "updated_at": "2026-12-22T01:26:32+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
