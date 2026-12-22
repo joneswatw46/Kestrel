@@ -2,6 +2,7 @@
 
 python3 -B bench/chat_resident.py KESTREL_CHAT_ENCODE_TEST KESTREL_PREFIX CHECKPOINT
 """
+import json
 import os
 import select
 import subprocess
@@ -168,6 +169,15 @@ def generate(codec, prefix, checkpoint, body):
             response.decode('utf-8')
         except UnicodeDecodeError:
             raise RuntimeError('resident response failed') from None
+        # A buffered stream must finish with one standalone event. Count
+        # whole lines so a literal [DONE] in generated text is harmless.
+        # Keep the bytes as received, including blank lines and CRLF.
+        if body_start.startswith(b'data:') or b'data:'.startswith(body_start):
+            lines = body_start.splitlines()
+            done = b'data: [DONE]'
+            if done in lines or json.loads(body).get('stream') is True:
+                if lines[-3:] != [b'', done, b''] or lines.count(done) != 1:
+                    raise RuntimeError('resident response failed')
         return response
 
 
