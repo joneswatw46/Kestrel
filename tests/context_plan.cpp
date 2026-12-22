@@ -97,6 +97,35 @@ void check_idle_guarantee(std::string_view pattern) {
     }
 }
 
+void check_fragmented_pool(std::string_view pattern) {
+    const bench::ContextLimits limits{262144, 1048576, 1048576, 1048576, 1048576};
+    const kestrel::DeviceBudget shared{63283852200ULL, 0, 0, 256ULL << 20};
+
+    std::vector<bench::SlotDemand> slots;
+    slots.reserve(2049);
+    for (int i = 0; i < 2047; ++i) {
+        slots.push_back({0, 0, 0, 1048576});
+    }
+    slots.push_back({524271, 0, 2, 0});
+    slots.push_back({524271, 0, 2, 0});
+
+    const auto initial =
+        bench::project_context(pattern, limits, slots, shared, UINT64_MAX);
+    check(initial.allocated_pages == 65534ULL);
+    check(initial.promised_pages == 134217728ULL);
+
+    slots.back().generation += 16;
+    rejects<std::out_of_range>("physical", [&] {
+        bench::project_context(pattern, limits, slots, shared, UINT64_MAX);
+    });
+
+    slots.back().generation -= 16;
+    const auto retried =
+        bench::project_context(pattern, limits, slots, shared, UINT64_MAX);
+    check(retried.allocated_pages == 65534ULL);
+    check(retried.promised_pages == 134217728ULL);
+}
+
 void check_large_offsets() {
     constexpr std::uint64_t literal_layers = 8;
     constexpr std::uint64_t literal_tokens_per_page = 16;
@@ -262,6 +291,7 @@ int main() {
     std::string pattern;
     for (int i = 0; i < 32; ++i) pattern += i < 28 ? "ME" : "M-";
     pattern += "********";
+    check_fragmented_pool(pattern);
     check_mixed_budget(pattern);
     check_idle_guarantee(pattern);
     const auto plan = [&](std::span<const SlotDemand> slots, uint64_t free = UINT64_MAX) {
