@@ -62,3 +62,16 @@ python3 -B tools/weights.py verify "$CHECKPOINT" --build build/gpu --cache "$cac
 6. `--reuse` 只核對前次預載收據，沒有新上卡。預設仍重算內容，只有受控不可變快照才可在 verify 加 `--immutable` 略過全檔雜湊。使用可信本機檔案系統及專用 0700 目錄，禁止執行中修改來源或工具。檔案描述元保留至操作結束，子程序按原路徑讀取，前後核對身分。這種核對無法防禦同權限惡意竄改。搬移、換檔、失配或損壞時停止使用舊計畫，核實來源後重做 prepare 和 verify。僅執行檔或 GPU 改變時重做 verify。未知布局直接拒載。
 
 離線回歸使用 `ctest --test-dir build/gpu -R '^weight-plan$' --output-on-failure`。微型合成樣本、模擬裝置回應和九筆歷史資料重播不能替代本提交在完整快照上的實機結果。
+
+## 4. Nano 常駐配置前的容量試算
+
+TASK-032／AC-043 的首批入口限 Linux、單張 SM120、原生 A 及正式 Nano。由 T-48 在同版隔離建置、獨立新目錄完成上節 prepare 後，於模型未上卡時執行。工具與 inspector 摘要均有變更，舊計畫須重建。下例只計已知成本，額外尖峰先填 0，正式對照須另填同時存活的額外位元組。
+
+```sh
+python3 -B tools/weights.py budget "$CHECKPOINT" --build build/gpu --cache "$cache" \
+  --context 262144 --slots 6 --extra-bytes 0 --reserve-bytes 268435456
+```
+
+重新校驗七檔、KIR、現有載入計畫、裝置及驅動。以原生對齊配置和 MXFP4 磚塊限制篩選，逐槽計入含輸出的位置、FP8 頁、頁表、Delta、單列暫存、選列和長序列分數。輸出的 pages、tables、delta 均為所有槽合計，已含於每槽 per_slot 乘上路數的結果。權重、預留和 extra 各加一次。extra 應含分塊、索引投影、復原、Vision、LoRA、Graph、草稿等尚未計入的增量，已駐留權重不得重扣。
+
+主機只檢查 4 MiB 讀取緩衝。nvidia-smi 的空閒 MiB 是啟動前讀值。scope 固定為 preload-estimate-only，不上卡、不寫 validation.json、不認列服務容量。容量不足應拒絕，餘額足夠仍須在實際配置前後重查 CUDA 可用量，核對預留、實占、尖峰與實際 Kernel，再依 [V1 聯合最佳化](docs/validation-plan.md#v1-聯合最佳化) 實填驗收。完整校驗會改變頁面駐留，冷載對照須重建同等條件。

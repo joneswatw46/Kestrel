@@ -1,0 +1,57 @@
+#include "service_budget.hpp"
+#include <iostream>
+
+namespace {
+void check(bool ok) {
+    if (!ok) throw std::logic_error("incorrect service budget");
+}
+template<class E> void rejects(auto call) {
+    try { call(); } catch (const E&) { return; }
+    throw std::logic_error("expected rejection");
+}
+}
+
+int main() {
+    std::string pattern;
+    for (int i = 0; i < 32; ++i) pattern += i < 28 ? "ME" : "M-";
+    pattern += "********";
+    constexpr std::uint64_t weights = 63283852200ULL, reserve = 256ULL << 20;
+    const auto project = [&](std::size_t context, std::uint64_t n, std::uint64_t extra = 0) {
+        return bench::service_budget(pattern, weights, context, n, extra, reserve);
+    };
+    for (auto n : {1u, 2u, 4u, 6u}) {
+        auto b = project(262144, n, 8192);
+        check(b.pages == 1367343104ULL * n && b.tables == 65536ULL * n);
+        check(b.delta == 63307776ULL * n);
+        check(b.per_slot == 69681184ULL + 16452 + 24644 + 1048576 + 1367343104 + 65536);
+        auto bytes = weights + reserve + 8192 + n * b.per_slot;
+        check(b.device.required() == bytes);
+        b.device.check_resident_capacity(bytes);
+        rejects<std::runtime_error>([&]{ b.device.check_resident_capacity(bytes-1); });
+        b.device.check_resident_reserve(reserve);
+        rejects<std::runtime_error>([&]{ b.device.check_resident_reserve(reserve-1); });
+    }
+    check(project(16, 2).pages == 2 * 83456);
+    check(project(17, 2).pages == 4 * 83456);
+    check(project(1024, 6).tables == 6 * 256 && project(1025, 6).tables == 6 * 512);
+    check(project(2049, 1).per_slot - project(2048, 1).per_slot == 83456 + 256 + 2049 * 4);
+    rejects<std::out_of_range>([&]{ project(0, 1); });
+    rejects<std::out_of_range>([&]{ project(262145, 1); });
+    rejects<std::invalid_argument>([&]{ project(1, 0); });
+    rejects<std::invalid_argument>([&]{ bench::service_budget("M*", weights, 1, 1, 0, reserve); });
+    auto reordered = pattern;
+    std::swap(reordered[0], reordered[1]);
+    rejects<std::invalid_argument>([&]{ bench::service_budget(reordered, weights, 1, 1, 0, reserve); });
+    rejects<std::overflow_error>([&]{ project(1, UINT64_MAX); });
+    rejects<std::overflow_error>([&]{ project(1, 1, UINT64_MAX - project(1, 1).per_slot); });
+    std::map<std::string, kestrel::Tensor> tensors;
+    auto& scale = tensors["layers.12.experts.0.w1.weight_scale"];
+    scale.dtype = "U8";
+    scale.shape = {4096, 24};
+    bench::check_expert_tiles(tensors);
+    scale.shape[1] = 25;
+    rejects<std::invalid_argument>([&]{ bench::check_expert_tiles(tensors); });
+    scale.shape = {UINT64_MAX, 24};
+    rejects<std::invalid_argument>([&]{ bench::check_expert_tiles(tensors); });
+    std::cout << "six-slot estimate bytes=" << project(262144, 6).device.required() << '\n';
+}

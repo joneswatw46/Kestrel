@@ -8,6 +8,7 @@ target_compile_features(kestrel PUBLIC cxx_std_20)
 target_link_libraries(kestrel PRIVATE simdjson::simdjson)
 
 add_executable(kestrel-inspect src/inspect.cpp)
+target_include_directories(kestrel-inspect PRIVATE bench)
 target_link_libraries(kestrel-inspect PRIVATE kestrel)
 
 include(CTest)
@@ -111,7 +112,7 @@ if(KESTREL_LOAD_BENCH)
 endif()
 if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-  foreach(suite IN ITEMS tp1 sm120_gate full_index kv_capacity fp8_kv kv_page kv_page_codec
+  foreach(suite IN ITEMS tp1 sm120_gate full_index service_budget kv_capacity fp8_kv kv_page kv_page_codec
                          kv_prefill kv_slot kv_prefill_replay kv_budget kv_storage dsa_select dsa_rows dsa_replay dsa_scale
                          chat_response chat_request chat_utf8 chat_delivery chat_endpoint)
     add_executable(kestrel-${suite}-test tests/${suite}.cpp)
@@ -156,6 +157,9 @@ if(BUILD_TESTING)
   add_test(NAME weight-plan COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/weight_plan.py $<TARGET_FILE:kestrel-inspect>)
   set_tests_properties(weight-plan PROPERTIES LABELS "tp1")
+  add_test(NAME release-progress COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_progress.py)
+  set_tests_properties(release-progress PROPERTIES LABELS "tp1")
   add_test(NAME weight-benchmark COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/weight_benchmark.py)
   set_tests_properties(weight-benchmark PROPERTIES LABELS "tp1")

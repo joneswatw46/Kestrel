@@ -1,4 +1,4 @@
-"""Read-only SPEC-013 counts. Never grants a release or service transition."""
+"""Read-only SPEC-013/014 counts. Never grants a release or service transition."""
 import argparse
 from graphlib import TopologicalSorter
 import json
@@ -28,14 +28,16 @@ def report(state):
     # Reject an old graph or an incomplete handover rather than silently
     # changing the denominator. Workflow validation remains a separate step.
     for target, needed in (
+        ("TASK-015", {"TASK-011", "TASK-013", "TASK-014", "TASK-032"}),
         ("TASK-022", {"TASK-010", "TASK-015", "TASK-017", "TASK-021", "TASK-029", "TASK-032"}),
         ("TASK-033", {"TASK-022"}), ("TASK-023", {"TASK-022", "TASK-033"}),
         ("TASK-024", {"TASK-023"}), ("TASK-025", {"TASK-024"}), ("TASK-026", {"TASK-025"}),
     ):
         if not needed <= deps.get(target, set()):
-            raise ValueError(f"missing SPEC-013 dependencies for {target}")
+            raise ValueError(f"missing release dependencies for {target}")
     for task, ac in (("TASK-022", "AC-030"), ("TASK-033", "AC-042"), ("TASK-023", "AC-031"),
-                     ("TASK-032", "AC-040"), ("TASK-032", "AC-041"), ("TASK-011", "AC-019")):
+                     ("TASK-032", "AC-040"), ("TASK-032", "AC-041"), ("TASK-011", "AC-019"),
+                     ("TASK-032", "AC-043"), ("TASK-015", "AC-044"), ("TASK-022", "AC-045")):
         if ac not in criteria[task]:
             raise ValueError(f"missing {ac} for {task}")
     if set().union(*criteria.values()) != set(required):

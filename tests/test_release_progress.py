@@ -44,7 +44,7 @@ class ReleaseScope(unittest.TestCase):
 
     def test_no_shortcut(self):
         links = self.data["links"]
-        for src, dst in (("032", "022"), ("022", "033"), ("033", "023"), ("022", "023")):
+        for src, dst in (("032", "015"), ("032", "022"), ("022", "033"), ("033", "023"), ("022", "023")):
             self.data["links"] = [x for x in links if (x["from"], x["to"]) !=
                                   ("TASK-" + src, "TASK-" + dst)]
             with self.subTest(src=src, dst=dst), self.assertRaises(ValueError):
@@ -60,6 +60,14 @@ class ReleaseScope(unittest.TestCase):
                               if link["from"] != "AC-041"]
         with self.assertRaisesRegex(ValueError, "AC-041"):
             report(self.data)
+
+    def test_joint_planning_required(self):
+        for ac in ("AC-043", "AC-044", "AC-045"):
+            criterion = next(a for a in self.data["acceptance_criteria"] if a["id"] == ac)
+            criterion["required"] = False
+            with self.subTest(ac=ac), self.assertRaisesRegex(ValueError, ac):
+                report(self.data)
+            criterion["required"] = True
 
 
 if __name__ == "__main__":

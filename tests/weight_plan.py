@@ -81,6 +81,53 @@ class WeightPlan(unittest.TestCase):
             self.assertEqual((plan["index_cache"], plan["page_cache"]), (mode != "A", mode == "C"))
         self.assertEqual(self.hashes, self.hashes_now())
 
+    def test_budget(self):
+        self.invoke("prepare")
+        options = ("--context", "262144", "--slots", "6", "--extra-bytes", "0",
+                   "--reserve-bytes", "268435456")
+        real = subprocess.check_output
+        required = 72181364632
+        def run(cmd, **kwargs):
+            if cmd[2] != "budget":
+                return real(cmd, **kwargs)
+            self.assertEqual(cmd[3:], ["262144", "6", "0", "268435456"])
+            return w.encode(dict(weights=63283852200, pages=8204058624, tables=393216,
+                                 delta=379846656, per_slot=1438179496, required=required))
+        receipt = self.cache / "validation.json"
+        before = receipt.read_bytes()
+        with patch.object(w, "hardware", return_value=GPU), patch.object(
+                subprocess, "check_output", side_effect=run), patch.object(w, "free_memory") as free:
+            free.return_value = (required, 4 << 20)
+            result = self.invoke("budget", *options)
+            self.assertEqual((result["margin_bytes"], result["scope"]), (0, "preload-estimate-only"))
+            free.return_value = (required-1, 4 << 20)
+            with self.assertRaisesRegex(ValueError, "VRAM"):
+                self.invoke("budget", *options)
+            free.return_value = (required, (4 << 20)-1)
+            with self.assertRaisesRegex(ValueError, "host staging"):
+                self.invoke("budget", *options)
+            with patch.object(w, "scan", return_value={}), self.assertRaisesRegex(ValueError, "KIR"):
+                self.invoke("budget", *options)
+            with patch.object(w, "hardware", side_effect=[GPU, dict(GPU, uuid="other")]), \
+                    self.assertRaisesRegex(ValueError, "changed during budget"):
+                self.invoke("budget", *options)
+        self.assertEqual(receipt.read_bytes(), before)
+        for extra in (("--mode", "C"), ("--slots", "0"), ("--extra-bytes", "-1"),
+                      ("--context", "262145"), ("--reuse",)):
+            with self.assertRaises(SystemExit):
+                self.invoke("budget", *options, *extra)
+        with self.assertRaises(subprocess.CalledProcessError):
+            real([BUILD / "kestrel-inspect", self.root, "budget", "1", "1", "0", "0"])
+
+    def test_free_memory(self):
+        with patch.object(subprocess, "check_output", return_value="42000\n") as query, \
+                patch.object(Path, "read_text", return_value="MemAvailable:  1024 kB\n"):
+            self.assertEqual(w.free_memory(GPU), (42000 << 20, 1024 << 10))
+            self.assertIn("--id=GPU-test", query.call_args.args[0])
+            query.return_value = "40\n40\n"
+            with self.assertRaises(ValueError):
+                w.free_memory(GPU)
+
     def test_bad_configuration(self):
         fixture.write(self.root, "config")
         with self.assertRaises(subprocess.CalledProcessError):

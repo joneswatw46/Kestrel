@@ -161,6 +161,11 @@ def check_content(files, source):
     return elapsed(start)
 
 
+def model_ir(source, tensors):
+    return encode(dict(schema=1, content_id=digest(encode(source["sha256"])),
+                       group_values=32, nibble_order="low-first", tensors=tensors))
+
+
 def prepare(root, inspect, files, source, cache, mode):
     hash_ms = check_content(files, source)
     start = time.monotonic()
@@ -170,8 +175,7 @@ def prepare(root, inspect, files, source, cache, mode):
     samples = deep(root, inspect, files, tensors)
     deep_ms = elapsed(start)
     start = time.monotonic()
-    ir = encode(dict(schema=1, content_id=digest(encode(source["sha256"])),
-                     group_values=32, nibble_order="low-first", tensors=tensors))
+    ir = model_ir(source, tensors)
     lock = dict(source, ir_sha256=digest(ir), checked_shapes=samples)
     require(source["location"] == snapshot(root, files), "changed during preparation")
     require(source["inspector_sha256"] == digest(inspect.read_bytes()), "inspector changed")
@@ -200,6 +204,50 @@ def hardware():
     require(uuid.startswith("GPU-") and cap == "12.0" and name and driver, "unsupported GPU")
     require(os.environ.get("CUDA_VISIBLE_DEVICES", "0") in ("0", uuid), "GPU selection mismatch")
     return dict(uuid=uuid, name=name, sm=cap, driver=driver)
+
+
+def free_memory(gpu):
+    raw = subprocess.check_output(["nvidia-smi", "--id=" + gpu["uuid"],
+                                   "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                                  text=True).strip()
+    require(raw.isdecimal(), "invalid free VRAM")
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == "MemAvailable:" and fields[2] == "kB":
+            require(fields[1].isdecimal(), "invalid MemAvailable")
+            return int(raw) << 20, int(fields[1]) << 10
+    raise ValueError("missing MemAvailable")
+
+
+def budget(args, files, source, inspector):
+    # Only native resident weights have this allocation layout. Never publish
+    # a validation receipt or reuse an old memory reading for admission.
+    p = consume(args.cache, source, "A")
+    hash_ms = check_content(files, source)
+    ir = model_ir(source, scan(args.root, inspector))
+    require(ir == (args.cache / "model.kir").read_bytes(), "KIR does not match source")
+    gpu = hardware()
+    raw = subprocess.check_output([inspector, args.root, "budget", str(args.context),
+                                   str(args.slots), str(args.extra_bytes), str(args.reserve_bytes)])
+    b = json.loads(raw)
+    require(isinstance(b, dict) and set(b) == {"weights", "pages", "tables", "delta",
+            "per_slot", "required"} and all(type(v) is int and v > 0 for v in b.values())
+            and b["required"] == b["weights"] + args.slots*b["per_slot"]
+            + args.extra_bytes + args.reserve_bytes and b["required"] < 1 << 64
+            and b["pages"] + b["tables"] + b["delta"] <= args.slots*b["per_slot"],
+            "invalid budget report")
+    require(consume(args.cache, source, "A") == p and hardware() == gpu and
+            digest(inspector.read_bytes()) == source["inspector_sha256"], "changed during budget")
+    free, host = free_memory(gpu)
+    staging = 4 << 20
+    require(host >= staging, f"insufficient host staging: need {staging}, free {host}")
+    require(free >= b["required"], f"insufficient VRAM: need {b['required']}, free {free}, "
+            f"short {b['required'] - free}")
+    return dict(scope="preload-estimate-only", hash_ms=hash_ms, gpu=gpu,
+                plan=p, kir_sha256=digest(ir), context=args.context, slots=args.slots,
+                extra_bytes=args.extra_bytes, reserve_bytes=args.reserve_bytes,
+                host_staging_bytes=staging, host_available_bytes=host, free_vram_bytes=free,
+                estimated_bytes=b, margin_bytes=free-b["required"])
 
 
 def preload(binary, root, cache, mode):
@@ -284,6 +332,8 @@ def run(args):
                 publish(cache / "validation.json", encode(dict(status="pending")))
                 publish(cache / "model.lock", encode(dict(status="pending")))
                 result = prepare(root, inspector, files, source, cache, args.mode)
+            elif args.action == "budget":
+                result = budget(args, files, source, inspector)
             else:
                 result = verify(args, files, source, args.build / "kestrel-sm120")
         require(before == snapshot(root, files), "source changed")
@@ -292,14 +342,23 @@ def run(args):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("scan", "prepare", "verify"))
+    parser.add_argument("action", choices=("scan", "prepare", "budget", "verify"))
     parser.add_argument("root", type=Path)
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--mode", choices=("A", "B", "C"), default="A")
     parser.add_argument("--immutable", action="store_true", help="trusted immutable snapshot only")
     parser.add_argument("--reuse", action="store_true", help="only check a previous GPU receipt")
+    for name in ("context", "slots", "extra-bytes", "reserve-bytes"):
+        parser.add_argument("--" + name, type=int)
     args = parser.parse_args(argv)
+    sizing = (args.context, args.slots, args.extra_bytes, args.reserve_bytes)
+    if args.action == "budget":
+        if (args.mode != "A" or None in sizing or not 1 <= args.context <= 262144
+                or args.slots < 1 or min(args.extra_bytes, args.reserve_bytes) < 0):
+            parser.error("budget needs mode A, --context, --slots, --extra-bytes and --reserve-bytes")
+    elif any(x is not None for x in sizing):
+        parser.error("capacity options require budget")
     if args.action != "scan" and not args.cache:
         parser.error("--cache required")
     if args.action != "verify" and (args.reuse or args.immutable):
