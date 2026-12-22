@@ -259,9 +259,9 @@ def check_live_switch_reference(ids, count, depth, reference, proposals=None):
     if (not ids or len(ids) > count or (len(ids) < count and ids[-1] != 2)
             or 2 in ids[:-1] or any(not 0 <= token < 262144 for token in ids)):
         raise AssertionError(('switch target', len(ids), count))
-    # The seed has already been consumed. Only an early EOS may be
-    # staged where the last ordinary prediction would remain unconsumed.
-    if (not 0 <= anchor < len(ids) - 1 or start != PROMPT + anchor + 1
+    # The loop exits before asking for a draft if consuming the seed
+    # immediately predicts EOS. A later EOS can still end a live window.
+    if (not 0 <= anchor < len(ids) - 2 or start != PROMPT + anchor + 1
             or not 1 <= depth <= min(3, count - anchor - 2)
             or len(scores) > len(ids) - anchor - 2 + (ids[-1] == 2)):
         raise AssertionError(('switch anchor', anchor, start, depth, len(scores)))
@@ -537,6 +537,15 @@ def score_test():
     first = (0, 2, 20, None, live)
     check_live_switch_reference(ids, 5, 3, first, [1063, 2])
     check_live_switch_reference(ids, 3, 1, (0, 1, 20, None, live[:1]))
+    # The extra output budget does not make the last seed reachable.
+    # Check both a matching EOS and a different proposed continuation.
+    for keep, scores in ((1, live[1:]), (0, live[:1])):
+        try:
+            check_live_switch_reference(ids, 4, 1, (1, keep, 21, None, scores))
+        except AssertionError as error:
+            assert error.args[0] == ('switch anchor', 1, 21, 1, 1)
+        else:
+            raise AssertionError(('accepted draft after terminal prediction', keep))
     for target, count, anchor, start in (
             (ids, 5, 0, 19), (ids, 5, 0, 21), (ids, 5, -1, 19),
             (ids, 5, 2, 22), (ids, 4, 0, 20), (ids[:-1], 5, 0, 20),
