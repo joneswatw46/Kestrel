@@ -277,6 +277,35 @@ def check_device_scores(raw, ranked, reference, *, head_scores=None):
                          f'expected={rounded[i]}')
 
 
+def check_device_files(device_order, device_scores, device_key_scales,
+                       values, order, scales, heads):
+    """Read rank order separately from position-indexed scores and scales."""
+    fmt, path = device_order
+    index = {'pow2': 0, 'page': 1}[fmt]
+    selected, reference_scores = order[index], values[index]
+    count = len(reference_scores)
+    with Path(path).open('rb') as src:
+        raw = src.read(2048 * 4 + 1)
+    if device_key_scales:
+        with device_key_scales.open('rb') as src:
+            recorded = src.read(count * 4 + 1)
+        check_key_scales(recorded, scales[index])
+        print(f'supplied_key_scales bitwise_match=true format={fmt} count={count} '
+              f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
+    if device_scores:
+        with device_scores.open('rb') as src:
+            recorded = src.read(count * 4 + 1)
+        check_device_scores(recorded, raw, reference_scores,
+                            head_scores=heads[index])
+        print(f'supplied_scores fp32_match=true format={fmt} count={count} '
+              f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
+    # The device may sort its own FP32 scores exactly and still
+    # disagree with the unrounded ranking. Always run both checks.
+    compare_order(raw, selected, count, reference=reference_scores)
+    print(f'supplied_order match=true format={fmt} count={len(selected)} '
+          f'sha256={hashlib.sha256(raw).hexdigest()}')
+
+
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
               device_order=None, device_scores=None, device_key_scales=None):
     # Check the pinned headers before mapping any tensors. The caller must
@@ -354,28 +383,8 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
         for name, order in (('pow2', a), ('page', b)):
             print(f'{name}_order_u32le_sha256={hashlib.sha256(order.astype("<u4")).hexdigest()}')
         if device_order:
-            fmt, path = device_order
-            with Path(path).open('rb') as src:
-                raw = src.read(2048 * 4 + 1)
-            selected, reference_scores = {'pow2': (a, row), 'page': (b, page)}[fmt]
-            if device_key_scales:
-                with device_key_scales.open('rb') as src:
-                    recorded = src.read(len(x) * 4 + 1)
-                check_key_scales(recorded, scales[0 if fmt == 'pow2' else 1])
-                print(f'supplied_key_scales bitwise_match=true format={fmt} count={len(x)} '
-                      f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
-            if device_scores:
-                with device_scores.open('rb') as src:
-                    recorded = src.read(len(x) * 4 + 1)
-                check_device_scores(recorded, raw, reference_scores,
-                                    head_scores=heads[0 if fmt == 'pow2' else 1])
-                print(f'supplied_scores fp32_match=true format={fmt} count={len(x)} '
-                      f'sha256={hashlib.sha256(recorded).hexdigest()}', flush=True)
-            # The device may sort its own FP32 scores exactly and still
-            # disagree with the unrounded ranking. Always run both checks.
-            compare_order(raw, selected, len(x), reference=reference_scores)
-            print(f'supplied_order match=true format={fmt} count={len(a)} '
-                  f'sha256={hashlib.sha256(raw).hexdigest()}')
+            check_device_files(device_order, device_scores, device_key_scales,
+                               values, order, scales, heads)
         return
     k = project_keys(x)
     changed = 0
@@ -537,6 +546,52 @@ def test_capture_files(root):
     with np.testing.assert_raises_regex(ValueError, 'unpaired indexer capture'):
         reader_difference(history_rows(history), actual)
     print('PASS synthetic capture_files rows=2 invalid=5')
+
+
+def test_device_files(root):
+    ranks, score_file, scale_file = root/'order', root/'scores', root/'scales'
+    keys = np.zeros((2050, 128), dtype='<f4')
+    keys[:, 0] = 2
+    keys[512, 0] = 4
+    keys[-2:, 0] = [1, .525]
+    scales = np.empty((2, len(keys)), dtype='<f4')
+    heads = np.empty_like(scales)
+    values, order = rank_prefix(np.eye(4, 128), np.array([1., 0., 0., 0.]),
+                                keys, lambda block: block, key_scales=scales, head_scores=heads)
+    positions = np.array([512, *range(512), *range(513, 2048)], dtype='<u4')
+    positions.tofile(ranks)
+    for fmt, divisor in (('pow2', 256), ('page', 448)):
+        peaks = keys[:, 0].copy()
+        if fmt == 'pow2':
+            # At scale 1/512, .525 rounds to the E4M3 level 256.
+            peaks[-1] = .5
+        scales_by_pos = peaks / np.float32(divisor)
+        scores_by_pos = (peaks.astype(np.float64) / math.sqrt(512)).astype('<f4')
+        scales_by_pos.tofile(scale_file)
+        scores_by_pos.tofile(score_file)
+
+        def verify():
+            check_device_files((fmt, ranks), score_file, scale_file, values, order, scales, heads)
+
+        with redirect_stdout(io.StringIO()) as log:
+            verify()
+        require([line.split()[0] for line in log.getvalue().splitlines()] ==
+                ['supplied_key_scales', 'supplied_scores', 'supplied_order'], 'file checks')
+        # Cross the tile boundary and then swap only rows outside top-k.
+        for pos in (511, 2048):
+            for path, data, error in (
+                    (scale_file, scales_by_pos, f'key scale mismatch position={pos} '),
+                    (score_file, scores_by_pos, 'order mismatch rank=0 ' if pos == 511
+                     else 'device score mismatch position=2048 ')):
+                swapped = data.copy()
+                swapped[pos:pos+2] = data[pos:pos+2][::-1]
+                swapped.tofile(path)
+                with redirect_stdout(io.StringIO()) as log:
+                    with np.testing.assert_raises_regex(ValueError, error):
+                        verify()
+                require('supplied_order' not in log.getvalue(), 'accepted permuted capture')
+                data.tofile(path)
+    print('PASS synthetic device_files formats=2 rows=2050 swapped_pairs=8')
 
 
 def self_test():
@@ -736,6 +791,7 @@ if __name__ == '__main__':
     if args.self_test:
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
+            test_device_files(Path(tmp))
     if not args.self_test:
         root = args.checkpoint or args.sample
         params = (root/'params.json').read_bytes()
