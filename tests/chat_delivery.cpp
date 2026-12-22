@@ -103,6 +103,52 @@ void split_arguments(bool stream) {
     fails([&] { slot.finish(true); });
 }
 
+void escape_arguments(bool stream) {
+    const std::string json =
+        R"({"q":"a\"b","bs":"c\\d","nl":"line\nnext","u":"中文😀"})";
+
+    ChatDelivery slot([](bool){ return true; });
+    std::string out;
+    slot.start([&](std::string_view b){ out += b; return b.size(); },
+               "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.tool("b", "edit");
+    for (std::size_t i = 0; i < json.size(); ++i) {
+        slot.argument_bytes(0, json.substr(i, 1));
+        slot.argument_bytes(1, json.substr(i, 1));
+    }
+    slot.finish();
+    check(slot.ready());
+
+    ChatDelivery expectedSlot([](bool){ return true; });
+    std::string expected;
+    expectedSlot.start([&](std::string_view b){ expected += b; return b.size(); },
+                       "id", "Nano", 1, stream);
+    expectedSlot.tool("a", "read");
+    expectedSlot.tool("b", "edit");
+    for (std::size_t i = 0; i < json.size(); ) {
+        const unsigned char c = static_cast<unsigned char>(json[i]);
+        std::size_t len = 1;
+        if ((c & 0x80u) == 0x00u) {
+            len = 1;
+        } else if ((c & 0xE0u) == 0xC0u) {
+            len = 2;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            len = 3;
+        } else {
+            len = 4;
+        }
+        std::string piece = json.substr(i, len);
+        expectedSlot.arguments(0, piece);
+        expectedSlot.arguments(1, piece);
+        i += len;
+    }
+    expectedSlot.finish();
+    check(expectedSlot.ready());
+
+    check(out == expected);
+}
+
 void exercise(bool stream) {
     kestrel::ChatResponse ref("id", "Nano", 1, stream);
     auto expected = ref.start();
@@ -146,6 +192,8 @@ void exercise(bool stream) {
 } // namespace
 
 int main() {
+    escape_arguments(false);
+    escape_arguments(true);
     split_tokens(true);
     split_tokens(false);
     split_arguments(true);
