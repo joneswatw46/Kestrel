@@ -135,6 +135,7 @@ def self_test():
              'reduction=warp full_static_shared_bytes=96 dense_static_shared_bytes=64']
     biased = lines.copy()
     asymmetric = lines.copy()
+    reversing = lines.copy()
     for path, size in [('full', 652), ('dense', 520)]:
         for pair in range(10):
             variants = [('shared_tree', pair + 1), ('warp', 1 + pair % 2)]
@@ -145,8 +146,10 @@ def self_test():
             for order, (name, ms) in enumerate(variants):
                 slow = (name == 'warp') == (path == 'full')
                 duration = (100 if slow else 1) if pair == 9 else (1 if slow else 2)
+                block = pair // 2
+                base = (2 + block if path == 'full' else 6 - block) if name == 'shared_tree' else 1
                 for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1),
-                                        (asymmetric, duration)]:
+                                        (asymmetric, duration), (reversing, base * (4 if order == block % 2 else 1))]:
                     target.append(f'kv_write path={path} pair={pair} order={order} reduction={name} '
                                   f'warmup_pairs=2 rows=1024 payload_B_per_row={size} event_ms={elapsed} '
                                   f'mean_us_per_row={elapsed / 1.024:.9g} '
@@ -232,6 +235,14 @@ def self_test():
         if (path[key] != 2.125 or path[diagnostic] != {
                 'by_block': [1.] * 5, 'median': 1., 'median_absolute_deviation': 0.}):
             raise AssertionError(path)
+    # Move the penalty from first to second launch on alternate blocks.
+    # Local balancing must preserve the trend even as the bias reverses.
+    trends = report('\n'.join(reversing + [PASS]))
+    for path, blocks in [('full', [2, 3, 4, 5, 6]), ('dense', [6, 5, 4, 3, 2])]:
+        stats = trends[path]
+        if (stats[diagnostic] != {'by_block': blocks, 'median': 4, 'median_absolute_deviation': 1} or
+                stats[by_order]['shared_tree']['median'] != 8 or stats[by_order]['warp']['median'] != 1.5):
+            raise AssertionError(stats)
     if (result['full'][key] != 3.5 or result['dense'][key] != .25 or
             result['dense']['warp']['median_payload_B_per_s'] != 133120000 or
             result['full']['shared_tree']['median_us_per_row'] != 5.37109375):
