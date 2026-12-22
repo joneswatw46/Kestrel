@@ -92,6 +92,20 @@ void tools() {
           messages[3].tool_call_id == messages[1].tool_calls[0].id);
     rejects(request(unicode + moon + R"(,{"role":"tool","tool_call_id":"x\u0000🌕","content":"a"})"));
     rejects(request(unicode + rocket + R"(,{"role":"tool","tool_call_id":"x","content":"b"})"));
+    // A second group may repeat the function, but it must use fresh IDs
+    // and consume only its own results. Check this at the wire parser,
+    // independently of the narrower single-group Tekken template.
+    const auto first_turn = turn + b + a + ",";
+    const auto both = parse_chat_request(request(first_turn + unicode + moon + rocket), 17);
+    check(both.messages.size() == 8 && both.messages[4].role == "user" &&
+          both.messages[5].tool_calls.at(1).id == messages[2].tool_call_id &&
+          both.messages[6].tool_call_id == messages[2].tool_call_id &&
+          both.messages[7].tool_call_id == messages[3].tool_call_id);
+    rejects(request(first_turn + unicode + moon + a));
+    rejects(request(first_turn + user + R"(,{"role":"assistant","tool_calls":[
+        {"id":"c","type":"function","function":{"name":"read","arguments":"{}"}},
+        {"id":"\u0062","type":"function","function":{"name":"read","arguments":"{}"}}]})" +
+        b + R"(,{"role":"tool","tool_call_id":"c","content":"a"})"));
     for (const auto* args : {"[]", "{", "null", R"({\"list\":[{\"x\":1,\"x\":2}]})",
                              R"({\"list\":[{\"x\":1,\"\\u0078\":2}]})"})
         rejects(request(user + R"(,{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"x","arguments":")" +
