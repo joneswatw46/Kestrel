@@ -215,7 +215,11 @@ class TestRetrievalTier(unittest.TestCase):
 
             cases[0][4].write_bytes(b"2 1\n")
             cases[0][5].write_bytes(base_stderr.replace(b"token=0 ", b"token=2 "))
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, r"record \(0, 0\): expected=6309 got=2"):
+                check_tier(count, cases)
+            # The wrong first ID was emitted before the bad score total.
+            cases[0][5].write_bytes(cases[0][5].read_bytes().replace(b"268402688", b"0"))
+            with self.assertRaisesRegex(ValueError, r"record \(0, 0\): expected=6309 got=2"):
                 check_tier(count, cases)
 
 
