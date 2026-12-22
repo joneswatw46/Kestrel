@@ -47,9 +47,17 @@ TASK-020 重用 027 的頁池和長文能力，驗多槽隔離與 SM120 調校�
 
 ### 單輪生成與索引資料
 
-用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行單一 user 的 Nano 請求，明送 `max_tokens`。提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，仍待驗可見答案、即時串流及工具模板。
+用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行 Nano 請求，明送 `max_tokens`。提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，不得當作可見答案。
+
+工具子集接受單一 user 與具有 name、description、parameters 的 function 宣告。可接一組 assistant 呼叫、依 tool_call_id 配對的所有文字結果及下一輪 user。固定版編碼按呼叫次序整理反序結果，單輪、帶工具首輪及追問分別以 17、76、108 個 ID 對照。回填只接受既有的 role、content、tool_call_id。模型端的呼叫名稱須已宣告，參數按索引重組，客戶端提供結果。
+
+T-48 #3343 在 `85e7b7b` 以 Nano 95B `8b1fcd46`、FP8 KV、每次最多 512 個輸出位置，取得 read(a)、read(b) 兩個不同 ID。固定結果 first、second 反序回填後追問 a，答案含 first。兩輪各核對 JSON 與緩衝 SSE。仍需驗證即時 HTTP 串流、圖文、更多工具及真實工作負載。普通解碼維持預設。
 
 單一短序列 `--logits` 可用 `KESTREL_INDEXER12_TRACE` 指定新檔，保留第 12 層 QKV 原位量化前的 FP32 副本。僅對擷取程序設定此變數。以相同權重、ID 和執行檔的關閉擷取輸出作基線，核對兩次退出碼後執行 `python3 -B tests/indexer12.py --checkpoint "$CHECKPOINT" --history "$TRACE" --logits-trace "$ON" --logits-baseline "$OFF"`。比對兩份 stdout 位元、重建誤差、兩種鍵尺度的排名摘要。這項診斷不驗長文或裝置選列。T-48 另以 `sm120-kv-attention` 驗取消後同頁未提交列拒絕及重試，以 `sm120-kv-page` 驗兩種歸約拒絕後原位讀回。
+
+裝置候選 `0233b94` 的 `sm120-kv-attention` 以四頭已還原查詢、有號權重與 FP8 頁內索引鍵計分，按分數遞減、同分位置遞增選取至多 2,048 列。覆蓋 2,047、2,048、2,049 個可見位置，以及第 2,055 列的注意力輸出。損壞的未來鍵必須先不可見，到達該位置後拒絕並保留原輸出，恢復頁後重試。另以 `dsa_select` 做主機排序對照、`kv_budget` 核對四級長度暫存。單一查詢工作區包括輸入、分數、選列及注意力，不含尚未接入的投影。真實生成仍保留 2,048 上限，待確認索引尺度及同版裝置結果。
+
+測得第 12 層最後查詢的裝置排名時，沿用上述 `--history` 命令並附 `--device-order page FILE` 或 `--device-order pow2 FILE`。檔案為恰好 min(可見位置數, 2048) 個小端 uint32 絕對位置。保留擷取與殘差重建的首個位元差、最大差，以及兩種鍵尺度首個分數差和排名差，避免只驗入選集合。
 
 ## 單卡工期估算
 
