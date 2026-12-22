@@ -25,6 +25,8 @@ PRE_KV = 6 * 3 * 3072
 WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
 # SelectedKvScratch keeps mapped rows disjoint from the ranking in ShortKvScratch.
 SELECTED_WORKSPACE = WORKSPACE + 16_448 + 2048 * 4 + 4
+PROJECTION_SLOT_BYTES = 3716 * 4
+PROJECTION_ROW_BYTES = 8 * PROJECTION_SLOT_BYTES
 
 
 def compare_index_row(left, right, row, words, *, before=None, embedding=None):
@@ -115,14 +117,20 @@ class ProjectionResetMismatch(ValueError):
         super().__init__(f"projection reset mismatch token={token} slot={slot} word={word}")
 
 
+class ProjectionSizeError(ValueError):
+    def __init__(self, actual, expected):
+        self.row, offset = divmod(actual, PROJECTION_ROW_BYTES)
+        self.slot = offset // PROJECTION_SLOT_BYTES
+        super().__init__(f"projection trace bytes={actual} expected={expected}")
+
+
 def check_projection_reset(raw, lengths, *, token=None, defer_tail=False):
     if type(raw) is not bytes or type(lengths) is not tuple or len(lengths) != 2:
         raise ValueError
     l0, l1 = lengths
     if type(l0) is not int or type(l1) is not int or not (1 <= l0 <= 9 and 1 <= l1 <= 9):
         raise ValueError
-    bytes_per_slot = 3716 * 4
-    bytes_per_token = 8 * bytes_per_slot
+    bytes_per_token = PROJECTION_ROW_BYTES
     second_start = l0 * bytes_per_token
     expected = (l0 + l1) * bytes_per_token
     start, end = 0, min(l0, l1) * bytes_per_token
@@ -130,20 +138,20 @@ def check_projection_reset(raw, lengths, *, token=None, defer_tail=False):
         if type(token) is not int or not 0 <= token < min(l0, l1):
             raise ValueError
         start, end = token * bytes_per_token, (token + 1) * bytes_per_token
-    # A reset token is comparable once both copies are complete. Defer
-    # damage beyond that token until the end of the paired prefix.
+    # A reset token is comparable once both copies are complete. The
+    # per-row caller handles later size errors in trace order.
     complete = max(0, len(raw) - second_start) // bytes_per_token
     end = min(end, complete * bytes_per_token)
     first = raw[start:end]
     second = raw[second_start + start:second_start + end]
     if first == second:
         if len(raw) != expected and (not defer_tail or token is None or token >= complete):
-            raise ValueError(f"projection trace bytes={len(raw)} expected={expected}")
+            raise ProjectionSizeError(len(raw), expected)
         return None
     for offset, (left_byte, right_byte) in enumerate(zip(first, second), start):
         if left_byte != right_byte:
             token, remainder = divmod(offset, bytes_per_token)
-            slot, word_offset = divmod(remainder, bytes_per_slot)
+            slot, word_offset = divmod(remainder, PROJECTION_SLOT_BYTES)
             word = word_offset // 4
             raise ProjectionResetMismatch(token, slot, word)
     raise ValueError
@@ -362,6 +370,10 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
         if embeddings is not None and (len(embeddings) != rows or words - vocab < 3 * 3072
                                        or any(len(e) != 3072 * 4 for e in embeddings)):
             raise ValueError('invalid index embedding geometry')
+        projection_error = None
+        expected_bytes = rows * PROJECTION_ROW_BYTES
+        if projections is not None and len(projections) != expected_bytes:
+            projection_error = ProjectionSizeError(len(projections), expected_bytes)
         for i in range(rows if size_error is None else size_error.complete_rows):
             left, right = a.read(stride), b.read(stride)
             before = None
@@ -372,13 +384,18 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
             embedding = embeddings[i] if embeddings is not None else None
             # An attention projection precedes its stage's residual write,
             # as well as all later stages, the final norm and the logits.
-            if projections is not None and before is not None:
+            if projections is not None:
                 try:
-                    check_projection_reset(projections, (prompt, prompt + feedback),
-                                           token=i - prompt, defer_tail=i < 2 * prompt - 1)
-                except ValueError as error:
+                    # Delay projection length errors until the first incomplete
+                    # row, or until after all feedback for trailing data.
+                    if projection_error is not None and i == projection_error.row:
+                        raise projection_error
+                    if before is not None:
+                        check_projection_reset(projections, (prompt, prompt + feedback),
+                                               token=i - prompt, defer_tail=True)
+                except (ProjectionSizeError, ProjectionResetMismatch) as error:
                     prefix = words - vocab
-                    if pattern is not None and isinstance(error, ProjectionResetMismatch):
+                    if pattern is not None:
                         layers = [j for j, kind in enumerate(pattern) if kind == '*']
                         if len(layers) != 8:
                             raise ValueError('indexer layer count') from error
@@ -388,7 +405,7 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                         prefix = (3 * (layer + 1) + pattern[:layer].count('E')) * 3072
                     end = 4 * prefix
                     compare_index_row(left[:end], right[:end], i, prefix,
-                                      before=before[:end], embedding=embedding)
+                                      before=before[:end] if before is not None else None, embedding=embedding)
                     raise
             compare_index_row(left, right, i, words, before=before, embedding=embedding)
             expected = step_prediction(i, prompt, ids)
@@ -401,6 +418,8 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                     raise ValueError(f'index prediction mismatch row={i} top1={top} expected={expected}')
         if size_error is not None:
             raise size_error
+        if projection_error is not None:
+            raise projection_error
         if a.read(1) or b.read(1):
             raise ValueError('extra index trace bytes')
 
@@ -733,6 +752,19 @@ def test_projection_trace_order():
                     assert str(exc).startswith(expected), str(exc)
                 else:
                     raise AssertionError('missed projection and residual reset errors')
+                # Truncate this slot in the initial prompt, before reset.
+                # The same residual boundary determines the first failure.
+                indexed.write_bytes(raw[words * 4:] + bytes(words * 4))
+                length = (slot + 1) * 3716 * 4 - 1
+                expected = (f'index trace mismatch row=0 word={col} ' if col < boundary
+                            else f'projection trace bytes={length} expected={len(projections)}')
+                try:
+                    compare_index_traces(plain, indexed, 1, words=words, feedback=0,
+                                         ids=(0,), vocab=2, projections=bytes(length), pattern=pattern)
+                except ValueError as exc:
+                    assert str(exc).startswith(expected), str(exc)
+                else:
+                    raise AssertionError('missed truncated projection or residual mismatch')
 
 
 def test_index_ranks():
@@ -1172,6 +1204,12 @@ def self_test():
              'projection trace bytes=475647 expected=594560'),
             (record, record, bytes(len(projections) + 1),
              'projection trace bytes=594561 expected=594560'),
+            (record, record[:48] + row(4, 7, 6) + record[64:], bytes(len(projections) - 1),
+             'index trace mismatch row=3 word=2 '),
+            (record, record[:64] + row(7, 8, 10), bytes(len(projections) + 1),
+             'index trace mismatch row=4 word=3 '),
+            (record, record[:64] + row(7, 8, 10), bytes(len(projections) - 1),
+             'projection trace bytes=594559 expected=594560'),
         ):
             try:
                 paired(left, right, raw)
