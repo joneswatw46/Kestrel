@@ -83,3 +83,39 @@ def invalid_memory_fields():
         "free_before=900 capacity=1000",
         "free_before=900 free_after=200",
     ]
+
+
+def impossible_trials(header, rows):
+    sent_idx = header.index('sent')
+    capacity_idx = header.index('capacity')
+    free_before_idx = header.index('free_before')
+    free_after_idx = header.index('free_after')
+    reserve = 64 * 1024 * 1024
+
+    for i in range(len(rows)):
+        sent = int(rows[i][sent_idx], 10)
+        capacity = int(rows[i][capacity_idx], 10)
+
+        dataset = []
+        for j in range(len(rows)):
+            row = list(rows[j])
+            if j == i:
+                row[free_before_idx] = str(sent + reserve)
+            dataset.append(row)
+        yield dataset
+
+        dataset = []
+        for j in range(len(rows)):
+            row = list(rows[j])
+            if j == i:
+                row[free_after_idx] = str(capacity - sent + 1)
+            dataset.append(row)
+        yield dataset
+
+        dataset = []
+        for j in range(len(rows)):
+            row = list(rows[j])
+            if j == i:
+                row[capacity_idx] = str(2 ** 64)
+            dataset.append(row)
+        yield dataset
