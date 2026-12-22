@@ -42,6 +42,10 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
     written after staging (the end of clean for a bonus EOS). An accepted
     terminal EOS is never a canonical input, so exclude it from common.
     """
+    # The final replay length is derived from the clean capture. Losing
+    # its last row together with both retries would preserve every count.
+    if clean.ndim != 2 or len(clean) != 390 or not clean.shape[1] or clean.dtype != '<f4':
+        raise AssertionError(('EOS reference layout', clean.shape, clean.dtype))
     assert 0 < start <= replay <= len(clean)
     assert 0 <= keep <= depth
     common = min(keep, len(clean) - start)
@@ -1707,6 +1711,20 @@ def self_test():
         pair = np.stack([trace(history)] * 2)
         args = clean, pair.ravel(), start, len(draft), writes, replay, keep
         assert check_trace(*args).tobytes() == trace(draft).tobytes()
+        if name == 'first-reject':
+            # Change the last canonical row count in all three captures.
+            # Interrupted trials only replay row 388, so they stay intact.
+            for reference, both in ((clean[:-1], pair[:, :-1]),
+                                    (trace(range(391)), np.stack([trace(history + [390])] * 2)),
+                                    (clean[:, :0], pair[:, :, :0]),
+                                    (clean.view('<u4'), pair.view('<u4'))):
+                try:
+                    check_trace(reference, both.ravel(), *args[2:])
+                except AssertionError as error:
+                    assert error.args[0] == ('EOS reference layout', reference.shape, reference.dtype)
+                else:
+                    raise AssertionError(('accepted malformed EOS reference', reference.shape))
+                faults += 1
         if len(history) == 400:
             equal_length[name] = pair, args[2:]
         for incomplete in (pair.ravel()[:-1], pair.ravel()[:-clean.shape[1]]):
