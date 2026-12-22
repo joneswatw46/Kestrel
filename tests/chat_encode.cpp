@@ -147,14 +147,14 @@ void tool_boundary() {
 
     // At the last step the worker owes done. One token earlier the
     // launcher must cancel. In either case restart the tool IDs on retry.
-    for (bool stream : {false, true}) for (int limit : {5, 6}) {
+    auto exercise = [&](bool stream, int limit, bool bad_reset) {
         const auto body = [&](bool sse, int steps) {
             return R"({"model":"Nano","messages":[{"role":"user","content":"x"}],"tools":[)" +
                    request.tools.front() + R"(],"stream":)" + (sse ? "true" : "false") +
                    R"(,"max_tokens":)" + std::to_string(steps) + "}";
         };
         std::string inputs = "9\n1000\n32\n1001\n9\n";
-        inputs += limit == 5 ? "done\n" : "cancelled\n";
+        inputs += (limit == 5) != bad_reset ? "done\n" : "cancelled\n";
         std::istringstream replies(inputs + "9\n1000\n32\n1004\n2\ndone\n");
         std::ostringstream commands;
         ResidentChatStep worker(replies, commands);
@@ -169,13 +169,28 @@ void tool_boundary() {
                     }, generate);
             });
         };
-        reject<std::invalid_argument>([&] { run(body(stream, limit)); });
         ChatResponse first("id", "Nano", 1, stream);
         auto prefix = first.start();
         prefix += first.tool("000000001", "read");
         prefix += first.arguments(0, "{");
         const std::string actions = " 1\nnext\nnext\nnext\nnext\n";
         const auto launch = std::to_string(limit) + actions + (limit == 5 ? "" : "cancel\n");
+        if (bad_reset) {
+            try {
+                run(body(stream, limit));
+                check(false);
+            } catch (const std::runtime_error& error) {
+                check(std::string_view(error.what()) ==
+                      "expected a tool argument object; cancellation unconfirmed");
+                reject<std::invalid_argument>([&] { std::rethrow_if_nested(error); });
+            }
+            // A valid reply queued after a stale ack cannot revive the slot.
+            reject<std::logic_error>([&] { run(body(!stream, 5)); });
+            check(!worker.slot.ready() && wire == prefix && commands.str() == launch &&
+                  replies.tellg() == std::streampos(inputs.size()));
+            return;
+        }
+        reject<std::invalid_argument>([&] { run(body(stream, limit)); });
         check(worker.slot.ready() && wire == prefix && commands.str() == launch &&
               replies.tellg() == std::streampos(inputs.size()));
         run(body(!stream, 5));
@@ -185,7 +200,10 @@ void tool_boundary() {
         expected += retry.arguments(0, "{}");
         expected += retry.finish();
         check(worker.slot.ready() && wire == expected && commands.str() == launch + "5" + actions);
-    }
+    };
+    for (bool stream : {false, true})
+        for (int limit : {5, 6})
+            for (bool bad_reset : {false, true}) exercise(stream, limit, bad_reset);
 }
 
 void live_launcher() {
