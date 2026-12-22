@@ -3,6 +3,7 @@
 #include "chat_response.hpp"
 #include "chat_utf8.hpp"
 
+#include <exception>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -138,6 +139,14 @@ private:
                 rest.remove_prefix(written);
             }
             writing_ = false;
+        } catch (const std::invalid_argument& cause) {
+            // Decode errors here close the slot before ChatEndpoint can
+            // report a failed cancellation. Keep the typed cause as well.
+            writing_ = false;
+            if (!close(true))
+                std::throw_with_nested(std::runtime_error(
+                    std::string(cause.what()) + "; cancellation unconfirmed"));
+            throw;
         } catch (...) {
             writing_ = false;
             close(true);
