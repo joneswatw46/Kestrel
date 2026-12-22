@@ -1637,6 +1637,42 @@ def test_mixed_device_files(root):
     print('PASS synthetic mixed_device_files valid=2 rejected=14')
 
 
+def test_stale_cutoff_scales(root):
+    # The only two losers straddle a page and tile boundary. Swapping
+    # their peaks leaves every score and rank intact, but one FP32 step
+    # above 448 doubles the power-of-two scale.
+    keys = np.zeros((2050, 128), dtype='<f4')
+    keys[:, 0] = 448
+    keys[2047:2049, 0] = 0
+    keys[2047:2049, -1] = [448, np.nextafter(np.float32(448), np.float32(449))]
+    ranks, scores_file, scales_file = (root/name for name in ('ids', 'dots', 'steps'))
+    np.array([*range(2047), 2049], dtype='<u4').tofile(ranks)
+    (keys[:, 0].astype(np.float64) / math.sqrt(512)).astype('<f4').tofile(scores_file)
+    scales = np.empty((2, len(keys)), dtype='<f4')
+    heads = np.empty_like(scales)
+    for attempt in range(2):
+        if attempt:
+            previous = scales.copy()
+            keys[[2047, 2048]] = keys[[2048, 2047]]
+        values, order = rank_prefix(np.eye(4, 128), np.ones(4), keys, lambda block: block,
+                                    key_scales=scales, head_scores=heads)
+        for i, fmt in enumerate(('pow2', 'page')):
+            high = 2 if not i else np.nextafter(np.float32(1), np.float32(2))
+            expected = np.ones(len(keys), dtype='<f4')
+            expected[2048 - attempt] = high
+            np.testing.assert_array_equal(scales[i], expected)
+            args = ((fmt, ranks), scores_file, scales_file, values, order, scales, heads)
+            with redirect_stdout(io.StringIO()) as log:
+                if attempt:
+                    previous[i].tofile(scales_file)
+                    with np.testing.assert_raises_regex(ValueError, 'key scale mismatch position=2047 '):
+                        check_device_files(*args)
+                    require('supplied_' not in log.getvalue(), 'published stale scale receipt')
+                expected.tofile(scales_file)
+                check_device_files(*args)
+    print('PASS synthetic stale_cutoff_scales rows=2050 rejected=2 valid=4')
+
+
 def test_last_tile_failure():
     # A whole top-k is available after four tiles, but row 2048 must still
     # participate. In the last case only the second key format fails.
@@ -2307,6 +2343,7 @@ if __name__ == '__main__':
             test_mapped_alias(Path(tmp))
             test_permuted_heads(Path(tmp))
             test_mixed_device_files(Path(tmp))
+            test_stale_cutoff_scales(Path(tmp))
     if not args.self_test:
         root = args.checkpoint or args.sample
         params = (root/'params.json').read_bytes()
