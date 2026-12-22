@@ -95,16 +95,20 @@ def generate(codec, prefix, checkpoint, body):
             # The first ID needs no action. Each next consumes one more
             # step, and cancel ends the exchange before the last step.
             remaining = int(count) - 1
-            while True:
+            while remaining:
                 action = api.stdout.readline(len(marker))
                 if action == marker:
                     break
-                if not remaining or action not in (b'next\n', b'cancel\n'):
+                if action not in (b'next\n', b'cancel\n'):
                     raise ValueError('incomplete resident exchange')
                 worker.stdin.write(action)
                 worker.stdin.flush()
                 remaining = 0 if action == b'cancel\n' else remaining - 1
+            # No further commands are legal. A worker may wait for EOF
+            # before its reset, and the codec waits for that reset.
             worker.stdin.close()
+            if not remaining and api.stdout.readline(len(marker)) != marker:
+                raise ValueError('incomplete resident exchange')
             if worker.wait():
                 raise RuntimeError('resident worker failed')
             if remaining:
