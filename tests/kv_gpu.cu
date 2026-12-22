@@ -4,9 +4,13 @@
 #include "sm120.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -177,14 +181,123 @@ void exercise() {
               << " full_static_shared_bytes=" << full.sharedSizeBytes
               << " dense_static_shared_bytes=" << dense_attr.sharedSizeBytes << '\n';
 }
+
+struct Event {
+    cudaEvent_t value{};
+    Event() { check(cudaEventCreate(&value)); }
+    Event(const Event&) = delete;
+    Event& operator=(const Event&) = delete;
+    ~Event() { cudaEventDestroy(value); }
+};
+
+// CUDA events measure a stream of single-row launches, including any
+// dispatch gaps. Count only FP8 codes and their FP32 scales as useful
+// output. Input reads, status flags and cache traffic are not DRAM metrics.
+template<bool Short>
+void benchmark() {
+    using Input = std::conditional_t<Short, double, float>;
+    constexpr std::size_t pages = 8, length = pages * kPageTokens, rows = length * kLayers;
+    constexpr auto bytes = kVecBytes[0] + kVecBytes[1] + kVecBytes[3] + kVecBytes[4] +
+                           (Short ? 0 : kVecBytes[2] + kVecBytes[5]);
+    constexpr unsigned warmup = 2, pairs = 10;
+    std::vector<Input> k(rows * 256), v(rows * 256);
+    std::vector<float> dsa(Short ? 0 : rows * 128);
+    std::vector<std::uint8_t> expected(pages * kPageBytes, 0xa5), actual(expected.size());
+    std::vector<int> flags(rows);
+    for (std::size_t r = 0; r < rows; ++r) {
+        KvRow row;
+        for (int j = 0; j < 256; ++j) {
+            row.k[j] = (int((r + j) % 257) - 128) * .0625f;
+            row.v[j] = (int((r * 7 + j) % 263) - 131) * .125f;
+            if (j < 128) row.dsa[j] = (int((r * 11 + j) % 137) - 68) * .25f;
+        }
+        std::copy(row.k.begin(), row.k.end(), k.begin() + r * 256);
+        std::copy(row.v.begin(), row.v.end(), v.begin() + r * 256);
+        if constexpr (!Short)
+            std::copy(row.dsa.begin(), row.dsa.end(), dsa.begin() + r * 128);
+        const auto token = r / kLayers, n = token / kPageTokens;
+        auto page = std::span(expected).subspan(n * kPageBytes, kPageBytes);
+        store_row(page, n, r % kLayers, token, length, row);
+        if constexpr (Short) {
+            const auto loc = locate(r % kLayers, token, length);
+            for (int plane : {2, 5})
+                std::fill_n(page.begin() + loc.offsets[plane], kVecBytes[plane], 0xa5);
+        }
+    }
+
+    device::Buffer dk{k.size() * sizeof(Input)}, dv{v.size() * sizeof(Input)},
+                   dd{Short ? 1 : dsa.size() * sizeof(float)}, pool{expected.size()},
+                   accepted{rows * sizeof(int)};
+    check(cudaMemcpy(dk.ptr, k.data(), k.size() * sizeof(Input), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(dv.ptr, v.data(), v.size() * sizeof(Input), cudaMemcpyHostToDevice));
+    if constexpr (!Short)
+        check(cudaMemcpy(dd.ptr, dsa.data(), dsa.size() * sizeof(float), cudaMemcpyHostToDevice));
+    Event start, end;
+    for (unsigned pair = 0; pair < pairs + warmup; ++pair) {
+        for (unsigned order = 0; order < 2; ++order) {
+            const bool warp = (pair + order) % 2;
+            auto dense = warp ? device::store_short_kv<KvReduction::warp> :
+                                device::store_short_kv<KvReduction::shared_tree>;
+            auto full = warp ? device::store_kv_row<KvReduction::warp> :
+                               device::store_kv_row<KvReduction::shared_tree>;
+            check(cudaMemset(pool.ptr, 0xa5, expected.size()));
+            check(cudaMemset(accepted.ptr, 0, rows * sizeof(int)));
+            check(cudaEventRecord(start.value, nullptr));
+            for (std::size_t r = 0; r < rows; ++r) {
+                const auto token = r / kLayers, n = token / kPageTokens;
+                auto page = std::span(pool.ptr + n * kPageBytes, kPageBytes);
+                auto key = reinterpret_cast<Input*>(dk.ptr) + r * 256;
+                auto val = reinterpret_cast<Input*>(dv.ptr) + r * 256;
+                auto ok = reinterpret_cast<int*>(accepted.ptr) + r;
+                if constexpr (Short)
+                    dense(page, n, r % kLayers, token, length, key, val, ok, nullptr);
+                else
+                    full(page, n, r % kLayers, token, length, key, val,
+                         reinterpret_cast<float*>(dd.ptr) + r * 128, ok, nullptr);
+            }
+            check(cudaEventRecord(end.value, nullptr));
+            check(cudaEventSynchronize(end.value));
+            float ms = 0;
+            check(cudaEventElapsedTime(&ms, start.value, end.value));
+            check(cudaMemcpy(flags.data(), accepted.ptr, rows * sizeof(int), cudaMemcpyDeviceToHost));
+            check(cudaMemcpy(actual.data(), pool.ptr, actual.size(), cudaMemcpyDeviceToHost));
+            const auto bad = std::find_if(flags.begin(), flags.end(), [](int f) { return f != 1; });
+            if (!std::isfinite(ms) || ms <= 0 || actual != expected || bad != flags.end()) {
+                std::cerr << "path=" << (Short ? "dense" : "full") << " warp=" << warp
+                          << " pair_including_warmup=" << pair << " event_ms=" << ms;
+                if (bad != flags.end()) std::cerr << " rejected_row=" << bad - flags.begin();
+                if (actual != expected)
+                    std::cerr << " first_invalid_byte="
+                              << std::mismatch(actual.begin(), actual.end(), expected.begin()).first
+                                     - actual.begin();
+                std::cerr << '\n';
+                throw std::runtime_error("invalid FP8 write benchmark sample");
+            }
+            if (pair < warmup) continue;
+            std::cout << std::setprecision(9) << "kv_write path=" << (Short ? "dense" : "full")
+                      << " pair=" << pair - warmup << " order=" << order
+                      << " reduction=" << (warp ? "warp" : "shared_tree")
+                      << " warmup_pairs=" << warmup << " rows=" << rows
+                      << " payload_B_per_row=" << bytes << " event_ms=" << ms
+                      << " mean_us_per_row=" << ms * 1000.0 / rows
+                      << " payload_B_per_s=" << rows * bytes * 1000.0 / ms << '\n';
+        }
+    }
+}
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+    if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--benchmark"))
+        throw std::invalid_argument("usage: kestrel-kv-gpu-test [--benchmark]");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     device::require_sm120(prop.major, prop.minor);
     exercise<KvReduction::shared_tree>();
     exercise<KvReduction::warp>();
+    if (argc == 2) {
+        benchmark<false>();
+        benchmark<true>();
+    }
     std::cout << "PASS SM120 FP8 KV/DSA page bytes, rejection and retry\n";
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
