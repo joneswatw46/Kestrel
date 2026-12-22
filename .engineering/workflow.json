@@ -350,6 +350,24 @@
       "status": "passed",
       "title": "離線驗證單路文字與工具回應格式",
       "updated_revision": 1580
+    },
+    {
+      "created_revision": 1942,
+      "id": "AC-040",
+      "oracle": "核對位置、固定 revision、七檔內容及執行身分。替換、缺件、破損、錯配及未知格式均拒用。載入計畫列出原生與必要重排。深掃和預載須檢查數值與獨立對照，不能以掃描成功宣告支援。",
+      "required": true,
+      "status": "ready",
+      "title": "已知權重辨識、來源鎖定和預載數值",
+      "updated_revision": 1952
+    },
+    {
+      "created_revision": 1943,
+      "id": "AC-041",
+      "oracle": "配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。",
+      "required": true,
+      "status": "ready",
+      "title": "已驗配方及冷暖載入證據",
+      "updated_revision": 1953
     }
   ],
   "completion": {
@@ -430,6 +448,11 @@
         "message": "Task 尚未 verified"
       },
       {
+        "code": "task",
+        "id": "TASK-032",
+        "message": "Task 尚未 verified"
+      },
+      {
         "code": "acceptance",
         "id": "AC-018",
         "message": "最新 Evidence 為 not_run"
@@ -503,10 +526,20 @@
         "code": "acceptance",
         "id": "AC-037",
         "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-040",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-041",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T08:46:14+00:00",
-    "checked_revision": 1939,
+    "checked_at": "2026-12-22T08:55:12+00:00",
+    "checked_revision": 1968,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -666,6 +699,19 @@
       "tradeoffs": "先用 CPU 固定樣本重播，實際生成、HTTP、256K 精度和效能保留給原本任務。",
       "updated_revision": 1565,
       "verification": "AC-038、039，Release 與 sanitizer 測試。保留 AC-035、036。"
+    },
+    {
+      "created_revision": 1957,
+      "id": "DES-013",
+      "impact": "sprint/3457-weights 獨立工具、測試、CMake 與說明。既有 CLI、常駐模型及來源唯讀不變。",
+      "reuse": "既有 Checkpoint、kestrel-inspect、kestrel-sm120、七檔 manifest、003 載入與 019 原生整合收據。",
+      "risks": "同路徑替換、過期計畫、快取污染、數值不一致、範圍誤標及冷暖混比。檢查失敗須拒用，重掃建立新計畫。",
+      "solution": "在獨立工具以固定模型及已知量化規則建立載入計畫，保存正規化來源位置、檔案摘要、執行身分、布局及必要重排。消費計畫前重驗並在變動時拒絕。深掃和預載另做數值對照。配方只列有證據的組合。",
+      "status": "converged",
+      "title": "Nano 原生唯讀載入計畫與適用範圍",
+      "tradeoffs": "掃描和完整驗證分離，分列各階段成本，保留原生路徑。預排需依已知布局和實測，未知演算法不推定可載入。",
+      "updated_revision": 1964,
+      "verification": "AC-040 以損壞、身分變更、無效數值及獨立預載回讀核對。AC-041 檢查命令可重現、條件和未驗限制，實機只沿 T-48。"
     }
   ],
   "evidence": [
@@ -3196,11 +3242,11 @@
       "artifact": "tests/indexer12.py",
       "created_revision": 1922,
       "id": "EVD-249",
-      "method": "170aeb6 在量化前依 FP32 reader 以原生 BF16 WK 和 K norm 投影。主機驗 786944 B、15 個張量反例、2048×128 檔案與 512 列分塊。63c1cee 驗未入選列單一位元及錯序位元組，a7f0a23 驗縮容再擴回，ea99a1b 驗暫存退回，d493d30 驗 1262 份合成拒收和 405 個首錯。Mac 僅主機和局部語法，無完整 CUDA 編譯。四個固定分片表的 SHA 與 Q 原始範圍相符，Q 路 3379200 B。合成 2049 列四頭 24 排列及兩尺度一致。權重 1+2^-26 提前取 FP32 時有漏選反例，不能據此認定實機失敗。",
+      "method": "170aeb6 在量化前依 FP32 reader 以原生 BF16 WK 和 K norm 投影。主機驗 786944 B、15 個張量反例、2048×128 檔案與 512 列分塊。63c1cee 驗未入選列單一位元及錯序位元組，a7f0a23 驗縮容再擴回，ea99a1b 驗暫存退回，d493d30 驗 1262 份合成拒收和 405 個首錯。Mac 僅主機和局部語法，無完整 CUDA 編譯。四個固定分片表的 SHA 與 Q 原始範圍相符，Q 路 3379200 B。合成 2049 列四頭 24 排列及兩尺度一致。權重 1+2^-26 提前取 FP32 時有漏選反例，不能據此認定實機失敗。62d082c 擷取每列 512 個 FP8 投影值和 4 個頭權重。四頭權重只在診斷輸出轉為 FP32。614ab28 驗 3379200 B 和 25 份錯誤布局。a08955b 以 64 列分塊，33 項自測與 65 列合成投影比對通過。主機擷取路徑 4 正 8 反，僅局部 CUDA 語法。#3461 可覆蓋未跑的 #3446，仍待管理員實測。",
       "status": "unknown",
       "summary": "沿 #3446 等候 SM120 建置與真實投影對照。兩個推算尺度不抵實機尺度，2,048 上限保留，待長文實填、選列與品質。",
       "title": "第 12 層歸一化鍵、可見列與寫入診斷",
-      "updated_revision": 1937
+      "updated_revision": 1967
     },
     {
       "artifact": "tests/mtp_eos.py",
@@ -3216,11 +3262,11 @@
       "artifact": "tests/test_chat_resident.py",
       "created_revision": 1932,
       "id": "EVD-251",
-      "method": "9807474、e59f7ee 分別通過 CTest 3/3 與隔離重播。4476f62、525aabd、b7cd422 拒絕完整及殘缺重複標記，末個指令後關管線。5ef3cb5 涵蓋正確及錯誤重置後工作程序退出 7。18377ef、14cd33e、df5a3ed、cb0a2be 由 local/qwen38 產生，逐件核對雜湊與 O2、ASan/UBSan，首件原模型重產。e45c38d 的 local/qwen38 反序同名工具交換 ID 測例通過相同雜湊回讀與雙版自測。另驗兩入口半讀及非零退出 40/40、第二 ID 前關閉與錯誤重置等隔離反例雙版各 8/8。",
+      "method": "9807474、e59f7ee 分別通過 CTest 3/3 與隔離重播。4476f62、525aabd、b7cd422 拒絕完整及殘缺重複標記，末個指令後關管線。5ef3cb5 涵蓋正確及錯誤重置後工作程序退出 7。18377ef、14cd33e、df5a3ed、cb0a2be 由 local/qwen38 產生，逐件核對雜湊與 O2、ASan/UBSan，首件原模型重產。e45c38d 的 local/qwen38 反序同名工具交換 ID 測例通過相同雜湊回讀與雙版自測。另驗兩入口半讀及非零退出 40/40、第二 ID 前關閉與錯誤重置等隔離反例雙版各 8/8。8044b3e 由 local/qwen38 產生兩槽未完成工具參數交錯取消，回讀雜湊及兩版自測通過。",
       "status": "unknown",
       "summary": "沿 #3440、#3444 待原管理員接手。隔離程序已驗，待真實斷線與重試、圖文和持續負載。",
       "title": "反序回填半關閉、指令管線排空與重置隔離",
-      "updated_revision": 1939
+      "updated_revision": 1968
     }
   ],
   "findings": [],
@@ -22505,6 +22551,287 @@
       "operation": "evidence.update",
       "revision": 1939,
       "summary": "更新 EVD-251"
+    },
+    {
+      "at": "2026-12-22T08:54:16+00:00",
+      "changed_ids": [
+        "SPEC-012"
+      ],
+      "operation": "spec.add",
+      "revision": 1940,
+      "summary": "新增 SPEC-012 Nano 權重來源鎖定、預載核驗與可重現配方"
+    },
+    {
+      "at": "2026-12-22T08:54:16+00:00",
+      "changed_ids": [
+        "REQ-021"
+      ],
+      "operation": "requirement.add",
+      "revision": 1941,
+      "summary": "新增 REQ-021 原生 Nano 權重管理與實驗可重現性"
+    },
+    {
+      "at": "2026-12-22T08:54:17+00:00",
+      "changed_ids": [
+        "AC-040"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1942,
+      "summary": "新增 AC-040 已知權重辨識、來源鎖定和預載數值"
+    },
+    {
+      "at": "2026-12-22T08:54:18+00:00",
+      "changed_ids": [
+        "AC-041"
+      ],
+      "operation": "acceptance.add",
+      "revision": 1943,
+      "summary": "新增 AC-041 已驗配方及冷暖載入證據"
+    },
+    {
+      "at": "2026-12-22T08:54:18+00:00",
+      "changed_ids": [
+        "TASK-032"
+      ],
+      "operation": "task.add",
+      "revision": 1944,
+      "summary": "新增 TASK-032 第一階段 Nano 權重載入計畫與實測配方"
+    },
+    {
+      "at": "2026-12-22T08:54:19+00:00",
+      "changed_ids": [
+        "LINK-695",
+        "REQ-021",
+        "SPEC-012"
+      ],
+      "operation": "link.add",
+      "revision": 1945,
+      "summary": "新增 contains：SPEC-012 → REQ-021"
+    },
+    {
+      "at": "2026-12-22T08:54:19+00:00",
+      "changed_ids": [
+        "AC-040",
+        "LINK-696",
+        "REQ-021"
+      ],
+      "operation": "link.add",
+      "revision": 1946,
+      "summary": "新增 contains：REQ-021 → AC-040"
+    },
+    {
+      "at": "2026-12-22T08:54:20+00:00",
+      "changed_ids": [
+        "AC-040",
+        "LINK-697",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 1947,
+      "summary": "新增 implements：AC-040 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T08:54:21+00:00",
+      "changed_ids": [
+        "AC-041",
+        "LINK-698",
+        "REQ-021"
+      ],
+      "operation": "link.add",
+      "revision": 1948,
+      "summary": "新增 contains：REQ-021 → AC-041"
+    },
+    {
+      "at": "2026-12-22T08:54:21+00:00",
+      "changed_ids": [
+        "AC-041",
+        "LINK-699",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 1949,
+      "summary": "新增 implements：AC-041 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T08:54:22+00:00",
+      "changed_ids": [
+        "LINK-700",
+        "TASK-003",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 1950,
+      "summary": "新增 depends_on：TASK-003 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T08:54:22+00:00",
+      "changed_ids": [
+        "LINK-701",
+        "TASK-019",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 1951,
+      "summary": "新增 depends_on：TASK-019 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T08:54:23+00:00",
+      "changed_ids": [
+        "AC-040"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1952,
+      "summary": "AC-040：draft → ready"
+    },
+    {
+      "at": "2026-12-22T08:54:24+00:00",
+      "changed_ids": [
+        "AC-041"
+      ],
+      "operation": "acceptance.status",
+      "revision": 1953,
+      "summary": "AC-041：draft → ready"
+    },
+    {
+      "at": "2026-12-22T08:54:24+00:00",
+      "changed_ids": [
+        "REQ-021"
+      ],
+      "operation": "requirement.status",
+      "revision": 1954,
+      "summary": "REQ-021：draft → converged"
+    },
+    {
+      "at": "2026-12-22T08:54:25+00:00",
+      "changed_ids": [
+        "SPEC-012"
+      ],
+      "operation": "spec.status",
+      "revision": 1955,
+      "summary": "SPEC-012：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T08:54:25+00:00",
+      "changed_ids": [
+        "SPEC-012"
+      ],
+      "operation": "spec.status",
+      "revision": 1956,
+      "summary": "SPEC-012：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T08:54:42+00:00",
+      "changed_ids": [
+        "DES-013"
+      ],
+      "operation": "design.add",
+      "revision": 1957,
+      "summary": "新增 DES-013 Nano 原生唯讀載入計畫與適用範圍"
+    },
+    {
+      "at": "2026-12-22T08:54:43+00:00",
+      "changed_ids": [
+        "DES-013",
+        "LINK-702",
+        "SPEC-012"
+      ],
+      "operation": "link.add",
+      "revision": 1958,
+      "summary": "新增 designed_by：SPEC-012 → DES-013"
+    },
+    {
+      "at": "2026-12-22T08:54:43+00:00",
+      "changed_ids": [
+        "DES-013",
+        "LINK-703",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 1959,
+      "summary": "新增 implements：DES-013 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T08:54:44+00:00",
+      "changed_ids": [
+        "DES-013"
+      ],
+      "operation": "design.status",
+      "revision": 1960,
+      "summary": "DES-013：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T08:54:45+00:00",
+      "changed_ids": [
+        "REV-013"
+      ],
+      "operation": "review.add",
+      "revision": 1961,
+      "summary": "新增 REV-013 權重來源與配方的保守失效審查"
+    },
+    {
+      "at": "2026-12-22T08:54:45+00:00",
+      "changed_ids": [
+        "DES-013",
+        "LINK-704",
+        "REV-013"
+      ],
+      "operation": "link.add",
+      "revision": 1962,
+      "summary": "新增 reviews：DES-013 → REV-013"
+    },
+    {
+      "at": "2026-12-22T08:54:46+00:00",
+      "changed_ids": [
+        "REV-013"
+      ],
+      "operation": "review.status",
+      "revision": 1963,
+      "summary": "REV-013：changes_required → converged"
+    },
+    {
+      "at": "2026-12-22T08:54:46+00:00",
+      "changed_ids": [
+        "DES-013"
+      ],
+      "operation": "design.status",
+      "revision": 1964,
+      "summary": "DES-013：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T08:54:47+00:00",
+      "changed_ids": [
+        "TASK-032"
+      ],
+      "operation": "task.status",
+      "revision": 1965,
+      "summary": "TASK-032：planned → ready"
+    },
+    {
+      "at": "2026-12-22T08:54:48+00:00",
+      "changed_ids": [
+        "TASK-032"
+      ],
+      "operation": "task.status",
+      "revision": 1966,
+      "summary": "TASK-032：ready → in_progress"
+    },
+    {
+      "at": "2026-12-22T08:55:10+00:00",
+      "changed_ids": [
+        "EVD-249"
+      ],
+      "operation": "evidence.update",
+      "revision": 1967,
+      "summary": "更新 EVD-249"
+    },
+    {
+      "at": "2026-12-22T08:55:11+00:00",
+      "changed_ids": [
+        "EVD-251"
+      ],
+      "operation": "evidence.update",
+      "revision": 1968,
+      "summary": "更新 EVD-251"
     }
   ],
   "links": [
@@ -28753,6 +29080,96 @@
       "to": "EVD-251",
       "type": "validates",
       "updated_revision": 1934
+    },
+    {
+      "created_revision": 1945,
+      "from": "SPEC-012",
+      "id": "LINK-695",
+      "label": "",
+      "to": "REQ-021",
+      "type": "contains",
+      "updated_revision": 1945
+    },
+    {
+      "created_revision": 1946,
+      "from": "REQ-021",
+      "id": "LINK-696",
+      "label": "",
+      "to": "AC-040",
+      "type": "contains",
+      "updated_revision": 1946
+    },
+    {
+      "created_revision": 1947,
+      "from": "AC-040",
+      "id": "LINK-697",
+      "label": "",
+      "to": "TASK-032",
+      "type": "implements",
+      "updated_revision": 1947
+    },
+    {
+      "created_revision": 1948,
+      "from": "REQ-021",
+      "id": "LINK-698",
+      "label": "",
+      "to": "AC-041",
+      "type": "contains",
+      "updated_revision": 1948
+    },
+    {
+      "created_revision": 1949,
+      "from": "AC-041",
+      "id": "LINK-699",
+      "label": "",
+      "to": "TASK-032",
+      "type": "implements",
+      "updated_revision": 1949
+    },
+    {
+      "created_revision": 1950,
+      "from": "TASK-003",
+      "id": "LINK-700",
+      "label": "",
+      "to": "TASK-032",
+      "type": "depends_on",
+      "updated_revision": 1950
+    },
+    {
+      "created_revision": 1951,
+      "from": "TASK-019",
+      "id": "LINK-701",
+      "label": "",
+      "to": "TASK-032",
+      "type": "depends_on",
+      "updated_revision": 1951
+    },
+    {
+      "created_revision": 1958,
+      "from": "SPEC-012",
+      "id": "LINK-702",
+      "label": "",
+      "to": "DES-013",
+      "type": "designed_by",
+      "updated_revision": 1958
+    },
+    {
+      "created_revision": 1959,
+      "from": "DES-013",
+      "id": "LINK-703",
+      "label": "",
+      "to": "TASK-032",
+      "type": "implements",
+      "updated_revision": 1959
+    },
+    {
+      "created_revision": 1962,
+      "from": "DES-013",
+      "id": "LINK-704",
+      "label": "",
+      "to": "REV-013",
+      "type": "reviews",
+      "updated_revision": 1962
     }
   ],
   "phase": "implementation_validation",
@@ -28933,6 +29350,15 @@
       "summary": "以固定事件重組非串流及 SSE 的內容、工具索引、ID、名稱、分段參數和結束原因。涵蓋跳脫、多位元文字、取消、重複終止拒絕與下一次隔離。",
       "title": "離線驗證單路文字與工具回應格式",
       "updated_revision": 1554
+    },
+    {
+      "created_revision": 1941,
+      "id": "REQ-021",
+      "required": true,
+      "status": "converged",
+      "summary": "核對位置、固定 revision、七檔內容及執行身分。替換、缺件、破損、錯配及未知格式均拒用。載入計畫列出原生與必要重排。深掃和預載須檢查數值與獨立對照，不能以掃描成功宣告支援。配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。",
+      "title": "原生 Nano 權重管理與實驗可重現性",
+      "updated_revision": 1954
     }
   ],
   "reviews": [
@@ -29055,9 +29481,19 @@
       "summary": "核對 TASK-016 已驗及兩條純 CPU 工作無需 019。030 位移與量化分工分檔，031 無全域狀態。拒絕用權重尺度冒充 KV 尺度、或用 SSE 樣本代替生成。保留 019→027、028 及 029→022 收斂鏈。無必修缺口。",
       "title": "獨立開發與整合邊界審查",
       "updated_revision": 1564
+    },
+    {
+      "basis_revision": 1960,
+      "created_revision": 1961,
+      "id": "REV-013",
+      "reviewer": "T-47 技術自審",
+      "status": "converged",
+      "summary": "核對 TASK-003、019 已驗，兩項驗收均對應 032，原 027、028 並行。重用既有掃描與預載，綁定路徑與內容，換檔或不符拒用。標頭通過不能代替數值驗證，首答不得混入 ready；兩引擎無同條件資料時僅報未知。未發現阻礙此設計的必修項，實作與實機待驗。",
+      "title": "權重來源與配方的保守失效審查",
+      "updated_revision": 1963
     }
   ],
-  "revision": 1939,
+  "revision": 1968,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -29299,6 +29735,24 @@
       "status": "converged",
       "title": "SM120 整合前平行驗證 FP8 分頁與串流輸出",
       "updated_revision": 1556
+    },
+    {
+      "created_revision": 1940,
+      "goal": "依 Jones #3456、Mira #3457 限已知演算法，提交可稽核的第一階段權重計畫。",
+      "id": "SPEC-012",
+      "out_of_scope": [
+        "未知量化推斷、發布及正式服務變更"
+      ],
+      "preserved_behaviors": [
+        "唯讀保護原權重，既有推論 CLI、單一路徑實測與 019 驗收不變"
+      ],
+      "scope": [
+        "掃描、綁定、失效、重排、深掃及預載",
+        "配方適用範圍與冷暖成本"
+      ],
+      "status": "converged",
+      "title": "Nano 權重來源鎖定、預載核驗與可重現配方",
+      "updated_revision": 1956
     }
   ],
   "tasks": [
@@ -29742,8 +30196,25 @@
       "validation_intent": [
         "以固定事件重組非串流及 SSE 的內容、工具索引、ID、名稱、分段參數和結束原因。涵蓋跳脫、多位元文字、取消、重複終止拒絕與下一次隔離。"
       ]
+    },
+    {
+      "created_revision": 1944,
+      "expected_outcome": "獨立權重管理工具、拒絕與數值測試、適用範圍和載入比較。",
+      "id": "TASK-032",
+      "impact": [
+        "tools/weights.py",
+        "tests/weight_plan.py",
+        "CMake、README、SUPPORTED_MODELS.md"
+      ],
+      "status": "in_progress",
+      "title": "第一階段 Nano 權重載入計畫與實測配方",
+      "updated_revision": 1966,
+      "validation_intent": [
+        "核對位置、固定 revision、七檔內容及執行身分。替換、缺件、破損、錯配及未知格式均拒用。載入計畫列出原生與必要重排。深掃和預載須檢查數值與獨立對照，不能以掃描成功宣告支援。",
+        "配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。"
+      ]
     }
   ],
-  "updated_at": "2026-12-22T08:46:14+00:00",
+  "updated_at": "2026-12-22T08:55:11+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
