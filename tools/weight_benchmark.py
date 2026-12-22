@@ -39,6 +39,8 @@ def _check_serial_times(row):
     # each other. Mode C also records scale-file work outside the index.
     index = bound("index_ms", -1)
     cache = bound("cache_ms", -1) + bound("publish_ms", -1)
+    if row["mode"] == "B" and cache > bound("index_ms", 1):
+        raise ValueError("mode=B cache_ms and publish_ms together exceed index_ms")
     serial = sum(bound(name, -1) for name in ("init_ms", "io_ms", "layout_ms", "h2d_ms"))
     if serial + max(index, cache) > bound("ready_ms", 1):
         raise ValueError(f"mode={row['mode']} stage={row['stage']} serial phases exceed ready_ms")
