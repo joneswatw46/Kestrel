@@ -638,6 +638,20 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if half != prefix:
             raise AssertionError((limit, half))
     print('PASS follow-up half-close after first text and wrong reset withholds SSE finish (2)')
+    # An accepted reverse-order tool history must not expose the buffered
+    # answer if the peer stops reading after the HTTP headers. Compare the
+    # next connection against the exact text-only turn, including final EOS.
+    for limit, ack, bad in [(2, b'done', b'wrong final ack'), (20, b'cancelled', b'wrong ack')]:
+        body = json.dumps(dict(json.loads(followup_body), stream=False, max_tokens=limit)).encode()
+        for case, expected_ack in [('followup-disconnect', ack), ('followup-finish-reset', bad)]:
+            if disconnect(case, limit, body, 0, expected_ack, end_response=True):
+                raise AssertionError((case, limit, 'premature follow-up JSON'))
+            result, retry = exchange('followup', limit, False, body, end_request=True)
+            result.check_returncode()
+            if json.loads(retry)['choices'] != [
+                    dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
+                raise AssertionError((case, limit, retry))
+    print('PASS JSON reverse-result half-close with correct or swapped reset and text-only retry (4)')
     for stream in (False, True):
         body = json.dumps(dict(json.loads(followup_body), stream=stream)).encode()
         for case, matched in [('followup-reset-exit', False), ('followup-exit', True)]:
