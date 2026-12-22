@@ -103,6 +103,35 @@ class TestRetrievalTier(unittest.TestCase):
                 )
             self.assertIsNone(check_tier(count, reversed(cases)))
 
+    def test_manifest_cli(self):
+        import hashlib
+        import subprocess
+        import sys
+
+        script = str(Path(__file__).with_name("retrieval_tier.py").resolve())
+        expected_by_variant = (
+            (6309, 16080, 18677),
+            (18677, 6309, 16080),
+        )
+        for count in (8190, 32766, 131070, 262142):
+            expected_lines = []
+            for slot in range(3):
+                for variant in range(2):
+                    raw_bytes, _ = retrieval_prompt(count, slot, variant)
+                    digest = hashlib.sha256(raw_bytes).hexdigest()
+                    answer_id = expected_by_variant[variant][slot]
+                    expected_lines.append(
+                        f"{slot} {variant} {digest} {answer_id}\n".encode("ascii")
+                    )
+            result = subprocess.run(
+                [sys.executable, "-B", script, str(count), "--manifest"],
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(result.stdout, b"".join(expected_lines))
+
     def test_frozen_manifest(self):
         import hashlib
         from retrieval_fixture import retrieval_manifest
