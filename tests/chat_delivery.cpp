@@ -1019,9 +1019,56 @@ void length_then_replay(bool stream) {
     check(cancel_drains == 0);
 }
 
+void switch_transport_after_cancel(bool stream) {
+    std::vector<int> drains;
+    std::string oldOut, fresh;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        drains.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    auto oldSink = [&](std::string_view bytes) -> std::size_t {
+        oldOut.append(bytes);
+        return bytes.size();
+    };
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        fresh.append(bytes);
+        return bytes.size();
+    };
+    slot.start(oldSink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.tool("b", "write");
+    slot.argument_bytes(0, "\xE4\xB8");
+    slot.argument_bytes(1, "\xE4\xB8");
+    slot.cancel();
+    const std::string snapshot = oldOut;
+    check(oldOut.find("[DONE]") == std::string::npos);
+    check(oldOut.find("\"finish_reason\":\"") == std::string::npos);
+    if (!stream) check(oldOut.empty());
+    check(!slot.active() && slot.ready());
+    fails([&] { slot.cancel(); });
+    check(drains == std::vector<int>{1});
+    slot.start(sink, "id", "Nano", 1, !stream);
+    const auto before = fresh.size();
+    slot.token_bytes("\xE4\xB8");
+    check(fresh.size() == before);
+    slot.token_bytes("\xAD");
+    slot.finish();
+    std::string expected;
+    kestrel::ChatResponse ref("id", "Nano", 1, !stream);
+    expected += ref.start();
+    expected += ref.text("\xE4\xB8\xAD");
+    expected += ref.finish();
+    check(fresh == expected);
+    check(oldOut == snapshot);
+    check(drains == std::vector<int>{1, 0});
+    check(slot.ready() && !slot.active());
+}
+
 } // namespace
 
 int main() {
+    switch_transport_after_cancel(false);
+    switch_transport_after_cancel(true);
     length_then_replay(false);
     length_then_replay(true);
     throwing_sink_recovery(false);
