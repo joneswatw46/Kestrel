@@ -332,7 +332,15 @@ def tool_choices(payload):
             raise ValueError('duplicate tool event field')
         return obj
 
-    return json.loads(payload, object_pairs_hook=unique_fields)['choices']
+    choices = json.loads(payload, object_pairs_hook=unique_fields)['choices']
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ValueError('expected one tool choice')
+    # A buffered answer may omit the sole index. Dict equality alone
+    # would also accept false and 0.0 in place of integer zero.
+    index = choices[0].get('index', 0)
+    if type(index) is not int or index != 0:
+        raise ValueError('wrong tool choice index')
+    return choices
 
 
 def tool_events(frames):
@@ -343,9 +351,8 @@ def tool_events(frames):
         if not frame.startswith(b'data: '):
             raise ValueError('missing tool SSE data prefix')
         event, = tool_choices(frame[6:])
-        # Dict equality alone treats false and 0.0 as the integer index 0.
-        if type(event['index']) is not int or event['index'] != 0:
-            raise ValueError('wrong tool choice index')
+        if 'index' not in event:
+            raise ValueError('missing tool choice index')
         for call in event['delta'].get('tool_calls', []):
             if type(call['index']) is not int or call['index'] < 0:
                 raise ValueError('wrong tool call index')
@@ -388,6 +395,18 @@ def check_duplicate_tool_fields():
     else:
         raise AssertionError('accepted duplicate tool ID in JSON reply')
     tool_choices(reply.replace(b'"id":"first",', b''))
+
+
+def check_tool_choice_indices():
+    for index in (False, 0.0, 1, -1, None, '0'):
+        try:
+            tool_choices(json.dumps(dict(choices=[dict(index=index)])))
+        except ValueError as error:
+            if str(error) != 'wrong tool choice index':
+                raise
+        else:
+            raise AssertionError(f'accepted tool choice index {index!r}')
+    tool_choices(b'{"choices":[{"index":0}]}')
 
 
 def http_replay(command, root, tool_body, tool_sse, followup_body):
@@ -624,7 +643,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     retry = data.split(b'\n\n')
     if (prefix != b'\n\n'.join(frames[:13]) + b'\n\n' or retry[:13] != frames[:13] or
             retry[14:] != frames[14:] or not retry[13].startswith(b'data: ') or
-            json.loads(retry[13][6:])['choices'] != [dict(index=0, finish_reason=None, delta=dict(
+            tool_choices(retry[13][6:]) != [dict(index=0, finish_reason=None, delta=dict(
                 tool_calls=[dict(index=1, function=dict(arguments='你'))]))]):
         raise AssertionError((prefix, data))
     print('PASS second path half-close before final UTF-8 byte and exact two-call retry')
@@ -941,7 +960,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     actual = retry.split(b'\n\n')
     if (partial != b'\n\n'.join(actual[:11]) + b'\n\n' or actual[:1] != frames[:1] or
             actual[2:] != frames[2:] or not actual[1].startswith(b'data: ') or
-            json.loads(actual[1][6:])['choices'] != [dict(index=0, finish_reason=None, delta=dict(
+            tool_choices(actual[1][6:]) != [dict(index=0, finish_reason=None, delta=dict(
                 tool_calls=[dict(expected, index=0)]))]):
         raise AssertionError((partial, retry))
     buffered = json.dumps(dict(sparse, stream=False)).encode()
@@ -1025,6 +1044,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
 
 def tool_replay(command, root):
     check_duplicate_tool_fields()
+    check_tool_choice_indices()
     tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
         type='object', properties=dict(path=dict(type='string')), required=['path'])))
     first = dict(role='user', content='Read a and b.')
