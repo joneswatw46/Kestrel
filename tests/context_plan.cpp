@@ -97,6 +97,87 @@ void check_idle_guarantee(std::string_view pattern) {
     }
 }
 
+void check_large_offsets() {
+    constexpr std::uint64_t literal_layers = 8;
+    constexpr std::uint64_t literal_tokens_per_page = 16;
+    constexpr std::uint64_t literal_page_bytes = 83456;
+    constexpr std::uint64_t literal_len = 1048576;
+    constexpr std::uint64_t boundary = 4294967296ULL;
+    constexpr std::array<std::uint64_t, 6> literal_vec_bytes{
+        256ULL, 256ULL, 128ULL, 4ULL, 4ULL, 4ULL};
+    constexpr std::array<std::uint64_t, 6> literal_part_offsets{
+        0ULL, 32768ULL, 65536ULL, 81920ULL, 82432ULL, 82944ULL};
+
+    const std::uint64_t straddling_page = boundary / literal_page_bytes;
+    check(straddling_page * literal_page_bytes < boundary);
+    check(boundary < (straddling_page + 1ULL) * literal_page_bytes);
+
+    const std::array<std::uint64_t, 3> pages{
+        straddling_page - 1ULL, straddling_page, straddling_page + 1ULL};
+
+    bool saw_below_boundary = false;
+    bool saw_above_boundary = false;
+    bool saw_last_byte_before_boundary = false;
+    bool saw_boundary_byte = false;
+
+    for (const std::uint64_t expected_page : pages) {
+        const std::uint64_t page_base = expected_page * literal_page_bytes;
+        const std::uint64_t page_end = page_base + literal_page_bytes;
+
+        for (std::uint64_t layer = 0; layer < literal_layers; ++layer) {
+            for (std::uint64_t local = 0;
+                 local < literal_tokens_per_page; ++local) {
+                const std::uint64_t token =
+                    expected_page * literal_tokens_per_page + local;
+                const std::uint64_t slot =
+                    layer * literal_tokens_per_page + local;
+
+                const kestrel::Placement placement =
+                    kestrel::projected_location(
+                        static_cast<std::size_t>(layer),
+                        static_cast<std::size_t>(token),
+                        static_cast<std::size_t>(literal_len));
+
+                check(static_cast<std::uint64_t>(placement.page) ==
+                      expected_page);
+
+                for (std::size_t part = 0; part < literal_vec_bytes.size();
+                     ++part) {
+                    const std::uint64_t expected_start =
+                        literal_part_offsets[part] +
+                        slot * literal_vec_bytes[part];
+                    const std::uint64_t actual_start =
+                        static_cast<std::uint64_t>(placement.offsets[part]);
+                    const std::uint64_t expected_end =
+                        expected_start + literal_vec_bytes[part];
+                    const std::uint64_t absolute_start =
+                        page_base + expected_start;
+                    const std::uint64_t absolute_end =
+                        page_base + expected_end;
+
+                    check(actual_start == expected_start);
+                    check(expected_end <= literal_page_bytes);
+                    check(actual_start + literal_vec_bytes[part] <=
+                          literal_page_bytes);
+                    check(absolute_start >= page_base);
+                    check(absolute_end <= page_end);
+
+                    if (absolute_end <= boundary) saw_below_boundary = true;
+                    if (absolute_start > boundary) saw_above_boundary = true;
+                    if (absolute_end == boundary)
+                        saw_last_byte_before_boundary = true;
+                    if (absolute_start == boundary) saw_boundary_byte = true;
+                }
+            }
+        }
+    }
+
+    check(saw_below_boundary);
+    check(saw_above_boundary);
+    check(saw_last_byte_before_boundary);
+    check(saw_boundary_byte);
+}
+
 void check_prefill_resume() {
     constexpr size_t prompt = 32;
     constexpr size_t output = 1;
@@ -170,6 +251,7 @@ void check_prefill_resume() {
 }
 
 int main() {
+    check_large_offsets();
     check_prefill_resume();
     using namespace kestrel;
     using namespace bench;
