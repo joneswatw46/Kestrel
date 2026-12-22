@@ -803,23 +803,24 @@ void pinned_tools(const bench::ChatCodec& codec) {
             // T48-3399 used a different prompt from the short fixture.
             // Simulate the 188 hidden IDs, not the model's actual output.
             const std::string original = R"({"role":"user","content":"Use the read tool twice, once for path a and once for path b. Make both calls now."})";
-            auto payload = [&](const std::string& messages) {
+            auto payload = [&](const std::string& messages, bool streaming) {
                 return R"({"model":"Nano","messages":[)" + messages + R"(],"tools":)" +
-                       tools + R"(,"stream":)" + (stream ? "true" : "false") + "}";
+                       tools + R"(,"stream":)" + (streaming ? "true" : "false") + "}";
             };
-            const auto body_in = payload(original);
+            const auto body_in = payload(original, stream);
             const auto initial = codec.encode(parse_chat_request(body_in, 208));
             check(initial.size() == 92 && history.starts_with(user));
             auto follow_ids = initial;
             follow_ids.insert(follow_ids.end(), expected.begin() + 76, expected.end());
-            const auto follow_body = payload(original + history.substr(user.size()));
+            const auto follow_messages = original + history.substr(user.size());
+            const auto follow_body = payload(follow_messages, stream);
             check(follow_ids.size() == 124 && follow_ids == codec.encode(parse_chat_request(follow_body, 208)));
             std::vector<int> generated(188, 1120);
             generated.front() = 34;
             generated.back() = 35;
             generated.insert(generated.end(), calls.begin(), calls.end());
             check(generated.size() == 207);
-            auto replay_original = [&](std::size_t limit, bool confirmed) {
+            auto replay_original = [&](std::size_t limit, bool confirmed, bool retry_stream) {
                 const bool limited = limit < generated.size();
                 const bool done = limit <= generated.size();
                 const auto consumed = std::min(limit, generated.size());
@@ -892,8 +893,8 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     reject(mismatched, room);
                 }
                 Pair retry;
-                submit(retry, room, follow_body);
-                ChatResponse follow("id", "Nano", 1, stream);
+                submit(retry, room, payload(follow_messages, retry_stream));
+                ChatResponse follow("id", "Nano", 1, retry_stream);
                 auto bytes = follow.start();
                 bytes += follow.text("first");
                 bytes += follow.finish();
@@ -904,8 +905,9 @@ void pinned_tools(const bench::ChatCodec& codec) {
                       replies.peek() == std::char_traits<char>::eof());
             };
             for (std::size_t limit : {206, 207, 208}) {
-                replay_original(limit, false);
-                replay_original(limit, true);
+                replay_original(limit, false, stream);
+                replay_original(limit, true, stream);
+                replay_original(limit, true, !stream);
             }
         }
         serve(follow, history);
