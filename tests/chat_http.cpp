@@ -770,7 +770,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(commands.str() == launch(tokens));
             commands.str("");
         };
-        auto expected_calls = [&](bool bytes, bool confirmed) {
+        auto expected_calls = [&](bool bytes, bool confirmed, bool limited = false) {
             ChatResponse ref("id", "Nano", 1, stream);
             auto result = ref.start();
             for (unsigned i = 0; i < (bytes ? 1u : 2u); ++i) {
@@ -779,7 +779,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 for (auto piece : {"{\"", "path", "\":", " \"", bytes ? "你" : (i ? "b" : "a"), "\"}"})
                     result += ref.arguments(i, piece);
             }
-            if (confirmed) result += ref.finish();
+            if (confirmed) result += ref.finish(limited);
             return result;
         };
         Pair first, follow, divided, broken;
@@ -820,8 +820,11 @@ void pinned_tools(const bench::ChatCodec& codec) {
             generated.insert(generated.end(), calls.begin(), calls.end());
             check(generated.size() == 207);
             auto replay_original = [&](std::size_t limit, bool confirmed) {
-                const bool done = limit == generated.size();
-                const auto turn = transcript(generated, done == confirmed ? "done" : "cancelled");
+                const bool limited = limit < generated.size();
+                const bool done = limit <= generated.size();
+                const auto consumed = std::min(limit, generated.size());
+                const std::vector<int> tokens(generated.begin(), generated.begin() + consumed);
+                const auto turn = transcript(tokens, done == confirmed ? "done" : "cancelled");
                 std::istringstream replies(turn + transcript({11441, 2}, "cancelled"));
                 std::ostringstream sent;
                 ResidentChatStep engine(replies, sent);
@@ -837,9 +840,15 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 }
                 std::string line = std::to_string(limit);
                 for (int id : initial) line += " " + std::to_string(id);
-                const auto commands = line + "\n" + action_lines(207, limit);
+                const auto commands = line + "\n" + action_lines(consumed, limit);
                 check(failed != confirmed && engine.slot.ready() == confirmed && !engine.slot.active());
-                check(body(pair) == (confirmed ? answer : expected_calls(false, false)));
+                // At 206 both argument objects are complete but EOS has
+                // not arrived. A clean reset must still report length.
+                const auto received = body(pair);
+                check(received == expected_calls(false, confirmed, limited));
+                if (confirmed)
+                    check(received.find(limited ? R"("finish_reason":"length")" :
+                                                  R"("finish_reason":"tool_calls")") != received.npos);
                 check(sent.str() == commands && replies.tellg() == std::streamoff(turn.size()));
                 if (!confirmed) {
                     Pair blocked;
@@ -894,7 +903,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 check(sent.str() == commands + next_line + "\nnext\ncancel\n" &&
                       replies.peek() == std::char_traits<char>::eof());
             };
-            for (std::size_t limit : {207, 208}) {
+            for (std::size_t limit : {206, 207, 208}) {
                 replay_original(limit, false);
                 replay_original(limit, true);
             }
