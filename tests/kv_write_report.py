@@ -48,6 +48,11 @@ def sample(line, path, pair, order, reduction, size):
     return expected
 
 
+def center_and_mad(values):
+    center = median(values)
+    return center, median(abs(value - center) for value in values)
+
+
 def report(stdout):
     lines = stdout.splitlines()
     if len(lines) != 2 + 4 * PAIRS + 1 or lines[-1] != PASS:
@@ -64,13 +69,23 @@ def report(stdout):
     summary = {}
     for path, size in PAYLOAD.items():
         times = {name: [] for name in REDUCTIONS}
+        first = {name: [] for name in REDUCTIONS}
         ratios = []
         for pair in range(PAIRS):
             for order in range(2):
                 name = REDUCTIONS[(pair + order) % 2]
                 times[name].append(sample(next(samples), path, pair, order, name, size))
+                if order == 0:
+                    first[name].append(pair)
             ratios.append(times['shared_tree'][-1][0] / times['warp'][-1][0])
-        center = median(ratios)
+        center, mad = center_and_mad(ratios)
+        # A launch-order effect may be masked by the aggregate median.
+        # Keep the numerator fixed even when warp runs first.
+        by_order = {}
+        for name, indices in first.items():
+            group_center, group_mad = center_and_mad([ratios[i] for i in indices])
+            by_order[name] = {'pair_indices': indices, 'median': group_center,
+                              'median_absolute_deviation': group_mad}
         summary[path] = {
             'pairs': PAIRS, 'rows_per_sample': ROWS, 'payload_B_per_row': size,
             'payload_B_per_sample': size * ROWS,
@@ -79,7 +94,8 @@ def report(stdout):
             'compiled_static_shared_tree_minus_warp_B': compiled['shared_tree'][path] - compiled['warp'][path],
             'paired_speedup_shared_tree_ms_over_warp_ms': ratios,
             'median_paired_speedup_shared_tree_ms_over_warp_ms': center,
-            'paired_speedup_median_absolute_deviation': median(abs(r - center) for r in ratios),
+            'paired_speedup_median_absolute_deviation': mad,
+            'paired_speedup_by_first_reduction': by_order,
         }
         for name, values in times.items():
             summary[path][name] = {
@@ -130,6 +146,13 @@ def self_test():
             full['paired_speedup_median_absolute_deviation'] != 1.5 or
             dense['paired_speedup_median_absolute_deviation'] != 0):
         raise AssertionError(result)
+    by_order = 'paired_speedup_by_first_reduction'
+    for name, indices, center, mad in [('shared_tree', [0, 2, 4, 6, 8], 5, 2),
+                                       ('warp', [1, 3, 5, 7, 9], 3, 1)]:
+        for path, value, deviation in [(full, center, mad), (dense, .25, 0)]:
+            if path[by_order][name] != {'pair_indices': indices, 'median': value,
+                                        'median_absolute_deviation': deviation}:
+                raise AssertionError(path[by_order])
     key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
     if (result['full'][key] != 3.5 or result['dense'][key] != .25 or
             result['dense']['warp']['median_payload_B_per_s'] != 133120000 or
@@ -153,6 +176,14 @@ def self_test():
                      ('row=0.9765625', 'row=inf'), ('row=0.9765625', 'row=0.98'),
                      ('s=667648000', 's=667648001'), ('s=667648000', 's=667_648_000')]:
         cases.append(lines[:2] + [lines[2].replace(old, new)] + lines[3:])
+    for i in range(2, len(lines) - 1, 2):
+        # Cover every AB and BA pair on both paths. Swap the reductions
+        # while preserving order numbers and valid per-line timing fields.
+        a, b = lines[i:i+2]
+        cases.append(lines[:i] + [b.replace('order=1', 'order=0'),
+                                  a.replace('order=0', 'order=1')] + lines[i+2:])
+        cases.append(lines[:i] + [a.replace('order=0', 'order=1'), b] + lines[i+2:])
+        cases.append(lines[:i] + [a, b.replace('order=1', 'order=0')] + lines[i+2:])
     for case in cases:
         try:
             report('\n'.join(case))
