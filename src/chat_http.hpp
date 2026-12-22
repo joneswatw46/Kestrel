@@ -70,7 +70,9 @@ inline std::string read_body(int fd, std::size_t limit) {
         while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
         while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
         if (key == "host") {
-            if (host || value.empty()) throw std::invalid_argument("bad host");
+            // Host carries the authority only. OWS around it was trimmed above.
+            if (host || value.empty() || value.find_first_of(" \t/@?#") != value.npos)
+                throw std::invalid_argument("bad host");
             host = true;
         } else if (key == "content-length") {
             std::size_t n;
