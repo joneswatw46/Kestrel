@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 import fixture
 import official
-from budget_fixture import duplicate_fields, inconsistent_budgets, invalid_gpu_rows, invalid_memory_readings
+from budget_fixture import (duplicate_fields, inconsistent_budgets, invalid_gpu_rows,
+                            invalid_memory_readings, invalid_preloads)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import weights as w
@@ -290,6 +291,18 @@ class WeightPlan(unittest.TestCase):
                     self.invoke("verify")
                 with self.assertRaisesRegex(ValueError, "matching"):
                     self.invoke("verify", "--reuse")
+
+    def test_preload_numbers(self):
+        for transcript in invalid_preloads(self.total, w.EXACT):
+            with self.subTest(transcript=transcript), patch.object(
+                    subprocess, "check_output", return_value=transcript), self.assertRaises(ValueError):
+                w.preload(self.binary, self.root, self.cache, "A")
+        for timing in ("7.25", "1.5e-05", "2E+06"):
+            raw = (f"mode=A ready_ms={timing} sent={self.total}\n"
+                   f"exact_values={w.EXACT} verified_bytes={self.total}\n")
+            with patch.object(subprocess, "check_output", return_value=raw):
+                result = w.preload(self.binary, self.root, self.cache, "A")
+                self.assertEqual(result["ready"]["ready_ms"], timing)
 
     def test_changed_during_load(self):
         self.invoke("prepare")

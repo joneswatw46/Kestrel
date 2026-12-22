@@ -281,9 +281,13 @@ def preload(binary, root, cache, mode):
         require(key not in fields, "duplicate field")
         fields[key] = value
     require(check == f"exact_values={EXACT} verified_bytes={TOTAL}" and
-            fields.get("mode") == mode and int(fields.get("sent", -1)) == TOTAL,
+            fields.get("mode") == mode and fields.get("sent") == str(TOTAL),
             "incomplete SM120 verification")
-    ready_ms = float(fields.get("ready_ms", "nan"))
+    # Match the producer's ASCII decimal format, including scientific notation.
+    timing = fields.get("ready_ms", "")
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", timing),
+            "invalid ready time")
+    ready_ms = float(timing)
     require(math.isfinite(ready_ms) and ready_ms > 0, "invalid ready time")
     return dict(ready=fields, exact_values=EXACT, verified_bytes=TOTAL)
 
