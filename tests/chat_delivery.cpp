@@ -1141,9 +1141,90 @@ void bad_tool_name_replay(bool stream) {
     check(drains == 2 && cancels == 1);
 }
 
+void short_write_reentry_replay(bool stream) {
+    int drains = 0;
+    int cancelled = 0;
+    bool attempted = false;
+    bool start_reentry_failed = false;
+    bool cancel_reentry_failed = false;
+    int drains_at_reentry = -1;
+    std::string first_out;
+
+    ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        cancelled += cancel ? 1 : 0;
+        return true;
+    });
+
+    auto short_sink = [&](std::string_view bytes) -> std::size_t {
+        if (!attempted) {
+            attempted = true;
+            try {
+                slot.start([](std::string_view) { return std::size_t{0}; },
+                           "reentry", "model", 0, stream);
+            } catch (...) {
+                start_reentry_failed = true;
+            }
+            try {
+                slot.cancel();
+            } catch (...) {
+                cancel_reentry_failed = true;
+            }
+            drains_at_reentry = drains;
+            first_out.push_back(bytes.front());
+            return 1;
+        }
+        return 0;
+    };
+
+    if (stream) {
+        fails([&] {
+            slot.start(short_sink, "id", "model", 42, true);
+        });
+    } else {
+        slot.start(short_sink, "id", "model", 42, false);
+        slot.text("ok");
+        fails([&] {
+            slot.finish();
+        });
+    }
+
+    check(attempted);
+    check(start_reentry_failed);
+    check(cancel_reentry_failed);
+    check(drains_at_reentry == 0);
+    check(drains == 1);
+    check(cancelled == 1);
+    check(first_out.size() == 1);
+    check(slot.ready());
+    check(!slot.active());
+
+    std::string normal_out;
+    slot.start([&](std::string_view bytes) -> std::size_t {
+        normal_out.append(bytes.data(), bytes.size());
+        return bytes.size();
+    }, "id", "model", 42, !stream);
+    slot.text("ok");
+    slot.finish();
+
+    kestrel::ChatResponse expected("id", "model", 42, !stream);
+    std::string expected_bytes;
+    expected_bytes += expected.start();
+    expected_bytes += expected.text("ok");
+    expected_bytes += expected.finish();
+
+    check(normal_out == expected_bytes);
+    check(drains == 2);
+    check(cancelled == 1);
+    check(slot.ready());
+    check(!slot.active());
+}
+
 } // namespace
 
 int main() {
+    short_write_reentry_replay(false);
+    short_write_reentry_replay(true);
     bad_tool_name_replay(false);
     bad_tool_name_replay(true);
     reject_metadata_then_replay(false);
