@@ -2,11 +2,13 @@
 // which scale the model requires. Only the stored index key changes.
 #include "dsa_select.hpp"
 #include "kv_page_codec.hpp"
+#include "indexer_page.hpp"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -37,9 +39,45 @@ float pow2_reference(float value) {
 float score(float key) {
     return 4.f * key / std::sqrt(512.f);
 }
+
+void capture_test() {
+    std::array<float, 128> key{};
+    std::array<float, 98> scale{};
+    auto bytes = [](const auto& data) {
+        return std::string(reinterpret_cast<const char*>(data.data()), data.size() * sizeof(float));
+    };
+    scale[97] = 1.f;
+    auto keys = bytes(key);
+    auto scales = bytes(scale);
+    key.back() = -336.f;
+    scale[96] = 1.f;
+    scale[97] = .75f;
+    keys += bytes(key);
+    scales += bytes(scale);
+    auto read = [](const std::string& k, const std::string& s, const char* count) {
+        std::istringstream ks(k), ss(s);
+        return indexer_test::read_keys(ks, ss, count);
+    };
+    const auto rows = read(keys, scales, "2");
+    check(rows.size() == 2 && rows[0].dsa.back() == 0 && rows[1].dsa == key);
+    auto reject = [&](const std::string& k, const std::string& s, const char* n) {
+        try { read(k, s, n); }
+        catch (const std::invalid_argument&) { return; }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("accepted invalid indexer capture");
+    };
+    for (auto n : {"0", "1", "2x", "3", "2049"}) reject(keys, scales, n);
+    reject(keys + 'x', scales, "2");
+    reject(keys, scales + 'x', "2");
+    reject(keys.substr(0, keys.size() - 1), scales, "2");
+    reject(keys, scales.substr(0, scales.size() - 1), "2");
+    std::swap(scale[96], scale[97]);
+    reject(keys, scales.substr(0, scales.size() / 2) + bytes(scale), "2");
+}
 } // namespace
 
 int main() {
+    capture_test();
     std::vector<std::uint8_t> storage(totalPageBytes(length));
     auto page = [&](std::size_t i) {
         return std::span(storage).subspan(i * kPageBytes, kPageBytes);
