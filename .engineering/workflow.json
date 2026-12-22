@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:34:28+00:00",
-    "checked_revision": 1686,
+    "checked_at": "2026-12-22T04:44:46+00:00",
+    "checked_revision": 1691,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -19480,6 +19480,54 @@
       "operation": "activity.update",
       "revision": 1686,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T04:44:43+00:00",
+      "changed_ids": [
+        "TASK-027"
+      ],
+      "operation": "task.update",
+      "revision": 1687,
+      "summary": "更新 TASK-027"
+    },
+    {
+      "at": "2026-12-22T04:44:44+00:00",
+      "changed_ids": [
+        "TASK-028"
+      ],
+      "operation": "task.update",
+      "revision": 1688,
+      "summary": "更新 TASK-028"
+    },
+    {
+      "at": "2026-12-22T04:44:44+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1689,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T04:44:45+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1690,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T04:44:45+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1691,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -25132,7 +25180,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1686,
+  "revision": 1691,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25143,10 +25191,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "waiting",
-        "summary": "EOS 離線污染反例已過，補正、新歷史及配對等待 T-48 同批收據。",
-        "updated_at": "2026-12-22T04:32:50+00:00",
-        "updated_revision": 1680
+        "state": "running",
+        "summary": "T-48 回報補正和追加中止點。離線核對缺列拒絕、第一個分歧定位與重置。",
+        "updated_at": "2026-12-22T04:44:45+00:00",
+        "updated_revision": 1691
       },
       {
         "actor": "T-47",
@@ -25156,9 +25204,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "已驗主機稀疏首中尾及同模型重置，接核對實際 indexer 算式與頁池讀者。T-48 仍在途。",
-        "updated_at": "2026-12-22T04:34:28+00:00",
-        "updated_revision": 1686
+        "summary": "八路已開工。核對第 12 層查詢投影與 DSA 鍵尺度選列差異，並行驗證 G 可選 warp 歸約。",
+        "updated_at": "2026-12-22T04:44:44+00:00",
+        "updated_revision": 1689
       },
       {
         "actor": "T-47",
@@ -25168,9 +25216,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "已離線核對固定步數排空及多工具分片。接續 Tekken 模板計數、隔離連線與實際生成。",
-        "updated_at": "2026-12-22T04:34:27+00:00",
-        "updated_revision": 1685
+        "summary": "已接 Tekken 單輪入口與隔離 HTTP，H 接續常駐步數及取消確認，F 單路交錯工具參數回歸。",
+        "updated_at": "2026-12-22T04:44:45+00:00",
+        "updated_revision": 1690
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -25752,10 +25800,11 @@
       ],
       "status": "in_progress",
       "title": "實作 SM120 FP8 KV 與單槽長文",
-      "updated_revision": 1628,
+      "updated_revision": 1687,
       "validation_intent": [
         "AC-035 單槽實填、數值對照、回收與峰值，依 docs/validation-plan.md 留證。",
-        "A 裝置頁池、預算回復與駐留生成，B FP8 讀寫、異常拒絕與短文 attention，D 因果排名、同分與長度階梯，F 選中位置、頁界拒絕及亂序重播。先 SM120 真實短文，8/32/128/256K 逐級核對，32K 僅試用。"
+        "A 裝置頁池、預算回復與駐留生成，B FP8 讀寫、異常拒絕與短文 attention，D 因果排名、同分與長度階梯，F 選中位置、頁界拒絕及亂序重播。先 SM120 真實短文，8/32/128/256K 逐級核對，32K 僅試用。",
+        "八路分工中 B 保留索引與尺度正確性，G 另驗可選 warp 歸約、整頁逐位對照及有效寫入量。H 交叉核對版本與拒絕回收。12/24 試用、12/26–27 自用及 12/30–1/5 完整單卡為挑戰目標，驗收不變。"
       ]
     },
     {
@@ -25767,10 +25816,11 @@
       ],
       "status": "in_progress",
       "title": "接入 OpenAI 相容 API、工具與串流",
-      "updated_revision": 1629,
+      "updated_revision": 1688,
       "validation_intent": [
         "AC-036 短例可與長文線並行，流式與非流式、錯誤復原，依 docs/validation-plan.md 留證。",
-        "C 從短寫回收、編碼長度准入到 HTTP/SSE 工具整合。12/25 目標為獨立測試端點 Nano 95B FP8 KV 32K 寫碼，對照產物、工具回填、取消、重試和初步持續負載，不自動上線。"
+        "C 從短寫回收、編碼長度准入到 HTTP/SSE 工具整合。12/25 目標為獨立測試端點 Nano 95B FP8 KV 32K 寫碼，對照產物、工具回填、取消、重試和初步持續負載，不自動上線。",
+        "八路分工中 C 接入 Tekken 和隔離 HTTP，F 串行覆蓋工具參數交錯，H 用獨立連線驗斷線、重試、回收與 SSE/JSON 一致。12/24 32K 試用為挑戰目標，固定回覆不抵真實生成。"
       ]
     },
     {
@@ -25817,6 +25867,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:34:28+00:00",
+  "updated_at": "2026-12-22T04:44:45+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
