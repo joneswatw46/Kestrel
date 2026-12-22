@@ -241,6 +241,41 @@ void invalid_argument_isolation(bool stream) {
     check(drains == 2 && cancels == 1);
 }
 
+void failed_argument_drain(bool stream) {
+    auto scenario = [&](bool throw_on_cancel) {
+        int drains = 0;
+        int cancels = 0;
+        std::string out;
+
+        kestrel::ChatDelivery slot([&](bool cancel) {
+            ++drains;
+            if (!cancel) return true;
+            ++cancels;
+            if (throw_on_cancel) throw std::runtime_error("drain failed");
+            return false;
+        });
+        auto sink = [&](std::string_view bytes) -> std::size_t {
+            out.append(bytes);
+            return bytes.size();
+        };
+
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("a", "read");
+        slot.argument_bytes(0, "[]");
+
+        fails([&] { slot.finish(); });
+        fails([&] { slot.start(sink, "id", "Nano", 1, stream); });
+
+        check(drains == 1 && cancels == 1);
+        check(!slot.active());
+        check(out.find("[DONE]") == std::string::npos);
+        if (!stream) check(out.empty());
+    };
+
+    scenario(false);
+    scenario(true);
+}
+
 void exercise(bool stream) {
     kestrel::ChatResponse ref("id", "Nano", 1, stream);
     auto expected = ref.start();
@@ -284,6 +319,8 @@ void exercise(bool stream) {
 } // namespace
 
 int main() {
+    failed_argument_drain(false);
+    failed_argument_drain(true);
     invalid_argument_isolation(false);
     invalid_argument_isolation(true);
     reuse_argument_index(true);
