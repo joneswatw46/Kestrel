@@ -146,6 +146,11 @@ void replay(bool stream) {
     auto no_host = request(stream);
     constexpr std::string_view host = "Host: local\r\n";
     no_host.erase(no_host.find(host), host.size());
+    for (auto value : {"local host", "local\thost", "local/path", "user@local", "local?q", "local#f"}) {
+        auto invalid = wire;
+        invalid.replace(invalid.find("local"), 5, value);
+        reject(invalid);
+    }
     for (const auto& bad : {request(stream, "Content-Length: 1\r\n"),
                             request(stream, "Transfer-Encoding: chunked\r\n"),
                             request(stream, "Bad Name: x\r\n"),
@@ -175,7 +180,9 @@ void replay(bool stream) {
 
     Pair retry;
     // Exceed the 4096-byte read buffer, keeping the JSON after the split.
-    retry.send_request(request(stream, "", endpoint.body_limit));
+    auto valid = request(stream, "", endpoint.body_limit);
+    valid.replace(valid.find("local"), 5, "\t[::1]:8080 \t");
+    retry.send_request(valid);
     serve(retry, false);
     const auto reply = retry.read_until();
     const auto end = reply.find("\r\n\r\n");
