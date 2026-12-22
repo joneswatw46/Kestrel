@@ -114,6 +114,39 @@ int main() {
         audit.finish(copy);
         check(audit.verified_rows == 18, "index readback reset");
     }
+    {
+        bench::IndexReadback audit;
+        bench::IndexQuery q{};
+        q[0] = q[512] = 1.f;
+        std::vector<float> scores(kDsaTopK + 1);
+        std::vector<std::uint32_t> ids(kDsaTopK);
+        // A new winner on the next page displaces position 2047 on ties.
+        for (std::size_t t = 0; t < scores.size(); ++t) {
+            std::array<float, 128> key{};
+            if (t == kDsaTopK) key[0] = 448.f;
+            audit.append(0, t, key);
+        }
+        scores.back() = float(448. / std::sqrt(512.));
+        ids[0] = kDsaTopK;
+        std::iota(ids.begin() + 1, ids.end(), 0u);
+        auto rejected = [&](std::string_view why) {
+            try { audit.check_rank(0, q, scores, ids); check(false, "bad sparse rank"); }
+            catch (const std::runtime_error& e) {
+                check(std::string_view(e.what()).ends_with(why), "wrong sparse rank error");
+            }
+        };
+        ids.push_back(kDsaTopK - 1);
+        rejected("incomplete resident index rank");
+        ids.pop_back();
+        scores[kDsaTopK - 1] = -1.f;
+        rejected("position=2047");
+        scores[kDsaTopK - 1] = 0.f;
+        ++ids.back();
+        rejected("rank=2047");
+        --ids.back();
+        audit.check_rank(0, q, scores, ids);
+        check(audit.verified_scores == scores.size(), "incomplete sparse score coverage");
+    }
     const std::string key_prefix = "layers.12.attention.indexer.";
     std::map<std::string, Tensor> keys{
         {key_prefix + "wk.weight", {"a", "BF16", {128, 3072}, 0, 786432, {}}},
