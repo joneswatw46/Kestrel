@@ -334,6 +334,12 @@ def matched_performance(records):
 
     reject(panel(rows[:-1]) + saved)
     reject(panel(rows) + saved.replace('"elapsed_ns": 284', '"elapsed_ns": 283', 1))
+    # Sliding the last run leaves every median and paired delta intact.
+    last = rows[-1]
+    latest = (1 << 63) - 1 - last['elapsed_ns']
+    boundary = [*rows[:-1], dict(last, start_ns=latest)]
+    assert check_pairs(boundary) == summary
+    reject(panel([*rows[:-1], dict(last, start_ns=latest + 1)]) + saved)
     # Complete legacy panels retain their original summaries and costs.
     legacy = [{k: v for k, v in row.items() if k not in ('pid', 'ppid')} for row in rows]
     for reader in (replay_pairs, replay_costs):
@@ -430,6 +436,12 @@ def paired_panel():
     reject(records[:1] + records)
     reject(records[1::-1] + records[2:])
     reject([records[0], dict(records[1], start_ns=299), *records[2:]])
+    # A coalesced read can mask an impossible decode cost if the read,
+    # elapsed time and next start were shifted together.
+    huge = 1 << 63
+    reject([*records[:-2], dict(records[-2], elapsed_ns=huge + 250, decode_ns=[huge, 100],
+                                 events=[[huge + 250, 2 * size, 24]]),
+            dict(records[-1], start_ns=huge + 10000)])
     reject([*records[:2], dict(records[2], verify_ns=[80, 51]), *records[3:]])
     reject([*records[:2], dict(records[2], draft_ns=[10]), *records[3:]])
     for index in (0, 1, 2, 3):
