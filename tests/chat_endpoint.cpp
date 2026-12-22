@@ -136,9 +136,13 @@ void fixed_worker_limits() {
     check(output.find(R"("finish_reason":"length")") != output.npos && output.ends_with("data: [DONE]\n\n"));
 }
 
-void tool_argument_retry(bool stream, bool confirmed, bool final_token) {
+void tool_argument_retry(bool stream, bool confirmed, bool final_token, bool embedded_nul = false) {
     using namespace kestrel;
-    const std::string ack = final_token == confirmed ? "done\n" : "cancelled\n";
+    // The transport is length-delimited. A C-string comparison would
+    // accept a complete "done" followed by an embedded NUL and suffix.
+    const std::string ack = embedded_nul ? (final_token ? std::string("done\0x\n", 7)
+                                                        : std::string("cancel\0ed\n", 10))
+                                         : (final_token == confirmed ? "done\n" : "cancelled\n");
     const std::string first_actions = final_token ? "next\n" : "next\ncancel\n";
     std::istringstream replies("1\n2\n" + ack + "1\n2\ndone\n");
     std::ostringstream actions;
@@ -259,6 +263,9 @@ int main() {
         for (bool confirmed : {false, true})
             for (bool final_token : {false, true})
                 tool_argument_retry(stream, confirmed, final_token);
+    for (bool stream : {false, true})
+        for (bool final_token : {false, true})
+            tool_argument_retry(stream, false, final_token, true);
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");
     resident_replay("13125\n1046\ncancelled\n", 1046, true, "next\ncancel\n");
