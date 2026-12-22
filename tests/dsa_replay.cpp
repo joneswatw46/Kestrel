@@ -855,6 +855,51 @@ void replay_pool_return() {
     }
 }
 
+// The last lane of the prefix is committed separately from the next two
+// rows. Fail Delta after both rows have scores, then retry one at a time.
+void replay_split_delta() {
+    using namespace kestrel;
+    constexpr auto len = kDsaTopK + 2;
+    KvSlot slot(len);
+    const auto key = slot.reset({1, 0, 1, 1});
+    std::vector<float> scores(len, 0.f);
+    if (!slot.append(key, 0, kDsaTopK - 1, 70, [](auto, auto, Placement) { return true; }))
+        throw std::runtime_error("split Delta prefix rejected");
+    struct DeltaFailure {};
+    try {
+        slot.prefill(key, kDsaTopK - 1, 3, 0, 3,
+            [](PrefillChunk c, std::uint64_t d) {
+                if (c.position == kDsaTopK && c.count == 2 && d == 71) throw DeltaFailure{};
+                return d + c.count;
+            },
+            [&](auto layer, auto token, Placement) {
+                if (layer == kLayers - 1 && token >= kDsaTopK) scores[token] = 99.f;
+                return true;
+            });
+        throw std::runtime_error("missing second-page Delta failure");
+    } catch (const DeltaFailure&) {}
+    if (scores[kDsaTopK] != 99.f || scores.back() != 99.f)
+        throw std::runtime_error("second-page scores not staged before Delta");
+    std::vector<std::uint32_t> expected(kDsaTopK);
+    std::iota(expected.begin(), expected.end(), 0u);
+    for (std::size_t count = kDsaTopK; count <= len; ++count) {
+        if (count > kDsaTopK && !slot.append(key, count - 1, 1, 71 + count - kDsaTopK,
+                [&](auto layer, auto token, Placement) {
+                    if (layer == kLayers - 1) scores[token] = count == len ? 1.f : -1.f;
+                    return true;
+                }))
+            throw std::runtime_error("single-row Delta retry rejected");
+        if (count == len) {
+            expected.pop_back();
+            expected.insert(expected.begin(), len - 1);
+        }
+        const auto view = slot.read(key);
+        if (view.size() != count || view.delta() != 71 + count - kDsaTopK ||
+            view.table().size() != pageCount(count) || view.select(scores, count - 1) != expected)
+            throw std::runtime_error("split retry published stale scores or Delta");
+    }
+}
+
 // One decode row evicts a different absolute position in each layer.
 // Stage it through the very last layer before aborting. Retry must
 // rewrite even the earlier layers before their new winners are visible.
@@ -1051,6 +1096,7 @@ int main() {
     }
     replay_shrunk_tail();
     replay_pool_return();
+    replay_split_delta();
     replay_layer_evictions();
     replay_reset_boundary();
     for (size_t len : {size_t{8192}, size_t{32768}, size_t{131072}, size_t{262144}}) {
