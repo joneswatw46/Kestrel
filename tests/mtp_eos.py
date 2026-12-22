@@ -69,6 +69,18 @@ def first_score_error(first, actual, reference, start):
     return first
 
 
+def check_draft_top1(actual, reference):
+    """A within-tolerance score change can still flip the selected token."""
+    if actual.shape != reference.shape:
+        raise AssertionError(('draft top1 shape', actual.shape, reference.shape))
+    best, expected = actual.argmax(axis=1), reference.argmax(axis=1)
+    changed = best != expected
+    if changed.any():
+        row = int(changed.argmax())
+        raise AssertionError(('draft top1', row, int(best[row]), int(expected[row])))
+    return best
+
+
 def check_switch_inputs(first, second):
     """The A/B replay changes the image, not the 23 teacher-forced IDs."""
     width = 2 + 3072  # position, next token, target hidden words
@@ -161,6 +173,20 @@ def score_test():
     assert first_score_error(first, actual, ref, 12288)[:2] == (2, 12288)
     ref[0, 1] = np.nan
     assert first_score_error(first, actual, ref, 16384)[:2] == (0, 16385)
+    # Adjacent vocabulary blocks tie after conversion to the native dtype.
+    # The lower ID wins, even when the next token differs by just one ULP.
+    scores = np.zeros((3, 8192), dtype='<f4')
+    scores[:, 4095:4097] = 1.
+    np.testing.assert_array_equal(check_draft_top1(scores, scores.copy()), [4095] * 3)
+    changed = scores.copy()
+    changed[1:, 4096] = np.nextafter(np.float32(1), np.float32(2))
+    assert first_score_error(None, changed, scores, 0) is None
+    try:
+        check_draft_top1(changed, scores)
+    except AssertionError as error:
+        assert error.args[0] == ('draft top1', 1, 4096, 4095)
+    else:
+        raise AssertionError('accepted changed token across vocabulary blocks')
     print('PASS synthetic draft score ordering and nonfinite rejection')
 
 
