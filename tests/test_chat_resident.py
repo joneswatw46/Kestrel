@@ -1114,6 +1114,17 @@ def check_request_tools(buffered, streamed, request, history):
             return valid_json_object(payload, request=body)
 
         body = dict(request, stream=stream)
+        # A complete pair of calls is unusable as history if the native
+        # assistant message lost its role or its initial SSE event.
+        if stream:
+            _, _, missing_role = reply.partition(b'\n\n')
+        else:
+            obj = json.loads(reply)
+            del obj['choices'][0]['message']['role']
+            missing_role = json.dumps(obj).encode()
+        if (valid(missing_role, body) or not valid(missing_role, dict(stream=stream))
+                or not valid(reply, body)):
+            raise AssertionError('wrong role binding on a native tool response')
         # All frames may agree with each other and still belong to a
         # different model. Keep unbound framing replays independent.
         bound = dict(body, model='Nano')

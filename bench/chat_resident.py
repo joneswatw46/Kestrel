@@ -261,6 +261,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             raise ValueError('invalid chat choice framing')
         # The assistant prefix can arrive before the first tool delta.
         # Validate it even if no ID has been assigned yet.
+        # Native messages need the role for read_messages on the next
+        # turn. ChatResponse supplies it once, before any SSE fragments.
+        if tool_bindings.native_completion and tool_bindings.needs_assistant and 'role' not in part:
+            raise ValueError('missing assistant role')
         if part.get('role', 'assistant') != 'assistant':
             raise ValueError('unexpected response role')
         # read_messages accepts null or omitted assistant content only
