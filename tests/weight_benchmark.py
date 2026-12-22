@@ -377,6 +377,36 @@ class ReportTests(unittest.TestCase):
                         self.assertEqual(
                             summarize(restored_path), baseline_summary)
 
+    def test_quoted_receipt_retry(self):
+        with self.path.open('w', encoding='utf-8', newline='') as handle:
+            writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator='\r\n')
+            writer.writerow(HEADER)
+            writer.writerows(ROWS)
+
+        original_bytes = self.path.read_bytes()
+        baseline = summarize(CSV)
+        self.assertEqual(summarize(self.path), baseline)
+
+        truncated_bytes = original_bytes[:-3]
+        self.path.write_bytes(truncated_bytes)
+
+        with self.assertRaisesRegex(ValueError, 'invalid CSV'):
+            summarize(self.path)
+
+        failed = self.cli(self.path)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(failed.stdout, '')
+        self.assertIn('invalid CSV', failed.stderr)
+        self.assertNotIn('Traceback', failed.stderr)
+        self.assertEqual(self.path.read_bytes(), truncated_bytes)
+
+        self.path.write_bytes(original_bytes)
+
+        retried = self.cli(self.path)
+        self.assertEqual(retried.returncode, 0)
+        self.assertEqual(json.loads(retried.stdout), baseline)
+        self.assertEqual(self.path.read_bytes(), original_bytes)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
