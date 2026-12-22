@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T15:17:36+00:00",
-    "checked_revision": 2396,
+    "checked_at": "2026-12-22T15:37:42+00:00",
+    "checked_revision": 2407,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4000,6 +4000,16 @@
       "summary": "原始圖文長度、像素、命令邊界、預算與重置已驗。解碼使用替身。待 T-48 同版 SM120 建置、載入後額外視覺權重峰值、圖文實答、工具與斷線重試。",
       "title": "常駐圖文請求及重置的主機回歸",
       "updated_revision": 2395
+    },
+    {
+      "artifact": "docs/validation-plan.md",
+      "created_revision": 2397,
+      "id": "EVD-315",
+      "method": "99e95d4b9c1665ee61a46e0e650d0b1f7d7ff889，T47-2320-tv_b1fa2。16/16 分樹差異一致。Release、ASan/UBSan 各 48/48，文字工具各 50/50，固定詞表兩圖換序與損壞 12/12、錯令 3/3。B、E 主機替身核對 276 個借用視圖與排空。五長度固定輸入與延遲步進、首差診斷，主機重播 8/8。",
+      "status": "unknown",
+      "summary": "常駐視覺不再另載一份。修正早回卡管，補驗 MIME、末步命令、像素偏差及模型欄位。027 同提示取消重置以標準輸入支援 262142 提示 ID。未驗 SM120、實際生成、額外裝置扣量與長文取回，待原 T-48 #3730、#3733、#3735、#3742 補未覆蓋項。保留 EVD-114。",
+      "title": "首淘汰取消重試、常駐視覺單副本及雙圖輸入的離線核驗",
+      "updated_revision": 2404
     }
   ],
   "findings": [],
@@ -27864,6 +27874,120 @@
       "operation": "activity.update",
       "revision": 2396,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T15:37:34+00:00",
+      "changed_ids": [
+        "EVD-315"
+      ],
+      "operation": "evidence.add",
+      "revision": 2397,
+      "summary": "新增 EVD-315 首淘汰取消重試、常駐視覺單副本及雙圖輸入的離線核驗"
+    },
+    {
+      "at": "2026-12-22T15:37:35+00:00",
+      "changed_ids": [
+        "EVD-315",
+        "LINK-891",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2398,
+      "summary": "新增 produced_by：TASK-027 → EVD-315"
+    },
+    {
+      "at": "2026-12-22T15:37:36+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-315",
+        "LINK-892"
+      ],
+      "operation": "link.add",
+      "revision": 2399,
+      "summary": "新增 validates：AC-035 → EVD-315"
+    },
+    {
+      "at": "2026-12-22T15:37:36+00:00",
+      "changed_ids": [
+        "EVD-315",
+        "LINK-893",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2400,
+      "summary": "新增 produced_by：TASK-028 → EVD-315"
+    },
+    {
+      "at": "2026-12-22T15:37:37+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-315",
+        "LINK-894"
+      ],
+      "operation": "link.add",
+      "revision": 2401,
+      "summary": "新增 validates：AC-036 → EVD-315"
+    },
+    {
+      "at": "2026-12-22T15:37:38+00:00",
+      "changed_ids": [
+        "EVD-315",
+        "LINK-895",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2402,
+      "summary": "新增 produced_by：TASK-032 → EVD-315"
+    },
+    {
+      "at": "2026-12-22T15:37:38+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-315",
+        "LINK-896"
+      ],
+      "operation": "link.add",
+      "revision": 2403,
+      "summary": "新增 validates：AC-043 → EVD-315"
+    },
+    {
+      "at": "2026-12-22T15:37:39+00:00",
+      "changed_ids": [
+        "EVD-315"
+      ],
+      "operation": "evidence.status",
+      "revision": 2404,
+      "summary": "EVD-315：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T15:37:40+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2405,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T15:37:41+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2406,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T15:37:41+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2407,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -35876,6 +36000,60 @@
       "to": "EVD-314",
       "type": "validates",
       "updated_revision": 2394
+    },
+    {
+      "created_revision": 2398,
+      "from": "TASK-027",
+      "id": "LINK-891",
+      "label": "",
+      "to": "EVD-315",
+      "type": "produced_by",
+      "updated_revision": 2398
+    },
+    {
+      "created_revision": 2399,
+      "from": "AC-035",
+      "id": "LINK-892",
+      "label": "",
+      "to": "EVD-315",
+      "type": "validates",
+      "updated_revision": 2399
+    },
+    {
+      "created_revision": 2400,
+      "from": "TASK-028",
+      "id": "LINK-893",
+      "label": "",
+      "to": "EVD-315",
+      "type": "produced_by",
+      "updated_revision": 2400
+    },
+    {
+      "created_revision": 2401,
+      "from": "AC-036",
+      "id": "LINK-894",
+      "label": "",
+      "to": "EVD-315",
+      "type": "validates",
+      "updated_revision": 2401
+    },
+    {
+      "created_revision": 2402,
+      "from": "TASK-032",
+      "id": "LINK-895",
+      "label": "",
+      "to": "EVD-315",
+      "type": "produced_by",
+      "updated_revision": 2402
+    },
+    {
+      "created_revision": 2403,
+      "from": "AC-043",
+      "id": "LINK-896",
+      "label": "",
+      "to": "EVD-315",
+      "type": "validates",
+      "updated_revision": 2403
     }
   ],
   "phase": "implementation_validation",
@@ -36247,7 +36425,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2396,
+  "revision": 2407,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -36271,9 +36449,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "頁池已保留選列及長文分數。待 T-48 同版 CUDA 驗證。",
-        "updated_at": "2026-12-22T15:05:12+00:00",
-        "updated_revision": 2389
+        "summary": "長提示輸入與首淘汰重置已離線核對，待裝置逐級重播及首差。",
+        "updated_at": "2026-12-22T15:37:40+00:00",
+        "updated_revision": 2405
       },
       {
         "actor": "T-47",
@@ -36283,9 +36461,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "常駐圖文收送、原生讀取與預留已離線核對，待同版 SM120 生成、峰值及回收。",
-        "updated_at": "2026-12-22T15:17:35+00:00",
-        "updated_revision": 2396
+        "summary": "雙圖換序、錯令與提早回覆已離線核對，待同版 SM120 圖文、工具及斷線重試。",
+        "updated_at": "2026-12-22T15:37:41+00:00",
+        "updated_revision": 2406
       },
       {
         "actor": "T-47",
@@ -36295,9 +36473,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "圖文投影峰值已離線核驗，待裝置作業前後餘額及實際配置。",
-        "updated_at": "2026-12-22T15:05:13+00:00",
-        "updated_revision": 2390
+        "summary": "常駐副本借用與獨立視覺權重測試已分開，待實機驗證峰值、保護額和排空。",
+        "updated_at": "2026-12-22T15:37:41+00:00",
+        "updated_revision": 2407
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -37042,6 +37220,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T15:17:35+00:00",
+  "updated_at": "2026-12-22T15:37:41+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
