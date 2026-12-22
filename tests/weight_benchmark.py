@@ -203,6 +203,31 @@ class ReportTests(unittest.TestCase):
             with self.subTest(larger=larger), self.assertRaisesRegex(ValueError, "index_ms"):
                 summarize(self.write(rows))
 
+    def test_index_read_and_publish_interval(self):
+        mode_i = HEADER.index("mode")
+        stage_i = HEADER.index("stage")
+        index_i = HEADER.index("index_ms")
+        cache_i = HEADER.index("cache_ms")
+        publish_i = HEADER.index("publish_ms")
+
+        rows = [row[:] for row in ROWS]
+        row = next(r for r in rows if r[mode_i] == "B" and r[stage_i] == "first")
+        row[index_i], row[cache_i], row[publish_i] = "100", "40", "60.0001"
+        self.assertEqual(summarize(self.write(rows))["B"]["first"]["index_ms"], 100)
+
+        row[publish_i] = "60.01"
+        with self.assertRaisesRegex(ValueError, "index_ms"):
+            summarize(self.write(list(reversed(rows))))
+        result = self.cli(self.path)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("index_ms", result.stderr)
+
+        rows = [row[:] for row in ROWS]
+        row = next(r for r in rows if r[mode_i] == "C" and r[stage_i] == "first")
+        row[cache_i], row[publish_i], row[index_i] = "40", "60.01", "100"
+        self.assertEqual(summarize(self.write(rows))["C"]["first"]["index_ms"], 100)
+
     def test_serial_loader_times(self):
         for i, original in enumerate(ROWS):
             rows = [row[:] for row in ROWS]
