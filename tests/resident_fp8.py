@@ -26,13 +26,17 @@ WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
 SELECTED_WORKSPACE = WORKSPACE + 16_448 + 2048 * 4 + 4
 
 
-def compare_index_row(left, right, row, words, *, before=None):
+def compare_index_row(left, right, row, words, *, before=None, embedding=None):
     expected_length = 4 * words
     if (len(left) != expected_length or len(right) != expected_length or
             (before is not None and len(before) != expected_length)):
         raise ValueError(f"incomplete index trace row {row}")
     identical = left == right
     reset_changed = before is not None and before != left
+    # Both traces can embed the same wrong token. Compare that first
+    # checkpoint divergence in word order with the trace and reset checks.
+    shared = (embedding_difference(embedding, left, f'index embedding mismatch row={row}')
+              if embedding is not None else None)
     for index, (value,) in enumerate(struct.iter_unpack("<f", left)):
         if not identical:
             offset = index * 4
@@ -53,6 +57,8 @@ def compare_index_row(left, right, row, words, *, before=None):
             if previous != current:
                 raise ValueError(f'index trace reset mismatch row {row} word={index} '
                                  f'before=0x{previous:08x} after=0x{current:08x}')
+        if shared and index == shared[0]:
+            raise ValueError(shared[1])
     return None
 
 
@@ -217,14 +223,14 @@ def reset_difference(before, after, label):
             return word, f'{label} word={word} before=0x{a:08x} after=0x{b:08x}'
 
 
-def check_embedding(vector, raw, label):
+def embedding_difference(vector, raw, label):
     # Both traces may have embedded the same wrong token. The three initial
     # residual streams must independently match its checkpoint vector.
     for stream in range(3):
         offset = stream * 3072 * 4
         error = reset_difference(vector, raw[offset:offset + 3072 * 4], f'{label} stream={stream}')
         if error:
-            raise ValueError(error[1])
+            return stream * 3072 + error[0], error[1]
 
 
 def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
@@ -261,8 +267,10 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
                 raise ValueError(diagnostic(earliest[1]))
         if embeddings is not None:
             # The pre-KV check below binds the trial to this same prefix.
-            check_embedding(embeddings[row], base[start:start + 3 * 3072 * 4],
-                            diagnostic(f'base embedding mismatch row={row}'))
+            error = embedding_difference(embeddings[row], base[start:start + 3 * 3072 * 4],
+                                         diagnostic(f'base embedding mismatch row={row}'))
+            if error:
+                raise ValueError(error[1])
         off = struct.iter_unpack('<f', base[start:start + stride])
         on = struct.iter_unpack('<f', trial[start:start + stride])
         first = None
@@ -320,13 +328,12 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 a.seek(-stride * (prompt + 1), os.SEEK_CUR)
                 before = a.read(stride)
                 a.seek(stride * prompt, os.SEEK_CUR)
-            compare_index_row(left, right, i, words, before=before)
+            compare_index_row(left, right, i, words, before=before,
+                              embedding=embeddings[i] if embeddings is not None else None)
             # Check each replayed projection before a later token's trace
             # can mask its first changed K, Q or mixing weight.
             if projections is not None and before is not None:
                 check_projection_reset(projections, (prompt, prompt + feedback), token=i - prompt)
-            if embeddings is not None:
-                check_embedding(embeddings[i], left, f'index embedding mismatch row={i}')
             expected = step_prediction(i, prompt, ids)
             if expected is not None:
                 # Both traces are bit-identical. The producer's max_element
@@ -1040,6 +1047,20 @@ def self_test():
                                  ids=(1, 0, 1), vocab=2, embeddings=vectors)
 
         shared(b''.join(records))
+        # A shared error in the second stream precedes a logit change,
+        # but must not mask a change in the first stream.
+        left = bytearray(records[0])
+        left[3072 * 4 + 3] ^= 0x80
+        for word, reason in ((9217, 'index embedding mismatch row=0 stream=1 word=0 '),
+                             (3071, 'index trace mismatch row=0 word=3071 ')):
+            right = left.copy()
+            right[word * 4 + 3] ^= 0x80
+            try:
+                compare_index_row(left, right, 0, 9218, embedding=vectors[0])
+            except ValueError as exc:
+                assert str(exc).startswith(reason), str(exc)
+            else:
+                raise AssertionError('missed simultaneous trace and embedding errors')
         for pos in (0, 1, 4, 5):
             for stream in range(3):
                 changed = bytearray(b''.join(records))
