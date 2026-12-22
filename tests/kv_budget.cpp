@@ -223,6 +223,26 @@ int main() {
     capture(bench::IndexerRows<128>{});
     capture(bench::IndexerRows<516>{});
     capture(bench::IndexerRows<98>{});
+    {
+        bench::IndexerRows<bench::projection_words> trace;
+        std::vector<float> x(3072, 1), k(128, 2), q(516, 3);
+        for (unsigned i = 0; i < 15 * kLayers; ++i) {
+            const auto slot = i % kLayers;
+            auto reject = [&](auto layer) {
+                try { bench::append_projection(trace, layer, x, k, q); check(false, "bad projection"); }
+                catch (const std::runtime_error&) {}
+            };
+            reject((slot + 1) % kLayers);
+            q.back() = std::numeric_limits<float>::infinity();
+            reject(slot);
+            q.back() = float(i);
+            bench::append_projection(trace, slot, x, k, q);
+            auto* row = trace.values.data() + i * bench::projection_words;
+            check(row[3071] == 1 && row[3072] == 2 && row[3199] == 2 &&
+                  row[3200] == 3 && row[3715] == i, "projection capture boundaries");
+        }
+        check(trace.bytes(120) == 1783680, "step projection trace length");
+    }
 
     auto expected = [&](std::size_t cap) {
         const std::uint64_t pages = (static_cast<std::uint64_t>(cap) + 15ULL) / 16ULL;
