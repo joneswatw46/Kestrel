@@ -12,7 +12,7 @@ import argparse
 from contextlib import redirect_stdout
 import hashlib
 import io
-from itertools import product
+from itertools import combinations, product
 import json
 import math
 import os
@@ -413,6 +413,9 @@ def check_device_files(device_order, device_scores, device_key_scales,
                        values, order, scales, heads):
     """Read rank order separately from position-indexed scores and scales."""
     fmt, path = device_order
+    files = [Path(p) for p in (path, device_scores, device_key_scales) if p is not None]
+    for a, b in combinations(files, 2):
+        require(not a.samefile(b), 'expected separate ranking captures')
     index = {'pow2': 0, 'page': 1}[fmt]
     selected, reference_scores = order[index], values[index]
     count = len(reference_scores)
@@ -1099,6 +1102,40 @@ def test_device_files(root):
     print('PASS synthetic device_files formats=2 rows=2050 valid=8 bad_ranks=8 swapped_pairs=8')
 
 
+def test_rank_aliases(root):
+    # One zero key produces identical bytes for the pow2 scale, score
+    # and sole position. Check file identity without rejecting equal data.
+    paths = [root/name for name in ('zero_rank', 'zero_score', 'zero_scale')]
+    for path in paths:
+        path.write_bytes(bytes(4))
+    scales = np.empty((2, 1), dtype='<f4')
+    heads = np.empty_like(scales)
+    values, order = rank_prefix(np.eye(4, 128), np.ones(4), np.zeros((1, 128)),
+                                lambda block: block, key_scales=scales, head_scores=heads)
+
+    def verify(rank, score, scale):
+        check_device_files(('pow2', rank), score, scale, values, order, scales, heads)
+
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        linked = paths.copy()
+        linked[j] = root/f'zero_link_{i}_{j}'
+        os.link(paths[i], linked[j])
+        for duplicate in (paths[i], linked[j]):
+            pair = paths.copy()
+            pair[j] = duplicate
+            with redirect_stdout(io.StringIO()) as log:
+                with np.testing.assert_raises_regex(ValueError, 'expected separate ranking captures'):
+                    verify(*pair)
+            require(not log.getvalue(), 'reported a reused ranking capture')
+    rank, score, scale = paths
+    for score_file, scale_file in product((score, None), (scale, None)):
+        with redirect_stdout(io.StringIO()) as log:
+            verify(rank, score_file, scale_file)
+        count = 1 + (score_file is not None) + (scale_file is not None)
+        require(len(log.getvalue().splitlines()) == count, 'rejected equal independent files')
+    print('PASS synthetic rank_aliases rejected=6 independent_combinations=4')
+
+
 def test_permuted_heads(root):
     # The captured Q contains four 128-wide projections, then four weights.
     # A coordinated swap leaves every score and rank intact, even at cutoff.
@@ -1708,6 +1745,7 @@ if __name__ == '__main__':
             test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
             test_device_files(Path(tmp))
+            test_rank_aliases(Path(tmp))
             test_permuted_heads(Path(tmp))
             test_mixed_device_files(Path(tmp))
     if not args.self_test:
