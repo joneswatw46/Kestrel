@@ -23,6 +23,32 @@ auto read_frame(std::istream& in, const std::vector<const char*>& args) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 6 && std::string_view(argv[1]) == "--resident-step") {
+        // Exercise the native reader on the launcher's real command pipe.
+        // Only decoding is simulated. Select 'a' or 'b' from the first pixel.
+        check(std::string_view(argv[2]) == "2");
+        const auto prompts = bench::resident_image_prompts(std::cin, argc, argv);
+        check(prompts.size() == 1 && prompts[0].images.size() == 2);
+        const auto& images = prompts[0].images;
+        const auto red = [](const auto& image) {
+            const auto& chw = image.pixels.chw;
+            constexpr std::size_t plane = 28 * 28;
+            check(chw.size() == 3 * plane && chw[plane] < 0);
+            check((chw[0] > 0 && chw[2 * plane] < 0) ||
+                  (chw[0] < 0 && chw[2 * plane] > 0));
+            return chw[0] > 0;
+        };
+        check(red(images[0]) != red(images[1]));
+        for (std::size_t i = 0; i < images.size(); ++i) {
+            check(images[i].source == i + 1);
+            check(images[i].positions == std::vector<std::size_t>{16 + 2 * i});
+        }
+        std::cout << (red(images[0]) ? 1097 : 1098) << std::endl;
+        std::string action;
+        check(std::getline(std::cin, action) && action == "next");
+        std::cout << "2\ndone\n" << std::flush;
+        return 0;
+    }
     const char* root = argc == 2 ? argv[1] : "unused";
     std::istringstream untouched("cancel\n");
     check(read_frame(untouched, {"prefix", "--resident-step", "2", root, "1", "2"}).empty());
