@@ -2245,7 +2245,55 @@ void cancel_during_peer_write(bool stream) {
     check(peer_drains == std::vector<int>{0});
 }
 
+void reverse_index_reuse(bool stream) {
+    std::vector<int> drains;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        drains.push_back(cancel ? 1 : 0);
+        return true;
+    });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        return bytes.size();
+    };
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("id-a", "tool");
+    slot.tool("id-b", "tool");
+    slot.arguments(1, R"({"round":1,"index":1})");
+    slot.arguments(0, R"({"round":1,"index":0})");
+    slot.finish();
+    kestrel::ChatResponse first("req", "model", 42, stream);
+    std::string expected;
+    expected += first.start();
+    expected += first.tool("id-a", "tool");
+    expected += first.tool("id-b", "tool");
+    expected += first.arguments(1, R"({"round":1,"index":1})");
+    expected += first.arguments(0, R"({"round":1,"index":0})");
+    expected += first.finish();
+    check(out == expected);
+    check(drains == std::vector<int>{0});
+    out.clear();
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("id-b", "tool");
+    slot.tool("id-a", "tool");
+    slot.arguments(1, R"({"round":2,"index":1})");
+    slot.arguments(0, R"({"round":2,"index":0})");
+    slot.finish();
+    kestrel::ChatResponse second("req", "model", 42, stream);
+    expected.clear();
+    expected += second.start();
+    expected += second.tool("id-b", "tool");
+    expected += second.tool("id-a", "tool");
+    expected += second.arguments(1, R"({"round":2,"index":1})");
+    expected += second.arguments(0, R"({"round":2,"index":0})");
+    expected += second.finish();
+    check(out == expected);
+    check(drains == std::vector<int>{0, 0});
+}
+
 int main() {
+    reverse_index_reuse(false);
+    reverse_index_reuse(true);
     cancel_during_peer_write(false);
     cancel_during_peer_write(true);
     round_trip_argument_retry(false);
