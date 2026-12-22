@@ -195,6 +195,36 @@ def check_device_queries(path, rows, project, *, device_keys=None):
     require(not report['bit_changes'], 'device query bit mismatch')
 
 
+def check_device_scales(path, rows, q_gain, q_bias, key_scales, *, sources):
+    """Check the 96 Q input groups and both normalized-K scales in row order."""
+    for source in (getattr(rows, 'filename', None), *sources):
+        if source is not None:
+            require(not path.samefile(source), 'expected separate scale capture')
+    count = len(rows)
+    require(0 < count <= 262144 and path.stat().st_size == count * 98 * 4,
+            'invalid device scale length')
+    require(key_scales.shape == (2, count), 'invalid reference key scales')
+    data = np.memmap(path, mode='r', dtype='<f4', shape=(count, 98))
+    report = dict(rows=count, first=None, peak=None, max_abs=0., changed=0, bit_changes=0)
+    for start in range(0, count, 64):
+        actual = data[start:start + 64]
+        bad = ~np.isfinite(actual)
+        if bad.any():
+            row, col = divmod(int(bad.argmax()), 98)
+            raise ValueError(f'nonfinite device scale row={start + row} col={col}')
+        block = rows[start:start + 64].astype(np.float64)
+        x = layer_norm(block, q_gain, q_bias).astype(np.float32)
+        require(np.isfinite(x).all(), 'nonfinite query input')
+        expected = np.empty_like(actual, subok=False)
+        expected[:, :96] = dynamic(x.reshape(-1, 32))[0].reshape(len(block), 96)
+        # rank_prefix already computed both formats from the reference K.
+        expected[:, 96:] = key_scales[:, start:start + 64].T
+        update_capture(report, actual, expected, start)
+    report['sha256'] = hashlib.sha256(data).hexdigest()
+    print('device_scales', json.dumps(report, allow_nan=False), flush=True)
+    require(not report['bit_changes'], 'device scale bit mismatch')
+
+
 class DeviceKeys:
     """Compare pre-quantization K while the reference projection is resident."""
     def __init__(self, path, count):
@@ -416,7 +446,10 @@ def normalized_keys(block, wk, gain, bias):
 
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
               device_order=None, device_scores=None, device_key_scales=None, device_keys=None,
-              device_queries=None):
+              device_queries=None, device_scales=None):
+    if device_scales is not None:
+        require(history and x is not None and device_keys is not None and device_queries is not None,
+                'device scales require captured history, keys and queries')
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -482,6 +515,11 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
         heads = np.empty_like(scales) if device_scores else None
         values, order = rank_prefix(q[0], weights[0], x, project_keys,
                                     key_scales=scales, head_scores=heads, device_keys=device_keys)
+        if device_scales is not None:
+            check_device_scales(device_scales, x, q_gain, q_bias, scales,
+                                sources=(device_keys, device_queries, logits_trace, logits_baseline,
+                                         device_order[1] if device_order else None,
+                                         device_scores, device_key_scales))
         row, page = values
         a, b = order
         difference = key_difference(values, order, scales)
@@ -738,6 +776,68 @@ def test_device_queries(root):
     require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
             'matching device projections rejected')
     print('PASS synthetic device_queries rows=65 invalid=8 retry=1')
+
+
+def test_device_scales(root):
+    path, history = root/'qk_scales', root/'scale_input'
+    # Unit variance makes each group's peak just below its gain. The last
+    # row has zero variance, leaving only the bias in the final group.
+    x = np.ones((65, 3072), dtype='<f4')
+    x[:, 1::2] = -1
+    x[-1] = 0
+    x.tofile(history)
+    rows = history_rows(history)
+    gain = np.tile([1., 2., 4.], 32).repeat(32)
+    bias = np.zeros(3072)
+    bias[-1] = -449
+    expected = np.zeros((65, 98), dtype='<f4')
+    expected[:-1, :96] = gain[::32] / 256
+    expected[:, 95] = 2
+    expected[:-1, 96:] = [1, .75]
+    expected[-1, 96:] = [0, 1]
+    keys = np.zeros((65, 128), dtype='<f4')
+    keys[:-1, -1] = -336
+    scales = np.stack((dynamic(keys)[0], page_keys(keys)[0]))
+
+    def verify(target=path, sources=()):
+        check_device_scales(target, rows, gain, bias, scales, sources=sources)
+
+    alias = root/'scale_alias'
+    os.link(history, alias)
+    with np.testing.assert_raises_regex(ValueError, 'expected separate scale capture'):
+        verify(alias)
+    raw = expected.tobytes()
+    for invalid in (raw[:-1], raw + b'x'):
+        path.write_bytes(invalid)
+        with np.testing.assert_raises_regex(ValueError, 'invalid device scale length'):
+            verify()
+    with np.testing.assert_raises_regex(ValueError, 'expected separate scale capture'):
+        verify(sources=(None, path))
+    actual = expected.copy()
+    for col, bad in ((95, np.nan), (96, np.inf), (97, -np.inf)):
+        actual[64, col] = bad
+        actual.tofile(path)
+        with np.testing.assert_raises_regex(ValueError, f'nonfinite device scale row=64 col={col}'):
+            verify()
+        actual[64, col] = expected[64, col]
+    actual[63, 95] = np.nextafter(np.float32(2), np.float32(0))
+    actual[64, 0] = -0.
+    actual[64, 96:] = actual[64, 96:][::-1]
+    actual.tofile(path)
+    with redirect_stdout(io.StringIO()) as log:
+        with np.testing.assert_raises_regex(ValueError, 'device scale bit mismatch'):
+            verify()
+    report = json.loads(log.getvalue().removeprefix('device_scales '))
+    require(report['first'] == dict(row=63, col=95, captured='0x3fffffff', reconstructed='0x40000000')
+            and report['peak']['row'] == 64 and report['peak']['col'] == 96
+            and report['bit_changes'] == 4 and report['changed'] == 3, 'device scale locations')
+    path.write_bytes(raw)
+    with redirect_stdout(io.StringIO()) as log:
+        verify()
+    report = json.loads(log.getvalue().removeprefix('device_scales '))
+    require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
+            'matching device scales rejected')
+    print('PASS synthetic device_scales rows=65 width=98 invalid=8 retry=1')
 
 
 def test_device_keys(root):
@@ -1353,6 +1453,9 @@ if __name__ == '__main__':
     parser.add_argument('--device-queries', type=Path,
                         help='with --history: little-endian FP32 rows of 512 projected query '
                              'values followed by four head weights')
+    parser.add_argument('--device-scales', type=Path,
+                        help='with --history, --device-keys and --device-queries: little-endian '
+                             'FP32 rows of 96 Q input scales, K power-of-two and K page scale')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
@@ -1360,6 +1463,8 @@ if __name__ == '__main__':
         parser.error('--device-keys requires --history')
     if args.device_queries and not args.history:
         parser.error('--device-queries requires --history')
+    if args.device_scales and not (args.history and args.device_keys and args.device_queries):
+        parser.error('--device-scales requires --history, --device-keys and --device-queries')
     if args.logits_trace and not args.checkpoint:
         parser.error('--logits-trace requires --checkpoint')
     if args.logits_baseline and not (args.history and args.logits_trace):
@@ -1375,6 +1480,7 @@ if __name__ == '__main__':
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
             test_device_queries(Path(tmp))
+            test_device_scales(Path(tmp))
             test_device_keys(Path(tmp))
             test_device_files(Path(tmp))
             test_mixed_device_files(Path(tmp))
@@ -1392,7 +1498,8 @@ if __name__ == '__main__':
             reference(root, x, history=True, logits_trace=args.logits_trace,
                       logits_baseline=args.logits_baseline, device_order=args.device_order,
                       device_scores=args.device_scores, device_key_scales=args.device_key_scales,
-                      device_keys=args.device_keys, device_queries=args.device_queries)
+                      device_keys=args.device_keys, device_queries=args.device_queries,
+                      device_scales=args.device_scales)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
