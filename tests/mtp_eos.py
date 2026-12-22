@@ -244,6 +244,24 @@ def score_test():
             assert first[:2] == (row, token), (order, first)
             np.testing.assert_equal((first[3], first[5]), (actual[row, col], ref[row, col]))
         actual[row, col] = ref[row, col] = 0
+    # Keep the last token of one vocabulary block and the first of
+    # the next. B's earlier *local* position must not hide A's tail.
+    # A finite native value cannot validate either damaged reference.
+    initial = np.zeros((390, 2), dtype='<f8')
+    following = np.zeros((23, 2), dtype='<f8')
+    initial[389, 1], following[14, 0] = np.nan, -np.inf
+    refs = np.vstack([initial, following])
+    native = np.zeros_like(refs, dtype='<f4')
+    for row, col in ((389, 1), (390 + 14, 0)):
+        for order in ((0, 1), (1, 0)):
+            first = None
+            for index in order:
+                part = slice(index, index + 1)
+                first = first_score_error(first, native[:, part], refs[:, part], 4095 + index)
+            assert first[:5] == (row, 4095 + col, 'float32', 0., 'float64'), first
+            np.testing.assert_equal(first[5], refs[row, col])
+        refs[row, col] = 0.
+    assert first_score_error(None, native, refs, 4095) is None
     # Keep all three blocks exactly on the inclusive tolerance edge,
     # except for one extra ULP at each of three competing locations.
     # Repair in history/token order, independent of block traversal.
