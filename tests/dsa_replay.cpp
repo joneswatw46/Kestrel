@@ -907,6 +907,26 @@ void replay_split_delta() {
                 throw std::runtime_error("oversized split retry accepted");
             } catch (const std::out_of_range&) {}
         }
+        // Between retries an asynchronous read of the last layer pins
+        // the current selection, even after its first completion poll.
+        if (count < len) {
+            bool done = false;
+            slot.submit_read(key, [&](const KvSlot::Reader& active) {
+                if (active.select(scores, count - 1) != expected)
+                    throw std::runtime_error("in-flight selection included a dirty score");
+            }, [&] { return done; }, kLayers - 1);
+            if (slot.drain_read(key, kLayers - 1))
+                throw std::runtime_error("pending split selection drained early");
+            try {
+                slot.append(key, count, 1, 99, [](auto, auto, Placement) -> bool {
+                    throw std::runtime_error("retry overwrote pinned scores");
+                });
+                throw std::runtime_error("retry entered a pinned slot");
+            } catch (const std::logic_error&) {}
+            done = true;
+            if (!slot.drain_read(key, kLayers - 1))
+                throw std::runtime_error("ready split selection did not drain");
+        }
         const auto view = slot.read(key);
         if (view.size() != count || view.delta() != 71 + count - kDsaTopK ||
             view.table().size() != pageCount(count) || view.select(scores, count - 1) != expected)
