@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T01:26:32+00:00",
-    "checked_revision": 1412,
+    "checked_at": "2026-12-22T01:42:25+00:00",
+    "checked_revision": 1426,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2330,6 +2330,36 @@
       "summary": "主機原稿、末列猜錯各 2848 次，部分命中 3288 次，共 8984 次中止換答重試，故障副本檢出 0/4 → 4/4。Release 及 ASan／UBSan 各 16/16，預設 14/14，原長答兩組各 2992 對，148 反例保留。EVD-114 未解除，AC-025 仍待 T-48 的完整前綴、回退與配對實測。",
       "title": "長答提交前同步中止與串流、選深回饋隔離",
       "updated_revision": 1411
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1414,
+      "id": "EVD-172",
+      "method": "bffa91f，EVD-087 f5e64124，--replay、--replay-tail 及 cpu_rounds.py，收據 T37-0930-ndlh0wzh，97599686、f2c9377e。",
+      "status": "unknown",
+      "summary": "主機注入 4025 次，三種重用拒絕 12075/12075。串流保留先前前綴，失敗輪未回饋，重置、換答再重試通過。既有 8984 次單故障保留。無裝置同步與效能證據，AC-025 待 T-48。",
+      "title": "長答提交前失敗與還原同步再失敗",
+      "updated_revision": 1417
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1418,
+      "id": "EVD-173",
+      "method": "5095353，EVD-087 --replay 與 f9b2f8b --replay-tail 獨立重算。收據 T37-0930-ndlh0wzh，72b51cc1、36d676c6、e99249e5、7a1e51d8。",
+      "status": "unknown",
+      "summary": "4025 次主機還原動作失敗留下 9187 列，785 次含錯誤內容，無未提交輸出或 CPU 回饋。上限一拒絕重用。六種故障副本檢出 4→6。兩版長答各 2992 對固定與 CPU，末列錯報 148 全拒，未驗實機或效能。",
+      "title": "還原動作失敗後的殘留資料及上限一重用",
+      "updated_revision": 1421
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1422,
+      "id": "EVD-174",
+      "method": "c1d911d，ctest -R speculative-stream_delivery 及 14 組 372 ID 主機錯序，收據 T37-0930-ndlh0wzh，44c179c7 → 0c7fa8f5、8c177d42、4750052c，AI Lab offline f3e544eff。",
+      "status": "unknown",
+      "summary": "分開驗深度與中止時漏判 126/126，依序核對後漏判 0/126，正例 14/14。Release 與 ASan／UBSan 各 16/16，預設 14/14。EVD-114 保留，AC-025 待 T-48 同版實機完整前綴、取消回退及配對。",
+      "title": "取消換答時依實際請求順序核對深度紀錄",
+      "updated_revision": 1425
     }
   ],
   "findings": [],
@@ -16380,6 +16410,146 @@
       "operation": "activity.update",
       "revision": 1412,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T01:32:06+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1413,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T01:41:23+00:00",
+      "changed_ids": [
+        "EVD-172"
+      ],
+      "operation": "evidence.add",
+      "revision": 1414,
+      "summary": "新增 EVD-172 長答提交前失敗與還原同步再失敗"
+    },
+    {
+      "at": "2026-12-22T01:41:24+00:00",
+      "changed_ids": [
+        "EVD-172",
+        "LINK-498",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1415,
+      "summary": "新增 produced_by：TASK-017 → EVD-172"
+    },
+    {
+      "at": "2026-12-22T01:41:25+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-172",
+        "LINK-499"
+      ],
+      "operation": "link.add",
+      "revision": 1416,
+      "summary": "新增 validates：AC-025 → EVD-172"
+    },
+    {
+      "at": "2026-12-22T01:41:25+00:00",
+      "changed_ids": [
+        "EVD-172"
+      ],
+      "operation": "evidence.status",
+      "revision": 1417,
+      "summary": "EVD-172：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T01:41:37+00:00",
+      "changed_ids": [
+        "EVD-173"
+      ],
+      "operation": "evidence.add",
+      "revision": 1418,
+      "summary": "新增 EVD-173 還原動作失敗後的殘留資料及上限一重用"
+    },
+    {
+      "at": "2026-12-22T01:41:38+00:00",
+      "changed_ids": [
+        "EVD-173",
+        "LINK-500",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1419,
+      "summary": "新增 produced_by：TASK-017 → EVD-173"
+    },
+    {
+      "at": "2026-12-22T01:41:38+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-173",
+        "LINK-501"
+      ],
+      "operation": "link.add",
+      "revision": 1420,
+      "summary": "新增 validates：AC-025 → EVD-173"
+    },
+    {
+      "at": "2026-12-22T01:41:39+00:00",
+      "changed_ids": [
+        "EVD-173"
+      ],
+      "operation": "evidence.status",
+      "revision": 1421,
+      "summary": "EVD-173：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T01:41:40+00:00",
+      "changed_ids": [
+        "EVD-174"
+      ],
+      "operation": "evidence.add",
+      "revision": 1422,
+      "summary": "新增 EVD-174 取消換答時依實際請求順序核對深度紀錄"
+    },
+    {
+      "at": "2026-12-22T01:41:40+00:00",
+      "changed_ids": [
+        "EVD-174",
+        "LINK-502",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1423,
+      "summary": "新增 produced_by：TASK-017 → EVD-174"
+    },
+    {
+      "at": "2026-12-22T01:41:41+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-174",
+        "LINK-503"
+      ],
+      "operation": "link.add",
+      "revision": 1424,
+      "summary": "新增 validates：AC-025 → EVD-174"
+    },
+    {
+      "at": "2026-12-22T01:41:42+00:00",
+      "changed_ids": [
+        "EVD-174"
+      ],
+      "operation": "evidence.status",
+      "revision": 1425,
+      "summary": "EVD-174：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T01:42:25+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1426,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -20855,6 +21025,60 @@
       "to": "EVD-171",
       "type": "validates",
       "updated_revision": 1410
+    },
+    {
+      "created_revision": 1415,
+      "from": "TASK-017",
+      "id": "LINK-498",
+      "label": "",
+      "to": "EVD-172",
+      "type": "produced_by",
+      "updated_revision": 1415
+    },
+    {
+      "created_revision": 1416,
+      "from": "AC-025",
+      "id": "LINK-499",
+      "label": "",
+      "to": "EVD-172",
+      "type": "validates",
+      "updated_revision": 1416
+    },
+    {
+      "created_revision": 1419,
+      "from": "TASK-017",
+      "id": "LINK-500",
+      "label": "",
+      "to": "EVD-173",
+      "type": "produced_by",
+      "updated_revision": 1419
+    },
+    {
+      "created_revision": 1420,
+      "from": "AC-025",
+      "id": "LINK-501",
+      "label": "",
+      "to": "EVD-173",
+      "type": "validates",
+      "updated_revision": 1420
+    },
+    {
+      "created_revision": 1423,
+      "from": "TASK-017",
+      "id": "LINK-502",
+      "label": "",
+      "to": "EVD-174",
+      "type": "produced_by",
+      "updated_revision": 1423
+    },
+    {
+      "created_revision": 1424,
+      "from": "AC-025",
+      "id": "LINK-503",
+      "label": "",
+      "to": "EVD-174",
+      "type": "validates",
+      "updated_revision": 1424
     }
   ],
   "phase": "implementation_validation",
@@ -21094,7 +21318,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1412,
+  "revision": 1426,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -21106,9 +21330,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017，2794127、a79eadc，EVD-170、171。部分命中同步故障 18/18，雙錯 7，長答提交前中止後換答 8984，故障副本 6/6 與 4/4。09:30 查原串、排程、活動及 T-48。空閒接續串流試算或補正同步失敗後還原也失敗，逐組驗首錯、禁止重用、未提交不回饋、換答及恢復。保留 EVD-114 及完整前綴，T-48 同版驗收前不合併。續辦依 ~/Default-Workspace/task-closeout/README.md 記基線和前後收據，T37-0915-0bww7_rz。",
-        "updated_at": "2026-12-22T01:26:32+00:00",
-        "updated_revision": 1412
+        "summary": "T-37 TASK-017，EVD-172–174，bffa91f、5095353、c1d911d，雙錯各 4025，785 次錯稿，跨請求錯序漏 126→0。09:45 先核對原串、活動、排程、T-48。空閒接續驗取消換答的真實子程序輸出，檢查文字模式是否隱藏末尾 CR 或缺 LF，保留原輸出、完整前綴及所有新增序列門檻。EVD-114 未解，實機依 #2760 由 T-48，同版驗收前不合併。依 ~/Default-Workspace/task-closeout/README.md 記基線附前後收據，T37-0930-ndlh0wzh。",
+        "updated_at": "2026-12-22T01:42:25+00:00",
+        "updated_revision": 1426
       },
       {
         "actor": "T-47",
@@ -21651,6 +21875,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T01:26:32+00:00",
+  "updated_at": "2026-12-22T01:42:25+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
