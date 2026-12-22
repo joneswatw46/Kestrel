@@ -699,9 +699,63 @@ void reentrant_tool_sink(bool stream) {
     check(out == intact);
 }
 
+void drain_reentry(bool stream) {
+    int drains = 0;
+    int cancels = 0;
+    std::string out;
+    std::size_t mark = 0;
+
+    auto sink = [&](std::string_view bytes) {
+        out.append(bytes);
+        return bytes.size();
+    };
+
+    ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        cancels += cancel ? 1 : 0;
+        if (cancel) {
+            check(!slot.active());
+            check(!slot.ready());
+            check(out.size() == mark);
+            fails([&] { slot.start(sink, "id", "Nano", 1, stream); });
+            fails([&] { slot.argument_bytes(0, "\xE4\xB8\xAD"); });
+            check(out.size() == mark);
+        }
+        return true;
+    });
+
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("call", "lookup");
+    slot.argument_bytes(0, "\xE4\xB8");
+    mark = out.size();
+
+    slot.cancel();
+    check(slot.ready());
+    check(!slot.active());
+
+    out.clear();
+    slot.start(sink, "id", "Nano", 1, stream);
+    slot.tool("call", "lookup");
+    slot.argument_bytes(0, "{\"query\":\"\xE4\xB8\xAD\"}");
+    slot.finish();
+
+    kestrel::ChatResponse expected("id", "Nano", 1, stream);
+    std::string wanted;
+    wanted += expected.start();
+    wanted += expected.tool("call", "lookup");
+    wanted += expected.arguments(0, "{\"query\":\"\xE4\xB8\xAD\"}");
+    wanted += expected.finish();
+
+    check(out == wanted);
+    check(drains == 2);
+    check(cancels == 1);
+}
+
 } // namespace
 
 int main() {
+    drain_reentry(false);
+    drain_reentry(true);
     reentrant_tool_sink(false);
     reentrant_tool_sink(true);
     duplicate_call_recovery(false);
