@@ -119,6 +119,29 @@ void committed_table_boundary() {
     check(state.attempts == 1 && state.uploaded == 129 * sizeof(std::uint32_t));
 }
 
+void retry_smaller_table() {
+    using namespace kestrel;
+    constexpr std::size_t large = 2049, small = 1024;
+    State state{paged_budget(pending, large, 0).required()};
+    const auto previous = state.free;
+    state.fault = Fault::partial_upload;
+    rejects<std::runtime_error>([&] { Storage pool(large, pending, Host{state}); });
+    check(!state.live && state.free == previous && state.uploaded == 258);
+    // Shrink across two table blocks after losing the original allocation.
+    // Even the last partial entry must be replaced by the new identity map.
+    state.fault = Fault::none;
+    state.free = paged_budget(pending, small, 0).required();
+    {
+        Storage retry(small, pending, Host{state});
+        check(state.free == pending.required() && state.uploaded == 258 + 256);
+        check(retry.table().size() == 64 && retry.pages().size() == 64 * kPageBytes);
+        for (std::size_t i = 0; i < retry.table().size(); ++i) check(retry.table()[i] == i);
+        rejects<std::out_of_range>([&] { (void)retry.page(64); });
+    }
+    check(!state.live && state.releases == 2 && state.attempts == 2);
+    check(state.free == paged_budget(pending, small, 0).required());
+}
+
 void resident_pool() {
     using namespace kestrel;
     constexpr KvIdentity model{1, 2, 3, 4};
@@ -439,6 +462,7 @@ void exercise(std::size_t capacity, Fault fault, std::uint64_t scratch = 0) {
 } // namespace
 
 int main() {
+    retry_smaller_table();
     committed_table_boundary();
     resident_pool();
     sibling_pools();
