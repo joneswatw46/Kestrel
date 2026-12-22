@@ -531,12 +531,20 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(wire.starts_with("HTTP/1.1 200 OK\r\n") && end != wire.npos);
             return wire.substr(end + 4);
         };
-        auto verify_actions = [&](std::size_t tokens, const std::string& expected_body,
-                                  bool confirmed = true) {
+        auto action_lines = [&](std::size_t tokens) {
             std::string expected;
             for (std::size_t i = 1; i < tokens; ++i) expected += "next\n";
             if (tokens < calls.size()) expected += "cancel\n";
-            check(actions.str() == expected);
+            return expected;
+        };
+        auto launch = [&](std::size_t tokens) {
+            auto line = std::to_string(calls.size());
+            for (int id : prompt) line += " " + std::to_string(id);
+            return line + "\n" + action_lines(tokens);
+        };
+        auto verify_actions = [&](std::size_t tokens, const std::string& expected_body,
+                                  bool confirmed = true) {
+            check(actions.str() == action_lines(tokens));
             actions.str("");
 
             // Replay the same request through the launcher. Unlike the
@@ -548,9 +556,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
             catch (const std::runtime_error&) { failed = true; }
             check(failed != confirmed && launcher.slot.ready() == confirmed && !launcher.slot.active());
             check(body(launched) == expected_body);
-            std::string line = std::to_string(calls.size());
-            for (int id : prompt) line += " " + std::to_string(id);
-            check(commands.str() == line + "\n" + expected);
+            check(commands.str() == launch(tokens));
             commands.str("");
         };
         auto expected_calls = [&](bool bytes, bool confirmed) {
@@ -593,6 +599,42 @@ void pinned_tools(const bench::ChatCodec& codec) {
         serve(divided, history);
         check(prompt == expected && body(divided) == expected_calls(true, true) && worker.slot.ready());
         verify_actions(split.size(), expected_calls(true, true));
+        if (stream) {
+            // Disconnect after two bytes of 你 are pending. The third byte
+            // triggers the failed write, then a fresh connection reuses the
+            // same launcher, history and generated call ID.
+            const std::vector<int> partial(split.begin(), split.begin() + 13);
+            std::istringstream replies(transcript(partial, "cancelled") + transcript(split, "cancelled"));
+            std::ostringstream sent;
+            ResidentChatStep engine(replies, sent);
+            Pair lost, retry;
+            lost.send_request(request_wire);
+            auto dropping = codec;
+            dropping.piece = [&](unsigned rank) {
+                if (rank == 1160 - 1000) {
+                    ChatResponse prefix("id", "Nano", 1, true);
+                    auto bytes = prefix.start();
+                    bytes += prefix.tool("000000003", "read");
+                    for (auto part : {"{\"", "path", "\":", " \""})
+                        bytes += prefix.arguments(0, part);
+                    check(lost.read_until(bytes).starts_with("HTTP/1.1 200 OK\r\n"));
+                    lost.expect_quiet();
+                    check(::close(lost.fd[1]) == 0);
+                    lost.fd[1] = -1;
+                }
+                return codec.piece(rank);
+            };
+            bool failed = false;
+            try { bench::serve_resident_http(lost.fd[0], endpoint, "id", 1, engine, dropping); }
+            catch (const std::system_error&) { failed = true; }
+            check(failed && lost.fd[1] == -1 && engine.slot.ready());
+            check(sent.str() == launch(partial.size()));
+            retry.send_request(request_wire);
+            bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
+            check(body(retry) == expected_calls(true, true) && engine.slot.ready());
+            check(sent.str() == launch(partial.size()) + launch(split.size()));
+            check(replies.peek() == std::char_traits<char>::eof());
+        }
         // A wrong reset cannot publish tool_calls, [DONE] or buffered JSON.
         bool rejected = false;
         try { serve(broken, history); }
