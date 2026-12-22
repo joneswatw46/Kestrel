@@ -1,4 +1,5 @@
 #include "kv_slot.hpp"
+#include "dsa_rows.hpp"
 #include "kv_page_codec.hpp"
 
 #include <limits>
@@ -60,6 +61,17 @@ void check_prefill() {
     check(!run(2043, 15, 3));
     check(writes == 7 * kLayers + 7 && commits == 1);
     check(slot.read(key).size() == 2048 && slot.read(key).delta() == 92);
+    std::vector<float> scores(2058, 0.f);
+    scores[2050] = 3;
+    scores[2047] = 2;
+    scores[2048] = 1;
+    {
+        auto reader = slot.read(key);
+        reject<std::out_of_range>([&] { reader.select(scores, 2048); });
+        reject<std::out_of_range>([&] { reader.select({}, 2047); });
+        const auto selected = reader.select(scores, 2047);
+        check(selected.size() == 2048 && selected.front() == 2047);
+    }
     reject<std::out_of_range>([&] { run(2043, 1, 0); });
     cancel = false;
     writes = 5 * kLayers;
@@ -74,6 +86,12 @@ void check_prefill() {
     check(run(2058, 0, 3));
     check(writes == 15 * kLayers && commits == 3);
     check(slot.read(key).size() == 2058 && slot.read(key).delta() == 94);
+    auto reader = slot.read(key);
+    const auto selected = reader.select(scores, 2048);
+    check(selected.size() == 2048 && selected[0] == 2047 && selected[1] == 2048);
+    const auto rows = dsa_rows(7, reader.size(), selected, reader.table(), reader.table().size());
+    check(rows[0].page == 127 && rows[1].page == 128);
+    check(reader.select(scores, 2057).front() == 2050);
 }
 }
 
