@@ -762,6 +762,30 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((reply, result, data))
     print('PASS reject foreign or mistyped choice indices (8), preserve both tool indices on retry')
+    # A valid first tool must not hide a malformed second delta. Check
+    # explicit streaming and the CLI's inferred SSE framing after reset.
+    for field in ('', '"index":true,', '"index":false,', '"index":1.0,',
+                  '"index":-1,', '"index":null,', '"index":"1",'):
+        reply = tools.replace('"index":1,', field) + end + done
+        for token, body in (('stream:', b'{"stream":true}'), ('json:', b'{}')):
+            result, data = launch(False, '2 0\n', token + reply, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((reply, result, data))
+    # Later arguments may resume tool 1 before tool 0. A buffered message
+    # instead carries whole calls in array order, without delta indices.
+    arguments = ('data: {"choices":[{"index":0,"delta":{"tool_calls":['
+                 '{"index":1,"function":{"arguments":" "}},'
+                 '{"index":0,"function":{"arguments":" "}}]},"finish_reason":null}]}\n\n')
+    reply = tools + arguments + end + usage + done
+    result, data = launch(False, '2 0\n', 'json:' + reply)
+    if result.returncode or data or result.stdout != reply.encode():
+        raise AssertionError((result, data))
+    reply = '{"choices":[{"message":{"tool_calls":[{"id":"a"},{"id":"b"}]},"finish_reason":"tool_calls"}]}'
+    result, data = launch(False, '1 0\n', 'nonstream:' + reply, body=b'{"stream":false}')
+    if result.returncode or data or result.stdout != reply.encode():
+        raise AssertionError((result, data))
+    print('PASS reject malformed second tool index (14), preserve interleaved and buffered calls (2)')
     for count in (1, 2, 3):
         result, data = launch(False, f'{count} 0\n', 'sse-done-exit:eof-reset')
         if (result.returncode != 1 or result.stdout or data or

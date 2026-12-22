@@ -141,6 +141,16 @@ def choice_finished(payload, *, allow_usage=False):
     index = choices[0].get('index', 0)
     if type(index) is not int or index != 0:
         raise ValueError('invalid chat choice index')
+    # Tool deltas may interleave. Each needs its own integer index, unlike
+    # complete message.tool_calls whose order is given by the array.
+    delta = choices[0].get('delta')
+    if isinstance(delta, dict) and 'tool_calls' in delta:
+        calls = delta['tool_calls']
+        if not isinstance(calls, list):
+            raise ValueError('expected a list of tool deltas')
+        for call in calls:
+            if not isinstance(call, dict) or type(call.get('index')) is not int or call['index'] < 0:
+                raise ValueError('invalid tool call index')
     reason = choices[0].get('finish_reason')
     if reason is not None and (not isinstance(reason, str) or not reason):
         raise ValueError('invalid finish reason')
