@@ -4,6 +4,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <initializer_list>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -58,10 +60,10 @@ struct Pair {
     }
 };
 
-std::string request(bool stream, std::string extra = {}, std::size_t size = 0) {
+std::string request(bool stream, std::string extra = {}, std::size_t size = 0, unsigned limit = 8) {
     std::string body =
-        R"({"model":"Nano","messages":[{"role":"user","content":"搜尋"}],"max_tokens":8,"stream":)" +
-        std::string(stream ? "true" : "false") + "}";
+        R"({"model":"Nano","messages":[{"role":"user","content":"搜尋"}],"max_tokens":)" +
+        std::to_string(limit) + R"(,"stream":)" + (stream ? "true" : "false") + "}";
     if (size) {
         check(size >= body.size());
         body.insert(0, size - body.size(), ' ');
@@ -168,9 +170,83 @@ void replay(bool stream) {
     check(reply.substr(end + 4) == expected);
     check(encoded == 3 && submitted == 2 && cancelled == 1 && completed == 1 && slot.ready());
 }
+
+void resident(bool stream) {
+    const ChatEndpoint endpoint{"Nano", 11, 8, 1024};
+    unsigned encoded = 0;
+    auto serve = [&](ResidentChatStep& worker, Pair& pair, unsigned limit) {
+        pair.send_request(request(stream, "", 0, limit));
+        serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
+            [&](const ChatRequest&) {
+                ++encoded;
+                return std::vector<int>{1, 3, 4};
+            },
+            [&](const auto&, auto count, ChatDelivery& events) {
+                check(count == limit);
+                return worker.generate(count, [&](unsigned id) {
+                    if (id == 2) return true;
+                    events.text(std::to_string(id));
+                    return false;
+                });
+            });
+    };
+    auto expected = [&](std::initializer_list<int> tokens, bool length, bool confirmed) {
+        ChatResponse ref("id", "Nano", 1, stream);
+        auto body = ref.start();
+        for (auto token : tokens) body += ref.text(std::to_string(token));
+        if (confirmed) body += ref.finish(length);
+        return body;
+    };
+    auto response = [&](Pair& pair, const std::string& body) {
+        const auto wire = pair.read_until();
+        const auto end = wire.find("\r\n\r\n");
+        check(wire.starts_with("HTTP/1.1 200 OK\r\n") && end != wire.npos);
+        check(wire.substr(end + 4) == body);
+    };
+
+    // The same worker receives a semantic stop, a client length stop and
+    // a full worker-length request. Each starts only after the previous ack.
+    std::istringstream ids("11\n2\ncancelled\n21\n22\ncancelled\n31\n32\n33\ndone\n");
+    std::ostringstream actions;
+    ResidentChatStep worker(ids, actions, 3);
+    Pair eos, shorter, full;
+    serve(worker, eos, 3);
+    response(eos, expected({11}, false, true));
+    check(worker.slot.ready() && actions.str() == "next\ncancel\n");
+    serve(worker, shorter, 2);
+    response(shorter, expected({21, 22}, true, true));
+    check(worker.slot.ready() && actions.str() == "next\ncancel\nnext\ncancel\n");
+    serve(worker, full, 3);
+    response(full, expected({31, 32, 33}, true, true));
+    check(worker.slot.ready() && ids.peek() == std::char_traits<char>::eof());
+    check(actions.str() == "next\ncancel\nnext\ncancel\nnext\nnext\n");
+
+    // Neither a mismatched ack nor a truncated final line can authorize a
+    // finish event or another connection. A buffered JSON response stays empty.
+    for (bool cancel : {true, false}) {
+        std::istringstream broken(cancel ? "41\n42\ndone\n" : "41\n42\n43\ndone");
+        std::ostringstream commands;
+        ResidentChatStep failed(broken, commands, 3);
+        Pair first, retry;
+        bool threw = false;
+        try { serve(failed, first, cancel ? 2 : 3); }
+        catch (const std::runtime_error&) { threw = true; }
+        check(threw && !failed.slot.ready() && !failed.slot.active());
+        response(first, cancel ? expected({41, 42}, true, false) :
+                                 expected({41, 42, 43}, true, false));
+        const auto before = encoded;
+        bool refused = false;
+        try { serve(failed, retry, 3); }
+        catch (const std::logic_error&) { refused = true; }
+        check(refused && retry.read_until().empty() && encoded == before);
+        check(commands.str() == (cancel ? "next\ncancel\n" : "next\nnext\n"));
+    }
+}
 } // namespace
 
 int main() {
     replay(true);
     replay(false);
+    resident(true);
+    resident(false);
 }
