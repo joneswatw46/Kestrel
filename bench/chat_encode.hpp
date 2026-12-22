@@ -31,7 +31,8 @@ struct ChatCodec {
     std::function<std::string_view(unsigned)> piece;
 
     // Bind a fresh decoder to each request before ResidentChatStep::generate.
-    std::function<bool(unsigned)> decoder(kestrel::ChatDelivery& slot) const;
+    std::function<bool(unsigned)> decoder(kestrel::ChatDelivery& slot,
+                                          const kestrel::ChatRequest* request = nullptr) const;
 };
 
 // Create once per pinned checkpoint. Callback copies share the immutable vocabulary.
