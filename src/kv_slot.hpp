@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -105,24 +106,31 @@ public:
     // One outstanding stream per slot. submit borrows the Reader for the
     // call only. Its table and Delta remain pinned until drain_read succeeds.
     // Keep the stream and backing pool alive even if submit partially fails.
+    // An untagged read covers the stream as a whole. A layer-specific
+    // submission must be drained by that same layer, even after a failed poll.
     template<class Submit>
-    void submit_read(Key key, Submit&& submit, std::function<bool()> complete) {
+    void submit_read(Key key, Submit&& submit, std::function<bool()> complete,
+                     std::optional<std::size_t> layer = std::nullopt) {
         check(key);
         require_idle();
         if (!complete) throw std::invalid_argument("missing KV completion check");
+        if (layer && *layer >= kLayers) throw std::out_of_range("invalid KV read layer");
         const Reader reader(*this);
+        read_layer_ = layer;
         complete_ = std::move(complete);
         submit(reader);
     }
 
     // A failed poll or exception leaves the original completion check in
     // place. Hold a reader during the callback to reject recursive drains.
-    [[nodiscard]] bool drain_read(Key key) {
+    [[nodiscard]] bool drain_read(Key key, std::optional<std::size_t> layer = std::nullopt) {
         check(key);
         if (readers_ || !complete_) throw std::logic_error("no drainable KV read");
+        if (layer != read_layer_) throw std::invalid_argument("wrong KV completion layer");
         const Reader reader(*this);
         if (!complete_()) return false;
         complete_ = {};
+        read_layer_.reset();
         return true;
     }
 
@@ -191,6 +199,7 @@ private:
     std::uint64_t delta_ = 0;
     bool writing_ = false;
     std::shared_ptr<const void> pool_;
+    std::optional<std::size_t> read_layer_;
     std::function<bool()> complete_;
 };
 

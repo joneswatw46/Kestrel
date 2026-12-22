@@ -84,7 +84,8 @@ struct CommittedKv {
 template<class Backend, class Launch>
 void submit_kv_read(kestrel::KvSlot& slot, kestrel::KvSlot::Key key,
                     std::shared_ptr<kv_detail::Storage<Backend>> pool,
-                    Launch&& launch, std::function<bool()> complete) {
+                    Launch&& launch, std::function<bool()> complete,
+                    std::optional<std::size_t> layer = std::nullopt) {
     if (!pool || !complete) throw std::invalid_argument("missing KV pool or completion");
     const auto length = slot.read(key, pool.get()).size();
     if (!length || length > pool->capacity())
@@ -92,7 +93,7 @@ void submit_kv_read(kestrel::KvSlot& slot, kestrel::KvSlot::Key key,
     slot.submit_read(key, [&](const kestrel::KvSlot::Reader& reader) {
         launch(CommittedKv{pool->pages().first(kestrel::totalPageBytes(length)),
                            pool->table().first(reader.table().size()), length, reader.delta()});
-    }, [pool, complete = std::move(complete)] { return complete(); });
+    }, [pool, complete = std::move(complete)] { return complete(); }, layer);
 }
 
 } // namespace device
