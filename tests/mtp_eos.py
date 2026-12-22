@@ -320,6 +320,8 @@ def switch_test():
                       ('shared', '<f4', 2), ('hidden', '<f4', 2)])
     first = np.zeros(390, dtype=[('block', block), ('output', '<f4', 2)])
     first['block']['ids'] = np.arange(10) + np.arange(390)[:, None]
+    first['block']['logits'][14, 14:16] = 2.
+    first['block']['weights'][14, :2] = .25
     # The leading eight experts on row 22 have identical nonzero scores
     # and weights. The independent reference still fixes their rank order.
     first['block']['logits'][22, 22:30] = 1.
@@ -343,6 +345,18 @@ def switch_test():
             raise AssertionError(('missed draft replay fault', phase, row, field, col))
 
     faults = 0
+    # Cross-wire the two images' rankings at the switch. The scores,
+    # weights and selected experts agree, but their tied order differs.
+    # Restoring just A must expose B's error, including on reset.
+    for a, phase_a in ((14, 'initial'), (len(first) + 14, 'reset')):
+        for b, phase_b in ((2 * len(first) + 14, 'new'),
+                           (2 * len(first) + len(second) + 14, 'new-reset')):
+            mixed = rows.copy()
+            mixed[[a, b]] = mixed[[b, a]]
+            expect_replay_error(mixed, phase_a, 14, 'ids', 0)
+            mixed[a] = rows[a]
+            expect_replay_error(mixed, phase_b, 14, 'ids', 0)
+            faults += 2
     # A stale output at the end of the original request precedes even
     # a damaged first row of its reset. Both corruptions keep token zero.
     for phase, start, count in (('initial', 0, len(first)), ('new', 2 * len(first), len(second))):
