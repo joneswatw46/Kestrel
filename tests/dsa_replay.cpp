@@ -870,11 +870,12 @@ void replay_layer_evictions() {
     auto page = [&](std::size_t physical) {
         return std::span(pool).subspan(physical * kPageBytes, kPageBytes);
     };
-    bool abort = false;
+    std::size_t stop = kLayers;
+    std::size_t attempt = 0;
     auto write = [&](std::size_t layer, std::size_t token, Placement logical) {
-        const auto tag = (token + (abort ? capacity : 0)) * kLayers + layer;
+        const auto tag = (token + attempt * capacity) * kLayers + layer;
         store_row(page(table.at(logical.page)), logical.page, layer, token, capacity, marker(tag));
-        return !abort || layer != kLayers - 1;
+        return layer != stop;
     };
     auto verify = [&](std::size_t count) {
         const auto reader = slot.read(key);
@@ -926,20 +927,26 @@ void replay_layer_evictions() {
     };
     if (!slot.append(key, 0, kDsaTopK, kDsaTopK, write))
         throw std::runtime_error("layer eviction prefill failed");
-    abort = true;
-    if (slot.append(key, kDsaTopK, 1, capacity, write))
-        throw std::runtime_error("aborted layer eviction accepted");
-    // Inspect the backing page directly, outside the published reader.
-    // An earlier rejection would otherwise leave a vacuous retry test.
-    for (std::size_t layer = 0; layer < kLayers; ++layer) {
-        const auto staged = load_row(page(table.back()), kDsaTopK / kPageTokens,
-                                     layer, kDsaTopK, capacity);
-        const auto dirty = marker((kDsaTopK + capacity) * kLayers + layer);
-        if (staged.k != dirty.k || staged.v != dirty.v || staged.dsa != dirty.dsa)
-            throw std::runtime_error("aborted decode did not stage all FP8 layers");
+    // Successive rejections leave three different attempts on the same
+    // physical row. Only a complete rewrite may publish it to readers.
+    std::array<std::size_t, kLayers> staged_attempt{};
+    for (auto last : {kLayers - 1, kLayers / 2, std::size_t{0}}) {
+        stop = last;
+        ++attempt;
+        if (slot.append(key, kDsaTopK, 1, capacity, write))
+            throw std::runtime_error("aborted layer eviction accepted");
+        std::fill_n(staged_attempt.begin(), stop + 1, attempt);
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const auto staged = load_row(page(table.back()), kDsaTopK / kPageTokens,
+                                         layer, kDsaTopK, capacity);
+            const auto dirty = marker((kDsaTopK + staged_attempt[layer] * capacity) * kLayers + layer);
+            if (staged.k != dirty.k || staged.v != dirty.v || staged.dsa != dirty.dsa)
+                throw std::runtime_error("aborted decode staged the wrong FP8 layers");
+        }
+        verify(kDsaTopK);
     }
-    verify(kDsaTopK);
-    abort = false;
+    stop = kLayers;
+    attempt = 0;
     if (!slot.append(key, kDsaTopK, 1, capacity, write))
         throw std::runtime_error("layer eviction retry rejected");
     verify(capacity);
