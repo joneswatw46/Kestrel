@@ -523,6 +523,26 @@ def self_test():
     # blocks and reciprocal blocks must remain finite in double, even
     # when the individual ratios exceed the representable FP32 range.
     low, high = 2**-149, 2**128 - 2**104
+    # A positive binary64 duration can round to zero in CUDA float.
+    # Reject before taking a reciprocal, which would overflow even
+    # binary64 for these inputs. Keep the valid subnormal case distinct.
+    tiny = lines.copy()
+    for i in range(2, len(lines) - 1):
+        prefix = lines[i].split('event_ms=')[0]
+        payload = 667648 if i < 2 + 2 * PAIRS else 532480
+        for invalid in ('5e-324', '1e-310'):
+            case = lines.copy()
+            case[i] = prefix + f'event_ms={invalid} mean_us_per_row=0 payload_B_per_s=1e999'
+            expect_diagnostic(case, f'event outside float range: {case[i]}')
+        tiny[i] = prefix + (f'event_ms={low:.9g} mean_us_per_row={low / 1.024:.9g} '
+                            f'payload_B_per_s={payload * 1000 / low:.9g}')
+    for path, stats in report('\n'.join(tiny)).items():
+        rate = (667648000 if path == 'full' else 532480000) * 2**149
+        for name in REDUCTIONS:
+            values = stats[name]
+            if (values['aggregate_payload_B_per_s'] != rate or
+                    values['median_payload_B_per_s'] != rate):
+                raise AssertionError(values)
     large, small = high / low, low / high
     extremes = lines.copy()
     for start, size in [(2, 652), (22, 520)]:
