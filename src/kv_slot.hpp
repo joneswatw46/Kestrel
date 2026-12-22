@@ -63,7 +63,9 @@ public:
     // of this generation. Validate the replacement before retiring old state.
     template<class Pool>
     Key reset(KvIdentity identity, std::shared_ptr<Pool> pool) {
-        if (!pool) throw std::invalid_argument("missing resident KV pool");
+        // An alias of an empty shared_ptr can be non-null yet pin nothing.
+        if (!pool || pool.use_count() == 0)
+            throw std::invalid_argument("missing resident KV pool");
         if (pool->capacity() < capacity_) throw std::out_of_range("undersized resident KV pool");
         auto next = reset(identity);
         pool_ = std::move(pool);

@@ -126,6 +126,31 @@ void check_pool_replacement() {
     check(slot.read(next, pool.get()).delta() == 20);
 }
 
+void check_pool_alias() {
+    struct Pool { std::size_t capacity() const { return 1; } };
+    struct Backend { Pool pool; };
+    constexpr KvIdentity model{7, 4, 1, 1};
+    KvSlot slot(1);
+    auto backend = std::make_shared<Backend>();
+    std::weak_ptr<Backend> held = backend;
+    // An owning alias into a larger allocation must keep the allocation alive.
+    const auto key = slot.reset(model, std::shared_ptr<Pool>(backend, &backend->pool));
+    auto* address = &backend->pool;
+    backend.reset();
+    check(!held.expired());
+    check(slot.append(key, 0, 1, 13, [](auto, auto, auto) { return true; }));
+    // Same address but no control block: replacing the last owner with this
+    // alias would release the backing storage during the reset itself.
+    std::shared_ptr<Pool> borrowed(std::shared_ptr<Backend>{}, address);
+    reject<std::invalid_argument>([&] { slot.reset(model, borrowed); });
+    check(!held.expired() && slot.read(key, address).delta() == 13);
+    slot.submit_read(key, [](const auto& r) { check(r.size() == 1); },
+                     [&] { return !held.expired(); }, 0);
+    check(slot.drain_read(key, 0));
+    const auto next = slot.reset(model);
+    check(held.expired() && next.generation == key.generation + 1);
+}
+
 void check_stream_read() {
     constexpr KvIdentity model{7, 4, 1, 1};
     KvSlot slot(33);
@@ -260,6 +285,7 @@ int main() {
     check_cross_slot_completion();
     check_interrupted_layer();
     check_pool_replacement();
+    check_pool_alias();
     check_stream_read();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
