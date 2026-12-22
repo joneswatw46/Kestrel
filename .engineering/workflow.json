@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T19:08:52+00:00",
-    "checked_revision": 2606,
+    "checked_at": "2026-12-22T19:11:55+00:00",
+    "checked_revision": 2611,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4360,6 +4360,16 @@
       "summary": "待同版冷暖與成本對照，另在核對 AC-043 混合槽位預檢。",
       "title": "冷暖報表的總容量、索引時段及 RSS 證據",
       "updated_revision": 2605
+    },
+    {
+      "artifact": "tests/context_plan.cpp",
+      "created_revision": 2607,
+      "id": "EVD-351",
+      "method": "d553fe7。local/qwen38 首答欄位分攤錯誤，退回原模型再驗，分樹 7d642f6 四項專測和完整 Release 49/49。三種輪替，獨立核對 71,972,377,248 B、已配置 65,535 頁、承諾 98,306 頁，錯誤注入 21/21 拒絕、正例 3/3。見 T47-0300-p8t55sxp。合成上限不延伸 Nano 實機範圍。",
+      "status": "unknown",
+      "summary": "待同版 SM120 預載、容量、分派與冷暖對照。實填六路純文字與混載及持續解碼仍須另驗。",
+      "title": "混合長度槽位的預檢、少一位元組拒絕與同額重試",
+      "updated_revision": 2610
     }
   ],
   "findings": [],
@@ -30333,6 +30343,56 @@
       "operation": "activity.update",
       "revision": 2606,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T19:11:51+00:00",
+      "changed_ids": [
+        "EVD-351"
+      ],
+      "operation": "evidence.add",
+      "revision": 2607,
+      "summary": "新增 EVD-351 混合長度槽位的預檢、少一位元組拒絕與同額重試"
+    },
+    {
+      "at": "2026-12-22T19:11:52+00:00",
+      "changed_ids": [
+        "EVD-351",
+        "LINK-972",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2608,
+      "summary": "新增 produced_by：TASK-032 → EVD-351"
+    },
+    {
+      "at": "2026-12-22T19:11:53+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-351",
+        "LINK-973"
+      ],
+      "operation": "link.add",
+      "revision": 2609,
+      "summary": "新增 validates：AC-043 → EVD-351"
+    },
+    {
+      "at": "2026-12-22T19:11:53+00:00",
+      "changed_ids": [
+        "EVD-351"
+      ],
+      "operation": "evidence.status",
+      "revision": 2610,
+      "summary": "EVD-351：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T19:11:54+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2611,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -39074,6 +39134,24 @@
       "to": "EVD-350",
       "type": "validates",
       "updated_revision": 2604
+    },
+    {
+      "created_revision": 2608,
+      "from": "TASK-032",
+      "id": "LINK-972",
+      "label": "",
+      "to": "EVD-351",
+      "type": "produced_by",
+      "updated_revision": 2608
+    },
+    {
+      "created_revision": 2609,
+      "from": "AC-043",
+      "id": "LINK-973",
+      "label": "",
+      "to": "EVD-351",
+      "type": "validates",
+      "updated_revision": 2609
     }
   ],
   "phase": "implementation_validation",
@@ -39445,7 +39523,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2606,
+  "revision": 2611,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -39492,10 +39570,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "running",
-        "summary": "待同版冷暖與成本對照，另在核對 AC-043 混合槽位預檢。",
-        "updated_at": "2026-12-22T19:08:52+00:00",
-        "updated_revision": 2606
+        "state": "waiting",
+        "summary": "待同版 SM120 預載、容量、分派與冷暖對照。實填六路純文字與混載及持續解碼仍須另驗。",
+        "updated_at": "2026-12-22T19:11:54+00:00",
+        "updated_revision": 2611
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -40240,6 +40318,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T19:08:52+00:00",
+  "updated_at": "2026-12-22T19:11:54+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
