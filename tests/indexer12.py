@@ -775,6 +775,27 @@ def test_last_tile_failure():
         np.testing.assert_array_equal(heads[i], values[i].astype('<f4'))
     print('PASS synthetic strided_retry prior_rows=2049 retained_formats=2 retry_formats=2')
 
+    # Keep both output views and the immutable history across failures.
+    # Neither buffer may be touched when only the other one is read-only.
+    source = keys.copy()
+    source.flags.writeable = False
+    for output, label in ((scales, 'key scale'), (heads, 'head score')):
+        storage.fill(-0.)
+        output.flags.writeable = False
+        with np.testing.assert_raises_regex(ValueError, label + ' layout'):
+            rank(source, unexpected_projection)
+        np.testing.assert_array_equal(storage.view('<u4'), 0x80000000)
+        output.flags.writeable = True
+        replay, selected = rank(source, lambda block: block)
+        np.testing.assert_array_equal(replay, values)
+        np.testing.assert_array_equal(selected, order)
+        np.testing.assert_array_equal(storage.view('<u4')[:, :, ::2], 0x80000000)
+        np.testing.assert_array_equal(heads, values.astype('<f4'))
+        for i, fmt in enumerate((dynamic, page_keys)):
+            np.testing.assert_array_equal(scales[i], fmt(keys)[0])
+    np.testing.assert_array_equal(source, keys)
+    print('PASS synthetic read_only_outputs rejected=2 retried=2 formats=2')
+
     # Corrupt two logical positions, including the first one outside top-k.
     # Even an unranked NaN in the reversed head view must invalidate it.
     for i, fmt in enumerate((dynamic, page_keys)):
