@@ -183,6 +183,13 @@ void replay(bool stream) {
                             request(stream, "hOsT: another\r\n"),
                             request(stream, "", endpoint.body_limit + 1), no_host})
         reject(bad);
+    // A complete JSON payload must not make a partial numeric parse valid.
+    constexpr std::string_view length = "Content-Length: ";
+    const auto start = wire.find(length) + length.size();
+    const auto digits = wire.substr(start, wire.find("\r\n", start) - start);
+    for (const auto& bad : {"+" + digits, digits + "x", digits + ", " + digits,
+                            digits + "00000000000000000000"})
+        reject(std::string(wire).replace(start, digits.size(), bad));
     // Only the UTF-8 spelling is supported. Field and value case and
     // surrounding horizontal whitespace must not change the JSON bytes.
     constexpr std::string_view media = "Content-Type: application/json\r\n";
