@@ -28,13 +28,20 @@ def worker():
     signal.alarm(10)
     case = os.environ['CHAT_FIXTURE']
     limit = int(os.environ['CHAT_LIMIT'])
-    if case in ('calls', 'followup', 'wrong-name', 'bad-json'):
-        history = TOOL_HISTORY if case == 'followup' else TOOL_HISTORY[:76]
+    if case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json'):
+        history = TOOL_HISTORY if case in ('followup', 'split-name') else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
         tokens = TOOL_HISTORY[76:95]
         if case == 'followup':
             tokens = [1097, 2]
+        elif case == 'split-name':
+            # Reuse the full prompt, but emit a new call. Spell each name
+            # byte separately and split the three-byte value across tokens.
+            tokens = [9, *(1000 + b for b in b'read'), 32,
+                      *(1000 + b for b in '{"path":"你"}'.encode()), 2]
+            if len(tokens) >= limit:
+                raise ValueError('fixture needs an early stop')
         elif case == 'wrong-name':
             tokens = [9, 1097, 32]
         elif case == 'bad-json':
@@ -171,9 +178,10 @@ def tool_replay(command, root):
     first = dict(role='user', content='Read a and b.')
 
     def run(case, messages, stream):
-        request = dict(model='Nano', messages=messages, tools=[tool], stream=stream, max_tokens=20)
+        limit = 32 if case == 'split-name' else 20
+        request = dict(model='Nano', messages=messages, tools=[tool], stream=stream, max_tokens=limit)
         result = subprocess.run(command, input=json.dumps(request).encode(), timeout=20, capture_output=True,
-                                env=dict(os.environ, CHAT_FIXTURE=case, CHAT_ROOT=root, CHAT_LIMIT='20'))
+                                env=dict(os.environ, CHAT_FIXTURE=case, CHAT_ROOT=root, CHAT_LIMIT=str(limit)))
         if ('fixture ' + case).encode() not in result.stderr:
             raise ValueError((case, result.stderr))
         return result
@@ -216,6 +224,14 @@ def tool_replay(command, root):
     if json.loads(result.stdout)['choices'] != [
             dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
         raise ValueError('tool history leaked into answer')
+    result = run('split-name', history, False)
+    result.check_returncode()
+    choice, = json.loads(result.stdout)['choices']
+    call, = choice['message']['tool_calls']
+    if (choice['finish_reason'] != 'tool_calls' or call['id'] in {c['id'] for c in calls} or
+            call['function'] != dict(name='read', arguments='{"path":"你"}')):
+        raise ValueError('split tool name, UTF-8 argument or previous call ID leaked')
+    print('PASS split tool name and UTF-8 argument with fresh ID after reverse results (1)')
     for stream in (False, True):
         for case in ('wrong-name', 'bad-json'):
             result = run(case, [first], stream)
