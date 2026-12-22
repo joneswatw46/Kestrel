@@ -139,6 +139,8 @@ def verify_block(root, read, base, expected):
 
 
 def check_proposals(run, payload, fresh):
+    from mtp_eos import check_overwrite
+
     # At position p the input already contains the target's greedy token at p.
     # Only the next target prediction can grade this proposal. No reference
     # exists after the last row, even if another prompt follows in the stream.
@@ -159,9 +161,7 @@ def check_proposals(run, payload, fresh):
                        + payload[start+8:start+size] + payload[start:])
     rows = run(b''.join(records), 4 * 24).reshape(4, 24)
     for pos, trial in enumerate(rows, start=19):
-        assert trial[:pos].tobytes() == fresh[:pos].tobytes()
-        assert changed(trial['output'][pos:pos+1], fresh['output'][pos:pos+1]).all()
-        assert trial[pos+1:].tobytes() == fresh[pos:].tobytes()
+        check_overwrite(trial, fresh, {pos: pos})
     print('PASS one-step proposals', proposed, 'targets', tokens[1:], 'accepted', accepted,
           'shifted', shifted, 'natural_rejections', accepted.count(False),
           'injected', accepted.count(True), 'repaired=bitwise', 10)
@@ -227,6 +227,8 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
 
 def check_natural(exe, root, tmp, read, run, following=None):
     """Score adjacent predictions on the complete, previously verified first answer."""
+    from mtp_eos import check_overwrite
+
     path = tmp / 'first.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(path)
     prompt = histories(root)['A', None][:19]
@@ -274,22 +276,6 @@ def check_natural(exe, root, tmp, read, run, following=None):
     check_overwrite(replay, fresh, wrong)
     print('PASS natural overwrite', len(wrong), 'committed=bitwise', len(rows),
           'suffix', len(rows) - min(misses), flush=True)
-
-
-def check_overwrite(replay, fresh, wrong):
-    """Check each discarded proposal and its repair before the next pair."""
-    from mtp_eos import check_finite_scores
-
-    pos = 0
-    for i, row in enumerate(replay):
-        check_finite_scores(replay['output'][i:i+1], 'capture', i)
-        if i in wrong:
-            assert pos == wrong[i]
-            assert changed(replay['output'][i:i+1], fresh['output'][pos:pos+1]).all(), pos
-        else:
-            assert row.tobytes() == fresh[pos].tobytes(), pos
-            pos += 1
-    assert pos == len(fresh)
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
@@ -340,8 +326,8 @@ def check_head(exe, binary, root, tmp, *, natural=False):
         same = stale['output'].argmax(axis=1) == want['output'].argmax(axis=1)
         print('stale draft output changed', delta.sum(), 'top1 unchanged', same.sum(),
               'max_abs', np.max(np.abs(stale['output'] - want['output'])), 'repaired=bitwise', 9)
-    check_proposals(run, a, left)
-    check_proposals(run, b, right)
+    check_proposals(capture, a, left)
+    check_proposals(capture, b, right)
     if natural:
         # check_draft_switch validates the complete fresh and reset rows.
         # A late nonfinite score must not hide an earlier route mismatch.

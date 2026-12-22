@@ -214,6 +214,79 @@ def capture_draft_rows(exe, root, payload, count, record):
     return np.frombuffer(raw, record)
 
 
+def compare_draft_rows(rows, reference, *label, start=0):
+    for i, expected in enumerate(reference):
+        row = rows[i]
+        # A single row includes 262144 scores. Compare all its bits,
+        # then localize a failure without a second full history copy.
+        if row.tobytes() == expected.tobytes():
+            continue
+        for field in (*reference.dtype['block'].names, 'output'):
+            actual_fields = row if field == 'output' else row['block']
+            expected_fields = expected if field == 'output' else expected['block']
+            got = actual_fields[field].view('<u4')
+            ref = expected_fields[field].view('<u4')
+            mismatch = got != ref
+            if mismatch.any():
+                col = int(mismatch.argmax())
+                raise AssertionError((*label, start + i, field, col, hex(int(got[col])), hex(int(ref[col]))))
+        raise AssertionError((*label, start + i))
+
+
+def check_draft_values(reference, name, offset, first=None):
+    """Validate captured records from offset, including off-history proposals."""
+    # Every floating-point stage must be finite, even if both reset
+    # runs reproduce the same bits. Keep the native field order for ties.
+    earliest = None
+    for field in reference.dtype['block'].names:
+        stop = earliest[0] if earliest is not None else len(reference)
+        values = reference['block'][field][offset:stop]
+        if field == 'ids':
+            # Top-k selects distinct experts. Mark the repeated rank,
+            # not its valid first occurrence, without reordering ties.
+            invalid = (values < 0) | (values >= reference['block']['logits'].shape[1])
+            for rank in range(1, values.shape[1]):
+                invalid[:, rank] |= (values[:, :rank] == values[:, rank:rank+1]).any(axis=1)
+        else:
+            invalid = ~np.isfinite(values)
+            if field == 'weights':
+                # text::route normalizes nonnegative sigmoid scores.
+                # A small negative can pass the dense allclose check.
+                invalid |= values < 0
+        if invalid.any():
+            row, col = divmod(int(invalid.argmax()), values.shape[1])
+            earliest = offset + row, field, col
+        if field == 'weights':
+            # Only sum complete, valid rows. text::route applies 3.16
+            # after ranking, independently of the selected experts.
+            stop = earliest[0] if earliest is not None else len(reference)
+            totals = values[:stop-offset].sum(axis=1, dtype=np.float64)
+            bad = ~np.isclose(totals, 3.16, atol=2e-4, rtol=2e-4)
+            if bad.any():
+                row = int(bad.argmax())
+                earliest = offset + row, 'weight sum', float(totals[row])
+    # The image switch must change the route at its first dependent
+    # row. A later invalid route or score cannot hide a stale switch.
+    # A sign change on zero alone does not establish a new route.
+    if first is not None and (earliest is None or earliest[0] > offset) and all(
+            np.array_equal(first['block'][field][offset], reference['block'][field][offset])
+            for field in ('logits', 'ids', 'weights', 'routed')):
+        raise AssertionError('indistinguishable draft routes')
+    # The output follows all route fields on each row. Bound the
+    # temporary mask to one vocabulary, even on the 390-row trace.
+    stop = earliest[0] if earliest is not None else len(reference)
+    check_finite_scores(reference['output'][offset:stop], name, offset)
+    if earliest is not None:
+        if earliest[1] == 'ids':
+            raise AssertionError(('invalid draft expert', name, *earliest))
+        row, field, col = earliest
+        if field == 'weight sum':
+            raise AssertionError(('draft weight sum', name, row, col))
+        if field == 'weights' and np.isfinite(reference['block']['weights'][row, col]):
+            raise AssertionError(('negative draft weight', name, *earliest))
+        raise AssertionError(('nonfinite draft route', name, *earliest))
+
+
 def check_draft_switch(actual, first, second=None):
     """Compare A/A or A/A/B/B to independent captures, including expert order and bits."""
     other = 0 if second is None else len(second)
@@ -221,23 +294,6 @@ def check_draft_switch(actual, first, second=None):
         raise AssertionError(('draft references', len(first), other))
     if len(actual) != 2 * (len(first) + other):
         raise AssertionError(('draft replay length', len(actual), len(first), other))
-    def compare_rows(rows, reference, *label):
-        for i, expected in enumerate(reference):
-            row = rows[i]
-            # A single row includes 262144 scores. Compare all its bits,
-            # then localize a failure without a second full history copy.
-            if row.tobytes() == expected.tobytes():
-                continue
-            for field in (*reference.dtype['block'].names, 'output'):
-                actual_fields = row if field == 'output' else row['block']
-                expected_fields = expected if field == 'output' else expected['block']
-                got = actual_fields[field].view('<u4')
-                ref = expected_fields[field].view('<u4')
-                mismatch = got != ref
-                if mismatch.any():
-                    col = int(mismatch.argmax())
-                    raise AssertionError((*label, i, field, col, hex(int(got[col])), hex(int(ref[col]))))
-            raise AssertionError((*label, i))
 
     # Validate A before relying on it to check B's common prefix. A
     # later difference in B must not mask repeated nonfinite words in A.
@@ -247,61 +303,37 @@ def check_draft_switch(actual, first, second=None):
     start = 0
     for name, offset, reference in references:
         if offset:
-            compare_rows(reference[:offset], first[:offset], 'unexpected pre-image draft difference')
-        # Every floating-point stage must be finite, even if both reset
-        # runs reproduce the same bits. Keep the native field order for ties.
-        earliest = None
-        for field in reference.dtype['block'].names:
-            stop = earliest[0] if earliest is not None else len(reference)
-            values = reference['block'][field][offset:stop]
-            if field == 'ids':
-                # Top-k selects distinct experts. Mark the repeated rank,
-                # not its valid first occurrence, without reordering ties.
-                invalid = (values < 0) | (values >= reference['block']['logits'].shape[1])
-                for rank in range(1, values.shape[1]):
-                    invalid[:, rank] |= (values[:, :rank] == values[:, rank:rank+1]).any(axis=1)
-            else:
-                invalid = ~np.isfinite(values)
-                if field == 'weights':
-                    # text::route normalizes nonnegative sigmoid scores.
-                    # A small negative can pass the dense allclose check.
-                    invalid |= values < 0
-            if invalid.any():
-                row, col = divmod(int(invalid.argmax()), values.shape[1])
-                earliest = offset + row, field, col
-            if field == 'weights':
-                # Only sum complete, valid rows. text::route applies 3.16
-                # after ranking, independently of the selected experts.
-                stop = earliest[0] if earliest is not None else len(reference)
-                totals = values[:stop-offset].sum(axis=1, dtype=np.float64)
-                bad = ~np.isclose(totals, 3.16, atol=2e-4, rtol=2e-4)
-                if bad.any():
-                    row = int(bad.argmax())
-                    earliest = offset + row, 'weight sum', float(totals[row])
-        # The image switch must change the route at its first dependent
-        # row. A later invalid route or score cannot hide a stale switch.
-        # A sign change on zero alone does not establish a new route.
-        if offset and (earliest is None or earliest[0] > offset) and all(
-                np.array_equal(first['block'][field][offset], reference['block'][field][offset])
-                for field in ('logits', 'ids', 'weights', 'routed')):
-            raise AssertionError('indistinguishable draft routes')
-        # The output follows all route fields on each row. Bound the
-        # temporary mask to one vocabulary, even on the 390-row trace.
-        stop = earliest[0] if earliest is not None else len(reference)
-        check_finite_scores(reference['output'][offset:stop], name, offset)
-        if earliest is not None:
-            if earliest[1] == 'ids':
-                raise AssertionError(('invalid draft expert', name, *earliest))
-            row, field, col = earliest
-            if field == 'weight sum':
-                raise AssertionError(('draft weight sum', name, row, col))
-            if field == 'weights' and np.isfinite(reference['block']['weights'][row, col]):
-                raise AssertionError(('negative draft weight', name, *earliest))
-            raise AssertionError(('nonfinite draft route', name, *earliest))
+            compare_draft_rows(reference[:offset], first[:offset], 'unexpected pre-image draft difference')
+        check_draft_values(reference, name, offset, first if offset else None)
         # Finish both A comparisons before moving on to B's reference.
         for phase in (name, 'reset' if name == 'initial' else 'new-reset'):
-            compare_rows(actual[start:start+len(reference)], reference, 'draft replay', phase)
+            compare_draft_rows(actual[start:start+len(reference)], reference, 'draft replay', phase)
             start += len(reference)
+
+
+def check_overwrite(replay, fresh, wrong):
+    """Check each discarded proposal and its repair before the next pair."""
+    if len(replay) != len(fresh) + len(wrong):
+        raise AssertionError(('draft overwrite length', len(replay), len(fresh), len(wrong)))
+    pos = 0
+    for i, row in enumerate(replay):
+        if pos >= len(fresh):
+            raise AssertionError(('draft overwrite extra row', i))
+        if i in wrong:
+            if pos != wrong[i]:
+                raise AssertionError(('draft overwrite position', i, pos, wrong[i]))
+            # No canonical route exists for a rejected token. Apply the
+            # same finite, expert and weight checks as to independent runs.
+            check_draft_values(replay[:i+1], 'rejected', i)
+            check_finite_scores(fresh['output'][pos:pos+1], 'overwrite reference', pos)
+            if np.isclose(row['output'], fresh['output'][pos], atol=2e-4, rtol=2e-4).all():
+                raise AssertionError(('unchanged draft proposal', i, pos))
+        else:
+            compare_draft_rows(replay[i:i+1], fresh[pos:pos+1], 'draft overwrite', i, start=pos)
+            check_finite_scores(replay['output'][i:i+1], 'capture', i)
+            pos += 1
+    if pos != len(fresh):
+        raise AssertionError(('draft overwrite count', pos, len(fresh)))
 
 
 def score_test():
@@ -715,6 +747,67 @@ def switch_input_test():
     print('PASS synthetic switch inputs rows', len(a), len(b), 'faults', faults)
 
 
+def overwrite_test(first):
+    # Test both the short injected probe and a full history with rejections
+    # at adjacent positions and immediately before the final EOS.
+    faults = 0
+    for fresh, positions in ((first[:23], (19,)), (first, (19, 20, 389))):
+        wrong = {pos + i: pos for i, pos in enumerate(positions)}
+        rows = np.insert(fresh, positions, fresh[list(positions)])
+        rows['output'][list(wrong), 1] = 2.
+        check_overwrite(rows, fresh, wrong)
+
+        def reject(expected):
+            try:
+                check_overwrite(rows, fresh, wrong)
+            except AssertionError as error:
+                assert error.args[0][:len(expected)] == expected, (error.args[0], expected)
+            else:
+                raise AssertionError(('missed draft overwrite error', expected))
+
+        # A shared invalid value also passes a bitwise comparison.
+        fresh['output'][0, 1] = rows['output'][0, 1] = np.inf
+        reject(('nonfinite draft output', 'capture', 0, 1))
+        fresh['output'][0, 1] = rows['output'][0, 1] = 0.
+        faults += 1
+        for i, pos in wrong.items():
+            # Matching final predictions cannot excuse a damaged proposal
+            # route. Its first invalid field precedes a bad output score.
+            rows['output'][i, 1] = np.inf
+            for field in fresh.dtype['block'].names:
+                values = rows['block'][field][i]
+                saved = values[-1]
+                if field == 'ids':
+                    values[-1] = values[0]
+                    reason = 'invalid draft expert'
+                else:
+                    values[-1] = np.nan
+                    reason = 'nonfinite draft route'
+                reject((reason, 'rejected', i, field, len(values)-1))
+                values[-1] = saved
+                faults += 1
+            reject(('nonfinite draft output', 'rejected', i, 1))
+            rows['output'][i, 1] = fresh['output'][pos, 1]
+            reject(('unchanged draft proposal', i, pos))
+            rows['output'][i, 1] = 2.
+            faults += 2
+            # On the corrected row even a signed-zero change is a failure.
+            # Preserve both physical capture row and canonical position.
+            rows['output'][i+1, 0] = -0.
+            for field in fresh.dtype['block'].names:
+                values = rows['block'][field][i+1]
+                saved = values[-1]
+                values[-1] = 511 if field == 'ids' else -0.
+                reject(('draft overwrite', i+1, pos, field, len(values)-1))
+                values[-1] = saved
+                faults += 1
+            reject(('draft overwrite', i+1, pos, 'output', 0, '0x80000000', '0x0'))
+            rows['output'][i+1, 0] = 0.
+            faults += 1
+        check_overwrite(rows, fresh, wrong)
+    print('PASS synthetic draft overwrite rows 23 390 faults', faults)
+
+
 def switch_test():
     # Keep all 512 experts, ten ordered IDs and the real request lengths.
     # Abbreviate state and output widths so the fixture needs no weights.
@@ -730,6 +823,7 @@ def switch_test():
     # and weights. The independent reference still fixes their rank order.
     first['block']['logits'][22, 22:30] = 1.
     first['block']['weights'][22] = [0.375] * 8 + [0.08] * 2
+    overwrite_test(first)
     second = first[:23].copy()
     # Same experts, different ordering at the first image-dependent row.
     second['block']['ids'][14, :2] = second['block']['ids'][14, 1::-1].copy()
