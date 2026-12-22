@@ -38,6 +38,17 @@ void text() {
     rejects(request(user), 0);
     for (const std::string s : {"0", "-1", "1.5", "true", "18", "18446744073709551616"})
         rejects(request(user, R"(,"max_tokens":)" + s));
+    // Escaped keys name the same fields. Neither spelling may pass
+    // through floating point or bypass collision and cap checks.
+    constexpr std::uint64_t exact = (std::uint64_t{1} << 53) + 1;
+    for (const std::string key : {R"(,"max_\u0074okens":)", R"(,"max_completion_\u0074okens":)"}) {
+        const auto body = request(user, key + std::to_string(exact));
+        check(parse_chat_request(body, exact).max_tokens == exact);
+        rejects(body, exact - 1);
+        rejects(request(user, key + "1e0"));
+        rejects(request(user, key + R"(1,"max_tokens":1)"));
+        rejects(request(user, key + R"(1,"max_completion_tokens":1)"));
+    }
     for (const auto* extra : {R"(,"stream":0)", R"(,"stream":false,"stream":true)",
                               R"(,"max_tokens":1,"max_completion_tokens":1)",
                               R"(,"top_p":0.5)", R"(,"model":"extra")"})
