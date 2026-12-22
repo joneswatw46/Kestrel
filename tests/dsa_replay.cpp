@@ -222,6 +222,41 @@ void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
     verify(mid);
     if (fill(mid, 3, mid + 6, mid + 8)) throw std::runtime_error("second chunk not cancelled");
     verify(mid + 6);
+    // A submitted attention read still owns the partially filled page.
+    // Do not overwrite its staged high scores even if a poll throws.
+    const auto before = staged;
+    struct PollFailure {};
+    int polls = 0;
+    slot.submit_read(key, [&](const KvSlot::Reader& pending) {
+        const auto ranked = pending.select(staged, mid + 5);
+        if (pending.size() != mid + 6 || pending.delta() != pending.size() ||
+            ranked != baseline.select(reference, mid + 5))
+            throw std::runtime_error("submitted read included cancelled scores");
+    }, [&] {
+        if (++polls == 2) throw PollFailure{};
+        return polls == 3;
+    }, 7);
+    auto blocked_retry = [&] {
+        try {
+            (void)fill(mid + 6, 5, end, end);
+            throw std::runtime_error("retry started with a pending page read");
+        } catch (const std::logic_error&) {}
+        if (staged != before) throw std::runtime_error("blocked retry overwrote scores");
+    };
+    try {
+        (void)slot.drain_read(key, 6);
+        throw std::runtime_error("wrong layer drained the page read");
+    } catch (const std::invalid_argument&) {}
+    if (polls || slot.drain_read(key, 7))
+        throw std::runtime_error("early page completion");
+    blocked_retry();
+    try {
+        (void)slot.drain_read(key, 7);
+        throw std::runtime_error("page poll failure lost");
+    } catch (const PollFailure&) {}
+    blocked_retry();
+    if (!slot.drain_read(key, 7) || polls != 3)
+        throw std::runtime_error("page completion lost after poll failure");
     if (!fill(mid + 6, 5, end, end)) throw std::runtime_error("tied prefill retry failed");
     verify(end);
 
