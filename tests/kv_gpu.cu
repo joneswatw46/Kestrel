@@ -2,11 +2,13 @@
 #include "kv_read.cuh"
 #include "kv_page_codec.hpp"
 #include "kv_storage.cuh"
+#include "indexer_page.hpp"
 #include "sm120.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -27,15 +29,20 @@ struct Fixture {
     std::map<std::size_t, std::vector<std::uint8_t>> expected;
     device::Buffer k{256 * sizeof(double)}, v{256 * sizeof(double)},
                    dsa{128 * sizeof(float)}, accepted{sizeof(int)};
-    device::KvStorage pool{kMaxTokens, {0, 0, 0, 256u << 20}};
+    device::KvStorage pool;
 
-    Fixture() {
+    explicit Fixture(std::size_t capacity = kMaxTokens)
+        : pool(capacity, {0, 0, 0, 256u << 20}) {
+        if (capacity != kMaxTokens) return;
         verify_table();
-        for (unsigned number : {0u, 1u, 2u, 126u, 127u, 128u, 129u, 16382u, 16383u}) {
-            auto& bytes = expected[number];
-            bytes.assign(kPageBytes, static_cast<std::uint8_t>(0xa5 ^ number));
-            check(cudaMemcpy(pool.page(number).data(), bytes.data(), kPageBytes, cudaMemcpyHostToDevice));
-        }
+        for (unsigned number : {0u, 1u, 2u, 126u, 127u, 128u, 129u, 16382u, 16383u})
+            seed(number);
+    }
+
+    void seed(std::size_t number) {
+        auto& bytes = expected[number];
+        bytes.assign(kPageBytes, static_cast<std::uint8_t>(0xa5 ^ number));
+        check(cudaMemcpy(pool.page(number).data(), bytes.data(), kPageBytes, cudaMemcpyHostToDevice));
     }
 
     void verify_table() {
@@ -67,20 +74,20 @@ struct Fixture {
         throw std::runtime_error("accepted invalid GPU page layout");
     }
 
-    // Read the actual rejected destination before retry. Do not upload the
-    // CPU mirror: the previous row must still be consumable in this pool.
+    // Read from the actual destination, without uploading the CPU mirror.
     void verify_previous(std::size_t layer, std::size_t token, const KvRow& old) {
         const auto number = token / kPageTokens;
         // Reuse the completed write's inputs, poisoning all output lanes.
         check(cudaMemset(k.ptr, 0xff, sizeof(old.k)));
         check(cudaMemset(v.ptr, 0xff, sizeof(old.v)));
         check(cudaMemset(dsa.ptr, 0xff, sizeof(old.dsa)));
-        device::load_kv_row(pool.page(number), number, layer, token, kMaxTokens,
+        check(cudaMemset(accepted.ptr, 0, sizeof(int)));
+        device::load_kv_row(pool.page(number), number, layer, token, pool.capacity(),
                             reinterpret_cast<float*>(k.ptr), reinterpret_cast<float*>(v.ptr),
                             reinterpret_cast<float*>(dsa.ptr), reinterpret_cast<int*>(accepted.ptr));
         int status = 0;
         check(cudaMemcpy(&status, accepted.ptr, sizeof(status), cudaMemcpyDeviceToHost));
-        if (status != 1) throw std::runtime_error("previous KV row unreadable after rejection");
+        if (status != 1) throw std::runtime_error("unreadable KV row at token " + std::to_string(token));
         auto verify = [&](const char* name, const device::Buffer& src, const auto& values) {
             std::array<float, 256> actual;
             check(cudaMemcpy(actual.data(), src.ptr, values.size() * sizeof(float), cudaMemcpyDeviceToHost));
@@ -99,10 +106,10 @@ struct Fixture {
     void write(std::size_t layer, std::size_t token, const KvRow& row, bool valid = true) {
         const auto number = token / kPageTokens;
         KvRow old;
-        if (!valid) old = load_row(expected.at(number), number, layer, token, kMaxTokens);
+        if (!valid) old = load_row(expected.at(number), number, layer, token, pool.capacity());
         bool cpu = true;
         try {
-            store_row(expected.at(number), number, layer, token, kMaxTokens, row);
+            store_row(expected.at(number), number, layer, token, pool.capacity(), row);
         } catch (const std::invalid_argument&) {
             cpu = false;
         }
@@ -123,7 +130,7 @@ struct Fixture {
                 check(cudaMemcpy(dst.ptr, src.data(), src.size() * sizeof(float), cudaMemcpyHostToDevice));
                 return reinterpret_cast<const float*>(dst.ptr);
             };
-            device::store_kv_row<Reduction>(pool.page(number), number, layer, token, kMaxTokens,
+            device::store_kv_row<Reduction>(pool.page(number), number, layer, token, pool.capacity(),
                 upload(k, row.k), upload(v, row.v), upload(dsa, row.dsa),
                 reinterpret_cast<int*>(accepted.ptr));
         }
@@ -142,6 +149,32 @@ struct Fixture {
         if (!valid) verify_previous(layer, token, old);
     }
 };
+
+// Layer 12 is the second attention layer. Replay its actual normalized
+// index keys, with zero dense K/V, independently of the resident model.
+template<KvReduction Reduction>
+void replay_indexer(const std::vector<KvRow>& rows) {
+    constexpr std::size_t layer = 1;
+    Fixture<Reduction> f(rows.size());
+    for (std::size_t t = 0; t < rows.size(); ++t) {
+        if (t % kPageTokens == 0) {
+            f.expected.clear();
+            f.seed(t / kPageTokens);
+        }
+        f.write(layer, t, rows[t]);
+    }
+    // Recheck the entire prefix after the last write to catch stale
+    // mappings or an overwrite of an earlier physical page.
+    for (std::size_t t = 0; t < rows.size(); ++t) {
+        KvRow decoded;
+        std::array<std::uint8_t, 128> codes;
+        const float scale = encode_fp8_kv(rows[t].dsa, codes);
+        decode_fp8_kv(codes, scale, decoded.dsa);
+        f.verify_previous(layer, t, decoded);
+    }
+    std::cout << "PASS indexer12 page rows=" << rows.size() << " reduction="
+              << (Reduction == KvReduction::warp ? "warp" : "shared_tree") << '\n';
+}
 
 // Each variant starts from the same guards and must match the same CPU
 // page bytes, including untouched bytes after a rejected write.
@@ -337,11 +370,19 @@ void benchmark() {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--benchmark"))
-        throw std::invalid_argument("usage: kestrel-kv-gpu-test [--benchmark]");
+    const bool replay = argc == 5 && std::string_view(argv[1]) == "--indexer12";
+    if (!replay && (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--benchmark")))
+        throw std::invalid_argument("usage: kestrel-kv-gpu-test [--benchmark | --indexer12 ROWS K S]");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     device::require_sm120(prop.major, prop.minor);
+    if (replay) {
+        std::ifstream keys(argv[3], std::ios::binary), scales(argv[4], std::ios::binary);
+        const auto rows = indexer_test::read_keys(keys, scales, argv[2]);
+        replay_indexer<KvReduction::shared_tree>(rows);
+        replay_indexer<KvReduction::warp>(rows);
+        return 0;
+    }
     exercise<KvReduction::shared_tree>();
     exercise<KvReduction::warp>();
     if (argc == 2) {
