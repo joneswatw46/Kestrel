@@ -2512,7 +2512,40 @@ void swap_cancel_replay(bool stream) {
     check(drains == std::vector<int>{0, 1, 0});
 }
 
+void reuse_id_new_tool_name(bool stream) {
+    std::vector<bool> drains;
+    std::string out;
+    kestrel::ChatDelivery slot([&](bool cancel) { drains.push_back(cancel); return true; });
+    auto sink = [&](std::string_view bytes) -> std::size_t { out.append(bytes); return bytes.size(); };
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("call", "old_name");
+    slot.argument_bytes(0, "\xF0\x9F");
+    slot.cancel();
+    check(slot.ready());
+    fails([&] { slot.cancel(); });
+    const std::string payload = "{\"v\":\"\xE2\x82\xAC\"}";
+    const std::size_t cut = payload.rfind("\xE2\x82\xAC") + 2;
+    out.clear();
+    slot.start(sink, "req", "model", 42, stream);
+    slot.tool("call", "fresh_name");
+    slot.argument_bytes(0, std::string_view(payload).substr(0, cut));
+    slot.argument_bytes(0, std::string_view(payload).substr(cut));
+    slot.finish();
+    check(slot.ready());
+    kestrel::ChatResponse reference("req", "model", 42, stream);
+    std::string expected;
+    expected += reference.start();
+    expected += reference.tool("call", "fresh_name");
+    expected += reference.arguments(0, std::string_view(payload).substr(0, cut - 2));
+    expected += reference.arguments(0, std::string_view(payload).substr(cut - 2));
+    expected += reference.finish();
+    check(out == expected);
+    check(drains == std::vector<bool>{true, false});
+}
+
 int main() {
+    reuse_id_new_tool_name(false);
+    reuse_id_new_tool_name(true);
     swap_cancel_replay(false);
     swap_cancel_replay(true);
     refused_reset_peer_reuse(false);
