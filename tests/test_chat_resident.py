@@ -106,10 +106,15 @@ def worker():
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
             'split-name', 'wrong-name', 'bad-json', 'second-byte-retry',
             'followup-hidden-call', 'followup-hidden-reset', 'followup-hidden-reset-exit',
-            'followup-mixed-call', 'followup-pair'):
+            'followup-mixed-call', 'followup-pair', 'followup-reassigned'):
         followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect', 'split-reset')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
+        if case == 'followup-reassigned':
+            # The first call now owns "second" and the second owns
+            # "first". Keep all other prompt IDs, including delimiters.
+            history = TOOL_HISTORY.copy()
+            history[96], history[99] = 18070, 11441
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
         tokens = TOOL_HISTORY[76:95]
@@ -657,8 +662,8 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     # Preserve the validated text-only wire across later tool exchanges.
     followup_sse = data
 
-    def retry_followup(body, limit, stream, *, end_request=False):
-        result, retry = exchange('followup', limit, stream, body, end_request=end_request)
+    def retry_followup(body, limit, stream, *, end_request=False, case='followup'):
+        result, retry = exchange(case, limit, stream, body, end_request=end_request)
         result.check_returncode()
         if stream:
             if retry != followup_sse:
@@ -666,6 +671,20 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         elif json.loads(retry)['choices'] != [
                 dict(index=0, finish_reason='stop', message=dict(role='assistant', content='a'))]:
             raise AssertionError(retry)
+
+    # Swap only the two same-name calls' IDs. The new result order in
+    # the prompt must follow the binding, not numeric ID or arrival order.
+    reassigned = json.loads(followup_body)
+    turns = reassigned['messages']
+    left, right = turns[1]['tool_calls']
+    left['id'], right['id'] = right['id'], left['id']
+    reversed_results = turns.copy()
+    reversed_results[2], reversed_results[3] = turns[3], turns[2]
+    for arrival in (turns, reversed_results):
+        for stream in (False, True):
+            body = json.dumps(dict(reassigned, messages=arrival, stream=stream)).encode()
+            retry_followup(body, 20, stream, end_request=True, case='followup-reassigned')
+    print('PASS reassigned tool IDs bind exact result tokens in either arrival order, JSON and SSE (4)')
 
     # A declared tool is still illegal inside the hidden prefix. Only
     # the SSE role is visible, even at the worker's last step.
