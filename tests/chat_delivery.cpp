@@ -1268,9 +1268,69 @@ void second_escape_replay(bool stream) {
     check(slot.ready() && !slot.active());
 }
 
+void cross_index_isolation(bool stream) {
+    int drains = 0;
+    int cancels = 0;
+    std::string first;
+    std::string second;
+
+    kestrel::ChatDelivery slot([&](bool cancel) {
+        ++drains;
+        if (cancel) ++cancels;
+        return true;
+    });
+
+    auto first_sink = [&](std::string_view bytes) -> std::size_t {
+        first.append(bytes);
+        return bytes.size();
+    };
+    auto second_sink = [&](std::string_view bytes) -> std::size_t {
+        second.append(bytes);
+        return bytes.size();
+    };
+
+    slot.start(first_sink, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    slot.arguments(0, "{\"a\":\"one\"}");
+    slot.tool("b", "write");
+    slot.arguments(1, "{\"b\":\"two\"}");
+    slot.arguments(0, "{}");
+
+    const std::size_t before = first.size();
+    fails([&] { slot.finish(); });
+    check(first.size() == before);
+    check(first.find("[DONE]") == std::string::npos);
+    check(drains == 1 && cancels == 1);
+    check(slot.ready() && !slot.active());
+
+    const std::string unchanged = first;
+    slot.start(second_sink, "id", "Nano", 1, !stream);
+    slot.tool("b", "write");
+    slot.arguments(0, "{\"b\":\"fresh\"}");
+    slot.tool("a", "read");
+    slot.arguments(1, "{\"a\":\"distinct\"}");
+    slot.finish();
+
+    std::string expected;
+    kestrel::ChatResponse ref("id", "Nano", 1, !stream);
+    expected += ref.start();
+    expected += ref.tool("b", "write");
+    expected += ref.arguments(0, "{\"b\":\"fresh\"}");
+    expected += ref.tool("a", "read");
+    expected += ref.arguments(1, "{\"a\":\"distinct\"}");
+    expected += ref.finish();
+
+    check(first == unchanged);
+    check(second == expected);
+    check(drains == 2 && cancels == 1);
+    check(slot.ready() && !slot.active());
+}
+
 } // namespace
 
 int main() {
+    cross_index_isolation(false);
+    cross_index_isolation(true);
     second_escape_replay(false);
     second_escape_replay(true);
     short_write_reentry_replay(false);
