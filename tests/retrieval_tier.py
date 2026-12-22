@@ -47,13 +47,13 @@ def check_tier(count, captures):
         raise ValueError(f'missing records {sorted(remaining)}')
 
 
-def _cli_exit(code):
+def _cli_int(value, *, quote=False):
     try:
-        return int(code)
+        return int(value)
     except ValueError:
-        # check_run rejects non-integers after the record and prompt checks.
-        # Keep the diagnostic bounded and attached to its slot and variant.
-        return repr(code[:24])
+        # Leave rejection to check_tier and check_run in capture order.
+        # The record tuple already quotes invalid coordinates, unlike EXIT.
+        return repr(value[:24]) if quote else value[:24]
 
 
 if __name__ == '__main__':
@@ -69,7 +69,8 @@ if __name__ == '__main__':
             print(*entry)
     else:
         try:
-            check_tier(args.count, ((int(s), int(v), _cli_exit(code), Path(p), Path(out), Path(err))
+            check_tier(args.count, ((_cli_int(s), _cli_int(v), _cli_int(code, quote=True),
+                                     Path(p), Path(out), Path(err))
                                     for s, v, code, p, out, err in args.capture))
         except ValueError as exc:
             parser.error(str(exc))
