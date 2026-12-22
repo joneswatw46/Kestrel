@@ -528,6 +528,27 @@ def sample(root, x):
           'real_keys=not_tested')
 
 
+def test_weight_drop():
+    # With exact cancellation on the first 2,048 keys, rounding only the
+    # final scores keeps the winner. Rounding the head first loses it.
+    keys = np.zeros((2049, 128), dtype=np.float32)
+    keys[:-1, 0] = keys[:, 2] = keys[-1, 1] = 1
+    weights = np.array([1., 1. + 2**-26, -1., 0.])
+    heads = np.empty((2, len(keys)), dtype=np.float32)
+    values, orders = rank_prefix(np.eye(4, 128), weights, keys, lambda block: block,
+                                 head_scores=heads)
+    for ref, order, device in zip(values, orders, heads):
+        np.testing.assert_array_equal(ref[:-1], 0.)
+        require(ref[-1] == 2**-26 / math.sqrt(512), 'missing last-key head residual')
+        np.testing.assert_array_equal(order, [2048, *range(2047)])
+        np.testing.assert_array_equal(np.argsort(-ref.astype('<f4'), kind='stable')[:2048], order)
+        np.testing.assert_array_equal(device, 0.)
+        rounded = np.arange(2048, dtype='<u4').tobytes()
+        with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=0 captured=0 expected=2048'):
+            compare_order(rounded, order, len(keys))
+    print('PASS synthetic weight_drop formats=2 winner=2048 fp32_heads_rank_rejections=2')
+
+
 def test_score_rounding():
     # Head 1 wins even after rounding the final score, but its weight
     # becomes exactly one on conversion to the kernel input type.
@@ -1249,6 +1270,7 @@ def self_test():
         else:
             raise AssertionError('invalid rank capture accepted')
     print('PASS synthetic order_replay controls=6 invalid=6')
+    test_weight_drop()
     test_score_rounding()
     test_last_tile_failure()
     # A score difference alone does not imply any change to the order.
