@@ -812,26 +812,48 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(initial.size() == 92 && history.starts_with(user));
             auto follow_ids = initial;
             follow_ids.insert(follow_ids.end(), expected.begin() + 76, expected.end());
-            check(follow_ids.size() == 124 && follow_ids == codec.encode(parse_chat_request(
-                payload(original + history.substr(user.size())), 208)));
+            const auto follow_body = payload(original + history.substr(user.size()));
+            check(follow_ids.size() == 124 && follow_ids == codec.encode(parse_chat_request(follow_body, 208)));
             std::vector<int> generated(188, 1120);
             generated.front() = 34;
             generated.back() = 35;
             generated.insert(generated.end(), calls.begin(), calls.end());
             check(generated.size() == 207);
-            for (std::size_t limit : {207, 208}) {
-                std::istringstream replies(transcript(generated, limit == 207 ? "done" : "cancelled"));
+            auto replay_original = [&](std::size_t limit, bool confirmed) {
+                const bool done = limit == generated.size();
+                const auto turn = transcript(generated, done == confirmed ? "done" : "cancelled");
+                std::istringstream replies(turn + transcript({11441, 2}, "cancelled"));
                 std::ostringstream sent;
                 ResidentChatStep engine(replies, sent);
                 Pair pair;
                 pair.send_request(frame(body_in));
                 const ChatEndpoint long_turn{"Nano", 2048, limit, 4096};
-                bench::serve_resident_http(pair.fd[0], long_turn, "id", 1, engine, codec);
+                bool failed = false;
+                try { bench::serve_resident_http(pair.fd[0], long_turn, "id", 1, engine, codec); }
+                catch (const std::runtime_error& e) {
+                    check(std::string_view(e.what()) ==
+                          "resident reset unconfirmed; cancellation unconfirmed");
+                    failed = true;
+                }
                 std::string line = std::to_string(limit);
                 for (int id : initial) line += " " + std::to_string(id);
-                check(body(pair) == answer && engine.slot.ready() && !engine.slot.active());
-                check(sent.str() == line + "\n" + action_lines(207, limit) &&
-                      replies.peek() == std::char_traits<char>::eof());
+                const auto commands = line + "\n" + action_lines(207, limit);
+                check(failed != confirmed && engine.slot.ready() == confirmed && !engine.slot.active());
+                check(body(pair) == (confirmed ? answer : expected_calls(false, false)));
+                check(sent.str() == commands && replies.tellg() == std::streamoff(turn.size()));
+                if (!confirmed) {
+                    Pair blocked;
+                    blocked.send_request(frame(follow_body));
+                    bool refused = false;
+                    try { bench::serve_resident_http(blocked.fd[0], long_turn, "id", 1, engine, codec); }
+                    catch (const std::logic_error&) { refused = true; }
+                    check(refused && blocked.read_until().empty() && sent.str() == commands);
+                    check(replies.tellg() == std::streamoff(turn.size()));
+                }
+            };
+            for (std::size_t limit : {207, 208}) {
+                replay_original(limit, false);
+                replay_original(limit, true);
             }
         }
         serve(follow, history);
