@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T18:28:43+00:00",
-    "checked_revision": 2557,
+    "checked_at": "2026-12-22T18:48:56+00:00",
+    "checked_revision": 2581,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4280,6 +4280,46 @@
       "summary": "待同版 SM120 預載與獨立來源、冷暖載入和容量實測。",
       "title": "載入報表引號末欄截斷與原路重試",
       "updated_revision": 2556
+    },
+    {
+      "artifact": "tests/commit_stream.py",
+      "created_revision": 2562,
+      "id": "EVD-343",
+      "method": "2c8b9f7。首提案兩 ID、四輪冷卻及第二提案的時間下界。原線 90 個誤收均拒絕，正常 30 組，獨立列舉 1008 組。未取得 EVD-087 固定面板，另行 --recorded 空輸入拒絕不計通過。 Mac 9007934c4b77a5913c48ed4e49154202de0a4509，Release、ASan/UBSan 各 49/49。T47-0240-5yr7c1ny。#2773 交接 #3765，未取得開跑收據。",
+      "status": "unknown",
+      "summary": "保留 EVD-114 首敗。待同版 390 列完整前綴、新序列、EOS、中止重置、18 筆和基線配對。",
+      "title": "CPU 首次命中與四輪冷卻配對成本",
+      "updated_revision": 2565
+    },
+    {
+      "artifact": "tests/retrieval_tier.py",
+      "created_revision": 2567,
+      "id": "EVD-344",
+      "method": "ee3023d。由開檔後的 fstat 核對實際來源，四級 8 組輪換拒絕、24 組恢復，獨審 12 組拒絕和 12 組乾淨重試。不取代實際來源收據。 Mac 9007934c4b77a5913c48ed4e49154202de0a4509，Release、ASan/UBSan 各 49/49。T47-0240-5yr7c1ny。#2773 交接 #3765，未取得開跑收據。",
+      "status": "unknown",
+      "summary": "待 SM120 同版 FP8 短文、首淘汰、分級長文取回與取消重置。",
+      "title": "分級長文取回檔案輪換時核對實際讀取來源",
+      "updated_revision": 2570
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2572,
+      "id": "EVD-345",
+      "method": "9007934。緩衝 CLI 單答內拒絕工具 ID 或索引衝突，保留合法交錯及同索引同 ID。新增 16 拒絕、6 重試。獨審 JSON、SSE 各 144 組。未改 HTTP 傳輸。 Mac 9007934c4b77a5913c48ed4e49154202de0a4509，Release、ASan/UBSan 各 49/49。T47-0240-5yr7c1ny。#2773 交接 #3765，未取得開跑收據。",
+      "status": "unknown",
+      "summary": "待同版圖文生成、HTTP 串流、工具回填及斷線後取消重試。",
+      "title": "工具 ID 和索引的單答雙向一致性",
+      "updated_revision": 2575
+    },
+    {
+      "artifact": "tests/weight_plan.py",
+      "created_revision": 2577,
+      "id": "EVD-346",
+      "method": "3aec97e。四個快取檔各驗 prepare、verify 的多重連結拒用，內容不變，去除連結可重試。分樹 26 項及完整 Release 49/49 先過，獨審 8 個故障均攔截。只驗主機。 Mac 9007934c4b77a5913c48ed4e49154202de0a4509，Release、ASan/UBSan 各 49/49。T47-0240-5yr7c1ny。",
+      "status": "unknown",
+      "summary": "待同版 SM120 預載、獨立來源、冷暖載入與容量實測。",
+      "title": "快取檔多重連結的拒用和重試",
+      "updated_revision": 2580
     }
   ],
   "findings": [],
@@ -29762,6 +29802,246 @@
       "operation": "activity.update",
       "revision": 2557,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T18:42:35+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2558,
+      "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T18:42:35+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2559,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T18:42:36+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2560,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T18:42:37+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2561,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T18:48:42+00:00",
+      "changed_ids": [
+        "EVD-343"
+      ],
+      "operation": "evidence.add",
+      "revision": 2562,
+      "summary": "新增 EVD-343 CPU 首次命中與四輪冷卻配對成本"
+    },
+    {
+      "at": "2026-12-22T18:48:42+00:00",
+      "changed_ids": [
+        "EVD-343",
+        "LINK-955",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2563,
+      "summary": "新增 produced_by：TASK-017 → EVD-343"
+    },
+    {
+      "at": "2026-12-22T18:48:43+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-343",
+        "LINK-956"
+      ],
+      "operation": "link.add",
+      "revision": 2564,
+      "summary": "新增 validates：AC-025 → EVD-343"
+    },
+    {
+      "at": "2026-12-22T18:48:44+00:00",
+      "changed_ids": [
+        "EVD-343"
+      ],
+      "operation": "evidence.status",
+      "revision": 2565,
+      "summary": "EVD-343：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T18:48:45+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2566,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T18:48:45+00:00",
+      "changed_ids": [
+        "EVD-344"
+      ],
+      "operation": "evidence.add",
+      "revision": 2567,
+      "summary": "新增 EVD-344 分級長文取回檔案輪換時核對實際讀取來源"
+    },
+    {
+      "at": "2026-12-22T18:48:46+00:00",
+      "changed_ids": [
+        "EVD-344",
+        "LINK-957",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2568,
+      "summary": "新增 produced_by：TASK-027 → EVD-344"
+    },
+    {
+      "at": "2026-12-22T18:48:47+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-344",
+        "LINK-958"
+      ],
+      "operation": "link.add",
+      "revision": 2569,
+      "summary": "新增 validates：AC-035 → EVD-344"
+    },
+    {
+      "at": "2026-12-22T18:48:48+00:00",
+      "changed_ids": [
+        "EVD-344"
+      ],
+      "operation": "evidence.status",
+      "revision": 2570,
+      "summary": "EVD-344：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T18:48:48+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2571,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T18:48:49+00:00",
+      "changed_ids": [
+        "EVD-345"
+      ],
+      "operation": "evidence.add",
+      "revision": 2572,
+      "summary": "新增 EVD-345 工具 ID 和索引的單答雙向一致性"
+    },
+    {
+      "at": "2026-12-22T18:48:50+00:00",
+      "changed_ids": [
+        "EVD-345",
+        "LINK-959",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2573,
+      "summary": "新增 produced_by：TASK-028 → EVD-345"
+    },
+    {
+      "at": "2026-12-22T18:48:51+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-345",
+        "LINK-960"
+      ],
+      "operation": "link.add",
+      "revision": 2574,
+      "summary": "新增 validates：AC-036 → EVD-345"
+    },
+    {
+      "at": "2026-12-22T18:48:51+00:00",
+      "changed_ids": [
+        "EVD-345"
+      ],
+      "operation": "evidence.status",
+      "revision": 2575,
+      "summary": "EVD-345：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T18:48:52+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2576,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T18:48:53+00:00",
+      "changed_ids": [
+        "EVD-346"
+      ],
+      "operation": "evidence.add",
+      "revision": 2577,
+      "summary": "新增 EVD-346 快取檔多重連結的拒用和重試"
+    },
+    {
+      "at": "2026-12-22T18:48:54+00:00",
+      "changed_ids": [
+        "EVD-346",
+        "LINK-961",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2578,
+      "summary": "新增 produced_by：TASK-032 → EVD-346"
+    },
+    {
+      "at": "2026-12-22T18:48:54+00:00",
+      "changed_ids": [
+        "AC-040",
+        "EVD-346",
+        "LINK-962"
+      ],
+      "operation": "link.add",
+      "revision": 2579,
+      "summary": "新增 validates：AC-040 → EVD-346"
+    },
+    {
+      "at": "2026-12-22T18:48:55+00:00",
+      "changed_ids": [
+        "EVD-346"
+      ],
+      "operation": "evidence.status",
+      "revision": 2580,
+      "summary": "EVD-346：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T18:48:56+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2581,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -38350,6 +38630,78 @@
       "to": "EVD-342",
       "type": "validates",
       "updated_revision": 2555
+    },
+    {
+      "created_revision": 2563,
+      "from": "TASK-017",
+      "id": "LINK-955",
+      "label": "",
+      "to": "EVD-343",
+      "type": "produced_by",
+      "updated_revision": 2563
+    },
+    {
+      "created_revision": 2564,
+      "from": "AC-025",
+      "id": "LINK-956",
+      "label": "",
+      "to": "EVD-343",
+      "type": "validates",
+      "updated_revision": 2564
+    },
+    {
+      "created_revision": 2568,
+      "from": "TASK-027",
+      "id": "LINK-957",
+      "label": "",
+      "to": "EVD-344",
+      "type": "produced_by",
+      "updated_revision": 2568
+    },
+    {
+      "created_revision": 2569,
+      "from": "AC-035",
+      "id": "LINK-958",
+      "label": "",
+      "to": "EVD-344",
+      "type": "validates",
+      "updated_revision": 2569
+    },
+    {
+      "created_revision": 2573,
+      "from": "TASK-028",
+      "id": "LINK-959",
+      "label": "",
+      "to": "EVD-345",
+      "type": "produced_by",
+      "updated_revision": 2573
+    },
+    {
+      "created_revision": 2574,
+      "from": "AC-036",
+      "id": "LINK-960",
+      "label": "",
+      "to": "EVD-345",
+      "type": "validates",
+      "updated_revision": 2574
+    },
+    {
+      "created_revision": 2578,
+      "from": "TASK-032",
+      "id": "LINK-961",
+      "label": "",
+      "to": "EVD-346",
+      "type": "produced_by",
+      "updated_revision": 2578
+    },
+    {
+      "created_revision": 2579,
+      "from": "AC-040",
+      "id": "LINK-962",
+      "label": "",
+      "to": "EVD-346",
+      "type": "validates",
+      "updated_revision": 2579
     }
   ],
   "phase": "implementation_validation",
@@ -38721,7 +39073,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2557,
+  "revision": 2581,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -38733,9 +39085,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "EVD-114 首敗保留，待同版 390 列完整前綴、新序列、EOS、中止重置、18 筆與基線配對。",
-        "updated_at": "2026-12-22T18:28:31+00:00",
-        "updated_revision": 2542
+        "summary": "保留 EVD-114 首敗。待同版 390 列完整前綴、新序列、EOS、中止重置、18 筆和基線配對。",
+        "updated_at": "2026-12-22T18:48:45+00:00",
+        "updated_revision": 2566
       },
       {
         "actor": "T-47",
@@ -38745,9 +39097,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "待 SM120 同版 FP8 短文、首淘汰、分級長文、取回與取消重置。",
-        "updated_at": "2026-12-22T18:28:35+00:00",
-        "updated_revision": 2547
+        "summary": "待 SM120 同版 FP8 短文、首淘汰、分級長文取回與取消重置。",
+        "updated_at": "2026-12-22T18:48:48+00:00",
+        "updated_revision": 2571
       },
       {
         "actor": "T-47",
@@ -38757,9 +39109,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "待同版圖文生成、HTTP 串流、工具回填與斷線後取消重試。",
-        "updated_at": "2026-12-22T18:28:39+00:00",
-        "updated_revision": 2552
+        "summary": "待同版圖文生成、HTTP 串流、工具回填及斷線後取消重試。",
+        "updated_at": "2026-12-22T18:48:52+00:00",
+        "updated_revision": 2576
       },
       {
         "actor": "T-47",
@@ -38769,9 +39121,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "待同版 SM120 預載與獨立來源、冷暖載入和容量實測。",
-        "updated_at": "2026-12-22T18:28:43+00:00",
-        "updated_revision": 2557
+        "summary": "待同版 SM120 預載、獨立來源、冷暖載入與容量實測。",
+        "updated_at": "2026-12-22T18:48:56+00:00",
+        "updated_revision": 2581
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -39516,6 +39868,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T18:28:43+00:00",
+  "updated_at": "2026-12-22T18:48:56+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
