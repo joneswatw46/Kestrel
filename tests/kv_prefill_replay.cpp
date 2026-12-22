@@ -83,6 +83,36 @@ int main() {
         check(scores.back() == -448);
         check(prefix.select(scores, 2047) == uninterrupted.select(reference, 2047));
     }
+    // A failed Delta update after the last KV write must not publish the
+    // page, even when the newly staged score would win the entire ranking.
+    struct DeltaFailure {};
+    std::size_t staged = 0;
+    try {
+        (void)slot.prefill(key, 2048, 1, 1, 1,
+            [&](PrefillChunk c, std::uint64_t previous) -> std::uint64_t {
+                check(c.position == 2048 && c.count == 1 && previous == 2048);
+                check(staged == kLayers);
+                throw DeltaFailure{};
+            },
+            [&](std::size_t layer, std::size_t token, Placement p) {
+                const auto poison = fixture(layer, token + 256);
+                store_row(page(p.page), p.page, layer, token, capacity, poison);
+                if (layer == 0) scores[token] = poison.dsa[token % 128];
+                ++staged;
+                return true;
+            });
+        check(false);
+    } catch (const DeltaFailure&) {}
+    {
+        auto prefix = slot.read(key);
+        check(scores.back() > reference.back());
+        check(prefix.size() == 2048 && prefix.delta() == 2048 && prefix.table().size() == 128);
+        check(prefix.select(scores, 2047) == uninterrupted.select(reference, 2047));
+        try {
+            (void)prefix.row(0, 2048);
+            check(false);
+        } catch (const std::out_of_range&) {}
+    }
     check(fill(2048, prompt, false));
     auto view = slot.read(key);
     check(view.size() == prompt && view.delta() == prompt && view.table().size() == 129);
