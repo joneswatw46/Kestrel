@@ -515,6 +515,24 @@ def switch_test():
         mixed[reset] = rows[reset]
         expect_replay_error(mixed, 'new', 0, field, col)
         faults += 2
+    # Exchange the tail of A's reset with the head of B's reset.
+    # The last B route also swaps two (ID, weight) pairs intact.
+    # Restoring only the ranking leaves the weight sum unchanged.
+    mixed = rows.copy()
+    a_tail, b_head = new - 1, new + len(second)
+    mixed[[a_tail, b_head]] = rows[[b_head, a_tail]]
+    for field in ('ids', 'weights'):
+        pair = mixed['block'][field][-1, 7:9]
+        pair[:] = pair[::-1].copy()
+    for index, phase, pos in ((a_tail, 'reset', 389), (b_head, 'new-reset', 0)):
+        expect_replay_error(mixed, phase, pos, 'ids', 0)
+        mixed[index] = rows[index]
+        faults += 1
+    for field in ('ids', 'weights'):
+        expect_replay_error(mixed, 'new-reset', 22, field, 7)
+        mixed['block'][field][-1] = rows['block'][field][-1]
+        faults += 1
+    check_draft_switch(mixed, first, second)
     # Exchange the whole first and last rows of B, including all route
     # fields. A repeatable swap survives a comparison of B with its reset.
     # Restore each displaced row in order and require the next location.
