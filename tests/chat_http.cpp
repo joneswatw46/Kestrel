@@ -1,4 +1,7 @@
 #include "chat_http.hpp"
+#ifdef KESTREL_CHAT_TEKKEN
+#include "chat_encode.hpp"
+#endif
 
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -242,9 +245,62 @@ void resident(bool stream) {
         check(commands.str() == (cancel ? "next\ncancel\n" : "next\nnext\n"));
     }
 }
+#ifdef KESTREL_CHAT_TEKKEN
+// Replay resident protocol bytes on a socket pair with the pinned vocabulary.
+// No model or listening socket is needed. A cancelled request ends mid-codepoint.
+void tekken(const bench::ChatCodec& codec, bool stream) {
+    const std::vector<int> prompt{1, 36, 3745, 69242, 1322, 7435, 1719, 1449,
+                                  1557, 1418, 34037, 23665, 37, 3, 93159, 4};
+    const ChatEndpoint endpoint{"Nano", prompt.size() + 8, 8, 1024};
+    std::istringstream ids("1229\n1\ncancelled\n34\n1120\n35\n1229\n1165\n1189\n2\ncancelled\n");
+    std::ostringstream actions;
+    ResidentChatStep worker(ids, actions, 8);
+    auto run = [&](Pair& pair) {
+        auto wire = request(stream);
+        wire.replace(wire.find("搜尋"), std::string_view("搜尋").size(), "你好");
+        pair.send_request(wire);
+        serve_chat_http(pair.fd[0], endpoint, "id", 1, worker, codec.encode,
+            [&](const auto& encoded, auto limit, ChatDelivery& slot) {
+                check(encoded == prompt && limit == 8);
+                return worker.generate(limit, codec.decoder(slot));
+            });
+    };
+    auto body = [](Pair& pair) {
+        auto wire = pair.read_until();
+        const auto end = wire.find("\r\n\r\n");
+        check(wire.starts_with("HTTP/1.1 200 OK\r\n") && end != wire.npos);
+        return wire.substr(end + 4);
+    };
+    Pair broken, retry;
+    bool rejected = false;
+    try { run(broken); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    ChatResponse ref("id", "Nano", 1, stream);
+    auto expected = ref.start();
+    check(rejected && body(broken) == expected && worker.slot.ready());
+    check(actions.str() == "next\ncancel\n");
+    run(retry);
+    expected += ref.text("好");
+    expected += ref.finish();
+    check(body(retry) == expected && worker.slot.ready());
+    check(actions.str() == "next\ncancel\nnext\nnext\nnext\nnext\nnext\nnext\ncancel\n");
+    check(ids.peek() == std::char_traits<char>::eof());
+}
+#endif
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#ifdef KESTREL_CHAT_TEKKEN
+    check(argc <= 2);
+    if (argc == 2) {
+        const auto codec = bench::make_chat_codec(argv[1]);
+        tekken(codec, false);
+        tekken(codec, true);
+    }
+#else
+    (void)argv;
+    check(argc == 1);
+#endif
     replay(true);
     replay(false);
     resident(true);
