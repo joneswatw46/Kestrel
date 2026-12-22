@@ -113,7 +113,7 @@ def codec(http):
             raise ValueError('missing EOS')
         print('cancel', flush=True)
         ack = b'cancelled\n'
-    elif token and case != '42':
+    elif token and case not in ('42', 'final-double-response'):
         print('forwarded', file=sys.stderr)
         return
     elif token == b'42\n':
@@ -137,7 +137,7 @@ def codec(http):
         elif case == 'partial:response':
             os.write(1, b'response')
             print('partial response after reset', file=sys.stderr)
-        elif case == 'double-response':
+        elif case in ('double-response', 'final-double-response'):
             os.write(1, b'response\nresponse\ninvalid')
             print('two markers after reset', file=sys.stderr)
         elif case == 'response-content':
@@ -218,6 +218,8 @@ def worker():
             raise ValueError('action after final ID')
         print('worker drained', file=sys.stderr)
         return
+    if token == 'final-double-response':
+        token = '42'
     sys.stdout.buffer.write(token.encode() + b'\ndone\n')
 
 
@@ -345,11 +347,12 @@ def replay():
     result, data = launch(False, '2 0\n', 'response-content')
     if result.returncode or data or result.stdout != b'{"content":"response"}':
         raise AssertionError((result, data))
-    result, data = launch(False, '2 0\n', 'double-response')
-    if (result.returncode != 1 or result.stdout or data or b'two markers after reset' not in result.stderr or
-            not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
-        raise AssertionError((result, data))
-    print('PASS CLI duplicate response marker after cancellation rejected, JSON content preserved')
+    for count, case in [(2, 'double-response'), (1, 'final-double-response')]:
+        result, data = launch(False, f'{count} 0\n', case)
+        if (result.returncode != 1 or result.stdout or data or b'two markers after reset' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((case, result, data))
+    print('PASS CLI duplicate response marker after cancel or done rejected, JSON content preserved')
     for http in (False, True):
         result, data = launch(http, '2 0\n', 'bad-action-exit')
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
