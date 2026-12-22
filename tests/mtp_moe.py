@@ -214,9 +214,7 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
         if first is None:
             maximum = max(maximum, np.abs(logits[:, block] - ref).max())
         cpu[:, block] = ref
-    if first is not None:
-        raise AssertionError(('draft score mismatch', *first))
-    best = check_draft_top1(logits, cpu)
+    best = check_draft_top1(logits, cpu, first_error=first)
     actual = digest(logits)
     if expected_digest is not None:
         assert actual == expected_digest, (actual, expected_digest)
