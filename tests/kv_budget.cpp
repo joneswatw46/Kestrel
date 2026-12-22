@@ -1,6 +1,7 @@
 #include "kv_budget.hpp"
 #include "indexer_key.hpp"
 #include "kv_scratch.hpp"
+#include "kv_page_codec.hpp"
 #include "dsa_select.hpp"
 #include <cstdint>
 #include <iostream>
@@ -40,6 +41,52 @@ int main() {
     const std::uint64_t scratch = 8192ULL;
     DeviceBudget base{weights, adapter, nonkv, reserve};
 
+    {
+        bench::IndexReadback audit;
+        std::array<std::vector<std::uint8_t>, 2> pages;
+        for (auto& p : pages) p.resize(kPageBytes);
+        auto copy = [&](std::size_t n, std::span<std::uint8_t> out) {
+            std::copy(pages.at(n).begin(), pages.at(n).end(), out.begin());
+        };
+        auto rejects = [&](const std::string& expected) {
+            try { audit.finish(copy); check(false, "accepted invalid index page"); }
+            catch (const std::runtime_error& e) { check(e.what() == expected, "index first difference"); }
+        };
+        for (std::size_t token = 0; token < 17; ++token) {
+            for (std::size_t layer = 0; layer < kLayers; ++layer) {
+                KvRow row;
+                row.dsa[0] = -0.f;
+                row.dsa[1 + layer] = 448.f;
+                row.dsa.back() = float(token);
+                store_row(pages[token / 16], token / 16, layer, token, 17, row);
+                audit.append(layer, token, row.dsa);
+                if (token == 16 && layer == 6) rejects("incomplete resident index layers");
+            }
+        }
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            auto loc = locate(layer, 16, 17);
+            auto prefix = "resident index mismatch slot=" + std::to_string(layer) + " token=16";
+            auto& code = pages[1][loc.offsets[2] + 127];
+            auto& scale = pages[1][loc.offsets[5]];
+            code ^= 1;
+            rejects(prefix + " byte=127");
+            code ^= 1;
+            scale ^= 1;
+            rejects(prefix + " scale");
+            scale ^= 1;
+        }
+        check(!audit.verified_rows, "published incomplete index readback");
+        audit.finish(copy);
+        audit.finish(copy);
+        check(audit.verified_rows == 17, "index readback counted twice");
+        for (std::size_t l = 0; l < kLayers; ++l) {
+            KvRow row;
+            store_row(pages[0], 0, l, 0, 1, row);
+            audit.append(l, 0, row.dsa);
+        }
+        audit.finish(copy);
+        check(audit.verified_rows == 18, "index readback reset");
+    }
     const std::string key_prefix = "layers.12.attention.indexer.";
     std::map<std::string, Tensor> keys{
         {key_prefix + "wk.weight", {"a", "BF16", {128, 3072}, 0, 786432, {}}},
