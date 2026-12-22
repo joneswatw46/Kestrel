@@ -70,11 +70,15 @@ def center_and_mad(values):
 
 
 def sqrt_ratio(ratio):
-    """Preserve a rational geometric mean before converting it to binary64."""
+    """Retain extra precision in adjacent-pair roots through the MAD calculation."""
     n, d = math.isqrt(ratio.numerator), math.isqrt(ratio.denominator)
     if n * n == ratio.numerator and d * d == ratio.denominator:
-        return n / d
-    return math.sqrt(ratio)
+        return Fraction(n, d)
+    # A binary32 event ratio can be as small as 2**-277. Even there,
+    # 512 fractional bits leave over 230 significant bits for subtracting
+    # nearby roots. Avoid rounding the radicand to double before sqrt.
+    unit = 1 << 512
+    return Fraction(math.isqrt(ratio.numerator * unit * unit // ratio.denominator), unit)
 
 
 def report_bytes(capture):
@@ -161,11 +165,11 @@ def report(stdout):
             'paired_speedup_median_absolute_deviation': mad,
             'paired_speedup_by_first_reduction': by_order,
             'adjacent_ab_ba_geometric_speedup': {
-                'by_block': balanced, 'median': balanced_center,
+                'by_block': list(map(float, balanced)), 'median': balanced_center,
                 'median_absolute_deviation': balanced_mad,
             },
             'adjacent_ab_ba_first_ms_over_second_ms': {
-                'by_block': order_ratios, 'median': order_center,
+                'by_block': list(map(float, order_ratios)), 'median': order_center,
                 'median_absolute_deviation': order_mad,
             },
         }
@@ -503,6 +507,30 @@ def self_test():
         expected = {'by_block': [3 / 7] * 5, 'median': 3 / 7, 'median_absolute_deviation': 0.}
         if exact[path][field] != expected:
             raise AssertionError((path, field, exact[path][field]))
+    # sqrt(1/7) rounds one ulp low if 1/7 is rounded first. Verify
+    # the expected double independently against its two exact midpoints.
+    root = 0.37796447300922725
+    below = (Fraction(root) + Fraction(math.nextafter(root, 0))) / 2
+    above = (Fraction(root) + Fraction(math.nextafter(root, 1))) / 2
+    if not below**2 < Fraction(1, 7) < above**2 or float(sqrt_ratio(Fraction(1, 7))) != root:
+        raise AssertionError('double rounding in adjacent-pair geometric mean')
+    # The two nearest blocks to 3/7 are 1/2. Rounding before subtracting
+    # would move the MAD from 1/14 to 0.07142857142857145.
+    uneven_roots = tied.copy()
+    for i in range(2, len(uneven_roots)):
+        full_path = i < 22
+        short = 'reduction=shared_tree' in uneven_roots[i] if full_path else i % 2 == 0
+        block = ((i - 2) % 20) // 4
+        ms = ([1, 1, 1, 1, 3] if short else [3, 2, 3, 2, 7])[block]
+        size = 652 if full_path else 520
+        uneven_roots[i] = uneven_roots[i].split('event_ms=')[0] + (
+            f'event_ms={ms} mean_us_per_row={ms * 1000 / 1024:.9g} '
+            f'payload_B_per_s={size * 1024000 / ms:.9g}')
+    uneven_stats = report('\n'.join(uneven_roots + [PASS]))
+    for path, field in (('full', diagnostic), ('dense', order_key)):
+        if uneven_stats[path][field] != {'by_block': [1 / 3, .5, 1 / 3, .5, 3 / 7], 'median': 3 / 7,
+                                         'median_absolute_deviation': 1 / 14}:
+            raise AssertionError((path, field, uneven_stats[path][field]))
     # Only the warp-first penalty drifts: 1, 2, 4, 8, 16. Unequal
     # penalties must leave a residual in the adjacent AB/BA ratios.
     for stats in report('\n'.join(drifting + [PASS])).values():
