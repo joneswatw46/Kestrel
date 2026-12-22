@@ -171,12 +171,13 @@ def check_live_retry_scores(src, scores, depth, writes):
     check_retry_scores(src, [row.tobytes() for row in scores], writes)
 
 
-def check_draft_switch(actual, first, second):
-    """Compare A/A/B/B to independent captures, including expert order and bits."""
-    if len(first) != 390 or len(second) != 23:
-        raise AssertionError(('draft references', len(first), len(second)))
-    if len(actual) != 2 * (len(first) + len(second)):
-        raise AssertionError(('draft replay length', len(actual), len(first), len(second)))
+def check_draft_switch(actual, first, second=None):
+    """Compare A/A or A/A/B/B to independent captures, including expert order and bits."""
+    other = 0 if second is None else len(second)
+    if len(first) != 390 or (second is not None and other != 23):
+        raise AssertionError(('draft references', len(first), other))
+    if len(actual) != 2 * (len(first) + other):
+        raise AssertionError(('draft replay length', len(actual), len(first), other))
     def compare_rows(rows, reference, *label):
         for i, expected in enumerate(reference):
             row = rows[i]
@@ -197,7 +198,10 @@ def check_draft_switch(actual, first, second):
 
     # Validate A before relying on it to check B's common prefix. A
     # later difference in B must not mask repeated nonfinite words in A.
-    for name, offset, reference in (('initial', 0, first), ('new', 14, second)):
+    references = [('initial', 0, first)]
+    if second is not None:
+        references.append(('new', 14, second))
+    for name, offset, reference in references:
         if offset:
             compare_rows(reference[:offset], first[:offset], 'unexpected pre-image draft difference')
         # Every floating-point stage must be finite, even if both reset
@@ -245,14 +249,15 @@ def check_draft_switch(actual, first, second):
             raise AssertionError(('nonfinite draft route', name, *earliest))
     # A signed-zero change is observable in a bitwise replay but does not
     # establish a different route.
-    if all(np.array_equal(first['block'][field][14], second['block'][field][14])
-           for field in ('logits', 'ids', 'weights', 'routed')):
+    if second is not None and all(
+            np.array_equal(first['block'][field][14], second['block'][field][14])
+            for field in ('logits', 'ids', 'weights', 'routed')):
         raise AssertionError('indistinguishable draft routes')
     start = 0
-    for phase, reference in (('initial', first), ('reset', first),
-                             ('new', second), ('new-reset', second)):
-        compare_rows(actual[start:start+len(reference)], reference, 'draft replay', phase)
-        start += len(reference)
+    for name, _, reference in references:
+        for phase in (name, 'reset' if name == 'initial' else 'new-reset'):
+            compare_rows(actual[start:start+len(reference)], reference, 'draft replay', phase)
+            start += len(reference)
 
 
 def score_test():
@@ -644,6 +649,7 @@ def switch_test():
     second['output'][22, 1] = -1.
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
+    check_draft_switch(rows[:780], first)
 
     def expect_replay_error(mixed, phase, row, field, col):
         try:
@@ -834,6 +840,16 @@ def switch_test():
         check_draft_switch(np.concatenate([a, a, b, b]), a, b)
         weights[1] = -1e-5
         weights[2] += 1e-5
+        if phase == 'initial':
+            # A/A has no second image. Even identical reset rows and
+            # an in-tolerance CPU comparison cannot excuse a negative weight.
+            try:
+                check_draft_switch(np.concatenate([a, a]), a)
+            except AssertionError as error:
+                assert error.args[0] == ('negative draft weight', 'initial', 389, 'weights', 1)
+            else:
+                raise AssertionError('accepted negative weight on EOS-only replay')
+            faults += 1
         for tail in (weights[-1], np.nan):
             weights[-1] = tail
             try:

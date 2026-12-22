@@ -182,9 +182,8 @@ def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_dige
     fresh = run(payload, count)
     if following is None:
         reset = run(payload * 2, 2 * count)
-        for replay in np.split(reset, 2):
-            np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
-        del reset, replay
+        check_draft_switch(reset, fresh)
+        del reset
     else:
         reset = run(payload * 2 + other * 2, 2 * (count + len(baseline)))
         check_draft_switch(reset, fresh, baseline)
