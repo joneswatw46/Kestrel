@@ -66,6 +66,39 @@ void check_cross_slot_completion() {
     check(left.read(a).delta() == 13 && right.read(next).delta() == 25);
 }
 
+void check_nested_drain() {
+    constexpr KvIdentity model{7, 4, 1, 1};
+    KvSlot left(17), right(17);
+    const auto a = left.reset(model), b = right.reset(model);
+    const auto write = [](auto, auto, auto) { return true; };
+    check(left.append(a, 0, 17, 61, write) && right.append(b, 0, 1, 62, write));
+    unsigned outer = 0, inner = 0;
+    KvSlot::Key next{};
+    right.submit_read(b, [](const auto& r) { check(r.delta() == 62); }, [&] {
+        ++inner;
+        // A nested scheduler may inspect the first stream, but cannot
+        // complete it recursively or allow either slot to be reset here.
+        reject<std::logic_error>([&] { (void)left.drain_read(a, 0); });
+        reject<std::logic_error>([&] { left.reset(model); });
+        reject<std::logic_error>([&] { right.reset(model); });
+        return true;
+    }, 0);
+    left.submit_read(a, [](const auto& r) { check(r.table().size() == 2); }, [&] {
+        if (++outer == 1) {
+            check(right.drain_read(b, 0) && inner == 1);
+            next = right.reset(model);
+            check(right.append(next, 0, 1, 63, write));
+            return false;
+        }
+        return true;
+    }, 0);
+    check(!left.drain_read(a, 0) && outer == 1);
+    check(left.read(a).delta() == 61 && right.read(next).delta() == 63);
+    reject<std::logic_error>([&] { left.reset(model); });
+    check(left.drain_read(a, 0) && outer == 2 && inner == 1);
+    check(left.read(a).table().size() == 2 && right.read(next).table().size() == 1);
+}
+
 void check_interrupted_layer() {
     struct Pool { std::size_t capacity() const { return 1; } };
     struct LaunchError {};
@@ -286,6 +319,7 @@ void check_prefill() {
 int main() {
     check_slot_replacement();
     check_cross_slot_completion();
+    check_nested_drain();
     check_interrupted_layer();
     check_pool_replacement();
     check_pool_alias();
