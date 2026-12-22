@@ -2034,7 +2034,113 @@ void partial_to_complete_retry(bool stream) {
     check(out == expected);
 }
 
+void cross_index_short_sinks(bool stream) {
+    int drainA = 0;
+    int drainB = 0;
+    bool cancelA = false;
+    bool cancelB = false;
+    std::string outA;
+    std::string outB;
+
+    kestrel::ChatDelivery a([&](bool cancel) {
+        ++drainA;
+        cancelA = cancel;
+        return true;
+    });
+    kestrel::ChatDelivery b([&](bool cancel) {
+        ++drainB;
+        cancelB = cancel;
+        return true;
+    });
+
+    bool failA = false;
+    int acceptedA = 0;
+    auto sinkA = [&](std::string_view bytes) -> std::size_t {
+        if (!failA) {
+            outA.push_back(bytes.front());
+            return 1;
+        }
+        if (acceptedA < 3) {
+            outA.push_back(bytes.front());
+            ++acceptedA;
+            return 1;
+        }
+        return 0;
+    };
+    auto sinkB = [&](std::string_view bytes) -> std::size_t {
+        outB.push_back(bytes.front());
+        return 1;
+    };
+
+    std::string_view payloadA0 = R"({"slot":"a","arg":0})";
+    std::string_view payloadA1 = R"({"slot":"a","arg":1})";
+    std::string_view payloadB0 = R"({"slot":"b","arg":0})";
+    std::string_view payloadB1 = R"({"slot":"b","arg":1})";
+
+    a.start(sinkA, "slot-a", "model", 1, stream);
+    b.start(sinkB, "slot-b", "model", 2, stream);
+
+    a.tool("call-a0", "tool-a0");
+    a.tool("call-a1", "tool-a1");
+    b.tool("call-b0", "tool-b0");
+    b.tool("call-b1", "tool-b1");
+
+    a.arguments(0, payloadA0);
+    b.arguments(1, payloadB1);
+
+    failA = true;
+    if (stream) {
+        fails([&] { a.arguments(1, payloadA1); });
+    } else {
+        a.arguments(1, payloadA1);
+        check(a.active());
+    }
+
+    b.arguments(0, payloadB0);
+    b.finish();
+
+    if (!stream) {
+        fails([&] { a.finish(); });
+    }
+
+    check(drainA == 1);
+    check(drainB == 1);
+    check(cancelA);
+    check(!cancelB);
+    check(a.ready());
+    check(!a.active());
+    check(b.ready());
+    check(!b.active());
+
+    kestrel::ChatResponse refA("slot-a", "model", 1, stream);
+    std::string expectedA;
+    expectedA += refA.start();
+    expectedA += refA.tool("call-a0", "tool-a0");
+    expectedA += refA.tool("call-a1", "tool-a1");
+    expectedA += refA.arguments(0, payloadA0);
+    std::string argA1 = refA.arguments(1, payloadA1);
+    if (stream) {
+        expectedA.append(argA1.data(), 3);
+    } else {
+        std::string finishA = refA.finish();
+        expectedA.append(finishA.data(), 3);
+    }
+    check(outA == expectedA);
+
+    kestrel::ChatResponse refB("slot-b", "model", 2, stream);
+    std::string expectedB;
+    expectedB += refB.start();
+    expectedB += refB.tool("call-b0", "tool-b0");
+    expectedB += refB.tool("call-b1", "tool-b1");
+    expectedB += refB.arguments(1, payloadB1);
+    expectedB += refB.arguments(0, payloadB0);
+    expectedB += refB.finish();
+    check(outB == expectedB);
+}
+
 int main() {
+    cross_index_short_sinks(false);
+    cross_index_short_sinks(true);
     partial_to_complete_retry(false);
     partial_to_complete_retry(true);
     final_sink_and_drain_throw(false);
