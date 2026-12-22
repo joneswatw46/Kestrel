@@ -195,6 +195,22 @@ def score_test():
             for lo, hi in blocks:
                 first = first_score_error(first, actual[:, lo:hi], ref[:, lo:hi], 4092 + lo)
             assert first == expected, (blocks, first)
+    # Keep only three columns per block. Removing the earliest nonfinite
+    # value must reveal the next one, even for matching infinities.
+    actual.fill(0)
+    ref.fill(0)
+    actual[389, 0] = ref[389, 0] = np.inf
+    ref[14, 5] = -np.inf
+    actual[14, 6] = np.nan
+    for row, col, token in ((14, 5, 4098), (14, 6, 8192), (389, 0, 0)):
+        for order in permutations(range(3)):
+            first = None
+            for block in order:
+                span = slice(3 * block, 3 * block + 3)
+                first = first_score_error(first, actual[:, span], ref[:, span], 4096 * block)
+            assert first[:2] == (row, token), (order, first)
+            np.testing.assert_equal((first[3], first[5]), (actual[row, col], ref[row, col]))
+        actual[row, col] = ref[row, col] = 0
     # Adjacent vocabulary blocks tie after conversion to the native dtype.
     # The lower ID wins, even when the next token differs by just one ULP.
     scores = np.zeros((3, 8192), dtype='<f4')
