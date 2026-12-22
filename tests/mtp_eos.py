@@ -263,9 +263,29 @@ def switch_test():
     second = first[:23].copy()
     # Same experts, different ordering at the first image-dependent row.
     second['block']['ids'][14, :2] = second['block']['ids'][14, 1::-1].copy()
+    # The short history also diverges at its last position, even though
+    # both images select token zero there.
+    second['block']['ids'][22, -2:] = first['block']['ids'][22, -2:][::-1]
+    second['output'][22, 1] = -1.
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
     faults = 0
+    # Copy just the old image's last corresponding row, or only its
+    # output. If both B runs are stale they still match each other.
+    for tails, phase in (([802], 'new'), ([825], 'new-reset'), ([802, 825], 'new')):
+        for field, column in (('ids', 8), ('output', 1)):
+            mixed = rows.copy()
+            if field == 'ids':
+                mixed[tails] = first[22]
+            else:
+                mixed['output'][tails] = first['output'][22]
+            try:
+                check_draft_switch(mixed, first, second)
+            except AssertionError as error:
+                assert error.args[0][:5] == ('draft replay', phase, 22, field, column)
+            else:
+                raise AssertionError(('accepted stale final image row', tails, field))
+            faults += 1
     for stale in (first[:23], first[1:24]):
         try:
             check_draft_switch(rows, first, stale)
