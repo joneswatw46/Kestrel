@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from resident_eviction import check_capture, check_prompt, check_reset
-from eviction_counter_fixture import shifted_key_counts
+from eviction_counter_fixture import replay_prompt, shifted_key_counts
 
 
 class Eviction(unittest.TestCase):
@@ -46,6 +46,22 @@ class Eviction(unittest.TestCase):
                                check_capture, 2049, 0, b'0 1\n', log.replace(b'16392', b'16391'))
         for extra in (b'\n', b'\x00', self.capture()):
             self.assertRaises(ValueError, check_capture, 2049, 0, b'0 1\n', self.capture() + extra)
+
+    def test_frozen_replay_prompts(self):
+        # Pin the actual LF-terminated bytes shared by greedy and step.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'prompt'
+            for count, digest in (
+                (2048, 'ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4'),
+                (8190, '85155f569fe981be81ae5ea9ec4dd75923b87cc966468371e588985b16fe3959'),
+                (32766, 'aadf1ba2034993efe602649283d9727d7ffff7aaffc9f5e1708d214942e1734c'),
+                (131070, 'e0de787154f50e697e1321b9e2ea6b04eea020c6eeef045c4a7b82708b0ce425'),
+                (262142, '108c4362b4daf47d5641695ce291097e5029417d6068a17b9f92597b0f9b9a3c'),
+            ):
+                path.write_bytes(replay_prompt(count))
+                check_prompt(count + 1, path, digest)
+        for count in (True, 2048.0, 2047, 2049, 262143):
+            self.assertRaises(ValueError, replay_prompt, count)
 
     def test_prompt_receipt(self):
         digest = 'ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4'
