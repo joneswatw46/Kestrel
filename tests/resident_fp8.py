@@ -192,6 +192,18 @@ def step_prediction(row, prompt, ids):
     return None
 
 
+def check_reset_row(before, after, label):
+    if before == after:
+        return
+    if len(before) != len(after):
+        raise ValueError(f'{label} incomplete row')
+    # Compare FP32 bits, including signed zero, only on the failure path.
+    for word, ((a,), (b,)) in enumerate(zip(struct.iter_unpack('<I', before),
+                                            struct.iter_unpack('<I', after))):
+        if a != b:
+            raise ValueError(f'{label} word={word} before=0x{a:08x} after=0x{b:08x}')
+
+
 def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
             pre_kv=PRE_KV, emit=print):
     """Rows are prompt before cancel, then prompt and feedback after reset."""
@@ -203,8 +215,8 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         for i in range(prompt):
             pos = i * stride
             reset = pos + prompt * stride
-            if raw[pos:pos + stride] != raw[reset:reset + stride]:
-                raise ValueError(f'{mode} reset mismatch at position {i}')
+            check_reset_row(raw[pos:pos + stride], raw[reset:reset + stride],
+                            f'{mode} reset mismatch at position {i}')
 
     mismatch = None
     hidden_changed = False
@@ -259,6 +271,10 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
         for i in range(rows):
             left, right = a.read(stride), b.read(stride)
             compare_index_row(left, right, i, words)
+            if prompt <= i < 2 * prompt:
+                a.seek(-stride * (prompt + 1), os.SEEK_CUR)
+                check_reset_row(a.read(stride), left, f'index trace reset mismatch row {i}')
+                a.seek(stride * prompt, os.SEEK_CUR)
             expected = step_prediction(i, prompt, ids)
             if expected is not None:
                 # Both traces are bit-identical. The producer's max_element
@@ -267,11 +283,6 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 top, _ = max(enumerate(logits), key=lambda item: item[1][0])
                 if top != expected:
                     raise ValueError(f'index prediction mismatch row={i} top1={top} expected={expected}')
-            if prompt <= i < 2 * prompt:
-                a.seek(-stride * (prompt + 1), os.SEEK_CUR)
-                if a.read(stride) != left:
-                    raise ValueError(f'index trace reset mismatch row {i}')
-                a.seek(stride * prompt, os.SEEK_CUR)
         if a.read(1) or b.read(1):
             raise ValueError('extra index trace bytes')
 
@@ -840,6 +851,18 @@ def self_test():
 
         record = (row(1, 2, 3) + row(4, 5, 6)) * 2 + row(7, 8, 9)
         paired(record, record)
+        # Both captures can carry the same stale reset, even if their
+        # predictions agree. A changed prediction must not hide word 1.
+        for left in (5, 7):
+            changed = (record[:16] + row(0., 5, 6) + record[32:48] +
+                       row(-0., left, 6) + record[64:])
+            try:
+                paired(changed, changed)
+            except ValueError as exc:
+                assert str(exc) == ('index trace reset mismatch row 3 word=1 '
+                                    'before=0x00000000 after=0x80000000')
+            else:
+                raise AssertionError('missed shared reset corruption')
         # Matching traces and an exact reset still cannot certify an
         # unchanged stdout if both captures lost the same prediction.
         for pos, changed in ((1, (row(1, 2, 3) + row(4, 6, 5)) * 2 + record[-16:]),
