@@ -97,8 +97,10 @@ struct Weights {
         auto& w = storage.emplace_back(std::make_unique<Buffer>(t.size));
         if (upload) upload->copy(t, w->ptr);
         else {
-            auto host = source.read(name);
-            check(cudaMemcpy(w->ptr, host.data(), host.size(), cudaMemcpyHostToDevice));
+            source.read_chunks(name, std::size_t{4} << 20,
+                [&](std::uint64_t offset, std::span<const std::uint8_t> piece) {
+                    check(cudaMemcpy(w->ptr + offset, piece.data(), piece.size(), cudaMemcpyHostToDevice));
+                });
         }
         return reinterpret_cast<Weight>(w->ptr);
     }
