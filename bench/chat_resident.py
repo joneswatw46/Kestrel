@@ -191,14 +191,22 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         tool_bindings = ToolBindings()
     index_by_id, id_by_index = tool_bindings.index_by_id, tool_bindings.id_by_index
     reason = choices[0].get('finish_reason')
-    # ChatResponse::text is legal before the first tool, never after it.
-    # A buffered message can contain both the prefix and completed calls.
-    delta = choices[0].get('delta')
-    if id_by_index and isinstance(delta, dict) and delta.get('content'):
-        raise ValueError('unexpected text after tool calls')
     for field in ('delta', 'message'):
         part = choices[0].get(field)
-        if not isinstance(part, dict) or 'tool_calls' not in part:
+        if not isinstance(part, dict):
+            continue
+        # The assistant prefix can arrive before the first tool delta.
+        # Validate it even if no ID has been assigned yet.
+        if part.get('role', 'assistant') != 'assistant':
+            raise ValueError('unexpected response role')
+        content = part.get('content')
+        if content is not None:
+            if not isinstance(content, str):
+                raise ValueError('expected assistant text')
+            content.encode('utf-8')
+            if field == 'delta' and id_by_index and content:
+                raise ValueError('unexpected text after tool calls')
+        if 'tool_calls' not in part:
             continue
         if streaming != (field == 'delta'):
             raise ValueError('wrong tool call framing')
@@ -209,6 +217,8 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         # complete array must be replayable, including its last call.
         whole = field == 'message' and reason == 'tool_calls' and any(
             isinstance(call, dict) and ('function' in call or 'type' in call) for call in calls)
+        if whole and part.keys() - {'role', 'content', 'tool_calls'}:
+            raise ValueError('unsupported assistant tool field')
         for position, call in enumerate(calls):
             if not isinstance(call, dict):
                 raise ValueError('invalid tool call')
