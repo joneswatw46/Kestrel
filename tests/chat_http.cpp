@@ -824,8 +824,8 @@ void pinned_tools(const bench::ChatCodec& codec) {
             generated.back() = 35;
             generated.insert(generated.end(), calls.begin(), calls.end());
             check(generated.size() == 207);
-            auto replay_original = [&](std::size_t limit, bool confirmed, bool retry_stream,
-                                       std::string malformed = {}) {
+            auto replay_original = [&](std::size_t limit, bool confirmed, bool follow_stream,
+                                       std::string malformed = {}, bool switch_retry = false) {
                 const bool limited = limit < generated.size();
                 const bool done = limit <= generated.size();
                 const auto consumed = std::min(limit, generated.size());
@@ -873,8 +873,9 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 // with both objects closed. Retry the original prompt through
                 // EOS in the same slot before admitting any tool results.
                 const std::string header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ";
-                const auto type = retry_stream ? "text/event-stream" : "application/json";
+                auto media = [](bool sse) { return sse ? "text/event-stream" : "application/json"; };
                 if (limited) {
+                    const bool retry_stream = stream != switch_retry;
                     Pair repeat;
                     repeat.send_request(frame(payload(original, retry_stream)));
                     const ChatEndpoint full_turn{"Nano", 2048, generated.size(), 4096};
@@ -882,8 +883,8 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     std::string full_line = std::to_string(generated.size());
                     for (int id : initial) full_line += " " + std::to_string(id);
                     commands += full_line + "\n" + action_lines(generated.size(), generated.size());
-                    const auto full = expected_calls(false, true, 0, retry_stream != stream);
-                    check(repeat.read_until() == header + type + "\r\n\r\n" + full);
+                    const auto full = expected_calls(false, true, 0, switch_retry);
+                    check(repeat.read_until() == header + media(retry_stream) + "\r\n\r\n" + full);
                     check(engine.slot.ready() && sent.str() == commands &&
                           replies.tellg() == std::streamoff(turn.size() + retry_turn.size()));
                 }
@@ -913,18 +914,23 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 auto incomplete = follow_body;
                 incomplete.erase(last, end + 2 - last);
                 reject(incomplete, room);
+                // Two spellings of the same field may not redirect a
+                // result to the wrong tool, even if one ID is correct.
+                auto ambiguous = follow_body;
+                ambiguous.insert(last + 1, R"("tool_call_\u0069d":"000000002",)");
+                reject(ambiguous, room);
                 for (char wrong : {'2', '3'}) {
                     auto mismatched = follow_body;
                     mismatched.at(mismatched.find("000000001", last) + 8) = wrong;
                     reject(mismatched, room);
                 }
                 Pair retry;
-                submit(retry, room, payload(follow_messages, retry_stream));
-                ChatResponse follow("id", "Nano", 1, retry_stream);
+                submit(retry, room, payload(follow_messages, follow_stream));
+                ChatResponse follow("id", "Nano", 1, follow_stream);
                 auto bytes = follow.start();
                 bytes += follow.text("first");
                 bytes += follow.finish();
-                check(retry.read_until() == header + type + "\r\n\r\n" + bytes);
+                check(retry.read_until() == header + media(follow_stream) + "\r\n\r\n" + bytes);
                 check(engine.slot.ready() && !engine.slot.active());
                 std::string next_line = std::to_string(room);
                 for (int id : follow_ids) next_line += " " + std::to_string(id);
@@ -937,8 +943,11 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 // authorize the already queued retry or tool follow-up.
                 replay_original(limit, false, stream, limit <= generated.size()
                         ? std::string("done\0ok", 7) : std::string("cancel\0ed", 9));
-                replay_original(limit, true, stream);
-                replay_original(limit, true, !stream);
+                for (bool follow_stream : {false, true}) {
+                    replay_original(limit, true, follow_stream);
+                    if (limit < generated.size())
+                        replay_original(limit, true, follow_stream, {}, true);
+                }
             }
         }
         serve(follow, history);
