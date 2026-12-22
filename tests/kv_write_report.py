@@ -60,7 +60,7 @@ def center_and_mad(values):
 
 def report(stdout):
     lines = stdout.splitlines()
-    if len(lines) != 2 + 4 * PAIRS + 1 or lines[-1] != PASS:
+    if len(lines) < len(REDUCTIONS) + 1 or lines[-1] != PASS:
         raise ValueError('expected one complete benchmark with final PASS')
     compiled = {}
     for reduction, line in zip(REDUCTIONS, lines):
@@ -76,7 +76,9 @@ def report(stdout):
             if len(value) > 20 or (len(value) > 1 and value[0] == '0') or int(value) >= 2**64:
                 raise ValueError(f'invalid {reduction} {path} resource bytes: {value!r}')
             compiled[reduction][path] = int(value)
-    samples = iter(lines[2:-1])
+    # A missing launch displaces its successor (possibly the PASS line).
+    # Check records in emission order before rejecting surplus samples.
+    samples = iter(lines[2:])
     summary = {}
     for path, size in PAYLOAD.items():
         times = {name: [] for name in REDUCTIONS}
@@ -133,6 +135,9 @@ def report(stdout):
                 'median_us_per_row': median(v[1] for v in values),
                 'median_payload_B_per_s': median(v[2] for v in values),
             }
+    end = next(samples)
+    if end != PASS or next(samples, None) is not None:
+        raise ValueError(f'expected final PASS after dense launches, got {end!r}')
     return summary
 
 
@@ -352,6 +357,18 @@ def self_test():
                 sample_data['aggregate_payload_B_per_s'] != 6676480000 / (remaining + elapsed)):
             raise AssertionError(sample_data)
     diagnosed = 0
+    # Dropping one complete record must name its expected launch, even
+    # at the dense tail where the next record is the final marker.
+    for i in range(2, len(lines) - 1):
+        expected = lines[i].split('event_ms=')[0]
+        try:
+            report('\n'.join(lines[:i] + lines[i+1:]))
+        except ValueError as error:
+            if str(error) != f'expected {expected!r}, got {lines[i+1]!r}':
+                raise AssertionError(error) from error
+            diagnosed += 1
+        else:
+            raise AssertionError(('accepted missing event', i))
     # Exchange adjacent complete launches across every boundary, including
     # the full/dense transition. Diagnose the first displaced record.
     for i in range(2, len(lines) - 2):
