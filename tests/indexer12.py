@@ -1644,10 +1644,12 @@ def test_stale_cutoff_scales(root):
     keys = np.zeros((2050, 128), dtype='<f4')
     keys[:, 0] = 448
     keys[2047:2049, 0] = 0
-    keys[2047:2049, -1] = [448, np.nextafter(np.float32(448), np.float32(449))]
+    keys[2047:2049, -1] = [np.nextafter(np.float32(448), np.float32(449)), 448]
     ranks, scores_file, scales_file = (root/name for name in ('ids', 'dots', 'steps'))
-    np.array([*range(2047), 2049], dtype='<u4').tofile(ranks)
-    (keys[:, 0].astype(np.float64) / math.sqrt(512)).astype('<f4').tofile(scores_file)
+    old_order = np.array([*range(2047), 2049], dtype='<u4')
+    old_scores = (keys[:, 0].astype(np.float64) / math.sqrt(512)).astype('<f4')
+    old_order.tofile(ranks)
+    old_scores.tofile(scores_file)
     scales = np.empty((2, len(keys)), dtype='<f4')
     heads = np.empty_like(scales)
     for attempt in range(2):
@@ -1659,7 +1661,7 @@ def test_stale_cutoff_scales(root):
         for i, fmt in enumerate(('pow2', 'page')):
             high = 2 if not i else np.nextafter(np.float32(1), np.float32(2))
             expected = np.ones(len(keys), dtype='<f4')
-            expected[2048 - attempt] = high
+            expected[2047 + attempt] = high
             np.testing.assert_array_equal(scales[i], expected)
             args = ((fmt, ranks), scores_file, scales_file, values, order, scales, heads)
             with redirect_stdout(io.StringIO()) as log:
@@ -1671,6 +1673,35 @@ def test_stale_cutoff_scales(root):
                 expected.tofile(scales_file)
                 check_device_files(*args)
     print('PASS synthetic stale_cutoff_scales rows=2050 rejected=2 valid=4')
+
+    # Changing only Q promotes both losers. Old scores and order still
+    # agree with each other and the current K scales are valid. Require
+    # the new score reference before publishing any receipt.
+    q = np.eye(4, 128)
+    q[1, 1], q[1, -1] = 0, 2
+    prior_scales = scales.copy()
+    values, order = rank_prefix(q, np.ones(4), keys, lambda block: block,
+                                key_scales=scales, head_scores=heads)
+    np.testing.assert_array_equal(scales, prior_scales)
+    for i, fmt in enumerate(('pow2', 'page')):
+        positions = (2047, 2048) if not i else (2048, 2047)
+        np.testing.assert_array_equal(order[i], [*positions, *range(2046)])
+        old_order.tofile(ranks)
+        old_scores.tofile(scores_file)
+        scales[i].tofile(scales_file)
+        args = ((fmt, ranks), scores_file, scales_file, values, order, scales, heads)
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'device score mismatch position=2047 '):
+                check_device_files(*args)
+            require('supplied_' not in log.getvalue(), 'published stale query receipt')
+            np.array([*positions, *range(2046)], dtype='<u4').tofile(ranks)
+            expected = keys[:, 0].astype(np.float64)
+            expected[2047:2049] = 896
+            if fmt == 'page':
+                expected[2048] = np.float32(896) * np.nextafter(np.float32(1), np.float32(2))
+            (expected / math.sqrt(512)).astype('<f4').tofile(scores_file)
+            check_device_files(*args)
+    print('PASS synthetic promoted_cutoff stale_pairs=2 fresh_pairs=2')
 
 
 def test_last_tile_failure():
