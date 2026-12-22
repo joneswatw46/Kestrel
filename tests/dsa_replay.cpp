@@ -9,6 +9,7 @@
 #include "dsa_select.hpp"
 #include "dsa_rows.hpp"
 #include "kv_page_codec.hpp"
+#include "kv_slot.hpp"
 
 namespace {
 kestrel::KvRow marker(std::size_t token) {
@@ -58,15 +59,56 @@ int main() {
         }
         if (!map_ok) fail("placement page/K offset mapping");
 
-        // Back only the first, middle and final markers with real FP8 pages.
-        // Write by logical position and read by ranked physical placement.
+        // Run every logical write, backing just the marker pages. Poison
+        // the last marker and abort before its page and Delta can commit.
         unordered_map<size_t, vector<uint8_t>> sparse;
-        for (size_t token : {size_t{0}, len / 2, len - 1}) {
-            const size_t logical = token / kestrel::kPageTokens;
-            auto& page = sparse[table[logical]];
-            page.resize(kestrel::kPageBytes);
-            kestrel::store_row(page, logical, 7, token, len, marker(token));
+        kestrel::KvSlot slot(len);
+        const auto key = slot.reset({1, 0, 1, 1});
+        size_t writes = 0;
+        auto fill = [&](size_t first, size_t output, bool interrupt) {
+            return slot.prefill(key, first, len - first, output, kestrel::kPageTokens,
+                [](kestrel::PrefillChunk chunk, uint64_t delta) { return delta + chunk.count; },
+                [&](size_t layer, size_t token, kestrel::Placement p) {
+                    ++writes;
+                    if (layer != 7 || (token != 0 && token != mid && token != len - 1))
+                        return true;
+                    auto& page = sparse[table.at(p.page)];
+                    page.resize(kestrel::kPageBytes);
+                    const bool abort = interrupt && token == len - 1;
+                    kestrel::store_row(page, p.page, layer, token, len, marker(abort ? 0 : token));
+                    return !abort;
+                });
+        };
+        if (fill(0, 0, true)) fail("interrupted final page committed");
+        const size_t resume = len - kestrel::kPageTokens;
+        auto prefix_ranking = [&] {
+            auto view = slot.read(key);
+            if (view.size() != resume || view.delta() != resume || view.table().size() != pages - 1)
+                fail("uncommitted page or Delta exposed");
+            for (size_t i = 0; i < view.table().size(); ++i)
+                if (view.table()[i] != i) fail("committed slot mapping changed");
+            return view.select(scores, resume - 1);
+        };
+        const auto ranking = prefix_ranking();
+        if (ranking != kestrel::select_dsa_positions(scores, resume - 1))
+            fail("interrupted history changed");
+        {
+            const auto snapshot = sparse;
+            const auto before = writes;
+            try {
+                (void)fill(resume, 1, false); // final page fits, reserved output does not
+                fail("over-budget prefill accepted");
+            } catch (const out_of_range&) {
+                if (writes != before || sparse != snapshot || prefix_ranking() != ranking)
+                    fail("rejected prefill changed KV or ranking");
+            }
         }
+        if (!fill(resume, 0, false) || writes != (len + kestrel::kPageTokens) * kestrel::kLayers)
+            fail("final page not fully replayed");
+        auto view = slot.read(key);
+        if (view.size() != len || view.delta() != len || view.table().size() != pages ||
+            view.select(scores, len - 1) != want)
+            fail("resumed history changed");
         for (size_t rank = 0; order_ok && map_ok && rank < 3; ++rank) {
             const auto token = selected[rank];
             const auto logical = kestrel::locate(7, token, len);
