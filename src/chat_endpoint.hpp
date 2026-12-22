@@ -69,17 +69,38 @@ public:
             if (id < 0 || id >= 262144) throw std::invalid_argument("invalid Nano prompt ID");
     }
 
+    void check_image_request(std::string_view body, std::size_t limit) const {
+        if (body.empty() || body.size() > (1U << 20) ||
+            (worker_count_ && limit != worker_count_))
+            throw std::invalid_argument("invalid resident image request");
+    }
+
     template<class Emit>
-    bool generate_prompt(std::span<const int> ids, std::size_t limit, Emit emit) {
+    bool generate_prompt(std::span<const int> ids, std::size_t limit, Emit emit,
+                         std::string_view image_body = {}) {
         if (!slot.active() || phase_ != Phase::idle)
             throw std::logic_error("invalid resident submission");
         check_prompt(ids, limit);
-        std::string command = std::to_string(worker_count_ ? worker_count_ : limit);
-        for (int id : ids) {
-            command += ' ';
-            command += std::to_string(id);
+        std::string command;
+        if (!image_body.empty()) {
+#ifdef KESTREL_IMAGE_CHAT
+            // The worker renders the original PNG request, not bare image
+            // placeholder IDs. Embedded LFs count toward the byte length.
+            check_image_request(image_body, limit);
+            command = "image " + std::to_string(limit) + " " +
+                      std::to_string(image_body.size()) + "\n";
+            command.append(image_body);
+#else
+            throw std::invalid_argument("resident image support disabled");
+#endif
+        } else {
+            command = std::to_string(worker_count_ ? worker_count_ : limit);
+            for (int id : ids) {
+                command += ' ';
+                command += std::to_string(id);
+            }
+            command += '\n';
         }
-        command += '\n';
         // A short write or failed flush leaves the launch state unknown.
         // Do not send a cancellation command into a partial prompt.
         phase_ = Phase::reading;
@@ -135,6 +156,12 @@ struct ChatEndpoint {
     std::string model;
     std::size_t context, output_limit, body_limit;
 
+    template<class Encode>
+    static auto encode_input(Encode& encode, const ChatRequest& request, const std::string& body) {
+        if constexpr (requires { encode(request, body); }) return encode(request, body);
+        else return encode(request);
+    }
+
     // Pass the adapter itself for fixed workers so admission happens before
     // encoding, opening an SSE response or submitting the prompt.
     template<class Encode, class Open, class Generate>
@@ -144,7 +171,7 @@ struct ChatEndpoint {
         serve(method, path, body, id, created, worker.slot,
               [&](const ChatRequest& request) {
                   worker.check_limit(request.max_tokens);
-                  return encode(request);
+                  return encode_input(encode, request, body);
               }, std::move(open), std::move(generate));
     }
 
@@ -162,7 +189,7 @@ struct ChatEndpoint {
         if (request.model != model || id.empty() || created < 0)
             throw std::invalid_argument("invalid chat metadata");
         const auto prompt = [&] {
-            try { return encode(request); }
+            try { return encode_input(encode, request, body); }
             catch (const std::length_error& limit) {
                 // The PNG decoder checks aggregate budgets before admission.
                 throw std::invalid_argument(limit.what());
