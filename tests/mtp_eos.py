@@ -298,6 +298,19 @@ def switch_test():
             mixed['output'][start + count + pos, 0] = -0.
             expect_replay_error(mixed, phase, count - 1, 'output', 1)
             faults += 1
+    # Exchange the first image-dependent row and the tail within or
+    # across B runs. The same two token predictions still win.
+    for first_run in (0, 1):
+        for last_run in (0, 1):
+            a = 2 * len(first) + first_run * len(second) + 14
+            b = 2 * len(first) + last_run * len(second) + 22
+            phase = 'new-reset' if first_run and last_run else 'new'
+            for field in ('ids', 'output'):
+                mixed = rows.copy()
+                data = mixed['block']['ids'] if field == 'ids' else mixed['output']
+                data[[a, b]] = data[[b, a]]
+                expect_replay_error(mixed, phase, 14 if a < b else 22, field, int(field == 'output'))
+                faults += 1
     # Copy just the old image's last corresponding row, or only its
     # output. If both B runs are stale they still match each other.
     for tails, phase in (([802], 'new'), ([825], 'new-reset'), ([802, 825], 'new')):
