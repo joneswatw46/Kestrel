@@ -669,6 +669,52 @@ def test_trace_nonfinite_boundary():
                 buf[pos:pos + 4] = b"\x00\x00\x00\x00"
 
 
+def test_rank_three_sequences():
+    def expected_score(sequence_lengths):
+        score = 0
+        for length in sequence_lengths:
+            for position in range(1, length + 1):
+                score += 8 * position
+        return score
+
+    prefix = b"opaque resident prefix\n"
+    cases = ((2048, 1, 2048), (16, 2048, 17))
+
+    for lengths in cases:
+        rows = sum(lengths)
+        scores = expected_score(lengths)
+        receipt = (
+            b"resident_index_ranked rows "
+            + str(rows).encode()
+            + b" scores "
+            + str(scores).encode()
+            + b"\n"
+        )
+        assert strip_index_ranks(prefix + receipt, lengths) == prefix
+
+        for index in range(len(lengths) - 1):
+            merged_lengths = list(lengths)
+            merged_lengths[index : index + 2] = [
+                merged_lengths[index] + merged_lengths[index + 1]
+            ]
+            wrong_scores = expected_score(merged_lengths)
+            assert wrong_scores != scores
+
+            bad_receipt = (
+                b"resident_index_ranked rows "
+                + str(rows).encode()
+                + b" scores "
+                + str(wrong_scores).encode()
+                + b"\n"
+            )
+            try:
+                strip_index_ranks(prefix + bad_receipt, lengths)
+            except ValueError as exc:
+                assert str(exc) == "invalid receipt"
+            else:
+                raise AssertionError("expected ValueError('invalid receipt')")
+
+
 def test_rank_reset_limit():
     prefix = b"\x00opaque-prefix\n"
     for lengths in ((2048,2048),(2048,1),(1,2048),(2047,2)):
@@ -716,6 +762,7 @@ def test_projection_shorter_retry():
 def self_test():
     test_projection_shorter_retry()
     test_rank_reset_limit()
+    test_rank_three_sequences()
     test_trace_nonfinite_boundary()
     test_trace_capacity()
     test_selected_trace_boundary()
