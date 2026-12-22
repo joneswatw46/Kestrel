@@ -105,6 +105,10 @@ def check_draft_top1(actual, reference, *, first_error=None):
         raise AssertionError(('draft top1 shape', actual.shape, reference.shape))
     stop = len(actual) if first_error is None else first_error[0]
     best, expected = actual[:stop].argmax(axis=1), reference[:stop].argmax(axis=1)
+    return check_winners(best, expected, first_error)
+
+
+def check_winners(best, expected, first_error):
     changed = best != expected
     if changed.any():
         row = int(changed.argmax())
@@ -112,6 +116,33 @@ def check_draft_top1(actual, reference, *, first_error=None):
     if first_error is not None:
         raise AssertionError(('draft score mismatch', *first_error))
     return best
+
+
+def check_draft_scores(actual, reference):
+    """Compare FP64 oracle tiles; retain only two FP32 winners per row."""
+    rows, width = actual.shape
+    if not rows or not width:
+        raise AssertionError(('empty draft scores', actual.shape))
+    peaks = np.full((2, rows), -np.inf, dtype='<f4')
+    ids = np.zeros((2, rows), dtype=np.intp)
+    first = None
+    maximum = 0.
+    for start in range(0, width, 4096):
+        block = slice(start, start + 4096)
+        scores, ref = actual[:, block], reference(block)
+        first = first_score_error(first, scores, ref, start)
+        if first is None:
+            maximum = max(maximum, np.abs(scores - ref).max())
+        stop = rows if first is None else first[0]
+        # Round before selecting the winning ID, as in the native trace.
+        # Strict comparison retains the lower ID across equal tile peaks.
+        for i, tile in enumerate((scores[:stop], ref[:stop].astype('<f4'))):
+            local = tile.argmax(axis=1)
+            values = tile[np.arange(stop), local]
+            better = np.flatnonzero(values > peaks[i, :stop])
+            peaks[i, better] = values[better]
+            ids[i, better] = start + local[better]
+    return check_winners(ids[0, :stop], ids[1, :stop], first), maximum
 
 
 def check_teacher_token(name, i, token):
@@ -613,6 +644,37 @@ def score_test():
             0, token, 'float32', got, 'float64', expected)
         ref[0, token - 258048] = actual[0, token - 258048] = 0.
     assert first_score_error(None, actual, ref, 258048) is None
+    # Exercise the production tile loop with strided rows, a short final
+    # tile and FP64 differences that vanish when rounded to FP32.
+    for shape in ((0, 4096), (390, 0)):
+        try:
+            check_draft_scores(np.empty(shape), None)
+        except AssertionError as error:
+            assert error.args[0] == ('empty draft scores', shape)
+        else:
+            raise AssertionError(('accepted empty history', shape))
+    native = np.full((390, 8194), -2., dtype='<f4')[:, 1:]
+    native[:, [4095, 4096, 8192]] = -1.
+    native[1::3, 4096] = 0.
+    native[2::3, 8192] = 1.
+    oracle = native.astype('<f8')
+    oracle[::3, 4096] += 2.**-27
+    best, delta = check_draft_scores(native, lambda block: oracle[:, block])
+    np.testing.assert_array_equal(best, [4095, 4096, 8192] * 130)
+    assert delta == 2.**-27
+    native[389, 0] = -3.
+    native[14, 8192] = np.nextafter(np.float32(1), np.float32(0))
+    native[14, 4096] = 1.
+    oracle[14, 4096] = 1. - 2.**-24
+    for expected in (('draft top1', 14, 4096, 8192),
+                     ('draft score mismatch', 389, 0, 'float32', -3., 'float64', -2.)):
+        try:
+            check_draft_scores(native, lambda block: oracle[:, block])
+        except AssertionError as error:
+            assert error.args[0] == expected, error.args[0]
+        else:
+            raise AssertionError(('accepted damaged vocabulary tile', expected))
+        native[14] = oracle[14]
     print('PASS synthetic draft score ordering and nonfinite rejection')
 
 
