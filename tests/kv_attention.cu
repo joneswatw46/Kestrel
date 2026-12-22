@@ -7,17 +7,19 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 namespace {
 using namespace kestrel;
 using device::check;
 constexpr std::size_t layer = 7;
+constexpr int history = text::top_k + 19;
 using Context = std::array<double, text::query_width>;
 
 struct Fixture {
-    std::vector<std::uint8_t> pages = std::vector<std::uint8_t>(totalPageBytes(text::top_k), 0xff);
-    std::vector<double> keys = std::vector<double>(text::top_k * text::head_dim);
+    std::vector<std::uint8_t> pages = std::vector<std::uint8_t>(totalPageBytes(history), 0xff);
+    std::vector<double> keys = std::vector<double>(history * text::head_dim);
     std::vector<double> values = std::vector<double>(keys.size());
     Context q{};
     device::Buffer pool{pages.size()}, query{sizeof(Context)}, result{sizeof(Context)},
@@ -27,7 +29,7 @@ struct Fixture {
 
     Fixture() {
         for (int j = 0; j < text::query_width; ++j) q[j] = (j % 43 - 19) / 17.;
-        for (int t = 0; t < text::top_k; ++t) {
+        for (int t = 0; t < history; ++t) {
             KvRow row;
             row.dsa.fill(float(t % 31 + 1)); // detect even a zero-filled DSA overwrite
             for (int j = 0; j < text::head_dim; ++j) {
@@ -36,8 +38,8 @@ struct Fixture {
             }
             const auto n = t / kPageTokens;
             auto page = std::span(pages).subspan(n * kPageBytes, kPageBytes);
-            store_row(page, n, layer, t, text::top_k, row);
-            const auto host = load_row(page, n, layer, t, text::top_k);
+            store_row(page, n, layer, t, history, row);
+            const auto host = load_row(page, n, layer, t, history);
             std::copy(host.k.begin(), host.k.end(), keys.begin() + t * text::head_dim);
             std::copy(host.v.begin(), host.v.end(), values.begin() + t * text::head_dim);
         }
@@ -125,15 +127,16 @@ struct Fixture {
         throw std::runtime_error("accepted invalid short KV bounds");
     }
 
-    void test(int count, bool valid = true) {
+    template<class Launch>
+    void compare(int count, bool valid, Launch run) {
         Context expected, actual;
         expected.fill(-999.);
         int verdict = -1;
         check(cudaMemcpy(result.ptr, expected.data(), sizeof(expected), cudaMemcpyHostToDevice));
         check(cudaMemcpy(accepted.ptr, &verdict, sizeof(verdict), cudaMemcpyHostToDevice));
-        launch(count, totalPageBytes(count), layer);
+        run();
         check(cudaMemcpy(&verdict, accepted.ptr, sizeof(verdict), cudaMemcpyDeviceToHost));
-        if (verdict != int(valid)) throw std::runtime_error("wrong short KV verdict");
+        if (verdict != int(valid)) throw std::runtime_error("wrong paged KV verdict");
         check(cudaMemcpy(actual.data(), result.ptr, sizeof(actual), cudaMemcpyDeviceToHost));
         if (valid) {
             text::attend<double><<<text::query_heads, 128>>>(
@@ -144,8 +147,79 @@ struct Fixture {
         }
         for (std::size_t j = 0; j < actual.size(); ++j)
             if (!std::isfinite(actual[j]) || std::memcmp(&actual[j], &expected[j], sizeof(double)))
-                throw std::runtime_error("short KV mismatch count=" + std::to_string(count) +
+                throw std::runtime_error("paged KV mismatch count=" + std::to_string(count) +
                                          " output=" + std::to_string(j));
+    }
+
+    void test(int count, bool valid = true) {
+        compare(count, valid, [&] { launch(count, totalPageBytes(count), layer); });
+    }
+
+    void selected_cases() {
+        std::vector<std::uint32_t> table(pageCount(history));
+        std::iota(table.begin(), table.end(), 0);
+        std::swap(table[0], table[128]);
+        device::Buffer map{table.size() * sizeof(std::uint32_t)},
+                       ids{(text::top_k + 1) * sizeof(std::uint32_t)},
+                       scratch{sizeof(device::SelectedKvScratch)};
+        constexpr unsigned position = 2054;
+        auto run = [&](std::span<const std::uint32_t> selected, std::size_t table_size) {
+            check(cudaMemcpy(map.ptr, table.data(), table.size() * sizeof(std::uint32_t),
+                             cudaMemcpyHostToDevice));
+            if (!selected.empty())
+                check(cudaMemcpy(ids.ptr, selected.data(), selected.size_bytes(), cudaMemcpyHostToDevice));
+            device::attend_selected_kv({pool.ptr, pages.size()}, layer, history, position,
+                {reinterpret_cast<std::uint32_t*>(ids.ptr), selected.size()},
+                {reinterpret_cast<std::uint32_t*>(map.ptr), table_size},
+                {reinterpret_cast<double*>(query.ptr), q.size()},
+                {reinterpret_cast<double*>(result.ptr), q.size()},
+                reinterpret_cast<device::SelectedKvScratch*>(scratch.ptr),
+                reinterpret_cast<int*>(accepted.ptr));
+        };
+        auto trial = [&](const std::vector<std::uint32_t>& selected, bool valid) {
+            // Gather the CPU oracle in ranking order, not chronological order.
+            if (valid) {
+                auto gather = [&](const auto& rows, device::Buffer& dst) {
+                    std::vector<double> reordered;
+                    reordered.reserve(selected.size() * text::head_dim);
+                    for (auto token : selected) {
+                        const auto physical = table.at(token / 16) * 16 + token % 16;
+                        auto first = rows.begin() + physical * text::head_dim;
+                        reordered.insert(reordered.end(), first, first + text::head_dim);
+                    }
+                    check(cudaMemcpy(dst.ptr, reordered.data(), reordered.size() * sizeof(double),
+                                     cudaMemcpyHostToDevice));
+                };
+                gather(keys, dense_k);
+                gather(values, dense_v);
+            }
+            compare(int(selected.size()), valid, [&] { run(selected, table.size()); });
+        };
+        auto reject = [&](std::size_t count, std::size_t size) {
+            try {
+                run(std::vector<std::uint32_t>(count), size);
+            } catch (const std::logic_error&) {
+                return;
+            }
+            throw std::runtime_error("accepted invalid selection bounds");
+        };
+        reject(0, table.size());
+        reject(1, table.size() - 1);
+        reject(text::top_k + 1, table.size());
+        trial({position, 14, 2048, 0, 2047, 16}, true);
+        std::vector<std::uint32_t> full(text::top_k);
+        std::iota(full.rbegin(), full.rend(), 7);
+        trial(full, true);
+        full.back() = full.front();
+        trial(full, false);
+        trial({0, position + 1}, false);
+        trial({0, std::numeric_limits<std::uint32_t>::max()}, false);
+        table[128] = std::uint32_t(table.size());
+        trial({0, 2048}, false);
+        table[128] = table[0];
+        trial({0, 2048}, false);
+        table[128] = 0;
+        trial({2048, 0}, true);
     }
 };
 } // namespace
@@ -186,7 +260,8 @@ int main() try {
     }
     f.upload();
     f.test(17);
-    std::cout << "PASS short paged FP8 attention vs dense CPU-unpacked KV, bounds and retry\n";
+    f.selected_cases();
+    std::cout << "PASS dense and selected FP8 attention, mapped pages, bounds and retry\n";
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
