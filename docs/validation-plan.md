@@ -52,7 +52,11 @@ TASK-020 重用 027 的頁池和長文能力，驗多槽隔離與 SM120 調校�
 
 `chat_request` 以 [請求解析器](../src/chat_request.hpp) 驗文字、輸出上限、工具定義及工具結果依 ID 反序回填。沿用 `chat_response` 的實際編碼，拒絕缺失及重複結果。純文字 user 陣列先拼接再分詞。圖文陣列按順序保留文字與內嵌的 PNG data URL，拒絕外部圖片網址。
 
-啟用 `KESTREL_TEKKEN`、`KESTREL_PNG` 和 `BUILD_TESTING` 後，以 `"$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 驗圖文與歷史。核對展開位置、像素對應及生成預留，JSON 和 SSE 的生成回呼都須收到完整的 `ImagePrompt`。超限時不得開啟回應或啟動生成，下一筆合法請求須能重試。現有 `--resident-step` 僅傳文字 ID，含圖請求須拒絕。AC-036 仍需驗同版圖文實際生成、工具語意、斷線排空及回收。
+啟用 `KESTREL_TEKKEN`、`KESTREL_PNG` 和 `BUILD_TESTING` 後，以 `"$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 及 `"$BUILD/kestrel-resident-image-test" "$CHECKPOINT"` 驗圖文與歷史。核對展開位置、像素對應及生成預留，JSON 和 SSE 的生成回呼都須收到完整的 `ImagePrompt`。超限時不得開啟回應或啟動生成，下一筆合法請求須能重試。
+
+常駐文字請求仍用 ID。圖文請求明送輸出上限 N，啟動器讀取 `image N L` 加 LF 及恰好 L 位元組的原始 JSON，經標準輸入交給 `--resident-step N CHECKPOINT --stdin-image L`。L 最多 1 MiB，本文後不加換行。工作程序須先核對模型、輸出上限、PNG 與 2,048 位置預算，重建像素及位置，再處理 `next` 和 `cancel`。停用 PNG 時須在啟動前拒絕含圖請求。以 `python3 -B tests/test_chat_resident.py --images "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 核對單輪及多輪的 JSON、SSE 和末步 EOS。
+
+AC-036 的 T-48 實測須沿用同版圖文請求，核對實際生成、工具語意、斷線排空、重置及回收。記錄常駐權重載入後與視覺編碼期間的裝置峰值，另載視覺權重及保留量都需計入。離線重播不抵實測。
 
 圖文預填使用 [VisionBudget](../bench/vision_budget.hpp) 在配置投影列前檢查裝置可用量。全部圖片的投影列同時保留，像素、特徵與六個工作平面只依最大圖片配置。另計視覺權重上限及受保護餘額。以 `tp1` 驗剛好可容、差 1 B 和溢位；裝置仍須在載入視覺權重前後重查餘額。單次預檢不代表多槽並行實測。
 
