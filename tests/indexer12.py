@@ -780,6 +780,26 @@ def test_score_rounding():
     require(detail['diagnosis'] == 'fp32_order_mismatch' and
             detail['first_fp32_mismatch'] == dict(rank=2, captured=3, expected=2),
             'misattributed out-of-order capture to FP32 tie')
+    # At 256K with the final prediction reserved, either page neighbour
+    # rounds to the winning tail score. Only the older one is consistent
+    # with the stable FP32 ranking. Both still fail the FP64 gate.
+    row = np.zeros(262143)
+    row[:2047] = 2
+    row[65535:65537] = 1
+    row[-1] = 1 + 2**-25
+    expected = np.array([*range(2047), len(row) - 1])
+    for candidate in (65535, 65536):
+        actual = expected.copy()
+        actual[-1] = candidate
+        detail = rejection(row, actual, expected, f'rank=2047 captured={candidate} expected=262142')
+        if candidate == 65535:
+            require(detail['diagnosis'] == 'fp32_tie_consistent' and
+                    detail['first_fp32_mismatch'] is None, 'lost stable page tie')
+        else:
+            require(detail['diagnosis'] == 'fp32_order_mismatch' and
+                    detail['first_fp32_mismatch'] == dict(rank=2047, captured=65536, expected=65535),
+                    'rounded tail masked wrong page at cutoff')
+    print('PASS synthetic cutoff_lane fp64_rejections=2 stable_fp32=1 wrong_page=1')
     detail = rejection(np.array([0., 1e40]), np.array([0, 1]), np.array([1, 0]),
                        'rank=0 captured=0 expected=1')
     require(detail['diagnosis'] == 'nonfinite_fp32_reference', 'missing FP32 overflow')
