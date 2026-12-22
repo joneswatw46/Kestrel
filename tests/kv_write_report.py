@@ -86,6 +86,11 @@ def report(stdout):
             group_center, group_mad = center_and_mad([ratios[i] for i in indices])
             by_order[name] = {'pair_indices': indices, 'median': group_center,
                               'median_absolute_deviation': group_mad}
+        # Adjacent AB/BA pairs put each reduction first once. Their geometric
+        # mean cancels a common multiplicative first-launch penalty within
+        # that block. This diagnostic does not replace the raw paired median.
+        balanced = [math.sqrt(ratios[i] * ratios[i + 1]) for i in range(0, PAIRS, 2)]
+        balanced_center, balanced_mad = center_and_mad(balanced)
         summary[path] = {
             'pairs': PAIRS, 'rows_per_sample': ROWS, 'payload_B_per_row': size,
             'payload_B_per_sample': size * ROWS,
@@ -96,6 +101,10 @@ def report(stdout):
             'median_paired_speedup_shared_tree_ms_over_warp_ms': center,
             'paired_speedup_median_absolute_deviation': mad,
             'paired_speedup_by_first_reduction': by_order,
+            'adjacent_ab_ba_geometric_speedup': {
+                'by_block': balanced, 'median': balanced_center,
+                'median_absolute_deviation': balanced_mad,
+            },
         }
         for name, values in times.items():
             # Equal work per event, different durations. Aggregate only
@@ -119,6 +128,7 @@ def report(stdout):
 def self_test():
     lines = ['reduction=shared_tree full_static_shared_bytes=3072 dense_static_shared_bytes=2048',
              'reduction=warp full_static_shared_bytes=96 dense_static_shared_bytes=64']
+    biased = lines.copy()
     for path, size in [('full', 652), ('dense', 520)]:
         for pair in range(10):
             variants = [('shared_tree', pair + 1), ('warp', 1 + pair % 2)]
@@ -127,9 +137,11 @@ def self_test():
             if pair % 2:
                 variants.reverse()
             for order, (name, ms) in enumerate(variants):
-                lines.append(f'kv_write path={path} pair={pair} order={order} reduction={name} '
-                             f'warmup_pairs=2 rows=1024 payload_B_per_row={size} event_ms={ms} '
-                             f'mean_us_per_row={ms / 1.024:.9g} payload_B_per_s={size * 1024000 / ms:.9g}')
+                for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1)]:
+                    target.append(f'kv_write path={path} pair={pair} order={order} reduction={name} '
+                                  f'warmup_pairs=2 rows=1024 payload_B_per_row={size} event_ms={elapsed} '
+                                  f'mean_us_per_row={elapsed / 1.024:.9g} '
+                                  f'payload_B_per_s={size * 1024000 / elapsed:.9g}')
     lines.append(PASS)
     result = report('\n'.join(lines))
     full, dense = result['full'], result['dense']
@@ -173,6 +185,16 @@ def self_test():
                                         'median_absolute_deviation': deviation}:
                 raise AssertionError(path[by_order])
     key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
+    diagnostic = 'adjacent_ab_ba_geometric_speedup'
+    if (full[diagnostic]['by_block'] != [math.sqrt(x) for x in (1, 6, 15, 28, 45)] or
+            dense[diagnostic]['median'] != .25):
+        raise AssertionError(result)
+    # Equal kernels with a 4x first-launch penalty give 4 and 1/4. The
+    # arithmetic median of those ten ratios would suggest a false speedup.
+    for path in report('\n'.join(biased + [PASS])).values():
+        if (path[key] != 2.125 or path[diagnostic] != {
+                'by_block': [1.] * 5, 'median': 1., 'median_absolute_deviation': 0.}):
+            raise AssertionError(path)
     if (result['full'][key] != 3.5 or result['dense'][key] != .25 or
             result['dense']['warp']['median_payload_B_per_s'] != 133120000 or
             result['full']['shared_tree']['median_us_per_row'] != 5.37109375):
