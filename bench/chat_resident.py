@@ -1,6 +1,6 @@
 """One offline Nano request. Feed a single JSON line on stdin.
 
-python3 -B bench/chat_resident.py KESTREL_CHAT_ENCODE_TEST KESTREL_PREFIX CHECKPOINT
+python3 -B bench/chat_resident.py KESTREL_CHAT_ENCODE_TEST KESTREL_PREFIX CHECKPOINT [--http-fd FD] [--selected-32k]
 """
 import json
 import math
@@ -10,9 +10,9 @@ import subprocess
 import sys
 
 
-# ResidentChatStep emits one decimal count, then at most 2047 Nano IDs.
+# ResidentChatStep emits one decimal count, then the Nano prompt IDs.
 SHORT_CONTEXT = 2048
-MAX_PROMPT_BYTES = len(b'1\n') + (SHORT_CONTEXT - 1) * len(b' 262143')
+SELECTED_CONTEXT = 32768
 # A field without a colon has an empty value. A leading colon is a comment.
 SSE_METADATA = (b'event', b'id', b'retry')
 SSE_PREFIXES = (b':',) + tuple(name + sep for name in (b'data', *SSE_METADATA)
@@ -24,20 +24,41 @@ def nano_id(field):
             (field == b'0' or not field.startswith(b'0')) and int(field) < 262144)
 
 
-def prompt_fields(line, error):
+def codec_command(command, selected):
+    if selected:
+        flags = ('KV', 'INDEX_KEYS', 'INDEX_CHECK', 'INDEX_RANK', 'SELECTED')
+        if (any(os.environ.get('KESTREL_FP8_' + key) != '1' for key in flags) or
+                'KESTREL_FP8_PROJECTION_TRACE' in os.environ):
+            raise ValueError('--selected-32k requires selected FP8 without projection capture')
+        return [*command, '--selected-32k']
+    return command
+
+
+def read_prompt(source, selected):
+    context = SELECTED_CONTEXT if selected else SHORT_CONTEXT
+    # The longest line reserves a single output and uses six-digit IDs.
+    max_bytes = len(b'1\n') + (context - 1) * len(b' 262143')
+    return source.readline(max_bytes + 1)
+
+
+def prompt_fields(line, error, selected=False):
     # Match generate_prompt's exact single-space, LF-terminated protocol.
     count, *ids = line.removesuffix(b'\n').split(b' ')
     if (not line.endswith(b'\n') or not ids or not 1 <= len(count) <= 4
             or not count.isdigit() or count.startswith(b'0')
-            or int(count) + len(ids) > SHORT_CONTEXT or not all(map(nano_id, ids))):
+            or int(count) > SHORT_CONTEXT
+            or int(count) + len(ids) > (SELECTED_CONTEXT if selected else SHORT_CONTEXT)
+            or not all(map(nano_id, ids))):
         raise ValueError(error)
     return count, ids
 
 
-def launch_fields(line, source, error):
-    """Keep image JSON out of argv and leave later control bytes unread."""
+def launch_fields(line, source, error, selected=False):
+    """Keep long prompts and image JSON out of argv. Leave control bytes unread."""
     if not line.startswith(b'image '):
-        count, ids = prompt_fields(line, error)
+        count, ids = prompt_fields(line, error, selected)
+        if int(count) + len(ids) > SHORT_CONTEXT:
+            return count, ['--stdin-prompt'], line[len(count) + 1:]
         return count, ids, b''
     fields = line.removesuffix(b'\n').split(b' ')
     if len(fields) != 3 or not line.endswith(b'\n'):
@@ -53,36 +74,37 @@ def launch_fields(line, source, error):
     return count, ['--stdin-image', length], body
 
 
-def submit_image(destination, replies, image):
-    # No reply is legal before the complete image. If the worker writes
+def submit_payload(destination, replies, payload, mode):
+    # No reply is legal before the complete payload. If the worker writes
     # first, a blocking write can leave both ends waiting on full pipes.
     ready = select.poll()
     ready.register(replies, select.POLLIN)
     ready.register(destination, select.POLLOUT)
-    pending = memoryview(image)
+    pending = memoryview(payload)
     while pending:
         if any(fd == replies.fileno() for fd, _ in ready.poll()):
-            raise ValueError('premature resident image reply')
+            raise ValueError(f'premature resident {mode.removeprefix("--stdin-")} reply')
         # A ready pipe accepts at least PIPE_BUF bytes without blocking.
         sent = os.write(destination.fileno(), pending[:select.PIPE_BUF])
         pending = pending[sent:]
 
 
-def serve_http(codec, prefix, checkpoint, fd):
+def serve_http(codec, prefix, checkpoint, fd, *, selected=False):
     """Serve one connected socket. The caller owns the socket and deadlines."""
-    with subprocess.Popen([codec, '--resident-http', checkpoint, str(fd)], pass_fds=(fd,),
+    command = codec_command([codec, '--resident-http', checkpoint, str(fd)], selected)
+    with subprocess.Popen(command, pass_fds=(fd,),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as api:
-        prompt = api.stdout.readline(MAX_PROMPT_BYTES + 1)
+        prompt = read_prompt(api.stdout, selected)
         if not prompt:
             # Rejected HTTP requests finish without launching a worker.
             if api.wait():
                 raise RuntimeError('resident HTTP admission failed')
             return
-        count, fields, image = launch_fields(prompt, api.stdout, 'invalid resident HTTP prompt')
+        count, fields, payload = launch_fields(prompt, api.stdout, 'invalid resident HTTP prompt', selected)
         args = [prefix, '--resident-step', count, checkpoint, *fields]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
-            if image:
-                submit_image(worker.stdin, worker.stdout, image)
+            if payload:
+                submit_payload(worker.stdin, worker.stdout, payload, fields[0])
             ack = b'done\n'
             for step in range(int(count)):
                 token = worker.stdout.readline(len(b'262143\n'))
@@ -467,25 +489,26 @@ def valid_stream(response, require_done, *, request=None):
     return seen and valid_choice_end(finished, request) and not fields and (done or not require_done)
 
 
-def generate(codec, prefix, checkpoint, body):
+def generate(codec, prefix, checkpoint, body, *, selected=False):
     if not body or b'\n' in body or len(body) > 1 << 20:
         raise ValueError('expected one bounded JSON line')
-    with subprocess.Popen([codec, '--resident-step', checkpoint],
+    command = codec_command([codec, '--resident-step', checkpoint], selected)
+    with subprocess.Popen(command,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as api:
         api.stdin.write(body + b'\n')
         api.stdin.flush()
-        line = api.stdout.readline(MAX_PROMPT_BYTES + 1)
-        count, fields, image = launch_fields(line, api.stdout, 'missing resident prompt')
+        line = read_prompt(api.stdout, selected)
+        count, fields, payload = launch_fields(line, api.stdout, 'missing resident prompt', selected)
         # The model writes IDs and reset acknowledgments directly to the
         # codec. Drop the duplicate write end so a failed model produces EOF.
         args = [prefix, '--resident-step', count, checkpoint, *fields]
         marker = b'response\n'
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
             api.stdin.close()
-            if image:
+            if payload:
                 # CLI tokens go directly to the codec. Its next/cancel
                 # response is the first observable sign of an early ID.
-                submit_image(worker.stdin, api.stdout, image)
+                submit_payload(worker.stdin, api.stdout, payload, fields[0])
             # The first ID needs no action. Each next consumes one more
             # step, and cancel ends the exchange before the last step.
             remaining = int(count) - 1
@@ -534,9 +557,13 @@ def generate(codec, prefix, checkpoint, body):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 6 and sys.argv[4] == '--http-fd':
-        serve_http(*sys.argv[1:4], int(sys.argv[5]))
+    args = sys.argv[1:]
+    selected = len(args) > 3 and args[-1] == '--selected-32k'
+    if selected:
+        args.pop()
+    if len(args) == 5 and args[3] == '--http-fd':
+        serve_http(*args[:3], int(args[4]), selected=selected)
         sys.exit(0)
-    codec, prefix, checkpoint = sys.argv[1:]
-    sys.stdout.buffer.write(generate(codec, prefix, checkpoint,
-                                     sys.stdin.buffer.read((1 << 20) + 2).removesuffix(b'\n')))
+    codec, prefix, checkpoint = args
+    body = sys.stdin.buffer.read((1 << 20) + 2).removesuffix(b'\n')
+    sys.stdout.buffer.write(generate(codec, prefix, checkpoint, body, selected=selected))
