@@ -178,11 +178,14 @@ def report(stdout):
         # so two rounded totals cannot hide a real throughput difference.
         units_per_ms = 2**149
         total_units = {}
+        order_units = {}
         for name, values in times.items():
             # Equal work per event, different durations. Aggregate only
             # timed payload, excluding warmups and the page verification.
             event_units = [int(v[0] * units_per_ms) for v in values]
             total_units[name] = sum(event_units)
+            order_units[name] = {
+                leader: sum(event_units[i] for i in indices) for leader, indices in first.items()}
             total_bytes = len(values) * ROWS * size
             # Rounding the midpoint before subtracting it can bias the
             # latency MAD for widely separated event durations.
@@ -202,7 +205,7 @@ def report(stdout):
                 # slow first launches may leave both speedup medians tied.
                 'aggregate_payload_B_per_s_by_first_reduction': {
                     leader: 1000 * len(indices) * ROWS * size * units_per_ms /
-                            sum(event_units[i] for i in indices)
+                            order_units[name][leader]
                     for leader, indices in first.items()
                 },
                 'median_us_per_row': latency,
@@ -214,6 +217,11 @@ def report(stdout):
         # elapsed times the aggregate warp / shared-tree throughput.
         summary[path]['aggregate_speedup_shared_tree_ms_over_warp_ms'] = (
             total_units['shared_tree'] / total_units['warp'])
+        # Compare matching AB and BA subsets before any rounding of
+        # payload rates. Opposite launch penalties can cancel overall.
+        summary[path]['aggregate_speedup_by_first_reduction'] = {
+            leader: order_units['shared_tree'][leader] / order_units['warp'][leader]
+            for leader in first}
     end = next(samples, None)
     if end is None:
         raise ValueError('missing final PASS after dense launches')
@@ -336,6 +344,10 @@ def self_test():
                 raise AssertionError(path[by_order])
     key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
     aggregate_key = 'aggregate_speedup_shared_tree_ms_over_warp_ms'
+    aggregate_by_order = 'aggregate_speedup_by_first_reduction'
+    if (full[aggregate_by_order] != {'shared_tree': 5., 'warp': 3.} or
+            dense[aggregate_by_order] != {'shared_tree': .25, 'warp': .25}):
+        raise AssertionError(result)
     # Five 1/2 and five 1/3 speedups have exact center 5/12 and
     # absolute deviations 1/12. Rounding 1/3 first changes both.
     halves = tied.copy()
@@ -369,7 +381,8 @@ def self_test():
     swapped = report('\n'.join(exchanged + [PASS]))
     for path, source in (('full', dense), ('dense', full)):
         stats = swapped[path]
-        for field in (key, aggregate_key, by_order, diagnostic, 'paired_speedup_median_absolute_deviation'):
+        for field in (key, aggregate_key, aggregate_by_order, by_order, diagnostic,
+                      'paired_speedup_median_absolute_deviation'):
             if stats[field] != source[field]:
                 raise AssertionError((path, field, stats[field]))
         for name in REDUCTIONS:
@@ -443,6 +456,11 @@ def self_test():
         payload = 667648000 if path == 'full' else 532480000
         if measured[other] != equal[other] or measured[path][by_order] != equal[path][by_order]:
             raise AssertionError(('unexpected paired change', path, pair, order))
+        speedups = {'shared_tree': 1., 'warp': 1.}
+        ratio = (ms + 4 * .125) / (5 * .125)
+        speedups[leader] = ratio if name == 'shared_tree' else 1 / ratio
+        if measured[path][aggregate_by_order] != speedups:
+            raise AssertionError((path, pair, order, speedups))
         for reduction in REDUCTIONS:
             rates = dict(equal[path][reduction][rate_by_order])
             if reduction == name:
