@@ -20,7 +20,7 @@ def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
-                             'ack-tail-exit', 'ack-nul', 'ack-crlf') else os.environ['TOKEN']
+                             'ack-tail-exit', 'ack-nul', 'ack-crlf', 'ack-split') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -232,6 +232,9 @@ def worker():
         if sys.stdin.buffer.read():
             raise ValueError('unexpected command after reset')
         ack = b'cancelled' if fields[0] == '3' else b'done'
+        if os.environ['TOKEN'].startswith('ack-split:'):
+            split_command(ack + b'\n')
+            return
         if os.environ['TOKEN'].startswith(('ack-nul:', 'ack-crlf:')):
             suffix = b'\0\n' if os.environ['TOKEN'].startswith('ack-nul:') else b'\r\n'
             sys.stdout.buffer.write(ack + suffix)
@@ -416,6 +419,10 @@ def replay():
                         b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)')):
                 raise AssertionError((count, kind, result, data))
     print('PASS HTTP NUL and CRLF reset lines withheld despite clean worker exit (6)')
+    for http in (False, True):
+        for count in (1, 2, 3):
+            check_prompt(http, f'{count} 0\n', True, 'ack-split:eof-reset')
+    print('PASS CLI/HTTP byte-wise worker reset after lone ID, final next or cancel (6)')
     for http in (False, True):
         result, data = launch(http, 'oversize')
         error = b'invalid resident HTTP prompt' if http else b'missing resident prompt'
