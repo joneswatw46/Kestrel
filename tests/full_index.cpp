@@ -10,12 +10,21 @@ namespace {
 struct NativeSource {
     const std::map<string, kestrel::Tensor>& table;
     std::vector<string>& reads;
+    enum Fault { none, short_read, gap, io_error } fault = none;
     const auto& tensors() const { return table; }
-    void read_chunks(const string& name, size_t, auto sink) const {
+    void read_chunks(const string& name, size_t chunk, auto sink) const {
+        if (!chunk) throw std::logic_error("zero upload chunk size");
         reads.push_back(name);
         const auto& tensor = table.at(name);
-        Bytes bytes(tensor.size, static_cast<std::uint8_t>(name.front()));
-        sink(0, std::span<const std::uint8_t>(bytes));
+        for (size_t offset = 0; offset < tensor.size; offset += chunk) {
+            if (offset && fault == short_read) return;
+            if (offset && fault == io_error) throw std::ios_base::failure("read failed");
+            // Give successive chunks distinct bytes to expose stale tail copies.
+            Bytes bytes(std::min<size_t>(chunk, tensor.size - offset),
+                        static_cast<std::uint8_t>(name.front() + offset / chunk));
+            const auto at = offset && fault == gap ? offset + 1 : offset;
+            sink(at, std::span<const std::uint8_t>(bytes));
+        }
     }
 };
 
@@ -28,9 +37,47 @@ void reject(const char* test, F run) {
     }
     throw std::runtime_error(string("accepted ") + test);
 }
+
+void check_chunk_retry() {
+    // The second shard starts with a full chunk followed by a two-byte tail.
+    constexpr size_t chunk = 4u << 20;
+    const std::map<string, kestrel::Tensor> tensors{
+        {"head", {"a", "BF16", {1}, 80, 2, {}}},
+        {"large", {"b", "BF16", {chunk / 2 + 1}, 112, chunk + 2, {}}},
+        {"tail", {"b", "BF16", {1}, 114 + chunk, 2, {}}}};
+    const auto plan = resident_detail::build(tensors, 3, 2, chunk + 6, 0);
+    std::vector<string> reads;
+    NativeSource source{tensors, reads};
+    Bytes output(plan.bytes);
+    auto upload = [&] {
+        reads.clear();
+        std::fill(output.begin(), output.end(), 0);
+        device::upload_resident(source, plan, [&](uint64_t at, auto piece) {
+            if (at > output.size() || piece.size() > output.size() - at)
+                throw std::logic_error("copy out of bounds");
+            std::copy(piece.begin(), piece.end(), output.begin() + at);
+        });
+    };
+    Bytes expected{'h', 'h', 0, 0};
+    expected.insert(expected.end(), chunk, 'l');
+    expected.resize(chunk + 10, 0);
+    for (auto fault : {NativeSource::short_read, NativeSource::gap, NativeSource::io_error}) {
+        source.fault = fault;
+        reject("broken second shard", upload);
+        if (reads != std::vector<string>{"head", "large"} || output != expected)
+            throw std::runtime_error("read or copied past broken chunk");
+    }
+    source.fault = NativeSource::none;
+    upload();
+    expected[chunk + 4] = expected[chunk + 5] = 'm';
+    expected[chunk + 8] = expected[chunk + 9] = 't';
+    if (reads != std::vector<string>{"head", "large", "tail"} || output != expected)
+        throw std::runtime_error("incomplete resident retry after chunk failure");
+}
 } // namespace
 
 int main() try {
+    check_chunk_retry();
     // The two shards use different header lengths. A scale may precede
     // its own weight or be stored in another shard.
     const string rows =
