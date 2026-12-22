@@ -96,6 +96,11 @@ void split_arguments(bool stream) {
     slot.finish();
     expected += ref.finish();
     check(out == expected && slot.ready() && cancelled == 4);
+
+    start();
+    slot.tool("a", "read");
+    slot.argument_bytes(0, "{\"q\":\"\xE4");
+    fails([&] { slot.finish(true); });
 }
 
 void exercise(bool stream) {
