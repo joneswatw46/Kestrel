@@ -278,7 +278,7 @@ def _read_pairs(report):
         if not line.lstrip().startswith('PAIR'):
             continue
         tag, _, payload = line.partition(' ')
-        if (tag not in ('PAIR', 'PAIR_SUMMARY') or not line.endswith('\n')
+        if (tag not in ('PAIR', 'PAIR_SUMMARY') or not line.endswith('\n') or line.endswith('\r\n')
                 or summary is not None):
             raise ValueError(f'unexpected or incomplete PAIR line {number}')
         try:
