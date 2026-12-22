@@ -193,6 +193,13 @@ void replay(bool stream) {
     // Unknown extension headers still undergo line and byte validation.
     for (char control : {'\0', '\r', '\n', '\x1f', '\x7f'})
         reject(request(stream, std::string("X-Test: a") + control + "b\r\n"));
+    {
+        Pair pair;
+        auto field = "cOnTeNt-LeNgTh:\t0" + digits + " \t";
+        pair.send_request(std::string(wire).replace(wire.find(length),
+                                                   length.size() + digits.size(), field));
+        check(chat_http::read_body(pair.fd[0], endpoint.body_limit) == wire.substr(wire.find("\r\n\r\n") + 4));
+    }
     // Only the UTF-8 spelling is supported. Field and value case and
     // surrounding horizontal whitespace must not change the JSON bytes.
     constexpr std::string_view media = "Content-Type: application/json\r\n";
