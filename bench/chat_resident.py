@@ -163,7 +163,8 @@ class ToolBindings:
         self.native_completion = False
         self.standalone_payload = False
         self.needs_assistant = request is not None and 'messages' in request
-        self.missing_role = False
+        self.expect_role = True if self.needs_assistant else None
+        self.invalid_role = False
         self.request_model = request.get('model') if self.needs_assistant else None
         self.index_by_id = {}
         self.id_by_index = {}
@@ -179,8 +180,8 @@ class ToolBindings:
             raise ValueError('wrong completion object')
         if 'object' in frame:
             self.native_completion = True
-        if self.native_completion and self.missing_role:
-            raise ValueError('missing assistant role')
+        if self.native_completion and self.invalid_role:
+            raise ValueError('missing or repeated assistant role')
         for key in ('id', 'model', 'created'):
             if key not in frame:
                 continue
@@ -241,13 +242,15 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
     choices = obj['choices']
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError('expected one chat choice')
-    # Native responses must start with the assistant role for the next
-    # turn's read_messages. The first declaration of object can be later
-    # than the first delta, so retain that omission across SSE frames.
-    if tool_bindings.needs_assistant:
-        first = choices[0].get('delta' if streaming else 'message')
-        if not isinstance(first, dict) or 'role' not in first:
-            tool_bindings.missing_role = True
+    # ChatResponse::start emits the role once. A second start can splice
+    # a cancelled turn into its retry even when both headers match.
+    # Remember violations until a later frame identifies a native reply.
+    if tool_bindings.expect_role is not None:
+        part = choices[0].get('delta' if streaming else 'message')
+        has_role = isinstance(part, dict) and 'role' in part
+        if has_role != tool_bindings.expect_role:
+            tool_bindings.invalid_role = True
+        tool_bindings.expect_role = False
     tool_bindings.check_completion(obj, streaming=streaming)
     if payload_fields.intersection(choices[0]):
         raise ValueError('misplaced choice payload')
