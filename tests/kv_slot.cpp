@@ -181,6 +181,19 @@ int main() {
     check(slot.append(key, 15, 2, 14, write));
     reject<std::out_of_range>([&] { slot.append(key, 17, 1, 15, write); });
     replay(17, 14);
+    // Keep the score buffer and pages dirty across a same-model reset.
+    // One high-scoring row shares the next prompt's page, the other does not.
+    std::vector<float> scores(17);
+    scores[15] = 4;
+    scores[16] = 5;
+    std::vector<std::uint32_t> ranking;
+    {
+        auto pinned = slot.read(key);
+        ranking = pinned.select(scores, 16);
+        check(ranking.size() == 17 && ranking[0] == 16 && ranking[1] == 15);
+        reject<std::logic_error>([&] { slot.reset(model); });
+        check(pinned.delta() == 14 && pinned.select(scores, 16) == ranking);
+    }
     auto old = key;
     key = slot.reset(model);
     reject<std::invalid_argument>([&] { (void)slot.read(old); });
@@ -189,6 +202,24 @@ int main() {
     value = 448;
     check(slot.append(key, 0, 1, 1, write));
     replay(1, 1);
+    scores[1] = 1;
+    scores[2] = -1;
+    check(slot.prefill(key, 1, 2, 0, 2, [](PrefillChunk, std::uint64_t previous) {
+        check(previous == 1);
+        return previous + 1;
+    }, write));
+    replay(3, 2);
+    {
+        auto fresh = slot.read(key);
+        check(fresh.select(scores, 2) == std::vector<std::uint32_t>{1, 0, 2});
+        for (auto token : {15, 16}) {
+            reject<std::out_of_range>([&] { fresh.row(7, token); });
+            reject<std::out_of_range>([&] { fresh.select(scores, token); });
+        }
+        reject<std::invalid_argument>([&] {
+            (void)dsa_rows(7, fresh.size(), ranking, fresh.table(), pageCount(17));
+        });
+    }
 
     // Exercise the full address space without allocating the device payload.
     KvSlot full(kMaxTokens);
