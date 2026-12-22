@@ -15,10 +15,19 @@ def codec(http):
     if not os.environ['PROMPT'].endswith('\n'):
         return
     token = sys.stdin.buffer.readline(10)
-    if token and os.environ['TOKEN'] != '42':
+    if os.environ['TOKEN'] == 'eos':
+        if token != b'2\n':
+            raise ValueError('missing EOS')
+        print('cancel', flush=True)
+        ack = b'cancelled\n'
+    elif token and os.environ['TOKEN'] != '42':
         print('forwarded', file=sys.stderr)
         return
-    if token == b'42\n' and sys.stdin.buffer.read() == b'done\n':
+    elif token == b'42\n':
+        ack = b'done\n'
+    else:
+        return
+    if sys.stdin.buffer.read() == ack:
         if http:
             os.write(int(sys.argv[3]), b'ok')
         else:
@@ -31,6 +40,12 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN']
+    if token == 'eos':
+        print(2, flush=True)
+        if sys.stdin.buffer.readline() != b'cancel\n':
+            raise ValueError('missing early cancel')
+        print('cancelled')
+        return
     if token == 'oversize':
         # Exceed the pipe capacity. On failure both launchers must close
         # their channels before waiting, even on the final step.
@@ -63,8 +78,8 @@ def launch(http, prompt, token='42'):
     return result, data
 
 
-def check_prompt(http, prompt, accepted):
-    result, data = launch(http, prompt)
+def check_prompt(http, prompt, accepted, token='42'):
+    result, data = launch(http, prompt, token)
     if accepted:
         if (result.returncode or result.stderr != b'worker started\n' or
                 (result.stdout, data) != ((b'', b'ok') if http else (b'ok', b''))):
@@ -91,6 +106,10 @@ def replay():
         for prompt in invalid:
             check_prompt(http, prompt, False)
     print(f'PASS short resident protocol CLI/HTTP accepted=2 rejected={2*len(invalid)}')
+    for http in (False, True):
+        check_prompt(http, '2047 0\n', True, 'eos')
+        check_prompt(http, '2047 0 1\n', False, 'eos')
+    print('PASS maximum resident steps CLI/HTTP early_EOS=2 overflow=2')
     for token in ('262144', '0000042', 'oversize'):
         result, data = launch(True, '1 1\n', token)
         if (not result.returncode or result.stdout or data or b'forwarded' in result.stderr or
