@@ -76,7 +76,7 @@ def codec(http):
         if not sys.stdin.buffer.read():
             print('codec EOF after next', file=sys.stderr)
         return
-    case = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:')
+    case = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:').removeprefix('cr:')
     if case == 'eof-reset':
         count = int(os.environ['PROMPT'].split()[0])
         if token != b'42\n':
@@ -141,6 +141,9 @@ def codec(http):
                     os.write(1, b'x' * 8192)
             except BrokenPipeError:
                 print('codec closed after reset', file=sys.stderr)
+        elif os.environ['TOKEN'].startswith('cr:'):
+            os.write(1, b'\r' if http else b'response\n\r')
+            print('stray CR after reset', file=sys.stderr)
         elif case.startswith('second:'):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             print('partial second marker after reset', file=sys.stderr)
@@ -166,7 +169,7 @@ def worker():
     fields = os.environ['PROMPT'].split()
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
-    token = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:')
+    token = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:').removeprefix('cr:')
     if token == 'eof-reset':
         # A worker may verify the command pipe before confirming reset.
         # Require EOF after a lone final ID, a final next, or a cancel.
@@ -427,6 +430,15 @@ def replay():
                 b'resident HTTP delivery failed' not in result.stderr):
             raise AssertionError((token, result, data))
     print('PASS HTTP overlong codec tail done=1 cancelled=1')
+    for http in (False, True):
+        reason = b'resident HTTP delivery failed' if http else b'resident response failed'
+        for prompt, token in (('1 0\n', 'cr:42'), ('2 0\n', 'cr:eos')):
+            result, data = launch(http, prompt, token)
+            if (result.returncode != 1 or result.stdout or data or
+                    b'stray CR after reset' not in result.stderr or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: ' + reason)):
+                raise AssertionError((http, token, result, data))
+    print('PASS CLI/HTTP lone CR after done or cancelled withheld (4)')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
