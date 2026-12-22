@@ -64,15 +64,18 @@ def worker():
 
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
-                       'followup-disconnect': 2, 'finish-disconnect': 19}.get(case)
+                       'followup-disconnect': 2, 'finish-disconnect': 19,
+                       'split-disconnect': 18}.get(case)
     if disconnect_step or case in ('calls', 'calls-reset', 'followup', 'split-name', 'wrong-name', 'bad-json'):
-        history = TOOL_HISTORY if case in ('followup', 'followup-disconnect', 'split-name') else TOOL_HISTORY[:76]
+        followup = case in ('followup', 'followup-disconnect')
+        split = case in ('split-name', 'split-disconnect')
+        history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
         tokens = TOOL_HISTORY[76:95]
-        if case in ('followup', 'followup-disconnect'):
+        if followup:
             tokens = [1097, 2]
-        elif case == 'split-name':
+        elif split:
             # Reuse the full prompt, but emit a new call. Spell each name
             # byte separately and split the three-byte value across tokens.
             tokens = [9, *(1000 + b for b in b'read'), 32,
@@ -448,6 +451,26 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
+    # [TOOL_CALLS], four name bytes, [ARGS], nine ASCII bytes, two
+    # incomplete UTF-8 bytes. Only role, call ID and ASCII may be visible.
+    body = json.dumps(dict(json.loads(followup_body), max_tokens=32)).encode()
+    prefix = disconnect('split-disconnect', 32, body, 11)
+    result, data = exchange('split-name', 32, True, body)
+    result.check_returncode()
+    frames = data.split(b'\n\n')
+    if (prefix != b'\n\n'.join(frames[:11]) + b'\n\n' or
+            frames[-2:] != [b'data: [DONE]', b'']):
+        raise AssertionError((prefix, data))
+    events = [json.loads(frame.removeprefix(b'data: '))['choices'][0] for frame in frames[:-2]]
+    if events[0]['delta'] != {'role': 'assistant'} or events[-1]['finish_reason'] != 'tool_calls':
+        raise AssertionError(events)
+    call, = events[1]['delta']['tool_calls']
+    if call['index'] != 0 or not call['id'] or call['function'] != dict(name='read', arguments=''):
+        raise AssertionError(call)
+    deltas = [dict(tool_calls=[dict(index=0, function=dict(arguments=ch))]) for ch in '{"path":"你"}']
+    if [event['delta'] for event in events[2:-1]] != deltas:
+        raise AssertionError(events)
+    print('PASS isolated split UTF-8 tool write failure and complete single-character replay')
 
 
 def tool_replay(command, root):
