@@ -794,22 +794,28 @@ int main() {
         // A damaged page is invisible until one of its rows wins a slot.
         // The same query and table must work again once that winner is evicted.
         bad_table = table;
-        bad_table.back() = static_cast<uint32_t>(pages);
-        scores.back() = 0.f;
-        const auto cutoff = view.select(scores, len - 1);
-        if (cutoff.back() != kestrel::kDsaTopK - 2 ||
-            kestrel::dsa_rows(7, len, cutoff, bad_table, pages).size() != cutoff.size())
-            fail("unused physical page affected cutoff");
-        scores.back() = 1.f;
-        try {
-            (void)kestrel::dsa_rows(7, len, view.select(scores, len - 1), bad_table, pages);
-            fail("newly selected invalid physical page accepted");
-        } catch (const invalid_argument&) {}
-        scores.back() = 0.f;
-        const auto replay = view.select(scores, len - 1);
-        const auto restored = kestrel::dsa_rows(7, len, replay, bad_table, pages);
-        if (replay != cutoff || restored.back().page != table[cutoff.back() / kestrel::kPageTokens])
-            fail("evicted physical page changed cutoff");
+        // The in-range alias collides with token 15 only when the final
+        // token also wins. Both use the last lane of their logical page.
+        for (auto damaged : {static_cast<uint32_t>(pages), table.front()}) {
+            bad_table.back() = damaged;
+            scores.back() = 0.f;
+            const auto cutoff = view.select(scores, len - 1);
+            if (cutoff.back() != kestrel::kDsaTopK - 2 ||
+                kestrel::dsa_rows(7, len, cutoff, bad_table, pages).size() != cutoff.size())
+                fail("unused physical page affected cutoff");
+            scores.back() = 1.f;
+            const auto admitted = view.select(scores, len - 1);
+            if (admitted != want) fail("physical page collision needs both winners");
+            try {
+                (void)kestrel::dsa_rows(7, len, admitted, bad_table, pages);
+                fail("newly selected invalid physical page accepted");
+            } catch (const invalid_argument&) {}
+            scores.back() = 0.f;
+            const auto replay = view.select(scores, len - 1);
+            const auto restored = kestrel::dsa_rows(7, len, replay, bad_table, pages);
+            if (replay != cutoff || restored.back().page != table[cutoff.back() / kestrel::kPageTokens])
+                fail("evicted physical page changed cutoff");
+        }
     }
 
     cout << (ok ? "PASS\n" : "FAILED\n");
