@@ -205,7 +205,7 @@ def check_replays(summary, costs, performance):
         assert type(value) is type(expected) and value == expected, (name, value, expected)
 
     assert len(summary) == 6 and len(costs) == len(performance) == 12
-    samples, seen = {}, set()
+    samples, seen, minimum_off = {}, set(), {}
     gaps = ('reset_first_ns', 'reset_ordinary_ns', 'reset_line_ns')
     for cost, pair in zip(costs, performance):
         key = tuple(pair[k] for k in ('rotation', 'policy', 'stream'))
@@ -248,20 +248,13 @@ def check_replays(summary, costs, performance):
             for name, value in record.items():
                 if name.endswith('_ns'):
                     assert type(value) is int, (key, name, value)
-        # A negative delta is valid but the measured components cannot be
-        # negative. Bound both runs by their own cumulative line arrivals:
-        # coalesced reads cannot bound the reset duration in isolation.
-        off_min = trial_min = 0
+        # Both policies use the same off run. For each answer, the larger
+        # of the two inferred lower bounds must fit both comparisons.
+        bounds = minimum_off.setdefault(pair['off_pid'], [0, 0])
         for i, answer in enumerate(answers):
             parts = (answer['draft_ns'], answer['decision_ns'], answer['verify_ns'])
             assert min(parts) >= 0 and (policy == 'cpu' or answer['decision_ns'] == 0)
-            delta = answer['decode_delta_ns']
-            off_min += max(0, sum(parts) - delta)
-            trial_min += max(delta, sum(parts))
-            for label, floor in (('off', off_min), ('candidate', trial_min)):
-                row = pair[label]
-                limit = row['line_ns'] + (row['reset_line_ns'] or 0) * i
-                assert floor <= limit, (key, label, i, floor, limit)
+            bounds[i] = max(bounds[i], sum(parts) - answer['decode_delta_ns'])
             assert answer['residual_ns'] == (answer['decode_delta_ns'] - answer['draft_ns']
                                                - answer['decision_ns'])
             assert answer['residual_ns'] == answer['verify_ns'] + answer['other_decode_delta_ns']
@@ -270,6 +263,17 @@ def check_replays(summary, costs, performance):
         assert cost['residual_ns'] == outside + sum(a['residual_ns'] for a in answers)
 
     assert len({pid for cell in samples.values() for pid, _ in cell.values()}) == 18
+    # A merged read cannot bound the reset alone. Check cumulative times
+    # at each observed line after both policies contributed their bounds.
+    for cost, pair in zip(costs, performance):
+        off_min = trial_min = 0
+        for i, floor in enumerate(minimum_off[pair['off_pid']]):
+            off_min += floor
+            trial_min += floor + cost['answers'][i]['decode_delta_ns']
+            for label, duration in (('off', off_min), ('candidate', trial_min)):
+                row = pair[label]
+                limit = row['line_ns'] + (row['reset_line_ns'] or 0) * i
+                assert duration <= limit, (pair['off_pid'], label, i, duration, limit)
     assert {(r['policy'], r['stream']) for r in summary} == set(samples)
     resolved = {}
     for group in summary:
@@ -364,8 +368,14 @@ def matched_performance(records):
             raise AssertionError(('accepted mismatched replay', field))
         finally:
             source[field] = old
-    # Preserve the residual equations while corrupting just one component
-    # or charging the baseline more time than the reader could have seen.
+    def shift_decode(cost, side, shift):
+        # Keep all residual equations intact while moving a decode delta.
+        answer = cost['answers'][side]
+        answer['decode_delta_ns'] += shift
+        answer['residual_ns'] += shift
+        answer['other_decode_delta_ns'] += shift
+        cost['outside_decode_delta_ns'] -= shift
+
     for side in (0, 1):
         for fault in ('negative', 'decision', 'off', 'candidate'):
             bad = json.loads(json.dumps(costs))
@@ -380,16 +390,27 @@ def matched_performance(records):
                 answer['verify_ns'] = -1
             else:
                 # Retry: 90 + 170 ns just exceeds the 259 ns final read.
-                shift = -70 if fault == 'off' else 170
-                answer['decode_delta_ns'] += shift
-                answer['residual_ns'] += shift
-                answer['other_decode_delta_ns'] += shift
-                cost['outside_decode_delta_ns'] -= shift
+                shift_decode(cost, side, -70 if fault == 'off' else 170)
             try:
                 check_replays(summary, bad, results)
             except AssertionError:
                 continue
             raise AssertionError(('accepted impossible timing', side, fault))
+    # Fixed requires at least 140 ns before reset, CPU requires 113 ns
+    # after it. Either comparison alone still fits if we add another ns.
+    shared = json.loads(json.dumps(costs))
+    fixed, cpu = [c for c in shared if c['rotation'] == 1 and c['stream']]
+    assert (fixed['policy'], cpu['policy']) == ('fixed', 'cpu')
+    shift_decode(fixed, 0, -50)
+    shift_decode(cpu, 1, -81)
+    check_replays(summary, shared, results)
+    shift_decode(cpu, 1, -1)
+    try:
+        check_replays(summary, shared, results)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('accepted conflicting decode bounds for the same off run')
     assert len(results) == 12
     for result in results:
         cell = 2 * result['rotation'] + result['stream']
