@@ -3,31 +3,29 @@
 
 def greedy_pair(raw, *, verify_first=None):
     if type(raw) is not bytes:
-        raise ValueError
+        raise ValueError("invalid greedy ID pair: expected bytes")
 
-    def parse_id(s):
-        if not s or len(s) > 6 or (len(s) > 1 and s[0] == 48):
-            raise ValueError
-        value = 0
-        for b in s:
-            if b < 48 or b > 57:
-                raise ValueError
-            value = value * 10 + b - 48
-        if value > 262143:
-            raise ValueError
-        return value
+    def read_id(start, delimiter, index):
+        # Bound both the scan and the diagnostic to six digits plus a separator.
+        end = raw.find(delimiter, start, start + 7)
+        token = raw[start:end if end >= 0 else start + 7]
+        value = int(token) if token.isdigit() and len(token) <= 6 else None
+        if value is None or value > 262143 or (len(token) > 1 and token.startswith(b"0")):
+            raise ValueError(f"invalid greedy ID pair: index={index} got={token!r}")
+        if end < 0:
+            name = "space" if delimiter == b" " else "LF"
+            raise ValueError(f"invalid greedy ID pair: missing {name} after index={index}")
+        return value, end + 1
 
     # prefix.cu flushes the first ID with a space before predicting the next.
     # Never infer an answer from a truncated prefix without that delimiter.
-    sep = raw.find(b" ", 0, 7)
-    if sep < 0:
-        raise ValueError
-    first = parse_id(raw[:sep])
+    first, start = read_id(0, b" ", 0)
     if verify_first is not None:
         verify_first(first)
-    if not raw.endswith(b"\n") or len(raw) > sep + 8:
-        raise ValueError
-    return first, parse_id(raw[sep + 1:-1])
+    second, end = read_id(start, b"\n", 1)
+    if end != len(raw):
+        raise ValueError("invalid greedy ID pair: extra bytes after LF")
+    return first, second
 
 
 def audit_tail(rows):

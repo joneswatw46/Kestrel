@@ -146,6 +146,17 @@ class Eviction(unittest.TestCase):
         for status in (False, 0.0):
             self.assertRaises(ValueError, check_capture, 2049, status, b'0 0\n', log)
 
+    def test_greedy_output_first_difference(self):
+        log = self.capture()
+        for raw, reason in ((b'0', 'missing space after index=0'),
+                            (b'00 1\n', "index=0 got=b'00'"),
+                            (b'0 ', "index=1 got=b''"),
+                            (b'0 1', 'missing LF after index=1'),
+                            (b'0 262144', "index=1 got=b'262144'"),
+                            (b'0 1\n2\n', 'extra bytes after LF')):
+            with self.subTest(raw=raw):
+                self.assertRaisesRegex(ValueError, reason, check_capture, 2049, 0, raw, log)
+
     def test_cancel_then_first_eviction(self):
         ids = check_capture(2049, 0, b'0 262143\n', self.capture())
         output = b'0\ncancelled\n0\n262143\ndone\n'
