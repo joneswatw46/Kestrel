@@ -55,6 +55,23 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
     return rows[0, trial:trial+depth].view('<f4')
 
 
+def check_switch_inputs(first, second):
+    """The A/B replay changes the image, not the 23 teacher-forced IDs."""
+    width = 2 + 3072  # position, next token, target hidden words
+    if len(first) != 390 * width * 4 or len(second) != 23 * width * 4:
+        raise AssertionError(('draft input length', len(first), len(second)))
+    a, b = (np.frombuffer(data, '<u4').reshape(-1, width) for data in (first, second))
+    for name, rows in (('initial', a), ('new', b)):
+        mismatch = rows[:, 0] != np.arange(len(rows))
+        if mismatch.any():
+            i = int(mismatch.argmax())
+            raise AssertionError(('draft input position', name, i, int(rows[i, 0])))
+    compare_bits(b[:, 1:2], a[:23, 1:2], 1, 'input token', 0)
+    compare_bits(b[:14, 2:], a[:14, 2:], 1, 'input hidden', 0)
+    if np.array_equal(b[14, 2:], a[14, 2:]):
+        raise AssertionError('stale input image row')
+
+
 def check_draft_switch(actual, first, second):
     """Compare A/A/B/B to independent captures, including expert order and bits."""
     if len(first) != 390 or len(second) != 23:
@@ -89,6 +106,45 @@ def check_draft_switch(actual, first, second):
                                           hex(int(got[col])), hex(int(ref[col]))))
             raise AssertionError(('draft replay', phase, i))
         start += len(reference)
+
+
+def switch_input_test():
+    a = np.zeros((390, 3074), dtype='<u4')
+    a[:, 0] = np.arange(len(a))
+    a[:, 1] = np.arange(len(a)) + 100
+    b = a[:23].copy()
+    b[14, -1] = 0x3f800000
+    first, second = a.tobytes(), b.tobytes()
+    check_switch_inputs(first, second)
+    faults = 0
+    for rows, i, j, expected in (
+        (a, 389, 0, ('draft input position', 'initial', 389)),
+        (b, 0, 0, ('draft input position', 'new', 0)),
+        (b, 22, 1, ('EOS mismatch', 1, 'input token', 22, 0)),
+        (b, 13, -1, ('EOS mismatch', 1, 'input hidden', 13, 3071)),
+    ):
+        rows[i, j] ^= 1
+        try:
+            check_switch_inputs(a.tobytes(), b.tobytes())
+        except AssertionError as error:
+            assert error.args[0][:len(expected)] == expected
+        else:
+            raise AssertionError(('missed input fault', i, j))
+        rows[i, j] ^= 1
+        faults += 1
+    for left, right, expected in (
+        (first[:-1], second, 'draft input length'),
+        (first, second + b'x', 'draft input length'),
+        (first, a[:23].tobytes(), 'stale input image row'),
+    ):
+        try:
+            check_switch_inputs(left, right)
+        except AssertionError as error:
+            assert error.args[0] == expected or error.args[0][0] == expected
+        else:
+            raise AssertionError(('missed input fault', expected))
+        faults += 1
+    print('PASS synthetic switch inputs rows', len(a), len(b), 'faults', faults)
 
 
 def switch_test():
@@ -255,6 +311,7 @@ def self_test():
                 raise AssertionError(('mixed EOS traces accepted', name, request))
             faults += 1
     print('PASS EOS synthetic layouts', len(cases), 'trace faults', faults)
+    switch_input_test()
     switch_test()
 
 
