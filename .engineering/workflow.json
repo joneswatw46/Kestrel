@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T23:44:56+00:00",
-    "checked_revision": 2902,
+    "checked_at": "2026-12-22T23:50:44+00:00",
+    "checked_revision": 2908,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4990,6 +4990,16 @@
       "summary": "短文拒絕契約保留。單次工作程序入口不代表 32K API 已通，仍須選列長文能力及資料通道串接與同版驗收。",
       "title": "區分原生 2048 常駐上限與合成 32K 端點",
       "updated_revision": 2900
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2903,
+      "id": "EVD-414",
+      "method": "0f9b797、7abe270，預設及圖文仍 2048，輸出不超 2048。五開關並拒絕投影擷取。C 驗 1024 組設定、84 邊界，作者外 63 正 157 反。B 原生工具歷史含反序回填。D 獨驗固定詞表注入 64/64，32 啟動逐 ID 相符、32 拒絕不啟動、斷線重試 4 組。見 a-c4.log、b6-native.log、b6-http-final.log、d6-first.log。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "此為測試路徑。無工具多輪沿原模板限制，未開服務。待 T-48 逐級實填、同版實際生成、工具回填、回收和寫碼驗收。",
+      "title": "明示選列文字 32K 以單次輸入接通原生 CLI 和隔離 HTTP",
+      "updated_revision": 2906
     }
   ],
   "findings": [],
@@ -33924,6 +33934,66 @@
       "operation": "activity.update",
       "revision": 2902,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T23:50:39+00:00",
+      "changed_ids": [
+        "EVD-414"
+      ],
+      "operation": "evidence.add",
+      "revision": 2903,
+      "summary": "新增 EVD-414 明示選列文字 32K 以單次輸入接通原生 CLI 和隔離 HTTP"
+    },
+    {
+      "at": "2026-12-22T23:50:40+00:00",
+      "changed_ids": [
+        "EVD-414",
+        "LINK-1099",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2904,
+      "summary": "新增 produced_by：TASK-028 → EVD-414"
+    },
+    {
+      "at": "2026-12-22T23:50:41+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-414",
+        "LINK-1100"
+      ],
+      "operation": "link.add",
+      "revision": 2905,
+      "summary": "新增 validates：AC-036 → EVD-414"
+    },
+    {
+      "at": "2026-12-22T23:50:42+00:00",
+      "changed_ids": [
+        "EVD-414"
+      ],
+      "operation": "evidence.status",
+      "revision": 2906,
+      "summary": "EVD-414：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:50:43+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2907,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T23:50:43+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2908,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -43808,6 +43878,24 @@
       "to": "EVD-413",
       "type": "validates",
       "updated_revision": 2899
+    },
+    {
+      "created_revision": 2904,
+      "from": "TASK-028",
+      "id": "LINK-1099",
+      "label": "",
+      "to": "EVD-414",
+      "type": "produced_by",
+      "updated_revision": 2904
+    },
+    {
+      "created_revision": 2905,
+      "from": "AC-036",
+      "id": "LINK-1100",
+      "label": "",
+      "to": "EVD-414",
+      "type": "validates",
+      "updated_revision": 2905
     }
   ],
   "phase": "implementation_validation",
@@ -44179,7 +44267,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2902,
+  "revision": 2908,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -44202,10 +44290,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "waiting",
-        "summary": "離線單序列步進先讀一行。待 T-48 以同版核對單次與貪婪結果、取消及列數。",
-        "updated_at": "2026-12-22T23:44:54+00:00",
-        "updated_revision": 2901
+        "state": "running",
+        "summary": "T-48 #3808 證實 9ac2af7 於 07:47:45 啟動 T48-3805A，先驗短文及首淘汰，尚無同版 256K 結果。",
+        "updated_at": "2026-12-22T23:50:43+00:00",
+        "updated_revision": 2907
       },
       {
         "actor": "T-47",
@@ -44215,9 +44303,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "真實分詞 2049 至 32768 仍拒絕。待接通有明確能力限制的選列文字路徑、同版取回與 HTTP 實測。",
-        "updated_at": "2026-12-22T23:44:55+00:00",
-        "updated_revision": 2902
+        "summary": "32K 文字 CLI 與隔離 HTTP 已離線核對。待選列 8K、32K 逐級實填及同版實際多輪工具、串流、斷線與寫碼。",
+        "updated_at": "2026-12-22T23:50:43+00:00",
+        "updated_revision": 2908
       },
       {
         "actor": "T-47",
@@ -44974,6 +45062,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T23:44:55+00:00",
+  "updated_at": "2026-12-22T23:50:43+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
