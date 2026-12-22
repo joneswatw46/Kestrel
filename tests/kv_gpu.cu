@@ -24,6 +24,7 @@ namespace {
 using namespace kestrel;
 using device::check;
 using device::KvReduction;
+enum class InputRow { floats, dense, projected };
 
 // Keep complete CPU mirrors of the touched pages and adjacent guards.
 // The pool has a real final page, but no full-length host cache is needed.
@@ -31,7 +32,7 @@ template<KvReduction Reduction>
 struct Fixture {
     std::map<std::size_t, std::vector<std::uint8_t>> expected;
     device::Buffer k{256 * sizeof(double)}, v{256 * sizeof(double)},
-                   dsa{128 * sizeof(float)}, accepted{sizeof(int)};
+                   dsa{128 * sizeof(double)}, accepted{sizeof(int)};
     device::KvStorage pool;
 
     explicit Fixture(std::size_t capacity = kMaxTokens)
@@ -108,7 +109,7 @@ struct Fixture {
         verify("DSA", dsa, old.dsa);
     }
 
-    template<bool Short = false>
+    template<InputRow Input = InputRow::floats>
     void write(std::size_t layer, std::size_t token, const KvRow& row, bool valid = true) {
         const auto number = token / kPageTokens;
         KvRow old;
@@ -122,15 +123,26 @@ struct Fixture {
         if (cpu != valid) throw std::runtime_error("unexpected CPU verdict");
         int status = -1;
         check(cudaMemcpy(accepted.ptr, &status, sizeof(status), cudaMemcpyHostToDevice));
-        if constexpr (Short) {
+        if constexpr (Input != InputRow::floats) {
             auto widen = [](device::Buffer& dst, const auto& src) {
                 std::array<double, 256> values;
                 std::copy(src.begin(), src.end(), values.begin());
-                check(cudaMemcpy(dst.ptr, values.data(), sizeof(values), cudaMemcpyHostToDevice));
+                if constexpr (Input == InputRow::projected) {
+                    // Nudge the midpoint, keeping the maximum exactly
+                    // 448 so even a faulty double scale would stay 1.
+                    for (std::size_t i = 0; i < src.size(); ++i)
+                        if (values[i] == 1.0625)
+                            values[i] = std::nextafter(values[i], 2.);
+                }
+                check(cudaMemcpy(dst.ptr, values.data(), src.size() * sizeof(double), cudaMemcpyHostToDevice));
                 return reinterpret_cast<const double*>(dst.ptr);
             };
-            device::store_short_kv<Reduction>(pool.page(number), number, layer, token, 2048,
-                widen(k, row.k), widen(v, row.v), reinterpret_cast<int*>(accepted.ptr));
+            if constexpr (Input == InputRow::dense)
+                device::store_short_kv<Reduction>(pool.page(number), number, layer, token, 2048,
+                    widen(k, row.k), widen(v, row.v), reinterpret_cast<int*>(accepted.ptr));
+            else
+                device::store_projected_kv<Reduction>(pool.page(number), number, layer, token, pool.capacity(),
+                    widen(k, row.k), widen(v, row.v), widen(dsa, row.dsa), reinterpret_cast<int*>(accepted.ptr));
         } else {
             auto upload = [](device::Buffer& dst, const auto& src) {
                 check(cudaMemcpy(dst.ptr, src.data(), src.size() * sizeof(float), cudaMemcpyHostToDevice));
@@ -318,16 +330,16 @@ void exercise() {
         dense.v.fill(-1.f);
         dense.k[group * 32] = 448.f;
         dense.v[group * 32 + 31] = -896.f;
-        fixture.template write<true>(0, 16, dense);
+        fixture.template write<InputRow::dense>(0, 16, dense);
     }
     dense.k.front() = 112.f;
     dense.v.back() = limits::infinity();
-    fixture.template write<true>(0, 16, dense, false);
+    fixture.template write<InputRow::dense>(0, 16, dense, false);
     dense.v.back() = 448.f;
     dense.k[31] = limits::quiet_NaN();
-    fixture.template write<true>(0, 16, dense, false);
+    fixture.template write<InputRow::dense>(0, 16, dense, false);
     dense.k[31] = -224.f;
-    fixture.template write<true>(0, 16, dense);
+    fixture.template write<InputRow::dense>(0, 16, dense);
     // A finite peak can fail after reduction. Exercise a scale that rounds
     // to zero, a normalized peak past the last tie, then the tie itself.
     // Cross warp boundaries and keep the same DSA data for both write paths.
@@ -342,7 +354,7 @@ void exercise() {
             fixture.write(0, 16, edge, valid);
             auto shorter = edge;
             (key ? shorter.v : shorter.k).front() = 224.f;
-            fixture.template write<true>(0, 16, shorter, valid);
+            fixture.template write<InputRow::dense>(0, 16, shorter, valid);
         }
     }
     for (unsigned i = 0; i < 128; ++i) {
@@ -361,6 +373,28 @@ void exercise() {
     }
     row.dsa.back() = 464.f * limits::denorm_min();
     fixture.write(7, kMaxTokens - 1, row);
+    // All three native projections share the same commit. Poison the
+    // last component in turn and require the previous physical row.
+    for (unsigned t : {15u, 16u, 2047u, 2048u, 262143u}) {
+        auto projected = dense;
+        // With peak 448, 1.0625 is an E4M3 tie. The extra binary64
+        // bit must disappear before the round-to-even decision.
+        projected.k[0] = 448.f;
+        projected.k[1] = 1.0625f;
+        projected.dsa[0] = -0.f;
+        projected.dsa.back() = 1.05f;
+        fixture.template write<InputRow::projected>(7, t, projected);
+        projected.k[0] = 12.f;
+        projected.v[0] = -23.f;
+        projected.dsa[0] = 34.f;
+        for (auto* end : {&projected.k.back(), &projected.v.back(), &projected.dsa.back()}) {
+            const float saved = *end;
+            *end = limits::quiet_NaN();
+            fixture.template write<InputRow::projected>(7, t, projected, false);
+            *end = saved;
+        }
+        fixture.template write<InputRow::projected>(7, t, projected);
+    }
     fixture.verify_table();
     cudaFuncAttributes full{}, dense_attr{};
     check(cudaFuncGetAttributes(&full, device::kv_detail::encode_row<3, float, Reduction>));
