@@ -909,6 +909,7 @@ def replay():
             ('nonstream:', b'{"stream":false}', '1 0\n',
              (typed.replace('"name": "b", ', ''),
               typed.replace('"type":"function","function": {"name": "b", "arguments": "{}"}', '"type":"function"'),
+              typed.replace('"type":"function",', '', 1),
               typed.replace('"type":"function"', '"type":"other"', 1)),
              typed),
             ('stream:', b'{"stream":true}', '2 0\n',
@@ -923,7 +924,7 @@ def replay():
         result, data = launch(False, prompt, token + good, body=body)
         if result.returncode or data or result.stdout != good.encode():
             raise AssertionError((good, result, data))
-    print('PASS reject missing or conflicting tool metadata (5), preserve late and repeated names (2)')
+    print('PASS reject missing or conflicting tool metadata (6), preserve late and repeated names (2)')
     # The outer reply can be entirely ASCII while the ID itself is
     # impossible to encode for the next tool result.
     for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
