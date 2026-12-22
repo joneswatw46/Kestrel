@@ -1085,7 +1085,9 @@ def image_pairs(exe):
                 try:
                     check(t, d)
                 except AssertionError as error:
-                    assert error.args == (first,), error
+                    unit = 'word' if first[0] == 'target' else 'token'
+                    assert error.args == ((*first, 8, unit, 1, struct.pack('<I', old).hex(),
+                                           struct.pack('<I', new).hex()),), error
                     faults += 1
                 else:
                     raise AssertionError(('accepted old image', a, b, depth, first))
@@ -1105,7 +1107,10 @@ def image_pairs(exe):
                         detail, = error.args
                         assert detail[:2] == (kind, 1), error
                         if kind == 'draft':
-                            assert detail[2:] == divmod(pos // 8, depth), error
+                            assert detail[2:4] == divmod(pos // 8, depth), error
+                        unit = 'word' if kind == 'target' else 'token'
+                        assert detail[4:] == (8, unit, 1, stale[pos+4:pos+8].hex(),
+                                              clean[pos+4:pos+8].hex()), error
                         single[kind] += 1
                     else:
                         raise AssertionError(('accepted old row', a, b, depth, kind, pos // 8))
