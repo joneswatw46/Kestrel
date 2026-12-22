@@ -1,9 +1,51 @@
 #pragma once
 #include <charconv>
+#include <istream>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 namespace bench {
+inline int token_id(std::string_view s, int vocab) {
+    int id = 0;
+    const auto end = s.data() + s.size();
+    const auto [p, ec] = std::from_chars(s.data(), end, id);
+    if (ec != std::errc{} || p != end || id < 0 || id >= vocab)
+        throw std::invalid_argument("invalid token");
+    return id;
+}
+
+// Long prompts can exceed exec's argv limit. Read a single bounded line
+// before loading weights. Step mode owns stdin for next/cancel commands.
+inline std::vector<int> resident_stdin_ids(std::istream& input, bool selected_greedy,
+                                           int arguments, int limit, int vocab) {
+    if (!selected_greedy || arguments != 1)
+        throw std::invalid_argument("--stdin-ids requires selected resident greedy and no other IDs");
+    std::vector<int> ids;
+    char field[6]; // Nano IDs are in [0, 262143].
+    std::size_t size = 0;
+    char c;
+    while (input.get(c)) {
+        if (c != ' ' && c != '\n') {
+            if (c < '0' || c > '9' || size == sizeof(field) || (size && field[0] == '0'))
+                throw std::invalid_argument("invalid prompt ID");
+            field[size++] = c;
+            continue;
+        }
+        if (!size) throw std::invalid_argument("empty prompt ID");
+        if (ids.size() >= static_cast<std::size_t>(limit))
+            throw std::invalid_argument("selected history exceeds context");
+        ids.push_back(token_id({field, size}, vocab));
+        size = 0;
+        if (c == '\n') {
+            if (input.get(c) || !input.eof() || input.bad())
+                throw std::invalid_argument("expected EOF after prompt");
+            return ids;
+        }
+    }
+    throw std::invalid_argument("expected LF after prompt");
+}
+
 inline int resident_root(int argc, const char* const* argv, unsigned& reserve_mib) {
     reserve_mib = 256;
     int index = 3;

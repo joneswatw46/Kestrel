@@ -1,9 +1,11 @@
 #include "kv_capacity.hpp"
 #include "kv_prefill.hpp"
 #include "resident_options.hpp"
+#include "resident_prompt_fixture.hpp"
 
 #include <initializer_list>
 #include <limits>
+#include <sstream>
 
 namespace {
 void check_resident_options() {
@@ -57,6 +59,42 @@ void reject(bench::KvCapacity& kv, std::size_t prompt, std::size_t predictions) 
     }
     throw std::runtime_error("invalid KV request accepted");
 }
+
+void check_stdin_ids() {
+    constexpr int limit = kestrel::kMaxTokens - 1;
+    for (int count : {2048, 8190, 32766, 131070, 262142, 262143}) {
+        std::istringstream in(long_prompt(count));
+        const auto ids = bench::resident_stdin_ids(in, true, 1, limit, 262144);
+        if (ids.size() != std::size_t(count)) throw std::runtime_error("truncated prompt");
+        for (int i = 0; i < count; ++i) {
+            const int expected = i % 16 == 0 ? 0 : i % 16 == 15 ? 262143 : i;
+            if (ids[i] != expected) throw std::runtime_error("prompt ID out of order");
+        }
+        bench::KvCapacity capacity(limit);
+        capacity.include(ids.size(), count == limit ? 1 : 2);
+        expect(capacity, std::min(limit, count + 1));
+        reject(capacity, ids.size(), limit - count + 2);
+    }
+    auto invalid = [&](const std::string& data, bool selected = true, int args = 1) {
+        std::istringstream in(data);
+        try {
+            bench::resident_stdin_ids(in, selected, args, limit, 262144);
+        } catch (const std::invalid_argument&) {
+            if ((!selected || args != 1) && in.tellg() != 0)
+                throw std::runtime_error("consumed step commands");
+            return;
+        }
+        throw std::runtime_error("accepted invalid resident input");
+    };
+    invalid("next\n", false);
+    invalid("1\n", true, 2);
+    invalid(long_prompt(limit + 1));
+    invalid(std::string("0\0\n", 3));
+    for (auto text : {"", "\n", "1", " 1\n", "1 \n", "1  2\n", "1\t2\n", "1\r\n",
+                      "0\n1\n", "1\n\n", "00\n", "-0\n", "+1\n", "262144\n", "1234567\n",
+                      "1 reset 2\n", "cancel\n"})
+        invalid(text);
+}
 // The final prediction is returned without feedback. It still occupies
 // a logical position for admission, even when no new page is allocated.
 void check_output_reservation() {
@@ -97,6 +135,7 @@ void check_output_reservation() {
 
 int main() {
     check_resident_options();
+    check_stdin_ids();
     check_output_reservation();
     bench::KvCapacity reset(2048);
     expect(reset, 1);
