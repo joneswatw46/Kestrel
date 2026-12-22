@@ -116,11 +116,18 @@ def serve_http(codec, prefix, checkpoint, fd):
             raise RuntimeError('resident HTTP delivery failed')
 
 
-def valid_stream(response, require_done):
-    """Check complete SSE events without rewriting the original wire bytes."""
+def valid_json_object(payload):
     def invalid_number(value):
         raise ValueError(value)
 
+    try:
+        return isinstance(json.loads(payload.decode('utf-8'), parse_constant=invalid_number), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
+def valid_stream(response, require_done):
+    """Check complete SSE events without rewriting the original wire bytes."""
     fields = []
     seen = done = False
     for line in response.splitlines():
@@ -142,11 +149,7 @@ def valid_stream(response, require_done):
         if payload == b'[DONE]':
             done = True
             continue
-        try:
-            chunk = json.loads(payload.decode('utf-8'), parse_constant=invalid_number)
-        except (ValueError, RecursionError):
-            return False
-        if not isinstance(chunk, dict):
+        if not valid_json_object(payload):
             return False
         seen = True
     return seen and not fields and (done or not require_done)
@@ -207,6 +210,8 @@ def generate(codec, prefix, checkpoint, body):
             raise RuntimeError('resident response failed') from None
         stream = json.loads(body).get('stream') is True
         if (stream or body_start.startswith(b'data:')) and not valid_stream(response, stream):
+            raise RuntimeError('resident response failed')
+        if body_start.startswith(b'{') and not valid_json_object(response):
             raise RuntimeError('resident response failed')
         return response
 
