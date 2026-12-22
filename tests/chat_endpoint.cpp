@@ -136,6 +136,48 @@ void fixed_worker_limits() {
     check(output.find(R"("finish_reason":"length")") != output.npos && output.ends_with("data: [DONE]\n\n"));
 }
 
+void tool_argument_retry(bool stream) {
+    using namespace kestrel;
+    std::istringstream replies("1\n2\ncancelled\n1\n2\ndone\n");
+    std::ostringstream actions;
+    ResidentChatStep engine(replies, actions);
+    const ChatEndpoint api{"Nano", 32, 3, 4096};
+    std::string output;
+    auto run = [&](unsigned limit, std::string_view tail) {
+        api.serve("POST", "/v1/chat/completions",
+            R"({"model":"Nano","messages":[{"role":"user","content":"code"}],"max_tokens":)" +
+                std::to_string(limit) + R"(,"stream":)" + (stream ? "true}" : "false}"),
+            "id", 1, engine, [](const auto&) { return std::vector<int>{1}; },
+            [&](std::string_view) {
+                output.clear();
+                return [&](std::string_view bytes) { output += bytes; return bytes.size(); };
+            },
+            [&](const auto&, auto cap, ChatDelivery& events) {
+                return engine.generate(cap, [&](unsigned id) {
+                    if (id == 1) {
+                        events.tool("t", "read");
+                        events.arguments(0, R"({"files":[{"path":"a")");
+                    } else {
+                        events.arguments(0, tail);
+                    }
+                    return id == 2;
+                });
+            });
+    };
+    try { run(3, R"(,"path":"b"}]})"); throw std::runtime_error("duplicate path accepted"); }
+    catch (const std::invalid_argument& e) { check(std::string_view(e.what()) == "duplicate chat field"); }
+    check(engine.slot.ready() && actions.str() == "next\ncancel\n" && replies.peek() == '1');
+    check(output.empty() == !stream && output.find("[DONE]") == output.npos &&
+          output.find(R"("finish_reason":"tool_calls")") == output.npos);
+    // The same key in two distinct objects is valid. Reuse the same ID
+    // and finish at the final token without another cancellation.
+    run(2, R"(},{"path":"c"}]})");
+    check(engine.slot.ready() && actions.str() == "next\ncancel\nnext\n" &&
+          replies.peek() == std::char_traits<char>::eof());
+    check(output.find(R"("finish_reason":"tool_calls")") != output.npos &&
+          output.ends_with("data: [DONE]\n\n") == stream);
+}
+
 void resident_replay(std::string replies, unsigned disconnect, bool confirmed,
                      std::string expected_actions, unsigned eos = 0) {
     using namespace kestrel;
@@ -198,6 +240,8 @@ int main() {
         for (bool exceptions : {false, true})
             failed_launch(partial, exceptions);
     fixed_worker_limits();
+    tool_argument_retry(false);
+    tool_argument_retry(true);
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");
     resident_replay("13125\n1046\ncancelled\n", 1046, true, "next\ncancel\n");
