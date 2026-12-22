@@ -117,6 +117,17 @@ def check_teacher_token(name, i, token):
         raise AssertionError(('draft input EOS', name, i, token))
 
 
+def check_finite_row(values, label, comparison=None):
+    """Compare words up to the first invalid value, in capture order."""
+    invalid = ~np.isfinite(values)
+    stop = int(invalid.argmax()) if invalid.any() else len(values)
+    if comparison is not None:
+        got, expected, request, phase, i = comparison
+        compare_bits(got[None, :stop], expected[None, :stop], request, phase, i)
+    if stop < len(values):
+        raise AssertionError((*label, stop))
+
+
 def check_long_inputs(payload, tokens, hidden):
     """Check all 390 serialized teacher rows against the target capture."""
     if (len(tokens) != 390 or hidden.shape != (390, 3072) or hidden.dtype != '<f4'
@@ -129,10 +140,8 @@ def check_long_inputs(payload, tokens, hidden):
         # A repeatable error can contaminate both the target and payload.
         # The EOS-only run has no second image to cross-check against.
         check_teacher_token('initial', i, int(row[1]))
-        invalid = ~np.isfinite(hidden[i])
-        if invalid.any():
-            raise AssertionError(('nonfinite draft input', 'initial', i, int(invalid.argmax())))
-        compare_bits(rows[i:i+1, 2:], hidden[i:i+1].view('<u4'), 0, 'long input', i)
+        check_finite_row(hidden[i], ('nonfinite draft input', 'initial', i),
+                         (row[2:], hidden[i].view('<u4'), 0, 'long input', i))
 
 
 def check_switch_inputs(first, second):
@@ -152,11 +161,8 @@ def check_switch_inputs(first, second):
             if rows is b:
                 compare_bits(b[i:i+1, 1:2], a[i:i+1, 1:2], 1, 'input token', i)
             hidden = row[2:].view('<f4')
-            invalid = ~np.isfinite(hidden)
-            if invalid.any():
-                raise AssertionError(('nonfinite draft input', name, i, int(invalid.argmax())))
-            if rows is b and i < 14:
-                compare_bits(b[i:i+1, 2:], a[i:i+1, 2:], 1, 'input hidden', i)
+            comparison = (row[2:], a[i, 2:], 1, 'input hidden', i) if rows is b and i < 14 else None
+            check_finite_row(hidden, ('nonfinite draft input', name, i), comparison)
             # A sign change on zero alone cannot establish a different image.
             if rows is b and i == 14 and np.array_equal(hidden, a[i, 2:].view('<f4')):
                 raise AssertionError('stale input image row')
@@ -562,6 +568,28 @@ def switch_input_test():
     # activation, can be common to both inputs or fall outside B.
     tokens, hidden = a[:, 1].tolist(), a[:, 2:].view('<f4')
     check_long_inputs(first, tokens, hidden)
+    # An earlier changed sign must remain visible when the final word
+    # in the same hidden row is nonfinite. Repair only the first word.
+    for name, source, i, request, phase in (
+            ('initial', a, 389, 0, 'long input'), ('new', b, 13, 1, 'input hidden')):
+        damaged = source.copy()
+        damaged[i, 2] = 0x80000000
+        damaged[i, -1] = 0x7fc00000
+        reference = damaged[:, 2:].view('<f4').copy()
+        reference[i, 0] = 0.
+        for expected in (('EOS mismatch', request, phase, i, 0, '0x80000000', '0x0'),
+                         ('nonfinite draft input', name, i, 3071)):
+            try:
+                if request:
+                    check_switch_inputs(first, damaged.tobytes())
+                else:
+                    check_long_inputs(damaged.tobytes(), tokens, reference)
+            except AssertionError as error:
+                assert error.args[0] == expected
+            else:
+                raise AssertionError(('missed mixed hidden errors', expected))
+            damaged[i, 2] = 0
+            faults += 1
     for i, word, value, expected in (
             (0, 1, 262144, 'draft input vocabulary'),
             (18, 1, 2, 'draft input EOS'),
