@@ -1531,6 +1531,27 @@ def test_wide_key_cutoff():
         check_key_scales(stale_steps.tobytes(), scales[1])
     print('PASS synthetic wrapped_key_capture pow2_control=1 page_rejections=2')
 
+    # Reserve the final prediction at 256K. Four keys share the same
+    # low 16 bits; two survive, but the survivors differ by format.
+    peaks = np.zeros(262143, dtype='<f4')
+    peaks[:2046] = 2
+    positions = [65534, 131070, 196606, 262142]
+    peaks[positions] = [1, 1.01, 1.02, 1.05]
+    scales = np.empty((2, len(peaks)), dtype='<f4')
+    values, order = rank_prefix(query, np.array([0., 0., 0., 2.]), peaks, project,
+                                key_scales=scales)
+    for fmt, survivors in enumerate((positions[:2], positions[-2:][::-1])):
+        expected = np.array([*range(2046), *survivors], dtype='<u4')
+        np.testing.assert_array_equal(order[fmt], expected)
+        steps = (np.full(4, 1/256, dtype='<f4') if fmt == 0 else
+                 peaks[positions] / np.float32(448))
+        np.testing.assert_array_equal(scales[fmt, positions], steps)
+        restored = steps * (256 if fmt == 0 else 448)
+        scores = 4 * restored.astype(np.float64) / math.sqrt(512)
+        np.testing.assert_array_equal(values[fmt, positions], scores)
+        check_device_scores(values[fmt].astype('<f4').tobytes(), expected.tobytes(), values[fmt])
+    print('PASS synthetic reserved_256k low16_aliases=4 different_survivors=2')
+
 
 def test_long_device_order():
     # The resident path reserves one logical token for the last prediction.
