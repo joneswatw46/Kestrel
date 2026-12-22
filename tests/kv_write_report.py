@@ -337,6 +337,18 @@ def self_test():
     # A later error on the same line or next event must not mask the first.
     diagnosed = 0
     for i in range(2, len(lines) - 1):
+        # A single zero duration invalidates its own launch, even when
+        # every other sample and the two derived fields remain positive.
+        case = lines.copy()
+        case[i] = re.sub(r'event_ms=\S+', 'event_ms=0', lines[i])
+        try:
+            report('\n'.join(case))
+        except ValueError as error:
+            if str(error) != f'invalid timing: {case[i]}':
+                raise AssertionError(error) from error
+            diagnosed += 1
+        else:
+            raise AssertionError(('accepted zero event', i))
         for field in ('event_ms', 'mean_us_per_row', 'payload_B_per_s'):
             case = lines.copy()
             prefix, suffix = case[i].split(field + '=')
