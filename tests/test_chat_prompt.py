@@ -382,6 +382,48 @@ def check_prompt(http, prompt, accepted, token='42'):
             raise AssertionError((http, result, data))
 
 
+def check_misplaced_choice_payload():
+    def frame(choice):
+        return 'data: ' + json.dumps({'choices': [choice]}) + '\n\n'
+
+    def reply_with_middle(middle):
+        return ''.join([
+            frame({'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': '{"n":1'}}]}}),
+            frame(middle),
+            frame({'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': '2}'}}]}}),
+            frame({'finish_reason': 'tool_calls'}),
+            'data: [DONE]\n\n',
+        ])
+
+    bad_middles = [
+        {'tool_calls': [{'index': 0, 'function': {'arguments': '3'}}]},
+        {'arguments': '3'},
+        {'content': '3'},
+    ]
+    for middle in bad_middles:
+        reply = reply_with_middle(middle)
+        result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+        if result.returncode != 1:
+            raise AssertionError('bad payload must return code 1')
+        if result.stdout != b'':
+            raise AssertionError('bad payload must have empty stdout')
+        if data:
+            raise AssertionError('bad payload must have empty data')
+        if not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed'):
+            raise AssertionError('bad payload must report resident response failure')
+
+    reply = reply_with_middle({'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': '3'}}]}})
+    result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+    if result.returncode != 0:
+        raise AssertionError('valid payload must return code 0')
+    if data:
+        raise AssertionError('valid payload must have empty data')
+    if result.stdout != reply.encode():
+        raise AssertionError('valid payload must preserve buffered SSE output')
+
+    print('PASS')
+
+
 def check_choice_framing():
     for streaming in (False, True):
         prompt = '2 0\n' if streaming else '1 0\n'
@@ -1160,6 +1202,7 @@ def replay():
             raise AssertionError((valid, result, data))
     print('PASS reject lone surrogates in tool IDs (4), preserve NUL and surrogate pair (2)')
     check_choice_framing()
+    check_misplaced_choice_payload()
     # A leading keepalive or metadata field must not disable SSE validation
     # when the request omitted stream.
     for prefix in (': keepalive\n\n', 'event: message\n', 'id: 1\n', 'retry: 30\n',
