@@ -267,6 +267,13 @@ void tool_recovery(const bench::ChatCodec& codec) {
             launch += launch;
             check(opened == 2 && worker.slot.ready() && wire == prefix && commands.str() == launch &&
                   replies.tellg() == std::streampos(2 * first.size()));
+            // An out-of-budget request between failed writes and the
+            // final retry must leave the pending worker reply untouched.
+            reject<std::invalid_argument>([&] {
+                run(R"({"model":"Nano","messages":[{"role":"user","content":"aab"}],"max_tokens":9})");
+            });
+            check(opened == 2 && worker.slot.ready() && wire == prefix && commands.str() == launch &&
+                  replies.tellg() == std::streampos(2 * first.size()));
         }
         run(plain);
         ChatResponse response("id", "Nano", 1, stream);
