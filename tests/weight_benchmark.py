@@ -252,6 +252,61 @@ class ReportTests(unittest.TestCase):
                 warm[cache_col] = warm_value
                 self.assertEqual(summarize(self.write(rows)), original_summary)
 
+    def test_cross_mode_cache_reads(self):
+        header = list(HEADER)
+        base_rows = [row[:] for row in ROWS]
+
+        def swap_stage_cache(data, hdr, stage):
+            mode_i = hdr.index("mode")
+            stage_i = hdr.index("stage")
+            cache_i = hdr.index("cache_read")
+            b_i = next(i for i, row in enumerate(data)
+                       if row[mode_i] == "B" and row[stage_i] == stage)
+            c_i = next(i for i, row in enumerate(data)
+                       if row[mode_i] == "C" and row[stage_i] == stage)
+            data[b_i][cache_i], data[c_i][cache_i] = (
+                data[c_i][cache_i], data[b_i][cache_i])
+
+        baseline_path = self.write(
+            [row[:] for row in base_rows], header=header[:])
+        baseline_summary = summarize(baseline_path)
+
+        for stage in ("cold", "warm"):
+            with self.subTest(stage=stage):
+                swapped = [row[:] for row in base_rows]
+                swap_stage_cache(swapped, header, stage)
+                rotated_header = header[7:] + header[:7]
+                rotated_rows = [row[7:] + row[:7] for row in swapped]
+                rotated_rows.reverse()
+
+                for layout, hdr, data in (
+                    ("original", header[:], swapped),
+                    ("rotated_reversed", rotated_header, rotated_rows),
+                ):
+                    with self.subTest(stage=stage, layout=layout):
+                        path = self.write(
+                            [row[:] for row in data], header=hdr[:])
+                        before = path.read_bytes()
+
+                        with self.assertRaises(ValueError) as raised:
+                            summarize(path)
+                        error_text = str(raised.exception)
+                        self.assertTrue(error_text.startswith(
+                            f"mode=B stage={stage} cache_read="))
+
+                        proc = self.cli(path)
+                        self.assertEqual(proc.returncode, 1)
+                        self.assertEqual(proc.stdout, "")
+                        self.assertEqual(proc.stderr.strip(), error_text)
+                        self.assertEqual(path.read_bytes(), before)
+
+                        restored = [row[:] for row in data]
+                        swap_stage_cache(restored, hdr, stage)
+                        restored_path = self.write(
+                            restored, header=hdr[:])
+                        self.assertEqual(
+                            summarize(restored_path), baseline_summary)
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
