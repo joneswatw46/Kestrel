@@ -511,6 +511,24 @@ def self_test():
         combined = report('\n'.join(left[:split] + right[split:] + [PASS]))
         if combined != expected:
             raise AssertionError(combined)
+    # Exchange AB with BA inside every adjacent block, keeping the
+    # durations attached to their original reduction. Totals and
+    # balanced speedups must survive while launch-order groups swap.
+    crossed = drifting.copy()
+    for i in range(2, len(crossed)):
+        other = 2 + ((i - 2) ^ 3)  # [tree, warp, warp, tree] in reverse
+        crossed[i] = drifting[i].split('event_ms=')[0] + 'event_ms=' + drifting[other].split('event_ms=')[1]
+    original = report('\n'.join(drifting + [PASS]))
+    for path, stats in report('\n'.join(crossed + [PASS])).items():
+        baseline = original[path]
+        for field in (aggregate_key, key, wins, diagnostic):
+            if stats[field] != baseline[field]:
+                raise AssertionError(('order affected reduction result', path, field))
+        for name in REDUCTIONS:
+            rates = baseline[name][rate_by_order]
+            if (stats[name][rate_by_order] != {'shared_tree': rates['warp'], 'warp': rates['shared_tree']} or
+                    stats[name]['aggregate_payload_B_per_s'] != baseline[name]['aggregate_payload_B_per_s']):
+                raise AssertionError(('order affected total payload rate', path, name))
     if (full[diagnostic]['by_block'] != [math.sqrt(x) for x in (1, 6, 15, 28, 45)] or
             dense[diagnostic]['median'] != .25):
         raise AssertionError(result)
@@ -578,7 +596,7 @@ def self_test():
             raise AssertionError((path, field, uneven_stats[path][field]))
     # Only the warp-first penalty drifts: 1, 2, 4, 8, 16. Unequal
     # penalties must leave a residual in the adjacent AB/BA ratios.
-    for stats in report('\n'.join(drifting + [PASS])).values():
+    for stats in original.values():
         orders = stats[by_order]
         if stats[order_key]['by_block'] != [math.sqrt(x) for x in (4, 8, 16, 32, 64)]:
             raise AssertionError(stats)
