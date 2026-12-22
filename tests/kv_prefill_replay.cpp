@@ -64,6 +64,30 @@ int main() {
                 return !(interrupt && token == 2048 && layer == 6);
             });
     };
+    // First run a different sequence with the same identity and length,
+    // using all the same physical pages. Its inverse scores select the
+    // earliest 2048 tokens. Reset must hide them before the first rewrite.
+    const auto old = key;
+    check(slot.prefill(old, 0, prompt, 1, 13, finish,
+        [&](std::size_t layer, std::size_t token, Placement p) {
+            const auto source = 2 * prompt - token;
+            store_row(page(p.page), p.page, layer, token, capacity, fixture(layer, source));
+            if (layer == 0)
+                scores[token] = load_row(page(p.page), p.page, layer, token, capacity)
+                                    .dsa[source % 128];
+            return true;
+        }));
+    {
+        auto selected = slot.read(old).select(scores, prompt - 1);
+        check(selected.size() == kDsaTopK);
+        for (std::size_t i = 0; i < selected.size(); ++i) check(selected[i] == i);
+    }
+    key = slot.reset(old.identity);
+    check(!slot.read(key).size() && !slot.read(key).delta());
+    try {
+        (void)slot.read(old);
+        check(false);
+    } catch (const std::invalid_argument&) {}
     // Fail twice before publishing the first page, then exercise the same
     // request through the writer and Delta failures on its final page.
     // The shorter second attempt leaves the first attempt's tail intact.
