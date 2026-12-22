@@ -191,6 +191,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                      object_pairs_hook=unique_fields)
     if not isinstance(obj, dict):
         raise ValueError('expected a JSON object')
+    # An error document is never a successful response or SSE metadata,
+    # even if the codec also supplied a finish event and [DONE].
+    if obj.get('error') is not None:
+        raise ValueError('resident error response')
     if 'choices' not in obj:
         return None
     streaming = tool_bindings is not None
