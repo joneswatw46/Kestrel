@@ -368,6 +368,15 @@
       "status": "ready",
       "title": "已驗配方及冷暖載入證據",
       "updated_revision": 1953
+    },
+    {
+      "created_revision": 2197,
+      "id": "AC-042",
+      "oracle": "核對 TASK-022 凍結 SHA 及 RTX5000 同版穩定多路服務收據。由有權者另獲授權後，核對 qwen27 實際路由、回傳模型、請求成功及接手紀錄，雙 DGX local/qwen38 無在途且佇列排空、停服、資源釋放與可復原收據。缺件、路由或版本不符、仍有在途或接手失敗均阻擋 SM121。",
+      "required": true,
+      "status": "ready",
+      "title": "V1 後的穩定多路服務與雙 DGX 交接",
+      "updated_revision": 2205
     }
   ],
   "completion": {
@@ -450,6 +459,11 @@
       {
         "code": "task",
         "id": "TASK-032",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-033",
         "message": "Task 尚未 verified"
       },
       {
@@ -536,10 +550,15 @@
         "code": "acceptance",
         "id": "AC-041",
         "message": "最新 Evidence 為 unknown"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-042",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T12:42:39+00:00",
-    "checked_revision": 2194,
+    "checked_at": "2026-12-22T12:47:16+00:00",
+    "checked_revision": 2216,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -712,6 +731,19 @@
       "tradeoffs": "掃描和完整驗證分離，分列各階段成本，保留原生路徑。預排需依已知布局和實測，未知演算法不推定可載入。",
       "updated_revision": 1964,
       "verification": "AC-040 以損壞、身分變更、無效數值及獨立預載回讀核對。AC-041 檢查命令可重現、條件和未驗限制，實機只沿 T-48。"
+    },
+    {
+      "created_revision": 2209,
+      "id": "DES-014",
+      "impact": "離線進度、驗收文件、後續平台准入。無服務變更。",
+      "reuse": "沿用正式任務、AC-030、040、041 及逐項實測收據。",
+      "risks": "只見模型清單或單路測試不足以證明接手。若接手失敗，保留現役服務，依授權復原。",
+      "solution": "從 022 反查前置，保留 022 直連 023，增設 032→022→033→023。單卡凍結版驗收後，由授權入口核對多路服務與接手、排空、釋放、復原證據。任一未知時 023 保持未開工。",
+      "status": "converged",
+      "title": "以 TASK-022 相依閉包計算 V1，另核對交接",
+      "tradeoffs": "保留全案驗收與既有相依，只將交接排除於 V1 進度。",
+      "updated_revision": 2216,
+      "verification": "檢查 DAG、V1 邊界及相依不缺漏。AC-042 驗證版本、請求和資源證據，缺證禁止放行。"
     }
   ],
   "evidence": [
@@ -25534,6 +25566,222 @@
       "operation": "activity.update",
       "revision": 2194,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T12:47:02+00:00",
+      "changed_ids": [
+        "SPEC-013"
+      ],
+      "operation": "spec.add",
+      "revision": 2195,
+      "summary": "新增 SPEC-013 第一版單卡凍結與後續 SM121 開發順序"
+    },
+    {
+      "at": "2026-12-22T12:47:02+00:00",
+      "changed_ids": [
+        "REQ-022"
+      ],
+      "operation": "requirement.add",
+      "revision": 2196,
+      "summary": "新增 REQ-022 單卡完整驗收與服務交接分關查核"
+    },
+    {
+      "at": "2026-12-22T12:47:03+00:00",
+      "changed_ids": [
+        "AC-042"
+      ],
+      "operation": "acceptance.add",
+      "revision": 2197,
+      "summary": "新增 AC-042 V1 後的穩定多路服務與雙 DGX 交接"
+    },
+    {
+      "at": "2026-12-22T12:47:04+00:00",
+      "changed_ids": [
+        "TASK-033"
+      ],
+      "operation": "task.add",
+      "revision": 2198,
+      "summary": "新增 TASK-033 RTX5000 穩定多路與 qwen27 接手查驗"
+    },
+    {
+      "at": "2026-12-22T12:47:04+00:00",
+      "changed_ids": [
+        "LINK-795",
+        "REQ-022",
+        "SPEC-013"
+      ],
+      "operation": "link.add",
+      "revision": 2199,
+      "summary": "新增 contains：SPEC-013 → REQ-022"
+    },
+    {
+      "at": "2026-12-22T12:47:05+00:00",
+      "changed_ids": [
+        "AC-042",
+        "LINK-796",
+        "REQ-022"
+      ],
+      "operation": "link.add",
+      "revision": 2200,
+      "summary": "新增 contains：REQ-022 → AC-042"
+    },
+    {
+      "at": "2026-12-22T12:47:06+00:00",
+      "changed_ids": [
+        "AC-042",
+        "LINK-797",
+        "TASK-033"
+      ],
+      "operation": "link.add",
+      "revision": 2201,
+      "summary": "新增 implements：AC-042 → TASK-033"
+    },
+    {
+      "at": "2026-12-22T12:47:06+00:00",
+      "changed_ids": [
+        "LINK-798",
+        "TASK-022",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2202,
+      "summary": "新增 depends_on：TASK-032 → TASK-022"
+    },
+    {
+      "at": "2026-12-22T12:47:07+00:00",
+      "changed_ids": [
+        "LINK-799",
+        "TASK-022",
+        "TASK-033"
+      ],
+      "operation": "link.add",
+      "revision": 2203,
+      "summary": "新增 depends_on：TASK-022 → TASK-033"
+    },
+    {
+      "at": "2026-12-22T12:47:08+00:00",
+      "changed_ids": [
+        "LINK-800",
+        "TASK-023",
+        "TASK-033"
+      ],
+      "operation": "link.add",
+      "revision": 2204,
+      "summary": "新增 depends_on：TASK-033 → TASK-023"
+    },
+    {
+      "at": "2026-12-22T12:47:08+00:00",
+      "changed_ids": [
+        "AC-042"
+      ],
+      "operation": "acceptance.status",
+      "revision": 2205,
+      "summary": "AC-042：draft → ready"
+    },
+    {
+      "at": "2026-12-22T12:47:09+00:00",
+      "changed_ids": [
+        "REQ-022"
+      ],
+      "operation": "requirement.status",
+      "revision": 2206,
+      "summary": "REQ-022：draft → converged"
+    },
+    {
+      "at": "2026-12-22T12:47:10+00:00",
+      "changed_ids": [
+        "SPEC-013"
+      ],
+      "operation": "spec.status",
+      "revision": 2207,
+      "summary": "SPEC-013：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T12:47:10+00:00",
+      "changed_ids": [
+        "SPEC-013"
+      ],
+      "operation": "spec.status",
+      "revision": 2208,
+      "summary": "SPEC-013：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T12:47:11+00:00",
+      "changed_ids": [
+        "DES-014"
+      ],
+      "operation": "design.add",
+      "revision": 2209,
+      "summary": "新增 DES-014 以 TASK-022 相依閉包計算 V1，另核對交接"
+    },
+    {
+      "at": "2026-12-22T12:47:12+00:00",
+      "changed_ids": [
+        "DES-014",
+        "LINK-801",
+        "SPEC-013"
+      ],
+      "operation": "link.add",
+      "revision": 2210,
+      "summary": "新增 designed_by：SPEC-013 → DES-014"
+    },
+    {
+      "at": "2026-12-22T12:47:12+00:00",
+      "changed_ids": [
+        "DES-014",
+        "LINK-802",
+        "TASK-033"
+      ],
+      "operation": "link.add",
+      "revision": 2211,
+      "summary": "新增 implements：DES-014 → TASK-033"
+    },
+    {
+      "at": "2026-12-22T12:47:13+00:00",
+      "changed_ids": [
+        "DES-014"
+      ],
+      "operation": "design.status",
+      "revision": 2212,
+      "summary": "DES-014：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T12:47:14+00:00",
+      "changed_ids": [
+        "REV-014"
+      ],
+      "operation": "review.add",
+      "revision": 2213,
+      "summary": "新增 REV-014 V1 相依與服務保護審查"
+    },
+    {
+      "at": "2026-12-22T12:47:14+00:00",
+      "changed_ids": [
+        "DES-014",
+        "LINK-803",
+        "REV-014"
+      ],
+      "operation": "link.add",
+      "revision": 2214,
+      "summary": "新增 reviews：DES-014 → REV-014"
+    },
+    {
+      "at": "2026-12-22T12:47:15+00:00",
+      "changed_ids": [
+        "REV-014"
+      ],
+      "operation": "review.status",
+      "revision": 2215,
+      "summary": "REV-014：changes_required → converged"
+    },
+    {
+      "at": "2026-12-22T12:47:16+00:00",
+      "changed_ids": [
+        "DES-014"
+      ],
+      "operation": "design.status",
+      "revision": 2216,
+      "summary": "DES-014：in_review → converged"
     }
   ],
   "links": [
@@ -32682,6 +32930,87 @@
       "to": "EVD-295",
       "type": "validates",
       "updated_revision": 2192
+    },
+    {
+      "created_revision": 2199,
+      "from": "SPEC-013",
+      "id": "LINK-795",
+      "label": "",
+      "to": "REQ-022",
+      "type": "contains",
+      "updated_revision": 2199
+    },
+    {
+      "created_revision": 2200,
+      "from": "REQ-022",
+      "id": "LINK-796",
+      "label": "",
+      "to": "AC-042",
+      "type": "contains",
+      "updated_revision": 2200
+    },
+    {
+      "created_revision": 2201,
+      "from": "AC-042",
+      "id": "LINK-797",
+      "label": "",
+      "to": "TASK-033",
+      "type": "implements",
+      "updated_revision": 2201
+    },
+    {
+      "created_revision": 2202,
+      "from": "TASK-032",
+      "id": "LINK-798",
+      "label": "",
+      "to": "TASK-022",
+      "type": "depends_on",
+      "updated_revision": 2202
+    },
+    {
+      "created_revision": 2203,
+      "from": "TASK-022",
+      "id": "LINK-799",
+      "label": "",
+      "to": "TASK-033",
+      "type": "depends_on",
+      "updated_revision": 2203
+    },
+    {
+      "created_revision": 2204,
+      "from": "TASK-033",
+      "id": "LINK-800",
+      "label": "",
+      "to": "TASK-023",
+      "type": "depends_on",
+      "updated_revision": 2204
+    },
+    {
+      "created_revision": 2210,
+      "from": "SPEC-013",
+      "id": "LINK-801",
+      "label": "",
+      "to": "DES-014",
+      "type": "designed_by",
+      "updated_revision": 2210
+    },
+    {
+      "created_revision": 2211,
+      "from": "DES-014",
+      "id": "LINK-802",
+      "label": "",
+      "to": "TASK-033",
+      "type": "implements",
+      "updated_revision": 2211
+    },
+    {
+      "created_revision": 2214,
+      "from": "DES-014",
+      "id": "LINK-803",
+      "label": "",
+      "to": "REV-014",
+      "type": "reviews",
+      "updated_revision": 2214
     }
   ],
   "phase": "implementation_validation",
@@ -32871,6 +33200,15 @@
       "summary": "核對位置、固定 revision、七檔內容及執行身分。替換、缺件、破損、錯配及未知格式均拒用。載入計畫列出原生與必要重排。深掃和預載須檢查數值與獨立對照，不能以掃描成功宣告支援。配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。",
       "title": "原生 Nano 權重管理與實驗可重現性",
       "updated_revision": 1954
+    },
+    {
+      "created_revision": 2196,
+      "id": "REQ-022",
+      "required": true,
+      "status": "converged",
+      "summary": "032 納入 022 前置。022 完成後才擴充其他 GPU。核對 TASK-022 凍結 SHA 及 RTX5000 同版穩定多路服務收據。由有權者另獲授權後，核對 qwen27 實際路由、回傳模型、請求成功及接手紀錄，雙 DGX local/qwen38 無在途且佇列排空、停服、資源釋放與可復原收據。缺件、路由或版本不符、仍有在途或接手失敗均阻擋 SM121。",
+      "title": "單卡完整驗收與服務交接分關查核",
+      "updated_revision": 2206
     }
   ],
   "reviews": [
@@ -33003,9 +33341,19 @@
       "summary": "核對 TASK-003、019 已驗，兩項驗收均對應 032，原 027、028 並行。重用既有掃描與預載，綁定路徑與內容，換檔或不符拒用。標頭通過不能代替數值驗證，首答不得混入 ready；兩引擎無同條件資料時僅報未知。未發現阻礙此設計的必修項，實作與實機待驗。",
       "title": "權重來源與配方的保守失效審查",
       "updated_revision": 1963
+    },
+    {
+      "basis_revision": 2212,
+      "created_revision": 2213,
+      "id": "REV-014",
+      "reviewer": "T-47 技術自審",
+      "status": "converged",
+      "summary": "032 已依賴 003 和 019，置於 022 之前無環。022→023 仍存在，033 僅在凍結後且交接證據齊全方能驗收，單路、僅有別名、仍有佇列皆不通過。保留後續任務與全部單卡門檻。設計無必修缺口，未執行交接。",
+      "title": "V1 相依與服務保護審查",
+      "updated_revision": 2215
     }
   ],
-  "revision": 2194,
+  "revision": 2216,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -33265,6 +33613,24 @@
       "status": "converged",
       "title": "Nano 權重來源鎖定、預載核驗與可重現配方",
       "updated_revision": 1956
+    },
+    {
+      "created_revision": 2195,
+      "goal": "Jones #3626、Mira #3627 指定第三階段 TASK-022 為 V1 終點，交接完成後才可續辦 DGX。",
+      "id": "SPEC-013",
+      "out_of_scope": [
+        "本次不授權切換、停服、上線或設備操作"
+      ],
+      "preserved_behaviors": [
+        "既有單卡、後續移植與跨平台驗收全部保留，現行服務維持原狀"
+      ],
+      "scope": [
+        "V1 包含 032 與 022 全部前置，分列 V1 與全案進度",
+        "交接列入 V1 後的全案驗收"
+      ],
+      "status": "converged",
+      "title": "第一版單卡凍結與後續 SM121 開發順序",
+      "updated_revision": 2208
     }
   ],
   "tasks": [
@@ -33725,8 +34091,23 @@
         "核對位置、固定 revision、七檔內容及執行身分。替換、缺件、破損、錯配及未知格式均拒用。載入計畫列出原生與必要重排。深掃和預載須檢查數值與獨立對照，不能以掃描成功宣告支援。",
         "配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。"
       ]
+    },
+    {
+      "created_revision": 2198,
+      "expected_outcome": "在 V1 之後取得可追溯的授權交接、排空、釋放和復原證據，才放行 TASK-023。",
+      "id": "TASK-033",
+      "impact": [
+        "服務交接與 SM121 開發准入",
+        "全案進度，不計入 V1"
+      ],
+      "status": "planned",
+      "title": "RTX5000 穩定多路與 qwen27 接手查驗",
+      "updated_revision": 2198,
+      "validation_intent": [
+        "AC-042 核對 TASK-022 凍結 SHA 及 RTX5000 同版穩定多路服務收據。由有權者另獲授權後，核對 qwen27 實際路由、回傳模型、請求成功及接手紀錄，雙 DGX local/qwen38 無在途且佇列排空、停服、資源釋放與可復原收據。缺件、路由或版本不符、仍有在途或接手失敗均阻擋 SM121。"
+      ]
     }
   ],
-  "updated_at": "2026-12-22T12:42:38+00:00",
+  "updated_at": "2026-12-22T12:47:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
