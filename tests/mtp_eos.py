@@ -96,13 +96,15 @@ def check_switch_inputs(first, second):
     a, b = (np.frombuffer(data, '<u4').reshape(-1, width) for data in (first, second))
     for name, rows in (('initial', a), ('new', b)):
         mismatch = rows[:, 0] != np.arange(len(rows))
-        if mismatch.any():
-            i = int(mismatch.argmax())
-            raise AssertionError(('draft input position', name, i, int(rows[i, 0])))
-        invalid = ~np.isfinite(rows[:, 2:].view('<f4'))
+        # The first bad position takes precedence over its own hidden
+        # words, but never over a nonfinite value in an earlier row.
+        stop = int(mismatch.argmax()) if mismatch.any() else len(rows)
+        invalid = ~np.isfinite(rows[:stop, 2:].view('<f4'))
         if invalid.any():
             i, j = divmod(int(invalid.argmax()), invalid.shape[1])
             raise AssertionError(('nonfinite draft input', name, i, j))
+        if stop < len(rows):
+            raise AssertionError(('draft input position', name, stop, int(rows[stop, 0])))
     compare_bits(b[:, 1:2], a[:23, 1:2], 1, 'input token', 0)
     compare_bits(b[:14, 2:], a[:14, 2:], 1, 'input hidden', 0)
     # A sign change on zero alone cannot establish a different image.
@@ -307,6 +309,22 @@ def switch_input_test():
             raise AssertionError(('missed input fault', i, j))
         rows[i, j] = saved
         faults += 1
+    for name, rows in (('initial', a), ('new', b)):
+        damaged = rows.copy()
+        damaged[-1, 0] -= 1
+        damaged[-1, 2] = 0x7f800000
+        damaged[0, -1] = 0x7fc00000
+        for expected in (('nonfinite draft input', name, 0, 3071),
+                         ('draft input position', name, len(rows) - 1, len(rows) - 2)):
+            pair = (damaged.tobytes(), second) if name == 'initial' else (first, damaged.tobytes())
+            try:
+                check_switch_inputs(*pair)
+            except AssertionError as error:
+                assert error.args[0] == expected
+            else:
+                raise AssertionError(('missed mixed input faults', name))
+            damaged[0] = rows[0]
+            faults += 1
     signed_zero = a[:23].copy()
     signed_zero[14, -1] = 0x80000000
     # A producer can renumber swapped payloads correctly. Check the
