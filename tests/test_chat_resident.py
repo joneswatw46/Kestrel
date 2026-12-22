@@ -510,22 +510,23 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     data != (complete_arguments if stream else b'')):
                 raise AssertionError((case, limit, data, result.stderr))
     print('PASS isolated wrong or duplicate reset withholds JSON and SSE completion after both read arguments (8)')
-    # The worker confirms an early stop. A truncated JSON argument must
-    # still fail, even if a previous call in the same response is valid.
-    for case, count in [('first-path-eos', 7), ('second-path-eos', 14),
-                        ('first-utf8-eos', 6), ('second-utf8-eos', 13),
-                        ('first-name-eos', 1), ('second-name-eos', 8)]:
+    # The 9- and 18-step budgets expire on the second byte, before EOS.
+    # A confirmed done or cancelled cannot complete a truncated argument.
+    for case, count, limit in [('first-path-eos', 7, 20), ('second-path-eos', 14, 20),
+                               ('first-utf8-eos', 6, 20), ('second-utf8-eos', 13, 20),
+                               ('first-utf8-eos', 6, 9), ('second-utf8-eos', 13, 18),
+                               ('first-name-eos', 1, 20), ('second-name-eos', 8, 20)]:
         error = {'name': b'unexpected Tekken chat token', 'utf8': b'invalid UTF-8',
                  'path': b'expected a tool argument object'}[case.split('-')[1]]
         for stream in (False, True):
-            body = json.dumps(dict(json.loads(tool_body), stream=stream)).encode()
-            result, data = exchange(case, 20, stream, body)
+            body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=stream)).encode()
+            result, data = exchange(case, limit, stream, body)
             visible = b'\n\n'.join(frames[:count]) + b'\n\n' if stream else b''
             if (result.returncode != 1 or data != visible or ('fixture ' + case).encode() not in result.stderr or
                     error not in result.stderr or
                     not result.stderr.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
-                raise AssertionError((case, stream, data, result.stderr))
-    print('PASS early EOS in either read name, path or UTF-8 character rejects JSON and SSE completion (12)')
+                raise AssertionError((case, limit, stream, data, result.stderr))
+    print('PASS early EOS or length inside read arguments withholds JSON and SSE completion (16)')
     # The first text delta is also the last one before EOS. Disconnect
     # before EOS, require its early-stop cancellation, then replay the
     # reverse-order results over a new connection without any tool deltas.
