@@ -146,7 +146,9 @@ def check_draft_scores(actual, reference):
             better = np.flatnonzero(values > peaks[i, :stop])
             peaks[i, better] = values[better]
             ids[i, better] = start + local[better]
-    return check_winners(ids[0, :stop], ids[1, :stop], first), maximum
+    check_winners(ids[0, :stop], ids[1, :stop], first)
+    # Recursion must feed back the CPU oracle's IDs, even after equality.
+    return ids[1], maximum
 
 
 def check_teacher_token(name, i, token):

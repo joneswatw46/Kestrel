@@ -32,6 +32,10 @@ RECORD = np.dtype([('block', ROW), ('output', '<f4', 262144)])
 
 def check_reference(root, tokens, states, windows, anchors=ANCHORS):
     """Feed only CPU predictions and CPU-normalized states back into the oracle."""
+    from mtp_eos import check_draft_scores
+
+    if windows['output'].shape != (len(anchors), 3, 262144):
+        raise AssertionError(('recursive score layout', windows['output'].shape, anchors))
     read = reader(root)
     weights = output_weights(root)
     proj = scaled(read('mtp_linear.weight'), read('mtp_linear.qscale_weight')).astype(np.float64)
@@ -59,18 +63,16 @@ def check_reference(root, tokens, states, windows, anchors=ANCHORS):
             np.testing.assert_allclose(actual, ref, atol=2e-4, rtol=2e-4, equal_nan=False,
                                        err_msg=f'step {step+1} {name}')
         hidden = verify_block(root, read, current['block'], expected)
-        scores = np.empty_like(current['output'])
-        maximum = 0.
-        for start in range(0, 262144, 4096):
-            block = slice(start, start + 4096)
-            ref = hidden @ unpack(weights['output.weight'][block]).T
-            actual = current['output'][:, block]
-            assert not changed(actual, ref).any(), (step, start)
-            maximum = max(maximum, np.abs(actual - ref).max())
-            scores[:, block] = ref
-        ids = scores.argmax(axis=1)
-        np.testing.assert_array_equal(current['output'].argmax(axis=1), ids)
-        print('PASS recursive step', step+1, 'values', scores.size, 'max_abs', maximum,
+        # A later anchor's first tile must not mask an earlier anchor's
+        # last token or a top-1 change within the score tolerance.
+        def score_tile(block):
+            return hidden @ unpack(weights['output.weight'][block]).T
+
+        try:
+            ids, maximum = check_draft_scores(current['output'], score_tile)
+        except AssertionError as error:
+            raise AssertionError(('recursive step', step + 1, 'anchors', anchors, *error.args)) from error
+        print('PASS recursive step', step+1, 'values', current['output'].size, 'max_abs', maximum,
               'top1', ids.tolist(), flush=True)
         if step < 2:
             fused = fuse(ids, hidden.astype('<f4'))
