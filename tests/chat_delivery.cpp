@@ -1064,9 +1064,49 @@ void switch_transport_after_cancel(bool stream) {
     check(slot.ready() && !slot.active());
 }
 
+void reject_metadata_then_replay(bool stream) {
+    int drains = 0;
+    bool canceled = false;
+    std::size_t writes = 0;
+    std::string out;
+    ChatDelivery slot([&](bool cancel) { ++drains; canceled = cancel; return true; });
+    auto sink = [&](std::string_view bytes) -> std::size_t {
+        out.append(bytes);
+        ++writes;
+        return bytes.size();
+    };
+    auto reject = [&](auto fn) {
+        fails(fn);
+        check(slot.ready() && !slot.active());
+        check(writes == 0 && drains == 0);
+    };
+    reject([&] { slot.start({}, "id", "model", 0, stream); });
+    reject([&] { slot.start(sink, "", "model", 0, stream); });
+    reject([&] { slot.start(sink, "id", "", 0, stream); });
+    reject([&] { slot.start(sink, "id", "model", -1, stream); });
+    reject([&] { slot.start(sink, "\xE4\xB8", "model", 0, stream); });
+    reject([&] { slot.start(sink, "id", "\xE4\xB8", 0, stream); });
+    out.clear();
+    const std::string id = "i\"d", model = "m\"odel";
+    const std::string_view text = R"(say "hi" \ ok)";
+    slot.start(sink, id, model, 0, stream);
+    slot.text(text);
+    slot.finish();
+    std::string expected;
+    kestrel::ChatResponse ref(id, model, 0, stream);
+    expected += ref.start();
+    expected += ref.text(text);
+    expected += ref.finish();
+    check(out == expected);
+    check(slot.ready() && !slot.active());
+    check(drains == 1 && !canceled);
+}
+
 } // namespace
 
 int main() {
+    reject_metadata_then_replay(false);
+    reject_metadata_then_replay(true);
     switch_transport_after_cancel(false);
     switch_transport_after_cancel(true);
     length_then_replay(false);
