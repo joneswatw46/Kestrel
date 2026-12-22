@@ -187,6 +187,16 @@ class Eviction(unittest.TestCase):
                                 549751619592, capacity=262143)
         check_reset(262143, 0, output, long_log, ids)
 
+    def test_reset_missing_lf_at_the_truncated_line(self):
+        log = self.capture(4097, scores=33587208, capacity=2049)
+        output = b'0\ncancelled\n0\n262143\ndone\n'
+        end = 0
+        for line, record in enumerate(output.splitlines(keepends=True), 1):
+            end += len(record)
+            self.assertRaisesRegex(ValueError, f'line={line} missing LF', check_reset,
+                                   2049, 0, output[:end - 1], log if line > 1 else b'', (0, 262143))
+        check_reset(2049, 0, output, log, (0, 262143))
+
     def test_greedy_first_echo_before_damaged_second_id(self):
         log = self.capture()
         for suffix in (b'', b'1', b'262144\n', b'01\n', b'1\n\n'):
