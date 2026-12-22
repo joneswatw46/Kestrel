@@ -770,8 +770,9 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(commands.str() == launch(tokens));
             commands.str("");
         };
-        auto expected_calls = [&](bool bytes, bool confirmed, std::size_t missing = 0) {
-            ChatResponse ref("id", "Nano", 1, stream);
+        auto expected_calls = [&](bool bytes, bool confirmed, std::size_t missing = 0,
+                                  bool switch_format = false) {
+            ChatResponse ref("id", "Nano", 1, stream != switch_format);
             auto result = ref.start();
             for (unsigned i = 0; i < (bytes ? 1u : 2u); ++i) {
                 const auto id = bytes ? "000000003" : (i ? "000000002" : "000000001");
@@ -871,15 +872,19 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 // A length stop is not permission to execute the calls, even
                 // with both objects closed. Retry the original prompt through
                 // EOS in the same slot before admitting any tool results.
+                const std::string header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ";
+                const auto type = retry_stream ? "text/event-stream" : "application/json";
                 if (limited) {
                     Pair repeat;
-                    repeat.send_request(frame(body_in));
+                    repeat.send_request(frame(payload(original, retry_stream)));
                     const ChatEndpoint full_turn{"Nano", 2048, generated.size(), 4096};
                     bench::serve_resident_http(repeat.fd[0], full_turn, "id", 1, engine, codec);
                     std::string full_line = std::to_string(generated.size());
                     for (int id : initial) full_line += " " + std::to_string(id);
                     commands += full_line + "\n" + action_lines(generated.size(), generated.size());
-                    check(body(repeat) == answer && engine.slot.ready() && sent.str() == commands &&
+                    const auto full = expected_calls(false, true, 0, retry_stream != stream);
+                    check(repeat.read_until() == header + type + "\r\n\r\n" + full);
+                    check(engine.slot.ready() && sent.str() == commands &&
                           replies.tellg() == std::streamoff(turn.size() + retry_turn.size()));
                 }
 
@@ -919,8 +924,6 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 auto bytes = follow.start();
                 bytes += follow.text("first");
                 bytes += follow.finish();
-                const std::string header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ";
-                const auto type = retry_stream ? "text/event-stream" : "application/json";
                 check(retry.read_until() == header + type + "\r\n\r\n" + bytes);
                 check(engine.slot.ready() && !engine.slot.active());
                 std::string next_line = std::to_string(room);
