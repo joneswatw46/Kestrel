@@ -27,9 +27,14 @@ NUMBER = r'([0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)'
 def sample(line, path, pair, order, reduction, size):
     prefix = (f'kv_write path={path} pair={pair} order={order} reduction={reduction} '
               f'warmup_pairs=2 rows={ROWS} payload_B_per_row={size} ')
-    match = re.fullmatch(prefix + f'event_ms={NUMBER} mean_us_per_row={NUMBER} payload_B_per_s={NUMBER}', line)
-    if not match:
+    if not line.startswith(prefix):
         raise ValueError(f'expected {prefix!r}, got {line!r}')
+    # Parse in emission order. A malformed or missing rate must not hide
+    # an earlier event or latency discrepancy on the same launch.
+    parts = line[len(prefix):].split(' ', 2)
+    match = re.fullmatch(f'event_ms={NUMBER}', parts[0])
+    if not match:
+        raise ValueError(f'invalid event_ms: {line}')
     # Only the event enters the arithmetic. Both derived values must
     # exactly match the positive finite results below, in field order.
     event = float(match.group(1))
@@ -48,7 +53,10 @@ def sample(line, path, pair, order, reduction, size):
     # Compare the actual setprecision(9) fields. Parsing both sides as
     # binary64 would silently discard a corrupt decimal suffix.
     fields = ('event_ms', 'mean_us_per_row', 'payload_B_per_s')
-    for field, actual, value in zip(fields, match.groups(), expected):
+    for i, (field, value) in enumerate(zip(fields, expected)):
+        if i >= len(parts) or not parts[i].startswith(field + '='):
+            raise ValueError(f'expected {field}: {line}')
+        actual = parts[i][len(field) + 1:]
         if actual != f'{value:.9g}':
             raise ValueError(f'inconsistent event conversion: {field} expected {value:.9g}, '
                              f'got {actual} in {line}')
@@ -515,6 +523,14 @@ def self_test():
             expect_diagnostic(case, f'inconsistent event conversion: {field} expected {value}, '
                                     f'got {bad} in {case[i]}')
             timing[index] = original
+        # Damage a later field syntactically while keeping the first
+        # affected value numerically equivalent but noncanonical.
+        for head, original in ((prefix, event), (prefix + ' ' + event, micros)):
+            field, value = original.split('=')
+            for tail in ('', ' payload_B_per_s=nan'):
+                case[i] = f'{head} {field}=0{value}{tail}'
+                expect_diagnostic(case, f'inconsistent event conversion: {field} expected {value}, '
+                                        f'got 0{value} in {case[i]}')
         # Keep each value numerically unchanged but corrupt its printed precision.
         # A later error on the same line or next event must not mask the first.
         for field in ('event_ms', 'mean_us_per_row', 'payload_B_per_s'):
