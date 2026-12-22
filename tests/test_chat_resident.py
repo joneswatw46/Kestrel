@@ -59,7 +59,8 @@ def worker():
             sys.stdout.buffer.flush()
             print('fixture disconnect tail flushed', file=sys.stderr)
             return
-        if case in ('disconnect-reset-exit', 'finish-reset', 'followup-finish-reset'):
+        if case in ('disconnect-reset-exit', 'finish-reset', 'followup-finish-reset',
+                    'first-id-reset', 'second-id-reset'):
             print('done', flush=True)
             print('fixture disconnect wrong ack', file=sys.stderr)
             if case == 'disconnect-reset-exit':
@@ -70,6 +71,7 @@ def worker():
 
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'before-first-id': 3, 'before-second-id': 12,
+                       'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
@@ -385,7 +387,8 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
-            elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset'):
+            elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset',
+                          'first-id-reset', 'second-id-reset'):
                 if case == 'disconnect-reset-tail':
                     ack = b'tail flushed'
                 elif case == 'last-arg-reset':
@@ -457,6 +460,11 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if prefix != b'\n\n'.join(frames[:count]) + b'\n\n' or data != text_retry:
             raise AssertionError((case, prefix, data))
     print('PASS isolated disconnect before either tool ID followed by exact tool-free text replay (2)')
+    for case, count in [('first-id-reset', 1), ('second-id-reset', 8)]:
+        prefix = disconnect(case, 20, tool_body, count, b'wrong ack', end_response=True)
+        if prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
+            raise AssertionError((case, prefix))
+    print('PASS isolated half-close before either tool ID preserves write and reset failures (2)')
     for index, (case, count) in enumerate([('arg-disconnect', 6), ('second-arg-disconnect', 13)]):
         prefix = disconnect(case, 20, tool_body, count)
         if prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
