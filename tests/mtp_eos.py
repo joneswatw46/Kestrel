@@ -49,7 +49,13 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
         compare_bits(row[start:start+common], clean[start:start+common], request, 'accepted', start)
         offset = start
         for n in prefix:
-            compare_bits(row[offset:offset+n], row[trial:trial+n], request, 'retry', offset)
+            staged = min(n, depth)
+            compare_bits(row[offset:offset+staged], row[trial:trial+staged], request, 'retry', offset)
+            if n > depth:
+                # Compare each interrupted rewrite to the canonical rows.
+                # A corrupt final replay must not implicate an earlier retry.
+                compare_bits(row[offset+depth:offset+n], clean[replay:replay+n-depth],
+                             request, 'retry', offset + depth)
             offset += n
         compare_bits(row[trial + depth:], clean[replay:], request, 'replay', trial + depth)
     compare_bits(rows[1], rows[0], 1, 'reset', 0)
@@ -458,6 +464,24 @@ def self_test():
             raise AssertionError(('stale EOS history accepted', name))
         faults += 1
         if name == 'correction':
+            # The first accepted writes, interrupted rewrites, and final
+            # rewrites share IDs but occupy distinct physical trace rows.
+            locations = [('accepted', start), ('accepted', start + 1)]
+            for stop, offset in enumerate(attempts[1:-1], 1):
+                locations.extend(('retry', offset + j) for j in range(len(draft), stop))
+            locations.extend(('replay', attempts[-1] + j) for j in range(len(draft), len(retry)))
+            for request in (0, 1):
+                for phase, row in locations:
+                    damaged = pair.copy()
+                    damaged[request, row, 1] = -0.0
+                    try:
+                        check_trace(clean, damaged.ravel(), *args[2:])
+                    except AssertionError as error:
+                        assert error.args[0] == ('EOS mismatch', request, phase, row, 1,
+                                                 '0x80000000', '0x0')
+                    else:
+                        raise AssertionError(('missed correction write', request, phase, row))
+                    faults += 1
             # Change only the last canonical input. All visual prefix
             # words still match, so a stale reset first differs in the
             # accepted span. Include every interrupted rewrite of row 389.
