@@ -1,0 +1,83 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+import test_resident_eviction as fixtures
+from retrieval_fixture import retrieval_prompt
+from retrieval_tier import check_tier
+
+
+class TestRetrievalTier(unittest.TestCase):
+    def test_tier(self):
+        count = 8190
+        base_stderr = fixtures.Eviction.capture(
+            8191, 512, 42731520, 112486564, 268402688
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = []
+
+            for slot in range(3):
+                for variant in range(2):
+                    prompt, answer = retrieval_prompt(count, slot, variant)
+                    stem = f"{slot}-{variant}"
+                    prompt_path = root / f"{stem}.prompt"
+                    stdout_path = root / f"{stem}.stdout"
+                    stderr_path = root / f"{stem}.stderr"
+
+                    prompt_path.write_bytes(prompt)
+                    stdout_path.write_bytes(f"{answer} 1\n".encode("ascii"))
+                    stderr_path.write_bytes(
+                        base_stderr.replace(
+                            b"token=0 ", f"token={answer} ".encode("ascii")
+                        )
+                    )
+                    cases.append(
+                        (
+                            slot,
+                            variant,
+                            0,
+                            prompt_path,
+                            stdout_path,
+                            stderr_path,
+                        )
+                    )
+
+            self.assertIsNone(check_tier(count, cases))
+            self.assertIsNone(check_tier(count, list(reversed(cases))))
+
+            with self.assertRaises(ValueError):
+                check_tier(count, cases[:-1])
+
+            duplicate_replacing_record = [
+                cases[0],
+                cases[0],
+                *cases[2:],
+            ]
+            with self.assertRaises(ValueError):
+                check_tier(count, duplicate_replacing_record)
+
+            with self.assertRaises(ValueError):
+                check_tier(count, cases + [cases[-1]])
+
+            nonzero_status = list(cases)
+            first = nonzero_status[0]
+            nonzero_status[0] = first[:2] + (1,) + first[3:]
+            with self.assertRaises(ValueError):
+                check_tier(count, nonzero_status)
+
+            wrong_prompt = list(cases)
+            first = wrong_prompt[0]
+            wrong_prompt[0] = first[:3] + (cases[1][3],) + first[4:]
+            with self.assertRaises(ValueError):
+                check_tier(count, wrong_prompt)
+
+            cases[0][4].write_bytes(b"2 1\n")
+            cases[0][5].write_bytes(base_stderr.replace(b"token=0 ", b"token=2 "))
+            with self.assertRaises(ValueError):
+                check_tier(count, cases)
+
+
+if __name__ == "__main__":
+    unittest.main()
