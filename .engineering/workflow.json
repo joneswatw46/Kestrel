@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:06:09+00:00",
-    "checked_revision": 1633,
+    "checked_at": "2026-12-22T04:11:41+00:00",
+    "checked_revision": 1648,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2611,6 +2611,36 @@
       "summary": "短文字、工具 ID 關聯、重複與遺漏、無效請求和輸出上限拒絕後隔離通過。仍缺完整 schema 語意、圖文、模板與模型生成、HTTP、實際斷線回收。",
       "title": "自用請求解析與工具結果回填",
       "updated_revision": 1627
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1634,
+      "id": "EVD-191",
+      "method": "561f9be 主機 Release 33/33、TP1 21/21。ff33eb2 新增 dsa_replay 後 ASan/UBSan 34/34、TP1 22/22。local/qwen38 單路 3cfd1c9、16a90c8。",
+      "status": "unknown",
+      "summary": "主機合成 8/32/128/256K 因果排名、亂序頁表選址、預算失敗回復通過。首版重播誤用 query=0，四長度全失敗，由原模型修正後重驗。#3268 更新同一 T-48 佇列，未據此認定 NVCC、GPU、實際生成及 DSA 長文通過。",
+      "title": "六線整合：FP8 駐留短文候選與 DSA 主機位址",
+      "updated_revision": 1637
+    },
+    {
+      "artifact": "tests/chat_endpoint.cpp",
+      "created_revision": 1638,
+      "id": "EVD-192",
+      "method": "75adf64、461f982。chat_delivery、chat_endpoint 經 561f9be Release、ff33eb2 ASan/UBSan。",
+      "status": "unknown",
+      "summary": "模擬編碼輸入 32752 加 16 輸出、超限先拒、短寫、SSE、工具、例外取消及排空失敗禁止重用。未驗 HTTP、真實 token、圖文模板、模型、斷線或工具完整品質。",
+      "title": "請求准入及受控輸出路徑",
+      "updated_revision": 1641
+    },
+    {
+      "artifact": "tests/stream_delivery.py",
+      "created_revision": 1642,
+      "id": "EVD-193",
+      "method": "f67524e 同批 PAIR 重播，整合 Release 及 ASan/UBSan 皆過。",
+      "status": "unknown",
+      "summary": "18 筆合成樣本按同輪及同模式配對，混批及缺項拒絕，12 對逐項比較。保留 EVD-114 與 EVD-188。實機完整試驗收據、配對效益待驗。",
+      "title": "配對實驗離線判定",
+      "updated_revision": 1645
     }
   ],
   "findings": [],
@@ -18840,6 +18870,156 @@
       "operation": "activity.update",
       "revision": 1633,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T04:11:33+00:00",
+      "changed_ids": [
+        "EVD-191"
+      ],
+      "operation": "evidence.add",
+      "revision": 1634,
+      "summary": "新增 EVD-191 六線整合：FP8 駐留短文候選與 DSA 主機位址"
+    },
+    {
+      "at": "2026-12-22T04:11:34+00:00",
+      "changed_ids": [
+        "EVD-191",
+        "LINK-573",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1635,
+      "summary": "新增 produced_by：TASK-027 → EVD-191"
+    },
+    {
+      "at": "2026-12-22T04:11:34+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-191",
+        "LINK-574"
+      ],
+      "operation": "link.add",
+      "revision": 1636,
+      "summary": "新增 validates：AC-035 → EVD-191"
+    },
+    {
+      "at": "2026-12-22T04:11:35+00:00",
+      "changed_ids": [
+        "EVD-191"
+      ],
+      "operation": "evidence.status",
+      "revision": 1637,
+      "summary": "EVD-191：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:11:36+00:00",
+      "changed_ids": [
+        "EVD-192"
+      ],
+      "operation": "evidence.add",
+      "revision": 1638,
+      "summary": "新增 EVD-192 請求准入及受控輸出路徑"
+    },
+    {
+      "at": "2026-12-22T04:11:36+00:00",
+      "changed_ids": [
+        "EVD-192",
+        "LINK-575",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1639,
+      "summary": "新增 produced_by：TASK-028 → EVD-192"
+    },
+    {
+      "at": "2026-12-22T04:11:37+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-192",
+        "LINK-576"
+      ],
+      "operation": "link.add",
+      "revision": 1640,
+      "summary": "新增 validates：AC-036 → EVD-192"
+    },
+    {
+      "at": "2026-12-22T04:11:37+00:00",
+      "changed_ids": [
+        "EVD-192"
+      ],
+      "operation": "evidence.status",
+      "revision": 1641,
+      "summary": "EVD-192：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:11:38+00:00",
+      "changed_ids": [
+        "EVD-193"
+      ],
+      "operation": "evidence.add",
+      "revision": 1642,
+      "summary": "新增 EVD-193 配對實驗離線判定"
+    },
+    {
+      "at": "2026-12-22T04:11:38+00:00",
+      "changed_ids": [
+        "EVD-193",
+        "LINK-577",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1643,
+      "summary": "新增 produced_by：TASK-017 → EVD-193"
+    },
+    {
+      "at": "2026-12-22T04:11:39+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-193",
+        "LINK-578"
+      ],
+      "operation": "link.add",
+      "revision": 1644,
+      "summary": "新增 validates：AC-025 → EVD-193"
+    },
+    {
+      "at": "2026-12-22T04:11:39+00:00",
+      "changed_ids": [
+        "EVD-193"
+      ],
+      "operation": "evidence.status",
+      "revision": 1645,
+      "summary": "EVD-193：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:11:40+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1646,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T04:11:40+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1647,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T04:11:41+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1648,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -23990,6 +24170,60 @@
       "to": "EVD-190",
       "type": "validates",
       "updated_revision": 1626
+    },
+    {
+      "created_revision": 1635,
+      "from": "TASK-027",
+      "id": "LINK-573",
+      "label": "",
+      "to": "EVD-191",
+      "type": "produced_by",
+      "updated_revision": 1635
+    },
+    {
+      "created_revision": 1636,
+      "from": "AC-035",
+      "id": "LINK-574",
+      "label": "",
+      "to": "EVD-191",
+      "type": "validates",
+      "updated_revision": 1636
+    },
+    {
+      "created_revision": 1639,
+      "from": "TASK-028",
+      "id": "LINK-575",
+      "label": "",
+      "to": "EVD-192",
+      "type": "produced_by",
+      "updated_revision": 1639
+    },
+    {
+      "created_revision": 1640,
+      "from": "AC-036",
+      "id": "LINK-576",
+      "label": "",
+      "to": "EVD-192",
+      "type": "validates",
+      "updated_revision": 1640
+    },
+    {
+      "created_revision": 1643,
+      "from": "TASK-017",
+      "id": "LINK-577",
+      "label": "",
+      "to": "EVD-193",
+      "type": "produced_by",
+      "updated_revision": 1643
+    },
+    {
+      "created_revision": 1644,
+      "from": "AC-025",
+      "id": "LINK-578",
+      "label": "",
+      "to": "EVD-193",
+      "type": "validates",
+      "updated_revision": 1644
     }
   ],
   "phase": "implementation_validation",
@@ -24294,7 +24528,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1633,
+  "revision": 1648,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -24305,10 +24539,10 @@
         "node_id": "TASK-017",
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
-        "state": "running",
-        "summary": "T-48 #3235 390 列獨立數值通過，追蹤完整前綴、分支中止及配對。",
-        "updated_at": "2026-12-22T03:48:21+00:00",
-        "updated_revision": 1619
+        "state": "waiting",
+        "summary": "完整前綴、EOS 及配對待 T-48 同批實機結果，保留已通過數值分項。",
+        "updated_at": "2026-12-22T04:11:41+00:00",
+        "updated_revision": 1648
       },
       {
         "actor": "T-47",
@@ -24318,9 +24552,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "TASK-027 A/B 裝置頁池及短文 attention 接入中，D/F 完整歷史排序與位址主機驗證，GPU 待 T-48。",
-        "updated_at": "2026-12-22T04:06:09+00:00",
-        "updated_revision": 1632
+        "summary": "實機短文候選 561f9be 已交接 T-48 原隊列，實作長文索引前核對官方分數。",
+        "updated_at": "2026-12-22T04:11:40+00:00",
+        "updated_revision": 1646
       },
       {
         "actor": "T-47",
@@ -24330,9 +24564,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "TASK-028 已接統一文字與工具事件路徑，進行准入、斷線與生成器例外隔離回歸。",
-        "updated_at": "2026-12-22T04:06:09+00:00",
-        "updated_revision": 1633
+        "summary": "短寫、工具、准入與失敗回復已離線重播。接分詞、模板及實際傳輸。",
+        "updated_at": "2026-12-22T04:11:40+00:00",
+        "updated_revision": 1647
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -24979,6 +25213,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:06:09+00:00",
+  "updated_at": "2026-12-22T04:11:41+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
