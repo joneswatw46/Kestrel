@@ -208,6 +208,50 @@ struct Indexer12Keys {
     }
 };
 
+// One 128-lane block owns the diagnostic reader copy until it is rounded.
+__global__ void indexer_query_norm(double* row, Weight gain, Weight bias) {
+    double total = 0;
+    for (int i = threadIdx.x; i < width; i += 128) total += row[i];
+    const double mean = sum(total) / width;
+    double ss = 0;
+    for (int i = threadIdx.x; i < width; i += 128) {
+        const double centered = row[i] - mean;
+        ss += centered * centered;
+    }
+    const double denom = sqrt(sum(ss) / width + 1e-6);
+    for (int i = threadIdx.x; i < width; i += 128)
+        row[i] = (row[i] - mean) / denom * bf(gain, i) + bf(bias, i);
+}
+
+struct Indexer12Queries {
+    Weight gain, bias, head_weights, wq;
+    FloatView scales;
+    Indexer12Trace<516> trace;
+
+    explicit Indexer12Queries(Weights& weights) {
+        const std::string prefix = "layers.12.attention.indexer.";
+        bench::indexer_query_bytes(weights.source.tensors(), prefix);
+        gain = weights.load(prefix + "q_input_norm.weight", {width});
+        bias = weights.load(prefix + "q_input_norm.bias", {width});
+        head_weights = weights.load(prefix + "weights_proj.weight", {4, width});
+        wq = weights.load(prefix + "wq_b.weight", {512, width});
+        scales = weights.scales(prefix + "wq_b.weight", 512 * width / 32);
+    }
+
+    void append(size_t position, const double* x, double* scratch) {
+        static_assert(width + 512 + 4 <= query_width);
+        auto* row = scratch + width;
+        indexer_reader<<<1, 128>>>(x, scratch);
+        // Head mixing consumes the original reader, before Q normalization.
+        project<double><<<4, 128>>>(head_weights, scratch, width, row + 512);
+        indexer_query_norm<<<1, 128>>>(scratch, gain, bias);
+        dynamic_round<<<1, 128>>>(scratch, nullptr, scratch, width / 32);
+        scaled_project<double><<<512, 128>>>(wq, scales.data(), scratch, width, row);
+        check(cudaGetLastError());
+        trace.append(position, trace_values(row, 516));
+    }
+};
+
 template<class T>
 struct Gate {
     Weight gate;
@@ -533,6 +577,7 @@ struct Session {
     std::ofstream conv_trace;
     std::optional<Indexer12Trace<width>> indexer_trace;
     std::optional<Indexer12Keys> indexer_keys;
+    std::optional<Indexer12Queries> indexer_queries;
     std::unique_ptr<Floats> conv_probe;
     const int delta_slots, max_rows;
     Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out,
@@ -657,8 +702,10 @@ struct Session {
         // Only the host copy is narrowed to the --history FP32 format.
         if (indexer_trace && w.source == 12) {
             indexer_trace->append(position, trace_values(x, width));
-            if constexpr (std::is_same_v<T, double>)
+            if constexpr (std::is_same_v<T, double>) {
                 if (indexer_keys) indexer_keys->append(position, x, q);
+                if (indexer_queries) indexer_queries->append(position, x, q);
+            }
         }
         if (w.qscale) {
             dynamic_round<<<1, 128>>>(x, nullptr, x, width / 32);
@@ -1426,6 +1473,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     if (indexer_path) s.indexer_trace.emplace();
     const char* key_path = std::getenv("KESTREL_INDEXER12_KEYS");
     if (key_path) s.indexer_keys.emplace(weights);
+    const char* query_path = std::getenv("KESTREL_INDEXER12_QUERIES");
+    if (query_path) s.indexer_queries.emplace(weights);
     if (lora) s.adapter = std::make_unique<Adapter>(*lora);
     if (options.enabled) {
         size_t available, total;
@@ -1743,10 +1792,18 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     std::cout.flush();
     if (s.indexer_trace) s.indexer_trace->publish(indexer_path, tokens.size());
     if (s.indexer_keys) s.indexer_keys->trace.publish(key_path, tokens.size());
+    if (s.indexer_queries) s.indexer_queries->trace.publish(query_path, tokens.size());
 }
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc > 1 ? argv[1] : "";
+    if (const char* queries = std::getenv("KESTREL_INDEXER12_QUERIES")) {
+        const char* reader = std::getenv("KESTREL_INDEXER12_TRACE");
+        const char* keys = std::getenv("KESTREL_INDEXER12_KEYS");
+        if (!reader || !*queries || std::string_view(queries) == reader ||
+            (keys && std::string_view(queries) == keys) || ::access(queries, F_OK) == 0)
+            throw std::invalid_argument("indexer queries require a reader trace and a distinct new path");
+    }
     if (const char* keys = std::getenv("KESTREL_INDEXER12_KEYS")) {
         const char* reader = std::getenv("KESTREL_INDEXER12_TRACE");
         if (!reader || !*keys || std::string_view(keys) == reader || ::access(keys, F_OK) == 0)
