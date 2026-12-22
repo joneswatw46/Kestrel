@@ -1,6 +1,9 @@
 #include "fp8_kv.hpp"
+#include "kv_page_codec.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 
@@ -74,6 +77,41 @@ void vector_scales() {
     }
 }
 
+// Cross-check the codec against the six physical planes, independently of
+// locate(). These magnitudes are exactly representable with power-of-two scales.
+void page_round_trip() {
+    static_assert(sizeof(float) == 4 && kestrel::kPageBytes == 83456);
+    std::array<std::uint8_t, 83456> page{};
+    constexpr std::size_t length = 262144;
+    for (unsigned i = 0; i < 128; ++i) {
+        kestrel::KvRow row;
+        row.k.fill(448);
+        row.v.fill(-224);
+        row.dsa.fill(112);
+        row.k[i] = 0;
+        kestrel::store_row(page, 16383, i / 16, length - 16 + i % 16, length, row);
+    }
+    for (unsigned i = 0; i < 128; ++i) {
+        const auto row = kestrel::load_row(page, 16383, i / 16, length - 16 + i % 16, length);
+        for (unsigned j = 0; j < 256; ++j) {
+            check(row.k[j] == (i == j ? 0 : 448) && row.v[j] == -224);
+            check(page[i * 256 + j] == (i == j ? 0 : 126));
+            check(page[32768 + i * 256 + j] == 254);
+        }
+        for (unsigned j = 0; j < 128; ++j)
+            check(row.dsa[j] == 112 && page[65536 + i * 128 + j] == 126);
+        for (unsigned plane = 0; plane < 3; ++plane) {
+            float scale;
+            std::memcpy(&scale, page.data() + 81920 + plane * 512 + i * 4, 4);
+            check(scale == std::ldexp(1.f, -int(plane)));
+        }
+    }
+    std::fill_n(page.end() - 4, 4, 0);
+    rejects_unchanged(page, [&] {
+        kestrel::load_row(page, 16383, 7, length - 1, length);
+    });
+}
+
 void invalid_vectors() {
     using limits = std::numeric_limits<float>;
     std::array<float, 256> input{}, output{};
@@ -114,5 +152,6 @@ void invalid_vectors() {
 int main() {
     levels_and_midpoints();
     vector_scales();
+    page_round_trip();
     invalid_vectors();
 }
