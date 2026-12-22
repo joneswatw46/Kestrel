@@ -111,6 +111,24 @@ class ReportTests(unittest.TestCase):
             with self.subTest(), self.assertRaisesRegex(ValueError, "written"):
                 summarize(self.write(rows))
 
+    def check_resized_index(self, rows, size):
+        # These synthetic trials change the size of both index files.
+        # The historical page counts are no longer valid for either one.
+        with self.assertRaisesRegex(ValueError, "total_pages"):
+            summarize(self.write(rows))
+        source_pages = next(int(r[HEADER.index("total_pages")]) for r in rows
+                            if r[HEADER.index("mode")] == "A" and r[HEADER.index("stage")] == "cold")
+        index_pages = (size + 4095) // 4096
+        for row in rows:
+            mode, stage = row[HEADER.index("mode")], row[HEADER.index("stage")]
+            if stage == "first" or mode == "A":
+                continue
+            pages = source_pages + index_pages + (116 * 6145 if mode == "C" else 0)
+            row[HEADER.index("total_pages")] = str(pages)
+            if stage == "warm":
+                row[HEADER.index("present")] = str(pages)
+        return summarize(self.write(rows))
+
     def test_matching_index_blob_limit(self):
         for extra in (0, 1):
             rows = [row[:] for row in ROWS]
@@ -125,11 +143,11 @@ class ReportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "index blob limit"):
                     summarize(self.write(rows))
             else:
-                summarize(self.write(rows))
+                self.check_resized_index(rows, 64 << 20)
 
     def test_index_size_matches_across_modes(self):
         for size, rows in alternate_index_trials(HEADER, ROWS):
-            result = summarize(self.write(rows))
+            result = self.check_resized_index(rows, size)
             self.assertEqual(result["B"]["first"]["written"], size)
             self.assertEqual(result["C"]["first"]["written"], size + 116 * (24 * 1024**2 + 128))
         trials = list(mismatched_index_trials(HEADER, ROWS))
@@ -370,6 +388,11 @@ class ReportTests(unittest.TestCase):
         oversized = a + 16385
         with self.assertRaisesRegex(ValueError, "total_pages"):
             summarize(paired_totals(a, oversized, oversized + c - b))
+        # Both modes still agree on the scale page count, but a single
+        # added or missing index page conflicts with the exact byte count.
+        for delta in (-1, 1):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "total_pages"):
+                summarize(paired_totals(a, b + delta, c + delta))
 
     def test_offsetting_cache_errors(self):
         mode_col = HEADER.index("mode")
