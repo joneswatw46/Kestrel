@@ -1510,6 +1510,22 @@ def test_long_device_order():
     print('PASS synthetic first_score unselected_prior=24 nonfinite_only=24')
     print('PASS synthetic long_retry stale_pairs=8 fresh_pairs=8 restored=8')
 
+    # Only one slot remains. Across the 16-bit wrap the newer page lane
+    # looks smaller if the tie-breaker truncates the absolute position.
+    for limit in limits:
+        boundary = min(65536, limit // 2)
+        scores = np.zeros(limit - 1, dtype='<f4')
+        scores[:2047] = 2
+        scores[boundary-1:boundary+1] = 1
+        reference = scores.astype(np.float64)
+        order = np.array([*range(2047), boundary - 1], dtype='<u4')
+        check_device_scores(scores.tobytes(), order.tobytes(), reference)
+        order[-1] = boundary
+        error = f'order mismatch rank=2047 captured={boundary} expected={boundary - 1}'
+        with np.testing.assert_raises_regex(ValueError, error):
+            check_device_scores(scores.tobytes(), order.tobytes(), reference)
+    print('PASS synthetic final_page_tie reserved_prefixes=4 rejected=4')
+
 
 def test_mapped_alias(root):
     path, link = root/'mapped_keys', root/'mapped_link'
