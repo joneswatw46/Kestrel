@@ -34,13 +34,13 @@ def worker():
     case = os.environ['CHAT_FIXTURE']
     limit = int(os.environ['CHAT_LIMIT'])
 
-    def lost_connection(token):
+    def lost_connection(token, step):
         # The client holds this lock until it receives the selected delta
         # and closes the socket. The alarm bounds missing/buffered deltas.
         with open(os.environ['CHAT_GATE'], 'rb') as gate:
             fcntl.flock(gate, fcntl.LOCK_SH)
         print(token, flush=True)
-        if case == 'last-disconnect':
+        if step == limit:
             if sys.stdin.read():
                 raise ValueError('unexpected action after final token')
             print('done', flush=True)
@@ -64,7 +64,7 @@ def worker():
 
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
-                       'followup-disconnect': 2}.get(case)
+                       'followup-disconnect': 2, 'finish-disconnect': 19}.get(case)
     if disconnect_step or case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json'):
         history = TOOL_HISTORY if case in ('followup', 'followup-disconnect', 'split-name') else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
@@ -85,13 +85,16 @@ def worker():
             tokens = [9, 3010, 32, 1097, 2]
         for step, token in enumerate(tokens, 1):
             if step == disconnect_step:
-                # The client has the ID, opening quote or first follow-up text.
-                return lost_connection(token)
+                return lost_connection(token, step)
             print(token, flush=True)
+            if step == limit:
+                if sys.stdin.read():
+                    raise ValueError('unexpected action after last tool token')
+                break
             if input() != ('cancel' if step == len(tokens) else 'next'):
                 raise ValueError('wrong tool action')
         print('fixture ' + case, file=sys.stderr)
-        print('cancelled', flush=True)
+        print('cancelled' if len(tokens) < limit else 'done', flush=True)
         return
     ids = '1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4'
     if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *ids.split()]:
@@ -100,7 +103,7 @@ def worker():
         print(1097, flush=True)
         if input() != 'next':
             raise ValueError('expected next after first text')
-        return lost_connection(1098)
+        return lost_connection(1098, 2)
     tokens = {'tool': [9], 'mixed': [1097, 9], 'tool-reset': [1097, 9],
               'tool-reset-exit': [1097, 9], 'utf8': [1097, 1228],
               'retry': [1097, 1098, 2],
@@ -312,7 +315,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12), '
           'cancelled after final text/EOS rejection (4), 160 KiB trailing rejection (6)')
 
-    def disconnect(case, limit, tool_body=None, event_count=2):
+    def disconnect(case, limit, tool_body=None, event_count=2, ack=b'cancelled'):
         client, server = socket.socketpair()
         with client, server, tempfile.NamedTemporaryFile() as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
@@ -337,7 +340,6 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 out, err = proc.communicate(timeout=20)
             # The launcher reports delivery only after one reset and worker
             # exit 0. A failed reset must not mask the original socket error.
-            ack = b'done' if case == 'last-disconnect' else b'cancelled'
             expected = b'RuntimeError: resident HTTP delivery failed'
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
@@ -366,7 +368,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated SSE text disconnect, confirmed cancellation and clean retry')
-    if disconnect('last-disconnect', 2) != prefix:
+    if disconnect('last-disconnect', 2, ack=b'done') != prefix:
         raise AssertionError('final-token disconnect changed the first text event')
     print('PASS isolated final-token write failure with done and no cancel')
     if disconnect('disconnect-reset-exit', 6) != prefix:
@@ -406,6 +408,17 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if data != tool_sse:
             raise AssertionError(data)
     print('PASS isolated SSE disconnect inside each read path and exact two-call retry (2)')
+    # Both arguments are complete before the EOS. The failed write now
+    # belongs to the finish event, after either type of worker reset.
+    complete_arguments = b'\n\n'.join(frames[:-3]) + b'\n\n'
+    for limit, ack in [(19, b'done'), (20, b'cancelled')]:
+        body = json.dumps(dict(json.loads(tool_body), max_tokens=limit)).encode()
+        prefix = disconnect('finish-disconnect', limit, body, len(frames) - 3, ack)
+        result, data = exchange('calls', limit, True, body)
+        result.check_returncode()
+        if prefix != complete_arguments or data != tool_sse:
+            raise AssertionError((prefix, data))
+    print('PASS isolated tool finish write failure after done or cancelled and complete retry (2)')
     # The first text delta is also the last one before EOS. Disconnect
     # before EOS, require its early-stop cancellation, then replay the
     # reverse-order results over a new connection without any tool deltas.
