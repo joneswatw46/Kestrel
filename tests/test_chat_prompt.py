@@ -1134,11 +1134,22 @@ def replay():
             if (result.returncode != 1 or result.stdout or data or
                     not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
                 raise AssertionError((misplaced, result, data))
-        good = start + argument_frame(0, 'a') + finish
-        result, data = launch(False, '2 0\n', token + good, body=body)
-        if result.returncode or data or result.stdout != good.encode():
-            raise AssertionError((good, result, data))
-    print('PASS reject misplaced tool fragments (6), preserve complete argument retries (2)')
+        # A bare fragment is not metadata, even without a completion header.
+        # The legacy standalone format must not mix with native choices.
+        bare = json.loads(argument_frame(0, 'a').removeprefix('data: '))['choices'][0]
+        for payload in (bare, bare['delta'], {'arguments': 'a'}):
+            middle = 'data: ' + json.dumps(payload) + '\n\n'
+            for bad in (middle + start + finish, start + middle + finish):
+                result, data = launch(False, '2 0\n', token + bad, body=body)
+                if (result.returncode != 1 or result.stdout or data or
+                        not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                    raise AssertionError((bad, result, data))
+        for metadata in ('', 'data: {"trace":1}\n\n'):
+            good = start + metadata + argument_frame(0, 'a') + finish
+            result, data = launch(False, '2 0\n', token + good, body=body)
+            if result.returncode or data or result.stdout != good.encode():
+                raise AssertionError((good, result, data))
+    print('PASS reject misplaced tool fragments (18), preserve complete argument retries (4)')
     # Tool history rejects delta indices and unknown fields. A message
     # cannot replace an SSE delta, nor can text resume after tool output.
     for token, body, prompt, invalid, good in (
