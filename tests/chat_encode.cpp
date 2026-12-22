@@ -272,6 +272,11 @@ void tool_prompt(const bench::ChatCodec& codec) {
     sparse.messages[1].tool_calls[1].id = sparse.messages[2].tool_call_id = "000000003";
     check(codec.encode(sparse) == expected);
     ChatDelivery slot([](bool cancel) { return !cancel; });
+    // Both names are declared. Seeing "read" is not enough to emit the
+    // ID because the next pieces can still complete "read_all".
+    auto extended = sparse;
+    extended.tools.push_back(R"({"type":"function","function":{"name":"read_all","description":"Read all","parameters":{"type":"object"}}})");
+    check(codec.encode(extended).size() > expected.size());
     for (bool stream : {false, true}) {
         std::string bytes;
         slot.start([&](std::string_view data) { bytes += data; return data.size(); },
@@ -289,6 +294,30 @@ void tool_prompt(const bench::ChatCodec& codec) {
         check(emit(2));
         slot.finish();
         check(slot.ready() && bytes == output + ref.finish());
+
+        bytes.clear();
+        slot.start([&](std::string_view data) { bytes += data; return data.size(); },
+                   "id", "Nano", 1, stream);
+        auto choose = codec.decoder(slot, &extended);
+        ChatResponse mixed("id", "Nano", 1, stream);
+        auto wire = mixed.start();
+        std::size_t next = 0;
+        for (auto name : {"read_all", "read"}) {
+            check(!choose(9));
+            for (char c : std::string_view(name)) check(!choose(1000 + c));
+            check(bytes == wire);
+            check(!choose(32));
+            wire += mixed.tool(next == 0 ? "000000002" : "000000004", name);
+            check(bytes == wire);
+            for (char c : std::string_view("{}")) {
+                check(!choose(1000 + c));
+                wire += mixed.arguments(next, std::string_view(&c, 1));
+            }
+            ++next;
+        }
+        check(choose(2));
+        slot.finish();
+        check(slot.ready() && bytes == wire + mixed.finish());
     }
 
     // Result text can itself contain template spellings and NUL bytes.
