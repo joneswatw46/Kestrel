@@ -15,26 +15,27 @@ void init() {
     check(cudaSetDevice(0));
 }
 
-// One block of 32 logical values shares one exponent. FP4 is low nibble first.
-__global__ void decode(const uint8_t* packed, const uint8_t* tiled, float* out,
-                       unsigned count, unsigned groups) {
-    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count) return;
-    unsigned r = i / 32 / groups, g = (i / 32) % groups;
-    unsigned tile = (r / 128) * (groups / 4) + g / 4;
-    unsigned offset = tile * 512 + (r % 32) * 16 + (r / 32 % 4) * 4 + g % 4;
-    auto exponent = tiled[offset];
-    auto bits = (packed[i / 2] >> (4 * (i % 2))) & 15;
+__device__ float unpack(uint8_t bits, uint8_t exponent) {
     __half v = __nv_cvt_fp4_to_halfraw(bits, __NV_E2M1);
-    out[i] = exponent == 255 ? nanf("") : ldexpf(__half2float(v), int(exponent) - 127);
+    return exponent == 255 ? nanf("") : ldexpf(__half2float(v), int(exponent) - 127);
+}
+
+// One thread per packed byte. Both nibbles share the same E8M0 scale.
+__global__ void decode(const uint8_t* packed, const uint8_t* tiled, float2* out,
+                       unsigned groups) {
+    const unsigned byte = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto exponent = tiled[mxfp4_scale_offset(byte, groups)];
+    const auto pair = packed[byte];
+    out[byte] = make_float2(unpack(pair & 15, exponent), unpack(pair >> 4, exponent));
 }
 
 void verify(const uint8_t* packed, const uint8_t* tiled, const uint8_t* host,
             const uint8_t* linear, unsigned rows, unsigned groups) {
-    const unsigned count = rows * groups * 32;
+    const auto launch = mxfp4_launch(rows, groups);
+    const unsigned count = launch.values;
     Buffer output(count * sizeof(float));
-    decode<<<(count + 255) / 256, 256>>>(packed, tiled, reinterpret_cast<float*>(output.ptr),
-                                         count, groups);
+    decode<<<launch.blocks(), Mxfp4Launch::threads>>>(
+        packed, tiled, reinterpret_cast<float2*>(output.ptr), groups);
     check(cudaGetLastError());
     check(cudaDeviceSynchronize());
     std::vector<float> actual(count);
@@ -68,12 +69,13 @@ void self_test() {
     check(cudaMemcpy(s.ptr, tiled.data(), tiled.size(), cudaMemcpyHostToDevice));
     verify(w.ptr, s.ptr, packed.data(), scales.data(), rows, groups);
     check(cudaMemset(s.ptr, 255, 1));
-    float result;
+    float2 result;
     Buffer one(sizeof(result));
-    decode<<<1, 1>>>(w.ptr, s.ptr, reinterpret_cast<float*>(one.ptr), 1, groups);
+    decode<<<1, 1>>>(w.ptr, s.ptr, reinterpret_cast<float2*>(one.ptr), groups);
     check(cudaGetLastError());
     check(cudaMemcpy(&result, one.ptr, sizeof(result), cudaMemcpyDeviceToHost));
-    if (!std::isnan(result)) throw std::runtime_error("expected E8M0 NaN");
+    if (!std::isnan(result.x) || !std::isnan(result.y))
+        throw std::runtime_error("expected E8M0 NaN");
     std::cout << "SM120 E2M1/E8M0 16384 exact, 0xff NaN PASS\n";
 }
 } // namespace device
