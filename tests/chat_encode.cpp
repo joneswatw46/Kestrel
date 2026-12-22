@@ -276,7 +276,15 @@ void tool_prompt(const bench::ChatCodec& codec) {
     // ID because the next pieces can still complete "read_all".
     auto extended = sparse;
     extended.tools.push_back(R"({"type":"function","function":{"name":"read_all","description":"Read all","parameters":{"type":"object"}}})");
-    check(codec.encode(extended).size() > expected.size());
+    extended.messages[1].tool_calls[1].name = "read_all";
+    const auto mixed_history = codec.encode(extended);
+    check(mixed_history.size() > expected.size());
+    for (const auto& undeclared : {std::string("read_"), std::string("read\0all", 8)}) {
+        auto bad = extended;
+        bad.messages[1].tool_calls[1].name = undeclared;
+        reject<std::invalid_argument>([&] { codec.encode(bad); });
+    }
+    check(codec.encode(extended) == mixed_history);
     for (bool stream : {false, true}) {
         std::string bytes;
         slot.start([&](std::string_view data) { bytes += data; return data.size(); },
