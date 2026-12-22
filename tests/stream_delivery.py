@@ -10,7 +10,7 @@ import sys
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs)
 from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, capture_policy, check_interrupted,
-                             check_retry_scores, check_switched, decode_costs)
+                             check_reset_pair, check_retry_scores, check_switched, decode_costs)
 
 
 def timing():
@@ -306,6 +306,50 @@ def capture_endings():
         assert error.returncode == 7 and error.stderr == b'\xff'
     else:
         raise AssertionError('lost policy exit status')
+
+
+def reset_pairs(exe):
+    """Run the short Nano anchor panel without interruption injection."""
+    env = os.environ.copy()
+    env.pop('KESTREL_INTERRUPT_TRIALS', None)
+    cases = rejected = 0
+    for anchor, hits in ((0, 3), (3, 2), (4, 1), (5, 0)):
+        modes = [(3, False), (3, True)]
+        if anchor in (0, 4):
+            modes.append((2, True))
+        for depth, live in modes:
+            keep = min(hits, depth)
+            panel = [len(GREEDY), anchor, depth, int(live), *GREEDY, *WINDOWS[anchor][:depth]]
+            result = capture_policy([exe, '--interrupted-pairs'], env, ' '.join(map(str, panel)) + '\n')
+
+            def check(out, log):
+                run = subprocess.CompletedProcess(result.args, 0, out, log)
+                check_reset_pair(run, GREEDY, anchor, depth, keep, live)
+
+            check(result.stdout, result.stderr)
+            cases += 1
+            rows = result.stderr.splitlines(keepends=True)
+            fields = f'proposed={depth} accepted={keep} '
+            faults = [(result.stdout[:-1], result.stderr)]
+            for i in range(2):
+                # Keep both substrings in the log, but put them on the same answer.
+                moved = rows.copy()
+                moved[i] = rows[i].replace(fields, fields * 2)
+                moved[1-i] = rows[1-i].replace(fields, '')
+                faults.append((result.stdout, ''.join(moved)))
+                for key in ('policy=at=', 'calls=', 'depths=', 'decision_ns='):
+                    bad = rows.copy()
+                    bad[i] = rows[i].replace(key, key + '9', 1)
+                    faults.append((result.stdout, ''.join(bad)))
+            for out, log in faults:
+                try:
+                    check(out, log)
+                except AssertionError:
+                    rejected += 1
+                else:
+                    raise AssertionError(('accepted invalid reset pair', anchor, depth, live, log))
+    assert (cases, rejected) == (10, 110)
+    print('PASS anchor reset pairs', cases, 'rejected', rejected)
 
 
 def interrupted_pairs(exe):
@@ -829,6 +873,7 @@ if __name__ == '__main__':
     paired_panel()
     group_delivery()
     capture_endings()
+    reset_pairs(sys.argv[1])
     eos_costs(sys.argv[1])
     interrupted_pairs(sys.argv[1])
     switched_pairs(sys.argv[1])

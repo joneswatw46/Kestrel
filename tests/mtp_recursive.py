@@ -16,8 +16,8 @@ from mtp_input import PINS, audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
-from recursive_paths import (IMAGE_RESETS, capture_policy, check_interrupted, check_retry_scores,
-                             check_switched)
+from recursive_paths import (IMAGE_RESETS, capture_policy, check_interrupted, check_reset_pair,
+                             check_retry_scores, check_switched)
 from shared_fp8 import activation
 from text_logits import output_weights
 from vision_answer import run, verify
@@ -392,8 +392,7 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
         if live_scores is not None:
             args[-1] = 'live'
             env['KESTREL_DRAFT_TRACE'] = str(tmp / f'draft-{p}')
-        process = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
-                                 capture_output=True, env=env)
+        process = capture_policy([*args, *parts, 'reset', *parts], env)
         if live_scores is not None and p == 18:
             # A skipped dense activation in the second row can still accept
             # both proposals. Locate the first differing stage before argmax.
@@ -401,11 +400,8 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
             for i in range(start, start+3):
                 diff = np.flatnonzero(first[i] != trace[i].view('<u4'))
                 assert not len(diff), ('batch row', i, 'first differing float', int(diff[0]))
-        assert [list(map(int, line.split())) for line in process.stdout.splitlines()] == [ids] * 2
-        assert process.stderr.count(f'proposed=3 accepted={keep} ') == 2
+        check_reset_pair(process, ids, index, 3, keep, live_scores is not None)
         if live_scores is not None:
-            assert process.stdout == (' '.join(map(str, ids)) + '\n') * 2
-            assert process.stderr.count(' batch_calls=1 batch_rows=3\n') == 2
             assert Path(env['KESTREL_DRAFT_TRACE']).read_bytes() == live_scores[j].tobytes() * 2
             print('PASS live draft', p, 'bitwise scores', live_scores[j].size,
                   'reset=bitwise', digest(live_scores[j]), flush=True)
@@ -432,12 +428,9 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
                 # Shorten the same branch, retaining exactly the same prefix.
                 short = tmp / f'short-{p}'
                 cmd = [*command, f'at={index}', '2', 'live', *parts, 'reset', *parts]
-                retry = subprocess.run(cmd, check=True, capture_output=True, text=True,
-                                       env=dict(os.environ, KESTREL_STEP_TRACE=str(short)))
-                assert retry.stdout == process.stdout
-                assert retry.stderr.count(' batch_calls=1 batch_rows=2\n') == 2
+                retry = capture_policy(cmd, dict(os.environ, KESTREL_STEP_TRACE=str(short)))
                 hits = min(keep, 2)
-                assert retry.stderr.count(f'proposed=2 accepted={hits} ') == 2
+                check_reset_pair(retry, ids, index, 2, hits, True)
                 expected = trace if hits == 2 else np.vstack([branch[:start+2], trace[start:]])
                 actual = np.memmap(short, '<u4', 'r').reshape(2, *expected.shape)
                 for request in actual:

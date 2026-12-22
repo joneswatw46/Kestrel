@@ -117,18 +117,49 @@ def policy_records(stderr, prefixes):
             yield line
 
 
-def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, cancelled_writes=None):
-    """Pair each completed sweep with its retry, except a cancelled first answer."""
+def check_anchor_report(report, request, anchor, depth, keep, live, trailing, *, writes=None):
+    """Check one completed answer, with an indexed sweep only when requested."""
     depths = [0] * (anchor + 1) + [depth] + [0] * trailing
     expected = dict(policy=f'at={anchor}', calls=str(len(depths)), proposed=str(depth),
                     accepted=str(keep), depths=''.join(f'{n},' for n in depths))
+    if writes is not None:
+        expected['request'] = str(request)
     timing = {'decode_ns', 'decision_ns'}
     if live:
-        # Only the discard, final retry and stops *after* staging completed
-        # a batch. Depth one takes the ordinary single-row path.
-        batches = 2 + writes - depth if depth > 1 else 0
+        # A sweep adds a discard and the stops *after* staging completed.
+        # Depth one takes the ordinary single-row path.
+        batches = int(depth > 1)
+        if batches and writes is not None:
+            batches += 1 + writes - depth
         expected.update(batch_calls=str(batches), batch_rows=str(batches * depth))
         timing.update(('draft_ns', 'verify_ns'))
+    assert report.startswith('policy='), report
+    row = {}
+    for field in report.split():
+        key, sep, value = field.partition('=')
+        assert sep and value and key not in row, (request, field)
+        row[key] = value
+    assert {k: v for k, v in row.items() if k not in timing} == expected, (request, row)
+    assert timing <= row.keys(), (request, row)
+    decode_costs(row, live=live)
+
+
+def check_reset_pair(result, ids, anchor, depth, keep, live):
+    """Two complete, nonterminal runs of the same short anchored branch."""
+    assert result.stdout == (' '.join(map(str, ids)) + '\n') * 2
+    lines = list(policy_records(result.stderr, ('discarded=', 'draft_requests=', 'policy=')))
+    assert len(lines) == 2, lines
+    trailing = len(ids) - anchor - keep - 3
+    assert trailing >= 0
+    for request, report in enumerate(lines):
+        assert f'proposed={depth} accepted={keep} ' in report, (request, report)
+        if live:
+            assert report.endswith(f' batch_calls=1 batch_rows={depth}\n'), (request, report)
+        check_anchor_report(report, request, anchor, depth, keep, live, trailing)
+
+
+def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, cancelled_writes=None):
+    """Pair each completed sweep with its retry, except a cancelled first answer."""
     lines = list(policy_records(stderr, ('discarded=', 'policy=')))
     requests = range(2)
     if cancelled_writes is not None:
@@ -141,16 +172,7 @@ def check_interrupted(stderr, anchor, depth, keep, writes, live, trailing, *, ca
     for request in requests:
         marker, report = lines.pop(0), lines.pop(0)
         assert marker == f'discarded=1 interrupted={writes} request={request}\n', marker
-        assert report.startswith('policy='), report
-        row = {}
-        for field in report.split():
-            key, sep, value = field.partition('=')
-            assert sep and value and key not in row, (request, field)
-            row[key] = value
-        assert {k: v for k, v in row.items() if k not in timing} == dict(
-            expected, request=str(request)), (request, row)
-        assert timing <= row.keys(), (request, row)
-        decode_costs(row, live=live)
+        check_anchor_report(report, request, anchor, depth, keep, live, trailing, writes=writes)
 
 
 def check_switched(result, ids, target, draft, first, second, *, count, depth=3, cancel=True,
