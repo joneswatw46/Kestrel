@@ -10,8 +10,11 @@ using IndexQuery = std::array<float, 516>;
 inline void round_index_query(IndexQuery& q) {
     for (float v : q)
         if (!std::isfinite(v)) throw std::runtime_error("nonfinite index query");
+    // Even a finite input can overflow during dequantization. Preserve
+    // the original projection for diagnostics and retry until all heads pass.
+    auto rounded = q;
     for (std::size_t offset = 0; offset < 512; offset += 128) {
-        auto head = std::span(q).subspan(offset, 128);
+        auto head = std::span(rounded).subspan(offset, 128);
         float peak = 0;
         for (float v : head) peak = std::max(peak, std::abs(v));
         const float ratio = peak / 448.f;
@@ -25,5 +28,6 @@ inline void round_index_query(IndexQuery& q) {
             if (!std::isfinite(v)) throw std::runtime_error("FP8 query overflow");
         }
     }
+    q = rounded;
 }
 } // namespace bench
