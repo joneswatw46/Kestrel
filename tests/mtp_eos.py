@@ -101,6 +101,18 @@ def check_draft_top1(actual, reference):
     return best
 
 
+def check_long_inputs(payload, tokens, hidden):
+    """Check all 390 serialized teacher rows against the target capture."""
+    if (len(tokens) != 390 or hidden.shape != (390, 3072) or hidden.dtype != '<f4'
+            or len(payload) != 390 * 3074 * 4):
+        raise AssertionError(('long input layout', len(payload), len(tokens), hidden.shape, hidden.dtype))
+    rows = np.frombuffer(payload, '<u4').reshape(390, 3074)
+    for i, row in enumerate(rows):
+        if row[0] != i or int(row[1]) != tokens[i]:
+            raise AssertionError(('long input header', i, int(row[0]), int(row[1]), tokens[i]))
+        compare_bits(rows[i:i+1, 2:], hidden[i:i+1].view('<u4'), 0, 'long input', i)
+
+
 def check_switch_inputs(first, second):
     """The A/B replay changes the image, not the 23 teacher-forced IDs."""
     width = 2 + 3072  # position, next token, target hidden words
@@ -433,6 +445,23 @@ def switch_input_test():
     first, second = a.tobytes(), b.tobytes()
     check_switch_inputs(first, second)
     faults = 0
+    # A valid but wrong token, or one bit in an otherwise stable
+    # activation, can be common to both inputs or fall outside B.
+    tokens, hidden = a[:, 1].tolist(), a[:, 2:].view('<f4')
+    check_long_inputs(first, tokens, hidden)
+    for i in (0, 14, 22, 23, 388, 389):
+        damaged = a.copy()
+        damaged[i, -1] = 0x80000000
+        damaged[i, 1] ^= 1
+        for label in (('long input header', i), ('EOS mismatch', 0, 'long input', i, 3071)):
+            try:
+                check_long_inputs(damaged.tobytes(), tokens, hidden)
+            except AssertionError as error:
+                assert error.args[0][:len(label)] == label
+            else:
+                raise AssertionError(('missed serialized input fault', i))
+            damaged[i, 1] = a[i, 1]
+            faults += 1
     for rows, i, j, bits, expected in (
         (a, 389, 0, 388, ('draft input position', 'initial', 389)),
         (b, 0, 0, 1, ('draft input position', 'new', 0)),

@@ -170,10 +170,11 @@ def check_proposals(run, payload, fresh):
 def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_digest=None,
                       following=None):
     """Rebuild the full teacher-forced history independently of native draft state."""
-    from mtp_eos import check_draft_switch, check_draft_top1, check_switch_inputs, first_score_error
+    from mtp_eos import (check_draft_switch, check_draft_top1, check_long_inputs,
+                         check_switch_inputs, first_score_error)
 
     count = len(tokens)
-    assert len(hidden) == count and len(payload) == count * (8 + 3072 * 4)
+    check_long_inputs(payload, tokens, hidden)
     if following is not None:
         other, baseline = following
         assert count == 390 and len(baseline) == 23
