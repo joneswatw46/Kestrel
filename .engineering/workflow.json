@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T00:27:25+00:00",
-    "checked_revision": 1358,
+    "checked_at": "2026-12-22T00:43:20+00:00",
+    "checked_revision": 1372,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2220,6 +2220,36 @@
       "summary": "原 8,429 次與首拒捷徑 8,250 次各自全過。固定 3 與 CPU 寫入中止點少 129、50 個，與獨立對照相同。兩路各 785 次同步、785 次刷新及 5,913 次拒寫。Release 和 ASan/UBSan 各 16/16，預設 14/14。未驗裝置及網路，保留 EVD-114、AC-025 同版實測與原門檻。",
       "title": "長答首拒後逐寫入中斷、換答與重試",
       "updated_revision": 1357
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1360,
+      "id": "EVD-161",
+      "method": "a5e36f0，kestrel-speculative-test --replay。T37-0830-tzxpo8gq，e5fa2a35 → c67cc220，affe58a9，輸出 567b8068。",
+      "status": "unknown",
+      "summary": "主機重播 EVD-087 最後提議 2→3，目標不變。原 8,429、8,250 保留。新 9,375 和 9,017 次全過，含各 946/767 次寫入中止及等量回報中止。舊測試漏掉暫寫與中止時點錯誤 4/4，補入順序和游標核對後全拒。尚無裝置中止與延遲證據，不取代 EVD-114 及 T-48 同版驗收。",
+      "title": "長答補正 EOS 的批內寫入與逐列回報中止",
+      "updated_revision": 1363
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1364,
+      "id": "EVD-162",
+      "method": "75ce8a5，kestrel-speculative-test --replay。T37-0830-tzxpo8gq，c0ef7ede → d740d9cf，0089dff2，雙建置 0740eb41，預設 1afebf48。",
+      "status": "unknown",
+      "summary": "主機把末輪接受 1 改 2、提交 2 改 1、成本 282 改 188 ns 或漏送，四例皆從漏判轉為檢出。模擬每列 50 ns 冷卻後中止，切到 94 ns 猜對 EOS 再重試，原 770、捷徑 674 全過。模擬時鐘與單步提議不能證明實機速度。",
+      "title": "在中止與 EOS 前逐輪核對 CPU 實收回饋",
+      "updated_revision": 1367
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1368,
+      "id": "EVD-163",
+      "method": "b3147fa，kestrel-speculative-test --replay 和 tests/cpu_rounds.py --recorded。T37-0830-tzxpo8gq，fd82b289 → cc59217a，f8b44c97、8782d2e3、0219c3cb。AI Lab offline 92782f214。",
+      "status": "unknown",
+      "summary": "提議末兩列 2、3，主模型 1063、2，舊測試混淆請求與實際提議長度。固定 3 和 CPU 的 50/94 ns 兩路由 2/8 改為 8/8，無尾碼寫入，末次寫入和回報中止換答 16/16。雙建置各 16/16，原長答各 2,992 對、148 反例、預設 14/14。EVD-114、全前綴與 T-48 實機待驗。",
+      "title": "長答提前 EOS 截斷與末次換答",
+      "updated_revision": 1371
     }
   ],
   "findings": [],
@@ -15730,6 +15760,146 @@
       "operation": "activity.update",
       "revision": 1358,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T00:31:59+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1359,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T00:36:05+00:00",
+      "changed_ids": [
+        "EVD-161"
+      ],
+      "operation": "evidence.add",
+      "revision": 1360,
+      "summary": "新增 EVD-161 長答補正 EOS 的批內寫入與逐列回報中止"
+    },
+    {
+      "at": "2026-12-22T00:36:05+00:00",
+      "changed_ids": [
+        "EVD-161",
+        "LINK-476",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1361,
+      "summary": "新增 produced_by：TASK-017 → EVD-161"
+    },
+    {
+      "at": "2026-12-22T00:36:06+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-161",
+        "LINK-477"
+      ],
+      "operation": "link.add",
+      "revision": 1362,
+      "summary": "新增 validates：AC-025 → EVD-161"
+    },
+    {
+      "at": "2026-12-22T00:36:06+00:00",
+      "changed_ids": [
+        "EVD-161"
+      ],
+      "operation": "evidence.status",
+      "revision": 1363,
+      "summary": "EVD-161：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T00:41:31+00:00",
+      "changed_ids": [
+        "EVD-162"
+      ],
+      "operation": "evidence.add",
+      "revision": 1364,
+      "summary": "新增 EVD-162 在中止與 EOS 前逐輪核對 CPU 實收回饋"
+    },
+    {
+      "at": "2026-12-22T00:41:31+00:00",
+      "changed_ids": [
+        "EVD-162",
+        "LINK-478",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1365,
+      "summary": "新增 produced_by：TASK-017 → EVD-162"
+    },
+    {
+      "at": "2026-12-22T00:41:32+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-162",
+        "LINK-479"
+      ],
+      "operation": "link.add",
+      "revision": 1366,
+      "summary": "新增 validates：AC-025 → EVD-162"
+    },
+    {
+      "at": "2026-12-22T00:41:33+00:00",
+      "changed_ids": [
+        "EVD-162"
+      ],
+      "operation": "evidence.status",
+      "revision": 1367,
+      "summary": "EVD-162：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T00:43:18+00:00",
+      "changed_ids": [
+        "EVD-163"
+      ],
+      "operation": "evidence.add",
+      "revision": 1368,
+      "summary": "新增 EVD-163 長答提前 EOS 截斷與末次換答"
+    },
+    {
+      "at": "2026-12-22T00:43:18+00:00",
+      "changed_ids": [
+        "EVD-163",
+        "LINK-480",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1369,
+      "summary": "新增 produced_by：TASK-017 → EVD-163"
+    },
+    {
+      "at": "2026-12-22T00:43:19+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-163",
+        "LINK-481"
+      ],
+      "operation": "link.add",
+      "revision": 1370,
+      "summary": "新增 validates：AC-025 → EVD-163"
+    },
+    {
+      "at": "2026-12-22T00:43:19+00:00",
+      "changed_ids": [
+        "EVD-163"
+      ],
+      "operation": "evidence.status",
+      "revision": 1371,
+      "summary": "EVD-163：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T00:43:20+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1372,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -20007,6 +20177,60 @@
       "to": "EVD-160",
       "type": "validates",
       "updated_revision": 1356
+    },
+    {
+      "created_revision": 1361,
+      "from": "TASK-017",
+      "id": "LINK-476",
+      "label": "",
+      "to": "EVD-161",
+      "type": "produced_by",
+      "updated_revision": 1361
+    },
+    {
+      "created_revision": 1362,
+      "from": "AC-025",
+      "id": "LINK-477",
+      "label": "",
+      "to": "EVD-161",
+      "type": "validates",
+      "updated_revision": 1362
+    },
+    {
+      "created_revision": 1365,
+      "from": "TASK-017",
+      "id": "LINK-478",
+      "label": "",
+      "to": "EVD-162",
+      "type": "produced_by",
+      "updated_revision": 1365
+    },
+    {
+      "created_revision": 1366,
+      "from": "AC-025",
+      "id": "LINK-479",
+      "label": "",
+      "to": "EVD-162",
+      "type": "validates",
+      "updated_revision": 1366
+    },
+    {
+      "created_revision": 1369,
+      "from": "TASK-017",
+      "id": "LINK-480",
+      "label": "",
+      "to": "EVD-163",
+      "type": "produced_by",
+      "updated_revision": 1369
+    },
+    {
+      "created_revision": 1370,
+      "from": "AC-025",
+      "id": "LINK-481",
+      "label": "",
+      "to": "EVD-163",
+      "type": "validates",
+      "updated_revision": 1370
     }
   ],
   "phase": "implementation_validation",
@@ -20246,7 +20470,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1358,
+  "revision": 1372,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -20255,12 +20479,12 @@
         "created_revision": 929,
         "id": "ACT-020",
         "node_id": "TASK-017",
-        "stage": "rework",
+        "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017 PR #82，1dbb9d8、d60503a、5824a3f，EVD-158–160。08:30 核原串、實際活動及 T-48。若空閒，將長答合成末列 3 的補正 EOS 接上逐寫入中止、換答重試，比對同一列被試算兩次時的首次和末次回退，固定及 CPU 逐點核對。保留原 8,429、8,250、148 反例、EVD-114、全前綴及同版驗收，未啟用。依 ~/Default-Workspace/task-closeout/README.md 記基線、核對收據與殘留，本輪 T37-0815-wbj2_86x。",
-        "updated_at": "2026-12-22T00:27:25+00:00",
-        "updated_revision": 1358
+        "summary": "T-37 TASK-017 EVD-161–163，a5e36f0、75ce8a5、b3147fa。08:45 先核活動與 T-48，空閒再驗提前 EOS 後的逐點中止及反向換答。現有 16 個末次重試通過，下一段核回饋是否誤留、首次與部分拒絕後的回退。保留 EVD-114、原 8429/8250 和新 9375/9017 次、完整前綴與同版實機驗收。依 ~/Default-Workspace/task-closeout/README.md 記前後基線並留核實收據 T37-0830-tzxpo8gq。",
+        "updated_at": "2026-12-22T00:43:20+00:00",
+        "updated_revision": 1372
       },
       {
         "actor": "T-47",
@@ -20803,6 +21027,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T00:27:25+00:00",
+  "updated_at": "2026-12-22T00:43:20+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
