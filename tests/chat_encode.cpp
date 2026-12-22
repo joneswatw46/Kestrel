@@ -782,16 +782,31 @@ void reject_before_launch(const bench::ChatCodec& codec) {
 }
 #endif
 
-void image_request(const std::filesystem::path& root, const bench::ChatCodec& codec) {
+void image_request(const std::filesystem::path& root, const bench::ChatCodec* codec) {
     // A 1x1 RGB red PNG. The trailing image precedes the caption in the
     // pinned Nano template, while keeping its original part index.
     const std::string body = R"({"model":"Nano","messages":[{"role":"user",
         "content":[{"type":"text","text":"aab"},{"type":"image_url",
         "image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}]}]})";
     const auto request = parse_chat_request(body, 2);
-    reject<std::invalid_argument>([&] { codec.encode(request); });
+    reject<std::invalid_argument>([&] { bench::single_user_content(request); });
+    if (codec) reject<std::invalid_argument>([&] { codec->encode(request); });
 #ifdef KESTREL_IMAGE_CHAT
     const bench::ImageLimits limits{1, 3, 3 * 28 * 28 * sizeof(float), 21};
+    // Even without a checkpoint, enforce aggregate budgets and fail before
+    // trying to read a vocabulary. Two valid images exceed each limit alone.
+    auto pair = request;
+    pair.messages[0].parts.push_back(request.messages[0].parts[1]);
+    for (const auto& cap : std::vector<bench::ImageLimits>{
+             {1, 6, 2 * limits.chw_bytes, 64}, {2, 5, 2 * limits.chw_bytes, 64},
+             {2, 6, 2 * limits.chw_bytes - 1, 64}}) {
+        reject<std::length_error>([&] { bench::encode_image_chat(root, pair, cap, 138); });
+    }
+    reject<std::length_error>([&] { bench::encode_image_chat(root, request, limits, 68); });
+    auto damaged = request;
+    std::get<ChatMessage::Png>(damaged.messages[0].parts[1]).pop_back();
+    reject<std::invalid_argument>([&] { bench::encode_image_chat(root, damaged, limits, 69); });
+    if (!codec) return;
     const auto prompt = bench::encode_image_chat(root, request, limits, 69);
     check(prompt.tokens.size() == 19 && prompt.images.size() == 1);
     check(std::vector<int>(prompt.tokens.begin() + 14, prompt.tokens.end()) ==
@@ -802,10 +817,6 @@ void image_request(const std::filesystem::path& root, const bench::ChatCodec& co
     auto retry = request;
     ++retry.max_tokens;
     reject<std::length_error>([&] { bench::encode_image_chat(root, retry, limits, 69); });
-    reject<std::length_error>([&] { bench::encode_image_chat(root, request, limits, 68); });
-    retry = request;
-    std::get<ChatMessage::Png>(retry.messages[0].parts[1]).pop_back();
-    reject<std::invalid_argument>([&] { bench::encode_image_chat(root, retry, limits, 69); });
     retry = request;
     retry.messages.push_back({"assistant", "ab", {}, {}});
     retry.messages.push_back({"user", "a", {}, {}});
@@ -855,7 +866,7 @@ void image_request(const std::filesystem::path& root, const bench::ChatCodec& co
 void replay(const std::filesystem::path& root) {
     // Pinned mistral-common 1.13.1 IDs from tests/text_chat.py and docs/text-chat.md.
     auto codec = bench::make_chat_codec(root);
-    image_request(root, codec);
+    image_request(root, &codec);
 #if defined(__unix__) || defined(__APPLE__)
     reject_before_launch(codec);
 #endif
@@ -964,6 +975,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 2) throw std::invalid_argument("expected an optional checkpoint directory");
     subset();
+    if (argc == 1) image_request(__FILE__, nullptr);
     tool_boundary();
     live_launcher();
     std::cout << "PASS single-user subset and missing vocabulary\n";
