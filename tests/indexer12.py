@@ -715,15 +715,17 @@ def test_last_tile_failure():
     print('PASS synthetic overlapping_outputs rejected=4 preserved_formats=2')
 
     # A single output may alias itself even when no other output is requested.
-    # Cover a repeated column, a sub-float stride and one shared endpoint.
-    for strides in ((len(keys)*4, 0), (len(keys)*4, 2), ((len(keys)-1)*4, -4)):
+    # Cover a repeated column, a sub-float stride, one shared endpoint
+    # and a single shared byte between the two key formats.
+    for strides in ((len(keys)*4, 0), (len(keys)*4, 2),
+                    ((len(keys)-1)*4, -4), (len(keys)*4-1, 4)):
         view = np.ndarray((2, len(keys)), '<f4', buffer=shared, strides=strides,
                           offset=(len(keys)-1)*4 if strides[1] < 0 else 0)
         for field in ('key_scales', 'head_scores'):
             with np.testing.assert_raises_regex(ValueError, 'overlapping diagnostic elements'):
                 rank_prefix(np.eye(4, 128), np.ones(4), keys, unexpected_projection, **{field: view})
             np.testing.assert_array_equal(shared.view('<u4'), saved)
-    print('PASS synthetic internal_overlap rejected=6')
+    print('PASS synthetic internal_overlap rejected=8')
 
     # The last byte of the scales is also the first byte of the scores.
     # No pair of float start addresses is equal.
