@@ -119,6 +119,16 @@ inline void store_kv_row(std::span<std::uint8_t> page, std::size_t page_no,
     kv_detail::store<3, Reduction>(page, page_no, layer, token, length, k, v, dsa, accepted, stream);
 }
 
+// The resident projections produce doubles. Narrow all three planes to
+// FP32 in the encoder, with a single verdict and no staging allocation.
+template<KvReduction Reduction = KvReduction::shared_tree>
+inline void store_projected_kv(std::span<std::uint8_t> page, std::size_t page_no,
+                               std::size_t layer, std::size_t token, std::size_t length,
+                               const double* k, const double* v, const double* dsa,
+                               int* accepted, cudaStream_t stream = nullptr) {
+    kv_detail::store<3, Reduction>(page, page_no, layer, token, length, k, v, dsa, accepted, stream);
+}
+
 // The dense reference never selects with DSA. Leave index bytes and scales
 // untouched. Such a prefix must be rebuilt before switching to sparse attention.
 template<KvReduction Reduction = KvReduction::shared_tree>
