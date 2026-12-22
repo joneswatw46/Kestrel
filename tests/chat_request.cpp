@@ -73,6 +73,31 @@ void text() {
     rejects(R"({"messages":[{"role":"user","content":"x"}]})");
 }
 
+void mixed() {
+    auto message = [](const std::string& uri) {
+        return request(R"({"role":"user","content":[{"type":"text","text":"a"},
+            {"type":"image_url","image_url":{"url":")" + uri + R"("}},
+            {"type":"text","text":"b"}]})");
+    };
+    const std::string prefix = "data:image/png;base64,";
+    using Png = kestrel::ChatMessage::Png;
+    for (const auto& [input, expected] : std::vector<std::pair<std::string, Png>>{
+             {"AA==", {0}}, {"/+8=", {255, 239}}, {"iVBO", {137, 80, 78}}}) {
+        const auto result = parse_chat_request(message(prefix + input), 17);
+        const auto& msg = result.messages.at(0);
+        check(!msg.content && msg.parts.size() == 3);
+        check(std::get<std::string>(msg.parts[0]) == "a" &&
+              std::get<Png>(msg.parts[1]) == expected && std::get<std::string>(msg.parts[2]) == "b");
+    }
+    for (auto bad : {"", "A", "A===", "AA=A", "AA==AA==", "AB==", "AAB=", "A A=", "A_=="})
+        rejects(message(prefix + bad));
+    rejects(message("https://example.invalid/a.png"));
+    rejects(message("data:image/jpeg;base64,AAAA"));
+    rejects(message(prefix + R"(AAAA","u\u0072l":"AAAA)"));
+    rejects(request(R"({"role":"assistant","content":[{"type":"image_url",
+        "image_url":{"url":"data:image/png;base64,AAAA"}}]})"));
+}
+
 void tools() {
     // Use the actual response encoder. Tool results correlate by ID, not order.
     kestrel::ChatResponse r("id", "Nano", 1, false);
@@ -154,5 +179,6 @@ void tools() {
 
 int main() {
     text();
+    mixed();
     tools();
 }
