@@ -187,6 +187,14 @@ class Eviction(unittest.TestCase):
                                 549751619592, capacity=262143)
         check_reset(262143, 0, output, long_log, ids)
 
+    def test_greedy_first_echo_before_damaged_second_id(self):
+        log = self.capture()
+        for suffix in (b'', b'1', b'262144\n', b'01\n', b'1\n\n'):
+            self.assertRaisesRegex(ValueError, 'first token mismatch', check_capture,
+                                   2049, 0, b'12 ' + suffix, log)
+            self.assertRaises(ValueError, check_capture, 2049, 0, b'0 ' + suffix, log)
+        self.assertEqual(check_capture(2049, 0, b'0 1\n', log), (0, 1))
+
     def test_retrieval_first_answer_before_damaged_second_id(self):
         prompt, _ = retrieval_prompt(8190, 0, 0)
         digest = hashlib.sha256(prompt).hexdigest()

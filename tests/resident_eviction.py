@@ -59,8 +59,18 @@ def check_header(rows, stderr, first):
 
 def check_capture(rows, status, stdout, stderr, *, verify_first=None):
     check_run(rows, status)
-    ids = greedy_pair(stdout, verify_first=verify_first)
-    check_audit_tail(check_header(rows, stderr, ids[0]), rows)
+    tail = None
+
+    def check_first(first):
+        nonlocal tail
+        # prefix.cu flushes the first ID, logs resident_first, then decodes
+        # the second ID. A damaged second ID must not mask a stale echo.
+        if verify_first is not None:
+            verify_first(first)
+        tail = check_header(rows, stderr, first)
+
+    ids = greedy_pair(stdout, verify_first=check_first)
+    check_audit_tail(tail, rows)
     return ids
 
 
