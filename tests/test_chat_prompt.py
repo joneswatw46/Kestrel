@@ -781,11 +781,34 @@ def replay():
     result, data = launch(False, '2 0\n', 'json:' + reply)
     if result.returncode or data or result.stdout != reply.encode():
         raise AssertionError((result, data))
-    reply = '{"choices":[{"message":{"tool_calls":[{"id":"a"},{"id":"b"}]},"finish_reason":"tool_calls"}]}'
-    result, data = launch(False, '1 0\n', 'nonstream:' + reply, body=b'{"stream":false}')
-    if result.returncode or data or result.stdout != reply.encode():
+    message = '{"choices":[{"message":{"tool_calls":[{"id":"a"},{"id":"b"}]},"finish_reason":"tool_calls"}]}'
+    result, data = launch(False, '1 0\n', 'nonstream:' + message, body=b'{"stream":false}')
+    if result.returncode or data or result.stdout != message.encode():
         raise AssertionError((result, data))
     print('PASS reject malformed second tool index (14), preserve interleaved and buffered calls (2)')
+    # A result keyed by one ID cannot be paired with two calls. Compare
+    # decoded IDs, even if separate SSE frames use different JSON escapes.
+    first = 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]}}]}\n\n'
+    second = 'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b"}]}}]}\n\n'
+    separate = first + second + tools + arguments + end + done
+    together = tools.replace('"index":0,"function"', '"index":0,"id":"a","function"').replace(
+        '"index":1,"function"', '"index":1,"id":"b","function"') + end + done
+    for good, token, body, prompt in ((message, 'nonstream:', b'{"stream":false}', '1 0\n'),
+                                      (separate, 'stream:', b'{"stream":true}', '2 0\n'),
+                                      (together, 'stream:', b'{"stream":true}', '2 0\n')):
+        for mode, request in ((token, body), ('json:', b'{}')):
+            invalid = [good.replace('"b"', duplicate) for duplicate in ('"a"', r'"\u0061"')]
+            if good != message:
+                invalid.append(good.replace('"index":1', '"index":0', 1))
+            for bad in invalid:
+                result, data = launch(False, prompt, mode + bad, body=request)
+                if (result.returncode != 1 or result.stdout or data or
+                        not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                    raise AssertionError((bad, result, data))
+            result, data = launch(False, prompt, mode + good, body=request)
+            if result.returncode or data or result.stdout != good.encode():
+                raise AssertionError((good, result, data))
+    print('PASS reject conflicting IDs and indices across calls (16), preserve distinct IDs on retry (6)')
     # A leading keepalive or metadata field must not disable SSE validation
     # when the request omitted stream.
     for prefix in (': keepalive\n\n', 'event: message\n', 'id: 1\n', 'retry: 30\n',
