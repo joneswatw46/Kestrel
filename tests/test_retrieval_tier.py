@@ -71,6 +71,24 @@ class TestRetrievalTier(unittest.TestCase):
 
             self.assertIsNone(check_tier(count, list(reversed(cases))))
 
+            class _ZeroInt(int):
+                pass
+
+            for field_index, field_name in ((0, "slot"), (1, "variant")):
+                for invalid in (False, 0.0, _ZeroInt(0)):
+                    modified = list(cases)
+                    original = cases[0]
+                    if field_index == 0:
+                        changed = (invalid,) + original[1:]
+                    else:
+                        changed = original[:1] + (invalid,) + original[2:]
+                    modified[0] = changed
+                    with self.subTest(field=field_name, invalid_type=type(invalid).__name__, invalid_value=invalid):
+                        with self.assertRaises(ValueError):
+                            check_tier(count, modified)
+
+            self.assertIsNone(check_tier(count, cases))
+
             with self.assertRaises(ValueError):
                 check_tier(count, cases[:-1])
 
