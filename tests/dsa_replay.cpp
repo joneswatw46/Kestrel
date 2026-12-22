@@ -114,8 +114,12 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
     // Back the earliest low-scoring ties that complete those rankings.
     for (std::size_t token = 0; token < kDsaTopK; ++token)
         if (scores[token] < 0) store(token);
-    const auto partial = sample_start(samples / 2) + kPageTokens / 2;
-    for (auto visible : {view.size() / 2, partial, view.size()}) {
+    // Walk back through a sampled page after a full query, then advance
+    // again. No later winner may survive in a shorter tied prefix.
+    const auto boundary = sample_start(samples / 2);
+    const auto partial = boundary + kPageTokens / 2;
+    for (auto visible : {view.size() / 2, partial, view.size(), boundary + kPageTokens,
+                         partial, boundary + 1, boundary, partial, view.size()}) {
         std::vector<std::uint32_t> order(visible);
         std::iota(order.begin(), order.end(), 0u);
         std::stable_sort(order.begin(), order.end(),
