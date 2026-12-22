@@ -34,6 +34,56 @@ int main() try {
     if (valid[3].source.start != 112 || valid[3].groups != 24 || valid[2].groups != 128)
         throw std::runtime_error("wrong scale layout");
 
+    // A valid hit skips native metadata. Syntax and layout failures both
+    // discard the whole cached candidate before reading the original once.
+    auto check_load = [&](std::string_view cached, bool expect_hit) {
+        int reads = 0;
+        bool hit = !expect_hit;
+        auto entries = load(cached, 5, shards, 3342344, 2, hit, [&] {
+            ++reads;
+            return parse(rows, 5);
+        });
+        if (hit != expect_hit || reads != (expect_hit ? 0 : 1))
+            throw std::runtime_error("incorrect cache fallback");
+        for (size_t i = 0; i < entries.size(); ++i)
+            if (entries[i].dest != offsets[i] || entries[i].name != valid[i].name)
+                throw std::runtime_error("wrong restored index");
+    };
+    check_load(rows, true);
+    check_load({}, false);
+    check_load(rows + "tail", false);
+    auto stale = rows;
+    stale.replace(stale.find("embedding"), 9, "incorrect");
+    stale.replace(stale.find("98416"), 5, "98415");
+    check_load(stale, false);
+    bool hit = true;
+    reject("invalid native layout after cache miss", [&] {
+        load(stale, 5, shards, 3342344, 2, hit, [&] { return parse(stale, 5); });
+    });
+    reject("wrong native tensor count", [&] {
+        load({}, 6, shards, 3342344, 2, hit, [&] { return valid; });
+    });
+    reject("native I/O failure", [&] {
+        load(stale, 5, shards, 3342344, 2, hit, []() -> std::vector<Entry> {
+            throw std::runtime_error("source unreadable");
+        });
+    });
+    if (hit) throw std::runtime_error("failed rebuild reported a hit");
+
+    const Range small[] = {{"a", 80, 8}};
+    auto tiny = parse("x a 80 8 0\n", 1);
+    layout(tiny, small, 8, 0);
+    reject("duplicate shard payload", [] {
+        const Range repeated[] = {{"a", 8, 8}, {"a", 8, 8}};
+        auto entries = parse("x a 8 8 0\ny a 8 8 0\n", 2);
+        layout(entries, repeated, 16, 0);
+    });
+    reject("overflowing shard payload", [] {
+        const Range huge[] = {{"a", UINT64_MAX, 1}};
+        auto entries = parse("x a 18446744073709551615 1 0\n", 1);
+        layout(entries, huge, 1, 0);
+    });
+
     reject("trailing partial row", [&] { parse(rows + "tail b 1", 5); });
     reject("extra row", [&] { parse(rows + "tail b 1 1 0\n", 5); });
     reject("missing row", [&] { parse(rows, 6); });

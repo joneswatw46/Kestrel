@@ -56,12 +56,13 @@ inline std::vector<Entry> parse(std::string_view data, size_t count) {
 // exactly once, in source order, into one contiguous device allocation.
 inline void layout(std::span<Entry> entries, std::span<const Range> payloads,
                    uint64_t total, size_t expected_scales) {
-    std::unordered_set<std::string_view> names;
+    std::unordered_set<std::string_view> names, shards;
     names.reserve(entries.size());
     size_t tensor = 0, scales = 0, weights = 0;
     uint64_t bytes = 0;
     for (const auto& payload : payloads) {
-        if (!payload.bytes || payload.bytes > total - bytes ||
+        if (payload.shard.empty() || !shards.insert(payload.shard).second ||
+            !payload.bytes || payload.bytes > total - bytes ||
             payload.start > std::numeric_limits<uint64_t>::max() - payload.bytes)
             throw std::runtime_error("invalid shard payload");
         uint64_t used = 0;
@@ -69,7 +70,8 @@ inline void layout(std::span<Entry> entries, std::span<const Range> payloads,
             if (tensor == entries.size()) throw std::runtime_error("missing tensor");
             auto& e = entries[tensor++];
             const auto& r = e.source;
-            if (r.shard != payload.shard || r.start != payload.start + used || r.start > total ||
+            // Source offsets include the header. Only device offsets are bounded by total.
+            if (r.shard != payload.shard || r.start != payload.start + used ||
                 !r.bytes || r.bytes > payload.bytes - used)
                 throw std::runtime_error("invalid extent: " + e.name);
             if (e.name.empty() || !names.insert(e.name).second)
@@ -103,5 +105,27 @@ inline void layout(std::span<Entry> entries, std::span<const Range> payloads,
         if (name.find(".experts.") == name.npos || !names.contains(name))
             throw std::runtime_error("unpaired scale: " + e.name);
     }
+}
+
+// A matching blob digest does not guarantee a usable index. Never mix
+// partially validated offsets with entries from the native checkpoint.
+inline std::vector<Entry> load(std::string_view cached, size_t count,
+                               std::span<const Range> payloads, uint64_t total,
+                               size_t expected_scales, bool& hit, auto read_native) {
+    hit = false;
+    if (!cached.empty()) {
+        try {
+            auto entries = parse(cached, count);
+            layout(entries, payloads, total, expected_scales);
+            hit = true;
+            return entries;
+        } catch (const std::runtime_error&) {
+            // Only cached row and layout validation can trigger a rebuild.
+        }
+    }
+    auto entries = read_native();
+    if (entries.size() != count) throw std::runtime_error("unexpected checkpoint size");
+    layout(entries, payloads, total, expected_scales);
+    return entries;
 }
 } // namespace bench::full_index
