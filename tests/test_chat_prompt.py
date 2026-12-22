@@ -768,6 +768,23 @@ def replay():
     if result.returncode or data or result.stdout != message.encode():
         raise AssertionError((result, data))
     print('PASS reject missing, repeated or out-of-order choice finish (9), JSON and SSE retry with usage (2)')
+    error = '{"error":{"message":"worker failed","type":"server_error"}}'
+    failure = 'data: ' + error + '\n\n'
+    for token, body, prompt, invalid, good in (
+            ('nonstream:', b'{"stream":false}', '1 0\n',
+             (error, error[:-1] + ',' + message[1:]), message.replace('content":"stop', 'content":"error')),
+            ('stream:', b'{"stream":true}', '2 0\n',
+             (failure + done, delta + failure + final + done, delta + final + failure + done),
+             delta.replace('content":"finish_reason', 'content":"error') + final + done)):
+        for bad in invalid:
+            result, data = launch(False, prompt, token + bad, body=body)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((bad, result, data))
+        result, data = launch(False, prompt, token + good, body=body)
+        if result.returncode or data or result.stdout != good.encode():
+            raise AssertionError((good, result, data))
+    print('PASS withhold error documents even after finish (5), preserve literal error text (2)')
     # A transport reset or a misspelled reason cannot complete a text answer.
     for token, body, prompt, answer in (
             ('nonstream:', b'{"stream":false}', '1 0\n', message),
