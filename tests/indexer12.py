@@ -1514,6 +1514,35 @@ def test_last_tile_failure():
     print('PASS synthetic projection_regrowth rows=513 retry=2049 formats=2')
 
 
+def test_projected_cutoff():
+    # The last two candidates straddle a page. Fix the peak independently
+    # of the dot product so an early FP64 -> E4M3 conversion changes rank.
+    keys = np.zeros((2049, 128))
+    keys[:, 0], keys[:, -1] = 2., 448.
+    q = np.zeros((4, 128))
+    q[0, 0] = 1.
+    weights = np.array([1., 0., 0., 0.])
+    for tie, even, neighbor, direction in ((1.0625, 1., 1.125, np.inf),
+                                           (1.1875, 1.25, 1.125, -np.inf)):
+        near = np.nextafter(tie, direction)
+        require(round_e4m3(np.array([near]))[0] == neighbor, 'weak double control')
+        # The older candidate wins on ties. A full FP32 step must
+        # instead promote the newer one for both rounding directions.
+        candidate = -1 if direction > 0 else -2
+        for value, winner in ((near, 2047),
+                              (np.nextafter(np.float32(tie), np.float32(direction)), 2048)):
+            keys[-2:, 0] = even
+            keys[candidate, 0] = value
+            values, order = rank_prefix(q, weights, keys, lambda block: block)
+            expected = np.full(2, even)
+            if winner == 2048:
+                expected[candidate] = neighbor
+            for scores_, positions in zip(values, order):
+                np.testing.assert_array_equal(scores_[-2:], expected / math.sqrt(512))
+                np.testing.assert_array_equal(positions, [*range(2047), winner])
+    print('PASS synthetic projected_cutoff formats=2 ties=2 promotions=2')
+
+
 def test_normalized_keys():
     # Equal WK outputs must reduce to the bias. A tiny, balanced
     # perturbation in another row distinguishes the two norm epsilons.
@@ -1564,6 +1593,7 @@ def test_normalized_keys():
 
 
 def self_test():
+    test_projected_cutoff()
     test_normalized_keys()
     # Distinguish the three source streams, output rows and both epsilons.
     trace = np.zeros((2, LOGITS_STRIDE), dtype='<f4')
