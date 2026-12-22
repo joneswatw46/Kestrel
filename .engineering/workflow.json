@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T23:21:41+00:00",
-    "checked_revision": 2868,
+    "checked_at": "2026-12-22T23:39:49+00:00",
+    "checked_revision": 2881,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4920,6 +4920,36 @@
       "summary": "512K 與 1M 僅離線。SM120 裝置實填、配置回查、純文字與混載六路 256K 仍待驗。",
       "title": "核對非整頁生成預留及最後預測不回寫的界線",
       "updated_revision": 2866
+    },
+    {
+      "artifact": "tests/resident_projections.py",
+      "created_revision": 2870,
+      "id": "EVD-407",
+      "method": "99e19b8 重播 288 組相對順序，同位無限大仍拒。plain 和 selected 合成 4 正、2692 反，見 a-b.log、b2-check.log。045d9f3 雙版各 49/49。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "主機離線通過，等 #3799 同版 SM120 原始投影和生成收據。",
+      "title": "FP32 混合溢位依欄位順序與裝置首差合併判讀",
+      "updated_revision": 2873
+    },
+    {
+      "artifact": "tests/resident_eviction.py",
+      "created_revision": 2874,
+      "id": "EVD-408",
+      "method": "6e57f10 獨驗 16 組，045d9f3 在 32K 末筆以雙精度無法分辨的時間逆序驗拒絕與修正重播。十項通過，記憶體改用 float 的反例確實失敗。見 a-d.log、a-f.log。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "保留提示摘要優先，四級六組實填、取消重置和上限仍待同版收據。",
+      "title": "長文退出碼、輸入錯槽和浮點時序的首差",
+      "updated_revision": 2877
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2878,
+      "id": "EVD-409",
+      "method": "d82e232 緩衝 CLI 自驗 728 正 196 反，作者外 88 正、40 誤放歸零，文字與圖文子程序 4 正 8 反。見 a-c.log、c2-routing.log。收據 T47-0730-9gnck_gq。",
+      "status": "unknown",
+      "summary": "僅驗緩衝路徑。原生直寫 socket 不經此驗證器，HTTP 串流、實際雙工具回填與斷線重試未驗。",
+      "title": "拒絕夾入另一回覆的無 choices 用量片段",
+      "updated_revision": 2881
     }
   ],
   "findings": [],
@@ -33514,6 +33544,136 @@
       "operation": "activity.update",
       "revision": 2868,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T23:39:38+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2869,
+      "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T23:39:39+00:00",
+      "changed_ids": [
+        "EVD-407"
+      ],
+      "operation": "evidence.add",
+      "revision": 2870,
+      "summary": "新增 EVD-407 FP32 混合溢位依欄位順序與裝置首差合併判讀"
+    },
+    {
+      "at": "2026-12-22T23:39:40+00:00",
+      "changed_ids": [
+        "EVD-407",
+        "LINK-1085",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2871,
+      "summary": "新增 produced_by：TASK-027 → EVD-407"
+    },
+    {
+      "at": "2026-12-22T23:39:40+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-407",
+        "LINK-1086"
+      ],
+      "operation": "link.add",
+      "revision": 2872,
+      "summary": "新增 validates：AC-035 → EVD-407"
+    },
+    {
+      "at": "2026-12-22T23:39:41+00:00",
+      "changed_ids": [
+        "EVD-407"
+      ],
+      "operation": "evidence.status",
+      "revision": 2873,
+      "summary": "EVD-407：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:39:42+00:00",
+      "changed_ids": [
+        "EVD-408"
+      ],
+      "operation": "evidence.add",
+      "revision": 2874,
+      "summary": "新增 EVD-408 長文退出碼、輸入錯槽和浮點時序的首差"
+    },
+    {
+      "at": "2026-12-22T23:39:43+00:00",
+      "changed_ids": [
+        "EVD-408",
+        "LINK-1087",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2875,
+      "summary": "新增 produced_by：TASK-027 → EVD-408"
+    },
+    {
+      "at": "2026-12-22T23:39:44+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-408",
+        "LINK-1088"
+      ],
+      "operation": "link.add",
+      "revision": 2876,
+      "summary": "新增 validates：AC-035 → EVD-408"
+    },
+    {
+      "at": "2026-12-22T23:39:45+00:00",
+      "changed_ids": [
+        "EVD-408"
+      ],
+      "operation": "evidence.status",
+      "revision": 2877,
+      "summary": "EVD-408：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T23:39:46+00:00",
+      "changed_ids": [
+        "EVD-409"
+      ],
+      "operation": "evidence.add",
+      "revision": 2878,
+      "summary": "新增 EVD-409 拒絕夾入另一回覆的無 choices 用量片段"
+    },
+    {
+      "at": "2026-12-22T23:39:46+00:00",
+      "changed_ids": [
+        "EVD-409",
+        "LINK-1089",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2879,
+      "summary": "新增 produced_by：TASK-028 → EVD-409"
+    },
+    {
+      "at": "2026-12-22T23:39:47+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-409",
+        "LINK-1090"
+      ],
+      "operation": "link.add",
+      "revision": 2880,
+      "summary": "新增 validates：AC-036 → EVD-409"
+    },
+    {
+      "at": "2026-12-22T23:39:48+00:00",
+      "changed_ids": [
+        "EVD-409"
+      ],
+      "operation": "evidence.status",
+      "revision": 2881,
+      "summary": "EVD-409：not_run → unknown"
     }
   ],
   "links": [
@@ -43272,6 +43432,60 @@
       "to": "EVD-406",
       "type": "validates",
       "updated_revision": 2865
+    },
+    {
+      "created_revision": 2871,
+      "from": "TASK-027",
+      "id": "LINK-1085",
+      "label": "",
+      "to": "EVD-407",
+      "type": "produced_by",
+      "updated_revision": 2871
+    },
+    {
+      "created_revision": 2872,
+      "from": "AC-035",
+      "id": "LINK-1086",
+      "label": "",
+      "to": "EVD-407",
+      "type": "validates",
+      "updated_revision": 2872
+    },
+    {
+      "created_revision": 2875,
+      "from": "TASK-027",
+      "id": "LINK-1087",
+      "label": "",
+      "to": "EVD-408",
+      "type": "produced_by",
+      "updated_revision": 2875
+    },
+    {
+      "created_revision": 2876,
+      "from": "AC-035",
+      "id": "LINK-1088",
+      "label": "",
+      "to": "EVD-408",
+      "type": "validates",
+      "updated_revision": 2876
+    },
+    {
+      "created_revision": 2879,
+      "from": "TASK-028",
+      "id": "LINK-1089",
+      "label": "",
+      "to": "EVD-409",
+      "type": "produced_by",
+      "updated_revision": 2879
+    },
+    {
+      "created_revision": 2880,
+      "from": "AC-036",
+      "id": "LINK-1090",
+      "label": "",
+      "to": "EVD-409",
+      "type": "validates",
+      "updated_revision": 2880
     }
   ],
   "phase": "implementation_validation",
@@ -43643,7 +43857,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2868,
+  "revision": 2881,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -43690,10 +43904,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "waiting",
-        "summary": "評分暫存及頁表離線通過，待同版 SM120 實際預載、容量和配方對照。",
-        "updated_at": "2026-12-22T22:59:19+00:00",
-        "updated_revision": 2834
+        "state": "running",
+        "summary": "核對等長預算與舊 inspector 的實體頁上限、溢位優先序及 Nano 上限。",
+        "updated_at": "2026-12-22T23:39:38+00:00",
+        "updated_revision": 2869
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -44438,6 +44652,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T23:21:41+00:00",
+  "updated_at": "2026-12-22T23:39:48+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
