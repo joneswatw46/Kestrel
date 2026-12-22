@@ -15,7 +15,8 @@ class ImageRows {
     std::unique_ptr<device::Buffer> storage;
     std::vector<const float*> by_position;
 public:
-    ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt, std::uint64_t resident_reserve = 0);
+    ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt, std::uint64_t resident_reserve = 0,
+              vision::Weights::Lookup resident = {});
     const float* at(std::size_t position) const { return by_position.at(position); }
 };
 } // namespace bench

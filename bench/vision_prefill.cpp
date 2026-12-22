@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <fstream>
 #include <stdexcept>
+#include <utility>
 
 namespace bench {
 std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
@@ -55,7 +56,7 @@ std::vector<ImagePrompt> image_requests(const std::filesystem::path& root,
 }
 
 ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt,
-                     std::uint64_t resident_reserve)
+                     std::uint64_t resident_reserve, vision::Weights::Lookup resident)
     : by_position(prompt.tokens.size(), nullptr) {
     using device::check;
     constexpr auto row_bytes = VisionBudget::row_bytes;
@@ -73,7 +74,7 @@ ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt,
     const VisionBudget budget(rows, largest, resident_reserve);
     std::size_t available, total;
     check(cudaMemGetInfo(&available, &total));
-    budget.check(available);
+    budget.check(available, bool(resident));
     storage = std::make_unique<device::Buffer>(budget.projection);
     std::size_t next = 0;
     for (const auto& image : prompt.images) {
@@ -88,7 +89,7 @@ ImageRows::ImageRows(const kestrel::Checkpoint& cp, const ImagePrompt& prompt,
     device::Buffer pixels(budget.pixels);
     device::Buffer features(budget.features);
     device::Buffer planes(budget.planes);
-    vision::Weights weights(cp, {budget.weight_ceiling, budget.reserve});
+    vision::Weights weights(cp, {budget.weight_ceiling, budget.reserve}, {}, std::move(resident));
     weights.use(nullptr, [&](const auto& views) {
         auto* dst = storage->ptr;
         for (const auto& image : prompt.images) {

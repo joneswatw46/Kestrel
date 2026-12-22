@@ -1794,8 +1794,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
         const float* image = nullptr;
 #ifdef KESTREL_IMAGE_CHAT
-        if (i == begin && !prompts.empty() && !prompts.at(request).images.empty())
-            images.emplace(cp, prompts[request], budget.reserve);
+        if (i == begin && !prompts.empty() && !prompts.at(request).images.empty()) {
+            vision::Weights::Lookup lookup;
+            if (resident_device)
+                lookup = [&](const std::string& name) { return resident_device->at(name); };
+            images.emplace(cp, prompts[request], budget.reserve, std::move(lookup));
+        }
         if (images) image = images->at(i - begin);
 #endif
         if (!advance_request(tokens[i], i, image)) continue;
@@ -1915,6 +1919,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             }
             if (stepped && tokens[i] != -1) {
                 s.finish_request(cancelled);
+#ifdef KESTREL_IMAGE_CHAT
+                images.reset();
+#endif
                 std::cout << (cancelled ? "cancelled\n" : "done\n") << std::flush;
             }
         } else if (s.trace_out) {

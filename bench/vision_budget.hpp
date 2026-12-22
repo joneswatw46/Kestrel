@@ -20,13 +20,13 @@ struct VisionBudget {
           planes(kestrel::device_byte_product({6, features})),
           reserve(std::max(protected_free, resident_reserve)) {}
 
-    kestrel::DeviceBudget peak() const {
-        return {weight_ceiling, 0, kestrel::sum_device_bytes({projection, pixels, features, planes}),
+    kestrel::DeviceBudget peak(bool resident = false) const {
+        return {resident ? 0 : weight_ceiling, 0, kestrel::sum_device_bytes({projection, pixels, features, planes}),
                 reserve};
     }
 
-    void check(std::uint64_t available) const {
-        if (available < peak().required()) throw std::length_error("insufficient vision budget");
+    void check(std::uint64_t available, bool resident = false) const {
+        if (available < peak(resident).required()) throw std::length_error("insufficient vision budget");
     }
 };
 } // namespace bench
