@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T19:40:02+00:00",
-    "checked_revision": 2627,
+    "checked_at": "2026-12-22T19:41:06+00:00",
+    "checked_revision": 2632,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4400,6 +4400,16 @@
       "summary": "待同版 SM120 預載、容量、分派與冷暖對照。實填六路純文字與混載及持續解碼仍須另驗。",
       "title": "預載前計畫重驗與冷暖檔案及快取頁數對照",
       "updated_revision": 2626
+    },
+    {
+      "artifact": "tests/service_budget.cpp",
+      "created_revision": 2628,
+      "id": "EVD-355",
+      "method": "e0bd621 及 3ec2afb，local/qwen38。512K、1M 六槽估算分別 80,392,116,120 B、96,813,602,712 B，含額外 8192 B，繼續拒絕實際 Nano 分派。前批獨立核驗 2 正 10 反，發現單改 delta 為零仍過，原模型補上 379,846,656 B 欄位驗證，再測 1 正 2 反符合。分樹 Release 49/49，整合兩版各 4/4。見 T47-0320-l3eix6x1 及 T47-0330-7nicj5sk。保留 256K 六路純文字及混載實填與持續解碼門檻。",
+      "status": "unknown",
+      "summary": "待同版 SM120 預載、容量、分派與冷暖對照。實填六路純文字與混載及持續解碼仍須另驗。",
+      "title": "延伸位置六槽投影含遞迴狀態與 Nano 分派界線",
+      "updated_revision": 2631
     }
   ],
   "findings": [],
@@ -30584,6 +30594,56 @@
       "operation": "activity.checkpoint",
       "revision": 2627,
       "summary": "Checkpoint ACT-027"
+    },
+    {
+      "at": "2026-12-22T19:41:02+00:00",
+      "changed_ids": [
+        "EVD-355"
+      ],
+      "operation": "evidence.add",
+      "revision": 2628,
+      "summary": "新增 EVD-355 延伸位置六槽投影含遞迴狀態與 Nano 分派界線"
+    },
+    {
+      "at": "2026-12-22T19:41:03+00:00",
+      "changed_ids": [
+        "EVD-355",
+        "LINK-981",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2629,
+      "summary": "新增 produced_by：TASK-032 → EVD-355"
+    },
+    {
+      "at": "2026-12-22T19:41:03+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-355",
+        "LINK-982"
+      ],
+      "operation": "link.add",
+      "revision": 2630,
+      "summary": "新增 validates：AC-043 → EVD-355"
+    },
+    {
+      "at": "2026-12-22T19:41:04+00:00",
+      "changed_ids": [
+        "EVD-355"
+      ],
+      "operation": "evidence.status",
+      "revision": 2631,
+      "summary": "EVD-355：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T19:41:05+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.checkpoint",
+      "revision": 2632,
+      "summary": "Checkpoint ACT-027"
     }
   ],
   "links": [
@@ -39406,6 +39466,24 @@
       "to": "EVD-354",
       "type": "validates",
       "updated_revision": 2625
+    },
+    {
+      "created_revision": 2629,
+      "from": "TASK-032",
+      "id": "LINK-981",
+      "label": "",
+      "to": "EVD-355",
+      "type": "produced_by",
+      "updated_revision": 2629
+    },
+    {
+      "created_revision": 2630,
+      "from": "AC-043",
+      "id": "LINK-982",
+      "label": "",
+      "to": "EVD-355",
+      "type": "validates",
+      "updated_revision": 2630
     }
   ],
   "phase": "implementation_validation",
@@ -39777,7 +39855,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2627,
+  "revision": 2632,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -39826,8 +39904,8 @@
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
         "summary": "待同版 SM120 預載、容量、分派與冷暖對照。實填六路純文字與混載及持續解碼仍須另驗。",
-        "updated_at": "2026-12-22T19:40:02+00:00",
-        "updated_revision": 2627
+        "updated_at": "2026-12-22T19:41:05+00:00",
+        "updated_revision": 2632
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -40572,6 +40650,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T19:40:02+00:00",
+  "updated_at": "2026-12-22T19:41:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
