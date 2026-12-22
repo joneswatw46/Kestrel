@@ -140,6 +140,7 @@ def self_test():
     lines = ['reduction=shared_tree full_static_shared_bytes=3072 dense_static_shared_bytes=2048',
              'reduction=warp full_static_shared_bytes=96 dense_static_shared_bytes=64']
     biased = lines.copy()
+    tied = lines.copy()
     asymmetric = lines.copy()
     reversing = lines.copy()
     for path, size in [('full', 652), ('dense', 520)]:
@@ -154,7 +155,7 @@ def self_test():
                 duration = (100 if slow else 1) if pair == 9 else (1 if slow else 2)
                 block = pair // 2
                 base = (2 + block if path == 'full' else 6 - block) if name == 'shared_tree' else 1
-                for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1),
+                for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1), (tied, .125),
                                         (asymmetric, duration), (reversing, base * (4 if order == block % 2 else 1))]:
                     target.append(f'kv_write path={path} pair={pair} order={order} reduction={name} '
                                   f'warmup_pairs=2 rows=1024 payload_B_per_row={size} event_ms={elapsed} '
@@ -232,6 +233,21 @@ def self_test():
                                  rel_tol=1e-15)):
             raise AssertionError(stats)
     diagnostic = 'adjacent_ab_ba_geometric_speedup'
+    # Identical elapsed times imply equal reduction rates within each
+    # path, yet the two paths still have different useful byte counts.
+    equal = report('\n'.join(tied + [PASS]))
+    for name, rate in [('full', 5341184000), ('dense', 4259840000)]:
+        stats = equal[name]
+        if (stats[key] != 1 or stats['paired_speedup_median_absolute_deviation'] != 0 or
+                stats['paired_speedup_shared_tree_ms_over_warp_ms'] != [1.] * 10 or
+                stats[diagnostic] != {'by_block': [1.] * 5, 'median': 1., 'median_absolute_deviation': 0.}):
+            raise AssertionError(stats)
+        for reduction in REDUCTIONS:
+            group = stats[by_order][reduction]
+            if (group['median'] != 1 or group['median_absolute_deviation'] != 0 or
+                    stats[reduction]['median_payload_B_per_s'] != rate or
+                    stats[reduction]['aggregate_payload_B_per_s'] != rate):
+                raise AssertionError(stats)
     if (full[diagnostic]['by_block'] != [math.sqrt(x) for x in (1, 6, 15, 28, 45)] or
             dense[diagnostic]['median'] != .25):
         raise AssertionError(result)
