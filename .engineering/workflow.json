@@ -377,6 +377,33 @@
       "status": "ready",
       "title": "V1 後的穩定多路服務與雙 DGX 交接",
       "updated_revision": 2205
+    },
+    {
+      "created_revision": 2271,
+      "id": "AC-043",
+      "oracle": "由 KIR、載入計畫及硬體能力核對逐層型別、尺度、形狀、SM120 與 Kernel，列出選用或拒絕理由。分計主機、權重、各槽 FP8 頁表、Delta、共享工作區及預留。驗六路、整頁、差一位元組、溢位、錯版及配置後重查。",
+      "required": true,
+      "status": "ready",
+      "title": "啟動計畫與容量預檢",
+      "updated_revision": 2285
+    },
+    {
+      "created_revision": 2272,
+      "id": "AC-044",
+      "oracle": "沿 013、014、011 及 AC-023 對照單人及穩定多路。手動優先，有限候選短測，配方保存、重用、識別變更、損壞、容量收縮和退化回退實測。按品質、容量、尾延遲、TTFT 和吞吐篩選，無合格者拒絕。",
+      "required": true,
+      "status": "ready",
+      "title": "整模聯合選擇與安全回退",
+      "updated_revision": 2286
+    },
+    {
+      "created_revision": 2273,
+      "id": "AC-045",
+      "oracle": "重驗 AC-043、044、030，按相同條件交錯重複對照人工最佳合格配置，含冷暖、校準及重用成本、品質、每路尾延遲、雙向容量、持續混載、失敗復原。逐層 Kernel、Graph、MTP 自調、權重預排、Agent 專用及多配方各記成本、風險、證據與回退。缺可比穩定淨收益者不啟用，MTP 仍須驗 AC-025。",
+      "required": true,
+      "status": "ready",
+      "title": "同版 P0 聯合驗收及六項 P1 效益決策",
+      "updated_revision": 2287
     }
   ],
   "completion": {
@@ -555,10 +582,25 @@
         "code": "acceptance",
         "id": "AC-042",
         "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-043",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-044",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-045",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:33:17+00:00",
-    "checked_revision": 2268,
+    "checked_at": "2026-12-22T13:36:53+00:00",
+    "checked_revision": 2300,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -744,6 +786,19 @@
       "tradeoffs": "保留全案驗收與既有相依，只將交接排除於 V1 進度。",
       "updated_revision": 2216,
       "verification": "檢查 DAG、V1 邊界及相依不缺漏。AC-042 驗證版本、請求和資源證據，缺證禁止放行。"
+    },
+    {
+      "created_revision": 2291,
+      "id": "DES-015",
+      "impact": "載入及啟動工具、SM120 常駐生成、單人與多槽排程及驗收。原命令及正式服務不變。",
+      "reuse": "延用 model.lock、model.kir、execution.kplan、startup、DeviceBudget、paged_budget、AC-019、023、028、030、040、041。",
+      "risks": "舊配方、重複扣款、跨槽污染、快取成本及品質退化。以來源、adapter、裝置、驅動、建置、精度、負載及門檻綁定。任何失效重查，僅回到仍合格設定或拒絕。",
+      "solution": "032 匯合 KIR 與權重配置、SM120 能力及服務限制，按每槽位置含輸出計算對齊頁和額外峰值。015 消費該計畫，固定顯式值，短測有限分塊、工作區、配額、排程，驗後原子發布配方。重查可用量及實際 dispatch。022 同版重驗與凍結。",
+      "status": "converged",
+      "title": "先按已驗能力和資源排除，再配對短測與回退",
+      "tradeoffs": "只增加 032→015 資料相依，沿用既有分工。六項 P1 分別對照，無穩定淨效益維持基線。",
+      "updated_revision": 2300,
+      "verification": "AC-043 主機邊界及實機配置核對。AC-044 受控失效、持續負載及恢復。AC-045 固定品質與延遲的配對重播含六路實填及六項取捨。實機只沿 T-48。"
     }
   ],
   "evidence": [
@@ -26402,6 +26457,320 @@
       "operation": "activity.update",
       "revision": 2268,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T13:36:31+00:00",
+      "changed_ids": [
+        "SPEC-014"
+      ],
+      "operation": "spec.add",
+      "revision": 2269,
+      "summary": "新增 SPEC-014 V1 模型、SM120 與服務目標聯合最佳化"
+    },
+    {
+      "at": "2026-12-22T13:36:32+00:00",
+      "changed_ids": [
+        "REQ-023"
+      ],
+      "operation": "requirement.add",
+      "revision": 2270,
+      "summary": "新增 REQ-023 以模型、設備及服務要求產生可追溯的合格配置"
+    },
+    {
+      "at": "2026-12-22T13:36:33+00:00",
+      "changed_ids": [
+        "AC-043"
+      ],
+      "operation": "acceptance.add",
+      "revision": 2271,
+      "summary": "新增 AC-043 啟動計畫與容量預檢"
+    },
+    {
+      "at": "2026-12-22T13:36:33+00:00",
+      "changed_ids": [
+        "AC-044"
+      ],
+      "operation": "acceptance.add",
+      "revision": 2272,
+      "summary": "新增 AC-044 整模聯合選擇與安全回退"
+    },
+    {
+      "at": "2026-12-22T13:36:34+00:00",
+      "changed_ids": [
+        "AC-045"
+      ],
+      "operation": "acceptance.add",
+      "revision": 2273,
+      "summary": "新增 AC-045 同版 P0 聯合驗收及六項 P1 效益決策"
+    },
+    {
+      "at": "2026-12-22T13:36:35+00:00",
+      "changed_ids": [
+        "TASK-032"
+      ],
+      "operation": "task.update",
+      "revision": 2274,
+      "summary": "更新 TASK-032"
+    },
+    {
+      "at": "2026-12-22T13:36:35+00:00",
+      "changed_ids": [
+        "TASK-015"
+      ],
+      "operation": "task.update",
+      "revision": 2275,
+      "summary": "更新 TASK-015"
+    },
+    {
+      "at": "2026-12-22T13:36:36+00:00",
+      "changed_ids": [
+        "TASK-022"
+      ],
+      "operation": "task.update",
+      "revision": 2276,
+      "summary": "更新 TASK-022"
+    },
+    {
+      "at": "2026-12-22T13:36:37+00:00",
+      "changed_ids": [
+        "LINK-824",
+        "REQ-023",
+        "SPEC-014"
+      ],
+      "operation": "link.add",
+      "revision": 2277,
+      "summary": "新增 contains：SPEC-014 → REQ-023"
+    },
+    {
+      "at": "2026-12-22T13:36:37+00:00",
+      "changed_ids": [
+        "AC-043",
+        "LINK-825",
+        "REQ-023"
+      ],
+      "operation": "link.add",
+      "revision": 2278,
+      "summary": "新增 contains：REQ-023 → AC-043"
+    },
+    {
+      "at": "2026-12-22T13:36:38+00:00",
+      "changed_ids": [
+        "AC-043",
+        "LINK-826",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2279,
+      "summary": "新增 implements：AC-043 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T13:36:39+00:00",
+      "changed_ids": [
+        "AC-044",
+        "LINK-827",
+        "REQ-023"
+      ],
+      "operation": "link.add",
+      "revision": 2280,
+      "summary": "新增 contains：REQ-023 → AC-044"
+    },
+    {
+      "at": "2026-12-22T13:36:39+00:00",
+      "changed_ids": [
+        "AC-044",
+        "LINK-828",
+        "TASK-015"
+      ],
+      "operation": "link.add",
+      "revision": 2281,
+      "summary": "新增 implements：AC-044 → TASK-015"
+    },
+    {
+      "at": "2026-12-22T13:36:40+00:00",
+      "changed_ids": [
+        "AC-045",
+        "LINK-829",
+        "REQ-023"
+      ],
+      "operation": "link.add",
+      "revision": 2282,
+      "summary": "新增 contains：REQ-023 → AC-045"
+    },
+    {
+      "at": "2026-12-22T13:36:41+00:00",
+      "changed_ids": [
+        "AC-045",
+        "LINK-830",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 2283,
+      "summary": "新增 implements：AC-045 → TASK-022"
+    },
+    {
+      "at": "2026-12-22T13:36:41+00:00",
+      "changed_ids": [
+        "LINK-831",
+        "TASK-015",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2284,
+      "summary": "新增 depends_on：TASK-032 → TASK-015"
+    },
+    {
+      "at": "2026-12-22T13:36:42+00:00",
+      "changed_ids": [
+        "AC-043"
+      ],
+      "operation": "acceptance.status",
+      "revision": 2285,
+      "summary": "AC-043：draft → ready"
+    },
+    {
+      "at": "2026-12-22T13:36:43+00:00",
+      "changed_ids": [
+        "AC-044"
+      ],
+      "operation": "acceptance.status",
+      "revision": 2286,
+      "summary": "AC-044：draft → ready"
+    },
+    {
+      "at": "2026-12-22T13:36:43+00:00",
+      "changed_ids": [
+        "AC-045"
+      ],
+      "operation": "acceptance.status",
+      "revision": 2287,
+      "summary": "AC-045：draft → ready"
+    },
+    {
+      "at": "2026-12-22T13:36:44+00:00",
+      "changed_ids": [
+        "REQ-023"
+      ],
+      "operation": "requirement.status",
+      "revision": 2288,
+      "summary": "REQ-023：draft → converged"
+    },
+    {
+      "at": "2026-12-22T13:36:45+00:00",
+      "changed_ids": [
+        "SPEC-014"
+      ],
+      "operation": "spec.status",
+      "revision": 2289,
+      "summary": "SPEC-014：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T13:36:46+00:00",
+      "changed_ids": [
+        "SPEC-014"
+      ],
+      "operation": "spec.status",
+      "revision": 2290,
+      "summary": "SPEC-014：in_review → converged"
+    },
+    {
+      "at": "2026-12-22T13:36:46+00:00",
+      "changed_ids": [
+        "DES-015"
+      ],
+      "operation": "design.add",
+      "revision": 2291,
+      "summary": "新增 DES-015 先按已驗能力和資源排除，再配對短測與回退"
+    },
+    {
+      "at": "2026-12-22T13:36:47+00:00",
+      "changed_ids": [
+        "DES-015",
+        "LINK-832",
+        "SPEC-014"
+      ],
+      "operation": "link.add",
+      "revision": 2292,
+      "summary": "新增 designed_by：SPEC-014 → DES-015"
+    },
+    {
+      "at": "2026-12-22T13:36:48+00:00",
+      "changed_ids": [
+        "DES-015",
+        "LINK-833",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2293,
+      "summary": "新增 implements：DES-015 → TASK-032"
+    },
+    {
+      "at": "2026-12-22T13:36:48+00:00",
+      "changed_ids": [
+        "DES-015",
+        "LINK-834",
+        "TASK-015"
+      ],
+      "operation": "link.add",
+      "revision": 2294,
+      "summary": "新增 implements：DES-015 → TASK-015"
+    },
+    {
+      "at": "2026-12-22T13:36:49+00:00",
+      "changed_ids": [
+        "DES-015",
+        "LINK-835",
+        "TASK-022"
+      ],
+      "operation": "link.add",
+      "revision": 2295,
+      "summary": "新增 implements：DES-015 → TASK-022"
+    },
+    {
+      "at": "2026-12-22T13:36:50+00:00",
+      "changed_ids": [
+        "DES-015"
+      ],
+      "operation": "design.status",
+      "revision": 2296,
+      "summary": "DES-015：draft → in_review"
+    },
+    {
+      "at": "2026-12-22T13:36:50+00:00",
+      "changed_ids": [
+        "REV-015"
+      ],
+      "operation": "review.add",
+      "revision": 2297,
+      "summary": "新增 REV-015 聯合選擇與放行邊界審查"
+    },
+    {
+      "at": "2026-12-22T13:36:51+00:00",
+      "changed_ids": [
+        "DES-015",
+        "LINK-836",
+        "REV-015"
+      ],
+      "operation": "link.add",
+      "revision": 2298,
+      "summary": "新增 reviews：DES-015 → REV-015"
+    },
+    {
+      "at": "2026-12-22T13:36:52+00:00",
+      "changed_ids": [
+        "REV-015"
+      ],
+      "operation": "review.status",
+      "revision": 2299,
+      "summary": "REV-015：changes_required → converged"
+    },
+    {
+      "at": "2026-12-22T13:36:52+00:00",
+      "changed_ids": [
+        "DES-015"
+      ],
+      "operation": "design.status",
+      "revision": 2300,
+      "summary": "DES-015：in_review → converged"
     }
   ],
   "links": [
@@ -33811,6 +34180,123 @@
       "to": "EVD-305",
       "type": "validates",
       "updated_revision": 2266
+    },
+    {
+      "created_revision": 2277,
+      "from": "SPEC-014",
+      "id": "LINK-824",
+      "label": "",
+      "to": "REQ-023",
+      "type": "contains",
+      "updated_revision": 2277
+    },
+    {
+      "created_revision": 2278,
+      "from": "REQ-023",
+      "id": "LINK-825",
+      "label": "",
+      "to": "AC-043",
+      "type": "contains",
+      "updated_revision": 2278
+    },
+    {
+      "created_revision": 2279,
+      "from": "AC-043",
+      "id": "LINK-826",
+      "label": "",
+      "to": "TASK-032",
+      "type": "implements",
+      "updated_revision": 2279
+    },
+    {
+      "created_revision": 2280,
+      "from": "REQ-023",
+      "id": "LINK-827",
+      "label": "",
+      "to": "AC-044",
+      "type": "contains",
+      "updated_revision": 2280
+    },
+    {
+      "created_revision": 2281,
+      "from": "AC-044",
+      "id": "LINK-828",
+      "label": "",
+      "to": "TASK-015",
+      "type": "implements",
+      "updated_revision": 2281
+    },
+    {
+      "created_revision": 2282,
+      "from": "REQ-023",
+      "id": "LINK-829",
+      "label": "",
+      "to": "AC-045",
+      "type": "contains",
+      "updated_revision": 2282
+    },
+    {
+      "created_revision": 2283,
+      "from": "AC-045",
+      "id": "LINK-830",
+      "label": "",
+      "to": "TASK-022",
+      "type": "implements",
+      "updated_revision": 2283
+    },
+    {
+      "created_revision": 2284,
+      "from": "TASK-032",
+      "id": "LINK-831",
+      "label": "",
+      "to": "TASK-015",
+      "type": "depends_on",
+      "updated_revision": 2284
+    },
+    {
+      "created_revision": 2292,
+      "from": "SPEC-014",
+      "id": "LINK-832",
+      "label": "",
+      "to": "DES-015",
+      "type": "designed_by",
+      "updated_revision": 2292
+    },
+    {
+      "created_revision": 2293,
+      "from": "DES-015",
+      "id": "LINK-833",
+      "label": "",
+      "to": "TASK-032",
+      "type": "implements",
+      "updated_revision": 2293
+    },
+    {
+      "created_revision": 2294,
+      "from": "DES-015",
+      "id": "LINK-834",
+      "label": "",
+      "to": "TASK-015",
+      "type": "implements",
+      "updated_revision": 2294
+    },
+    {
+      "created_revision": 2295,
+      "from": "DES-015",
+      "id": "LINK-835",
+      "label": "",
+      "to": "TASK-022",
+      "type": "implements",
+      "updated_revision": 2295
+    },
+    {
+      "created_revision": 2298,
+      "from": "DES-015",
+      "id": "LINK-836",
+      "label": "",
+      "to": "REV-015",
+      "type": "reviews",
+      "updated_revision": 2298
     }
   ],
   "phase": "implementation_validation",
@@ -34009,6 +34495,15 @@
       "summary": "032 納入 022 前置。022 完成後才擴充其他 GPU。核對 TASK-022 凍結 SHA 及 RTX5000 同版穩定多路服務收據。由有權者另獲授權後，核對 qwen27 實際路由、回傳模型、請求成功及接手紀錄，雙 DGX local/qwen38 無在途且佇列排空、停服、資源釋放與可復原收據。缺件、路由或版本不符、仍有在途或接手失敗均阻擋 SM121。",
       "title": "單卡完整驗收與服務交接分關查核",
       "updated_revision": 2206
+    },
+    {
+      "created_revision": 2270,
+      "id": "REQ-023",
+      "required": true,
+      "status": "converged",
+      "summary": "手動值優先。未指定項只從已驗且相容的計畫選擇。全程不降低精度、長度或併發，失效必重驗，無合格配置時明示拒絕。",
+      "title": "以模型、設備及服務要求產生可追溯的合格配置",
+      "updated_revision": 2288
     }
   ],
   "reviews": [
@@ -34151,9 +34646,19 @@
       "summary": "032 已依賴 003 和 019，置於 022 之前無環。022→023 仍存在，033 僅在凍結後且交接證據齊全方能驗收，單路、僅有別名、仍有佇列皆不通過。保留後續任務與全部單卡門檻。設計無必修缺口，未執行交接。",
       "title": "V1 相依與服務保護審查",
       "updated_revision": 2215
+    },
+    {
+      "basis_revision": 2296,
+      "created_revision": 2297,
+      "id": "REV-015",
+      "reviewer": "T-47 技術自審",
+      "status": "converged",
+      "summary": "032 已有 003、019，不依賴 015，新增邊無環。032 只做預檢，不依賴多槽實測。手動不繞容量，配方命中不免驗，分離已駐留及新增，短測不能替代六路驗收。保留 AC-025 與交接相依。無必修設計缺口。",
+      "title": "聯合選擇與放行邊界審查",
+      "updated_revision": 2299
     }
   ],
-  "revision": 2268,
+  "revision": 2300,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -34431,6 +34936,24 @@
       "status": "converged",
       "title": "第一版單卡凍結與後續 SM121 開發順序",
       "updated_revision": 2208
+    },
+    {
+      "created_revision": 2269,
+      "goal": "依 #3653 將全部 P0 納入第三階段同版驗收，P1 僅依可比淨效益選入。",
+      "id": "SPEC-014",
+      "out_of_scope": [
+        "跨 GPU 搜尋、線上自我調校、修改服務或設備操作權"
+      ],
+      "preserved_behaviors": [
+        "保留 019、027、028、020、011、014、017、021、029、032 與全部既有驗收，022 後經 033 才可移植。"
+      ],
+      "scope": [
+        "Nano KIR、實機能力、執行計畫、分頁容量、Kernel 相容性、手動優先、短測與配方、回退、單人與多路、人工基線對照",
+        "六項 P1 逐一記錄取捨"
+      ],
+      "status": "converged",
+      "title": "V1 模型、SM120 與服務目標聯合最佳化",
+      "updated_revision": 2290
     }
   ],
   "tasks": [
@@ -34632,16 +35155,18 @@
     },
     {
       "created_revision": 302,
-      "expected_outcome": "依硬體及請求條件實測選擇上下文、併發及工作區配置，整合 Vision 與 LoRA 容量",
+      "expected_outcome": "依硬體及請求條件實測選擇上下文、併發及工作區配置，整合 Vision 與 LoRA 容量。整模聯合選擇與安全回退。",
       "id": "TASK-015",
       "impact": [
-        "SM120、文字路徑、配置及測試文件"
+        "SM120、文字路徑、配置及測試文件",
+        "SM120 聯合執行計畫與回歸"
       ],
       "status": "planned",
       "title": "整模自動設定與流暢度驗收",
-      "updated_revision": 302,
+      "updated_revision": 2275,
       "validation_intent": [
-        "固定品質與上下文，分列冷暖、TTFT、p95/p99 出字間隔、最大停頓、可持續容量與回退"
+        "固定品質與上下文，分列冷暖、TTFT、p95/p99 出字間隔、最大停頓、可持續容量與回退",
+        "AC-044 沿 013、014、011 及 AC-023 對照單人及穩定多路。手動優先，有限候選短測，配方保存、重用、識別變更、損壞、容量收縮和退化回退實測。按品質、容量、尾延遲、TTFT 和吞吐篩選，無合格者拒絕。"
       ]
     },
     {
@@ -34732,16 +35257,18 @@
     },
     {
       "created_revision": 1012,
-      "expected_outcome": "形成可重播且達標的 SM120 候選版與品質、效能、穩定性收據",
+      "expected_outcome": "形成可重播且達標的 SM120 候選版與品質、效能、穩定性收據。同版 P0 聯合驗收及六項 P1 效益決策。",
       "id": "TASK-022",
       "impact": [
-        "全部單卡路徑與後續移植准入"
+        "全部單卡路徑與後續移植准入",
+        "SM120 聯合執行計畫與回歸"
       ],
       "status": "planned",
       "title": "RTX5000 TP1 完整驗收與基線凍結",
-      "updated_revision": 1514,
+      "updated_revision": 2276,
       "validation_intent": [
-        "AC-030 在自用通過後，同版全項重播含 AC-035 至 037。工具 24/24、六路各 256K、LoRA、格式、自動設定、MTP 判定、品質、效能和長時間穩定性均須達標。"
+        "AC-030 在自用通過後，同版全項重播含 AC-035 至 037。工具 24/24、六路各 256K、LoRA、格式、自動設定、MTP 判定、品質、效能和長時間穩定性均須達標。",
+        "AC-045 重驗 AC-043、044、030，按相同條件交錯重複對照人工最佳合格配置，含冷暖、校準及重用成本、品質、每路尾延遲、雙向容量、持續混載、失敗復原。逐層 Kernel、Graph、MTP 自調、權重預排、Agent 專用及多配方各記成本、風險、證據與回退。缺可比穩定淨收益者不啟用，MTP 仍須驗 AC-025。"
       ]
     },
     {
@@ -34877,19 +35404,21 @@
     },
     {
       "created_revision": 1944,
-      "expected_outcome": "獨立權重管理工具、拒絕與數值測試、適用範圍和載入比較。",
+      "expected_outcome": "獨立權重管理工具、拒絕與數值測試、適用範圍和載入比較。啟動計畫與容量預檢。",
       "id": "TASK-032",
       "impact": [
         "tools/weights.py",
         "tests/weight_plan.py",
-        "CMake、README、SUPPORTED_MODELS.md"
+        "CMake、README、SUPPORTED_MODELS.md",
+        "SM120 聯合執行計畫與回歸"
       ],
       "status": "in_progress",
       "title": "第一階段 Nano 權重載入計畫與實測配方",
-      "updated_revision": 1966,
+      "updated_revision": 2274,
       "validation_intent": [
         "核對位置、固定 revision、七檔內容及執行身分。替換、缺件、破損、錯配及未知格式均拒用。載入計畫列出原生與必要重排。深掃和預載須檢查數值與獨立對照，不能以掃描成功宣告支援。",
-        "配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。"
+        "配方綁定版本、雜湊、平台、精度、命令、輸出及未驗邊界。冷暖同條件分列掃描、快取、載入至 ready、首答。無可比較證據即標未知，不宣稱較快或擴大支援。",
+        "AC-043 由 KIR、載入計畫及硬體能力核對逐層型別、尺度、形狀、SM120 與 Kernel，列出選用或拒絕理由。分計主機、權重、各槽 FP8 頁表、Delta、共享工作區及預留。驗六路、整頁、差一位元組、溢位、錯版及配置後重查。"
       ]
     },
     {
@@ -34908,6 +35437,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:33:17+00:00",
+  "updated_at": "2026-12-22T13:36:52+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
