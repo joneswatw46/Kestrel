@@ -3,6 +3,7 @@
 #include "checkpoint.hpp"
 #include "dsa_select.hpp"
 #include "fp8_kv.hpp"
+#include "indexer_query.hpp"
 #include "kv_page.hpp"
 #include "tp1.hpp"
 
@@ -20,6 +21,7 @@ class IndexReadback {
     std::array<std::vector<Entry>, kestrel::kLayers> layers;
 public:
     std::size_t verified_rows = 0;
+    std::size_t verified_scores = 0;
 
     void append(std::size_t layer, std::size_t token, std::span<const float> key) {
         auto& rows = layers.at(layer);
@@ -28,6 +30,36 @@ public:
         Entry ref;
         ref.scale = kestrel::encode_fp8_kv(key, ref.codes);
         rows.push_back(ref);
+    }
+
+    // Validate every causal score before accepting the ranking. Use the
+    // host-encoded projection, not the same bytes the device just read.
+    void check_rank(std::size_t layer, const IndexQuery& query,
+                    std::span<const float> scores, std::span<const std::uint32_t> ids) {
+        const auto& rows = layers.at(layer);
+        if (rows.empty() || rows.size() != scores.size() || ids.size() != scores.size())
+            throw std::runtime_error("incomplete resident index rank");
+        auto fail = [&](const char* what, std::size_t i) {
+            throw std::runtime_error("resident index mismatch slot=" + std::to_string(layer) +
+                " query=" + std::to_string(rows.size() - 1) + what + std::to_string(i));
+        };
+        for (std::size_t t = 0; t < rows.size(); ++t) {
+            std::array<float, 128> key;
+            kestrel::decode_fp8_kv(rows[t].codes, rows[t].scale, key);
+            double sum = 0;
+            for (std::size_t h = 0; h < 4; ++h) {
+                double dot = 0;
+                for (std::size_t i = 0; i < key.size(); ++i)
+                    dot += double(key[i]) * query[h * key.size() + i];
+                if (dot > 0) sum += dot * query[512 + h];
+            }
+            if (!std::isfinite(scores[t]) || scores[t] != float(sum / std::sqrt(512.)))
+                fail(" position=", t);
+        }
+        const auto order = kestrel::select_dsa_positions(scores, scores.size() - 1);
+        const auto mismatch = std::mismatch(order.begin(), order.end(), ids.begin());
+        if (mismatch.first != order.end()) fail(" rank=", mismatch.first - order.begin());
+        verified_scores += rows.size();
     }
 
     template<class CopyPage>
