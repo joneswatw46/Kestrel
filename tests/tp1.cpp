@@ -3,6 +3,7 @@
 
 #include <array>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 void check(bool ok) {
@@ -10,10 +11,11 @@ void check(bool ok) {
 }
 
 template<class Error, class F>
-void rejects(F run) {
+void rejects(F run, std::string_view message = {}) {
     try {
         run();
-    } catch (const Error&) {
+    } catch (const Error& error) {
+        if (!message.empty()) check(message == error.what());
         return;
     }
     throw std::runtime_error("unexpected acceptance");
@@ -73,6 +75,16 @@ int main() {
     check(resident.weights == aligned && resident.adapter == 0 && resident.reserve == reserve);
     check(resident.workspace == 136'757'280);
     check(resident.required() == aligned + 136'757'280 + reserve);
+    const auto required = resident.required();
+    rejects<std::runtime_error>([&] { resident.check_resident_capacity(required - 1); },
+                                "insufficient VRAM for resident layout");
+    resident.check_resident_capacity(required);
+    rejects<std::runtime_error>([&] { resident.check_resident_reserve(reserve - 1); },
+                                "insufficient VRAM to preserve resident reservation");
+    resident.check_resident_reserve(reserve);
+    rejects<std::overflow_error>([] {
+        Budget{limit - 2, 1, 1, 1}.check_resident_capacity(limit);
+    }, "VRAM budget overflow");
     check(kestrel::resident_budget<float>(0, 0, 1, 80, 0).required() ==
           1'048'576 + 70'656 + 80);
     check(kestrel::resident_budget<double>(limit - 2'097'152, 0, 0, 0, 0).required() == limit);

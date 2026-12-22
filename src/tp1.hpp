@@ -68,6 +68,17 @@ struct DeviceBudget {
     std::uint64_t required() const {
         return sum_device_bytes({weights, adapter, workspace, reserve});
     }
+
+    void check_resident_capacity(std::uint64_t free_bytes) const {
+        if (free_bytes < required())
+            throw std::runtime_error("insufficient VRAM for resident layout");
+    }
+
+    // Once allocations are live, the free count already excludes their bytes.
+    void check_resident_reserve(std::uint64_t free_bytes) const {
+        if (free_bytes < reserve)
+            throw std::runtime_error("insufficient VRAM to preserve resident reservation");
+    }
 };
 
 // Nano 95B single-row greedy/step. PrefixWorkspace already covers Session.
