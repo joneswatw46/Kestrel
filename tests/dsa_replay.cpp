@@ -332,21 +332,27 @@ void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
 
 // Check the wire image independently of locate(), store_row() and
 // load_row(). Matching bugs in the page writer and reader could otherwise
-// cancel out. marker() sets a single +448 code in each index key.
-void verify_index_marker(std::span<const std::uint8_t> page, std::size_t token) {
+// cancel out. marker() sets one signed peak per vector and three
+// distinct scales. Every other byte must be positive zero.
+bool matches_marker(std::span<const std::uint8_t> page, std::size_t token) {
     constexpr std::size_t slots = 8 * 16;
-    constexpr auto keys = slots * (256 + 256);
-    constexpr auto scales = keys + slots * (128 + 2 * sizeof(float));
-    if (page.size() != scales + slots * sizeof(float))
+    constexpr auto scales = slots * (256 + 256 + 128);
+    if (page.size() != scales + 3 * slots * sizeof(float))
         throw std::runtime_error("unexpected sparse page size");
     const auto slot = 5 * 16 + token % 16;
-    std::array<std::uint8_t, 128> expected{};
-    expected[token % 128] = 0x7e;
-    float scale;
-    std::memcpy(&scale, page.data() + scales + slot * sizeof(float), sizeof(float));
-    if (scale != float(token + 1) / 4 ||
-        !std::equal(expected.begin(), expected.end(), page.begin() + keys + slot * 128))
-        throw std::runtime_error("sparse index key bytes or scale changed");
+    std::array<std::uint8_t, 256> k{}, v{};
+    std::array<std::uint8_t, 128> dsa{};
+    k.front() = dsa[token % 128] = 0x7e;
+    v.back() = 0xfe;
+    for (std::size_t plane = 0; plane < 3; ++plane) {
+        float scale;
+        std::memcpy(&scale, page.data() + scales + (plane * slots + slot) * sizeof(float),
+                    sizeof(float));
+        if (scale != float(token + 1) / float(1u << plane)) return false;
+    }
+    return std::equal(k.begin(), k.end(), page.begin() + slot * 256) &&
+           std::equal(v.begin(), v.end(), page.begin() + (slots + slot) * 256) &&
+           std::equal(dsa.begin(), dsa.end(), page.begin() + slots * 512 + slot * 128);
 }
 
 // A torn page-table swap leaves both logical pages mapped to the same
@@ -464,6 +470,17 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             auto& page = pages.at(a);
             const auto lane = 5 * kPageTokens + winner % kPageTokens;
             for (std::size_t plane = 0; plane < 3; ++plane) {
+                // A sign flip on a zero passes ordinary float equality.
+                // Require the independent wire check to catch it.
+                const auto zero = plane == 2 ? (winner + 1) % 128 : 1;
+                auto& sign = page.at(moved.offsets[plane] + zero);
+                sign ^= 0x80;
+                const auto decoded = load_row(page, winner / kPageTokens, 5, winner, visible);
+                const auto expected = marker(winner);
+                if (decoded.k != expected.k || decoded.v != expected.v ||
+                    decoded.dsa != expected.dsa || matches_marker(page, winner))
+                    throw std::runtime_error("missed signed zero at relocated cutoff");
+                sign ^= 0x80;
                 auto& byte = page.at(kPartOffsets[plane] + (lane + 1) * kVecBytes[plane] - 1);
                 const auto saved = byte;
                 byte = 0x7f;
@@ -551,7 +568,8 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             if (physical.page != mapping[logical.page] || physical.offsets != logical.offsets)
                 throw std::runtime_error("sparse rank mapped to the wrong row");
             const auto& page = pages.at(physical.page);
-            verify_index_marker(page, token);
+            if (!matches_marker(page, token))
+                throw std::runtime_error("sparse FP8 row bytes or scales changed");
             const auto row = load_row(page, logical.page, 5, token, visible);
             const auto expected = marker(token);
             if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
