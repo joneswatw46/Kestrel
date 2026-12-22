@@ -1050,6 +1050,14 @@ def overwrite_test(first):
     print('PASS synthetic draft overwrite rows 23 390 faults', faults)
 
 
+def recursive_window(records, fresh, anchor):
+    """The seed still uses the target state; only its two successors diverge."""
+    if len(fresh) != 390 or len(records) != anchor + 3:
+        raise AssertionError(('recursive EOS layout', anchor, len(records), len(fresh)))
+    compare_draft_rows(records[:anchor+1], fresh[:anchor+1], 'recursive EOS prefix', anchor)
+    return records[anchor:].copy()
+
+
 def switch_test():
     # Keep all 512 experts, ten ordered IDs and the real request lengths.
     # Abbreviate state and output widths so the fixture needs no weights.
@@ -1066,6 +1074,20 @@ def switch_test():
     first['block']['logits'][22, 22:30] = 1.
     first['block']['weights'][22] = [0.375] * 8 + [0.08] * 2
     overwrite_test(first)
+    for anchor in (386, 387):
+        records = first[:anchor+3].copy()
+        records['output'][anchor+1:, 0] = 1.
+        assert recursive_window(records, first, anchor).tobytes() == records[-3:].tobytes()
+        for pos, field in ((0, 'output'), (14, 'hidden'), (anchor-1, 'output'), (anchor, 'ids')):
+            broken = records.copy()
+            target = broken if field == 'output' else broken['block']
+            target[field].view('<u4')[pos, 1] ^= 1
+            try:
+                recursive_window(broken, first, anchor)
+            except AssertionError as error:
+                assert error.args[0][:5] == ('recursive EOS prefix', anchor, pos, field, 1)
+            else:
+                raise AssertionError(('accepted stale recursive prefix', anchor, pos, field))
     second = first[:23].copy()
     # Same experts, different ordering at the first image-dependent row.
     second['block']['ids'][14, :2] = second['block']['ids'][14, 1::-1].copy()
@@ -1974,10 +1996,11 @@ def draft_scores(exe, root, seq, ids, trace):
 
     # EVD-087 predates the wider draft expert path in 021b8bd. Validate
     # every score independently before checking the exact 33eb81f trace.
-    single = verify_long_draft(
+    fresh = verify_long_draft(
         root, reader(root), tokens, states, payload, run,
         expected_digest='5d574323d1c44d50a1cc133f6b7c284a10bcc41a16a86e3b3bee719f527e5cc6',
-    )['output']
+    )
+    single = fresh['output']
     # At 388 the target already predicts EOS, so the policy loop never
     # asks for a draft there. Rebuild both earlier windows recursively.
     assert single[385:389].argmax(1).tolist() == [1724, 1732, 1063, 2]
@@ -1987,9 +2010,7 @@ def draft_scores(exe, root, seq, ids, trace):
         payload = b''.join(row + struct.pack('<I', 3 if i == p else 1)
                            for i, row in enumerate(rows[:p+1]))
         drain()
-        window = recursive_rows(exe, root, payload, p+3)[-3:].copy()
-        assert window['output'][0].tobytes() == single[p].tobytes()
-        windows.append(window)
+        windows.append(recursive_window(recursive_rows(exe, root, payload, p+3), fresh, p))
     drain()
     check_reference(root, tokens, states, np.stack(windows), anchors)
     scores, terminal = (w['output'] for w in windows)
