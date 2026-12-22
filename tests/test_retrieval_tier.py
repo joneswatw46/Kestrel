@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import test_resident_eviction as fixtures
 from retrieval_fixture import retrieval_prompt
@@ -84,6 +85,25 @@ class TestRetrievalTier(unittest.TestCase):
                 direct_cases[3] = direct_cases[3][:field] + (cases[0][field],) + direct_cases[3][field + 1:]
                 with self.assertRaisesRegex(ValueError, "capture file reused"):
                     check_tier(count, list(reversed(direct_cases)))
+
+                # Rotate a capture at open time. A prior path.stat() would
+                # identify the old file, even though the read reuses case 0.
+                rotating = root / f"rotating-{field}"
+                rotating.write_bytes(b"partial")
+                replacement = root / f"replacement-{field}"
+                replacement.symlink_to(cases[0][field])
+                original_open = Path.open
+
+                def rotate(path, *args, **kwargs):
+                    if path == rotating:
+                        replacement.replace(rotating)
+                    return original_open(path, *args, **kwargs)
+
+                rotated = list(cases)
+                rotated[3] = cases[3][:field] + (rotating,) + cases[3][field + 1:]
+                with patch.object(Path, "open", rotate), self.assertRaisesRegex(
+                        ValueError, r"record \(1, 1\): capture file reused from \(0, 0\)"):
+                    check_tier(count, rotated)
 
             for field, label in ((4, "stdout"), (5, "stderr")):
                 hardlink_path = root / ("hardlink_" + label)

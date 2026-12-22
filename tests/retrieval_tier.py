@@ -4,6 +4,7 @@ Keep build, checkpoint and environment provenance with the original captures.
 Only the raw inputs, answers and per-run resource counters are checked here.
 """
 import argparse
+import os
 from pathlib import Path
 
 from resident_eviction import check_capture, check_prompt
@@ -24,13 +25,17 @@ def check_tier(count, captures):
             check_prompt(count + 1, prompt, digest)
             # Rotations share correct answers. Equal bytes are legitimate,
             # but the same physical capture cannot prove two executions.
+            # Check the same open files we consume, even if a path rotates.
+            captured = []
             for path in (output, log):
-                stat = path.stat()
-                source = stat.st_dev, stat.st_ino
-                if source in sources:
-                    raise ValueError(f'capture file reused from {sources[source]}')
-                sources[source] = case
-            first, _ = check_capture(count + 1, status, output.read_bytes(), log.read_bytes())
+                with path.open('rb') as stream:
+                    stat = os.fstat(stream.fileno())
+                    source = stat.st_dev, stat.st_ino
+                    if source in sources:
+                        raise ValueError(f'capture file reused from {sources[source]}')
+                    sources[source] = case
+                    captured.append(stream.read())
+            first, _ = check_capture(count + 1, status, *captured)
             if first != answer:
                 raise ValueError(f'expected={answer} got={first}')
         except (ValueError, OSError) as exc:
