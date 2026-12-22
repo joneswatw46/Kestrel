@@ -296,13 +296,18 @@ def switch_test():
             else:
                 raise AssertionError(('accepted stale final image row', tails, field))
             faults += 1
-        # Swap only the IDs. All route values, final scores and the
-        # selected set are bitwise unchanged, including across resets.
+    # Swap only tied IDs. When both tails differ, try both the same
+    # corruption and a mirrored one that can start earlier on reset.
+    for tails, phase, mirror in (([802], 'new', False), ([825], 'new-reset', False),
+                                 ([802, 825], 'new', False), ([802, 825], 'new', True)):
         for left, right in combinations(range(8), 2):
+            if mirror and left + right == 7:
+                continue  # symmetric pair already covered
             mixed = rows.copy()
             ids = mixed['block']['ids']
             for tail in tails:
-                ids[tail, left], ids[tail, right] = ids[tail, right], ids[tail, left]
+                i, j = (7 - right, 7 - left) if mirror and tail == 825 else (left, right)
+                ids[tail, i], ids[tail, j] = ids[tail, j], ids[tail, i]
             try:
                 check_draft_switch(mixed, first, second)
             except AssertionError as error:
