@@ -671,6 +671,28 @@ def test_last_tile_failure():
         np.testing.assert_array_equal(heads[i], values[i].astype('<f4'))
     print('PASS synthetic last_tile_failure rows=2049 invalid=3 retry_formats=2')
 
+    # Replay over an existing capture. The two disjoint views share one
+    # allocation, with an untouched guard between every pair of writes.
+    storage = np.full((2, len(keys), 4), -0., dtype='<f4')
+    scales, heads = storage[:, :, 1], storage[:, ::-1, 3]
+    old = keys * 4
+    old[-1] = 1
+    _, previous = rank(old, lambda b: b)
+    np.testing.assert_array_equal(previous, [np.arange(2048)] * 2)
+    require((heads > 0).all() and (scales > 0).all(), 'empty prior capture')
+    saved = storage.view('<u4').copy()
+    with np.testing.assert_raises_regex(ValueError, 'page scale underflow'):
+        rank(tiny, lambda b: b)
+    np.testing.assert_array_equal(storage.view('<u4'), saved)
+    replay, selected = rank(keys, lambda b: b)
+    np.testing.assert_array_equal(replay, values)
+    np.testing.assert_array_equal(selected, order)
+    np.testing.assert_array_equal(storage.view('<u4')[:, :, ::2], saved[:, :, ::2])
+    for i, fmt in enumerate((dynamic, page_keys)):
+        np.testing.assert_array_equal(scales[i], fmt(keys)[0])
+        np.testing.assert_array_equal(heads[i], values[i].astype('<f4'))
+    print('PASS synthetic strided_retry prior_rows=2049 retained_formats=2 retry_formats=2')
+
 
 def self_test():
     # Distinguish the three source streams, output rows and both epsilons.
