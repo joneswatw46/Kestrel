@@ -46,6 +46,29 @@ int main() {
         {key_prefix + "k_norm.weight", {"a", "BF16", {128}, 786432, 256, {}}},
         {key_prefix + "k_norm.bias", {"a", "BF16", {128}, 786688, 256, {}}}};
     check(bench::indexer_key_bytes(keys, key_prefix) == 786944, "standalone WK and K norm");
+    {
+        std::string pattern(72, 'M');
+        std::array<std::string, kLayers> expected;
+        std::map<std::string, Tensor> resident;
+        for (std::size_t i = 0; i < kLayers; ++i) {
+            const auto source = 5 + i * 8;
+            pattern[source] = '*';
+            expected[i] = "layers." + std::to_string(source) + ".attention.indexer.";
+            for (const auto& [name, tensor] : keys)
+                resident.emplace(expected[i] + name.substr(key_prefix.size()), tensor);
+        }
+        check(bench::resident_key_prefixes(resident, pattern) == expected, "resident key slot order");
+        check(oor([&] { bench::resident_key_prefixes(resident, pattern + "*"); }), "extra indexer");
+        try {
+            bench::resident_key_prefixes(resident, pattern.substr(0, 61));
+            check(false, "missing indexer");
+        } catch (const std::invalid_argument&) {}
+        for (const auto& [name, tensor] : resident) {
+            auto incomplete = resident;
+            incomplete.erase(name);
+            check(oor([&] { bench::resident_key_prefixes(incomplete, pattern); }), "incomplete indexer");
+        }
+    }
     for (auto& [name, tensor] : keys) {
         const auto valid = tensor;
         auto reject = [&] {
