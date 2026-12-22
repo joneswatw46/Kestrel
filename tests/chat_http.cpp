@@ -391,6 +391,45 @@ void resident(bool stream) {
         std::string pending;
         check(commands.str() == "next\n" && std::getline(replies, pending) && pending == "73");
     }
+
+    // A peer disconnect and a reset failure can coincide. Preserve the
+    // socket failure, but quarantine the worker if it replies with the
+    // wrong acknowledgment for its remaining step count.
+    if (stream) for (bool spare : {false, true}) {
+        std::istringstream replies(spare ? "81\n82\ndone\n83\n" : "81\n82\ncancelled\n83\n");
+        std::ostringstream commands;
+        ResidentChatStep engine(replies, commands, 2 + spare);
+        Pair lost, retry;
+        lost.send_request(request(true, "", 0, 2));
+        bool disconnected = false;
+        try {
+            serve_chat_http(lost.fd[0], endpoint, "id", 1, engine,
+                [](const ChatRequest&) { return std::vector<int>{1, 3, 4}; },
+                [&](const auto&, auto limit, ChatDelivery& events) {
+                    return engine.generate(limit, [&](unsigned id) {
+                        events.text(std::to_string(id));
+                        check(id == 81);
+                        const auto wire = lost.read_until(expected({81}, false, false));
+                        check(wire.starts_with("HTTP/1.1 200 OK\r\n"));
+                        check(::close(lost.fd[1]) == 0);
+                        lost.fd[1] = -1;
+                        return false;
+                    });
+                });
+        } catch (const std::system_error& e) {
+            disconnected = e.code() == std::errc::broken_pipe ||
+                           e.code() == std::errc::connection_reset;
+        }
+        check(disconnected && lost.fd[1] == -1 && !engine.slot.active() && !engine.slot.ready());
+        const auto before = encoded;
+        bool refused = false;
+        try { serve(engine, retry, 2); }
+        catch (const std::logic_error&) { refused = true; }
+        check(refused && encoded == before && retry.read_until().empty());
+        check(commands.str() == (spare ? "next\ncancel\n" : "next\n"));
+        std::string pending;
+        check(std::getline(replies, pending) && pending == "83");
+    }
 }
 #ifdef KESTREL_CHAT_TEKKEN
 // The pinned 76/108-token prompts and two generated calls are independently
