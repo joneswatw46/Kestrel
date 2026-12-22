@@ -94,22 +94,23 @@ def check_switch_inputs(first, second):
     if len(first) != 390 * width * 4 or len(second) != 23 * width * 4:
         raise AssertionError(('draft input length', len(first), len(second)))
     a, b = (np.frombuffer(data, '<u4').reshape(-1, width) for data in (first, second))
+    # Visit each capture in input order. A late token or position
+    # mismatch must not hide an earlier hidden-state divergence.
     for name, rows in (('initial', a), ('new', b)):
-        mismatch = rows[:, 0] != np.arange(len(rows))
-        # The first bad position takes precedence over its own hidden
-        # words, but never over a nonfinite value in an earlier row.
-        stop = int(mismatch.argmax()) if mismatch.any() else len(rows)
-        invalid = ~np.isfinite(rows[:stop, 2:].view('<f4'))
-        if invalid.any():
-            i, j = divmod(int(invalid.argmax()), invalid.shape[1])
-            raise AssertionError(('nonfinite draft input', name, i, j))
-        if stop < len(rows):
-            raise AssertionError(('draft input position', name, stop, int(rows[stop, 0])))
-    compare_bits(b[:, 1:2], a[:23, 1:2], 1, 'input token', 0)
-    compare_bits(b[:14, 2:], a[:14, 2:], 1, 'input hidden', 0)
-    # A sign change on zero alone cannot establish a different image.
-    if np.array_equal(b[14, 2:].view('<f4'), a[14, 2:].view('<f4')):
-        raise AssertionError('stale input image row')
+        for i, row in enumerate(rows):
+            if row[0] != i:
+                raise AssertionError(('draft input position', name, i, int(row[0])))
+            if rows is b:
+                compare_bits(b[i:i+1, 1:2], a[i:i+1, 1:2], 1, 'input token', i)
+            hidden = row[2:].view('<f4')
+            invalid = ~np.isfinite(hidden)
+            if invalid.any():
+                raise AssertionError(('nonfinite draft input', name, i, int(invalid.argmax())))
+            if rows is b and i < 14:
+                compare_bits(b[i:i+1, 2:], a[i:i+1, 2:], 1, 'input hidden', i)
+            # A sign change on zero alone cannot establish a different image.
+            if rows is b and i == 14 and np.array_equal(hidden, a[i, 2:].view('<f4')):
+                raise AssertionError('stale input image row')
 
 
 def check_draft_switch(actual, first, second):
@@ -333,7 +334,14 @@ def switch_input_test():
     swapped_tokens[[14, 22], 1:] = b[[22, 14], 1:]
     crossed_prefix[[13, 14], 2:] = b[[14, 13], 2:]
     late_image[[14, 22], 2:] = b[[22, 14], 2:]
+    mixed = b.copy()
+    mixed[1, 2] = 0x3f800000
+    mixed[22, 1] = 101
+    stale_tail = a[:23].copy()
+    stale_tail[22, 0] = 21
     for left, right, expected in (
+        (first, mixed.tobytes(), ('EOS mismatch', 1, 'input hidden', 1, 0, '0x3f800000', '0x0')),
+        (first, stale_tail.tobytes(), 'stale input image row'),
         (first[:-1], second, 'draft input length'),
         (first, second + b'x', 'draft input length'),
         (first, a[:23].tobytes(), 'stale input image row'),
