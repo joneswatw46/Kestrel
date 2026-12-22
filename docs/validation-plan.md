@@ -467,6 +467,8 @@ python3 -B tests/resident_fp8.py build/gpu/kestrel-prefix "$CHECKPOINT" --index-
 
 原管理員交回單序列 `--resident-greedy 2` 的退出碼、原始 stdout 與 stderr 後，以 `python3 -B tests/resident_eviction.py 2049 "$exit_code" "$stdout_path" "$stderr_path"` 離線核對。第一個參數是寫入列數，等於提示長度加一。核對兩個詞表 ID、首答 ID、記憶體、時間、八層讀回、選列和分數計數。保留原始位元組及換行，另核版本、權重、輸入與五個開關。此工具不啟動模型，不判定取回品質。主機回歸為 `python3 -B tests/test_resident_eviction.py`。
 
+若使用 `--stdin-ids`，在離線核對指令末尾加上 `--prompt "$PROMPT" --prompt-sha256 "$EXPECTED"`。摘要須從執行前固定的測資取得。首個淘汰位置的 2,048 個 ID 皆為 1，含單空格與末尾 LF 共 4,096 B，SHA-256 為 `ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4`。工具會檢查每個 ID、提示長度與原始位元組摘要。未提供這組參數時沿用舊擷取核對，只有另列 `PASS prompt` 才表示輸入檔也已核對。仍須由原執行收據確認實際使用的檔案。TP1 測試 `resident-eviction-report` 涵蓋此項。
+
 ### 12 月 22 日 17:35 HTTP 斷線與權重回讀
 
 T48-3501J 保留短例與原題錯配的首敗。原題初問 92 個提示 ID、回覆 207 個 ID，追問 124 個提示 ID。K 與 L 以 `e59f7ee` 驗證斷線和重試，L 的五項校正均通過。207 步末列只收 `done`，上限 208 步時只有一次取消及 `cancelled`。JSON 斷線無正文，串流半關閉後重試和追問符合原答。三批共複核 23 次輸出與確認。後續主機測試另驗首段文字送出失敗時，確認行截短、重複或 worker 異常退出都須拒絕重用。
