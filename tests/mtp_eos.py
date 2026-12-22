@@ -279,6 +279,25 @@ def score_test():
         assert error.args[0] == ('draft top1', 1, 4096, 4095)
     else:
         raise AssertionError('accepted changed token across vocabulary blocks')
+    # Retain only the first row of a fresh request and its reset, but
+    # use the entire vocabulary. A last-block winner can become a tie
+    # on reset while every score still passes the numerical threshold.
+    fresh = np.zeros((1, 262144), dtype='<f4')
+    fresh[0, [4095, -1]] = 1.
+    winner = fresh.copy()
+    winner[0, -1] = np.nextafter(np.float32(1), np.float32(2))
+    for original, reset, expected, got in ((winner, fresh, 262143, 4095),
+                                            (fresh, winner, 4095, 262143)):
+        pair = np.vstack([original, reset])
+        baseline = np.vstack([original, original])
+        assert first_score_error(None, pair, baseline, 0) is None
+        np.testing.assert_array_equal(check_draft_top1(pair, pair), [expected, got])
+        try:
+            check_draft_top1(pair, baseline)
+        except AssertionError as error:
+            assert error.args[0] == ('draft top1', 1, got, expected)
+        else:
+            raise AssertionError('accepted changed first prediction on reset')
     print('PASS synthetic draft score ordering and nonfinite rejection')
 
 
