@@ -840,9 +840,50 @@ void pending_indices_replay(bool stream) {
     }
 }
 
+void abandoned_tools(bool stream) {
+    for (int mode = 0; mode < 3; ++mode) {
+        int drains = 0;
+        bool cancel_seen = false;
+        std::string out;
+        std::string snapshot;
+
+        auto sink = [&](std::string_view bytes) -> std::size_t {
+            out.append(bytes);
+            return bytes.size();
+        };
+
+        {
+            kestrel::ChatDelivery slot([&](bool cancel) -> bool {
+                ++drains;
+                cancel_seen = cancel;
+                if (mode == 0) return true;
+                if (mode == 1) return false;
+                throw std::runtime_error("drain failure");
+            });
+
+            slot.start(sink, "id", "model", 1, stream);
+            slot.tool("call-a", "read");
+            slot.tool("call-b", "write");
+            snapshot = out;
+
+            slot.argument_bytes(0, "\xE4\xB8");
+            slot.argument_bytes(1, "\xE5\xBD");
+
+            check(slot.active());
+            check(drains == 0);
+        }
+
+        check(out == snapshot);
+        check(drains == 1);
+        check(cancel_seen);
+    }
+}
+
 } // namespace
 
 int main() {
+    abandoned_tools(false);
+    abandoned_tools(true);
     pending_indices_replay(false);
     pending_indices_replay(true);
     failed_final_drain(false);
