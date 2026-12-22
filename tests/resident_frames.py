@@ -86,3 +86,27 @@ def paired_image_request(stream, *, reverse=False):
         content[1], content[2] = content[2], content[1]
 
     return json.dumps(obj, separators=(",", ":")).encode("utf-8")
+
+
+def broken_second_image(stream):
+    import json, base64
+
+    payload = json.loads(paired_image_request(stream))
+    url = payload["messages"][0]["content"][2]["image_url"]["url"]
+    prefix, b64 = url.split(",", 1)
+    png = bytearray(base64.b64decode(b64))
+
+    pos = 8
+    while pos < len(png):
+        length = int.from_bytes(png[pos:pos + 4], "big")
+        chunk_type = bytes(png[pos + 4:pos + 8])
+        crc_start = pos + 8 + length
+        if chunk_type == b"IDAT":
+            png[crc_start + 3] ^= 1
+            break
+        pos = crc_start + 4
+
+    payload["messages"][0]["content"][2]["image_url"]["url"] = (
+        prefix + "," + base64.b64encode(bytes(png)).decode("ascii")
+    )
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
