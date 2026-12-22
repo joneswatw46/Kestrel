@@ -9,12 +9,51 @@ template<class E> void rejects(auto call) {
     try { call(); } catch (const E&) { return; }
     throw std::logic_error("expected rejection");
 }
+
+void check_projected_service(std::string_view pattern) {
+    constexpr uint64_t slots = 6;
+    const uint64_t weights = 63283852200ULL;
+    const uint64_t extra = 8192;
+    const uint64_t reserve_bytes = 256ULL << 20;
+
+    for (uint64_t context : {uint64_t{524288}, uint64_t{1048576}}) {
+        const uint64_t data_per_slot = (context / 16) * 83456ULL;
+        const uint64_t table_per_slot = 4ULL * (context / 16);
+        const uint64_t per_slot =
+            69681184ULL + 16452ULL + 24644ULL + 4ULL * context +
+            data_per_slot + table_per_slot;
+
+        const uint64_t expected_pages = slots * data_per_slot;
+        const uint64_t expected_tables = slots * table_per_slot;
+        const uint64_t expected_total =
+            weights + extra + reserve_bytes + slots * per_slot;
+
+        const auto projected = bench::project_service_budget(
+            pattern, weights, context, slots, extra, reserve_bytes);
+
+        check(projected.pages == expected_pages);
+        check(projected.tables == expected_tables);
+        check(projected.per_slot == per_slot);
+        check(projected.device.required() == expected_total);
+
+        projected.device.check_resident_capacity(expected_total);
+        rejects<std::runtime_error>([&] {
+            projected.device.check_resident_capacity(expected_total - 1);
+        });
+
+        rejects<std::out_of_range>([&] {
+            bench::service_budget(
+                pattern, weights, context, slots, extra, reserve_bytes);
+        });
+    }
+}
 }
 
 int main() {
     std::string pattern;
     for (int i = 0; i < 32; ++i) pattern += i < 28 ? "ME" : "M-";
     pattern += "********";
+    check_projected_service(pattern);
     constexpr std::uint64_t weights = 63283852200ULL, reserve = 256ULL << 20;
     const auto project = [&](std::size_t context, std::uint64_t n, std::uint64_t extra = 0) {
         return bench::service_budget(pattern, weights, context, n, extra, reserve);
