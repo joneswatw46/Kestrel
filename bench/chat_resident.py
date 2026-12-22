@@ -114,9 +114,11 @@ def generate(codec, prefix, checkpoint, body):
             if remaining:
                 raise ValueError('incomplete resident exchange')
         response = api.stdout.read()
-        # Neither a second marker nor its truncated prefix is a JSON or SSE body.
-        if (api.wait() or not response or response.isspace() or
-                response.startswith(marker) or marker.startswith(response)):
+        # Ignore blank lines only for control detection. Return the original
+        # bytes, including any leading JSON whitespace or blank SSE lines.
+        body_start = response.lstrip()
+        if (api.wait() or not body_start or body_start.startswith((marker, b'response\r')) or
+                marker.startswith(body_start)):
             raise RuntimeError('resident response failed')
         # A clean reset cannot make a truncated UTF-8 body fit for delivery.
         # Validate after EOF so a code point may span multiple pipe writes.

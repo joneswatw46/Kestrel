@@ -419,6 +419,17 @@ def replay():
                     not result.stderr.rstrip().endswith(b'RuntimeError: ' + reason)):
                 raise AssertionError((http, partial, result, data))
     print('PASS incomplete duplicate marker after cancel withheld on CLI and HTTP (6)')
+    for tail in ('\r\nresponse\n{}', '\r\nresp', 'response\r\n{}', '\r\nresponse\r'):
+        result, data = launch(False, '2 0\n', 'second:' + tail)
+        if (result.returncode != 1 or result.stdout or data or
+                b'partial second marker after reset' not in result.stderr or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((tail, result, data))
+    for tail in ('\r\n{"content":"response"}\n', '\r\ndata: {"content":"response"}\r\n\r\n'):
+        result, data = launch(False, '2 0\n', 'second:' + tail)
+        if result.returncode or data or result.stdout != tail.encode():
+            raise AssertionError((tail, result, data))
+    print('PASS CRLF around duplicate CLI markers rejected (4), JSON/SSE bytes intact (2)')
     # A partial control line fails before worker validation. Once the
     # marker is complete, the worker exit must be checked before the body.
     for case, marker, error in [
