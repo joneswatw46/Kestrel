@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace kestrel {
@@ -23,6 +24,10 @@ struct ChatMessage {
     std::optional<std::string> content;
     std::vector<Call> tool_calls;
     std::string tool_call_id;
+    // Only mixed user messages use parts. Leave content disengaged so
+    // text-only templates cannot silently drop an image.
+    using Png = std::vector<std::uint8_t>;
+    std::vector<std::variant<std::string, Png>> parts;
 };
 
 struct ChatRequest {
@@ -94,16 +99,57 @@ inline ChatMessage::Call read_call(element call, simdjson::dom::parser& parser) 
     return {identifier(call["id"].value()), identifier(fn["name"].value()), std::move(args)};
 }
 
+inline ChatMessage::Png inline_png(element image) {
+    fields(image, {"url"});
+    auto data = image["url"].get_string().value();
+    constexpr std::string_view header = "data:image/png;base64,";
+    if (!data.starts_with(header)) throw std::invalid_argument("expected inline PNG");
+    data.remove_prefix(header.size());
+    if (data.empty() || data.size() % 4) throw std::invalid_argument("invalid PNG base64 length");
+    const unsigned padding = data.ends_with("==") ? 2 : data.ends_with('=') ? 1 : 0;
+    ChatMessage::Png bytes;
+    bytes.reserve(data.size() / 4 * 3 - padding);
+    data.remove_suffix(padding);
+    constexpr std::string_view alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    unsigned bits = 0, count = 0;
+    for (char c : data) {
+        const auto digit = alphabet.find(c);
+        if (digit == std::string_view::npos) throw std::invalid_argument("invalid PNG base64");
+        bits = (bits << 6) | static_cast<unsigned>(digit);
+        count += 6;
+        if (count >= 8) {
+            count -= 8;
+            bytes.push_back(static_cast<std::uint8_t>(bits >> count));
+        }
+    }
+    if (bits & ((1u << count) - 1)) throw std::invalid_argument("noncanonical PNG base64");
+    // The existing batch decoder validates PNG structure and pixel budgets.
+    return bytes;
+}
+
 inline void user_parts(element content, ChatMessage& msg) {
     const auto parts = content.get_array().value();
     if (!parts.size()) throw std::invalid_argument("empty user content array");
-    // Adjacent text is tokenized together, including BPE merges across parts.
-    msg.content.emplace();
+    bool mixed = false;
     for (auto part : parts) {
-        fields(part, {"type", "text"});
-        if (part["type"].get_string().value() != "text")
+        const auto type = part["type"].get_string().value();
+        if (type == "text") {
+            fields(part, {"type", "text"});
+            msg.parts.emplace_back(std::string(part["text"].get_string().value()));
+        } else if (type == "image_url") {
+            fields(part, {"type", "image_url"});
+            msg.parts.emplace_back(inline_png(part["image_url"].value()));
+            mixed = true;
+        } else {
             throw std::invalid_argument("unsupported user content part");
-        msg.content->append(part["text"].get_string().value());
+        }
+    }
+    if (!mixed) {
+        // Adjacent text is tokenized together, including BPE merges across parts.
+        msg.content.emplace();
+        for (const auto& part : msg.parts) msg.content->append(std::get<std::string>(part));
+        msg.parts.clear();
     }
 }
 
