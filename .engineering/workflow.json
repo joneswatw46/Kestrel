@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T22:18:32+00:00",
-    "checked_revision": 2784,
+    "checked_at": "2026-12-22T22:18:56+00:00",
+    "checked_revision": 2788,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4740,6 +4740,16 @@
       "summary": "尚待同版實機預載、來源與數值核對。",
       "title": "驗證載入與容量查詢遇快取占用後可重試",
       "updated_revision": 2784
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2785,
+      "id": "EVD-389",
+      "method": "67f2407 → bacb1bb，772a5e0 續驗。JSON 和 SSE 同步核對本次請求。未宣告名稱 136 反、136 正。歷史 ID 與交錯片段獨驗 160 反、168 正，舊 ID 不可重用，新請求可重新使用。固定詞表 8/8 誤放降至 0，管線替身 24 反 18 正。 收據 T47-0610-zla8w8u9。",
+      "status": "unknown",
+      "summary": "待同版 SM120 圖文、工具回填、取消與重試實測。",
+      "title": "依當次請求核對新工具名稱與歷史呼叫 ID",
+      "updated_revision": 2788
     }
   ],
   "findings": [],
@@ -32494,6 +32504,46 @@
       "operation": "evidence.status",
       "revision": 2784,
       "summary": "EVD-388：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T22:18:53+00:00",
+      "changed_ids": [
+        "EVD-389"
+      ],
+      "operation": "evidence.add",
+      "revision": 2785,
+      "summary": "新增 EVD-389 依當次請求核對新工具名稱與歷史呼叫 ID"
+    },
+    {
+      "at": "2026-12-22T22:18:54+00:00",
+      "changed_ids": [
+        "EVD-389",
+        "LINK-1049",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2786,
+      "summary": "新增 produced_by：TASK-028 → EVD-389"
+    },
+    {
+      "at": "2026-12-22T22:18:55+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-389",
+        "LINK-1050"
+      ],
+      "operation": "link.add",
+      "revision": 2787,
+      "summary": "新增 validates：AC-036 → EVD-389"
+    },
+    {
+      "at": "2026-12-22T22:18:56+00:00",
+      "changed_ids": [
+        "EVD-389"
+      ],
+      "operation": "evidence.status",
+      "revision": 2788,
+      "summary": "EVD-389：not_run → unknown"
     }
   ],
   "links": [
@@ -41928,6 +41978,24 @@
       "to": "EVD-388",
       "type": "validates",
       "updated_revision": 2783
+    },
+    {
+      "created_revision": 2786,
+      "from": "TASK-028",
+      "id": "LINK-1049",
+      "label": "",
+      "to": "EVD-389",
+      "type": "produced_by",
+      "updated_revision": 2786
+    },
+    {
+      "created_revision": 2787,
+      "from": "AC-036",
+      "id": "LINK-1050",
+      "label": "",
+      "to": "EVD-389",
+      "type": "validates",
+      "updated_revision": 2787
     }
   ],
   "phase": "implementation_validation",
@@ -42299,7 +42367,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2784,
+  "revision": 2788,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -43094,6 +43162,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T22:18:32+00:00",
+  "updated_at": "2026-12-22T22:18:56+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
