@@ -47,18 +47,18 @@ def launch_fields(line, source, error):
     return count, ['--stdin-image', length], body
 
 
-def submit_image(worker, image):
+def submit_image(destination, replies, image):
     # No reply is legal before the complete image. If the worker writes
     # first, a blocking write can leave both ends waiting on full pipes.
     ready = select.poll()
-    ready.register(worker.stdout, select.POLLIN)
-    ready.register(worker.stdin, select.POLLOUT)
+    ready.register(replies, select.POLLIN)
+    ready.register(destination, select.POLLOUT)
     pending = memoryview(image)
     while pending:
-        if any(fd == worker.stdout.fileno() for fd, _ in ready.poll()):
+        if any(fd == replies.fileno() for fd, _ in ready.poll()):
             raise ValueError('premature resident image reply')
         # A ready pipe accepts at least PIPE_BUF bytes without blocking.
-        sent = os.write(worker.stdin.fileno(), pending[:select.PIPE_BUF])
+        sent = os.write(destination.fileno(), pending[:select.PIPE_BUF])
         pending = pending[sent:]
 
 
@@ -76,7 +76,7 @@ def serve_http(codec, prefix, checkpoint, fd):
         args = [prefix, '--resident-step', count, checkpoint, *fields]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
             if image:
-                submit_image(worker, image)
+                submit_image(worker.stdin, worker.stdout, image)
             ack = b'done\n'
             for step in range(int(count)):
                 token = worker.stdout.readline(len(b'262143\n'))
@@ -131,8 +131,9 @@ def generate(codec, prefix, checkpoint, body):
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
             api.stdin.close()
             if image:
-                worker.stdin.write(image)
-                worker.stdin.flush()
+                # CLI tokens go directly to the codec. Its next/cancel
+                # response is the first observable sign of an early ID.
+                submit_image(worker.stdin, api.stdout, image)
             # The first ID needs no action. Each next consumes one more
             # step, and cancel ends the exchange before the last step.
             remaining = int(count) - 1
