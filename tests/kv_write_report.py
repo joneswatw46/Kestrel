@@ -1,0 +1,134 @@
+"""Check one complete kestrel-kv-gpu-test --benchmark stdout capture.
+
+Events include dispatch gaps. Payload counts FP8 codes and FP32 scales only.
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+import re
+from statistics import median
+import struct
+
+
+REDUCTIONS = ('shared_tree', 'warp')
+PAYLOAD = {'full': 652, 'dense': 520}
+PAIRS = 10
+ROWS = 1024
+PASS = 'PASS SM120 FP8 KV/DSA page bytes, rejection and retry'
+NUMBER = r'([0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)'
+
+
+def sample(line, path, pair, order, reduction, size):
+    prefix = (f'kv_write path={path} pair={pair} order={order} reduction={reduction} '
+              f'warmup_pairs=2 rows={ROWS} payload_B_per_row={size} ')
+    match = re.fullmatch(prefix + f'event_ms={NUMBER} mean_us_per_row={NUMBER} payload_B_per_s={NUMBER}', line)
+    if not match:
+        raise ValueError(f'expected {prefix!r}, got {line!r}')
+    event, micros, rate = map(float, match.groups())
+    if not all(0 < value < math.inf for value in (event, micros, rate)):
+        raise ValueError(f'invalid timing: {line}')
+
+    # Nine significant digits round-trip the CUDA float. Reconstruct it
+    # before evaluating the two double expressions in kv_gpu.cu.
+    try:
+        ms, = struct.unpack('f', struct.pack('f', event))
+    except OverflowError as exc:
+        raise ValueError(f'event outside float range: {line}') from exc
+    if not 0 < ms < math.inf:
+        raise ValueError(f'event outside float range: {line}')
+    expected = (ms, ms * 1000 / ROWS, ROWS * size * 1000 / ms)
+    if (event, micros, rate) != tuple(float(f'{x:.9g}') for x in expected):
+        raise ValueError(f'inconsistent event conversion: {line}')
+    return expected
+
+
+def report(stdout):
+    lines = stdout.splitlines()
+    if len(lines) != 2 + 4 * PAIRS + 1 or lines[-1] != PASS:
+        raise ValueError('expected one complete benchmark with final PASS')
+    for reduction, line in zip(REDUCTIONS, lines):
+        if not re.fullmatch(f'reduction={reduction} ' +
+                            r'full_static_shared_bytes=[0-9]+ dense_static_shared_bytes=[0-9]+', line):
+            raise ValueError(f'missing {reduction} resource record: {line!r}')
+    samples = iter(lines[2:-1])
+    summary = {}
+    for path, size in PAYLOAD.items():
+        times = {name: [] for name in REDUCTIONS}
+        ratios = []
+        for pair in range(PAIRS):
+            for order in range(2):
+                name = REDUCTIONS[(pair + order) % 2]
+                times[name].append(sample(next(samples), path, pair, order, name, size))
+            ratios.append(times['shared_tree'][-1][0] / times['warp'][-1][0])
+        summary[path] = {
+            'pairs': PAIRS, 'rows_per_sample': ROWS, 'payload_B_per_row': size,
+            'median_paired_speedup_shared_tree_ms_over_warp_ms': median(ratios),
+        }
+        for name, values in times.items():
+            summary[path][name] = {
+                'median_us_per_row': median(v[1] for v in values),
+                'median_payload_B_per_s': median(v[2] for v in values),
+            }
+    return summary
+
+
+def self_test():
+    lines = ['reduction=shared_tree full_static_shared_bytes=3072 dense_static_shared_bytes=2048',
+             'reduction=warp full_static_shared_bytes=96 dense_static_shared_bytes=64']
+    for path, size in [('full', 652), ('dense', 520)]:
+        for pair in range(10):
+            variants = [('shared_tree', pair + 1), ('warp', 1 + pair % 2)]
+            if path == 'dense':
+                variants = [('shared_tree', 1), ('warp', 4)]
+            if pair % 2:
+                variants.reverse()
+            for order, (name, ms) in enumerate(variants):
+                lines.append(f'kv_write path={path} pair={pair} order={order} reduction={name} '
+                             f'warmup_pairs=2 rows=1024 payload_B_per_row={size} event_ms={ms} '
+                             f'mean_us_per_row={ms / 1.024:.9g} payload_B_per_s={size * 1024000 / ms:.9g}')
+    lines.append(PASS)
+    result = report('\n'.join(lines))
+    key = 'median_paired_speedup_shared_tree_ms_over_warp_ms'
+    if (result['full'][key] != 3.5 or result['dense'][key] != .25 or
+            result['dense']['warp']['median_payload_B_per_s'] != 133120000 or
+            result['full']['shared_tree']['median_us_per_row'] != 5.37109375):
+        raise AssertionError(result)
+
+    # Printed 0.1f differs from the binary event enough to affect the
+    # last digit of both recomputed values.
+    fractional = lines[2].split('event_ms=')[0] + (
+        'event_ms=0.100000001 mean_us_per_row=0.0976562515 payload_B_per_s=6.6764799e+09')
+    report('\n'.join(lines[:2] + [fractional] + lines[3:]))
+    cases = [lines[:-1], lines[:2] + lines[4:], lines[:4] + lines[2:4] + lines[6:],
+             lines[:4] + [lines[5], lines[4]] + lines[6:], lines[1::-1] + lines[2:],
+             lines[:2] + [lines[2].replace('rows=1024', 'rows=1024 rows=1024')] + lines[3:]]
+    for old, new in [('pair=0', 'pair=1'), ('shared_tree', 'warp'), ('rows=1024', 'rows=1025'),
+                     ('row=652', 'row=520'), ('ms=1', 'ms=0'), ('ms=1', 'ms=nan'),
+                     ('ms=1', 'ms=1e100'), ('ms=1', 'ms=1e-100'), ('ms=1', 'ms=2'),
+                     ('row=0.9765625', 'row=inf'), ('row=0.9765625', 'row=0.98'),
+                     ('s=667648000', 's=667648001'), ('s=667648000', 's=667_648_000')]:
+        cases.append(lines[:2] + [lines[2].replace(old, new)] + lines[3:])
+    for case in cases:
+        try:
+            report('\n'.join(case))
+        except ValueError:
+            continue
+        raise AssertionError('accepted a corrupt benchmark')
+    print(f'PASS synthetic KV write report: 40 samples, {len(cases)} rejected captures')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('capture', type=Path, nargs='?')
+    parser.add_argument('--self-test', action='store_true')
+    args = parser.parse_args()
+    if args.self_test == bool(args.capture):
+        parser.error('specify a benchmark stdout file or --self-test')
+    if args.self_test:
+        self_test()
+    else:
+        try:
+            print(json.dumps(report(args.capture.read_text()), indent=2, allow_nan=False))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
