@@ -2,12 +2,62 @@
 
 #include "checkpoint.hpp"
 #include "dsa_select.hpp"
+#include "fp8_kv.hpp"
 #include "kv_page.hpp"
 #include "tp1.hpp"
 
+#include <cstring>
 #include <string_view>
 
 namespace bench {
+// Keep only the host reference for the current request. Verify after the
+// final write so a later layer overwriting a previous slot is observable.
+class IndexReadback {
+    struct Entry {
+        std::array<std::uint8_t, 128> codes;
+        float scale;
+    };
+    std::array<std::vector<Entry>, kestrel::kLayers> layers;
+public:
+    std::size_t verified_rows = 0;
+
+    void append(std::size_t layer, std::size_t token, std::span<const float> key) {
+        auto& rows = layers.at(layer);
+        if (token != rows.size() || token >= kestrel::kDsaTopK)
+            throw std::runtime_error("invalid resident index position");
+        Entry ref;
+        ref.scale = kestrel::encode_fp8_kv(key, ref.codes);
+        rows.push_back(ref);
+    }
+
+    template<class CopyPage>
+    void finish(CopyPage copy) {
+        const auto count = layers.front().size();
+        for (const auto& rows : layers)
+            if (rows.size() != count)
+                throw std::runtime_error("incomplete resident index layers");
+        if (!count) return;
+        std::vector<std::uint8_t> page(kestrel::kPageBytes);
+        for (std::size_t t = 0; t < count; ++t) {
+            if (t % kestrel::kPageTokens == 0)
+                copy(t / kestrel::kPageTokens, std::span<std::uint8_t>(page));
+            for (std::size_t l = 0; l < layers.size(); ++l) {
+                const auto& ref = layers[l][t];
+                const auto offsets = kestrel::locate(l, t, count).offsets;
+                const auto* codes = page.data() + offsets[2];
+                const auto mismatch = std::mismatch(ref.codes.begin(), ref.codes.end(), codes);
+                if (mismatch.first != ref.codes.end() ||
+                    std::memcmp(&ref.scale, page.data() + offsets[5], sizeof(float)) != 0)
+                    throw std::runtime_error("resident index mismatch slot=" + std::to_string(l) +
+                        " token=" + std::to_string(t) + (mismatch.first == ref.codes.end() ?
+                        " scale" : " byte=" + std::to_string(mismatch.second - codes)));
+            }
+        }
+        verified_rows += count;
+        for (auto& rows : layers) rows.clear();
+    }
+};
+
 // The diagnostic capture follows the prefix limit, independently of KV capacity.
 template<std::size_t Columns>
 struct IndexerRows {
