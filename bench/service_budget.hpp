@@ -12,7 +12,7 @@ struct ServiceBudget {
     uint64_t pages, tables, delta, per_slot;
 };
 
-inline ServiceBudget service_budget(std::string_view pattern, uint64_t weights,
+inline ServiceBudget project_service_budget(std::string_view pattern, uint64_t weights,
                                     size_t context, uint64_t slots, uint64_t extra,
                                     uint64_t reserve) {
     using namespace kestrel;
@@ -31,12 +31,21 @@ inline ServiceBudget service_budget(std::string_view pattern, uint64_t weights,
     const auto base = resident_budget<double>(0, work.required<double>(32, 8, 1), 28, 120, 0);
     const auto scratch = sum_device_bytes({sizeof(device::ShortKvScratch), sizeof(int),
         sizeof(device::SelectedKvScratch), context > 2048 ? device_byte_product({context, sizeof(float)}) : 0});
-    const auto one = paged_budget(base, context, scratch).required();
+    if (!context) throw std::out_of_range("empty context");
+    const auto footprint = page_footprint(context);
+    const auto one = sum_device_bytes({base.required(), footprint.data, footprint.table, scratch});
     const auto all = [&](uint64_t bytes) { return device_byte_product({slots, bytes}); };
     const DeviceBudget total{weights, 0, sum_device_bytes({extra, all(one)}), reserve};
     (void)total.required();
-    return {total, all(totalPageBytes(context)), all(pageTableBytes(context)),
+    return {total, all(footprint.data), all(footprint.table),
             all(32 * work.state_size * sizeof(double)), one};
+}
+
+inline ServiceBudget service_budget(std::string_view pattern, uint64_t weights,
+                                    size_t context, uint64_t slots, uint64_t extra,
+                                    uint64_t reserve) {
+    if (context > kestrel::kMaxTokens) throw std::out_of_range("Nano dispatch context limit");
+    return project_service_budget(pattern, weights, context, slots, extra, reserve);
 }
 
 inline void check_expert_tiles(const std::map<string, kestrel::Tensor>& tensors) {
