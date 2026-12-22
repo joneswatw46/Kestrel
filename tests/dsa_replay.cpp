@@ -23,6 +23,38 @@ kestrel::KvRow marker(std::size_t token) {
     return row;
 }
 
+// Map two logical pages onto one physical page. Distinct selected
+// lanes may coexist, but the same lane must fail in either rank order.
+void replay_shared_page() {
+    using namespace kestrel;
+    constexpr auto len = 2 * kPageTokens;
+    constexpr std::array<std::uint32_t, 2> table{0, 0};
+    std::vector<std::uint8_t> page(kPageBytes);
+    std::array<std::uint32_t, 2> tokens{0, len - 1};
+    for (auto token : tokens)
+        store_row(page, token / kPageTokens, 7, token, len, marker(token));
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto rows = dsa_rows(7, len, tokens, table, 1);
+        for (std::size_t i = 0; i < tokens.size(); ++i) {
+            const auto token = tokens[i];
+            const auto& row = rows.at(i);
+            if (row.page != 0 || row.offsets != locate(7, token, len).offsets)
+                throw std::runtime_error("distinct lanes on one page mapped incorrectly");
+            const auto data = load_row(page, token / kPageTokens, 7, token, len);
+            const auto expected = marker(token);
+            if (data.k != expected.k || data.v != expected.v || data.dsa != expected.dsa)
+                throw std::runtime_error("shared page lost a distinct FP8 row");
+        }
+        auto conflict = tokens;
+        conflict[pass] = kPageTokens - 1;
+        try {
+            (void)dsa_rows(7, len, conflict, table, 1);
+            throw std::runtime_error("same lane on one physical page accepted");
+        } catch (const std::invalid_argument&) {}
+        std::swap(tokens[0], tokens[1]);
+    }
+}
+
 // The final two places start on the old page. Signed zeros from the
 // next page tie them, then two higher scores evict them one at a time.
 void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
@@ -335,6 +367,7 @@ int main() {
     bool ok = true;
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
+    replay_shared_page();
     replay_reset_boundary();
     for (size_t len : {size_t{8192}, size_t{32768}, size_t{131072}, size_t{262144}}) {
         vector<float> scores(len, 0.f);
