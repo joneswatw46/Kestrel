@@ -138,14 +138,16 @@ def check_projection_reset(raw, lengths, *, token=None, defer_tail=False):
         if type(token) is not int or not 0 <= token < min(l0, l1):
             raise ValueError
         start, end = token * bytes_per_token, (token + 1) * bytes_per_token
-    # A reset token is comparable once both copies are complete. The
-    # per-row caller handles later size errors in trace order.
-    complete = max(0, len(raw) - second_start) // bytes_per_token
-    end = min(end, complete * bytes_per_token)
+    # Compare whole slots in both copies, even if the final slot of
+    # this token is incomplete. Never compare a partial slot.
+    available = max(0, len(raw) - second_start)
+    complete = available - available % PROJECTION_SLOT_BYTES
+    end = min(end, complete)
     first = raw[start:end]
     second = raw[second_start + start:second_start + end]
     if first == second:
-        if len(raw) != expected and (not defer_tail or token is None or token >= complete):
+        if len(raw) != expected and (not defer_tail or token is None or
+                                     (token + 1) * bytes_per_token > complete):
             raise ProjectionSizeError(len(raw), expected)
         return None
     for offset, (left_byte, right_byte) in enumerate(zip(first, second), start):
@@ -388,11 +390,11 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144,
                 try:
                     # Delay projection length errors until the first incomplete
                     # row, or until after all feedback for trailing data.
-                    if projection_error is not None and i == projection_error.row:
-                        raise projection_error
                     if before is not None:
                         check_projection_reset(projections, (prompt, prompt + feedback),
                                                token=i - prompt, defer_tail=True)
+                    elif projection_error is not None and i == projection_error.row:
+                        raise projection_error
                 except (ProjectionSizeError, ProjectionResetMismatch) as error:
                     prefix = words - vocab
                     if pattern is not None:
@@ -1175,6 +1177,8 @@ def self_test():
         projections = bytearray(5 * 8 * 3716 * 4)
         paired(record, record, bytes(projections))
         projections[((3 * 8 + 7) * 3716 + 3715) * 4 + 3] = 0x80
+        truncated = projections[:4 * 8 * 3716 * 4 - 1]
+        truncated[((3 * 8 + 6) * 3716 + 3715) * 4 + 3] = 0x80
         for left, right, raw, reason in (
             (stale, stale[:48] + row(0, 5, 7) + stale[64:], None,
              'index trace reset mismatch row 3 word=1 '),
@@ -1202,6 +1206,8 @@ def self_test():
              'projection reset mismatch token=1 slot=7 word=3715'),
             (record, record, bytes(projections[:4 * 8 * 3716 * 4 - 1]),
              'projection trace bytes=475647 expected=594560'),
+            (record, record, bytes(truncated),
+             'projection reset mismatch token=1 slot=6 word=3715'),
             (record, record, bytes(len(projections) + 1),
              'projection trace bytes=594561 expected=594560'),
             (record, record[:48] + row(4, 7, 6) + record[64:], bytes(len(projections) - 1),
