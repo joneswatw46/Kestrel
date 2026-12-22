@@ -235,6 +235,59 @@ class Eviction(unittest.TestCase):
         for raw in (b'2', b'2\n', b'02 1\n', b'262144 1\n', b' 1\n'):
             self.assertRaises(ValueError, check_capture, 8191, 0, raw, log, verify_first=self.fail)
 
+    def test_reset_reader_order(self):
+        from resident_eviction import check_reset_readers
+
+        events = []
+        stdout_data = b""
+        stderr_data = b""
+
+        def read_stdout():
+            events.append("stdout")
+            return stdout_data
+
+        def read_stderr():
+            events.append("stderr")
+            return stderr_data
+
+        valid_ids = (0, 262143)
+        valid_stdout = b"0\ncancelled\n0\n262143\ndone\n"
+        valid_stderr = self.capture(4097, scores=33587208, capacity=2049)
+
+        events.clear()
+        stdout_data = valid_stdout
+        stderr_data = valid_stderr
+        with self.assertRaisesRegex(ValueError, "resident exit 137"):
+            check_reset_readers(2049, 137, read_stdout, read_stderr, valid_ids)
+        self.assertEqual(events, [])
+
+        events.clear()
+        stdout_data = valid_stdout
+        stderr_data = valid_stderr
+        with self.assertRaisesRegex(ValueError, "invalid reset greedy ID index=1"):
+            check_reset_readers(2049, 0, read_stdout, read_stderr, (0, True))
+        self.assertEqual(events, [])
+
+        events.clear()
+        stdout_data = b"1\n"
+        stderr_data = valid_stderr
+        with self.assertRaisesRegex(ValueError, "reset output line=1"):
+            check_reset_readers(2049, 0, read_stdout, read_stderr, valid_ids)
+        self.assertEqual(events, ["stdout"])
+
+        events.clear()
+        stdout_data = b"0\nbad\n"
+        stderr_data = valid_stderr
+        with self.assertRaisesRegex(ValueError, "reset output line=2"):
+            check_reset_readers(2049, 0, read_stdout, read_stderr, valid_ids)
+        self.assertEqual(events, ["stdout", "stderr"])
+
+        events.clear()
+        stdout_data = valid_stdout
+        stderr_data = valid_stderr
+        check_reset_readers(2049, 0, read_stdout, read_stderr, valid_ids)
+        self.assertEqual(events, ["stdout", "stderr"])
+
     def test_reset_oracle_ids(self):
         log = self.capture(4097, scores=33587208, capacity=2049)
         for bad in (-1, 262144, True, 1.0, '01'):
