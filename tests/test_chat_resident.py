@@ -35,7 +35,7 @@ def worker():
     limit = int(os.environ['CHAT_LIMIT'])
 
     def lost_connection(token):
-        # The client holds this lock until it receives the first delta
+        # The client holds this lock until it receives the selected delta
         # and closes the socket. The alarm bounds missing/buffered deltas.
         with open(os.environ['CHAT_GATE'], 'rb') as gate:
             fcntl.flock(gate, fcntl.LOCK_SH)
@@ -55,7 +55,8 @@ def worker():
         print('cancelled', flush=True)
         print('fixture disconnect cancelled', file=sys.stderr)
 
-    if case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json', 'tool-disconnect'):
+    disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13}.get(case)
+    if disconnect_step or case in ('calls', 'followup', 'split-name', 'wrong-name', 'bad-json'):
         history = TOOL_HISTORY if case in ('followup', 'split-name') else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
@@ -74,8 +75,8 @@ def worker():
         elif case == 'bad-json':
             tokens = [9, 3010, 32, 1097, 2]
         for step, token in enumerate(tokens, 1):
-            if case == 'tool-disconnect' and step == 4:
-                # [TOOL_CALLS] read [ARGS] emitted the first call ID.
+            if step == disconnect_step:
+                # [TOOL_CALLS] read [ARGS] emitted the selected call ID.
                 return lost_connection(token)
             print(token, flush=True)
             if input() != ('cancel' if step == len(tokens) else 'next'):
@@ -302,7 +303,7 @@ def http_replay(command, root, tool_body, tool_sse):
     print('PASS isolated HTTP worker JSON/SSE (6), reset/trailing/exit/EOF rejection (12), '
           'cancelled after final text/EOS rejection (4), 160 KiB trailing rejection (6)')
 
-    def disconnect(case, limit, tool_body=None):
+    def disconnect(case, limit, tool_body=None, event_count=2):
         client, server = socket.socketpair()
         with client, server, tempfile.NamedTemporaryFile() as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
@@ -316,10 +317,10 @@ def http_replay(command, root, tool_body, tool_sse):
                 server.close()
                 wire = bytearray()
                 try:
-                    while wire.count(b'\n\n') < 2:
+                    while wire.count(b'\n\n') < event_count:
                         chunk = client.recv(4096)
                         if not chunk:
-                            raise AssertionError('EOF before first SSE delta')
+                            raise AssertionError('EOF before selected SSE delta')
                         wire.extend(chunk)
                 finally:
                     client.close()
@@ -359,12 +360,19 @@ def http_replay(command, root, tool_body, tool_sse):
     if disconnect('disconnect-reset-exit', 6) != prefix:
         raise AssertionError('failed reset changed the visible prefix')
     print('PASS isolated SSE write failure, wrong cancellation ack and worker exit 7')
-    prefix = disconnect('tool-disconnect', 20, tool_body)
-    result, data = exchange('calls', 20, True, tool_body)
-    result.check_returncode()
-    if data != tool_sse or prefix != b'\n\n'.join(tool_sse.split(b'\n\n')[:2]) + b'\n\n':
-        raise AssertionError((prefix, data))
-    print('PASS isolated SSE tool disconnect, confirmed cancellation and exact two-call retry')
+    frames = tool_sse.split(b'\n\n')
+    # Role, first ID, six argument pieces, second ID. Stop before the
+    # selected call's first argument and require the exact prefix on wire.
+    for index, (case, count) in enumerate([('tool-disconnect', 2), ('second-tool-disconnect', 9)]):
+        call, = json.loads(frames[count - 1].removeprefix(b'data: '))['choices'][0]['delta']['tool_calls']
+        if call['index'] != index or not call['id'] or call['function'] != dict(name='read', arguments=''):
+            raise AssertionError(call)
+        prefix = disconnect(case, 20, tool_body, count)
+        result, data = exchange('calls', 20, True, tool_body)
+        result.check_returncode()
+        if data != tool_sse or prefix != b'\n\n'.join(frames[:count]) + b'\n\n':
+            raise AssertionError((prefix, data))
+    print('PASS isolated SSE disconnect after each read ID, confirmed cancellation and exact two-call retry')
 
 
 def tool_replay(command, root):
