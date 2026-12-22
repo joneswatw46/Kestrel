@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T06:27:06+00:00",
-    "checked_revision": 1814,
+    "checked_at": "2026-12-22T06:45:36+00:00",
+    "checked_revision": 1828,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2981,6 +2981,36 @@
       "summary": "保留 826 列 A/A/B/B 36 反例、5 個 EOS 布局 6053 反例及 EVD-114。尚缺真實全前綴、新序列、中止、重置與同版效益，不啟用 MTP。",
       "title": "換圖輸入排除非有限值及僅零符號差異",
       "updated_revision": 1812
+    },
+    {
+      "artifact": "tests/kv_storage.cpp",
+      "created_revision": 1815,
+      "id": "EVD-228",
+      "method": "c90b222、092cd88、ab404c9 修正重入重置及無持有人別名，253bfb6、ae34bff 驗共用持有人及跨頁續寫。O3、ASan+UBSan 各測槽位、儲存和重試。",
+      "status": "unknown",
+      "summary": "主機反例修正後重驗通過。2d93197 四級長度重長至最後一列，cbf9c95 兩種尺度區分四頭權重轉型分數差並保留 FP64 拒收。be3a58f 驗頻寬文字。仍需相同歷史的實際投影、裝置排名、長文生成及容量。",
+      "title": "單槽頁池交接與讀取生命週期",
+      "updated_revision": 1818
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 1819,
+      "id": "EVD-229",
+      "method": "14317bb 以固定詞表和模擬程序走隔離 HTTP。O3、ASan+UBSan 各成功，首段文字後關閉連線，核對 cancel、cancelled、退出 0、寫入失敗及重試。",
+      "status": "unknown",
+      "summary": "97395e5、5192fd8、81ccb8c 驗回填後中斷、錯誤排空與長度終止。c1b2e01、d0e0b50、25b9c6b、a9d63b2 驗 JSON/SSE 工具及傳輸隔離。T-48 #3407、#3410 待收據，圖文與長負載未驗。",
+      "title": "工具回填後文字斷線與工作程序回收",
+      "updated_revision": 1822
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1823,
+      "id": "EVD-230",
+      "method": "8f56ba2、102e27a，mtp_eos.py --self-test，826 列切換反例 54，輸入 11、EOS 6053。另以 2394 個 NaN/Inf 注入核對逐位重播檢查，誤收由 2382 降至 0。",
+      "status": "unknown",
+      "summary": "限主機檢查。保留 EVD-114 首敗、實際 390 列完整前綴、新序列、中止與重置及同版配對要求，未啟用 MTP。",
+      "title": "換圖重播前檢查獨立參考的全部路由",
+      "updated_revision": 1826
     }
   ],
   "findings": [],
@@ -21018,6 +21048,146 @@
       "operation": "activity.update",
       "revision": 1814,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T06:45:28+00:00",
+      "changed_ids": [
+        "EVD-228"
+      ],
+      "operation": "evidence.add",
+      "revision": 1815,
+      "summary": "新增 EVD-228 單槽頁池交接與讀取生命週期"
+    },
+    {
+      "at": "2026-12-22T06:45:29+00:00",
+      "changed_ids": [
+        "EVD-228",
+        "LINK-647",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1816,
+      "summary": "新增 produced_by：TASK-027 → EVD-228"
+    },
+    {
+      "at": "2026-12-22T06:45:29+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-228",
+        "LINK-648"
+      ],
+      "operation": "link.add",
+      "revision": 1817,
+      "summary": "新增 validates：AC-035 → EVD-228"
+    },
+    {
+      "at": "2026-12-22T06:45:30+00:00",
+      "changed_ids": [
+        "EVD-228"
+      ],
+      "operation": "evidence.status",
+      "revision": 1818,
+      "summary": "EVD-228：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:45:30+00:00",
+      "changed_ids": [
+        "EVD-229"
+      ],
+      "operation": "evidence.add",
+      "revision": 1819,
+      "summary": "新增 EVD-229 工具回填後文字斷線與工作程序回收"
+    },
+    {
+      "at": "2026-12-22T06:45:31+00:00",
+      "changed_ids": [
+        "EVD-229",
+        "LINK-649",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1820,
+      "summary": "新增 produced_by：TASK-028 → EVD-229"
+    },
+    {
+      "at": "2026-12-22T06:45:31+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-229",
+        "LINK-650"
+      ],
+      "operation": "link.add",
+      "revision": 1821,
+      "summary": "新增 validates：AC-036 → EVD-229"
+    },
+    {
+      "at": "2026-12-22T06:45:32+00:00",
+      "changed_ids": [
+        "EVD-229"
+      ],
+      "operation": "evidence.status",
+      "revision": 1822,
+      "summary": "EVD-229：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:45:33+00:00",
+      "changed_ids": [
+        "EVD-230"
+      ],
+      "operation": "evidence.add",
+      "revision": 1823,
+      "summary": "新增 EVD-230 換圖重播前檢查獨立參考的全部路由"
+    },
+    {
+      "at": "2026-12-22T06:45:33+00:00",
+      "changed_ids": [
+        "EVD-230",
+        "LINK-651",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1824,
+      "summary": "新增 produced_by：TASK-017 → EVD-230"
+    },
+    {
+      "at": "2026-12-22T06:45:34+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-230",
+        "LINK-652"
+      ],
+      "operation": "link.add",
+      "revision": 1825,
+      "summary": "新增 validates：AC-025 → EVD-230"
+    },
+    {
+      "at": "2026-12-22T06:45:34+00:00",
+      "changed_ids": [
+        "EVD-230"
+      ],
+      "operation": "evidence.status",
+      "revision": 1826,
+      "summary": "EVD-230：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:45:35+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1827,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T06:45:35+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1828,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -26834,6 +27004,60 @@
       "to": "EVD-227",
       "type": "validates",
       "updated_revision": 1811
+    },
+    {
+      "created_revision": 1816,
+      "from": "TASK-027",
+      "id": "LINK-647",
+      "label": "",
+      "to": "EVD-228",
+      "type": "produced_by",
+      "updated_revision": 1816
+    },
+    {
+      "created_revision": 1817,
+      "from": "AC-035",
+      "id": "LINK-648",
+      "label": "",
+      "to": "EVD-228",
+      "type": "validates",
+      "updated_revision": 1817
+    },
+    {
+      "created_revision": 1820,
+      "from": "TASK-028",
+      "id": "LINK-649",
+      "label": "",
+      "to": "EVD-229",
+      "type": "produced_by",
+      "updated_revision": 1820
+    },
+    {
+      "created_revision": 1821,
+      "from": "AC-036",
+      "id": "LINK-650",
+      "label": "",
+      "to": "EVD-229",
+      "type": "validates",
+      "updated_revision": 1821
+    },
+    {
+      "created_revision": 1824,
+      "from": "TASK-017",
+      "id": "LINK-651",
+      "label": "",
+      "to": "EVD-230",
+      "type": "produced_by",
+      "updated_revision": 1824
+    },
+    {
+      "created_revision": 1825,
+      "from": "AC-025",
+      "id": "LINK-652",
+      "label": "",
+      "to": "EVD-230",
+      "type": "validates",
+      "updated_revision": 1825
     }
   ],
   "phase": "implementation_validation",
@@ -27138,7 +27362,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1814,
+  "revision": 1828,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -27162,9 +27386,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "逐列鍵尺度、同分跨頁重試與錯槽回執已離線核對。待第 12 層裝置實際投影、選列及逐級長文。",
-        "updated_at": "2026-12-22T06:27:05+00:00",
-        "updated_revision": 1813
+        "summary": "已修正重入及空持有人，補跨頁重試與權重轉型診斷。待同版實際投影、選列、長文和容量。",
+        "updated_at": "2026-12-22T06:45:35+00:00",
+        "updated_revision": 1827
       },
       {
         "actor": "T-47",
@@ -27174,9 +27398,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "T48-3399 d66c745 真實隔離 HTTP 兩輪 JSON/SSE 通過。續驗 #3407 中斷重試、有效內容時間及圖文。",
-        "updated_at": "2026-12-22T06:27:05+00:00",
-        "updated_revision": 1814
+        "summary": "離線驗取消後重試、錯誤排空與工具回填。#3407、#3410 交接，續核 T-48 接手、圖文及負載。",
+        "updated_at": "2026-12-22T06:45:35+00:00",
+        "updated_revision": 1828
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -27825,6 +28049,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T06:27:05+00:00",
+  "updated_at": "2026-12-22T06:45:35+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
