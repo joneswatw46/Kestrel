@@ -1590,7 +1590,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                  fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
     const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (index_keys) {
-        if (check_index) s.short_kv->readback.emplace();
+        if (check_index) s.short_kv->readback.emplace(rank_index);
         if (selected_index) s.short_kv->selected.emplace(1);
         if (projection_path) s.short_kv->projections.emplace();
         for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern)) {

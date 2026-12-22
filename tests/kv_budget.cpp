@@ -3,9 +3,11 @@
 #include "kv_scratch.hpp"
 #include "kv_page_codec.hpp"
 #include "dsa_select.hpp"
+#include "rank_replay_fixture.hpp"
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 
 using namespace kestrel;
@@ -40,6 +42,62 @@ int main() {
     const std::uint64_t reserve = 256ULL * 1024ULL * 1024ULL;
     const std::uint64_t scratch = 8192ULL;
     DeviceBudget base{weights, adapter, nonkv, reserve};
+
+    {
+        // A missing query and a repeated query at the same position leave
+        // the total score count unchanged. Verify each layer before reuse.
+        bench::IndexReadback audit(true);
+        bench::IndexQuery query{};
+        KvRow row{};
+        std::vector<std::uint8_t> page(kPageBytes);
+        for (std::size_t layer = 0; layer < kLayers; ++layer)
+            for (std::size_t t = 0; t < kPageTokens; ++t)
+                store_row(page, 0, layer, t, kPageTokens, row);
+        auto copy = [&](std::size_t, auto out) { std::copy(page.begin(), page.end(), out.begin()); };
+        auto reject = [&](auto fn, std::size_t layer) {
+            const auto scores = audit.verified_scores, rows = audit.verified_rows;
+            try { fn(); check(false, "accepted missing or duplicate rank"); }
+            catch (const std::runtime_error& e) {
+                check(std::string_view(e.what()).starts_with(
+                    "resident rank coverage slot=" + std::to_string(layer) + " "),
+                    "wrong rank coverage slot");
+            }
+            check(scores == audit.verified_scores && rows == audit.verified_rows,
+                  "rank coverage failure advanced counters");
+        };
+        std::size_t rows = 0, scores = 0;
+        for (std::size_t missing = 0; missing < kLayers; ++missing) {
+            for (const std::size_t length : {17u, 1u}) {
+                const auto events = rank_schedule(length, length - 1, missing);
+                for (std::size_t t = 0; t < length; ++t) {
+                    for (std::size_t l = 0; l < kLayers; ++l) audit.append(l, t, row.dsa);
+                    std::vector<float> zeros(t + 1);
+                    std::vector<std::uint32_t> ids(t + 1);
+                    std::iota(ids.begin(), ids.end(), 0u);
+                    auto rank = [&](std::size_t l) { audit.check_rank(l, query, zeros, ids); };
+                    std::array<bool, kLayers> seen{};
+                    for (std::size_t i = 0; i < kLayers; ++i) {
+                        auto [l, token] = events.at(t * kLayers + i);
+                        check(token == t, "unexpected rank fixture position");
+                        if (seen.at(l))
+                            reject([&] { rank(l); }, (missing + 1) % kLayers);
+                        else rank(l);
+                        seen[l] = true;
+                    }
+                    if (t + 1 == length) {
+                        reject([&] { audit.append(missing, length, row.dsa); }, missing);
+                        reject([&] { audit.finish(copy); }, missing);
+                        rank(missing);
+                    }
+                    scores += (t + 1) * kLayers;
+                }
+                audit.finish(copy);
+                rows += length;
+                check(audit.verified_rows == rows && audit.verified_scores == scores,
+                      "rank coverage lost after reset");
+            }
+        }
+    }
 
     {
         bench::IndexReadback audit;
