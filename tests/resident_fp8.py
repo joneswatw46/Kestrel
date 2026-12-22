@@ -552,7 +552,26 @@ def test_trace_nonfinite_boundary():
                 buf[pos:pos + 4] = b"\x00\x00\x00\x00"
 
 
+def test_rank_reset_limit():
+    prefix = b"\x00opaque-prefix\n"
+    for lengths in ((2048,2048),(2048,1),(1,2048),(2047,2)):
+        n = sum(lengths)
+        scores = 8 * sum(sum(range(length + 1)) for length in lengths)
+        payload = prefix + f"resident_index_ranked rows {n} scores {scores}\n".encode()
+        assert strip_index_ranks(payload, lengths) == prefix
+
+        continuous_scores = 8 * sum(range(n + 1))
+        bad_payload = prefix + f"resident_index_ranked rows {n} scores {continuous_scores}\n".encode()
+        try:
+            strip_index_ranks(bad_payload, lengths)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("continuous scores were accepted")
+
+
 def self_test():
+    test_rank_reset_limit()
     test_trace_nonfinite_boundary()
     test_trace_capacity()
     test_selected_trace_boundary()
