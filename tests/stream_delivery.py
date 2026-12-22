@@ -339,6 +339,11 @@ def matched_performance(records):
             raise AssertionError(('accepted an incomplete or mixed experiment', reader.__name__))
 
     reject(panel(rows[:-1]) + saved)
+    # json.loads accepts CR as trailing whitespace. Preserve the native
+    # LF contract for each of the eighteen samples and the final summary.
+    lines = (panel(rows) + saved).splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        reject(''.join([*lines[:i], line[:-1] + '\r\n', *lines[i+1:]]))
     reject(panel(rows) + saved.replace('"elapsed_ns": 284', '"elapsed_ns": 283', 1))
     # Sliding the last run leaves every median and paired delta intact.
     last = rows[-1]
