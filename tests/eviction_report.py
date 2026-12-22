@@ -52,9 +52,11 @@ def check_audit_tail(raw, rows):
     actual = raw.split(b"\n", 4)
     for index, line in enumerate(expected.splitlines()):
         marker = line.partition(b" ")[0].decode("ascii")
-        if index >= len(actual):
+        if index == len(actual) - 1 and not actual[index]:
             raise ValueError(f"missing {marker}")
         if line == actual[index]:
+            if index == len(actual) - 1:
+                raise ValueError(f"missing LF after {marker}")
             continue
         fields = actual[index].split(b" ", 10)
         wanted = line.split(b" ")
@@ -68,7 +70,7 @@ def check_audit_tail(raw, rows):
                 raise ValueError(f"{marker} {label} expected={value.decode('ascii')} got={got}")
             break
         raise ValueError(f"malformed {marker}")
-    raise ValueError("extra bytes or missing LF after resident_index_keys")
+    raise ValueError("extra bytes after resident_index_keys")
 
 
 def validate_prompt(raw, rows):
