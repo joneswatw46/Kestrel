@@ -364,8 +364,11 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
     const auto partial = boundary + kPageTokens / 2;
     std::vector<std::uint32_t> mapping(table.begin(), table.end());
     int full_reads = 0;
+    std::uint32_t promote = 0;
     for (auto visible : {view.size() / 2, partial, view.size(), boundary + kPageTokens,
-                         partial, boundary + 1, boundary, partial, view.size()}) {
+                         partial, boundary + 1, boundary, partial, view.size(), view.size()}) {
+        const int pass = visible == view.size() ? ++full_reads : 0;
+        if (pass == 3) scores[promote] = 18.f;  // outrank even a partial tail
         std::vector<std::uint32_t> order(visible);
         std::iota(order.begin(), order.end(), 0u);
         std::stable_sort(order.begin(), order.end(),
@@ -375,7 +378,7 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
         // Relocate the last winner and an excluded tie after rewinding
         // and before revisiting the identical full ranking. A cached
         // physical placement now sees different data at the old address.
-        if (visible == view.size() && ++full_reads == 2) {
+        if (pass == 2) {
             const auto winner = order[kDsaTopK - 1];
             const auto other = std::find_if(order.begin() + kDsaTopK, order.end(),
                 [&](auto t) { return scores[t] == scores[winner] &&
@@ -407,10 +410,7 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             // following full sparse read, even for other lanes on b.
             const auto old = pages.at(b).begin() + kPartOffsets[5] + lane * sizeof(float);
             std::fill_n(old, sizeof(float), 0);
-            try {
-                (void)load_row(pages.at(b), *other / kPageTokens, 5, *other, visible);
-                throw std::runtime_error("stale cutoff scale still readable");
-            } catch (const std::invalid_argument&) {}
+            promote = *other;
         }
         order.resize(kDsaTopK);
         const auto ranked = view.select(scores, visible - 1);
@@ -418,6 +418,18 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
         const auto rows = dsa_rows(5, visible, ranked,
                                    std::span(mapping).first(pageCount(visible)), table.size());
         if (rows.size() != order.size()) throw std::runtime_error("sparse rank count changed");
+        if (pass == 3) {
+            // Only promotion makes the damaged lane visible. Repair it
+            // in place, then verify the whole new selection below.
+            if (ranked.front() != promote) throw std::runtime_error("missing promoted tie");
+            const auto logical = promote / kPageTokens;
+            auto& page = pages.at(rows.front().page);
+            try {
+                (void)load_row(page, logical, 5, promote, visible);
+                throw std::runtime_error("stale cutoff scale still readable");
+            } catch (const std::invalid_argument&) {}
+            store_row(page, logical, 5, promote, visible, marker(promote));
+        }
         for (std::size_t rank = 0; rank < order.size(); ++rank) {
             const auto token = order[rank];
             const auto logical = view.row(5, token);
