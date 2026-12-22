@@ -646,6 +646,25 @@ def self_test():
             close[order_key]['by_block'] != [a / b, 1., 1., 1., 1.] or
             observed['dense'] != equal['dense']):
         raise AssertionError(observed)
+    # Around 0.1 ms, the printed first launches sum to 0.200000017,
+    # while the seconds sum to 0.200000018. The two FP32 sums are
+    # identical. Reusing decimals would give AB and BA opposite winners.
+    rounding = tied.copy()
+    for start, payload in ((2, 667648000), (22, 532480000)):
+        for offset, elapsed in enumerate((a, b, a, b, b + (b-a), b, b + (b-a), b)):
+            i = start + offset
+            rounding[i] = rounding[i].split('event_ms=')[0] + (
+                f'event_ms={elapsed:.9g} mean_us_per_row={elapsed * 1000 / 1024:.9g} '
+                f'payload_B_per_s={payload / elapsed:.9g}')
+    for path, stats in report('\n'.join(rounding + [PASS])).items():
+        payload = 667648000 if path == 'full' else 532480000
+        rate = 5 * payload / (2 * b + 3 * .125)
+        if stats[wins] != {'shared_tree': 2, 'warp': 2, 'tie': 6}:
+            raise AssertionError(stats[wins])
+        for name in REDUCTIONS:
+            if (stats[name][rate_by_order] != {'shared_tree': rate, 'warp': rate} or
+                    stats[name]['aggregate_payload_B_per_s'] != rate):
+                raise AssertionError((path, name, stats[name][rate_by_order], rate))
     for name, elapsed, remaining in [('shared_tree', a, 54), ('warp', b, 14)]:
         sample_data = precise[name]
         if (sample_data['event_ms_by_pair'][0] != elapsed or
