@@ -1,5 +1,6 @@
 #pragma once
 
+#include "chat_delivery.hpp"
 #include "chat_request.hpp"
 
 #include <filesystem>
@@ -22,8 +23,17 @@ inline std::string_view single_user_content(const kestrel::ChatRequest& request)
     return *message.content;
 }
 
-// Create once per pinned checkpoint. ChatEndpoint copies the callback per
-// request, but all copies share the validated, immutable Tekken vocabulary.
+struct ChatCodec {
+    std::function<std::vector<int>(const kestrel::ChatRequest&)> encode;
+    // The lookup owns the backing vocabulary. Its input is an ordinary BPE rank.
+    std::function<std::string_view(unsigned)> piece;
+
+    // Bind a fresh decoder to each request before ResidentChatStep::generate.
+    std::function<bool(unsigned)> decoder(kestrel::ChatDelivery& slot) const;
+};
+
+// Create once per pinned checkpoint. Callback copies share the immutable vocabulary.
+ChatCodec make_chat_codec(const std::filesystem::path& root);
 std::function<std::vector<int>(const kestrel::ChatRequest&)>
 make_chat_encoder(const std::filesystem::path& root);
 

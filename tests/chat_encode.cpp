@@ -2,6 +2,7 @@
 #include "chat_endpoint.hpp"
 
 #include <iostream>
+#include <sstream>
 
 namespace {
 using namespace kestrel;
@@ -35,9 +36,69 @@ void subset() {
     reject<std::filesystem::filesystem_error>([] { bench::make_chat_encoder(__FILE__); });
 }
 
+void decode(const bench::ChatCodec& codec) {
+    // One hidden token, three byte tokens forming 你, a NUL, then EOS.
+    for (bool stream : {false, true}) {
+        std::istringstream replies("34\n1073\n35\n1228\n1189\n1160\n1000\n2\ncancelled\n"
+                                   "1097\n1419\ncancelled\n");
+        std::ostringstream actions;
+        ResidentChatStep worker(replies, actions, 9);
+        std::string out;
+        auto start = [&] {
+            out.clear();
+            worker.slot.start([&](std::string_view bytes) {
+                out += bytes;
+                return bytes.size();
+            }, "id", "Nano", 1, stream);
+        };
+        start();
+        check(!worker.generate(9, codec.decoder(worker.slot)));
+        worker.slot.finish();
+        ChatResponse ref("id", "Nano", 1, stream);
+        auto expected = ref.start();
+        expected += ref.text("你");
+        expected += ref.text(std::string_view("\0", 1));
+        expected += ref.finish();
+        check(out == expected && worker.slot.ready());
+        check(actions.str() == "next\nnext\nnext\nnext\nnext\nnext\nnext\ncancel\n");
+
+        start();
+        check(worker.generate(2, codec.decoder(worker.slot)));
+        worker.slot.finish(true);
+        ChatResponse next("id", "Nano", 1, stream);
+        expected = next.start();
+        expected += next.text("a");
+        expected += next.text("ab");
+        expected += next.finish(true);
+        check(out == expected && worker.slot.ready());
+    }
+    ChatDelivery slot([](bool) { return true; });
+    auto start = [&] {
+        slot.start([](std::string_view data) { return data.size(); }, "id", "Nano", 1, true);
+        return codec.decoder(slot);
+    };
+    for (auto ids : std::vector<std::vector<unsigned>>{
+             {1}, {35}, {34, 34}, {34, 2}, {34, 35, 2}, {34, 35, 10},
+             {1097, 34}, {1097, 35}, {999}, {262144}}) {
+        auto emit = start();
+        reject<std::invalid_argument>([&] { for (auto id : ids) emit(id); });
+        slot.cancel();
+    }
+    auto emit = start();
+    check(!emit(1228) && emit(2));
+    reject<std::invalid_argument>([&] { slot.finish(); });
+    check(slot.ready());
+    emit = start();
+    check(!emit(1097) && emit(2));
+    reject<std::logic_error>([&] { emit(1097); });
+    slot.finish();
+}
+
 void replay(const std::filesystem::path& root) {
     // Pinned mistral-common 1.13.1 IDs from tests/text_chat.py and docs/text-chat.md.
-    auto encoder = bench::make_chat_encoder(root);
+    auto codec = bench::make_chat_codec(root);
+    decode(codec);
+    auto encoder = codec.encode;
     ChatDelivery slot([](bool cancel) { return !cancel; });
     auto run = [&](std::string text, std::vector<int> content, bool stream) {
         std::vector<int> expected{1, 36, 3745, 69242, 1322, 7435, 1719, 1449,
@@ -79,6 +140,18 @@ int main(int argc, char** argv) {
     if (argc > 2) throw std::invalid_argument("expected an optional checkpoint directory");
     subset();
     std::cout << "PASS single-user subset and missing vocabulary\n";
+    decode({{}, [](unsigned rank) -> std::string_view {
+        switch (rank) {
+        case 0: return {"\0", 1};
+        case 97: return "a";
+        case 419: return "ab";
+        case 228: return "\xe4";
+        case 189: return "\xbd";
+        case 160: return "\xa0";
+        default: throw std::runtime_error("unexpected test rank");
+        }
+    }});
+    std::cout << "PASS resident text controls, UTF-8 and EOS\n";
     if (argc == 2) {
         replay(argv[1]);
         std::cout << "PASS pinned Tekken template, IDs and context limits\n";
