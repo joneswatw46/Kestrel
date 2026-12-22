@@ -324,6 +324,22 @@ def score_test():
             assert error.args[0] == ('draft top1', 1, got, expected)
         else:
             raise AssertionError('accepted changed first prediction on reset')
+    # Exchanging the outer vocabulary blocks can leave the winning
+    # token intact. Check both traversal orders, then repair one block.
+    target = np.zeros((1, 262144), dtype='<f4')
+    target[0, [4095, 4096, -1]] = [-1., 2., -2.]
+    swapped = target.copy()
+    swapped[:, :4096], swapped[:, -4096:] = target[:, -4096:], target[:, :4096]
+    np.testing.assert_array_equal(check_draft_top1(swapped, target), [4096])
+    for token, observed, expected in ((4095, -2., -1.), (262143, -1., -2.)):
+        for order in ((0, 258048), (258048, 0)):
+            first = None
+            for start in order:
+                span = slice(start, start + 4096)
+                first = first_score_error(first, swapped[:, span], target[:, span], start)
+            assert first == (0, token, 'float32', observed, 'float32', expected), first
+        swapped[0, token] = expected
+    np.testing.assert_array_equal(swapped, target)
     print('PASS synthetic draft score ordering and nonfinite rejection')
 
 
@@ -438,6 +454,26 @@ def switch_test():
             raise AssertionError(('missed draft replay fault', phase, row, field, col))
 
     faults = 0
+    # The final two common routes can be interleaved while both reset
+    # outputs still agree. Repair in capture order, including the sign
+    # of a zero that changes only on reset and leaves top-1 unchanged.
+    mixed = rows.copy()
+    for start in (0, len(first), 2 * len(first), 2 * len(first) + len(second)):
+        ids = mixed['block']['ids'][start:start+14]
+        ids[[12, 13]] = ids[[13, 12]]
+    for phase, start in (('initial', 0), ('reset', len(first)),
+                         ('new', 2 * len(first)), ('new-reset', 2 * len(first) + len(second))):
+        if phase in ('reset', 'new-reset'):
+            mixed['output'][start + 12, 1] = -0.
+        for pos in (12, 13):
+            expect_replay_error(mixed, phase, pos, 'ids', 0)
+            mixed['block']['ids'][start + pos] = rows['block']['ids'][start + pos]
+            faults += 1
+            if pos == 12 and phase in ('reset', 'new-reset'):
+                expect_replay_error(mixed, phase, pos, 'output', 1)
+                mixed['output'][start + pos] = rows['output'][start + pos]
+                faults += 1
+    check_draft_switch(mixed, first, second)
     # Cross-wire the two images' rankings at the switch. The scores,
     # weights and selected experts agree, but their tied order differs.
     # Restoring just A must expose B's error, including on reset.
