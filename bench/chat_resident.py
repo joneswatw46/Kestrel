@@ -120,7 +120,7 @@ def serve_http(codec, prefix, checkpoint, fd):
             raise RuntimeError('resident HTTP delivery failed')
 
 
-def choice_finished(payload, *, allow_usage=False):
+def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     """Return None for a frame without a choice, or the single choice's end state."""
     def invalid_number(value):
         raise ValueError(value)
@@ -147,14 +147,30 @@ def choice_finished(payload, *, allow_usage=False):
         raise ValueError('invalid chat choice index')
     # Tool deltas may interleave. Each needs its own integer index, unlike
     # complete message.tool_calls whose order is given by the array.
-    delta = choices[0].get('delta')
-    if isinstance(delta, dict) and 'tool_calls' in delta:
-        calls = delta['tool_calls']
+    # The next request pairs results by ID. Keep a one-to-one mapping
+    # throughout this response, including frames that repeat an ID.
+    index_by_id, id_by_index = ({}, {}) if tool_bindings is None else tool_bindings
+    for field in ('delta', 'message'):
+        part = choices[0].get(field)
+        if not isinstance(part, dict) or 'tool_calls' not in part:
+            continue
+        calls = part['tool_calls']
         if not isinstance(calls, list):
-            raise ValueError('expected a list of tool deltas')
-        for call in calls:
-            if not isinstance(call, dict) or type(call.get('index')) is not int or call['index'] < 0:
+            raise ValueError('expected a list of tool calls')
+        for position, call in enumerate(calls):
+            if not isinstance(call, dict):
+                raise ValueError('invalid tool call')
+            owner = call.get('index') if field == 'delta' else position
+            if type(owner) is not int or owner < 0:
                 raise ValueError('invalid tool call index')
+            if field == 'delta' and 'id' not in call:
+                continue
+            call_id = call.get('id')
+            if not isinstance(call_id, str) or not call_id:
+                raise ValueError('invalid tool call ID')
+            if (index_by_id.setdefault(call_id, owner) != owner or
+                    id_by_index.setdefault(owner, call_id) != call_id):
+                raise ValueError('conflicting tool call ID')
     reason = choices[0].get('finish_reason')
     if reason is not None and (not isinstance(reason, str) or not reason):
         raise ValueError('invalid finish reason')
@@ -171,6 +187,7 @@ def valid_json_object(payload):
 def valid_stream(response, require_done):
     """Check complete SSE events without rewriting the original wire bytes."""
     fields = []
+    tool_bindings = ({}, {})
     seen = done = False
     finished = None
     for line in response.splitlines():
@@ -193,7 +210,7 @@ def valid_stream(response, require_done):
             done = True
             continue
         try:
-            state = choice_finished(payload, allow_usage=finished)
+            state = choice_finished(payload, allow_usage=finished, tool_bindings=tool_bindings)
         except (ValueError, RecursionError):
             return False
         if state is not None:
