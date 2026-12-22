@@ -265,7 +265,7 @@ def check_natural(exe, root, tmp, read, run, following=None):
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
-    from mtp_eos import capture_draft_rows, check_finite_scores
+    from mtp_eos import capture_draft_rows, check_finite_scores, check_short_switch
 
     base, a, b, hidden, read = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
@@ -281,7 +281,8 @@ def check_head(exe, binary, root, tmp, *, natural=False):
     left, right = run(a, 23), run(b, 23)
     full = np.concatenate([left, right])
     assert full['block'].tobytes() == base.tobytes()
-    assert run(a + b + a, 69).tobytes() == full.tobytes() + left.tobytes()
+    # Both independent references already passed the finite score check.
+    check_short_switch(capture(a + b + a, 69), left, right)
     weights = output_weights(root)
     expected = np.empty((46, 262144), dtype=np.float64)
     for start in range(0, 262144, 4096):
