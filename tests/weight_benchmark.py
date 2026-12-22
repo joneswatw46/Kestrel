@@ -73,6 +73,21 @@ class ReportTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 summarize(self.write(rows))
 
+    def test_counter_width_and_exact_clock_order(self):
+        for name in ("capacity", "storage_read", "rss_kib", "ready_ms"):
+            rows = [r[:] for r in ROWS]
+            cell = HEADER.index(name)
+            limit = rows[0][HEADER.index("spawn_ms")] if name == "ready_ms" else str(2**64 - 1)
+            rows[0][cell] = limit
+            self.assertIsInstance(summarize(self.write(rows)), dict)
+            rows[0][cell] = limit + "000000000000000001" if name == "ready_ms" else str(2**64)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                summarize(self.write(rows))
+            result = self.cli(self.path)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn(name, result.stderr)
+
     def test_cache_traffic(self):
         mode_idx = HEADER.index("mode")
         stage_idx = HEADER.index("stage")

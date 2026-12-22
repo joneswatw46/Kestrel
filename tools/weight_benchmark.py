@@ -1,4 +1,5 @@
 import csv
+from decimal import Decimal
 import json
 import math
 import re
@@ -163,10 +164,12 @@ def summarize(path):
                     values[name] = int(text)
                 except ValueError:
                     raise ValueError(f"invalid {name}") from None
+                if values[name] >= 1 << 64:
+                    raise ValueError(f"invalid {name}")
 
         if values["spawn_ms"] <= 0 or values["ready_ms"] <= 0:
             raise ValueError("spawn_ms and ready_ms must be positive")
-        if values["spawn_ms"] < values["ready_ms"]:
+        if Decimal(row["spawn_ms"]) < Decimal(row["ready_ms"]):
             raise ValueError("spawn_ms must be >= ready_ms")
 
         _check_memory(values)
