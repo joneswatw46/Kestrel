@@ -770,16 +770,19 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(commands.str() == launch(tokens));
             commands.str("");
         };
-        auto expected_calls = [&](bool bytes, bool confirmed, bool limited = false) {
+        auto expected_calls = [&](bool bytes, bool confirmed, std::size_t missing = 0) {
             ChatResponse ref("id", "Nano", 1, stream);
             auto result = ref.start();
             for (unsigned i = 0; i < (bytes ? 1u : 2u); ++i) {
                 const auto id = bytes ? "000000003" : (i ? "000000002" : "000000001");
                 result += ref.tool(id, "read");
-                for (auto piece : {"{\"", "path", "\":", " \"", bytes ? "你" : (i ? "b" : "a"), "\"}"})
+                for (auto piece : {"{\"", "path", "\":", " \"", bytes ? "你" : (i ? "b" : "a")})
                     result += ref.arguments(i, piece);
+                // The last two original IDs close the second object and
+                // emit EOS, respectively. Never invent the missing suffix.
+                if (i == 0 || missing < 2) result += ref.arguments(i, "\"}");
             }
-            if (confirmed) result += ref.finish(limited);
+            if (confirmed) result += ref.finish(missing != 0);
             return result;
         };
         Pair first, follow, divided, broken;
@@ -847,7 +850,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 // At 206 both argument objects are complete but EOS has
                 // not arrived. A clean reset must still report length.
                 const auto received = body(pair);
-                check(received == expected_calls(false, confirmed, limited));
+                check(received == expected_calls(false, confirmed, generated.size() - consumed));
                 if (confirmed)
                     check(received.find(limited ? R"("finish_reason":"length")" :
                                                   R"("finish_reason":"tool_calls")") != received.npos);
@@ -923,7 +926,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 check(sent.str() == commands + next_line + "\nnext\ncancel\n" &&
                       replies.peek() == std::char_traits<char>::eof());
             };
-            for (std::size_t limit : {206, 207, 208}) {
+            for (std::size_t limit : {205, 206, 207, 208}) {
                 replay_original(limit, false, stream);
                 replay_original(limit, true, stream);
                 replay_original(limit, true, !stream);
