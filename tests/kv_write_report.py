@@ -160,6 +160,8 @@ def report(stdout):
             # timed payload, excluding warmups and the page verification.
             total_ms = math.fsum(v[0] for v in values)
             total_bytes = len(values) * ROWS * size
+            latency, latency_mad = center_and_mad([v[1] for v in values])
+            throughput, throughput_mad = center_and_mad([v[2] for v in values])
             summary[path][name] = {
                 'peak_array_B': PLANES[path] * PEAK_COLUMNS[name] * 4,
                 'compiled_static_shared_B': compiled[name][path],
@@ -168,8 +170,10 @@ def report(stdout):
                 'total_event_ms': total_ms,
                 'total_payload_B': total_bytes,
                 'aggregate_payload_B_per_s': 1000 * total_bytes / total_ms,
-                'median_us_per_row': median(v[1] for v in values),
-                'median_payload_B_per_s': median(v[2] for v in values),
+                'median_us_per_row': latency,
+                'median_absolute_deviation_us_per_row': latency_mad,
+                'median_payload_B_per_s': throughput,
+                'median_absolute_deviation_payload_B_per_s': throughput_mad,
             }
         # Equal timed payload per reduction makes the ratio of total
         # elapsed times the aggregate warp / shared-tree throughput.
@@ -365,6 +369,8 @@ def self_test():
         for name in REDUCTIONS:
             values = stats[name]
             if (values['median_us_per_row'] != 6.3125 * 1000 / 1024 or
+                    values['median_absolute_deviation_us_per_row'] != 6.1875 * 1000 / 1024 or
+                    values['median_absolute_deviation_payload_B_per_s'] != (payload * 8 - payload / 12.5) / 2 or
                     values['median_payload_B_per_s'] != (payload * 8 + payload / 12.5) / 2 or
                     values['aggregate_payload_B_per_s'] != payload / 6.3125):
                 raise AssertionError(values)
