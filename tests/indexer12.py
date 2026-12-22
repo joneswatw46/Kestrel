@@ -160,6 +160,41 @@ def reader_difference(capture, reconstructed, *, width=3072, start=0):
                 peak=point(diff.argmax()) if diff.any() else None)
 
 
+def update_capture(report, actual, expected, start):
+    diff = reader_difference(actual, expected, width=actual.shape[1], start=start)
+    report['changed'] += diff['changed']
+    report['bit_changes'] += diff['bit_changes']
+    if report['first'] is None:
+        report['first'] = diff['first']
+    if diff['max_abs'] > report['max_abs']:
+        report['max_abs'], report['peak'] = diff['max_abs'], diff['peak']
+
+
+def check_device_queries(path, rows, project, *, device_keys=None):
+    """Compare the four FP8-projected heads and their four unquantized weights."""
+    for source in (getattr(rows, 'filename', None), device_keys):
+        if source is not None:
+            require(not path.samefile(source), 'expected separate query capture')
+    count = len(rows)
+    require(0 < count <= 262144 and path.stat().st_size == count * 516 * 4,
+            'invalid device query length')
+    data = np.memmap(path, mode='r', dtype='<f4', shape=(count, 516))
+    report = dict(rows=count, first=None, peak=None, max_abs=0., changed=0, bit_changes=0)
+    # queries() forms 512 x 96 FP64 partial sums per row.
+    for start in range(0, count, 64):
+        actual = data[start:start + 64]
+        require(np.isfinite(actual).all(), 'nonfinite device query')
+        block = rows[start:start + 64].astype(np.float64)
+        q, weights = project(block)
+        expected = np.empty(actual.shape, dtype='<f4')
+        expected[:, :512] = q.reshape(len(block), 512)
+        expected[:, 512:] = weights
+        update_capture(report, actual, expected, start)
+    report['sha256'] = hashlib.sha256(data).hexdigest()
+    print('device_queries', json.dumps(report, allow_nan=False), flush=True)
+    require(not report['bit_changes'], 'device query bit mismatch')
+
+
 class DeviceKeys:
     """Compare pre-quantization K while the reference projection is resident."""
     def __init__(self, path, count):
@@ -171,14 +206,8 @@ class DeviceKeys:
     def compare(self, tile, keys, scales):
         actual = self.rows[tile]
         require(np.isfinite(actual).all(), 'nonfinite device key')
-        diff = reader_difference(actual, keys.astype('<f4'), width=128, start=tile.start)
         report = self.report
-        report['changed'] += diff['changed']
-        report['bit_changes'] += diff['bit_changes']
-        if report['first'] is None:
-            report['first'] = diff['first']
-        if diff['max_abs'] > report['max_abs']:
-            report['max_abs'], report['peak'] = diff['max_abs'], diff['peak']
+        update_capture(report, actual, keys.astype('<f4'), tile.start)
         # These are scales derived from captured K, not an on-device
         # scale receipt. Device scale files retain their separate gate.
         for label, fmt, expected in zip(('pow2', 'page'), (dynamic, page_keys), scales):
@@ -386,7 +415,8 @@ def normalized_keys(block, wk, gain, bias):
 
 
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
-              device_order=None, device_scores=None, device_key_scales=None, device_keys=None):
+              device_order=None, device_scores=None, device_key_scales=None, device_keys=None,
+              device_queries=None):
     # Check the pinned headers before mapping any tensors. The caller must
     # separately verify full shard payloads, as for the other CPU oracles.
     for i, (base, size, digest) in enumerate(SHARDS, 1):
@@ -426,12 +456,21 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
             require(np.any(value), 'empty ' + key)
         return value
 
-    query_rows = x[-1:].astype(np.float64) if history else x
-    q = queries(layer_norm(query_rows, tensor('q_input_norm.weight', (3072,)),
-                           tensor('q_input_norm.bias', (3072,))),
-                tensor('wq_b.weight', (512, 3072)),
-                tensor('wq_b.qscale_weight', (512, 96), '<f4'))
-    weights = query_rows @ tensor('weights_proj.weight', (4, 3072)).T
+    q_gain = tensor('q_input_norm.weight', (3072,))
+    q_bias = tensor('q_input_norm.bias', (3072,))
+    wq = tensor('wq_b.weight', (512, 3072))
+    q_scales = tensor('wq_b.qscale_weight', (512, 96), '<f4')
+    projection = tensor('weights_proj.weight', (4, 3072))
+
+    def project_queries(block):
+        q = queries(layer_norm(block, q_gain, q_bias), wq, q_scales)
+        return q, block @ projection.T
+
+    if device_queries is not None:
+        check_device_queries(device_queries, x, project_queries, device_keys=device_keys)
+    # Keep the original FP64 last-row weights for ranking even when the
+    # diagnostic copy was supplied at the FP32 capture boundary.
+    q, weights = project_queries(x[-1:].astype(np.float64) if history else x)
     wk = tensor('wk.weight', (128, 3072))
     gain, bias = tensor('k_norm.weight', (128,)), tensor('k_norm.bias', (128,))
 
@@ -624,6 +663,60 @@ def test_capture_files(root):
     with np.testing.assert_raises_regex(ValueError, 'unpaired indexer capture'):
         reader_difference(history_rows(history), actual)
     print('PASS synthetic capture_files rows=2 invalid=7 hardlinks=2')
+
+
+def test_device_queries(root):
+    history, path = root/'query_input', root/'device_q'
+    x = np.zeros((65, 3072), dtype='<f4')
+    x[:, 0] = np.arange(len(x))
+    x.tofile(history)
+    rows = history_rows(history)
+    offsets = np.array([1. + 2**-26, -1., 2., -2.])
+
+    def project(block):
+        require(block.dtype == np.float64, 'query projection precision')
+        q = block[:, :512].astype('<f4').reshape(-1, 4, 128)
+        return q, block[:, :1] + offsets
+
+    expected = np.zeros((65, 516), dtype='<f4')
+    expected[:, 0] = x[:, 0]
+    expected[:, 512:] = x[:, :1] + [1, -1, 2, -2]
+    raw = expected.tobytes()
+    for invalid in (raw[:-1], raw + b'x'):
+        path.write_bytes(invalid)
+        with np.testing.assert_raises_regex(ValueError, 'invalid device query length'):
+            check_device_queries(path, rows, project)
+    alias = root/'query_alias'
+    os.link(history, alias)
+    with np.testing.assert_raises_regex(ValueError, 'expected separate query capture'):
+        check_device_queries(alias, rows, project)
+    with np.testing.assert_raises_regex(ValueError, 'expected separate query capture'):
+        check_device_queries(alias, x, project, device_keys=history)
+    actual = expected.copy()
+    for col, bad in ((511, np.inf), (512, -np.inf), (515, np.nan)):
+        actual[64, col] = bad
+        actual.tofile(path)
+        with np.testing.assert_raises_regex(ValueError, 'nonfinite device query'):
+            check_device_queries(path, rows, project)
+        actual[64, col] = expected[64, col]
+    actual[63, 511] = -0.
+    actual[64, 515] += 8
+    actual.tofile(path)
+    with redirect_stdout(io.StringIO()) as log:
+        with np.testing.assert_raises_regex(ValueError, 'device query bit mismatch'):
+            check_device_queries(path, rows, project)
+    report = json.loads(log.getvalue().removeprefix('device_queries '))
+    require(report['first'] == dict(row=63, col=511, captured='0x80000000', reconstructed='0x0')
+            and report['peak']['row'] == 64 and report['peak']['col'] == 515
+            and report['bit_changes'] == 2 and report['changed'] == 1 and report['max_abs'] == 8,
+            'incorrect device query differences')
+    path.write_bytes(raw)
+    with redirect_stdout(io.StringIO()) as log:
+        check_device_queries(path, rows, project)
+    report = json.loads(log.getvalue().removeprefix('device_queries '))
+    require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
+            'matching device projections rejected')
+    print('PASS synthetic device_queries rows=65 invalid=8 retry=1')
 
 
 def test_device_keys(root):
@@ -1235,11 +1328,16 @@ if __name__ == '__main__':
     parser.add_argument('--device-keys', type=Path,
                         help='with --history: normalized layer 12 keys before quantization, '
                              'little-endian FP32 rows of width 128')
+    parser.add_argument('--device-queries', type=Path,
+                        help='with --history: little-endian FP32 rows of 512 projected query '
+                             'values followed by four head weights')
     args = parser.parse_args()
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
     if args.device_keys and not args.history:
         parser.error('--device-keys requires --history')
+    if args.device_queries and not args.history:
+        parser.error('--device-queries requires --history')
     if args.logits_trace and not args.checkpoint:
         parser.error('--logits-trace requires --checkpoint')
     if args.logits_baseline and not (args.history and args.logits_trace):
@@ -1254,6 +1352,7 @@ if __name__ == '__main__':
     if args.self_test:
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
+            test_device_queries(Path(tmp))
             test_device_keys(Path(tmp))
             test_device_files(Path(tmp))
             test_mixed_device_files(Path(tmp))
@@ -1271,7 +1370,7 @@ if __name__ == '__main__':
             reference(root, x, history=True, logits_trace=args.logits_trace,
                       logits_baseline=args.logits_baseline, device_order=args.device_order,
                       device_scores=args.device_scores, device_key_scales=args.device_key_scales,
-                      device_keys=args.device_keys)
+                      device_keys=args.device_keys, device_queries=args.device_queries)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
