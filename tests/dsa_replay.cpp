@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -328,6 +329,25 @@ void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
     }
 }
 
+// Check the wire image independently of locate(), store_row() and
+// load_row(). Matching bugs in the page writer and reader could otherwise
+// cancel out. marker() sets a single +448 code in each index key.
+void verify_index_marker(std::span<const std::uint8_t> page, std::size_t token) {
+    constexpr std::size_t slots = 8 * 16;
+    constexpr auto keys = slots * (256 + 256);
+    constexpr auto scales = keys + slots * (128 + 2 * sizeof(float));
+    if (page.size() != scales + slots * sizeof(float))
+        throw std::runtime_error("unexpected sparse page size");
+    const auto slot = 5 * 16 + token % 16;
+    std::array<std::uint8_t, 128> expected{};
+    expected[token % 128] = 0x7e;
+    float scale;
+    std::memcpy(&scale, page.data() + scales + slot * sizeof(float), sizeof(float));
+    if (scale != float(token + 1) / 4 ||
+        !std::equal(expected.begin(), expected.end(), page.begin() + keys + slot * 128))
+        throw std::runtime_error("sparse index key bytes or scale changed");
+}
+
 // Scatter more than 2,048 contenders across the entire context without
 // allocating a full 256K page pool. Equal scores span unrelated pages.
 void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uint32_t> table) {
@@ -436,7 +456,9 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             const auto& physical = rows[rank];
             if (physical.page != mapping[logical.page] || physical.offsets != logical.offsets)
                 throw std::runtime_error("sparse rank mapped to the wrong row");
-            const auto row = load_row(pages.at(physical.page), logical.page, 5, token, visible);
+            const auto& page = pages.at(physical.page);
+            verify_index_marker(page, token);
+            const auto row = load_row(page, logical.page, 5, token, visible);
             const auto expected = marker(token);
             if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
                 throw std::runtime_error("sparse FP8 row differs from full sort");
