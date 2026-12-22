@@ -451,6 +451,23 @@ def switch_test():
             mixed['output'][start + count + pos, 0] = -0.
             expect_replay_error(mixed, phase, count - 1, 'output', 1)
             faults += 1
+    # Exchange the whole first and last rows of B, including all route
+    # fields. A repeatable swap survives a comparison of B with its reset.
+    # Restore each displaced row in order and require the next location.
+    for runs in ((0,), (1,), (0, 1)):
+        mixed = rows.copy()
+        for run in runs:
+            start = 2 * len(first) + run * len(second)
+            end = start + len(second) - 1
+            mixed[[start, end]] = rows[[end, start]]
+        for run in runs:
+            phase = 'new-reset' if run else 'new'
+            start = 2 * len(first) + run * len(second)
+            for pos in (0, len(second) - 1):
+                expect_replay_error(mixed, phase, pos, 'logits', 22)
+                mixed[start + pos] = rows[start + pos]
+                faults += 1
+        check_draft_switch(mixed, first, second)
     # Exchange the first image-dependent row and the tail within or
     # across B runs. The same two token predictions still win.
     for first_run in (0, 1):
