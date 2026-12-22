@@ -185,6 +185,9 @@ if(BUILD_TESTING)
   add_test(NAME resident-eviction-report COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_resident_eviction.py)
   set_tests_properties(resident-eviction-report PROPERTIES LABELS tp1)
+  add_test(NAME retrieval-tier COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_retrieval_tier.py)
+  set_tests_properties(retrieval-tier PROPERTIES LABELS tp1)
   add_executable(kestrel-speculative-test tests/speculative.cpp)
   target_include_directories(kestrel-speculative-test PRIVATE bench)
   target_link_libraries(kestrel-speculative-test PRIVATE kestrel)
