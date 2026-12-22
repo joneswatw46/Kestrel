@@ -171,6 +171,10 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
     if head_scores is not None:
         require(head_scores.shape == values.shape and head_scores.dtype == np.float32
                 and head_scores.flags.writeable, 'head score layout')
+        # Publishing head scores must not overwrite any committed key scale.
+        # Disjoint strided views of one allocation are valid.
+        require(key_scales is None or not np.shares_memory(key_scales, head_scores),
+                'overlapping diagnostic outputs')
         staged_scores = np.empty_like(head_scores)
         # dsa_score.cuh receives four float weights before FP64 reduction.
         heads = weights.astype(np.float32)
@@ -690,6 +694,20 @@ def test_last_tile_failure():
         np.testing.assert_array_equal(scales[i], fmt(keys)[0])
         np.testing.assert_array_equal(heads[i], values[i].astype('<f4'))
     print('PASS synthetic last_tile_failure rows=2049 invalid=3 retry_formats=2')
+
+    # Even a single shared position per format would corrupt the scale
+    # capture on the second write. Reject before projecting any blocks.
+    def unexpected_projection(block):
+        raise AssertionError('projected into overlapping outputs')
+
+    shared = np.full((2, 2*len(keys)-1), -0., dtype='<f4')
+    scales = shared[:, :len(keys)]
+    saved = shared.view('<u4').copy()
+    for heads in (scales, scales[:, ::-1], shared[:, 1:len(keys)+1], shared[:, -len(keys):]):
+        with np.testing.assert_raises_regex(ValueError, 'overlapping diagnostic outputs'):
+            rank(keys, unexpected_projection)
+        np.testing.assert_array_equal(shared.view('<u4'), saved)
+    print('PASS synthetic overlapping_outputs rejected=4 preserved_formats=2')
 
     # Replay over an existing capture. The two disjoint views share one
     # allocation, with an untouched guard between every pair of writes.
