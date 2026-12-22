@@ -197,6 +197,9 @@ def check_pairs(records):
         start, elapsed = row['start_ns'], row['elapsed_ns']
         assert type(start) is int and type(elapsed) is int and start >= previous_end and elapsed > 0
         previous_end = start + elapsed
+        # Both readings come from the same signed monotonic nanosecond
+        # clock. Relative intervals alone would admit a shifted panel.
+        assert previous_end < 1 << 63, (index, start, elapsed)
         fields = timing_fields(policy)
         if policy == 'off':
             assert 'draft_ns' not in row and 'verify_ns' not in row
