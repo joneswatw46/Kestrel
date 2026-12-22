@@ -716,6 +716,26 @@ int main() {
         } catch (...) {
         }
         if (!rejected) fail("out-of-range physical page");
+
+        // A damaged page is invisible until one of its rows wins a slot.
+        // The same query and table must work again once that winner is evicted.
+        bad_table = table;
+        bad_table.back() = static_cast<uint32_t>(pages);
+        scores.back() = 0.f;
+        const auto cutoff = view.select(scores, len - 1);
+        if (cutoff.back() != kestrel::kDsaTopK - 2 ||
+            kestrel::dsa_rows(7, len, cutoff, bad_table, pages).size() != cutoff.size())
+            fail("unused physical page affected cutoff");
+        scores.back() = 1.f;
+        try {
+            (void)kestrel::dsa_rows(7, len, view.select(scores, len - 1), bad_table, pages);
+            fail("newly selected invalid physical page accepted");
+        } catch (const invalid_argument&) {}
+        scores.back() = 0.f;
+        const auto replay = view.select(scores, len - 1);
+        const auto restored = kestrel::dsa_rows(7, len, replay, bad_table, pages);
+        if (replay != cutoff || restored.back().page != table[cutoff.back() / kestrel::kPageTokens])
+            fail("evicted physical page changed cutoff");
     }
 
     cout << (ok ? "PASS\n" : "FAILED\n");
