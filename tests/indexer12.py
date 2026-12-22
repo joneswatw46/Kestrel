@@ -582,13 +582,28 @@ def test_device_files(root):
         scales_by_pos.tofile(scale_file)
         scores_by_pos.tofile(score_file)
 
-        def verify():
-            check_device_files((fmt, ranks), score_file, scale_file, values, order, scales, heads)
+        def verify(score=score_file, scale=scale_file):
+            check_device_files((fmt, ranks), score, scale, values, order, scales,
+                               heads if score else None)
 
-        with redirect_stdout(io.StringIO()) as log:
-            verify()
-        require([line.split()[0] for line in log.getvalue().splitlines()] ==
-                ['supplied_key_scales', 'supplied_scores', 'supplied_order'], 'file checks')
+        # Omitted captures must not produce positive diagnostics. Supplying
+        # either optional file must never bypass the mandatory rank check.
+        swapped_ranks = positions.copy()
+        swapped_ranks[-2:] = positions[-2:][::-1]
+        for score, scale in product((None, score_file), (None, scale_file)):
+            with redirect_stdout(io.StringIO()) as log:
+                verify(score, scale)
+            supplied = [label for path, label in ((scale, 'supplied_key_scales'),
+                                                  (score, 'supplied_scores'),
+                                                  (ranks, 'supplied_order')) if path]
+            require([line.split()[0] for line in log.getvalue().splitlines()] == supplied,
+                    'unexpected file checks')
+            swapped_ranks.tofile(ranks)
+            with redirect_stdout(io.StringIO()) as log:
+                with np.testing.assert_raises_regex(ValueError, 'order mismatch rank=2046 '):
+                    verify(score, scale)
+            require('supplied_order' not in log.getvalue(), 'accepted permuted ranking')
+            positions.tofile(ranks)
         # Cross the tile boundary and then swap only rows outside top-k.
         for pos in (511, 2048):
             for path, data, error in (
@@ -603,7 +618,7 @@ def test_device_files(root):
                         verify()
                 require('supplied_order' not in log.getvalue(), 'accepted permuted capture')
                 data.tofile(path)
-    print('PASS synthetic device_files formats=2 rows=2050 swapped_pairs=8')
+    print('PASS synthetic device_files formats=2 rows=2050 valid=8 bad_ranks=8 swapped_pairs=8')
 
 
 def test_mixed_device_files(root):
