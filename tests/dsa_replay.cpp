@@ -23,7 +23,7 @@ kestrel::KvRow marker(std::size_t token) {
 
 // The final two places start on the old page. Signed zeros from the
 // next page tie them, then two higher scores evict them one at a time.
-void replay_cutoff(std::size_t length) {
+void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
     using namespace kestrel;
     const auto mid = length / 2, end = mid + kPageTokens;
     constexpr auto fixed = kDsaTopK - 2;
@@ -58,9 +58,21 @@ void replay_cutoff(std::size_t length) {
             expected[fixed] = query < mid + 7 ? mid - 2 : mid + 7;
             expected.back() = query < mid + 7 ? mid - 1 : mid - 2;
             if (query == end - 1) expected.back() = end - 1;
-            if (reader.select(staged, query) != expected ||
-                baseline.select(reference, query) != expected)
+            const auto ranked = reader.select(staged, query);
+            if (ranked != expected || baseline.select(reference, query) != expected)
                 throw std::runtime_error("tied prefill evicted the wrong position");
+            // The page holding an eventual winner is only partially
+            // committed on retry. Map using just the published table prefix.
+            const auto rows = dsa_rows(7, committed, ranked,
+                                       table.first(reader.table().size()), table.size());
+            if (rows.size() != expected.size())
+                throw std::runtime_error("tied prefill lost a selected row");
+            for (std::size_t rank = 0; rank < expected.size(); ++rank) {
+                const auto logical = baseline.row(7, expected[rank]);
+                if (rows[rank].page != table[logical.page] ||
+                    rows[rank].offsets != logical.offsets)
+                    throw std::runtime_error("tied prefill read a different physical row");
+            }
         }
     };
     // Interrupt in the first chunk on a new page, then in a chunk
@@ -179,7 +191,7 @@ int main() {
         if (view.size() != len || view.delta() != len || view.table().size() != pages ||
             view.select(scores, len - 1) != want)
             fail("resumed history changed");
-        replay_cutoff(len);
+        replay_cutoff(len, table);
         // Reserve the last position of the penultimate page and all of
         // the final page for decode. Reserved rows must stay unpublished.
         const size_t output = kestrel::kPageTokens + 1;
