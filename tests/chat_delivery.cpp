@@ -791,9 +791,60 @@ void failed_final_drain(bool stream) {
     check(cancels == 0);
 }
 
+void pending_indices_replay(bool stream) {
+    for (int mode = 0; mode < 2; ++mode) {
+        int drains = 0, cancels = 0;
+        std::string out;
+        kestrel::ChatDelivery slot([&](bool cancel) {
+            ++drains;
+            cancels += cancel;
+            return true;
+        });
+        auto sink = [&](std::string_view b) { out.append(b); return b.size(); };
+
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("a", "read");
+        slot.tool("b", "edit");
+        const auto snapshot = out;
+        slot.argument_bytes(0, "\xE4\xB8");
+        slot.argument_bytes(1, "\xE5\xBD");
+        check(out == snapshot);
+
+        fails([&] {
+            if (mode == 0) slot.argument_bytes(2, "\xF0");
+            else slot.arguments(2, "{}");
+        });
+        check(out == snapshot);
+        check(drains == 1 && cancels == 1);
+        check(slot.ready() && !slot.active());
+
+        out.clear();
+        slot.start(sink, "id", "Nano", 1, stream);
+        slot.tool("b", "edit");
+        slot.tool("a", "read");
+        slot.argument_bytes(1, "{\"alpha\":1}");
+        slot.argument_bytes(0, "{\"beta\":2}");
+        slot.finish();
+
+        kestrel::ChatResponse ref("id", "Nano", 1, stream);
+        std::string expected;
+        expected += ref.start();
+        expected += ref.tool("b", "edit");
+        expected += ref.tool("a", "read");
+        expected += ref.arguments(1, "{\"alpha\":1}");
+        expected += ref.arguments(0, "{\"beta\":2}");
+        expected += ref.finish();
+        check(out == expected);
+        check(drains == 2 && cancels == 1);
+        check(slot.ready() && !slot.active());
+    }
+}
+
 } // namespace
 
 int main() {
+    pending_indices_replay(false);
+    pending_indices_replay(true);
     failed_final_drain(false);
     failed_final_drain(true);
     drain_reentry(false);
