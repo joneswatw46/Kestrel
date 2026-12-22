@@ -163,6 +163,7 @@ class ToolBindings:
         self.native_completion = False
         self.standalone_payload = False
         self.needs_assistant = request is not None and 'messages' in request
+        self.missing_role = False
         self.request_model = request.get('model') if self.needs_assistant else None
         self.index_by_id = {}
         self.id_by_index = {}
@@ -178,6 +179,8 @@ class ToolBindings:
             raise ValueError('wrong completion object')
         if 'object' in frame:
             self.native_completion = True
+        if self.native_completion and self.missing_role:
+            raise ValueError('missing assistant role')
         for key in ('id', 'model', 'created'):
             if key not in frame:
                 continue
@@ -228,16 +231,24 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
         if has_payload and streaming:
             tool_bindings.standalone_payload = True
         return None
-    tool_bindings.check_completion(obj, streaming=streaming)
     # Never skip a misplaced fragment, even if the remaining arguments
     # still parse. Keep unrelated metadata and finish-only choices legal.
     if has_payload:
         raise ValueError('misplaced completion payload')
     if allow_usage and obj['choices'] == [] and 'usage' in obj:
+        tool_bindings.check_completion(obj, streaming=streaming)
         return None
     choices = obj['choices']
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError('expected one chat choice')
+    # Native responses must start with the assistant role for the next
+    # turn's read_messages. The first declaration of object can be later
+    # than the first delta, so retain that omission across SSE frames.
+    if tool_bindings.needs_assistant:
+        first = choices[0].get('delta' if streaming else 'message')
+        if not isinstance(first, dict) or 'role' not in first:
+            tool_bindings.missing_role = True
+    tool_bindings.check_completion(obj, streaming=streaming)
     if payload_fields.intersection(choices[0]):
         raise ValueError('misplaced choice payload')
     # A single choice is implicitly zero. Never join a different choice's
@@ -261,10 +272,6 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             raise ValueError('invalid chat choice framing')
         # The assistant prefix can arrive before the first tool delta.
         # Validate it even if no ID has been assigned yet.
-        # Native messages need the role for read_messages on the next
-        # turn. ChatResponse supplies it once, before any SSE fragments.
-        if tool_bindings.native_completion and tool_bindings.needs_assistant and 'role' not in part:
-            raise ValueError('missing assistant role')
         if part.get('role', 'assistant') != 'assistant':
             raise ValueError('unexpected response role')
         # read_messages accepts null or omitted assistant content only

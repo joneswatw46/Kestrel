@@ -1146,6 +1146,11 @@ def check_request_tools(buffered, streamed, request, history):
             end = b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n'
             if valid(end, body) or not valid(role + end, body):
                 raise AssertionError('lost the initial assistant delta on an empty answer')
+            text = b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+            native_end = end.replace(b'{"choices"', b'{"object":"chat.completion.chunk","choices"')
+            if (valid(text + native_end, body) or valid(text + role + native_end, body) or
+                    not valid(role + text + native_end, body) or not valid(text + end, body)):
+                raise AssertionError('late completion header lost track of the initial assistant role')
             partial = b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]}}]}\n\n'
             for call in (dict(index=0), dict(index=0, function={}),
                          dict(index=0, type='function', function=dict(arguments=''))):
