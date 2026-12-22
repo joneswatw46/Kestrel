@@ -400,7 +400,14 @@ def check_device_scores(raw, ranked, reference, *, head_scores=None):
     captured = np.frombuffer(raw, dtype='<f4')
     bad = ~np.isfinite(captured)
     if bad.any():
-        raise ValueError(f'nonfinite device score position={bad.argmax()}')
+        pos = int(bad.argmax())
+        error = f'nonfinite device score position={pos}'
+        # An invalid tail precludes sorting, but a stale or corrupt score
+        # can already differ before it, even outside the retained top-k.
+        prior = captured[:pos] != reference[:pos].astype('<f4')
+        if prior.any():
+            error += f' prior mismatch position={prior.argmax()}'
+        raise ValueError(error)
     order = np.argsort(-captured, kind='stable')[:2048]
     compare_order(ranked, order, len(captured))
     rounded = reference.astype('<f4')
@@ -1162,6 +1169,15 @@ def test_long_device_order():
             damaged[pos] = damaged[pos - 1]
             with np.testing.assert_raises_regex(ValueError, f'device score mismatch position={pos} '):
                 check_device_scores(damaged.tobytes(), order.tobytes(), reference)
+        for pos, bad in ((mid, np.inf), (n - 1, -np.inf), (n - 1, np.nan)):
+            damaged = scores.copy()
+            damaged[[mid - 1, pos]] = [-.5, bad]
+            error = f'nonfinite device score position={pos} prior mismatch position={mid - 1}$'
+            with np.testing.assert_raises_regex(ValueError, error):
+                check_device_scores(damaged.tobytes(), order.tobytes(), reference)
+            damaged[mid - 1] = -1
+            with np.testing.assert_raises_regex(ValueError, f'nonfinite device score position={pos}$'):
+                check_device_scores(damaged.tobytes(), order.tobytes(), reference)
         # A new request of identical length swaps the two leading scores.
         # The old scores and ranks still agree with each other, so only the
         # new independent reference can catch a complete stale pair.
@@ -1176,6 +1192,7 @@ def test_long_device_order():
         check_device_scores(raw, order.tobytes(), reference)
     print('PASS synthetic long_device_order prefixes=4 rejected=12')
     print('PASS synthetic long_unselected dropped=8 duplicated=8')
+    print('PASS synthetic first_score unselected_prior=12 nonfinite_only=12')
     print('PASS synthetic long_retry stale_pairs=4 fresh_pairs=4 restored=4')
 
 
