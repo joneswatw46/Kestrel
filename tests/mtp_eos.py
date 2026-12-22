@@ -321,6 +321,14 @@ def check_draft_values(reference, name, offset, first=None):
         raise AssertionError(('nonfinite draft route', name, *earliest))
 
 
+def check_short_switch(actual, first, second):
+    """Check the two 23-row image histories and return to A in capture order."""
+    if (len(actual), len(first), len(second)) != (69, 23, 23):
+        raise AssertionError(('short draft layout', len(actual), len(first), len(second)))
+    for start, phase, ref in ((0, 'initial', first), (23, 'new', second), (46, 'reset', first)):
+        compare_draft_rows(actual[start:start+23], ref, 'short draft replay', phase)
+
+
 def check_draft_switch(actual, first, second=None):
     """Compare A/A or A/A/B/B to independent captures, including expert order and bits."""
     other = 0 if second is None else len(second)
@@ -913,6 +921,27 @@ def switch_test():
     # both images select token zero there.
     second['block']['ids'][22, -2:] = first['block']['ids'][22, -2:][::-1]
     second['output'][22, 1] = -1.
+    short = np.concatenate([first[:23], second, first[:23]])
+    check_short_switch(short, first[:23], second)
+    # A late invalid score must not mask any earlier misplaced image,
+    # including its return to A before the final vocabulary record.
+    short['output'][-1, 1] = np.inf
+    for start, phase, source in ((0, 'initial', second), (23, 'new', first), (46, 'reset', second)):
+        saved = short[start+14].copy()
+        short[start+14] = source[14]
+        try:
+            check_short_switch(short, first[:23], second)
+        except AssertionError as error:
+            assert error.args[0][:5] == ('short draft replay', phase, 14, 'ids', 0), error.args[0]
+        else:
+            raise AssertionError(('accepted crossed image', phase))
+        short[start+14] = saved
+    try:
+        check_short_switch(short, first[:23], second)
+    except AssertionError as error:
+        assert error.args[0][:5] == ('short draft replay', 'reset', 22, 'output', 1)
+    else:
+        raise AssertionError('accepted nonfinite short reset')
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
     check_draft_switch(rows[:780], first)
