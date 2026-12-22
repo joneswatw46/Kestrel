@@ -570,7 +570,34 @@ def test_rank_reset_limit():
             raise AssertionError("continuous scores were accepted")
 
 
+def test_projection_shorter_retry():
+    slots_per_token = 8
+    words_per_slot = 3716
+    slot_size = words_per_slot * 4
+    token_size = slots_per_token * slot_size
+
+    first = bytearray()
+    for token in range(9):
+        for slot in range(slots_per_token):
+            base = token * slots_per_token + slot
+            first.extend((base + i) & 255 for i in range(slot_size))
+
+    retry = bytearray(first[:6 * token_size])
+    first[8 * token_size] ^= 255
+
+    assert check_projection_reset(bytes(first + retry), (9, 6)) is None
+
+    retry[5 * token_size] ^= 1
+    try:
+        check_projection_reset(bytes(first + retry), (9, 6))
+    except ValueError as exc:
+        assert str(exc) == 'projection reset mismatch token=5 slot=0 word=0'
+    else:
+        assert False
+
+
 def self_test():
+    test_projection_shorter_retry()
     test_rank_reset_limit()
     test_trace_nonfinite_boundary()
     test_trace_capacity()
