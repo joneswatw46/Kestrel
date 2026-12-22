@@ -2219,7 +2219,35 @@ void round_trip_argument_retry(bool stream) {
     check(drains == std::vector<int>{1, 0, 0});
 }
 
+void cancel_during_peer_write(bool stream) {
+    std::vector<int> first_drains, peer_drains;
+    std::string peer_out; bool first_write = true;
+    kestrel::ChatDelivery first([&](bool cancel) {
+        first_drains.push_back(cancel ? 1 : 0);
+        if (cancel) throw std::runtime_error("drain failed");
+        return true;
+    }), peer([&](bool cancel) { peer_drains.push_back(cancel ? 1 : 0); return true; });
+    first.start([](std::string_view bytes) -> std::size_t { return bytes.size(); }, "first", "model", 42, stream);
+    peer.start([&](std::string_view bytes) -> std::size_t {
+        peer_out.append(bytes);
+        if (first_write) {
+            first_write = false;
+            fails([&] { first.cancel(); });
+        }
+        return bytes.size();
+    }, "peer", "model", 42, stream);
+    peer.text("plain reply");
+    peer.finish();
+    kestrel::ChatResponse reply("peer", "model", 42, stream);
+    std::string expected = reply.start(); expected += reply.text("plain reply"); expected += reply.finish();
+    check(peer_out == expected);
+    check(first_drains == std::vector<int>{1}); check(!first.ready());
+    check(peer_drains == std::vector<int>{0});
+}
+
 int main() {
+    cancel_during_peer_write(false);
+    cancel_during_peer_write(true);
     round_trip_argument_retry(false);
     round_trip_argument_retry(true);
     peer_after_drain_exception(false);
