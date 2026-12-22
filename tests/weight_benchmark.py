@@ -182,6 +182,38 @@ class ReportTests(unittest.TestCase):
                 with self.subTest(row=i, phase=phase), self.assertRaisesRegex(ValueError, "index_ms"):
                     summarize(self.write(rows))
 
+    def test_serial_loader_times(self):
+        for i, original in enumerate(ROWS):
+            rows = [row[:] for row in ROWS]
+            rows[i][HEADER.index("io_ms")] = original[HEADER.index("ready_ms")]
+            with self.subTest(row=i), self.assertRaisesRegex(ValueError, "ready_ms"):
+                summarize(self.write(reversed(rows)))
+        failed = self.cli(self.path)
+        self.assertEqual(failed.returncode, 1)
+        self.assertEqual(failed.stdout, "")
+        self.assertIn("ready_ms", failed.stderr)
+
+    def test_rounded_overlapping_loader_times(self):
+        # C's index includes its cache read and publication. Counting
+        # either twice would reject a legitimate near-boundary receipt.
+        rows = [row[:] for row in ROWS]
+        row = next(r for r in rows if r[HEADER.index("mode")] == "C"
+                   and r[HEADER.index("stage")] == "first")
+        for name, value in dict(index_ms="100", cache_ms="40", publish_ms="60",
+                                init_ms="100", io_ms="600.001", layout_ms="100",
+                                h2d_ms="100", ready_ms="1e3").items():
+            row[HEADER.index(name)] = value
+        # The phases round up by 0.001 ms in total at six significant digits.
+        self.assertEqual(summarize(self.write(rows))["C"]["first"]["ready_ms"], 1000)
+        for name in ("index_ms", "cache_ms", "publish_ms", "init_ms", "io_ms",
+                     "layout_ms", "h2d_ms"):
+            column = HEADER.index(name)
+            before = row[column]
+            row[column] = str(float(before) + 0.01)
+            with self.subTest(phase=name), self.assertRaisesRegex(ValueError, "ready_ms"):
+                summarize(self.write(rows))
+            row[column] = before
+
     def test_exact_upload_headroom(self):
         expected = summarize(CSV)
         trials = list(tight_memory_trials(HEADER, ROWS))
