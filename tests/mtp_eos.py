@@ -44,19 +44,24 @@ def check_trace(clean, actual, start, depth, writes, replay, keep):
     clean = clean.view('<u4')
     for request, row in enumerate(rows):
         compare_bits(row[:start], clean[:start], request, 'prefix', 0)
-        # Both reset runs can repeat stale staged rows consistently. Check
-        # their first occurrence against the canonical input, then all retries.
-        compare_bits(row[start:start+common], clean[start:start+common], request, 'accepted', start)
+        # A damaged final trial must not implicate a correct earlier
+        # attempt. Compare each accepted input with its canonical row.
+        # Only off-history proposals need the final trial as reference.
         offset = start
         for n in prefix:
             staged = min(n, depth)
-            compare_bits(row[offset:offset+staged], row[trial:trial+staged], request, 'retry', offset)
+            known = min(common, staged)
+            compare_bits(row[offset:offset+known], clean[start:start+known], request,
+                         'accepted' if offset == start else 'retry', offset)
+            compare_bits(row[offset+known:offset+staged], row[trial+known:trial+staged],
+                         request, 'retry', offset + known)
             if n > depth:
                 # Compare each interrupted rewrite to the canonical rows.
                 # A corrupt final replay must not implicate an earlier retry.
                 compare_bits(row[offset+depth:offset+n], clean[replay:replay+n-depth],
                              request, 'retry', offset + depth)
             offset += n
+        compare_bits(row[trial:trial+common], clean[start:start+common], request, 'accepted', trial)
         compare_bits(row[trial + depth:], clean[replay:], request, 'replay', trial + depth)
     compare_bits(rows[1], rows[0], 1, 'reset', 0)
     return rows[0, trial:trial+depth].view('<f4')
@@ -942,6 +947,19 @@ def self_test():
             # Neither retry consistency nor reset consistency can detect it.
             reject(slice(None), attempts, 'accepted')
             faults += 1
+            for j in range(min(keep, len(clean)-start)):
+                final = attempts[-1] + j
+                for affected in ([0], [1], [0, 1]):
+                    damaged = pair.copy()
+                    damaged[affected, final, 1] = -0.
+                    try:
+                        check_trace(clean, damaged.ravel(), *args[2:])
+                    except AssertionError as error:
+                        assert error.args[0] == ('EOS mismatch', affected[0], 'accepted', final,
+                                                 1, '0x80000000', '0x0')
+                    else:
+                        raise AssertionError(('missed final accepted write', name, final, affected))
+                    faults += 1
 
         # A new input can have identical IDs but different hidden states.
         # Its own pair is valid. Reusing the old second request is not.
