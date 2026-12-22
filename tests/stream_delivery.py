@@ -356,6 +356,12 @@ def matched_performance(records):
     for reader in (replay_pairs, replay_costs):
         assert reader(io.StringIO(panel(legacy) + saved)) == reader(io.StringIO(panel(rows) + saved))
     reject(panel(legacy) + saved, (replay_performance,))
+    for field, value in (('returncode', 1), ('interrupted', 1), ('cpu_rounds', [])):
+        for i, row in enumerate(rows):
+            bad = dict(row, **{field: value})
+            reject(panel([*rows[:i], bad, *rows[i+1:]]) + saved)
+        reject(panel([dict(legacy[0], **{field: value}), *legacy[1:]]) + saved,
+               (replay_pairs, replay_costs))
     reject(panel([legacy[0], *rows[1:]]) + saved)
     reject(panel([*legacy[:-1], rows[-1]]) + saved)
     # False-like placeholders cannot stand for a line-mode commit list.
