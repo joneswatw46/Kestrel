@@ -1,6 +1,7 @@
 #include "kv_page_codec.hpp"
 #include "kv_slot.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -35,12 +36,30 @@ int main() {
         check(chunk.position == previous);
         return previous + chunk.count;
     };
+    // Use the single nonzero DSA lane in layer zero as a synthetic score.
+    // The uninterrupted run commits whole pages and never reads encoded data.
+    KvSlot baseline(capacity);
+    auto reference_key = baseline.reset(key.identity);
+    std::vector<float> reference(prompt);
+    check(baseline.prefill(reference_key, 0, prompt, 1, kPageTokens, finish,
+        [&](std::size_t layer, std::size_t token, Placement) {
+            if (layer == 0) reference[token] = fixture(0, token).dsa[token % 128];
+            return true;
+        }));
+    auto uninterrupted = baseline.read(reference_key);
+    std::vector<float> scores(prompt);
     auto fill = [&](std::size_t first, bool interrupt) {
         return slot.prefill(key, first, prompt - first, 1, 7, finish,
             [&](std::size_t layer, std::size_t token, Placement p) {
                 auto row = fixture(layer, token);
-                if (interrupt && token == 2048) row.k.fill(-448);
+                if (interrupt && token == 2048) {
+                    row.k.fill(-448);
+                    row.dsa.fill(-448);
+                }
                 store_row(page(p.page), p.page, layer, token, capacity, row);
+                if (layer == 0)
+                    scores[token] = load_row(page(p.page), p.page, layer, token, capacity)
+                                        .dsa[token % 128];
                 return !(interrupt && token == 2048 && layer == 6);
             });
     };
@@ -49,11 +68,21 @@ int main() {
         auto prefix = slot.read(key);
         check(prefix.size() == 2048 && prefix.delta() == 2048);
         check(prefix.table().size() == 128);
+        check(scores.back() == -448);
+        check(prefix.select(scores, 2047) == uninterrupted.select(reference, 2047));
     }
     check(fill(2048, false));
     auto view = slot.read(key);
     check(view.size() == prompt && view.delta() == prompt && view.table().size() == 129);
+    check(view.delta() == uninterrupted.delta() && scores == reference);
     for (std::size_t t = 0; t < prompt; ++t) {
+        // Later rows score higher. Any leak across the causal boundary wins
+        // outright, even when the query is in the middle of a committed page.
+        const auto selected = view.select(scores, t);
+        check(selected == uninterrupted.select(reference, t));
+        check(selected.size() == std::min(t + 1, kDsaTopK));
+        for (std::size_t rank = 0; rank < selected.size(); ++rank)
+            check(selected[rank] == t - rank);
         for (std::size_t layer = 0; layer < kLayers; ++layer) {
             const auto p = view.row(layer, t);
             const auto row = load_row(page(view.table()[p.page]), p.page, layer, t, prompt);
