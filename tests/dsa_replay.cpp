@@ -953,6 +953,10 @@ void replay_layer_evictions() {
                 // The new score has been published, but a replay of the
                 // preceding query must still select the displaced row.
                 scores.back() = std::numeric_limits<float>::quiet_NaN();
+                try {
+                    (void)reader.select(scores, count - 1);
+                    throw std::runtime_error("invalid winning score survived the cutoff");
+                } catch (const std::invalid_argument&) {}
                 const auto prior = reader.select(scores, kDsaTopK - 1);
                 if (prior.size() != kDsaTopK || prior.back() != losers[layer])
                     throw std::runtime_error("later score displaced a historical selection");
@@ -960,6 +964,14 @@ void replay_layer_evictions() {
                     if (prior[i] != i + (i >= losers[layer]))
                         throw std::runtime_error("historical tie order changed after retry");
                 scores.back() = 1.f;
+                // Checking just the returned IDs would miss -Inf at the
+                // evicted position. Reject it even if the winner is valid.
+                scores[losers[layer]] = -std::numeric_limits<float>::infinity();
+                try {
+                    (void)reader.select(scores, count - 1);
+                    throw std::runtime_error("invalid evicted score survived the cutoff");
+                } catch (const std::invalid_argument&) {}
+                scores[losers[layer]] = -1.f;
                 if (reader.select(scores, count - 1) != ids)
                     throw std::runtime_error("historical query changed the current ranking");
             }
