@@ -71,6 +71,18 @@ def _check_cache(mode, stage, values):
     return None
 
 
+def _check_reuse_bytes(trials):
+    for mode in ('B', 'C'):
+        expected = trials[(mode, 'first')]['written']
+        for stage in ('cold', 'warm'):
+            actual = trials[(mode, stage)]['cache_read']
+            if actual != expected:
+                raise ValueError(
+                    f"mode={mode} stage={stage} cache_read={actual} written={expected}"
+                )
+    return None
+
+
 def summarize(path):
     with open(path, "r", encoding="utf-8", newline="") as handle:
         reader = csv.reader(handle, strict=True)
@@ -91,7 +103,7 @@ def summarize(path):
         raise ValueError("expected exactly 9 records")
 
     result = {}
-    seen_pairs = set()
+    trials = {}
     expected_pairs = {
         (mode, stage)
         for mode in ("A", "B", "C")
@@ -114,9 +126,8 @@ def summarize(path):
             raise ValueError("invalid stage")
 
         pair = (mode, stage)
-        if pair in seen_pairs:
+        if pair in trials:
             raise ValueError("duplicate mode/stage")
-        seen_pairs.add(pair)
 
         values = {}
         for name in HEADERS:
@@ -149,6 +160,7 @@ def summarize(path):
 
         _check_memory(values)
         _check_cache(mode, stage, values)
+        trials[pair] = values
         total_pages = values["total_pages"]
         if total_pages <= 0:
             raise ValueError("total_pages must be positive")
@@ -184,8 +196,9 @@ def summarize(path):
             "written": values["written"],
         }
 
-    if seen_pairs != expected_pairs:
+    if trials.keys() != expected_pairs:
         raise ValueError("missing mode/stage")
+    _check_reuse_bytes(trials)
 
     return result
 
