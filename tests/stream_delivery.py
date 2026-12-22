@@ -10,7 +10,7 @@ import sys
 
 from commit_stream import (ANSWER, POLICIES, check_delivery, check_intervals, check_pairs,
                            group_metrics, pair_timings, percentiles_ns, replay_costs, replay_pairs,
-                           replay_performance)
+                           replay_performance, trial_environment)
 from draft_policy import check_sample, recorded_rows
 from recursive_paths import (GREEDY, IMAGE_RESETS, WINDOWS, capture_policy, check_interrupted,
                              check_reset_pair, check_retry_scores, check_switched, decode_costs)
@@ -370,6 +370,26 @@ def matched_performance(records):
             else:
                 bad[key] = value
             reject(panel([*rows[:-1], bad]) + saved)
+
+
+def trial_traces():
+    from unittest.mock import patch
+
+    inherited = {'KESTREL_' + key: 'old' for key in (
+        'STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING', 'COMMIT_STREAM',
+        'CPU_TRACE', 'MIXER_TRACE', 'CONV_TRACE', 'INDEXER12_TRACE', 'INDEXER12_KEYS',
+        'INDEXER12_QUERIES', 'INDEXER12_SCALES', 'FP8_PROJECTION_TRACE')}
+    with patch.dict(os.environ, inherited, KESTREL_FP8_KV='0'):
+        for policy in POLICIES:
+            for stream in (False, True):
+                env = trial_environment(policy, stream, None, False)
+                expected = {'KESTREL_COMMIT_STREAM': '1'} if stream else {}
+                assert {k: env[k] for k in inherited if k in env} == expected
+                assert env['KESTREL_FP8_KV'] == '0'
+        traced = trial_environment('cpu', True, 'new', True)
+        assert {k: traced[k] for k in inherited if k in traced} == {
+            'KESTREL_CPU_TRACE': '1', 'KESTREL_STEP_TRACE': 'new', 'KESTREL_COMMIT_STREAM': '1'}
+        assert inherited.items() <= os.environ.items()
 
 
 def paired_panel():
@@ -1166,6 +1186,7 @@ if __name__ == '__main__':
     require_assertions()
     single_samples()
     timing()
+    trial_traces()
     paired_panel()
     group_delivery()
     capture_endings()

@@ -31,6 +31,17 @@ PROMPT = 19
 IMAGE_RESETS = ((0, 0, 3), (0, 1, 2), (1, 0, 2), (0, 0, 2), (1, 1, 2))
 
 
+def clear_replay_traces(env=None):
+    """Keep model settings, but let each MTP trial own its diagnostic output."""
+    if env is None:
+        env = os.environ
+    for name in ('STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING',
+                 'COMMIT_STREAM', 'CPU_TRACE', 'MIXER_TRACE', 'CONV_TRACE',
+                 'INDEXER12_TRACE', 'INDEXER12_KEYS', 'INDEXER12_QUERIES', 'INDEXER12_SCALES',
+                 'FP8_PROJECTION_TRACE'):
+        env.pop('KESTREL_' + name, None)
+
+
 def step(pos, depth):
     assert 0 <= pos < LIMIT and 0 <= depth <= (min(3, LIMIT - pos) if pos else 0)
     keep = 0

@@ -12,15 +12,8 @@ import tempfile
 
 import numpy as np
 
-from recursive_paths import PROMPT, capture_policy, check_interrupted, check_retry_scores
-
-
-def clear_replay_traces():
-    """Let each MTP CLI own its diagnostic files and interruption mode."""
-    for name in ('STEP_TRACE', 'DRAFT_TRACE', 'INTERRUPT_TRIALS', 'ROUND_TIMING',
-                 'COMMIT_STREAM', 'CPU_TRACE', 'MIXER_TRACE', 'CONV_TRACE',
-                 'INDEXER12_TRACE', 'INDEXER12_KEYS', 'INDEXER12_QUERIES', 'INDEXER12_SCALES'):
-        os.environ.pop('KESTREL_' + name, None)
+from recursive_paths import (PROMPT, capture_policy, check_interrupted, check_retry_scores,
+                             clear_replay_traces)
 
 
 def compare_bits(got, expected, request, phase, offset):
@@ -1803,7 +1796,7 @@ def self_test():
 
     inherited = {'KESTREL_' + name: 'stale' for name in (
         'INTERRUPT_TRIALS', 'MIXER_TRACE', 'CONV_TRACE', 'DRAFT_TRACE', 'INDEXER12_TRACE',
-        'INDEXER12_KEYS', 'INDEXER12_QUERIES', 'INDEXER12_SCALES')}
+        'INDEXER12_KEYS', 'INDEXER12_QUERIES', 'INDEXER12_SCALES', 'FP8_PROJECTION_TRACE')}
     with patch.dict(os.environ, inherited, KESTREL_FP8_KV='0'):
         clear_replay_traces()
         assert inherited.keys().isdisjoint(os.environ) and os.environ['KESTREL_FP8_KV'] == '0'
