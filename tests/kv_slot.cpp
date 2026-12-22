@@ -279,6 +279,44 @@ void check_stream_read() {
     check(slot.read(next).size() == 1 && slot.read(next).delta() == 1);
 }
 
+void check_finish_retry() {
+    struct FinishFailure {};
+    constexpr PrefillChunk chunks[]{{2046, 2}, {2048, 4}, {2052, 2}};
+    constexpr std::uint64_t deltas[]{19, 59, 181, 545};
+    for (std::size_t fault = 0; fault < 3; ++fault) {
+        KvSlot slot(2055);
+        const auto key = slot.reset({7, 4, 1, 1});
+        check(slot.append(key, 0, 2046, deltas[0], [](auto, auto, auto) { return true; }));
+        std::size_t committed = 0, row = 0;
+        bool retry = false;
+        auto write = [&](auto layer, auto token, auto) {
+            check(committed < 3 && token == chunks[committed].position + row / kLayers);
+            check(layer == row % kLayers);
+            ++row;
+            return true;
+        };
+        auto finish = [&](PrefillChunk chunk, std::uint64_t previous) {
+            check(committed < 3 && chunk.position == chunks[committed].position);
+            check(chunk.count == chunks[committed].count && row == chunk.count * kLayers);
+            check(previous == deltas[committed]);
+            const auto staged = 3 * previous + chunk.count;
+            row = 0;
+            if (!retry && committed == fault) throw FinishFailure{};
+            ++committed;
+            return staged;
+        };
+        reject<FinishFailure>([&] { slot.prefill(key, 2046, 8, 1, 4, finish, write); });
+        const auto start = slot.read(key).size();
+        check(committed == fault && start == chunks[fault].position);
+        check(slot.read(key).delta() == deltas[fault]);
+        // The failed chunk was fully written. Replay every row from the
+        // committed Delta, including the partial page at the 2048 boundary.
+        retry = true;
+        check(slot.prefill(key, start, 2054 - start, 1, 4, finish, write));
+        check(committed == 3 && slot.read(key).size() == 2054 && slot.read(key).delta() == deltas[3]);
+    }
+}
+
 void check_prefill() {
     KvSlot slot(2061);
     constexpr KvIdentity model{7, 4, 1, 1};
@@ -363,6 +401,7 @@ int main() {
     check_pool_replacement();
     check_pool_alias();
     check_stream_read();
+    check_finish_retry();
     check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();
