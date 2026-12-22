@@ -1114,6 +1114,21 @@ def check_request_tools(buffered, streamed, request, history):
             return valid_json_object(payload, request=body)
 
         body = dict(request, stream=stream)
+        # A clean reset and even [DONE] cannot make metadata alone a
+        # reply. Keep standalone replays and usage after a real finish.
+        for obj in (b'{}', b'{"usage":{"total_tokens":5}}', b'{"content":"lost"}'):
+            packet = b'data: ' + obj + b'\n\ndata: [DONE]\n\n' if stream else obj
+            if valid(packet, body) or not valid(packet, dict(stream=stream)):
+                raise AssertionError('wrong handling of a response without choices')
+        if stream:
+            trace = b': ping\n\ndata: {"trace":1}\n\n'
+            usage = b'data: {"choices":[],"usage":{"total_tokens":5}}\n\n'
+            done = b'data: [DONE]\n\n'
+            retry = trace + reply.removesuffix(done) + usage + done
+            if (valid_stream(trace, False, request=request) or
+                    not valid_stream(retry, False, request=request) or not valid(retry, body)):
+                raise AssertionError('inferred SSE lost a choice or rejected metadata')
+
         first, name, last = reply.rpartition(b'"read"')
         if not name or b'"read"' not in first:
             raise AssertionError('expected two read calls')

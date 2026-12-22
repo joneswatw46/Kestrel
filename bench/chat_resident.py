@@ -367,9 +367,17 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
     return reason is not None
 
 
+def valid_choice_end(finished, request):
+    # Only a standalone framing replay can consist of metadata or bare
+    # payloads alone. A chat needs a finished choice, even with [DONE].
+    if request is not None and 'messages' in request:
+        return finished is True
+    return finished is not False
+
+
 def valid_json_object(payload, *, request=None):
     try:
-        return choice_finished(payload, request=request) is not False
+        return valid_choice_end(choice_finished(payload, request=request), request)
     except (ValueError, RecursionError):
         return False
 
@@ -416,7 +424,7 @@ def valid_stream(response, require_done, *, request=None):
         if finished is not None and tool_bindings.standalone_payload:
             return False
         seen = True
-    return seen and finished is not False and not fields and (done or not require_done)
+    return seen and valid_choice_end(finished, request) and not fields and (done or not require_done)
 
 
 def generate(codec, prefix, checkpoint, body):
@@ -479,7 +487,7 @@ def generate(codec, prefix, checkpoint, body):
         if stream is True or (stream is None and body_start.startswith(SSE_PREFIXES)):
             if not valid_stream(response, stream is True, request=request):
                 raise RuntimeError('resident response failed')
-        elif stream is False or body_start.startswith(b'{'):
+        elif stream is False or body_start.startswith(b'{') or 'messages' in request:
             if not valid_json_object(response, request=request):
                 raise RuntimeError('resident response failed')
         return response
