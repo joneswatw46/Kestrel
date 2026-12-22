@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T06:17:19+00:00",
-    "checked_revision": 1800,
+    "checked_at": "2026-12-22T06:27:06+00:00",
+    "checked_revision": 1814,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2951,6 +2951,36 @@
       "summary": "保留原 FP64 誤差。裝置次序需符合實際分數，所有可見分數須與轉為 FP32 的參考值一致。實機尚無完整同版第 12 層分數檔。",
       "title": "區分實際分數、排序與 FP64 截止位置",
       "updated_revision": 1800
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 1801,
+      "id": "EVD-225",
+      "method": "T48-3399 d66c745，Nano 8b1fcd46，#3403，14:21:49–14:24:07。報告 SHA-256 77f549a717bb563b263eac5488c935c946591771892cba28501570b2bd9de830。",
+      "status": "unknown",
+      "summary": "雙工具及反序結果追問，JSON 和 SSE 共四次退出 0，與原答相同。首段是角色。ccd1922 拒收六例、5cec3be 分段斷線及重試、20914d9 短寫與排空例外已離線驗證。實機中斷重試交接 #3407，圖文及長負載未驗。",
+      "title": "隔離 HTTP 真實生成及斷線回收的驗收範圍",
+      "updated_revision": 1804
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 1805,
+      "id": "EVD-226",
+      "method": "87478cf，indexer12.py --self-test，兩種尺度各 2049 列含未入選列，拒絕 8 個反例。另跑 kv_slot、dsa_replay、kv_write_report.py。",
+      "status": "unknown",
+      "summary": "b1c82f7、b2d4414 限制錯槽及跨層回執，6f8297b 以 100 個合成前綴比較跨頁取消後 2048 名次，ec88eef 以相鄰 FP32 事件檢查計時，40 筆及 244 個反例。仍欠完整投影、長文實填及實機計時。",
+      "title": "核對逐列鍵尺度、跨頁取消及錯槽回執",
+      "updated_revision": 1808
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1809,
+      "id": "EVD-227",
+      "method": "955af66，mtp_eos.py --self-test。首驗 NaN、Inf 或僅改零符號誤收，修正後 390+23 列 11 個反例通過。",
+      "status": "unknown",
+      "summary": "保留 826 列 A/A/B/B 36 反例、5 個 EOS 布局 6053 反例及 EVD-114。尚缺真實全前綴、新序列、中止、重置與同版效益，不啟用 MTP。",
+      "title": "換圖輸入排除非有限值及僅零符號差異",
+      "updated_revision": 1812
     }
   ],
   "findings": [],
@@ -20848,6 +20878,146 @@
       "operation": "evidence.status",
       "revision": 1800,
       "summary": "EVD-224：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:26:58+00:00",
+      "changed_ids": [
+        "EVD-225"
+      ],
+      "operation": "evidence.add",
+      "revision": 1801,
+      "summary": "新增 EVD-225 隔離 HTTP 真實生成及斷線回收的驗收範圍"
+    },
+    {
+      "at": "2026-12-22T06:26:58+00:00",
+      "changed_ids": [
+        "EVD-225",
+        "LINK-641",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1802,
+      "summary": "新增 produced_by：TASK-028 → EVD-225"
+    },
+    {
+      "at": "2026-12-22T06:26:59+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-225",
+        "LINK-642"
+      ],
+      "operation": "link.add",
+      "revision": 1803,
+      "summary": "新增 validates：AC-036 → EVD-225"
+    },
+    {
+      "at": "2026-12-22T06:27:00+00:00",
+      "changed_ids": [
+        "EVD-225"
+      ],
+      "operation": "evidence.status",
+      "revision": 1804,
+      "summary": "EVD-225：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:27:00+00:00",
+      "changed_ids": [
+        "EVD-226"
+      ],
+      "operation": "evidence.add",
+      "revision": 1805,
+      "summary": "新增 EVD-226 核對逐列鍵尺度、跨頁取消及錯槽回執"
+    },
+    {
+      "at": "2026-12-22T06:27:01+00:00",
+      "changed_ids": [
+        "EVD-226",
+        "LINK-643",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1806,
+      "summary": "新增 produced_by：TASK-027 → EVD-226"
+    },
+    {
+      "at": "2026-12-22T06:27:01+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-226",
+        "LINK-644"
+      ],
+      "operation": "link.add",
+      "revision": 1807,
+      "summary": "新增 validates：AC-035 → EVD-226"
+    },
+    {
+      "at": "2026-12-22T06:27:02+00:00",
+      "changed_ids": [
+        "EVD-226"
+      ],
+      "operation": "evidence.status",
+      "revision": 1808,
+      "summary": "EVD-226：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:27:02+00:00",
+      "changed_ids": [
+        "EVD-227"
+      ],
+      "operation": "evidence.add",
+      "revision": 1809,
+      "summary": "新增 EVD-227 換圖輸入排除非有限值及僅零符號差異"
+    },
+    {
+      "at": "2026-12-22T06:27:03+00:00",
+      "changed_ids": [
+        "EVD-227",
+        "LINK-645",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1810,
+      "summary": "新增 produced_by：TASK-017 → EVD-227"
+    },
+    {
+      "at": "2026-12-22T06:27:04+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-227",
+        "LINK-646"
+      ],
+      "operation": "link.add",
+      "revision": 1811,
+      "summary": "新增 validates：AC-025 → EVD-227"
+    },
+    {
+      "at": "2026-12-22T06:27:04+00:00",
+      "changed_ids": [
+        "EVD-227"
+      ],
+      "operation": "evidence.status",
+      "revision": 1812,
+      "summary": "EVD-227：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T06:27:05+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1813,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T06:27:05+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1814,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -26610,6 +26780,60 @@
       "to": "EVD-224",
       "type": "validates",
       "updated_revision": 1799
+    },
+    {
+      "created_revision": 1802,
+      "from": "TASK-028",
+      "id": "LINK-641",
+      "label": "",
+      "to": "EVD-225",
+      "type": "produced_by",
+      "updated_revision": 1802
+    },
+    {
+      "created_revision": 1803,
+      "from": "AC-036",
+      "id": "LINK-642",
+      "label": "",
+      "to": "EVD-225",
+      "type": "validates",
+      "updated_revision": 1803
+    },
+    {
+      "created_revision": 1806,
+      "from": "TASK-027",
+      "id": "LINK-643",
+      "label": "",
+      "to": "EVD-226",
+      "type": "produced_by",
+      "updated_revision": 1806
+    },
+    {
+      "created_revision": 1807,
+      "from": "AC-035",
+      "id": "LINK-644",
+      "label": "",
+      "to": "EVD-226",
+      "type": "validates",
+      "updated_revision": 1807
+    },
+    {
+      "created_revision": 1810,
+      "from": "TASK-017",
+      "id": "LINK-645",
+      "label": "",
+      "to": "EVD-227",
+      "type": "produced_by",
+      "updated_revision": 1810
+    },
+    {
+      "created_revision": 1811,
+      "from": "AC-025",
+      "id": "LINK-646",
+      "label": "",
+      "to": "EVD-227",
+      "type": "validates",
+      "updated_revision": 1811
     }
   ],
   "phase": "implementation_validation",
@@ -26914,7 +27138,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1800,
+  "revision": 1814,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -26938,9 +27162,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "T48-3382 同版裝置 5/5，首組 FP32 和 FP64 末位不同。已加逐列分數與排序對照，待第 12 層實際投影及長文。",
-        "updated_at": "2026-12-22T06:17:15+00:00",
-        "updated_revision": 1795
+        "summary": "逐列鍵尺度、同分跨頁重試與錯槽回執已離線核對。待第 12 層裝置實際投影、選列及逐級長文。",
+        "updated_at": "2026-12-22T06:27:05+00:00",
+        "updated_revision": 1813
       },
       {
         "actor": "T-47",
@@ -26950,9 +27174,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "d66c745 隔離 HTTP 已串接步進，固定詞表和模擬模型通過，實際生成 #3388 待管理員批號。續核斷線與工具重置。",
-        "updated_at": "2026-12-22T06:17:16+00:00",
-        "updated_revision": 1796
+        "summary": "T48-3399 d66c745 真實隔離 HTTP 兩輪 JSON/SSE 通過。續驗 #3407 中斷重試、有效內容時間及圖文。",
+        "updated_at": "2026-12-22T06:27:05+00:00",
+        "updated_revision": 1814
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -27601,6 +27825,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T06:17:19+00:00",
+  "updated_at": "2026-12-22T06:27:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
