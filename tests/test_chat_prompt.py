@@ -36,6 +36,12 @@ def codec(http):
     if not os.environ['PROMPT'].endswith('\n'):
         return
     token = sys.stdin.buffer.readline(10)
+    if os.environ['TOKEN'] == 'early-response':
+        if token != b'42\n':
+            raise ValueError('missing initial ID')
+        # A response marker cannot replace the action owed to the worker.
+        os.write(1, b'response\ninvalid')
+        return
     if os.environ['TOKEN'].startswith('action:'):
         if token != b'42\n':
             raise ValueError('missing initial ID')
@@ -106,6 +112,12 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN'].removeprefix('tail:')
+    if token == 'early-response':
+        print(42, flush=True)
+        if sys.stdin.buffer.read():
+            raise ValueError('unexpected action after early response')
+        print('worker missing action', file=sys.stderr)
+        raise SystemExit(7)
     if token.startswith('action:'):
         print(42, flush=True)
         if not sys.stdin.buffer.read():
@@ -233,6 +245,12 @@ def replay():
             b'incomplete resident exchange' not in result.stderr):
         raise AssertionError((result, data))
     print('PASS EOF after next CLI/HTTP partial_actions=8 CLI_partial_response=1')
+    result, data = launch(False, '2 0\n', 'early-response')
+    if (result.returncode != 1 or result.stdout or data or
+            b'worker missing action' not in result.stderr or
+            not result.stderr.rstrip().endswith(b'RuntimeError: resident worker failed')):
+        raise AssertionError((result, data))
+    print('PASS premature CLI response withheld after missing worker action')
     for prompt, token in (('1 0\n', 'tail:42'), ('2 0\n', 'tail:eos')):
         result, data = launch(True, prompt, token)
         if (not result.returncode or result.stdout or data or
