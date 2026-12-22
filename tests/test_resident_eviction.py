@@ -160,10 +160,13 @@ class Eviction(unittest.TestCase):
         prefix = log[:log.index(b'resident_index_keys')]
         for i, line in enumerate(shifted_key_counts(4097)):
             slot = 0 if i == 7 else i
-            self.assertRaisesRegex(ValueError, f'resident_index_keys slot={slot} ',
-                                   check_reset, 2049, 0, output, prefix + line, ids)
-        for bad in (log[:-1], log[:-1] + b' 4097\n', log + b'\n', log * 2):
-            self.assertRaises(ValueError, check_reset, 2049, 0, output, bad, ids)
+            for raw in (line, line[:-1], line + b'partial'):
+                self.assertRaisesRegex(ValueError, f'resident_index_keys slot={slot} ',
+                                       check_reset, 2049, 0, output, prefix + raw, ids)
+        self.assertRaisesRegex(ValueError, 'missing LF', check_reset,
+                               2049, 0, output, log[:-1], ids)
+        for bad in (log[:-1] + b' 4097\n', log + b'\n', log * 2):
+            self.assertRaisesRegex(ValueError, 'extra', check_reset, 2049, 0, output, bad, ids)
         for old, new in ((b'33587208', str(8 * 4097 * 4098 // 2).encode()),
                          (b'32776', b'32768'), (b'2049', b'4097'),
                          (b'verified rows 4097', b'verified rows 4096'),
