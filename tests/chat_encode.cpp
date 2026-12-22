@@ -823,6 +823,11 @@ void replay(const std::filesystem::path& root) {
         check(opened == 1 && submitted == 1 && slot.ready());
     };
     run("aab", {1097, 1419}, false);
+    const auto split = parse_chat_request(R"({"model":"Nano","messages":[{"role":"user",
+        "content":[{"type":"text","text":"aa"},{"type":"text","text":"b"}]}]})", 2);
+    const auto whole = parse_chat_request(
+        R"({"model":"Nano","messages":[{"role":"user","content":"aab"}]})", 2);
+    check(encoder(split) == encoder(whole));
     run("你好", {93159}, true);
     run("aab", {1097, 1419}, true);
     run("", {}, false);

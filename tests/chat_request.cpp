@@ -34,6 +34,16 @@ void text() {
     check(first.messages[0].content == std::string("測試\0\n", 8));
     check(next.stream && next.max_tokens == 5 && next.messages.size() == 2);
     check(next.messages[0].content == "" && next.messages[1].content == "xyz");
+    const auto parts = parse_chat_request(request(R"({"role":"user","content":[
+        {"type":"text","text":"測"},{"type":"text","text":""},
+        {"type":"text","text":"試\u0000\n"}]})"), 17);
+    check(parts.messages[0].content == first.messages[0].content);
+    for (const std::string bad : {"", "null", R"({"type":"text"})",
+                                  R"({"type":"text","text":null})",
+                                  R"({"type":"text","text":"x","te\u0078t":"y"})",
+                                  R"({"type":"audio","text":"x"})",
+                                  R"({"type":"text","text":"x","image_url":{}})"})
+        rejects(request(R"({"role":"user","content":[)" + bad + "]}"));
     check(parse_chat_request(request(user, R"(,"max_tokens":17)"), 17).max_tokens == 17);
     rejects(request(user), 0);
     for (const std::string s : {"0", "-1", "1.5", "true", "18", "18446744073709551616"})

@@ -94,6 +94,19 @@ inline ChatMessage::Call read_call(element call, simdjson::dom::parser& parser) 
     return {identifier(call["id"].value()), identifier(fn["name"].value()), std::move(args)};
 }
 
+inline void user_parts(element content, ChatMessage& msg) {
+    const auto parts = content.get_array().value();
+    if (!parts.size()) throw std::invalid_argument("empty user content array");
+    // Adjacent text is tokenized together, including BPE merges across parts.
+    msg.content.emplace();
+    for (auto part : parts) {
+        fields(part, {"type", "text"});
+        if (part["type"].get_string().value() != "text")
+            throw std::invalid_argument("unsupported user content part");
+        msg.content->append(part["text"].get_string().value());
+    }
+}
+
 inline void read_messages(element messages, ChatRequest& request) {
     std::set<std::string> pending, seen;
     simdjson::dom::parser arguments;
@@ -125,7 +138,9 @@ inline void read_messages(element messages, ChatRequest& request) {
             throw std::invalid_argument("unsupported chat role");
         }
         auto content = item["content"];
-        if (msg.tool_calls.empty() || (!content.error() && !content.is_null()))
+        if (msg.role == "user" && !content.error() && content.is_array())
+            user_parts(content.value(), msg);
+        else if (msg.tool_calls.empty() || (!content.error() && !content.is_null()))
             msg.content.emplace(content.get_string().value());
         request.messages.push_back(std::move(msg));
     }
