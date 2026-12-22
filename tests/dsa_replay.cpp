@@ -296,6 +296,62 @@ void replay_shorter_reservation(std::size_t capacity) {
         throw std::runtime_error("cross-page reuse changed earlier selection or final placement");
 }
 
+// A replacement slot reuses the same last physical page but has room
+// for just one of the two rows left by an interrupted chunk.
+void replay_shrunk_tail() {
+    using namespace kestrel;
+    constexpr auto capacity = kDsaTopK + 2;
+    std::vector<std::uint8_t> page(kPageBytes);
+    std::vector<float> scores(capacity, 0.f);
+    auto finish = [](PrefillChunk c, std::uint64_t delta) { return delta + c.count; };
+    {
+        KvSlot original(capacity);
+        const auto key = original.reset({1, 0, 1, 1});
+        if (original.prefill(key, 0, capacity, 0, kPageTokens, finish,
+                [&](auto layer, auto token, Placement p) {
+                    if (token >= kDsaTopK) {
+                        store_row(page, p.page, layer, token, capacity, marker(token + layer));
+                        scores[token] = 10.f;
+                    }
+                    return token != capacity - 1 || layer != kLayers - 1;
+                }))
+            throw std::runtime_error("last layer interruption ignored");
+        const auto reader = original.read(key);
+        if (reader.size() != kDsaTopK || reader.delta() != kDsaTopK || scores.back() != 10.f)
+            throw std::runtime_error("aborted final page committed");
+    }
+    KvSlot smaller(capacity - 1);
+    const auto key = smaller.reset({1, 0, 1, 1});
+    if (!smaller.prefill(key, 0, kDsaTopK, 1, 7, finish, [](auto, auto, auto) { return true; }))
+        throw std::runtime_error("narrower prompt rejected");
+    auto rewrite = [&](auto layer, auto token, Placement p) {
+        store_row(page, p.page, layer, token, capacity - 1, marker(layer));
+        scores[token] = 1.f;
+        return true;
+    };
+    try {
+        (void)smaller.append(key, kDsaTopK, 2, capacity, rewrite);
+        throw std::runtime_error("old reservation accepted by smaller slot");
+    } catch (const std::out_of_range&) {}
+    if (scores[kDsaTopK] != 10.f || !smaller.append(key, kDsaTopK, 1, capacity - 1, rewrite))
+        throw std::runtime_error("smaller slot rewrote an unadmitted row");
+    const auto reader = smaller.read(key);
+    if (reader.size() != capacity - 1 || reader.delta() != capacity - 1 ||
+        reader.select(scores, kDsaTopK).front() != kDsaTopK || scores.back() != 10.f)
+        throw std::runtime_error("replacement slot leaked the old winner");
+    try {
+        (void)reader.select(scores, capacity - 1);
+        throw std::runtime_error("old tail score visible after shrinking");
+    } catch (const std::out_of_range&) {}
+    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+        const auto logical = reader.row(layer, kDsaTopK);
+        const auto row = load_row(page, logical.page, layer, kDsaTopK, reader.size());
+        const auto expected = marker(layer);
+        if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+            throw std::runtime_error("smaller slot reused stale FP8 data");
+    }
+}
+
 // Reuse the last page of a 2,049-token prompt plus its reserved decode
 // row. The old scores beat every new score until each rewrite completes.
 void replay_reset_boundary() {
@@ -368,6 +424,7 @@ int main() {
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
     replay_shared_page();
+    replay_shrunk_tail();
     replay_reset_boundary();
     for (size_t len : {size_t{8192}, size_t{32768}, size_t{131072}, size_t{262144}}) {
         vector<float> scores(len, 0.f);
