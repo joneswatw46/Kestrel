@@ -142,6 +142,7 @@ def self_test():
     biased = lines.copy()
     tied = lines.copy()
     asymmetric = lines.copy()
+    early = lines.copy()
     reversing = lines.copy()
     for path, size in [('full', 652), ('dense', 520)]:
         for pair in range(10):
@@ -152,11 +153,13 @@ def self_test():
                 variants.reverse()
             for order, (name, ms) in enumerate(variants):
                 slow = (name == 'warp') == (path == 'full')
-                duration = (100 if slow else 1) if pair == 9 else (1 if slow else 2)
+                usual, spike = (1, 100) if slow else (2, 1)
                 block = pair // 2
                 base = (2 + block if path == 'full' else 6 - block) if name == 'shared_tree' else 1
                 for target, elapsed in [(lines, ms), (biased, 4 if order == 0 else 1), (tied, .125),
-                                        (asymmetric, duration), (reversing, base * (4 if order == block % 2 else 1))]:
+                                        (asymmetric, spike if pair == 9 else usual),
+                                        (early, spike if pair == 0 else usual),
+                                        (reversing, base * (4 if order == block % 2 else 1))]:
                     target.append(f'kv_write path={path} pair={pair} order={order} reduction={name} '
                                   f'warmup_pairs=2 rows=1024 payload_B_per_row={size} event_ms={elapsed} '
                                   f'mean_us_per_row={elapsed / 1.024:.9g} '
@@ -233,16 +236,21 @@ def self_test():
     # One long outlier reverses the winner by total throughput, but not by
     # median paired speedup. Reverse the reductions on dense as a sign check.
     skewed = report('\n'.join(asymmetric + [PASS]))
+    # Move the spike from the final BA to the first AB. Only the
+    # affected pair and balanced block should change position.
+    leading = report('\n'.join(early + [PASS]))
+    diagnostic = 'adjacent_ab_ba_geometric_speedup'
     for path, typical, outlier, aggregate in [('full', 2, .01, 19 / 109),
                                               ('dense', .5, 100, 109 / 19)]:
-        stats = skewed[path]
-        rate = 'aggregate_payload_B_per_s'
-        if (stats['paired_speedup_shared_tree_ms_over_warp_ms'] != [typical] * 9 + [outlier] or
-                stats[key] != typical or
-                not math.isclose(stats['warp'][rate] / stats['shared_tree'][rate], aggregate,
-                                 rel_tol=1e-15)):
-            raise AssertionError(stats)
-    diagnostic = 'adjacent_ab_ba_geometric_speedup'
+        for stats, index in ((skewed[path], -1), (leading[path], 0)):
+            ratios, blocks = [typical] * 10, [typical] * 5
+            ratios[index], blocks[index] = outlier, math.sqrt(typical * outlier)
+            rate = 'aggregate_payload_B_per_s'
+            if (stats['paired_speedup_shared_tree_ms_over_warp_ms'] != ratios or
+                    stats[diagnostic]['by_block'] != blocks or stats[key] != typical or
+                    not math.isclose(stats['warp'][rate] / stats['shared_tree'][rate], aggregate,
+                                     rel_tol=1e-15)):
+                raise AssertionError(stats)
     # Identical elapsed times imply equal reduction rates within each
     # path, yet the two paths still have different useful byte counts.
     equal = report('\n'.join(tied + [PASS]))
