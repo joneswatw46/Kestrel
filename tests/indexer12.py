@@ -696,6 +696,24 @@ def test_device_files(root):
                                 keys, lambda block: block, key_scales=scales, head_scores=heads)
     positions = np.array([512, *range(512), *range(513, 2048)], dtype='<u4')
     positions.tofile(ranks)
+    # A one-bit error outside both top-k lists can leave both scales
+    # and every dot product unchanged. Compare the raw K regardless.
+    key_file = root/'unranked_keys'
+    require(not (order == 2048).any(), 'key fixture lost its unranked row')
+    damaged = keys.copy()
+    damaged.view('<u4')[2048, 127] ^= 1
+    for data, first in ((damaged, (2048, 127)), (keys.byteswap(), (0, 0))):
+        data.tofile(key_file)
+        with redirect_stdout(io.StringIO()) as log:
+            with np.testing.assert_raises_regex(ValueError, 'device key bit mismatch'):
+                rank_prefix(np.eye(4, 128), np.array([1., 0., 0., 0.]), keys, lambda b: b,
+                            device_keys=key_file)
+        report = json.loads(log.getvalue().removeprefix('device_keys '))
+        require((report['first']['row'], report['first']['col']) == first, 'wrong first key')
+        if data is damaged:
+            require(report['bit_changes'] == 1 and not any(report['scale_first'].values()),
+                    'unranked bit change affected scales')
+    print('PASS synthetic unranked_key_bit endian_swap invalid=2')
     for fmt, divisor in (('pow2', 256), ('page', 448)):
         peaks = keys[:, 0].copy()
         if fmt == 'pow2':
