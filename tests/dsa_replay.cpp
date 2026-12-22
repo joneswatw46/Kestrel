@@ -448,7 +448,28 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
                 (void)load_row(page, logical, 5, promote, visible);
                 throw std::runtime_error("stale cutoff scale still readable");
             } catch (const std::invalid_argument&) {}
+            // A failed repair reaches the last DSA component after staging
+            // different K/V codes and scales. It must not publish either
+            // plane, touch another lane, or mask the original bad scale.
+            const auto before = page;
+            auto bad = marker(promote + 1);
+            bad.k.front() *= -1;
+            bad.v.back() *= -1;
+            bad.dsa.back() = std::numeric_limits<float>::quiet_NaN();
+            try {
+                store_row(page, logical, 5, promote, visible, bad);
+                throw std::runtime_error("accepted partial relocated row repair");
+            } catch (const std::invalid_argument&) {}
+            if (page != before)
+                throw std::runtime_error("failed relocated row repair changed page");
             store_row(page, logical, 5, promote, visible, marker(promote));
+            // The scale was the only corrupt field. No byte outside
+            // that field may change, even in an unselected lane.
+            const auto scale = rows.front().offsets[5];
+            if (!std::equal(page.begin(), page.begin() + scale, before.begin()) ||
+                !std::equal(page.begin() + scale + sizeof(float), page.end(),
+                            before.begin() + scale + sizeof(float)))
+                throw std::runtime_error("relocated repair changed unrelated bytes");
         }
         for (std::size_t rank = 0; rank < order.size(); ++rank) {
             const auto token = order[rank];
