@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsa_select.hpp"
+#include "indexer_query.hpp"
 #include "kv_page_codec.hpp"
 #include <array>
 #include <charconv>
@@ -12,7 +13,7 @@
 namespace indexer_test {
 // Q is captured before the final per-head dynamic round. Only the last
 // query competes against the full prefix. Its four mixing weights stay FP32.
-using Query = std::array<float, 516>;
+using Query = bench::IndexQuery;
 
 // The last two positions straddle a page and compete for the last
 // selected ID. A power-of-two scale rounds 1.05 and 1 to the same key.
@@ -51,21 +52,7 @@ inline Query read_last_query(std::istream& input, std::size_t count) {
     }
     if (input.peek() != std::char_traits<char>::eof() || input.bad())
         throw std::runtime_error("invalid query tail");
-    for (std::size_t offset = 0; offset < 512; offset += 128) {
-        auto head = std::span(q).subspan(offset, 128);
-        float peak = 0;
-        for (float v : head) peak = std::max(peak, std::abs(v));
-        const float ratio = peak / 448.f;
-        int exponent;
-        const float fraction = std::frexp(ratio, &exponent);
-        const float scale = ratio == 0 ? 0 :
-            std::max(0x1p-126f, std::ldexp(1.f, exponent - (fraction == .5f)));
-        for (auto& v : head) {
-            using namespace kestrel::fp8_kv_detail;
-            v = scale == 0 ? std::copysign(0.f, v) : decode(encode(v / scale)) * scale;
-            if (!std::isfinite(v)) throw std::runtime_error("FP8 query overflow");
-        }
-    }
+    bench::round_index_query(q);
     return q;
 }
 
