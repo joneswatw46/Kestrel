@@ -164,13 +164,18 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
     """Publish optional diagnostics only after both formats rank the full prefix."""
     require(0 < len(rows) <= 262144, 'invalid prefix length')
     values = np.empty((2, len(rows)), dtype=np.float64)
+    for output, label in ((key_scales, 'key scale'), (head_scores, 'head score')):
+        if output is None:
+            continue
+        require(output.shape == values.shape and output.dtype == np.float32
+                and output.flags.writeable, f'{label} layout')
+        # Each format must have distinct cells, including across the two rows.
+        require((len(rows) == 1 or abs(output.strides[1]) >= output.itemsize)
+                and not np.shares_memory(output[0], output[1]),
+                'overlapping diagnostic elements')
     if key_scales is not None:
-        require(key_scales.shape == values.shape and key_scales.dtype == np.float32
-                and key_scales.flags.writeable, 'key scale layout')
         staged_scales = np.empty_like(key_scales)
     if head_scores is not None:
-        require(head_scores.shape == values.shape and head_scores.dtype == np.float32
-                and head_scores.flags.writeable, 'head score layout')
         # Publishing head scores must not overwrite any committed key scale.
         # Disjoint strided views of one allocation are valid.
         require(key_scales is None or not np.shares_memory(key_scales, head_scores),
@@ -708,6 +713,17 @@ def test_last_tile_failure():
             rank(keys, unexpected_projection)
         np.testing.assert_array_equal(shared.view('<u4'), saved)
     print('PASS synthetic overlapping_outputs rejected=4 preserved_formats=2')
+
+    # A single output may alias itself even when no other output is requested.
+    # Cover a repeated column, a sub-float stride and one shared endpoint.
+    for strides in ((len(keys)*4, 0), (len(keys)*4, 2), ((len(keys)-1)*4, -4)):
+        view = np.ndarray((2, len(keys)), '<f4', buffer=shared, strides=strides,
+                          offset=(len(keys)-1)*4 if strides[1] < 0 else 0)
+        for field in ('key_scales', 'head_scores'):
+            with np.testing.assert_raises_regex(ValueError, 'overlapping diagnostic elements'):
+                rank_prefix(np.eye(4, 128), np.ones(4), keys, unexpected_projection, **{field: view})
+            np.testing.assert_array_equal(shared.view('<u4'), saved)
+    print('PASS synthetic internal_overlap rejected=6')
 
     # Replay over an existing capture. The two disjoint views share one
     # allocation, with an untouched guard between every pair of writes.
