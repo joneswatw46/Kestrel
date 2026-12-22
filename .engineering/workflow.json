@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T18:48:56+00:00",
-    "checked_revision": 2581,
+    "checked_at": "2026-12-22T18:54:00+00:00",
+    "checked_revision": 2587,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4320,6 +4320,16 @@
       "summary": "待同版 SM120 預載、獨立來源、冷暖載入與容量實測。",
       "title": "快取檔多重連結的拒用和重試",
       "updated_revision": 2580
+    },
+    {
+      "artifact": "tests/context_plan.cpp",
+      "created_revision": 2583,
+      "id": "EVD-347",
+      "method": "f53f8cd。512K 與 1M 合成上限，最後 33 格中 32 格預填、保留 1 格輸出。五段 1、9、7、9、6，分別於第二至第五段拒絕後重試。獨立故障注入 6/6 拒絕，正常 1/1。分樹指定四項、完整 Release 49/49 先過。不變更實際 dispatch 上限。 Mac f53f8cde77af52f6aa7b7772c923cce7db95a282，Release、ASan/UBSan 各 49/49。T47-0240-5yr7c1ny。",
+      "status": "unknown",
+      "summary": "待同版 SM120 冷暖載入、預載對照與容量實測，六路純文字及混載各 256K 實填和持續解碼不折抵。",
+      "title": "512K 與 1M 預填中斷後保留已提交位置",
+      "updated_revision": 2586
     }
   ],
   "findings": [],
@@ -30042,6 +30052,66 @@
       "operation": "activity.update",
       "revision": 2581,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T18:50:07+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2582,
+      "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T18:53:57+00:00",
+      "changed_ids": [
+        "EVD-347"
+      ],
+      "operation": "evidence.add",
+      "revision": 2583,
+      "summary": "新增 EVD-347 512K 與 1M 預填中斷後保留已提交位置"
+    },
+    {
+      "at": "2026-12-22T18:53:57+00:00",
+      "changed_ids": [
+        "EVD-347",
+        "LINK-963",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2584,
+      "summary": "新增 produced_by：TASK-032 → EVD-347"
+    },
+    {
+      "at": "2026-12-22T18:53:58+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-347",
+        "LINK-964"
+      ],
+      "operation": "link.add",
+      "revision": 2585,
+      "summary": "新增 validates：AC-043 → EVD-347"
+    },
+    {
+      "at": "2026-12-22T18:53:59+00:00",
+      "changed_ids": [
+        "EVD-347"
+      ],
+      "operation": "evidence.status",
+      "revision": 2586,
+      "summary": "EVD-347：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T18:54:00+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2587,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -38702,6 +38772,24 @@
       "to": "EVD-346",
       "type": "validates",
       "updated_revision": 2579
+    },
+    {
+      "created_revision": 2584,
+      "from": "TASK-032",
+      "id": "LINK-963",
+      "label": "",
+      "to": "EVD-347",
+      "type": "produced_by",
+      "updated_revision": 2584
+    },
+    {
+      "created_revision": 2585,
+      "from": "AC-043",
+      "id": "LINK-964",
+      "label": "",
+      "to": "EVD-347",
+      "type": "validates",
+      "updated_revision": 2585
     }
   ],
   "phase": "implementation_validation",
@@ -39073,7 +39161,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2581,
+  "revision": 2587,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -39121,9 +39209,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "待同版 SM120 預載、獨立來源、冷暖載入與容量實測。",
-        "updated_at": "2026-12-22T18:48:56+00:00",
-        "updated_revision": 2581
+        "summary": "待同版 SM120 冷暖載入、預載對照與容量實測，六路純文字及混載各 256K 實填和持續解碼不折抵。",
+        "updated_at": "2026-12-22T18:54:00+00:00",
+        "updated_revision": 2587
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -39868,6 +39956,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T18:48:56+00:00",
+  "updated_at": "2026-12-22T18:54:00+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
