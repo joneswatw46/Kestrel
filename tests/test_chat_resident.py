@@ -341,7 +341,14 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     wire != b'HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'):
                 raise AssertionError((wire, result))
             return result, data
-        if result.stdout or not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n'):
+        # A correct body still cannot be consumed as SSE if a retry
+        # inherits the previous JSON media type (or sends both).
+        fields = head.lower().split(b'\r\n')[1:]
+        types = [f.split(b':', 1)[1].strip() for f in fields if f.startswith(b'content-type:')]
+        connections = [f.split(b':', 1)[1].strip() for f in fields if f.startswith(b'connection:')]
+        expected = b'text/event-stream' if stream else b'application/json'
+        if (result.stdout or not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or types != [expected]
+                or connections != [b'close']):
             raise AssertionError((head, result.stderr))
         return result, data
 
