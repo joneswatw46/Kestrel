@@ -48,7 +48,8 @@ def serve_http(codec, prefix, checkpoint, fd):
                 api.stdin.flush()
                 if step + 1 == int(count):
                     break
-                action = api.stdout.readline()
+                # Reject an unterminated command at the longest legal line.
+                action = api.stdout.readline(len(b'cancel\n'))
                 if action not in (b'next\n', b'cancel\n'):
                     raise ValueError('incomplete resident HTTP exchange')
                 worker.stdin.write(action)
@@ -89,7 +90,7 @@ def generate(codec, prefix, checkpoint, body):
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
             api.stdin.close()
             while True:
-                action = api.stdout.readline()
+                action = api.stdout.readline(len(b'response\n'))
                 if action == b'response\n':
                     break
                 if action not in (b'next\n', b'cancel\n'):

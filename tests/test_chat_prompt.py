@@ -27,6 +27,17 @@ def codec(http):
     if not os.environ['PROMPT'].endswith('\n'):
         return
     token = sys.stdin.buffer.readline(10)
+    if os.environ['TOKEN'].startswith('action:'):
+        if token != b'42\n':
+            raise ValueError('missing initial ID')
+        try:
+            os.write(1, os.environ['TOKEN'].removeprefix('action:').encode())
+            for _ in range(128):
+                os.write(1, b'x' * 8192)
+        except BrokenPipeError:
+            if not sys.stdin.buffer.read():
+                print('codec drained after action', file=sys.stderr)
+        return
     if os.environ['TOKEN'].startswith('next:'):
         if token != b'262143\n':
             raise ValueError('missing initial ID')
@@ -59,6 +70,11 @@ def worker():
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = os.environ['TOKEN']
+    if token.startswith('action:'):
+        print(42, flush=True)
+        if not sys.stdin.buffer.read():
+            print('worker EOF before action', file=sys.stderr)
+        return
     if token.startswith('next:'):
         print(262143, flush=True)
         if sys.stdin.buffer.readline() != b'next\n':
@@ -145,6 +161,15 @@ def replay():
                 or error not in result.stderr or b'codec drained' not in result.stderr):
             raise AssertionError((http, result, data))
     print('PASS overlong prompt CLI/HTTP codec_drains=2 worker_starts=0')
+    for http in (False, True):
+        error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
+        for action in ('next', 'cancel', 'response'):
+            result, data = launch(http, '2 0\n', 'action:' + action)
+            if (not result.returncode or result.stdout or data or error not in result.stderr or
+                    b'codec drained after action' not in result.stderr or
+                    b'worker EOF before action' not in result.stderr):
+                raise AssertionError((http, action, result, data))
+    print('PASS overlong action CLI/HTTP codec_drains=6 worker_drains=6')
     for count in (2, 3):
         for token in ('262144', '0042', '-1'):
             result, data = launch(True, f'{count} 0\n', 'next:' + token)
