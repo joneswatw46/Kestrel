@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T01:59:06+00:00",
-    "checked_revision": 1436,
+    "checked_at": "2026-12-22T02:12:50+00:00",
+    "checked_revision": 1447,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2380,6 +2380,26 @@
       "summary": "原文字計數條件漏 104/110，逐答核對後漏 0/110，正常 10/10。另隔離原 interrupted 函式配合子程序及每列四字合成資料，8/8 正例，末答 CR、CRLF、缺 LF 漏 24→0。Release 及 ASan／UBSan 各 16/16，預設 14/14。EVD-114 保留，AC-025 待 T-48 同版完整前綴、新序列、重置與端到端配對。",
       "title": "正常重置雙答的分項核對與原中止函式回歸",
       "updated_revision": 1435
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1439,
+      "id": "EVD-177",
+      "method": "3af9ea1，兩批 CSV f914078c、0424b988 重建 27 行，固定 12 個 ID，用替身計時和程序測 run 與即時 Panel.check 的報告檢查。T37-1000-190dojtx，0e9ffd56→b802a386。",
+      "status": "unknown",
+      "summary": "正常 27/27。缺欄、重複、小數、行尾、成本及總耗時異常漏 423/561→0，包含追加 1 ns 漏 18/27→0。主機回歸，未判定實機效能。",
+      "title": "單答策略報告的計時完整性與分項界線",
+      "updated_revision": 1442
+    },
+    {
+      "artifact": "docs/speculative.md",
+      "created_revision": 1443,
+      "id": "EVD-178",
+      "method": "09c366f，重播原 experiment 的 9 筆錄製及 18 筆即時模式歷史數據，以替身模擬子程序、時鐘及追蹤，三輪順序與獨立重算。T37-1000-190dojtx，3fa276f5→d87bd888、離線研究 54b1f8e3b。",
+      "status": "unknown",
+      "summary": "六組中位數、吞吐和決策均值不變。錄製樣本截短、多報及接受數錯誤的漏判由 57、63、48 下降至零，174 次均在輸出摘要前拒絕。雙版各 16/16。EVD-114 失敗保留，AC-025 待 T-48 同版完整前綴、新增序列、重置及實際端到端配對。",
+      "title": "錄製草稿在每筆輪替時計算接受數與提交位置",
+      "updated_revision": 1446
     }
   ],
   "findings": [],
@@ -16670,6 +16690,116 @@
       "operation": "activity.update",
       "revision": 1436,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T02:02:30+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1437,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T02:10:04+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1438,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T02:11:28+00:00",
+      "changed_ids": [
+        "EVD-177"
+      ],
+      "operation": "evidence.add",
+      "revision": 1439,
+      "summary": "新增 EVD-177 單答策略報告的計時完整性與分項界線"
+    },
+    {
+      "at": "2026-12-22T02:11:29+00:00",
+      "changed_ids": [
+        "EVD-177",
+        "LINK-508",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1440,
+      "summary": "新增 produced_by：TASK-017 → EVD-177"
+    },
+    {
+      "at": "2026-12-22T02:11:29+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-177",
+        "LINK-509"
+      ],
+      "operation": "link.add",
+      "revision": 1441,
+      "summary": "新增 validates：AC-025 → EVD-177"
+    },
+    {
+      "at": "2026-12-22T02:11:30+00:00",
+      "changed_ids": [
+        "EVD-177"
+      ],
+      "operation": "evidence.status",
+      "revision": 1442,
+      "summary": "EVD-177：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T02:11:30+00:00",
+      "changed_ids": [
+        "EVD-178"
+      ],
+      "operation": "evidence.add",
+      "revision": 1443,
+      "summary": "新增 EVD-178 錄製草稿在每筆輪替時計算接受數與提交位置"
+    },
+    {
+      "at": "2026-12-22T02:11:30+00:00",
+      "changed_ids": [
+        "EVD-178",
+        "LINK-510",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1444,
+      "summary": "新增 produced_by：TASK-017 → EVD-178"
+    },
+    {
+      "at": "2026-12-22T02:11:31+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-178",
+        "LINK-511"
+      ],
+      "operation": "link.add",
+      "revision": 1445,
+      "summary": "新增 validates：AC-025 → EVD-178"
+    },
+    {
+      "at": "2026-12-22T02:11:31+00:00",
+      "changed_ids": [
+        "EVD-178"
+      ],
+      "operation": "evidence.status",
+      "revision": 1446,
+      "summary": "EVD-178：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T02:12:50+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1447,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -21235,6 +21365,42 @@
       "to": "EVD-176",
       "type": "validates",
       "updated_revision": 1434
+    },
+    {
+      "created_revision": 1440,
+      "from": "TASK-017",
+      "id": "LINK-508",
+      "label": "",
+      "to": "EVD-177",
+      "type": "produced_by",
+      "updated_revision": 1440
+    },
+    {
+      "created_revision": 1441,
+      "from": "AC-025",
+      "id": "LINK-509",
+      "label": "",
+      "to": "EVD-177",
+      "type": "validates",
+      "updated_revision": 1441
+    },
+    {
+      "created_revision": 1444,
+      "from": "TASK-017",
+      "id": "LINK-510",
+      "label": "",
+      "to": "EVD-178",
+      "type": "produced_by",
+      "updated_revision": 1444
+    },
+    {
+      "created_revision": 1445,
+      "from": "AC-025",
+      "id": "LINK-511",
+      "label": "",
+      "to": "EVD-178",
+      "type": "validates",
+      "updated_revision": 1445
     }
   ],
   "phase": "implementation_validation",
@@ -21474,7 +21640,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1436,
+  "revision": 1447,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -21486,9 +21652,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "T-37 TASK-017，EVD-175、176，c7f9c1e、70e81c4，管線漏 168→0、雙答漏 104→0，長答雙版 830107b7。10:00 先核實排程、原串、工作樹、活動與 T-48。空閒時接續真實即時草稿測試的同條件計時核對，驗 tests/draft_policy.py 單答遺失或重複欄位是否扭曲關閉、固定與自適應配對。完整前綴及新增序列不降門檻，EVD-114 保留，#2760 實機 T-48 統排，未驗不合併。續辦依 ~/Default-Workspace/task-closeout/README.md 記基線附前後收據，T37-0945-4jis4iu3。",
-        "updated_at": "2026-12-22T01:59:06+00:00",
-        "updated_revision": 1436
+        "summary": "T-37 TASK-017，EVD-177、178，3af9ea1、09c366f，單答計時及錄製輪次反例漏判歸零，長答雙版 7cd6502c。#3140 原事項已歸檔，保持原狀。10:15 接續先核最新方向、排程、工作樹及 T-48 實測。有授權且空閒則重播 EVD-114 實機首敗的原始輸出，核對串流第一個分歧及丟失的逐輪時間能否分辨成因；實機只由 T-48 統排。保留完整前綴、新序列、重置及同版配對，未驗不合併。依 ~/Default-Workspace/task-closeout/README.md 留前後收據，本輪 T37-1000-190dojtx。",
+        "updated_at": "2026-12-22T02:12:50+00:00",
+        "updated_revision": 1447
       },
       {
         "actor": "T-47",
@@ -22031,6 +22197,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T01:59:06+00:00",
+  "updated_at": "2026-12-22T02:12:50+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
