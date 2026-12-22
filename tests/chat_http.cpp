@@ -63,6 +63,11 @@ struct Pair {
     }
 };
 
+std::string frame(const std::string& body, const std::string& extra = {}) {
+    return "POST /v1/chat/completions HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n" +
+           extra + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
 std::string request(bool stream, std::string extra = {}, std::size_t size = 0, unsigned limit = 8,
                     const std::string& text = "搜尋") {
     std::string body =
@@ -72,8 +77,7 @@ std::string request(bool stream, std::string extra = {}, std::size_t size = 0, u
         check(size >= body.size());
         body.insert(0, size - body.size(), ' ');
     }
-    return "POST /v1/chat/completions HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n" +
-           extra + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    return frame(body, extra);
 }
 
 constexpr auto args = R"({"path":"目錄"})";
@@ -173,6 +177,88 @@ void replay(bool stream) {
     expected += ref.finish();
     check(reply.substr(end + 4) == expected);
     check(encoded == 3 && submitted == 2 && cancelled == 1 && completed == 1 && slot.ready());
+}
+
+// Feed the first connection's actual assistant message back into the next
+// request. The fixture echoes parsed content without a model template.
+void tool_roundtrip(bool stream) {
+    const ChatEndpoint endpoint{"Nano", 128, 8, 4096};
+    unsigned encoded = 0, completed = 0;
+    ChatDelivery slot([&](bool cancel) { ++completed; return !cancel; });
+    const std::string user = R"({"role":"user","content":"搜尋"})";
+    const std::string schema = R"({"type":"function","function":{"name":"read"}})";
+    auto exchange = [&](const std::string& wire, bool valid = true) {
+        Pair pair;
+        pair.send_request(wire);
+        serve_chat_http(pair.fd[0], endpoint, "id", 1, slot,
+            [&](const ChatRequest& req) -> std::string {
+                ++encoded;
+                const auto& messages = req.messages;
+                if (encoded == 1) {
+                    check(!req.stream && req.tools == std::vector<std::string>{schema});
+                    check(messages.size() == 1 && messages[0].content == "搜尋");
+                    return "calls";
+                }
+                check(req.tools.empty());
+                if (encoded == 2) {
+                    check(req.stream == stream && messages.size() == 4);
+                    const auto& calls = messages[1].tool_calls;
+                    check(calls.size() == 2 && calls[0].name == "read" && calls[1].name == "read");
+                    check(calls[0].id == "a" && calls[0].arguments == R"({"page":1})");
+                    check(calls[1].id == "b" && calls[1].arguments == R"({"page":2})");
+                    check(messages[2].tool_call_id == "b" && messages[2].content == "二");
+                    check(messages[3].tool_call_id == "a" && messages[3].content == "一");
+                    return *messages[2].content + *messages[3].content;
+                }
+                check(req.stream != stream && messages.size() == 1 && messages[0].content == "新");
+                check(messages[0].tool_calls.empty() && messages[0].tool_call_id.empty());
+                return *messages[0].content;
+            },
+            [&](std::string_view text, auto, ChatDelivery& events) {
+                if (text == "calls") {
+                    events.tool("a", "read");
+                    events.tool("b", "read");
+                    events.arguments(1, R"({"page":2})");
+                    events.arguments(0, R"({"page":1})");
+                } else {
+                    events.text(text);
+                }
+                return false;
+            });
+        const auto reply = pair.read_until();
+        check(slot.ready());
+        if (!valid) {
+            check(reply == "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            check(encoded == 1 && completed == 1);
+            return std::string{};
+        }
+        const auto end = reply.find("\r\n\r\n");
+        check(reply.starts_with("HTTP/1.1 200 OK\r\n") && end != reply.npos);
+        return reply.substr(end + 4);
+    };
+    const auto first = exchange(frame(R"({"model":"Nano","messages":[)" + user + R"(],"tools":[)" + schema + "]}"));
+    simdjson::dom::parser parser;
+    const auto choice = parser.parse(first).value()["choices"].at(0).value();
+    check(choice["finish_reason"].get_string().value() == "tool_calls");
+    const auto history = user + "," + simdjson::minify(choice["message"].value());
+    const std::string a = R"(,{"role":"tool","content":"一","tool_call_id":"a"})";
+    const std::string b = R"(,{"role":"tool","content":"二","tool_call_id":"b"})";
+    auto follow = [&](const std::string& results) {
+        return frame(R"({"model":"Nano","messages":[)" + history + results + R"(],"stream":)" +
+                     (stream ? "true" : "false") + "}");
+    };
+    exchange(follow(b), false);
+    exchange(follow(a + a), false);
+    auto expected = [](bool sse, std::string_view text) {
+        ChatResponse ref("id", "Nano", 1, sse);
+        auto body = ref.start();
+        body += ref.text(text);
+        body += ref.finish();
+        return body;
+    };
+    check(exchange(follow(b + a)) == expected(stream, "二一"));
+    check(exchange(request(!stream, "", 0, 8, "新")) == expected(!stream, "新"));
+    check(encoded == 3 && completed == 3);
 }
 
 void resident(bool stream) {
@@ -450,6 +536,8 @@ int main(int argc, char** argv) {
 #endif
     replay(true);
     replay(false);
+    tool_roundtrip(true);
+    tool_roundtrip(false);
     resident(true);
     resident(false);
 }
