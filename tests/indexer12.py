@@ -586,6 +586,22 @@ def test_weight_drop():
             compare_order(rounded, order, len(keys))
     print('PASS synthetic weight_drop formats=2 winner=2048 fp32_heads_rank_rejections=2')
 
+    # FP32 spacing changes by a factor of two at -1. Exactly halfway
+    # rounds to -1 in both directions. One FP64 step farther crosses it.
+    pair = np.zeros((2, 128), dtype=np.float32)
+    pair[0, :2] = 1
+    for gap in (-2**-23, 2**-24):
+        midpoint = -1 + gap / 2
+        for weight, rounded in ((midpoint, 0.), (np.nextafter(midpoint, -1 + gap), gap)):
+            device = np.empty((2, 2), dtype=np.float32)
+            values, orders = rank_prefix(np.eye(4, 128), np.array([1., weight, 0., 0.]),
+                                         pair, lambda block: block, head_scores=device)
+            np.testing.assert_array_equal(values[:, 0], (1 + weight) / math.sqrt(512))
+            np.testing.assert_array_equal(orders, [[1, 0] if gap < 0 else [0, 1]] * 2)
+            np.testing.assert_array_equal(device[:, 0], np.float32(rounded / math.sqrt(512)))
+            np.testing.assert_array_equal(device[:, 1], 0.)
+    print('PASS synthetic negative_half formats=2 directions=2 nearest_even=2 nextafter=2')
+
 
 def test_score_rounding():
     # Head 1 wins even after rounding the final score, but its weight
