@@ -164,6 +164,7 @@ def compare_index_traces(plain, indexed, prompt, *, words=248 * 3072 + 262144, f
     stride = words * 4
     rows = 2 * prompt + feedback
     with plain.open('rb') as a, indexed.open('rb') as b:
+        check_index_sources(a, b, prompt, words, feedback)
         for i in range(rows):
             left, right = a.read(stride), b.read(stride)
             if len(left) != stride or len(right) != stride:
@@ -327,6 +328,12 @@ def self_test():
 
         record = (row(1, 2, 3) + row(4, 5, 6)) * 2 + row(7, 8, 9)
         paired(record, record)
+        for alias in (plain, Path(td) / 'hard', Path(td) / 'soft'):
+            if alias.name == 'hard':
+                os.link(plain, alias)
+            elif alias.name == 'soft':
+                alias.symlink_to(plain)
+            rejects(lambda: compare_index_traces(plain, alias, 2, words=4, feedback=1))
         for changed in (record[:-1], record + b'!', record[:32] + row(5, 4, 3) + record[48:],
                         record[:-16] + row(7, 8, math.nan)):
             rejects(paired, record, changed)
