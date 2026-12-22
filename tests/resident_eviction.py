@@ -85,15 +85,21 @@ def check_reset(rows, status, stdout, stderr, ids):
         line, lf, tail = tail.partition(b'\n')
         if not lf or line != record.encode():
             raise ValueError(f'reset expected={record} got={line[:96]!r}')
-    if not tail.startswith(b'resident_index_keys rows ') or not tail.endswith(b'\n'):
+    # Check the eight counters before any missing LF or trailing diagnostics.
+    line, lf, tail = tail.partition(b'\n')
+    if not line.startswith(b'resident_index_keys rows '):
         raise ValueError('malformed reset resident_index_keys')
-    keys = tail[len(b'resident_index_keys rows '):-1].split(b' ', 8)
+    keys = line[len(b'resident_index_keys rows '):].split(b' ', 8)
     for slot in range(8):
         if slot >= len(keys) or keys[slot] != str(total).encode():
             got = repr(keys[slot][:24]) if slot < len(keys) else 'missing'
             raise ValueError(f'reset resident_index_keys slot={slot} expected={total} got={got}')
     if len(keys) != 8:
         raise ValueError('extra reset resident_index_keys')
+    if not lf:
+        raise ValueError('missing LF after reset resident_index_keys')
+    if tail:
+        raise ValueError('extra bytes after reset resident_index_keys')
 
 
 class StoreOnce(argparse.Action):
