@@ -1,0 +1,80 @@
+#include "kv_budget.hpp"
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+using namespace kestrel;
+
+namespace {
+bool same_budget(const DeviceBudget& a, const DeviceBudget& b) {
+    return a.weights == b.weights && a.adapter == b.adapter &&
+           a.workspace == b.workspace && a.reserve == b.reserve &&
+           a.required() == b.required();
+}
+}
+
+int main() {
+    bool ok = true;
+    auto check = [&](bool cond, const char* msg) {
+        if (!cond) { std::cerr << "FAIL: " << msg << "\n"; ok = false; }
+    };
+    auto oor = [&](auto fn) {
+        try { fn(); return false; }
+        catch (const std::out_of_range&) { return true; }
+        catch (...) { return false; }
+    };
+    auto ovf = [&](auto fn) {
+        try { fn(); return false; }
+        catch (const std::overflow_error&) { return true; }
+        catch (...) { return false; }
+    };
+
+    const std::uint64_t weights = 63283852200ULL;
+    const std::uint64_t adapter = 0ULL;
+    const std::uint64_t nonkv = 136757280ULL - 67108864ULL;
+    const std::uint64_t reserve = 256ULL * 1024ULL * 1024ULL;
+    const std::uint64_t scratch = 8192ULL;
+    DeviceBudget base{weights, adapter, nonkv, reserve};
+
+    auto expected = [&](std::size_t cap) {
+        const std::uint64_t pages = (static_cast<std::uint64_t>(cap) + 15ULL) / 16ULL;
+        const std::uint64_t page_bytes = pages * 83456ULL;
+        const std::uint64_t table_bytes = ((pages * 4ULL) + 255ULL) / 256ULL * 256ULL;
+        return DeviceBudget{weights, adapter, nonkv + page_bytes + table_bytes + scratch, reserve};
+    };
+
+    for (std::size_t cap : {std::size_t(1), std::size_t(16), std::size_t(17),
+                            std::size_t(1024), std::size_t(1025), std::size_t(262144)}) {
+        DeviceBudget got = paged_budget(base, cap, scratch);
+        DeviceBudget exp = expected(cap);
+        check(same_budget(got, exp), "independent page formula mismatch");
+        const std::uint64_t need = exp.required();
+        got.check_resident_capacity(need);
+        bool rejected_minus_one = false;
+        try { got.check_resident_capacity(need - 1ULL); }
+        catch (const std::runtime_error&) { rejected_minus_one = true; }
+        check(rejected_minus_one, "capacity minus one rejected");
+        got.check_resident_capacity(need);
+    }
+
+    DeviceBudget empty{0ULL, 0ULL, 0ULL, 0ULL};
+    check(oor([&] { paged_budget(empty, 0, scratch); }), "zero capacity rejected");
+    check(oor([&] { paged_budget(empty, static_cast<std::size_t>(kMaxTokens) + 1, scratch); }),
+          "over-limit capacity rejected");
+
+    DeviceBudget ws_over{0ULL, 0ULL, std::numeric_limits<std::uint64_t>::max() - 1000ULL, 0ULL};
+    check(ovf([&] { paged_budget(ws_over, 16, 0); }), "workspace overflow rejected");
+
+    DeviceBudget total_over{std::numeric_limits<std::uint64_t>::max(), 0ULL, 0ULL, 0ULL};
+    check(ovf([&] { paged_budget(total_over, 16, 0); }), "total overflow rejected");
+
+    DeviceBudget retry_base{weights, adapter, nonkv, reserve};
+    check(oor([&] { paged_budget(retry_base, 0, scratch); }), "reject before retry");
+    DeviceBudget retry_got = paged_budget(retry_base, 1024, scratch);
+    check(same_budget(retry_got, expected(1024)), "retry after rejection mismatch");
+
+    if (!ok) return 1;
+    std::cout << "PASS\n";
+    return 0;
+}
