@@ -1240,12 +1240,7 @@ struct Readout {
 };
 
 int parse(std::string_view s) {
-    int id = 0;
-    auto end = s.data() + s.size();
-    auto [p, ec] = std::from_chars(s.data(), end, id);
-    if (ec != std::errc{} || p != end || id < 0 || id >= vocab)
-        throw std::invalid_argument("invalid token");
-    return id;
+    return bench::token_id(s, vocab);
 }
 
 #ifdef KESTREL_IMAGE_CHAT
@@ -1422,7 +1417,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                      through || greedy ? 3 :
                      dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--resident-greedy N [--reserve-mib N]|--resident-step N [--reserve-mib N]|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--resident-greedy N [--reserve-mib N]|--resident-step N [--reserve-mib N]|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...] (selected --resident-greedy also accepts --stdin-ids instead of IDs)");
     const int count = greedy ? parse(argv[2]) : 0;
     if (greedy && (count < 1 || count > top_k))
         throw std::invalid_argument("invalid generation length");
@@ -1491,6 +1486,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     for (int i = root + 1; prompts.empty() && i < argc; ++i) {
         std::string_view arg(argv[i]);
+        if (arg == "--stdin-ids") {
+            tokens = bench::resident_stdin_ids(std::cin, resident_greedy && selected_index,
+                                               argc - root - 1, history_limit, vocab);
+            length = static_cast<int>(tokens.size());
+            break;
+        }
         if (arg == "reset") {
             if (tokens.empty() || tokens.back() < 0 || i == argc - 1)
                 throw std::invalid_argument("empty sequence");
