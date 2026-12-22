@@ -805,8 +805,10 @@ void pinned_tools(const bench::ChatCodec& codec) {
         // Never publish the first call as a successful group, or append
         // a second HTTP status line, if call B fails to decode.
         auto reject_second = [&](const std::vector<int>& tokens, std::size_t budget,
-                                 std::string_view reason, const std::string& prefix) {
-            const auto bad = transcript(tokens, budget == tokens.size() ? "done" : "cancelled");
+                                 std::string_view reason, const std::string& prefix,
+                                 bool confirmed = true) {
+            const bool last = budget == tokens.size();
+            const auto bad = transcript(tokens, last == confirmed ? "done" : "cancelled");
             std::istringstream replies(bad + transcript(calls, "done"));
             std::ostringstream sent;
             ResidentChatStep engine(replies, sent);
@@ -816,14 +818,25 @@ void pinned_tools(const bench::ChatCodec& codec) {
             bool failed = false;
             try { bench::serve_resident_http(rejected.fd[0], turn, "id", 1, engine, codec); }
             catch (const std::invalid_argument& e) {
-                check(std::string_view(e.what()) == reason);
+                check(confirmed && std::string_view(e.what()) == reason);
+                failed = true;
+            } catch (const std::runtime_error& e) {
+                check(!confirmed && e.what() == std::string(reason) + "; cancellation unconfirmed");
                 failed = true;
             }
             const auto commands = prompt_line(budget) + action_lines(tokens.size(), budget);
-            check(failed && engine.slot.ready() && !engine.slot.active());
+            check(failed && engine.slot.ready() == confirmed && !engine.slot.active());
             check(body(rejected) == prefix);
             check(sent.str() == commands && replies.tellg() == std::streamoff(bad.size()));
             retry.send_request(request_wire);
+            if (!confirmed) {
+                bool blocked = false;
+                try { bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec); }
+                catch (const std::logic_error&) { blocked = true; }
+                check(blocked && retry.read_until().empty() && sent.str() == commands);
+                check(replies.tellg() == std::streamoff(bad.size()));
+                return;
+            }
             bench::serve_resident_http(retry.fd[0], endpoint, "id", 1, engine, codec);
             check(body(retry) == answer && engine.slot.ready() && sent.str() == commands + launch(calls.size()));
             check(replies.peek() == std::char_traits<char>::eof());
@@ -843,8 +856,9 @@ void pinned_tools(const bench::ChatCodec& codec) {
         for (bool last : {false, true}) {
             reject_second(incomplete, last ? incomplete.size() : calls.size(),
                           "expected a tool argument object", expected_calls(false, false, 2));
-            reject_second(unknown, last ? unknown.size() : calls.size(),
-                          "undeclared generated tool", prefix);
+            for (bool confirmed : {false, true})
+                reject_second(unknown, last ? unknown.size() : calls.size(),
+                              "undeclared generated tool", prefix, confirmed);
         }
         if (!stream) {
             simdjson::dom::parser parser;
