@@ -25,7 +25,7 @@ public:
 
     void append(std::size_t layer, std::size_t token, std::span<const float> key) {
         auto& rows = layers.at(layer);
-        if (token != rows.size() || token >= kestrel::kDsaTopK)
+        if (token != rows.size() || token >= kestrel::kMaxTokens)
             throw std::runtime_error("invalid resident index position");
         Entry ref;
         ref.scale = kestrel::encode_fp8_kv(key, ref.codes);
@@ -37,7 +37,9 @@ public:
     void check_rank(std::size_t layer, const IndexQuery& query,
                     std::span<const float> scores, std::span<const std::uint32_t> ids) {
         const auto& rows = layers.at(layer);
-        if (rows.empty() || rows.size() != scores.size() || ids.size() != scores.size())
+        // Beyond the cutoff, even evicted rows need a score check.
+        if (rows.empty() || rows.size() != scores.size() ||
+            ids.size() != std::min(rows.size(), kestrel::kDsaTopK))
             throw std::runtime_error("incomplete resident index rank");
         auto fail = [&](const char* what, std::size_t i) {
             throw std::runtime_error("resident index mismatch slot=" + std::to_string(layer) +
