@@ -23,6 +23,17 @@ INTEGER_RE = re.compile(r"[0-9]+", re.ASCII)
 PAYLOAD_BASE = 63283851710
 
 
+def _check_memory(values):
+    capacity = values["capacity"]
+    if capacity == 0:
+        raise ValueError("capacity must be greater than zero")
+    for field in ("free_before", "free_after"):
+        free = values[field]
+        if free > capacity:
+            raise ValueError(f"{field} exceeds capacity")
+    return None
+
+
 def summarize(path):
     with open(path, "r", encoding="utf-8", newline="") as handle:
         reader = csv.reader(handle, strict=True)
@@ -99,6 +110,7 @@ def summarize(path):
         if values["spawn_ms"] < values["ready_ms"]:
             raise ValueError("spawn_ms must be >= ready_ms")
 
+        _check_memory(values)
         total_pages = values["total_pages"]
         if total_pages <= 0:
             raise ValueError("total_pages must be positive")
