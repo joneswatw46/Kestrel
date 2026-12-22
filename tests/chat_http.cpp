@@ -63,9 +63,10 @@ struct Pair {
     }
 };
 
-std::string request(bool stream, std::string extra = {}, std::size_t size = 0, unsigned limit = 8) {
+std::string request(bool stream, std::string extra = {}, std::size_t size = 0, unsigned limit = 8,
+                    const std::string& text = "搜尋") {
     std::string body =
-        R"({"model":"Nano","messages":[{"role":"user","content":"搜尋"}],"max_tokens":)" +
+        R"({"model":"Nano","messages":[{"role":"user","content":")" + text + R"("}],"max_tokens":)" +
         std::to_string(limit) + R"(,"stream":)" + (stream ? "true" : "false") + "}";
     if (size) {
         check(size >= body.size());
@@ -246,6 +247,71 @@ void resident(bool stream) {
     }
 }
 #ifdef KESTREL_CHAT_TEKKEN
+// The literal tool marker in a user's message is plain text. The matching
+// control ID from a text-only worker must instead abort the open response.
+void tool_boundary(const bench::ChatCodec& codec, bool stream) {
+    const ChatEndpoint endpoint{"Nano", 128, 8, 1024};
+    const std::string literal = "[TOOL_CALLS][ARGS][CALL_ID]";
+    std::istringstream ids("34\n1120\n35\n9\ncancelled\n"
+                           "1097\n2\ncancelled\n"
+                           "34\n1120\n9\ndone\n");
+    std::ostringstream actions;
+    ResidentChatStep worker(ids, actions, 8);
+    unsigned encoded = 0;
+    auto serve = [&](Pair& pair) {
+        pair.send_request(request(stream, "", 0, 8, literal));
+        serve_chat_http(pair.fd[0], endpoint, "id", 1, worker,
+            [&](const ChatRequest& req) {
+                ++encoded;
+                return codec.encode(req);
+            },
+            [&](const auto& prompt, auto count, ChatDelivery& slot) {
+                check(prompt.size() > 15 && prompt[13] == 3 && prompt.back() == 4);
+                std::string text;
+                for (std::size_t i = 14; i + 1 < prompt.size(); ++i) {
+                    check(prompt[i] >= 1000);
+                    text += codec.piece(prompt[i] - 1000);
+                }
+                check(text == literal);
+                return worker.generate(count, codec.decoder(slot));
+            });
+    };
+    auto response = [&](Pair& pair, const std::string& expected) {
+        const auto wire = pair.read_until();
+        const auto end = wire.find("\r\n\r\n");
+        check(wire.starts_with("HTTP/1.1 200 OK\r\nConnection: close\r\n") && end != wire.npos);
+        check(wire.substr(end + 4) == expected);
+    };
+    Pair rejected, retry, unconfirmed, blocked;
+    ChatResponse ref("id", "Nano", 1, stream);
+    const auto start = ref.start();
+    bool failed = false;
+    try { serve(rejected); }
+    catch (const std::invalid_argument&) { failed = true; }
+    check(failed && worker.slot.ready() && actions.str() == "next\nnext\nnext\ncancel\n");
+    response(rejected, start);
+
+    actions.str("");
+    serve(retry);
+    auto expected = start + ref.text("a");
+    expected += ref.finish();
+    response(retry, expected);
+    check(worker.slot.ready() && actions.str() == "next\ncancel\n");
+
+    // A bad cancellation ack must poison the slot even inside [THINK].
+    actions.str("");
+    failed = false;
+    try { serve(unconfirmed); }
+    catch (const std::runtime_error&) { failed = true; }
+    check(failed && !worker.slot.ready() && !worker.slot.active());
+    response(unconfirmed, start);
+    failed = false;
+    try { serve(blocked); }
+    catch (const std::logic_error&) { failed = true; }
+    check(failed && encoded == 3 && blocked.read_until().empty());
+    check(actions.str() == "next\nnext\ncancel\n" && ids.peek() == std::char_traits<char>::eof());
+}
+
 // Replay resident protocol bytes on a socket pair with the pinned vocabulary.
 // No model or listening socket is needed. A cancelled request ends mid-codepoint.
 void tekken(const bench::ChatCodec& codec, bool stream) {
@@ -260,9 +326,7 @@ void tekken(const bench::ChatCodec& codec, bool stream) {
     std::ostringstream actions;
     ResidentChatStep worker(ids, actions, 8);
     auto run = [&](Pair& pair, unsigned count = 8, bool disconnect = false) {
-        auto wire = request(stream, "", 0, count);
-        wire.replace(wire.find("搜尋"), std::string_view("搜尋").size(), "你好");
-        pair.send_request(wire);
+        pair.send_request(request(stream, "", 0, count, "你好"));
         serve_chat_http(pair.fd[0], endpoint, "id", 1, worker, codec.encode,
             [&](const auto& encoded, auto limit, ChatDelivery& slot) {
                 check(encoded == prompt && limit == count);
@@ -339,6 +403,8 @@ int main(int argc, char** argv) {
         const auto codec = bench::make_chat_codec(argv[1]);
         tekken(codec, false);
         tekken(codec, true);
+        tool_boundary(codec, false);
+        tool_boundary(codec, true);
     }
 #else
     (void)argv;
