@@ -3,6 +3,7 @@
 python3 -B bench/chat_resident.py KESTREL_CHAT_ENCODE_TEST KESTREL_PREFIX CHECKPOINT
 """
 import json
+import math
 import os
 import select
 import subprocess
@@ -129,6 +130,24 @@ def tool_text(value, *, allow_empty=False):
     return value
 
 
+def check_argument_values(value):
+    # The inner JSON can hide another layer of escapes. Match the UTF-8
+    # and numeric ranges of the native simdjson DOM used for tool history.
+    if isinstance(value, dict):
+        for key, child in value.items():
+            key.encode('utf-8')
+            check_argument_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            check_argument_values(child)
+    elif isinstance(value, str):
+        value.encode('utf-8')
+    elif type(value) is int and not -(1 << 63) <= value < (1 << 64):
+        raise ValueError('tool integer out of range')
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError('tool number out of range')
+
+
 def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     """Return None for a frame without a choice, or the single choice's end state."""
     def invalid_number(value):
@@ -211,6 +230,7 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                               object_pairs_hook=unique_fields)
             if not isinstance(args, dict):
                 raise ValueError('expected a tool argument object')
+            check_argument_values(args)
     elif reason == 'stop' and id_by_index:
         raise ValueError('unexpected tool call before stop')
     return reason is not None
