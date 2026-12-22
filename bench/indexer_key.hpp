@@ -19,7 +19,19 @@ class IndexReadback {
         float scale;
     };
     std::array<std::vector<Entry>, kestrel::kLayers> layers;
+    // Full resident ranking must verify every causal prefix exactly once.
+    // Page-only diagnostics and isolated last-row probes may skip queries.
+    bool require_all_ranks;
+    std::array<std::size_t, kestrel::kLayers> ranked{};
+
+    void require_prefix(std::size_t layer, std::size_t count) const {
+        if (require_all_ranks && ranked.at(layer) != count)
+            throw std::runtime_error("resident rank coverage slot=" + std::to_string(layer) +
+                " expected=" + std::to_string(count) + " verified=" + std::to_string(ranked[layer]));
+    }
 public:
+    explicit IndexReadback(bool require_all = false) : require_all_ranks(require_all) {}
+
     std::size_t verified_rows = 0;
     std::size_t verified_scores = 0;
 
@@ -27,6 +39,7 @@ public:
         auto& rows = layers.at(layer);
         if (token != rows.size() || token >= kestrel::kMaxTokens)
             throw std::runtime_error("invalid resident index position");
+        require_prefix(layer, token);
         Entry ref;
         ref.scale = kestrel::encode_fp8_kv(key, ref.codes);
         rows.push_back(ref);
@@ -41,6 +54,7 @@ public:
         if (rows.empty() || rows.size() != scores.size() ||
             ids.size() != std::min(rows.size(), kestrel::kDsaTopK))
             throw std::runtime_error("incomplete resident index rank");
+        require_prefix(layer, rows.size() - 1);
         auto fail = [&](const char* what, std::size_t i) {
             throw std::runtime_error("resident index mismatch slot=" + std::to_string(layer) +
                 " query=" + std::to_string(rows.size() - 1) + what + std::to_string(i));
@@ -61,6 +75,7 @@ public:
         const auto order = kestrel::select_dsa_positions(scores, scores.size() - 1);
         const auto mismatch = std::mismatch(order.begin(), order.end(), ids.begin());
         if (mismatch.first != order.end()) fail(" rank=", mismatch.first - order.begin());
+        ++ranked[layer];
         verified_scores += rows.size();
     }
 
@@ -71,6 +86,7 @@ public:
             if (rows.size() != count)
                 throw std::runtime_error("incomplete resident index layers");
         if (!count) return;
+        for (std::size_t l = 0; l < layers.size(); ++l) require_prefix(l, count);
         std::vector<std::uint8_t> page(kestrel::kPageBytes);
         for (std::size_t t = 0; t < count; ++t) {
             if (t % kestrel::kPageTokens == 0)
@@ -89,6 +105,7 @@ public:
         }
         verified_rows += count;
         for (auto& rows : layers) rows.clear();
+        ranked.fill(0);
     }
 };
 
