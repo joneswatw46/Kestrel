@@ -329,13 +329,20 @@ def check_short_switch(actual, first, second):
         compare_draft_rows(actual[start:start+23], ref, 'short draft replay', phase)
 
 
-def check_image_repair(actual, first, second):
+def check_image_repair(actual, first, second, *, local_width):
     """Verify the original history, stale suffix and repaired image independently."""
     if (len(actual), len(first), len(second)) != (40, 23, 23):
         raise AssertionError(('draft repair layout', len(actual), len(first), len(second)))
     compare_draft_rows(actual[:23], first, 'draft repair', 'prefix')
     stale, want = actual[23:31], second[15:]
     for pos, (row, expected) in enumerate(zip(stale, want), 15):
+        # Fusion and Q/K/V see only this row. The stale image may change
+        # context and WO, but neither may contain nonfinite values.
+        attention = row['block']['attention']
+        clean = expected['block']['attention']
+        compare_bits(attention[None, :local_width].view('<u4'),
+                     clean[None, :local_width].view('<u4'), 1, 'stale local', pos)
+        check_finite_row(attention, ('nonfinite stale draft', pos, 'attention'))
         for field in ('logits', 'ids', 'weights', 'routed'):
             if row['block'][field].tobytes() != expected['block'][field].tobytes():
                 raise AssertionError(('stale route mismatch', pos, field))
@@ -989,7 +996,22 @@ def switch_test():
         for field in ('shared', 'hidden'):
             repair['block'][field][23:31, 0] += 1.
         repair['output'][23:31, 0] += 1.
-        check_image_repair(repair, source, target)
+        repair['block']['attention'][23:31, 1] = 1.
+        check_image_repair(repair, source, target, local_width=1)
+        for i in range(23, 31):
+            attention = repair['block']['attention'][i]
+            for col, fault, expected in (
+                    (0, -0., ('EOS mismatch', 1, 'stale local', i-8, 0)),
+                    (1, np.nan, ('nonfinite stale draft', i-8, 'attention', 1))):
+                saved = attention[col]
+                attention[col] = fault
+                try:
+                    check_image_repair(repair, source, target, local_width=1)
+                except AssertionError as error:
+                    assert error.args[0][:len(expected)] == expected, error.args[0]
+                else:
+                    raise AssertionError(('missed stale attention', i, col))
+                attention[col] = saved
         # A clean repair cannot excuse an earlier prefix mismatch.
         for i in range(40):
             saved = repair['output'][i].copy()
@@ -1003,7 +1025,7 @@ def switch_test():
                 repair['output'][i, 0] = -0.
                 expected = ('draft repair', 'repaired', i-17, 'output', 0)
             try:
-                check_image_repair(repair, source, target)
+                check_image_repair(repair, source, target, local_width=1)
             except AssertionError as error:
                 assert error.args[0][:len(expected)] == expected, error.args[0]
             else:
@@ -1021,13 +1043,13 @@ def switch_test():
                 values[30, 0] += 1
                 reason = 'stale route mismatch'
             try:
-                check_image_repair(repair, source, target)
+                check_image_repair(repair, source, target, local_width=1)
             except AssertionError as error:
                 assert error.args[0] == (reason, 22, field), error.args[0]
             else:
                 raise AssertionError(('missed stale draft field', field))
             values[30, 0] = saved
-    print('PASS synthetic image repair rows 40 directions 2 faults 94')
+    print('PASS synthetic image repair rows 40 directions 2 faults 126')
     rows = np.concatenate([first, first, second, second])
     check_draft_switch(rows, first, second)
     check_draft_switch(rows[:780], first)
