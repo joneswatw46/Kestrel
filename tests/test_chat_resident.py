@@ -73,6 +73,7 @@ def worker():
                        'before-first-id': 3, 'before-second-id': 12,
                        'first-id-reset': 3, 'second-id-reset': 12,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
+                       'second-byte-disconnect': 19,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
                        'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
@@ -80,7 +81,7 @@ def worker():
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
-            'split-name', 'wrong-name', 'bad-json'):
+            'split-name', 'wrong-name', 'bad-json', 'second-byte-retry'):
         followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
@@ -96,6 +97,10 @@ def worker():
                       *(1000 + b for b in '{"path":"你"}'.encode()), 2]
             if len(tokens) >= limit:
                 raise ValueError('fixture needs an early stop')
+        elif case in ('second-byte-disconnect', 'second-byte-retry'):
+            # Replace only the second path value. Its third byte (step 19)
+            # is the earliest point where the character can be published.
+            tokens[16:17] = [1000 + b for b in '你'.encode()]
         elif case == 'wrong-name':
             tokens = [9, 1097, 32]
         elif case == 'bad-json':
@@ -483,6 +488,17 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         if data != tool_sse:
             raise AssertionError(data)
     print('PASS isolated SSE disconnect inside each read path and exact two-call retry (2)')
+    body = json.dumps(dict(json.loads(tool_body), max_tokens=22)).encode()
+    prefix = disconnect('second-byte-disconnect', 22, body, 13, end_response=True)
+    result, data = exchange('second-byte-retry', 22, True, body, end_request=True)
+    result.check_returncode()
+    retry = data.split(b'\n\n')
+    if (prefix != b'\n\n'.join(frames[:13]) + b'\n\n' or retry[:13] != frames[:13] or
+            retry[14:] != frames[14:] or not retry[13].startswith(b'data: ') or
+            json.loads(retry[13][6:])['choices'] != [dict(index=0, finish_reason=None, delta=dict(
+                tool_calls=[dict(index=1, function=dict(arguments='你'))]))]):
+        raise AssertionError((prefix, data))
+    print('PASS second path half-close before final UTF-8 byte and exact two-call retry')
     # The last argument piece consumes the budget. Even after a failed
     # write the worker must receive EOF, and cancelled cannot replace done.
     body = json.dumps(dict(json.loads(tool_body), max_tokens=18)).encode()
