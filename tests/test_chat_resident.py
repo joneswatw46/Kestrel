@@ -61,7 +61,7 @@ def worker():
         if step == limit:
             if sys.stdin.read():
                 raise ValueError('unexpected action after final token')
-            if case in ('last-arg-reset', 'second-byte-reset', 'finish-reset', 'followup-finish-reset'):
+            if case in ('last-arg-reset', 'second-byte-reset', 'split-reset', 'finish-reset', 'followup-finish-reset'):
                 print('cancelled', flush=True)
                 print('fixture disconnect wrong final ack', file=sys.stderr)
                 return
@@ -78,7 +78,7 @@ def worker():
             print('fixture disconnect tail flushed', file=sys.stderr)
             return
         if case in ('disconnect-reset-exit', 'finish-reset', 'followup-finish-reset',
-                    'first-id-reset', 'second-id-reset', 'second-byte-reset', 'followup-before-text-reset'):
+                    'first-id-reset', 'second-id-reset', 'second-byte-reset', 'split-reset', 'followup-before-text-reset'):
             print('done', flush=True)
             print('fixture disconnect wrong ack', file=sys.stderr)
             if case == 'disconnect-reset-exit':
@@ -95,7 +95,7 @@ def worker():
                        'followup-before-text': 1, 'followup-before-text-reset': 1,
                        'followup-short-ack': 1, 'followup-double-ack': 1, 'followup-ack-exit': 1,
                        'followup-disconnect': 2, 'followup-finish-reset': 2, 'finish-disconnect': 19,
-                       'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
+                       'split-disconnect': 18, 'split-reset': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
                   'first-utf8-eos': 7, 'second-utf8-eos': 16,
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
@@ -103,7 +103,7 @@ def worker():
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
             'split-name', 'wrong-name', 'bad-json', 'second-byte-retry'):
         followup = case == 'followup' or case.startswith('followup-')
-        split = case in ('split-name', 'split-disconnect')
+        split = case in ('split-name', 'split-disconnect', 'split-reset')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
         if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
@@ -115,7 +115,7 @@ def worker():
             # byte separately and split the three-byte value across tokens.
             tokens = [9, *(1000 + b for b in b'read'), 32,
                       *(1000 + b for b in '{"path":"你"}'.encode()), 2]
-            if len(tokens) >= limit:
+            if len(tokens) >= limit and not (case == 'split-reset' and limit == disconnect_step):
                 raise ValueError('fixture needs an early stop')
         elif case in ('second-byte-disconnect', 'second-byte-reset', 'second-byte-retry'):
             # Replace only the second path value. Its third byte (step 19)
@@ -421,7 +421,8 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=True, worker_exit=7)'
             elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset', 'followup-finish-reset',
                           'followup-short-ack', 'followup-double-ack',
-                          'first-id-reset', 'second-id-reset', 'second-byte-reset', 'followup-before-text-reset'):
+                          'first-id-reset', 'second-id-reset', 'second-byte-reset', 'split-reset',
+                          'followup-before-text-reset'):
                 if case == 'disconnect-reset-tail':
                     ack = b'tail flushed'
                 elif case == 'last-arg-reset':
@@ -747,6 +748,11 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     sparse['messages'][2]['tool_call_id'] = '000000003'
     wire = json.dumps(sparse).encode()
     partial = disconnect('split-disconnect', 32, wire, 11, end_response=True)
+    for limit, wrong in [(18, b'wrong final ack'), (32, b'wrong ack')]:
+        payload = json.dumps(dict(sparse, max_tokens=limit)).encode()
+        if disconnect('split-reset', limit, payload, 11, wrong, end_response=True) != partial:
+            raise AssertionError(('split-call reset changed the visible prefix', limit))
+    print('PASS sparse call ID and UTF-8 write error preserved across wrong done or cancelled (2)')
     result, retry = exchange('split-name', 32, True, wire, end_request=True)
     result.check_returncode()
     expected = dict(id='000000002', type='function', function=dict(name='read', arguments=''))
