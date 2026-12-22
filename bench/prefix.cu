@@ -567,7 +567,7 @@ struct ShortKv {
         });
     }
 
-    ShortKv(int size, std::uint64_t reserve) : pool(size, {0, 0, 0, reserve}), capacity(size) {
+    ShortKv(int size, kestrel::DeviceBudget pending) : pool(size, pending), capacity(size) {
         if (size > int(kestrel::kDsaTopK)) long_scores.emplace(size);
     }
 
@@ -681,13 +681,13 @@ struct Session {
     const int delta_slots, max_rows;
     Session(int capacity, bool wide, int slots, int attentions, double eps, std::ostream* trace_out,
             const std::optional<std::string>& conv_path, int rows = 1,
-            std::optional<std::uint64_t> short_reserve = {})
+            std::optional<kestrel::DeviceBudget> pending_kv = {})
         : cache(slots * state_size), residual(rows * streams * width), input(rows * width),
           update(rows * width), scratch(std::max(channels, rows * hidden)),
           wide(wide), eps(eps), trace_out(trace_out), delta_slots(slots), max_rows(rows) {
         // The paged path retains just one K/V projection row per layer.
         for (int i = 0; i < attentions; ++i)
-            attention_cache.push_back(std::make_unique<KV>(short_reserve ? 1 : capacity));
+            attention_cache.push_back(std::make_unique<KV>(pending_kv ? 1 : capacity));
         if (const char* path = std::getenv("KESTREL_MIXER_TRACE")) {
             mixer_trace.open(path, std::ios::binary | std::ios::out);
             if (!mixer_trace) throw std::runtime_error("cannot open mixer trace");
@@ -697,7 +697,7 @@ struct Session {
             if (!conv_trace) throw std::runtime_error("cannot open convolve trace");
             conv_probe = std::make_unique<Floats>(probe_size);
         }
-        if (short_reserve) short_kv = std::make_unique<ShortKv>(capacity, *short_reserve);
+        if (pending_kv) short_kv = std::make_unique<ShortKv>(capacity, *pending_kv);
     }
 
     // Opt-in first-mixer diagnostics. Synchronous copies preserve the normal
@@ -1539,6 +1539,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     std::optional<device::Resident> resident_device;
     bool resident_first_reported = false;
     kestrel::DeviceBudget budget{};
+    std::optional<kestrel::DeviceBudget> pending_kv;
     if (resident) {
         if (prop.integrated) throw std::runtime_error("resident mode requires discrete device");
         [[maybe_unused]] const kestrel::Tp1 tp1{};
@@ -1549,9 +1550,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             std::count(pattern.begin(), end, 'E'),
             sizeof(Routing<T>),
             options.reserve_mib * 1048576ULL);
-        if (fp8_kv) budget = kestrel::paged_budget(budget, capacity, ShortKv::scratch_bytes +
-            (selected_index ? sizeof(device::SelectedKvScratch) : 0) +
-            (capacity > top_k ? size_t(capacity) * sizeof(float) : 0));
+        if (fp8_kv) {
+            pending_kv = device::resident_kv_pending(capacity, selected_index, budget.reserve);
+            budget = kestrel::paged_budget(budget, capacity, ShortKv::scratch_bytes + pending_kv->workspace);
+        }
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
         budget.check_resident_capacity(free_bytes);
@@ -1587,7 +1589,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     Session<T> s(capacity, fp8 || attention_fp8 || dense_fp8, slots, kv_slots,
                  text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
-                 fp8_kv ? std::optional<std::uint64_t>{budget.reserve} : std::nullopt);
+                 pending_kv);
     const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (index_keys) {
         if (check_index) s.short_kv->readback.emplace(rank_index);

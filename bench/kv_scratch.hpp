@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dsa_select.hpp"
 #include "kv_page.hpp"
 #include "tp1.hpp"
 
@@ -18,6 +19,16 @@ struct SelectedKvScratch {
     std::uint32_t rows[2048];
     int valid;
 };
+
+// ShortKv has already allocated its context and acceptance flag when it
+// constructs the page pool. These are the only two buffers still to come.
+inline kestrel::DeviceBudget resident_kv_pending(std::size_t capacity, bool selected,
+                                                 std::uint64_t reserve) {
+    if (!capacity || capacity > kestrel::kMaxTokens)
+        throw std::out_of_range("invalid resident KV capacity");
+    const auto scores = capacity > kestrel::kDsaTopK ? capacity * sizeof(float) : 0;
+    return {0, 0, scores + (selected ? sizeof(SelectedKvScratch) : 0), reserve};
+}
 
 // The input ranking and acceptance flag are separate from the mapped
 // rows and per-head validity flags inside SelectedKvScratch.
