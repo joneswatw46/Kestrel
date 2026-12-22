@@ -43,7 +43,7 @@ def worker():
         if step == limit:
             if sys.stdin.read():
                 raise ValueError('unexpected action after final token')
-            if case == 'last-arg-reset':
+            if case in ('last-arg-reset', 'finish-reset'):
                 print('cancelled', flush=True)
                 print('fixture disconnect wrong final ack', file=sys.stderr)
                 return
@@ -59,17 +59,19 @@ def worker():
             sys.stdout.buffer.flush()
             print('fixture disconnect tail flushed', file=sys.stderr)
             return
-        if case == 'disconnect-reset-exit':
+        if case in ('disconnect-reset-exit', 'finish-reset'):
             print('done', flush=True)
             print('fixture disconnect wrong ack', file=sys.stderr)
-            raise SystemExit(7)
+            if case == 'disconnect-reset-exit':
+                raise SystemExit(7)
+            return
         print('cancelled', flush=True)
         print('fixture disconnect cancelled', file=sys.stderr)
 
     disconnect_step = {'tool-disconnect': 4, 'second-tool-disconnect': 13,
                        'arg-disconnect': 8, 'second-arg-disconnect': 17,
                        'followup-disconnect': 2, 'finish-disconnect': 19,
-                       'split-disconnect': 18, 'last-arg-reset': 18}.get(case)
+                       'split-disconnect': 18, 'last-arg-reset': 18, 'finish-reset': 19}.get(case)
     incomplete = {'first-path-eos': 8, 'second-path-eos': 17,
                   'first-name-eos': 1, 'second-name-eos': 10}.get(case)
     if disconnect_step or incomplete or case in (
@@ -370,11 +372,17 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
-            elif case in ('disconnect-reset-tail', 'last-arg-reset'):
-                ack = b'tail flushed' if case == 'disconnect-reset-tail' else b'wrong final ack'
+            elif case in ('disconnect-reset-tail', 'last-arg-reset', 'finish-reset'):
+                if case == 'disconnect-reset-tail':
+                    ack = b'tail flushed'
+                elif case == 'last-arg-reset':
+                    ack = b'wrong final ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
+            # A malformed reset before the buffered JSON response must
+            # prevent the write entirely, even if that write would fail.
+            write_expected = case != 'finish-reset'
             if (proc.returncode != 1 or out or b'fixture disconnect ' + ack not in err or
-                    b'chat write' not in err or not err.rstrip().endswith(expected)):
+                    (b'chat write' in err) != write_expected or not err.rstrip().endswith(expected)):
                 raise AssertionError((proc.returncode, out, err))
         head, sep, prefix = bytes(wire).partition(b'\r\n\r\n')
         content_type = b'text/event-stream' if event_count else b'application/json'
@@ -473,6 +481,11 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 dict(index=0, message=answer, finish_reason='tool_calls')]:
             raise AssertionError((prefix, data))
     print('PASS isolated JSON header-only half-close and exact tool retry after done or cancelled (2)')
+    for limit, ack in [(19, b'wrong final ack'), (20, b'wrong ack')]:
+        body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=False)).encode()
+        if disconnect('finish-reset', limit, body, 0, ack, end_response=True):
+            raise AssertionError('published tool JSON before reset')
+    print('PASS isolated JSON half-close plus wrong reset prevents any body write (2)')
     for limit in (19, 20):
         for stream in (False, True):
             body = json.dumps(dict(json.loads(tool_body), max_tokens=limit, stream=stream)).encode()
