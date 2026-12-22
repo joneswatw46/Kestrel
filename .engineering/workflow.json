@@ -538,8 +538,8 @@
         "message": "最新 Evidence 為 unknown"
       }
     ],
-    "checked_at": "2026-12-22T10:19:58+00:00",
-    "checked_revision": 2066,
+    "checked_at": "2026-12-22T10:25:21+00:00",
+    "checked_revision": 2076,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3467,6 +3467,26 @@
       "summary": "已拒絕跨階段的正數讀寫不一致，仍待真實同條件冷暖首答及載入效益。",
       "title": "按快取模式核對首次寫入和冷暖讀取量",
       "updated_revision": 2066
+    },
+    {
+      "artifact": "bench/kv_page.cuh",
+      "created_revision": 2067,
+      "id": "EVD-272",
+      "method": "667acbd 主機以抽取的投影轉換和 CPU 頁編碼器驗 2×5×5 次控制流程，G 144 項數值檢查。峰值同時擾動會掩蓋錯誤，改固定 448，再核 0x38 與錯值 0x39。B 45 群、D 七種搬頁重播。",
+      "status": "unknown",
+      "summary": "候選 667acbd 已交 #3540，只取代 #3538 未跑部分，尚未見批號。CUDA 待原管理員，未接常駐生成，32K 實填及完整長文仍待驗。",
+      "title": "三投影直接寫入 FP8 頁與跨塊定位",
+      "updated_revision": 2070
+    },
+    {
+      "artifact": "tests/chat_http.cpp",
+      "created_revision": 2072,
+      "id": "EVD-273",
+      "method": "6357657 固定詞表 207/208 錯 ACK 與同槽 124 ID 超限重試，JSON 和 SSE 各自重播。保留 H6 首次少比對 cancellation unconfirmed 的退出 134 及 20 秒後重驗通過。C 38 群含未換行逾長 ACK。",
+      "status": "unknown",
+      "summary": "模擬生成重播已過，尚缺完整實機 API、圖文、跨請求及長文負載驗收。",
+      "title": "錯誤確認封槽和反序工具同槽追問",
+      "updated_revision": 2075
     }
   ],
   "findings": [],
@@ -24014,6 +24034,106 @@
       "operation": "evidence.status",
       "revision": 2066,
       "summary": "EVD-271：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T10:25:15+00:00",
+      "changed_ids": [
+        "EVD-272"
+      ],
+      "operation": "evidence.add",
+      "revision": 2067,
+      "summary": "新增 EVD-272 三投影直接寫入 FP8 頁與跨塊定位"
+    },
+    {
+      "at": "2026-12-22T10:25:15+00:00",
+      "changed_ids": [
+        "EVD-272",
+        "LINK-747",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2068,
+      "summary": "新增 produced_by：TASK-027 → EVD-272"
+    },
+    {
+      "at": "2026-12-22T10:25:16+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-272",
+        "LINK-748"
+      ],
+      "operation": "link.add",
+      "revision": 2069,
+      "summary": "新增 validates：AC-035 → EVD-272"
+    },
+    {
+      "at": "2026-12-22T10:25:17+00:00",
+      "changed_ids": [
+        "EVD-272"
+      ],
+      "operation": "evidence.status",
+      "revision": 2070,
+      "summary": "EVD-272：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T10:25:17+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2071,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T10:25:18+00:00",
+      "changed_ids": [
+        "EVD-273"
+      ],
+      "operation": "evidence.add",
+      "revision": 2072,
+      "summary": "新增 EVD-273 錯誤確認封槽和反序工具同槽追問"
+    },
+    {
+      "at": "2026-12-22T10:25:18+00:00",
+      "changed_ids": [
+        "EVD-273",
+        "LINK-749",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2073,
+      "summary": "新增 produced_by：TASK-028 → EVD-273"
+    },
+    {
+      "at": "2026-12-22T10:25:19+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-273",
+        "LINK-750"
+      ],
+      "operation": "link.add",
+      "revision": 2074,
+      "summary": "新增 validates：AC-036 → EVD-273"
+    },
+    {
+      "at": "2026-12-22T10:25:20+00:00",
+      "changed_ids": [
+        "EVD-273"
+      ],
+      "operation": "evidence.status",
+      "revision": 2075,
+      "summary": "EVD-273：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T10:25:20+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2076,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -30730,6 +30850,42 @@
       "to": "EVD-271",
       "type": "validates",
       "updated_revision": 2065
+    },
+    {
+      "created_revision": 2068,
+      "from": "TASK-027",
+      "id": "LINK-747",
+      "label": "",
+      "to": "EVD-272",
+      "type": "produced_by",
+      "updated_revision": 2068
+    },
+    {
+      "created_revision": 2069,
+      "from": "AC-035",
+      "id": "LINK-748",
+      "label": "",
+      "to": "EVD-272",
+      "type": "validates",
+      "updated_revision": 2069
+    },
+    {
+      "created_revision": 2073,
+      "from": "TASK-028",
+      "id": "LINK-749",
+      "label": "",
+      "to": "EVD-273",
+      "type": "produced_by",
+      "updated_revision": 2073
+    },
+    {
+      "created_revision": 2074,
+      "from": "AC-036",
+      "id": "LINK-750",
+      "label": "",
+      "to": "EVD-273",
+      "type": "validates",
+      "updated_revision": 2074
     }
   ],
   "phase": "implementation_validation",
@@ -31053,7 +31209,7 @@
       "updated_revision": 1963
     }
   ],
-  "revision": 2066,
+  "revision": 2076,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -31077,9 +31233,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "候選 e11affe 已交 #3538，只取代 #3535 尚未跑的部分。待 T-48 確認真實三列與合成跨頁淘汰。Mac 未編譯 CUDA，仍缺實填長文與常駐整合。",
-        "updated_at": "2026-12-22T10:19:49+00:00",
-        "updated_revision": 2052
+        "summary": "候選 667acbd 已交 #3540，只取代 #3538 未跑部分，尚未見批號。CUDA 待原管理員，未接常駐生成，32K 實填及完整長文仍待驗。",
+        "updated_at": "2026-12-22T10:25:17+00:00",
+        "updated_revision": 2071
       },
       {
         "actor": "T-47",
@@ -31089,9 +31245,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "原題提示已離線重播，回覆前綴仍為模擬。整體 API、跨請求實際負載與長文待驗。",
-        "updated_at": "2026-12-22T10:19:52+00:00",
-        "updated_revision": 2057
+        "summary": "模擬生成重播已過，尚缺完整實機 API、圖文、跨請求及長文負載驗收。",
+        "updated_at": "2026-12-22T10:25:20+00:00",
+        "updated_revision": 2076
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -31775,6 +31931,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T10:19:58+00:00",
+  "updated_at": "2026-12-22T10:25:20+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
