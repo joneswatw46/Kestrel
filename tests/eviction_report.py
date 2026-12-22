@@ -84,17 +84,17 @@ def validate_prompt(raw, rows):
     if len(tokens) != token_count:
         raise ValueError("wrong token count")
 
-    for token in tokens:
+    for position, token in enumerate(tokens):
         length = len(token)
         if length < 1 or length > 6:
-            raise ValueError("token length invalid")
+            raise ValueError(f"token length invalid at position={position}")
         if length > 1 and token[0] == 48:
-            raise ValueError("leading zero")
+            raise ValueError(f"leading zero at position={position}")
         for char in token:
             if char < 48 or char > 57:
-                raise ValueError("non-decimal token")
+                raise ValueError(f"non-decimal token at position={position}")
         value = int(token)
         if value > 262143:
-            raise ValueError("token ID out of range")
+            raise ValueError(f"token ID out of range at position={position}")
 
     return None
