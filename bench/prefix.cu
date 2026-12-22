@@ -11,6 +11,7 @@
 #include "image_prompt.hpp"
 #include "kv_capacity.hpp"
 #include "resident.hpp"
+#include "resident_options.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
 #include "vision_prefill.hpp"
@@ -1123,9 +1124,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     const bool fp8 = block_fp8 || (argc > 1 && std::string_view(argv[1]) == "--shared-fp8");
     const bool with_block = fp8 || (argc > 1 && std::string_view(argv[1]) == "--block");
     startup::Options options;
-    const int root = through || greedy ? 3 : dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
+    const int root = resident ? bench::resident_root(argc, argv, options.reserve_mib) :
+                     through || greedy ? 3 :
+                     dense_fp8 || with_attention || with_route || with_experts || with_block ? 2 : options.parse(argc, argv);
     if (argc <= root + 1)
-        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--resident-greedy N|--resident-step N|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
+        throw std::invalid_argument("usage: kestrel-prefix [--logits|--greedy N|--step N|--resident-greedy N [--reserve-mib N]|--resident-step N [--reserve-mib N]|--through-stage N|--block12|--attention12|--delta11|--block9|--delta9|--block7|--delta7|--prefix-fp8|--dense-fp8|--attention|--attention-fp8|--route|--experts|--block|--shared-fp8|--block-fp8 | [--lora DIR] [--auto DIR] [--chunk-mib N] [--reserve-mib N]] CHECKPOINT ID [ID|reset ...]");
     const int count = greedy ? parse(argv[2]) : 0;
     if (greedy && (count < 1 || count > top_k))
         throw std::invalid_argument("invalid generation length");

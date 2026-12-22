@@ -1,8 +1,47 @@
 #include "kv_capacity.hpp"
+#include "resident_options.hpp"
 
+#include <initializer_list>
 #include <limits>
 
 namespace {
+void check_resident_options() {
+    auto run = [](std::initializer_list<const char*> args, unsigned expected) {
+        const int n = static_cast<int>(args.size());
+        const auto argv = args.begin();
+        unsigned reserve = 0;
+        const int root = bench::resident_root(n, argv, reserve);
+        if (root != n - 2) throw std::runtime_error("wrong root");
+        if (reserve != expected) throw std::runtime_error("wrong reserve");
+    };
+    auto expect_reject = [](std::initializer_list<const char*> args) {
+        const int n = static_cast<int>(args.size());
+        const auto argv = args.begin();
+        unsigned reserve = 0;
+        try {
+            bench::resident_root(n, argv, reserve);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        throw std::runtime_error("invalid request accepted");
+    };
+    run({"prog", "--resident-greedy", "4", "ckpt", "1"}, 256);
+    run({"prog", "--resident-step", "4", "ckpt", "1"}, 256);
+    run({"prog", "--resident-greedy", "4", "--reserve-mib", "512", "ckpt", "1"}, 512);
+    run({"prog", "--resident-step", "4", "--reserve-mib", "256", "ckpt", "1"}, 256);
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "abc", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "-1", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "999999999999999999999", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "255", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "512", "--reserve-mib", "512", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "--reserve-mib", "512", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "--bogus", "512", "ckpt", "1"});
+    expect_reject({"prog", "--resident-greedy", "4", "", "1"});
+    expect_reject({"prog", "--resident-greedy", "4"});
+    expect_reject({"prog", "--resident-greedy", "4", "--reserve-mib", "512", "ckpt"});
+}
+
 void expect(const bench::KvCapacity& kv, int rows) {
     if (kv.rows() != rows) throw std::runtime_error("wrong KV capacity");
 }
@@ -20,6 +59,7 @@ void reject(bench::KvCapacity& kv, std::size_t prompt, std::size_t predictions) 
 } // namespace
 
 int main() {
+    check_resident_options();
     bench::KvCapacity reset(2048);
     expect(reset, 1);
     reset.include(1024, 1024);
