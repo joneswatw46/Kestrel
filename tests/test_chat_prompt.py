@@ -18,6 +18,8 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
+    if name == 'json':
+        return 'eof-reset'
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
                              'ack-tail-exit', 'ack-nul', 'ack-crlf', 'ack-split',
@@ -202,6 +204,8 @@ def codec(http):
             if os.environ['TOKEN'].startswith('sse-done-exit:'):
                 print('codec failed after SSE terminator', file=sys.stderr)
                 raise SystemExit(7)
+        elif os.environ['TOKEN'].startswith('json:'):
+            os.write(1, b'response\n' + os.environ['TOKEN'].partition(':')[2].encode())
         elif case.startswith(('second:', 'stream:')):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
             if case.startswith('second:'):
@@ -583,6 +587,18 @@ def replay():
         if result.returncode or data or result.stdout != tail.encode():
             raise AssertionError((tail, result, data))
     print('PASS CRLF around duplicate CLI markers rejected (4), JSON/SSE bytes intact (2)')
+    # A complete reset and valid UTF-8 do not imply one complete JSON object.
+    for count in (1, 3):
+        for reply in ('{', ' \n{"content":"你"', '{}{}', '{}\r\n{}', '{}x', '{"count":NaN}'):
+            result, data = launch(False, f'{count} 0\n', 'json:' + reply)
+            if (result.returncode != 1 or result.stdout or data or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+                raise AssertionError((count, reply, result, data))
+        reply = ' \n{ "content": "你}{", "nested": {} }\r\n'
+        result, data = launch(False, f'{count} 0\n', 'json:' + reply)
+        if result.returncode or data or result.stdout != reply.encode():
+            raise AssertionError((count, result, data))
+    print('PASS after done and cancel withhold malformed JSON (12), preserve exact bytes (2)')
     # A partial control line fails before worker validation. Once the
     # marker is complete, the worker exit must be checked before the body.
     for case, marker, error in [
