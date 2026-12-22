@@ -1104,6 +1104,53 @@ def test_device_keys(root):
     print('PASS synthetic device_keys rows=513 invalid=10 retry=1 formats=2')
 
 
+def test_index_slot_exchange(root):
+    # Eight independent WK views see the same FP32 reader. Each balanced
+    # pair has a different channel, but identical scales and visible score.
+    path = root/'slot_keys'
+    x = np.zeros((17, 3072), dtype='<f4')
+    x[15:, -1] = [1., -2.]
+    wk = np.zeros((128, 3072))
+    gain, bias = np.ones(128), np.zeros(128)
+    bias[0] = 16.
+    q, weights = np.eye(4, 128), np.ones(4)
+    captures = []
+    for slot in range(8):
+        wk[:, -1] = 0
+        wk[4 + 2*slot:6 + 2*slot, -1] = [1., -1.]
+        projected = normalized_keys(x, wk, gain, bias).astype('<f4')
+        expected = np.zeros_like(projected)
+        expected[:, 0] = 16
+        for token, value in ((15, 1.), (16, -2.)):
+            amplitude = value / math.sqrt(value**2 / 64 + 1e-6)
+            expected[token, 4 + 2*slot:6 + 2*slot] = [amplitude, -amplitude]
+        np.testing.assert_array_equal(projected.view('<u4'), expected.view('<u4'))
+        captures.append(expected)
+
+    for slot, expected in enumerate(captures):
+        scales = np.stack([fmt(expected)[0] for fmt in (dynamic, page_keys)])
+        for source, captured in enumerate(captures):
+            captured.tofile(path)
+            with redirect_stdout(io.StringIO()) as log:
+                capture = DeviceKeys(path, len(x))
+                capture.compare(slice(0, len(x)), expected, scales)
+                if source == slot:
+                    capture.finish()
+                else:
+                    with np.testing.assert_raises_regex(ValueError, 'device key bit mismatch'):
+                        capture.finish()
+            report = json.loads(log.getvalue().removeprefix('device_keys '))
+            require(not any(report['scale_first'].values()), 'slot scales diverged')
+            if source != slot:
+                require(report['first']['row'] == 15 and report['bit_changes'] == 8,
+                        'missed slot exchange at page boundary')
+        values, order = rank_prefix(q, weights, expected, lambda b: b)
+        for row, ranked in zip(values, order):
+            np.testing.assert_array_equal(row, 16 / math.sqrt(512))
+            np.testing.assert_array_equal(ranked, np.arange(17))
+    print('PASS synthetic index_slot_exchange matched=8 rejected=56 rows=17 formats=2')
+
+
 def test_device_files(root):
     ranks, score_file, scale_file = root/'order', root/'scores', root/'scales'
     keys = np.zeros((2050, 128), dtype='<f4')
@@ -1919,6 +1966,7 @@ if __name__ == '__main__':
             test_device_scales(Path(tmp))
             test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
+            test_index_slot_exchange(Path(tmp))
             test_device_files(Path(tmp))
             test_long_device_order()
             test_rank_aliases(Path(tmp))
