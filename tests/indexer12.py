@@ -862,6 +862,12 @@ def test_device_scales(root):
             verify()
         actual[64, col] = expected[64, col]
     actual[63, 95] = np.nextafter(np.float32(2), np.float32(0))
+    actual[64, 96:] = [np.inf, np.nan]
+    actual.tofile(path)
+    with np.testing.assert_raises_regex(ValueError,
+            'nonfinite device scale row=64 col=96 prior mismatch row=63 col=95'):
+        verify()
+    actual[64, 96:] = expected[64, 96:]
     actual[64, 0] = -0.
     actual[64, 96:] = actual[64, 96:][::-1]
     actual.tofile(path)
@@ -890,7 +896,7 @@ def test_device_scales(root):
     report = json.loads(log.getvalue().removeprefix('device_scales '))
     require(not report['bit_changes'] and report['sha256'] == hashlib.sha256(raw).hexdigest(),
             'matching device scales rejected')
-    print('PASS synthetic device_scales rows=65 width=98 invalid=10 retry=1')
+    print('PASS synthetic device_scales rows=65 width=98 invalid=11 retry=1')
 
 
 def test_scale_boundaries(root):
@@ -1008,6 +1014,12 @@ def test_device_keys(root):
 
     actual[-1, -1] = 0.
     actual[511, 127] = -0.
+    actual[512, 0] = np.nan
+    actual.tofile(path)
+    with np.testing.assert_raises_regex(ValueError,
+            'nonfinite device key row=512 col=0 prior mismatch row=511 col=127'):
+        verify()
+    require((scales == -1).all(), 'published scales after a failed key tile')
     for value in (2., 8., np.nextafter(np.float32(0), np.float32(1))):
         actual[-1, 0] = value
         actual.tofile(path)
@@ -1038,7 +1050,7 @@ def test_device_keys(root):
     np.testing.assert_array_equal(order, [[512, *range(512)]] * 2)
     for i, fmt in enumerate((dynamic, page_keys)):
         np.testing.assert_array_equal(scales[i], fmt(keys)[0])
-    print('PASS synthetic device_keys rows=513 invalid=8 retry=1 formats=2')
+    print('PASS synthetic device_keys rows=513 invalid=9 retry=1 formats=2')
 
 
 def test_device_files(root):
