@@ -865,6 +865,17 @@ def self_test():
         case[i], case[i + 1] = lines[i + 1], lines[i]
         expected = lines[i].split('event_ms=')[0]
         expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
+    # Whole AB/BA blocks can arrive out of order without a single
+    # missing pair or a changed reduction, launch order or median.
+    # Diagnose the first displaced block before a sort can hide it.
+    for start in (2, boundary):
+        end = start + 2 * PAIRS
+        for i in range(start, end, 4):
+            for j in range(i + 4, end, 4):
+                case = lines.copy()
+                case[i:i+4], case[j:j+4] = lines[j:j+4], lines[i:i+4]
+                expected = lines[i].split('event_ms=')[0]
+                expect_diagnostic(case, f'expected {expected!r}, got {case[i]!r}')
     # Reverse AB/BA on one path while dropping either launch on the
     # other. The first displaced full launch takes precedence, whether
     # it was swapped or missing, even at the full/dense boundary.
