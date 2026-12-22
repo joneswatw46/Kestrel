@@ -1,6 +1,9 @@
 """Offline audit of one Nano FP8 selected --resident-greedy 2 capture.
 
 Use the number of written rows (prompt length plus one feedback token).
+Optionally compare a same-build --resident-step 2 capture with the prompt
+listed twice as positional IDs separated by reset, stdin b'cancel\\nnext\\n'.
+Check build, weights, arguments and flags against the external run receipt.
 This checks the diagnostic transcript, not model quality or retrieval.
 """
 import argparse
@@ -10,7 +13,7 @@ import re
 
 from eviction_report import check_audit_tail, greedy_pair, validate_prompt
 from resident import check_resident_header
-from resident_fp8 import LAYOUT, WORKSPACE
+from resident_fp8 import LAYOUT, WORKSPACE, checked_index_report
 
 
 def check_prompt(rows, path, expected):
@@ -24,12 +27,14 @@ def check_prompt(rows, path, expected):
         raise ValueError('prompt digest mismatch')
 
 
-def check_capture(rows, status, stdout, stderr):
+def check_run(rows, status):
     if type(status) is not int or status != 0:
         raise ValueError(f'resident exit {status}')
     if type(rows) is not int or not 2049 <= rows <= 262143:
         raise ValueError('invalid eviction row count')
-    ids = greedy_pair(stdout)
+
+
+def check_header(rows, stderr, first):
     pages = (rows + 15) // 16
     storage = pages * 83456 + ((4 * pages + 255) // 256) * 256
     # Replace the short probe's single page and table. Add selected scratch
@@ -39,9 +44,35 @@ def check_capture(rows, status, stdout, stderr):
               f'pages={pages} bytes={storage}\n').encode()
     if not stderr.startswith(layout + LAYOUT):
         raise ValueError('resident layout mismatch')
-    tail = check_resident_header(stderr[len(layout):], workspace, ids[0])
-    check_audit_tail(tail, rows)
+    return check_resident_header(stderr[len(layout):], workspace, first)
+
+
+def check_capture(rows, status, stdout, stderr):
+    check_run(rows, status)
+    ids = greedy_pair(stdout)
+    check_audit_tail(check_header(rows, stderr, ids[0]), rows)
     return ids
+
+
+def check_reset(rows, status, stdout, stderr, ids):
+    """Use the validated greedy pair as the oracle across cancel and retry."""
+    check_run(rows, status)
+    tail = check_header(rows, stderr, ids[0])
+    first, second = (str(token).encode() for token in ids)
+    expected = (first, b'cancelled', first, second, b'done', b'')
+    fields = stdout.split(b'\n', 5)
+    for i, value in enumerate(expected):
+        if i >= len(fields) or fields[i] != value:
+            got = repr(fields[i][:24]) if i < len(fields) else 'missing'
+            raise ValueError(f'reset output line={i + 1} expected={value!r} got={got}')
+    # The cancelled prompt writes rows-1 positions. The retry writes rows.
+    # Sum both triangular score counts per layer, never one continuous history.
+    total = 2 * rows - 1
+    scores = 8 * rows * rows
+    counters = checked_index_report(tail, total)
+    if counters != (f'resident_selected rows {total} calls {8 * total}\n'
+                    f'resident_index_ranked rows {total} scores {scores}\n').encode():
+        raise ValueError(f'reset counter mismatch rows={total} calls={8 * total} scores={scores}')
 
 
 if __name__ == '__main__':
@@ -52,6 +83,8 @@ if __name__ == '__main__':
     parser.add_argument('stderr', type=Path)
     parser.add_argument('--prompt', type=Path, help='original --stdin-ids bytes')
     parser.add_argument('--prompt-sha256', help='independently pinned input digest')
+    parser.add_argument('--reset', nargs=3, metavar=('EXIT_CODE', 'STDOUT', 'STDERR'),
+                        help='compare the stepped cancel and retry with the greedy capture')
     args = parser.parse_args()
     if (args.prompt is None) != (args.prompt_sha256 is None):
         parser.error('supply --prompt and --prompt-sha256 together')
@@ -59,8 +92,13 @@ if __name__ == '__main__':
         if args.prompt is not None:
             check_prompt(args.rows, args.prompt, args.prompt_sha256)
         pair = check_capture(args.rows, args.exit_code, args.stdout.read_bytes(), args.stderr.read_bytes())
+        if args.reset:
+            code, output, log = args.reset
+            check_reset(args.rows, int(code), Path(output).read_bytes(), Path(log).read_bytes(), pair)
     except (ValueError, OSError) as exc:
         parser.error(str(exc) or 'invalid greedy ID pair')
     print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')
     if args.prompt is not None:
         print(f'PASS prompt ids={args.rows - 1} sha256={args.prompt_sha256}')
+    if args.reset:
+        print(f'PASS selected reset rows={args.rows - 1}+{args.rows} scores={8 * args.rows**2}')

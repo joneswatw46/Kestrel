@@ -4,14 +4,15 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from resident_eviction import check_capture, check_prompt
+from resident_eviction import check_capture, check_prompt, check_reset
 from eviction_counter_fixture import shifted_key_counts
 
 
 class Eviction(unittest.TestCase):
     @staticmethod
-    def capture(rows=2049, pages=129, storage=10766592, workspace=80497068, scores=16801800):
-        return (f'resident_kv format=e4m3 scale=fp32 path=selected capacity={rows} '
+    def capture(rows=2049, pages=129, storage=10766592, workspace=80497068, scores=16801800,
+                *, capacity=None):
+        return (f'resident_kv format=e4m3 scale=fp32 path=selected capacity={capacity or rows} '
                 f'pages={pages} bytes={storage}\n'
                 f'resident_ready tensors=60861 bytes=63283852200 workspace={workspace} '
                 'reserve=268435456 free_after=268435456 load_ms=5.2e+04\n'
@@ -81,6 +82,31 @@ class Eviction(unittest.TestCase):
         self.assertRaises(ValueError, check_capture, 2049, 1, b'0 0\n', log)
         for status in (False, 0.0):
             self.assertRaises(ValueError, check_capture, 2049, status, b'0 0\n', log)
+
+    def test_cancel_then_first_eviction(self):
+        ids = check_capture(2049, 0, b'0 262143\n', self.capture())
+        output = b'0\ncancelled\n0\n262143\ndone\n'
+        log = self.capture(4097, scores=33587208, capacity=2049)
+        check_reset(2049, 0, output, log, ids)
+        for line, bad in enumerate((b'1', b'done', b'2', b'262142', b'done\r', b'extra'), 1):
+            parts = output.split(b'\n')
+            parts[line - 1] = bad
+            self.assertRaisesRegex(ValueError, f'line={line} ', check_reset,
+                                   2049, 0, b'\n'.join(parts), log, ids)
+        self.assertRaises(ValueError, check_reset, 2049, 0, output[:-1], log, ids)
+        self.assertRaises(ValueError, check_reset, 2049, 1, output, log, ids)
+        for old, new in ((b'33587208', str(8 * 4097 * 4098 // 2).encode()),
+                         (b'32776', b'32768'), (b'2049', b'4097'),
+                         (b'verified rows 4097', b'verified rows 4096'),
+                         (b'4097 4097', b'4096 4098')):
+            self.assertIn(old, log)
+            self.assertRaises(ValueError, check_reset, 2049, 0, output,
+                              log.replace(old, new, 1), ids)
+        # The cumulative number of writes and scores may exceed the
+        # single-slot context and 32-bit counters, respectively.
+        long_log = self.capture(524285, 16384, 1367408640, 1438179492,
+                                549751619592, capacity=262143)
+        check_reset(262143, 0, output, long_log, ids)
 
     def test_total_bytes(self):
         for fixture in ((2049, 129, 10766592, 80497068, 16801800),
