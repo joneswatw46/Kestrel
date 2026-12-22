@@ -26,6 +26,24 @@ SCALE_BLOB_BYTES = 256 * 98304 + 128
 INDEX_BLOB_LIMIT = 64 << 20
 
 
+def _check_serial_times(row):
+    # full.cpp prints six significant digits. Allow half a unit of the
+    # last displayed place per clock (even when trailing zeros are omitted).
+    def bound(name, direction):
+        value = Decimal(row[name])
+        if not float(value):
+            return Decimal(0)
+        return value + direction * Decimal(5).scaleb(value.adjusted() - 6)
+
+    # The read and publish timers overlap index construction, but not
+    # each other. Mode C also records scale-file work outside the index.
+    index = bound("index_ms", -1)
+    cache = bound("cache_ms", -1) + bound("publish_ms", -1)
+    serial = sum(bound(name, -1) for name in ("init_ms", "io_ms", "layout_ms", "h2d_ms"))
+    if serial + max(index, cache) > bound("ready_ms", 1):
+        raise ValueError(f"mode={row['mode']} stage={row['stage']} serial phases exceed ready_ms")
+
+
 def _check_memory(values):
     if values["rss_kib"] == 0:
         raise ValueError("missing peak host RSS: rss_kib must be positive")
@@ -252,6 +270,7 @@ def summarize(path):
             raise ValueError("unexpected publish_ms without writes")
         if expected_pages == 116 and not Decimal(row["layout_ms"]).is_zero():
             raise ValueError("unexpected layout_ms on full scale hit")
+        _check_serial_times(row)
 
         expected_payload = PAYLOAD_BASE - values["pages"] * 256 * 98304
         if values["payload"] != expected_payload:
