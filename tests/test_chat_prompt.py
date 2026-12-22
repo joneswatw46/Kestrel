@@ -19,7 +19,7 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    if name in ('json', 'nonstream'):
+    if name in ('json', 'nonstream', 'premature'):
         return 'eof-reset'
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
@@ -233,7 +233,21 @@ def codec(http):
 def worker():
     print('worker started', file=sys.stderr, flush=True)
     fields = os.environ['PROMPT'].split()
-    if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
+    if int(fields[0]) + len(fields) - 1 > 2048:
+        if sys.argv[2:] != [fields[0], 'fixture', '--stdin-prompt']:
+            raise ValueError('long prompt must not be passed in argv')
+        if os.environ['TOKEN'] == 'premature':
+            print(42, flush=True)
+            # Do not drain the prompt first. The CLI codec will send
+            # next, while the HTTP launcher sees the premature ID itself.
+            try:
+                sys.stdout.buffer.write(b'1' * (1 << 20))
+            except BrokenPipeError:
+                pass
+            return
+        if sys.stdin.buffer.readline() != os.environ['PROMPT'].partition(' ')[2].encode():
+            raise ValueError('wrong stdin prompt')
+    elif sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = token_case()
     if token == 'eof-reset':
@@ -352,25 +366,33 @@ def worker():
     sys.stdout.buffer.write(token.encode() + b'\ndone\n')
 
 
-def launch(http, prompt, token='42', *, body=b'{}'):
+def launch(http, prompt, token='42', *, body=b'{}', selected=False, changes=None):
     script = Path(__file__).resolve()
     launcher = script.parents[1]/'bench'/'chat_resident.py'
     command = [sys.executable, '-B', launcher, script, script, 'fixture']
+    env = dict(os.environ, PROMPT=prompt, TOKEN=token)
     client, server = socket.socketpair()
     with client, server:
         if http:
             command.extend(['--http-fd', str(server.fileno())])
+        if selected:
+            command.append('--selected-32k')
+            env['EXPECT_SELECTED'] = '1'
+            for flag in ('KV', 'INDEX_KEYS', 'INDEX_CHECK', 'INDEX_RANK', 'SELECTED'):
+                env['KESTREL_FP8_' + flag] = '1'
+            env.pop('KESTREL_FP8_PROJECTION_TRACE', None)
+            env.update(changes or {})
         result = subprocess.run(command, input=body, capture_output=True, timeout=5,
                                 pass_fds=(server.fileno(),) if http else (),
-                                env=dict(os.environ, PROMPT=prompt, TOKEN=token))
+                                env=env)
         server.close()
         client.settimeout(2)
         data = client.recv(16)
     return result, data
 
 
-def check_prompt(http, prompt, accepted, token='42'):
-    result, data = launch(http, prompt, token)
+def check_prompt(http, prompt, accepted, token='42', *, selected=False):
+    result, data = launch(http, prompt, token, selected=selected)
     if accepted:
         if (result.returncode or result.stderr != b'worker started\n' or
                 (result.stdout, data) != ((b'', b'ok') if http else (b'ok', b''))):
@@ -380,6 +402,30 @@ def check_prompt(http, prompt, accepted, token='42'):
         if (not result.returncode or result.stdout or data or b'worker started' in result.stderr
                 or error not in result.stderr):
             raise AssertionError((http, result, data))
+
+
+def check_selected_prompt():
+    for http in (False, True):
+        # Reserve N positions. Exercise one final ID, next and cancel on
+        # the same pipe after a prompt larger than a typical pipe buffer.
+        for count, length, token in ((1, 2047, '42'), (1, 2048, '42'),
+                                     (1, 32767, 'eof-reset'), (2, 32766, 'eof-reset'),
+                                     (3, 32765, 'eof-reset'), (2048, 30720, 'eos')):
+            check_prompt(http, f'long:{count}:{length}', True, token, selected=True)
+        for prompt in ('long:1:32768', 'long:2:32767', '2049 1\n',
+                       '1' + ' 0' * 2047 + ' 262144\n', '1' + ' 0' * 2048):
+            check_prompt(http, prompt, False, selected=True)
+        check_prompt(http, 'long:1:2048', False)
+        for flag in ('KV', 'INDEX_KEYS', 'INDEX_CHECK', 'INDEX_RANK', 'SELECTED', 'PROJECTION_TRACE'):
+            result, data = launch(http, '1 1\n', selected=True,
+                                  changes={'KESTREL_FP8_' + flag: '' if flag == 'PROJECTION_TRACE' else '0'})
+            if (not result.returncode or result.stdout or data or b'worker started' in result.stderr or
+                    b'--selected-32k requires' not in result.stderr):
+                raise AssertionError((http, flag, result, data))
+        result, data = launch(http, 'long:2:32766', 'premature', selected=True)
+        if not result.returncode or data or result.stdout or b'premature resident prompt reply' not in result.stderr:
+            raise AssertionError((http, result, data))
+    print('PASS selected 32K CLI/HTTP stdin prompt, actions, early output and admission')
 
 
 def check_misplaced_choice_payload():
@@ -507,6 +553,7 @@ def replay():
     from resident_frames import invalid_image_frames
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
     from chat_resident import launch_fields
+    check_selected_prompt()
     frames = invalid_image_frames()
     for header, payload in frames:
         try:
@@ -1322,9 +1369,17 @@ def replay():
 
 
 if __name__ == '__main__':
+    # Expand inside each stand-in: a full line can exceed exec's limit
+    # for a single argument or environment variable.
+    if len(sys.argv) > 1 and os.environ['PROMPT'].startswith('long:'):
+        _, count, length = os.environ['PROMPT'].split(':')
+        os.environ['PROMPT'] = count + ' 262143' * int(length) + '\n'
     if len(sys.argv) == 1:
         replay()
-    elif sys.argv[1] == '--resident-step' and len(sys.argv) > 3:
+    elif sys.argv[1] == '--resident-step' and len(sys.argv) > 3 and sys.argv[2] != 'fixture':
         worker()
     else:
+        options = sys.argv[3:] if sys.argv[1] == '--resident-step' else sys.argv[4:]
+        if os.environ.get('EXPECT_SELECTED') and options != ['--selected-32k']:
+            raise ValueError('wrong codec mode')
         codec(sys.argv[1] == '--resident-http')
