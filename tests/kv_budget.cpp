@@ -1,4 +1,5 @@
 #include "kv_budget.hpp"
+#include "indexer_key.hpp"
 #include "kv_scratch.hpp"
 #include "dsa_select.hpp"
 #include <cstdint>
@@ -38,6 +39,37 @@ int main() {
     const std::uint64_t reserve = 256ULL * 1024ULL * 1024ULL;
     const std::uint64_t scratch = 8192ULL;
     DeviceBudget base{weights, adapter, nonkv, reserve};
+
+    const std::string key_prefix = "layers.12.attention.indexer.";
+    std::map<std::string, Tensor> keys{
+        {key_prefix + "wk.weight", {"a", "BF16", {128, 3072}, 0, 786432, {}}},
+        {key_prefix + "k_norm.weight", {"a", "BF16", {128}, 786432, 256, {}}},
+        {key_prefix + "k_norm.bias", {"a", "BF16", {128}, 786688, 256, {}}}};
+    check(bench::indexer_key_bytes(keys, key_prefix) == 786944, "standalone WK and K norm");
+    for (auto& [name, tensor] : keys) {
+        const auto valid = tensor;
+        auto reject = [&] {
+            try {
+                (void)bench::indexer_key_bytes(keys, key_prefix);
+                check(false, "invalid key tensor accepted");
+            } catch (const std::runtime_error& e) {
+                check(std::string(e.what()).ends_with(name), "wrong key tensor");
+            }
+            tensor = valid;
+        };
+        if (tensor.shape.size() == 2) std::swap(tensor.shape[0], tensor.shape[1]);
+        else tensor.shape.push_back(1);
+        reject();
+        tensor.dtype = "F16";
+        reject();
+        --tensor.size;
+        reject();
+        tensor.scale = "unexpected";
+        reject();
+        auto incomplete = keys;
+        incomplete.erase(name);
+        check(oor([&] { bench::indexer_key_bytes(incomplete, key_prefix); }), "missing key tensor");
+    }
 
     auto expected = [&](std::size_t cap) {
         const std::uint64_t pages = (static_cast<std::uint64_t>(cap) + 15ULL) / 16ULL;
