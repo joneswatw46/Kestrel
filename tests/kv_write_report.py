@@ -400,6 +400,24 @@ def self_test():
     expect_diagnostic(lines + lines, f'unexpected record after final PASS: {lines[0]!r}')
     expect_diagnostic(lines[:-1] + [lines[-2], PASS],
                       f'expected final PASS after dense launches, got {lines[-2]!r}')
+    # Both paths have identical compiled resources in this fixture.
+    # Move the complete timing triplet, leaving all headers intact.
+    # Only the rate identifies the wrong source. Repair full first.
+    common = [line.replace('3072', '2048').replace('=96', '=64') for line in lines[:2]]
+    capture = common + separated[2:] + [PASS]
+    report('\n'.join(capture))
+    for i in range(2, 2 + 2 * PAIRS):
+        case = capture.copy()
+        j = i + 2 * PAIRS
+        for dest, src in ((i, j), (j, i)):
+            header = capture[dest].partition('event_ms=')[0]
+            case[dest] = header + 'event_ms=' + capture[src].partition('event_ms=')[2]
+        for index, size in ((i, 652), (j, 520)):
+            event, _, rate = case[index].rsplit(' ', 3)[1:]
+            expected = size * 1024000 / float(event.split('=')[1])
+            expect_diagnostic(case, f'inconsistent event conversion: payload_B_per_s expected {expected:.9g}, '
+                                    f'got {rate.split("=")[1]} in {case[index]}')
+            case[index] = capture[index]
     # Repeated complete pairs can mask a lost last launch and PASS in
     # the line count. Keep the expected AB/BA parity of the duplicate.
     for start in (2, 2 + 2 * PAIRS):
