@@ -41,4 +41,20 @@ int main() {
     rejects<std::overflow_error>([] { Budget{limit, 1, 0, 0}.required(); });
     rejects<std::overflow_error>([] { Budget{1, 0, limit, 0}.required(); });
     rejects<std::overflow_error>([] { Budget{limit - 2, 1, 1, 1}.required(); });
+
+    // Pinned Nano prefix, compared with the recorded workspace in startup-lora.md.
+    kestrel::PrefixWorkspace prefix{247'296, 256, 35'424, 0};
+    check(prefix.required<float>(3, 1, 1) == 3'111'296);
+    check(prefix.required<float>(2, 0, 1) == 3'111'296);
+    check(prefix.required<float>(4, 1, 1) == 3'111'296 + 247'296 * 4);
+    check(prefix.required<float>(3, 2, 3) == 3'111'296 + 5 * 2 * 256 * 4);
+    check(prefix.required<double>(32, 8, 2048) == 130'700'032);
+    prefix.probe_values = 4 * 16'896;
+    check(prefix.required<float>(3, 1, 1) == 3'111'296 + 270'336);
+    check(prefix.required<double>(32, 8, 2048) == 130'700'032 + 270'336);
+    rejects<std::overflow_error>([&] { prefix.required<float>(limit, 1, 1); });
+    rejects<std::overflow_error>([&] { prefix.required<float>(3, 1, limit); });
+    // The individual buffers fit, but the sum does not.
+    prefix.other_values = limit / sizeof(float);
+    rejects<std::overflow_error>([&] { prefix.required<float>(3, 1, 1); });
 }
