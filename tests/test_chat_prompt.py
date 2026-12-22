@@ -373,6 +373,21 @@ def check_prompt(http, prompt, accepted, token='42'):
 
 
 def replay():
+    from io import BytesIO
+    from resident_frames import invalid_image_frames
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
+    from chat_resident import launch_fields
+    frames = invalid_image_frames()
+    for header, payload in frames:
+        try:
+            launch_fields(header, BytesIO(payload), 'invalid frame')
+        except ValueError as error:
+            if str(error) != 'invalid frame':
+                raise
+        else:
+            raise AssertionError(header)
+    print('PASS rejected image headers and short payloads', len(frames))
+
     # Count only the JSON line itself. An optional trailing LF must not
     # consume one of its bytes or hide an extra byte of JSON whitespace.
     for ending in (b'', b'\n'):

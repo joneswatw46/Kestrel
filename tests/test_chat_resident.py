@@ -1038,8 +1038,30 @@ def tool_replay(command, root):
     return json.dumps(body).encode(), tool_sse, json.dumps(dict(body, messages=history)).encode()
 
 
+def replay_images(codec, root):
+    from resident_frames import image_request
+    for stream in (False, True):
+        for history in (False, True):
+            body = image_request(stream, history=history)
+            result = subprocess.run([codec, '--resident-step', root],
+                                    input=body + b'\n1097\n2\ndone\n',
+                                    capture_output=True, timeout=20, check=True)
+            command = b'image 2 %d\n' % len(body) + body + b'next\nresponse\n'
+            if not result.stdout.startswith(command):
+                raise AssertionError('image prompt or final reset changed')
+            reply = result.stdout[len(command):]
+            if stream:
+                if not reply.endswith(b'data: [DONE]\n\n'):
+                    raise AssertionError('missing image SSE termination')
+            elif json.loads(reply)['choices'][0]['finish_reason'] != 'stop':
+                raise AssertionError('expected EOS after image prefill')
+    print('PASS image framing and final EOS with the pinned vocabulary (4)')
+
+
 if __name__ == '__main__':
     if sys.argv[1] == '--resident-step':
         worker()
+    elif sys.argv[1] == '--images':
+        replay_images(*sys.argv[2:])
     else:
         replay(*sys.argv[1:])
