@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T20:59:12+00:00",
-    "checked_revision": 2716,
+    "checked_at": "2026-12-22T21:04:19+00:00",
+    "checked_revision": 2720,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -4570,6 +4570,16 @@
       "summary": "待同版 SM120 短文、首淘汰、四級長文取回及取消重置。",
       "title": "常駐提示輸入區別 I/O 錯誤、正常 EOF 與重播邊界",
       "updated_revision": 2716
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2717,
+      "id": "EVD-372",
+      "method": "fb772c8。拒絕 message/delta 錯置、混用與非物件，保留無內容的終止幀。雙版各 49/49，CLI 58/58、Release 原生模擬 50/50，另 350 反 100 正。92a8881 另收 local/qwen38 測例，首答錯欄位退回重產，舊版復現，修復後 10 反及 2 正，分樹 49/49。 收據 T47-0450-tzgnjswv。",
+      "status": "unknown",
+      "summary": "待同版圖文生成、HTTP 串流工具回填與斷線重試。",
+      "title": "文字回覆傳輸形式與型別",
+      "updated_revision": 2720
     }
   ],
   "findings": [],
@@ -31644,6 +31654,46 @@
       "operation": "evidence.status",
       "revision": 2716,
       "summary": "EVD-371：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T21:04:16+00:00",
+      "changed_ids": [
+        "EVD-372"
+      ],
+      "operation": "evidence.add",
+      "revision": 2717,
+      "summary": "新增 EVD-372 文字回覆傳輸形式與型別"
+    },
+    {
+      "at": "2026-12-22T21:04:17+00:00",
+      "changed_ids": [
+        "EVD-372",
+        "LINK-1015",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2718,
+      "summary": "新增 produced_by：TASK-028 → EVD-372"
+    },
+    {
+      "at": "2026-12-22T21:04:18+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-372",
+        "LINK-1016"
+      ],
+      "operation": "link.add",
+      "revision": 2719,
+      "summary": "新增 validates：AC-036 → EVD-372"
+    },
+    {
+      "at": "2026-12-22T21:04:19+00:00",
+      "changed_ids": [
+        "EVD-372"
+      ],
+      "operation": "evidence.status",
+      "revision": 2720,
+      "summary": "EVD-372：not_run → unknown"
     }
   ],
   "links": [
@@ -40772,6 +40822,24 @@
       "to": "EVD-371",
       "type": "validates",
       "updated_revision": 2715
+    },
+    {
+      "created_revision": 2718,
+      "from": "TASK-028",
+      "id": "LINK-1015",
+      "label": "",
+      "to": "EVD-372",
+      "type": "produced_by",
+      "updated_revision": 2718
+    },
+    {
+      "created_revision": 2719,
+      "from": "AC-036",
+      "id": "LINK-1016",
+      "label": "",
+      "to": "EVD-372",
+      "type": "validates",
+      "updated_revision": 2719
     }
   ],
   "phase": "implementation_validation",
@@ -41143,7 +41211,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2716,
+  "revision": 2720,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -41938,6 +42006,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T20:59:11+00:00",
+  "updated_at": "2026-12-22T21:04:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
