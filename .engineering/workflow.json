@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:11:41+00:00",
-    "checked_revision": 1648,
+    "checked_at": "2026-12-22T04:19:26+00:00",
+    "checked_revision": 1656,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2641,6 +2641,26 @@
       "summary": "18 筆合成樣本按同輪及同模式配對，混批及缺項拒絕，12 對逐項比較。保留 EVD-114 與 EVD-188。實機完整試驗收據、配對效益待驗。",
       "title": "配對實驗離線判定",
       "updated_revision": 1645
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1649,
+      "id": "EVD-194",
+      "method": "T-48 同版 3a2532d，12:11 主模型收據及原串 #3270，對照 EVD-188 草稿。",
+      "status": "unknown",
+      "summary": "主模型 390/390 個 Top-1 一致，102,236,160 個 logits 最大絕對差 1.85959267e−6。保留 EVD-114 首敗，補正、新序列、EOS、中止續算及同版配對未完。",
+      "title": "主模型 72 層逐位置獨立比對",
+      "updated_revision": 1652
+    },
+    {
+      "artifact": "tests/chat_delivery.cpp",
+      "created_revision": 1653,
+      "id": "EVD-195",
+      "method": "單路 local/qwen38 626129a0 及 8d6f23c2，Release 與 ASan/UBSan 分別重播 chat_utf8、chat_delivery。",
+      "status": "unknown",
+      "summary": "逐位元組中文及表情符號、非法及截斷序列、取消後重用、工具切換拒絕、串流與非串流輸出通過。未驗真實 HTTP、模型及工具執行。",
+      "title": "跨 token 解碼與傳送取消",
+      "updated_revision": 1656
     }
   ],
   "findings": [],
@@ -19020,6 +19040,86 @@
       "operation": "activity.update",
       "revision": 1648,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T04:19:22+00:00",
+      "changed_ids": [
+        "EVD-194"
+      ],
+      "operation": "evidence.add",
+      "revision": 1649,
+      "summary": "新增 EVD-194 主模型 72 層逐位置獨立比對"
+    },
+    {
+      "at": "2026-12-22T04:19:22+00:00",
+      "changed_ids": [
+        "EVD-194",
+        "LINK-579",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1650,
+      "summary": "新增 produced_by：TASK-017 → EVD-194"
+    },
+    {
+      "at": "2026-12-22T04:19:23+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-194",
+        "LINK-580"
+      ],
+      "operation": "link.add",
+      "revision": 1651,
+      "summary": "新增 validates：AC-025 → EVD-194"
+    },
+    {
+      "at": "2026-12-22T04:19:23+00:00",
+      "changed_ids": [
+        "EVD-194"
+      ],
+      "operation": "evidence.status",
+      "revision": 1652,
+      "summary": "EVD-194：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:19:24+00:00",
+      "changed_ids": [
+        "EVD-195"
+      ],
+      "operation": "evidence.add",
+      "revision": 1653,
+      "summary": "新增 EVD-195 跨 token 解碼與傳送取消"
+    },
+    {
+      "at": "2026-12-22T04:19:24+00:00",
+      "changed_ids": [
+        "EVD-195",
+        "LINK-581",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1654,
+      "summary": "新增 produced_by：TASK-028 → EVD-195"
+    },
+    {
+      "at": "2026-12-22T04:19:25+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-195",
+        "LINK-582"
+      ],
+      "operation": "link.add",
+      "revision": 1655,
+      "summary": "新增 validates：AC-036 → EVD-195"
+    },
+    {
+      "at": "2026-12-22T04:19:25+00:00",
+      "changed_ids": [
+        "EVD-195"
+      ],
+      "operation": "evidence.status",
+      "revision": 1656,
+      "summary": "EVD-195：not_run → unknown"
     }
   ],
   "links": [
@@ -24224,6 +24324,42 @@
       "to": "EVD-193",
       "type": "validates",
       "updated_revision": 1644
+    },
+    {
+      "created_revision": 1650,
+      "from": "TASK-017",
+      "id": "LINK-579",
+      "label": "",
+      "to": "EVD-194",
+      "type": "produced_by",
+      "updated_revision": 1650
+    },
+    {
+      "created_revision": 1651,
+      "from": "AC-025",
+      "id": "LINK-580",
+      "label": "",
+      "to": "EVD-194",
+      "type": "validates",
+      "updated_revision": 1651
+    },
+    {
+      "created_revision": 1654,
+      "from": "TASK-028",
+      "id": "LINK-581",
+      "label": "",
+      "to": "EVD-195",
+      "type": "produced_by",
+      "updated_revision": 1654
+    },
+    {
+      "created_revision": 1655,
+      "from": "AC-036",
+      "id": "LINK-582",
+      "label": "",
+      "to": "EVD-195",
+      "type": "validates",
+      "updated_revision": 1655
     }
   ],
   "phase": "implementation_validation",
@@ -24528,7 +24664,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1648,
+  "revision": 1656,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -25213,6 +25349,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:11:41+00:00",
+  "updated_at": "2026-12-22T04:19:25+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
