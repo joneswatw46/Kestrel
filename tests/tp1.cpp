@@ -1,5 +1,6 @@
 #include "tp1.hpp"
 #include "fp8_scales.hpp"
+#include "kv_capacity.hpp"
 
 #include <array>
 #include <stdexcept>
@@ -71,6 +72,20 @@ int main() {
     // and one Routing<double> with ten int IDs and ten weights.
     const auto session = prefix.required<double>(32, 8, 2048);
     constexpr std::uint64_t aligned = 63'300'000'000, reserve = 256ULL << 20;
+    // The six-token prompt in resident.py uses six KV rows for one prediction.
+    // Four predictions feed back three IDs. A replay after reset reuses the rows.
+    bench::KvCapacity kv(2048);
+    auto prompt_workspace = [&] {
+        const auto bytes = prefix.required<double>(32, 8, kv.rows());
+        return kestrel::resident_budget<double>(aligned, bytes, 28, 120, reserve).workspace;
+    };
+    kv.include(6, 1);
+    check(prompt_workspace() == 69'845'024);
+    kv.include(6, 4);
+    check(prompt_workspace() == 69'943'328);
+    kv.include(6, 4);
+    check(prompt_workspace() == 69'943'328);
+
     const auto resident = kestrel::resident_budget<double>(aligned, session, 28, 120, reserve);
     check(resident.weights == aligned && resident.adapter == 0 && resident.reserve == reserve);
     check(resident.workspace == 136'757'280);
