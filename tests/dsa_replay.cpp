@@ -219,8 +219,28 @@ void replay_shorter_reservation(std::size_t capacity) {
         if (layer == kLayers - 1) scores[token] = float(token - base + 1);
         return true;
     };
-    if (!slot.prefill(key, base, 4, capacity - boundary, 2, finish, rewrite))
-        throw std::runtime_error("smaller reservation rejected");
+    // The last chunk of the penultimate page commits. Fail the first
+    // Delta update on the next page after all its layers have been written.
+    struct DeltaFailure {};
+    try {
+        (void)slot.prefill(key, base, 5, capacity - boundary - 1, 2,
+            [&](PrefillChunk c, std::uint64_t d) {
+                if (c.position == boundary) {
+                    if (d != boundary || c.count != 1 || scores[boundary] != 100.f)
+                        throw std::runtime_error("Delta staged before final row write");
+                    throw DeltaFailure{};
+                }
+                return finish(c, d);
+            },
+            [&](auto layer, auto token, Placement p) {
+                if (token == boundary && layer == kLayers - 1) {
+                    scores[token] = 100.f;
+                    return true;
+                }
+                return rewrite(layer, token, p);
+            });
+        throw std::runtime_error("cross-page Delta failure ignored");
+    } catch (const DeltaFailure&) {}
     auto verify = [&](std::size_t count) {
         const auto view = slot.read(key);
         if (view.size() != count || view.delta() != count ||
