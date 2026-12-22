@@ -478,6 +478,10 @@ def self_test():
                 f'event_ms=12.5 mean_us_per_row=12.2070312 payload_B_per_s={rate}')
     for path, stats in report('\n'.join(separated + [PASS])).items():
         payload = 667648000 if path == 'full' else 532480000
+        speedups = {'shared_tree': 100., 'warp': .01} if path == 'full' else {
+            'shared_tree': .01, 'warp': 100.}
+        if stats[aggregate_by_order] != speedups:
+            raise AssertionError((path, stats[aggregate_by_order]))
         for name in REDUCTIONS:
             values = stats[name]
             # Each reduction leads on exactly five pairs. Changing the
@@ -516,6 +520,8 @@ def self_test():
                     raise AssertionError((path, name, partner, stats[name][rate_by_order], rates))
             if (stats['paired_speedup_shared_tree_ms_over_warp_ms'] != ratios or
                     stats[diagnostic]['by_block'] != blocks or
+                    stats[aggregate_key] != 1 or
+                    stats[aggregate_by_order] != {'shared_tree': 36 / 5, 'warp': 5 / 36} or
                     stats[key] != 1 or stats['paired_speedup_median_absolute_deviation'] != 0 or
                     stats[by_order] != equal[path][by_order] or
                     any(stats[name]['total_event_ms'] != 4 + 9 * .125 for name in REDUCTIONS)):
@@ -542,6 +548,11 @@ def self_test():
         for field in (aggregate_key, key, wins, diagnostic):
             if stats[field] != baseline[field]:
                 raise AssertionError(('order affected reduction result', path, field))
+        # In the original AB groups the tree takes 5 * 4 ms against
+        # 5 * 1 ms. In BA the warp takes 1+2+4+8+16 against 5 * 1.
+        if (baseline[aggregate_by_order] != {'shared_tree': 4., 'warp': 5 / 31} or
+                stats[aggregate_by_order] != {'shared_tree': 5 / 31, 'warp': 4.}):
+            raise AssertionError(('order speedups did not swap', path, stats[aggregate_by_order]))
         for name in REDUCTIONS:
             rates = baseline[name][rate_by_order]
             if (stats[name][rate_by_order] != {'shared_tree': rates['warp'], 'warp': rates['shared_tree']} or
