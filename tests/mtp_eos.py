@@ -269,6 +269,13 @@ def check_draft_switch(actual, first, second=None):
                 if bad.any():
                     row = int(bad.argmax())
                     earliest = offset + row, 'weight sum', float(totals[row])
+        # The image switch must change the route at its first dependent
+        # row. A later invalid route or score cannot hide a stale switch.
+        # A sign change on zero alone does not establish a new route.
+        if offset and (earliest is None or earliest[0] > offset) and all(
+                np.array_equal(first['block'][field][offset], reference['block'][field][offset])
+                for field in ('logits', 'ids', 'weights', 'routed')):
+            raise AssertionError('indistinguishable draft routes')
         # The output follows all route fields on each row. Bound the
         # temporary mask to one vocabulary, even on the 390-row trace.
         stop = earliest[0] if earliest is not None else len(reference)
@@ -282,12 +289,6 @@ def check_draft_switch(actual, first, second=None):
             if field == 'weights' and np.isfinite(reference['block']['weights'][row, col]):
                 raise AssertionError(('negative draft weight', name, *earliest))
             raise AssertionError(('nonfinite draft route', name, *earliest))
-        # A signed-zero change is observable in a bitwise replay but does not
-        # establish a different route.
-        if offset and all(
-                np.array_equal(first['block'][field][offset], reference['block'][field][offset])
-                for field in ('logits', 'ids', 'weights', 'routed')):
-            raise AssertionError('indistinguishable draft routes')
         # Finish both A comparisons before moving on to B's reference.
         for phase in (name, 'reset' if name == 'initial' else 'new-reset'):
             compare_rows(actual[start:start+len(reference)], reference, 'draft replay', phase)
@@ -1030,6 +1031,25 @@ def switch_test():
             else:
                 raise AssertionError(('missed mixed replay/reference errors', expected))
             mixed[tail] = first[-1]
+            faults += 1
+    # A stale image-dependent route precedes either kind of poisoned
+    # tail. Repair the switch alone to expose the original tail error.
+    for field in ('logits', 'output'):
+        b = second.copy()
+        b[14] = first[14]
+        b['block']['routed'][14, 0] = -0.
+        values = b['block']['logits'] if field == 'logits' else b['output']
+        values[-1, 1] = np.inf
+        tail_error = (('nonfinite draft route', 'new', 22, 'logits', 1) if field == 'logits'
+                      else ('nonfinite draft output', 'new', 22, 1))
+        for expected in ('indistinguishable draft routes', tail_error):
+            try:
+                check_draft_switch(np.concatenate([first, first, b, b]), first, b)
+            except AssertionError as error:
+                assert error.args[0] == expected
+            else:
+                raise AssertionError(('missed stale switch or tail error', expected))
+            b[14] = second[14]
             faults += 1
     # The last route of A precedes the first image-dependent route of B,
     # even if B fails at a lower row, field and column. Restore A
