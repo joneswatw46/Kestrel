@@ -1814,9 +1814,75 @@ void short_argument_throw(bool stream) {
     check(failed.size() == before + 1);
 }
 
+void two_tool_retry(bool stream) {
+    int cancels = 0;
+    bool done = false;
+    kestrel::ChatDelivery delivery([&](bool cancel) {
+        if (cancel) ++cancels;
+        else done = true;
+        return true;
+    });
+
+    std::string bytes;
+    bool armed = false;
+    bool cut = false;
+    auto sink = [&](std::string_view value) -> std::size_t {
+        if (!armed) {
+            bytes.append(value);
+            return value.size();
+        }
+        if (!cut) {
+            cut = true;
+            bytes.append(value.substr(0, 1));
+            return 1;
+        }
+        return 0;
+    };
+
+    delivery.start(sink, "resp", "model", 42, true);
+    delivery.tool("tool-a", "read");
+    delivery.tool("tool-b", "write");
+    delivery.arguments(0, "{\"x\":0}");
+
+    armed = true;
+    bool failed = false;
+    try {
+        delivery.arguments(1, "{\"y\":1}");
+    } catch (const std::exception&) {
+        failed = true;
+    }
+    if (!failed || cancels != 1 || done || !delivery.ready())
+        throw std::runtime_error("expected one cancel and ready slot");
+
+    armed = false;
+    cut = false;
+    bytes.clear();
+
+    delivery.start(sink, "resp", "model", 42, stream);
+    delivery.tool("tool-b", "read");
+    delivery.tool("tool-a", "write");
+    delivery.arguments(0, "{\"y\":1}");
+    delivery.arguments(1, "{\"x\":0}");
+    delivery.finish();
+
+    kestrel::ChatResponse fresh("resp", "model", 42, stream);
+    std::string expected;
+    expected += fresh.start();
+    expected += fresh.tool("tool-b", "read");
+    expected += fresh.tool("tool-a", "write");
+    expected += fresh.arguments(0, "{\"y\":1}");
+    expected += fresh.arguments(1, "{\"x\":0}");
+    expected += fresh.finish();
+
+    if (bytes != expected)
+        throw std::runtime_error("retry bytes mismatch");
+}
+
 } // namespace
 
 int main() {
+    two_tool_retry(false);
+    two_tool_retry(true);
     short_argument_throw(false);
     short_argument_throw(true);
     unfinished_both_length(false);
