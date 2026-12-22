@@ -191,6 +191,43 @@ void replay_tail_failure(std::size_t capacity) {
     }
 }
 
+// Abort inside the penultimate page and spend some of the old output
+// reservation on a longer prompt. The earlier partial chunk stays committed.
+void replay_shorter_reservation(std::size_t capacity) {
+    using namespace kestrel;
+    const auto boundary = (capacity - 1) / kPageTokens * kPageTokens;
+    const auto base = boundary - 4;
+    KvSlot slot(capacity);
+    const auto key = slot.reset({1, 0, 1, 1});
+    auto finish = [](PrefillChunk c, std::uint64_t d) { return d + c.count; };
+    std::vector<float> scores(capacity);
+    if (!slot.prefill(key, 0, base, capacity - base, kPageTokens, finish,
+                      [](auto, auto, auto) { return true; }))
+        throw std::runtime_error("initial reservation rejected");
+    if (slot.prefill(key, base, 3, capacity - base - 3, 3, finish,
+            [&](auto layer, auto token, Placement) {
+                scores[token] = 100.f;
+                return token != base + 2 || layer != kLayers - 1;
+            }))
+        throw std::runtime_error("aborted prompt committed");
+    {
+        const auto view = slot.read(key);
+        if (view.size() != base || view.delta() != base || view.select(scores, base - 1).front() != 0)
+            throw std::runtime_error("aborted prompt leaked a winner");
+    }
+    auto rewrite = [&](auto layer, auto token, Placement) {
+        if (layer == kLayers - 1) scores[token] = float(token - base + 1);
+        return true;
+    };
+    if (!slot.prefill(key, base, 4, capacity - boundary, 2, finish, rewrite))
+        throw std::runtime_error("smaller reservation rejected");
+    const auto view = slot.read(key);
+    if (view.size() != boundary || view.delta() != boundary ||
+        view.table().size() != pageCount(boundary) ||
+        view.select(scores, boundary - 1).front() != boundary - 1)
+        throw std::runtime_error("retry kept aborted scores or exposed reserved rows");
+}
+
 // Reuse the last page of a 2,049-token prompt plus its reserved decode
 // row. The old scores beat every new score until each rewrite completes.
 void replay_reset_boundary() {
@@ -461,6 +498,7 @@ int main() {
         for (size_t lanes : {1u, 8u, 15u}) {
             const auto capacity = resume + lanes;
             replay_tail_failure(capacity);
+            replay_shorter_reservation(capacity);
             kestrel::KvSlot short_pool(capacity);
             const auto id = short_pool.reset(key.identity);
             if (!short_pool.prefill(id, 0, capacity, 0, 7,
