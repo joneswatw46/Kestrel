@@ -321,7 +321,8 @@ def replay():
     print('PASS blank line between next and cancel stops CLI/HTTP before cancel (2)')
     for http in (False, True):
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
-        for partial in ('ne', 'next', 'can', 'cancel'):
+        # The resident pipe uses LF even behind the HTTP entry point.
+        for partial in ('ne', 'next', 'can', 'cancel', 'next\r\n', 'cancel\r\n'):
             result, data = launch(http, '3 0\n', 'partial:' + partial)
             if (not result.returncode or result.stdout or data or error not in result.stderr or
                     b'partial action sent' not in result.stderr or
@@ -332,7 +333,7 @@ def replay():
             b'partial response after reset' not in result.stderr or
             b'incomplete resident exchange' not in result.stderr):
         raise AssertionError((result, data))
-    print('PASS EOF after next CLI/HTTP partial_actions=8 CLI_partial_response=1')
+    print('PASS after next CLI/HTTP partial_actions=8 CRLF_actions=4 CLI_partial_response=1')
     result, data = launch(False, '2 0\n', 'early-response')
     if (result.returncode != 1 or result.stdout or data or
             b'worker missing action' not in result.stderr or
