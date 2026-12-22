@@ -20,3 +20,16 @@ def inconsistent_budgets(report, slots):
     r5["per_slot"] -= 1
     r5["required"] -= slots
     yield r5
+
+
+def invalid_memory_readings():
+    return [
+        ("４２０００\n", "MemAvailable:  4096 kB\n"),
+        ("42000\n43000\n", "MemAvailable:  4096 kB\n"),
+        ("-1\n", "MemAvailable:  4096 kB\n"),
+        ("17592186044416\n", "MemAvailable:  4096 kB\n"),
+        ("42000\n", "MemAvailable:  4096 kB\nMemAvailable:  2048 kB\n"),
+        ("42000\n", "MemAvailable:  4096 MB\n"),
+        ("42000\n", "MemAvailable:  ４０９６ kB\n"),
+        ("42000\n", "MemAvailable:  18014398509481984 kB\n"),
+    ]
