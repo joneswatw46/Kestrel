@@ -174,6 +174,11 @@ def model_ir(source, tensors):
                        group_values=32, nibble_order="low-first", tensors=tensors))
 
 
+def check_tools(inspector, source):
+    require(digest(inspector.read_bytes()) == source["inspector_sha256"], "inspector changed")
+    require(digest(Path(__file__).read_bytes()) == source["tool_sha256"], "weights tool changed")
+
+
 def prepare(root, inspect, files, source, cache, mode):
     hash_ms = check_content(files, source)
     start = time.monotonic()
@@ -186,7 +191,7 @@ def prepare(root, inspect, files, source, cache, mode):
     ir = model_ir(source, tensors)
     lock = dict(source, ir_sha256=digest(ir), checked_shapes=samples)
     require(source["location"] == snapshot(root, files), "changed during preparation")
-    require(source["inspector_sha256"] == digest(inspect.read_bytes()), "inspector changed")
+    check_tools(inspect, source)
     publish(cache / "model.kir", ir)
     publish(cache / "model.lock", encode(lock))
     publish(cache / "execution.kplan", encode(plan(lock, mode)))
@@ -259,9 +264,9 @@ def budget(args, files, source, inspector):
             and b["pages"] == pages * args.slots and b["tables"] == tables * args.slots
             and b["delta"] == 32 * 247_296 * 8 * args.slots,
             "invalid budget report")
-    require(consume(args.cache, source, "A") == p and hardware() == gpu and
-            digest(inspector.read_bytes()) == source["inspector_sha256"], "changed during budget")
+    require(consume(args.cache, source, "A") == p and hardware() == gpu, "changed during budget")
     free, host = free_memory(gpu)
+    check_tools(inspector, source)
     staging = 4 << 20
     require(host >= staging, f"insufficient host staging: need {staging}, free {host}")
     require(free >= b["required"], f"insufficient VRAM: need {b['required']}, free {free}, "
@@ -367,6 +372,7 @@ def verify(args, files, source, binary):
     require(source["location"] == snapshot(root, files), "changed before preload")
     if args.reuse:
         require(receipt.read_bytes() == encode(expected), "no matching preload verification")
+        check_tools(args.build / "kestrel-inspect", source)
         return dict(reused=True, scope=expected["scope"], hash_ms=hash_ms)
     publish(receipt, encode(dict(status="pending")))
     start = time.monotonic()
@@ -375,6 +381,7 @@ def verify(args, files, source, binary):
     require(source["location"] == snapshot(root, files) and hardware() == gpu
             and digest(binary.read_bytes()) == key["binary_sha256"]
             and consume(cache, source, args.mode) == p, "changed during preload")
+    check_tools(args.build / "kestrel-inspect", source)
     publish(receipt, encode(expected))
     return dict(reused=False, hash_ms=hash_ms, preload_and_check_ms=preload_ms, **result)
 

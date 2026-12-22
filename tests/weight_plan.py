@@ -408,6 +408,22 @@ class WeightPlan(unittest.TestCase):
                 self.invoke("verify")
         self.assertEqual(json.loads((self.cache / "validation.json").read_bytes()), {"status": "pending"})
 
+    def test_tools_replaced_during_load(self):
+        tool = self.base / "weights.py"
+        tool.write_bytes(Path(w.__file__).read_bytes())
+        inspector = self.base / "kestrel-inspect"
+        with patch.object(w, "__file__", str(tool)), patch.object(w, "hardware", return_value=GPU):
+            for path in (tool, inspector):
+                self.invoke("prepare")
+                replacement = self.base / "replacement"
+                replacement.write_bytes(b"new version")
+                with self.subTest(path=path), patch.object(
+                        w, "preload", side_effect=lambda *args: replacement.replace(path)), \
+                        self.assertRaisesRegex(ValueError, "changed"):
+                    self.invoke("verify")
+                self.assertEqual(json.loads((self.cache / "validation.json").read_bytes()),
+                                 {"status": "pending"})
+
     def test_unsupported_device(self):
         for raw in invalid_gpu_rows():
             with self.subTest(raw=raw), patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0"}), \
