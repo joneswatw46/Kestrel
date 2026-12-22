@@ -402,7 +402,7 @@
       {
         "code": "acceptance",
         "id": "AC-027",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 unknown"
       },
       {
         "code": "acceptance",
@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T02:12:50+00:00",
-    "checked_revision": 1447,
+    "checked_at": "2026-12-22T02:19:43+00:00",
+    "checked_revision": 1453,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2400,6 +2400,16 @@
       "summary": "六組中位數、吞吐和決策均值不變。錄製樣本截短、多報及接受數錯誤的漏判由 57、63、48 下降至零，174 次均在輸出摘要前拒絕。雙版各 16/16。EVD-114 失敗保留，AC-025 待 T-48 同版完整前綴、新增序列、重置及實際端到端配對。",
       "title": "錄製草稿在每筆輪替時計算接受數與提交位置",
       "updated_revision": 1446
+    },
+    {
+      "artifact": "tests/test_sm120_compare.py",
+      "created_revision": 1449,
+      "id": "EVD-179",
+      "method": "2872bac，python3 -B -m unittest discover -s tests -p test_sm120_compare.py -v。測試以 bench/full.cpp 的兩段輸出為準，保留既有數值門檻。",
+      "status": "unknown",
+      "summary": "三項測試通過，涵蓋九組階段與模式、欄位次序與字串、十八組錯誤輸入，包含命中一致而模式不符、跨行重名、驗證欄位錯置。未執行實機或原生首答，AC-027 完整結果仍待 T-48。",
+      "title": "SM120 全量載入報表的模式與驗證欄位離線回歸",
+      "updated_revision": 1452
     }
   ],
   "findings": [],
@@ -16800,6 +16810,66 @@
       "operation": "activity.update",
       "revision": 1447,
       "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T02:15:32+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1448,
+      "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T02:19:31+00:00",
+      "changed_ids": [
+        "EVD-179"
+      ],
+      "operation": "evidence.add",
+      "revision": 1449,
+      "summary": "新增 EVD-179 SM120 全量載入報表的模式與驗證欄位離線回歸"
+    },
+    {
+      "at": "2026-12-22T02:19:42+00:00",
+      "changed_ids": [
+        "EVD-179",
+        "LINK-512",
+        "TASK-019"
+      ],
+      "operation": "link.add",
+      "revision": 1450,
+      "summary": "新增 produced_by：TASK-019 → EVD-179"
+    },
+    {
+      "at": "2026-12-22T02:19:42+00:00",
+      "changed_ids": [
+        "AC-027",
+        "EVD-179",
+        "LINK-513"
+      ],
+      "operation": "link.add",
+      "revision": 1451,
+      "summary": "新增 validates：AC-027 → EVD-179"
+    },
+    {
+      "at": "2026-12-22T02:19:42+00:00",
+      "changed_ids": [
+        "EVD-179"
+      ],
+      "operation": "evidence.status",
+      "revision": 1452,
+      "summary": "EVD-179：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T02:19:43+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1453,
+      "summary": "更新 ACT-021"
     }
   ],
   "links": [
@@ -21401,6 +21471,24 @@
       "to": "EVD-178",
       "type": "validates",
       "updated_revision": 1445
+    },
+    {
+      "created_revision": 1450,
+      "from": "TASK-019",
+      "id": "LINK-512",
+      "label": "",
+      "to": "EVD-179",
+      "type": "produced_by",
+      "updated_revision": 1450
+    },
+    {
+      "created_revision": 1451,
+      "from": "AC-027",
+      "id": "LINK-513",
+      "label": "",
+      "to": "EVD-179",
+      "type": "validates",
+      "updated_revision": 1451
     }
   ],
   "phase": "implementation_validation",
@@ -21640,7 +21728,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1447,
+  "revision": 1453,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -21664,9 +21752,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
         "state": "waiting",
-        "summary": "A–D、F 首批整合 eec3918，EVD-112 已驗離線。管理員尚未接單，待固定版本實機重播。單程序原生全量載入到首答尚未整合，維持 TASK-020、021 前置。",
-        "updated_at": "2026-12-21T15:52:17+00:00",
-        "updated_revision": 1110
+        "summary": "T-47 TASK-019，2872bac，EVD-179 離線驗收腳本回歸通過。原生全量載入到首答仍待整合。實機由 T-48 唯一排隊，勿重複送測。續辦依 ~/Default-Workspace/task-closeout/README.md 先記基線，每輪附 closeout.py 磁碟、記憶體前後與殘留收據，保留未合併成果和共用鎖。",
+        "updated_at": "2026-12-22T02:19:43+00:00",
+        "updated_revision": 1453
       }
     ],
     "primary_activity_id": "ACT-020"
@@ -22197,6 +22285,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T02:12:50+00:00",
+  "updated_at": "2026-12-22T02:19:43+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
