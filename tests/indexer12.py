@@ -713,6 +713,31 @@ def test_last_tile_failure():
         np.testing.assert_array_equal(heads[i], values[i].astype('<f4'))
     print('PASS synthetic strided_retry prior_rows=2049 retained_formats=2 retry_formats=2')
 
+    def fail_last(block):
+        if len(block) == 1:
+            raise RuntimeError('projection failed on final row')
+        return block * 8
+
+    saved = storage.view('<u4').copy()
+    with np.testing.assert_raises_regex(RuntimeError, 'projection failed on final row'):
+        rank(keys, fail_last)
+    np.testing.assert_array_equal(storage.view('<u4'), saved)
+    # Reuse only the first 513 logical rows of both views. The score
+    # view runs backwards, so its unused tail is at the start of storage.
+    n = 513
+    retry = keys[-n:] * 4
+    replay, selected = rank_prefix(np.eye(4, 128), np.ones(4), retry, lambda b: b,
+                                   key_scales=scales[:, :n], head_scores=heads[:, :n])
+    np.testing.assert_array_equal(selected, [[n-1, *range(n-1)]] * 2)
+    np.testing.assert_array_equal(replay, values[:, -n:] * 4)
+    for i, fmt in enumerate((dynamic, page_keys)):
+        np.testing.assert_array_equal(scales[i, :n], fmt(retry)[0])
+        np.testing.assert_array_equal(heads[i, :n], replay[i].astype('<f4'))
+    np.testing.assert_array_equal(storage.view('<u4')[:, n:, 1], saved[:, n:, 1])
+    np.testing.assert_array_equal(storage.view('<u4')[:, :-n, 3], saved[:, :-n, 3])
+    np.testing.assert_array_equal(storage.view('<u4')[:, :, ::2], saved[:, :, ::2])
+    print('PASS synthetic projection_failure rows=2049 retry=513 preserved_tail=1536 formats=2')
+
 
 def self_test():
     # Distinguish the three source streams, output rows and both epsilons.
