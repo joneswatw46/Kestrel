@@ -1,4 +1,5 @@
 #include "kv_budget.hpp"
+#include "dsa_select.hpp"
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -56,6 +57,47 @@ int main() {
         catch (const std::runtime_error&) { rejected_minus_one = true; }
         check(rejected_minus_one, "capacity minus one rejected");
         got.check_resident_capacity(need);
+    }
+
+    // Match the resident prefix with one live K/V projection row per layer.
+    // The paged path replaces the contiguous history, not those projections.
+    const PrefixWorkspace prefix{247'296, 256, 35'424, 0};
+    const auto resident = resident_budget<double>(
+        weights, prefix.required<double>(32, 8, 1), 28, 120, reserve);
+    check(resident.workspace == nonkv + 32'768, "single projection row per layer");
+
+    // Mirror bench/kv_attention.cuh on the host. SelectedKvScratch embeds
+    // ShortKvScratch and adds mapped rows and a validity flag. The ranked
+    // input IDs and the publication flag are separate device allocations.
+    constexpr auto attention = 4096 * sizeof(float) + 16 * sizeof(int);
+    constexpr auto ids = kDsaTopK * sizeof(std::uint32_t);
+    constexpr auto selected = attention + ids + sizeof(int);
+    constexpr auto peak_scratch = ids + selected + sizeof(int);
+    check(paged_budget(resident, 9, attention + sizeof(int)).workspace == 69'781'348,
+          "short resident FP8 control");
+
+    // One shared table and one selected-attention workspace for all eight
+    // layers. These are allocation budgets, excluding any future indexer.
+    struct Case {
+        std::size_t tokens;
+        std::uint64_t pages, table, required;
+    };
+    constexpr Case cases[] = {
+        {  8 * 1024,    42'729'472,  2'048, 63'664'733'200},
+        { 32 * 1024,   170'917'888,  8'192, 63'792'927'760},
+        {128 * 1024,   683'671'552, 32'768, 64'305'706'000},
+        {256 * 1024, 1'367'343'104, 65'536, 64'989'410'320},
+    };
+    for (const auto& [tokens, pages, table, required] : cases) {
+        const auto got = paged_budget(resident, tokens, peak_scratch);
+        check(totalPageBytes(tokens) == pages && pageTableBytes(tokens) == table,
+              "long KV page pool and aligned table");
+        check(got.required() == required, "selected attention peak with reserve");
+        bool rejected = false;
+        try { got.check_resident_capacity(required - 1); }
+        catch (const std::runtime_error&) { rejected = true; }
+        check(rejected, "selected attention capacity minus one rejected");
+        got.check_resident_capacity(required);
     }
 
     DeviceBudget empty{0ULL, 0ULL, 0ULL, 0ULL};
