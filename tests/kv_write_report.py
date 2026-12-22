@@ -198,6 +198,13 @@ def report(stdout):
                 'total_event_ms': total_units[name] / units_per_ms,
                 'total_payload_B': total_bytes,
                 'aggregate_payload_B_per_s': 1000 * total_bytes * units_per_ms / total_units[name],
+                # Split both reductions on the same pair indices. A few
+                # slow first launches may leave both speedup medians tied.
+                'aggregate_payload_B_per_s_by_first_reduction': {
+                    leader: 1000 * len(indices) * ROWS * size * units_per_ms /
+                            sum(event_units[i] for i in indices)
+                    for leader, indices in first.items()
+                },
                 'median_us_per_row': latency,
                 'median_absolute_deviation_us_per_row': latency_mad,
                 'median_payload_B_per_s': throughput,
@@ -316,6 +323,7 @@ def self_test():
             dense['paired_speedup_median_absolute_deviation'] != 0):
         raise AssertionError(result)
     by_order = 'paired_speedup_by_first_reduction'
+    rate_by_order = 'aggregate_payload_B_per_s_by_first_reduction'
     wins = 'faster_reduction_pair_count'
     if (full[wins] != {'shared_tree': 0, 'warp': 8, 'tie': 2} or
             dense[wins] != {'shared_tree': 10, 'warp': 0, 'tie': 0}):
@@ -433,6 +441,13 @@ def self_test():
         payload = 667648000 if path == 'full' else 532480000
         for name in REDUCTIONS:
             values = stats[name]
+            # Each reduction leads on exactly five pairs. Changing the
+            # path swaps the order penalty without changing total time.
+            first, second = (12.5, .125) if path == 'full' else (.125, 12.5)
+            rates = {leader: payload / (first if leader == name else second)
+                     for leader in REDUCTIONS}
+            if values[rate_by_order] != rates:
+                raise AssertionError((path, name, values[rate_by_order], rates))
             if (values['median_us_per_row'] != 6.3125 * 1000 / 1024 or
                     values['median_absolute_deviation_us_per_row'] != 6.1875 * 1000 / 1024 or
                     values['median_absolute_deviation_payload_B_per_s'] != (payload * 8 - payload / 12.5) / 2 or
@@ -454,6 +469,12 @@ def self_test():
         if partner == 9:
             blocks[0], blocks[-1] = math.sqrt(32), math.sqrt(1 / 32)
         for path, stats in report('\n'.join(opposite + [PASS])).items():
+            payload = 667648000 if path == 'full' else 532480000
+            for name in REDUCTIONS:
+                rates = {leader: payload * 5 / (4 + 4 * .125 if leader == name else 5 * .125)
+                         for leader in REDUCTIONS}
+                if stats[name][rate_by_order] != rates:
+                    raise AssertionError((path, name, partner, stats[name][rate_by_order], rates))
             if (stats['paired_speedup_shared_tree_ms_over_warp_ms'] != ratios or
                     stats[diagnostic]['by_block'] != blocks or
                     stats[key] != 1 or stats['paired_speedup_median_absolute_deviation'] != 0 or
