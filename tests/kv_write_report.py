@@ -393,6 +393,13 @@ def self_test():
         else:
             raise AssertionError(('accepted malformed capture', expected))
 
+    # Eight significant digits recover these same two binary32 values
+    # but are not the nine-digit strings emitted by the benchmark.
+    for i, exact, shorter in ((2, '0.100000001', '0.1'), (3, '0.100000009', '0.10000001')):
+        case = lines[:2] + [fractional, adjacent] + lines[4:]
+        case[i] = case[i].replace('event_ms=' + exact, 'event_ms=' + shorter)
+        expect_diagnostic(case, f'inconsistent event conversion: event_ms expected {exact}, '
+                                f'got {shorter} in {case[i]}')
     for i, name in enumerate(REDUCTIONS):
         expect_diagnostic(lines[:i], f"missing {name} resource record: '<end of capture>'")
     expect_diagnostic(lines[:-1], 'missing final PASS after dense launches')
@@ -413,6 +420,14 @@ def self_test():
             header = capture[dest].partition('event_ms=')[0]
             case[dest] = header + 'event_ms=' + capture[src].partition('event_ms=')[2]
         for index, size in ((i, 652), (j, 520)):
+            # With only the derived fields crossed, latency fails
+            # before rate, even when a later launch is also corrupt.
+            mixed = case.copy()
+            prefix, latency, _ = capture[index].rsplit(' ', 2)
+            _, other, rate = case[index].rsplit(' ', 2)
+            mixed[index] = ' '.join((prefix, other, rate))
+            expect_diagnostic(mixed, 'inconsistent event conversion: mean_us_per_row '
+                              f'expected {latency.split("=")[1]}, got {other.split("=")[1]} in {mixed[index]}')
             event, _, rate = case[index].rsplit(' ', 3)[1:]
             expected = size * 1024000 / float(event.split('=')[1])
             expect_diagnostic(case, f'inconsistent event conversion: payload_B_per_s expected {expected:.9g}, '
