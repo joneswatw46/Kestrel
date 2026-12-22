@@ -1008,6 +1008,24 @@ def self_test():
         full = scores(q, k, weights, key_format=fmt)
         np.testing.assert_allclose(values[i], full, rtol=1e-12, atol=1e-12)
         np.testing.assert_array_equal(order[i], np.argsort(-full, kind='stable')[:2048])
+    # Read every other history row backwards. Capture both formats in
+    # reverse order too, interleaved with head scores and a guard lane.
+    rows = k[::-2]
+    storage = np.full((len(rows), 5), -0., dtype='<f4')
+    scales = storage[::-1, 3::-2].T
+    heads = storage[::-1, 2::-2].T
+    replay, selected = rank_prefix(q, weights, rows, lambda block: block,
+                                   key_scales=scales, head_scores=heads)
+    for i, fmt in enumerate((dynamic, page_keys)):
+        full = values[i, ::-2]
+        np.testing.assert_allclose(replay[i], full, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(selected[i], np.argsort(-full, kind='stable')[:2048])
+        np.testing.assert_array_equal(scales[i], fmt(k.astype('<f4'))[0][::-2])
+        expected = scores(q, k, weights.astype('<f4'), key_format=fmt)
+        np.testing.assert_array_equal(heads[i], expected[::-2].astype('<f4'))
+    np.testing.assert_array_equal(storage[:, 4].view('<u4'), 0x80000000)
+    print('PASS synthetic reverse_interleaved rows=4097 formats=2')
+
     k[512, 9] = np.nan
     for project in (lambda block: block, lambda block: block[:-1]):
         try:
