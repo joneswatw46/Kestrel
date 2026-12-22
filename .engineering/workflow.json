@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T04:20:22+00:00",
-    "checked_revision": 1660,
+    "checked_at": "2026-12-22T04:32:51+00:00",
+    "checked_revision": 1680,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2671,6 +2671,46 @@
       "summary": "預算與半表中斷等 38 組、取消禁止讀取未發布列、亂序頁與 2048 選列、錯配與無法辨識的 FP8 比對拒絕。#3272 僅交接原 T-48 的增量，NVCC、真實 DSA 得分及裝置結果待驗。",
       "title": "已提交前綴選列、頁池恢復及裝置對照增量",
       "updated_revision": 1660
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1664,
+      "id": "EVD-197",
+      "method": "e9228b8 主機 Release、ASan/UBSan 各 35/35、TP1 各 23/23，tests/hybrid_map.py 使用固定版四份 header、參數與索引。",
+      "status": "unknown",
+      "summary": "8/32/128/256K 預算及少一位元組拒絕，2,049 筆查詢取消重試排名一致。固定版 8b1fcd46 六個 metadata 檔案摘要相符，58,500 條件與 8 個反例通過。未驗權重內容、裝置得分或長文實填。",
+      "title": "分頁重試、選列暫存與主幹 indexer 檔頭",
+      "updated_revision": 1667
+    },
+    {
+      "artifact": "tests/mtp_eos.py",
+      "created_revision": 1668,
+      "id": "EVD-198",
+      "method": "e9228b8，/opt/homebrew/bin/python3 -B tests/mtp_eos.py --self-test，NumPy 合成 390 列。",
+      "status": "unknown",
+      "summary": "四分支五種配置共 6,041 次單列或成對符號位錯誤注入均可偵測。實際補正、全前綴、新序列、中止、重置與同版配對須沿 T-48 補驗。保留 EVD-114。",
+      "title": "EOS 中斷與重置污染的合成反例",
+      "updated_revision": 1671
+    },
+    {
+      "artifact": "docs/sm120.md",
+      "created_revision": 1672,
+      "id": "EVD-199",
+      "method": "29d4d20 主機 Release 及 ASan/UBSan 各 CTest 35/35，TP1 23/23。tests/official.py verify，固定版 8b1fcd46 本機快取，不下載。",
+      "status": "unknown",
+      "summary": "四種長度各三頁，首中尾共 12 組 K/V/DSA 取回一致。17 列重置後保留高分尾端，新 3 列不可見舊排名及 Delta。固定版 60,861 項索引與第 12 層投影、專家合計 5,013,504 B 樣本核對通過。未實填 GPU 長文。",
+      "title": "稀疏跨頁取回與重置後歷史隔離",
+      "updated_revision": 1675
+    },
+    {
+      "artifact": "docs/validation-plan.md",
+      "created_revision": 1676,
+      "id": "EVD-200",
+      "method": "29d4d20 Mac 主機 Release 與 ASan/UBSan 各 35/35，TP1 各 23/23。chat_endpoint 以指令驅動輸入串流，chat_utf8 由 local/qwen38 產出。",
+      "status": "unknown",
+      "summary": "中途取消、末 ID、重置回執缺失拒絕重用。N=3 時上限 2、3、4 各自核對 cancel、done、提交前拒絕。另驗 Unicode 純量全部 1,112,064 個及內部切點。尚未啟動 HTTP、真實分詞或 GPU。",
+      "title": "常駐步數與串流回收的隔離驗證",
+      "updated_revision": 1679
     }
   ],
   "findings": [],
@@ -19170,6 +19210,206 @@
       "operation": "evidence.status",
       "revision": 1660,
       "summary": "EVD-196：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:27:19+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 1661,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T04:27:19+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1662,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-22T04:27:20+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1663,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T04:28:51+00:00",
+      "changed_ids": [
+        "EVD-197"
+      ],
+      "operation": "evidence.add",
+      "revision": 1664,
+      "summary": "新增 EVD-197 分頁重試、選列暫存與主幹 indexer 檔頭"
+    },
+    {
+      "at": "2026-12-22T04:28:52+00:00",
+      "changed_ids": [
+        "EVD-197",
+        "LINK-585",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1665,
+      "summary": "新增 produced_by：TASK-027 → EVD-197"
+    },
+    {
+      "at": "2026-12-22T04:28:52+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-197",
+        "LINK-586"
+      ],
+      "operation": "link.add",
+      "revision": 1666,
+      "summary": "新增 validates：AC-035 → EVD-197"
+    },
+    {
+      "at": "2026-12-22T04:28:53+00:00",
+      "changed_ids": [
+        "EVD-197"
+      ],
+      "operation": "evidence.status",
+      "revision": 1667,
+      "summary": "EVD-197：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:28:53+00:00",
+      "changed_ids": [
+        "EVD-198"
+      ],
+      "operation": "evidence.add",
+      "revision": 1668,
+      "summary": "新增 EVD-198 EOS 中斷與重置污染的合成反例"
+    },
+    {
+      "at": "2026-12-22T04:28:54+00:00",
+      "changed_ids": [
+        "EVD-198",
+        "LINK-587",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 1669,
+      "summary": "新增 produced_by：TASK-017 → EVD-198"
+    },
+    {
+      "at": "2026-12-22T04:28:54+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-198",
+        "LINK-588"
+      ],
+      "operation": "link.add",
+      "revision": 1670,
+      "summary": "新增 validates：AC-025 → EVD-198"
+    },
+    {
+      "at": "2026-12-22T04:28:55+00:00",
+      "changed_ids": [
+        "EVD-198"
+      ],
+      "operation": "evidence.status",
+      "revision": 1671,
+      "summary": "EVD-198：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:32:46+00:00",
+      "changed_ids": [
+        "EVD-199"
+      ],
+      "operation": "evidence.add",
+      "revision": 1672,
+      "summary": "新增 EVD-199 稀疏跨頁取回與重置後歷史隔離"
+    },
+    {
+      "at": "2026-12-22T04:32:47+00:00",
+      "changed_ids": [
+        "EVD-199",
+        "LINK-589",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 1673,
+      "summary": "新增 produced_by：TASK-027 → EVD-199"
+    },
+    {
+      "at": "2026-12-22T04:32:47+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-199",
+        "LINK-590"
+      ],
+      "operation": "link.add",
+      "revision": 1674,
+      "summary": "新增 validates：AC-035 → EVD-199"
+    },
+    {
+      "at": "2026-12-22T04:32:48+00:00",
+      "changed_ids": [
+        "EVD-199"
+      ],
+      "operation": "evidence.status",
+      "revision": 1675,
+      "summary": "EVD-199：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:32:48+00:00",
+      "changed_ids": [
+        "EVD-200"
+      ],
+      "operation": "evidence.add",
+      "revision": 1676,
+      "summary": "新增 EVD-200 常駐步數與串流回收的隔離驗證"
+    },
+    {
+      "at": "2026-12-22T04:32:49+00:00",
+      "changed_ids": [
+        "EVD-200",
+        "LINK-591",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1677,
+      "summary": "新增 produced_by：TASK-028 → EVD-200"
+    },
+    {
+      "at": "2026-12-22T04:32:49+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-200",
+        "LINK-592"
+      ],
+      "operation": "link.add",
+      "revision": 1678,
+      "summary": "新增 validates：AC-036 → EVD-200"
+    },
+    {
+      "at": "2026-12-22T04:32:50+00:00",
+      "changed_ids": [
+        "EVD-200"
+      ],
+      "operation": "evidence.status",
+      "revision": 1679,
+      "summary": "EVD-200：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T04:32:50+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 1680,
+      "summary": "更新 ACT-020"
     }
   ],
   "links": [
@@ -24428,6 +24668,78 @@
       "to": "EVD-196",
       "type": "validates",
       "updated_revision": 1659
+    },
+    {
+      "created_revision": 1665,
+      "from": "TASK-027",
+      "id": "LINK-585",
+      "label": "",
+      "to": "EVD-197",
+      "type": "produced_by",
+      "updated_revision": 1665
+    },
+    {
+      "created_revision": 1666,
+      "from": "AC-035",
+      "id": "LINK-586",
+      "label": "",
+      "to": "EVD-197",
+      "type": "validates",
+      "updated_revision": 1666
+    },
+    {
+      "created_revision": 1669,
+      "from": "TASK-017",
+      "id": "LINK-587",
+      "label": "",
+      "to": "EVD-198",
+      "type": "produced_by",
+      "updated_revision": 1669
+    },
+    {
+      "created_revision": 1670,
+      "from": "AC-025",
+      "id": "LINK-588",
+      "label": "",
+      "to": "EVD-198",
+      "type": "validates",
+      "updated_revision": 1670
+    },
+    {
+      "created_revision": 1673,
+      "from": "TASK-027",
+      "id": "LINK-589",
+      "label": "",
+      "to": "EVD-199",
+      "type": "produced_by",
+      "updated_revision": 1673
+    },
+    {
+      "created_revision": 1674,
+      "from": "AC-035",
+      "id": "LINK-590",
+      "label": "",
+      "to": "EVD-199",
+      "type": "validates",
+      "updated_revision": 1674
+    },
+    {
+      "created_revision": 1677,
+      "from": "TASK-028",
+      "id": "LINK-591",
+      "label": "",
+      "to": "EVD-200",
+      "type": "produced_by",
+      "updated_revision": 1677
+    },
+    {
+      "created_revision": 1678,
+      "from": "AC-036",
+      "id": "LINK-592",
+      "label": "",
+      "to": "EVD-200",
+      "type": "validates",
+      "updated_revision": 1678
     }
   ],
   "phase": "implementation_validation",
@@ -24732,7 +25044,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1660,
+  "revision": 1680,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -24744,9 +25056,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "完整前綴、EOS 及配對待 T-48 同批實機結果，保留已通過數值分項。",
-        "updated_at": "2026-12-22T04:11:41+00:00",
-        "updated_revision": 1648
+        "summary": "EOS 離線污染反例已過，補正、新歷史及配對等待 T-48 同批收據。",
+        "updated_at": "2026-12-22T04:32:50+00:00",
+        "updated_revision": 1680
       },
       {
         "actor": "T-47",
@@ -24756,9 +25068,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "running",
-        "summary": "實機短文候選 561f9be 已交接 T-48 原隊列，實作長文索引前核對官方分數。",
-        "updated_at": "2026-12-22T04:11:40+00:00",
-        "updated_revision": 1646
+        "summary": "核對 Nano indexer 投影、容量與取消重播，#3272 待 T-48 確認是否改用 3daa568。",
+        "updated_at": "2026-12-22T04:27:19+00:00",
+        "updated_revision": 1661
       },
       {
         "actor": "T-47",
@@ -24768,9 +25080,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "短寫、工具、准入與失敗回復已離線重播。接分詞、模板及實際傳輸。",
-        "updated_at": "2026-12-22T04:11:40+00:00",
-        "updated_revision": 1647
+        "summary": "接入 resident-step 取消與完成回執，local/qwen38 單路補多工具分片。",
+        "updated_at": "2026-12-22T04:27:19+00:00",
+        "updated_revision": 1662
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -25417,6 +25729,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T04:20:22+00:00",
+  "updated_at": "2026-12-22T04:32:50+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
