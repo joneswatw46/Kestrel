@@ -1049,6 +1049,20 @@ void replay_reset_boundary() {
         if (reader.size() != count || reader.delta() != count ||
             reader.table().size() != pageCount(count) || reader.select(scores, count - 1) != order)
             throw std::runtime_error("old prefix score leaked across reset");
+        if (count > kDsaTopK) {
+            // Every score is required even when the visible tail loses.
+            // Rewinding to the exact supplied width must still work.
+            for (auto width = kDsaTopK; width < count; ++width) {
+                const auto partial = std::span(scores).first(width);
+                try {
+                    (void)reader.select(partial, count - 1);
+                    throw std::runtime_error("truncated losing scores accepted after reset");
+                } catch (const std::out_of_range&) {}
+                if (reader.select(partial, width - 1) != order ||
+                    reader.select(std::span(scores).first(count), count - 1) != order)
+                    throw std::runtime_error("missing scores changed retry ranking");
+            }
+        }
         if (count < capacity) {
             if (scores[count] != float(count + 1)) throw std::runtime_error("missing stale score");
             try {
