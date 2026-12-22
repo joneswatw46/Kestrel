@@ -63,6 +63,8 @@ class Eviction(unittest.TestCase):
     def test_resource_and_readback(self):
         log = self.capture()
         for old, new in ((b'free_after=268435456', b'free_after=268435455'),
+                         (b'free_after=268435456', b'free_after=18446744073709551616'),
+                         (b'5.2e+04', b'52000.000000000001'),
                          (b'52000', b'51999'), (b'52000', b'1e999'),
                          (b'5.2e+04', b'0'), (b'80497068', b'80488872'),
                          (b'10766592', b'10765824'), (b'129', b'128'),
