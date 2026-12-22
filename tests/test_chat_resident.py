@@ -887,6 +887,13 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     messages[3]['tool_call_id'] = pair[0]['id']
     next_pair = [dict(call, id=new_id) for call, new_id in zip(pair, ('000000001', '000000003'))]
     for stream in (False, True):
+        # Delayed results from the old 1/3 history have the same names,
+        # arguments and content. Neither ID is valid for this turn yet.
+        for position in (2, 3):
+            stale = messages.copy()
+            stale[position] = sparse['messages'][position]
+            invalid = json.dumps(dict(next_turn, messages=stale, stream=stream)).encode()
+            exchange('reject-history', 20, stream, invalid, end_request=True)
         body = json.dumps(dict(next_turn, stream=stream)).encode()
         result, data = exchange('followup-pair', 20, stream, body, end_request=True)
         result.check_returncode()
@@ -896,6 +903,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         elif json.loads(data)['choices'] != [dict(index=0, finish_reason='tool_calls', message=dict(
                 role='assistant', content=None, tool_calls=next_pair))]:
             raise AssertionError(data)
+    print('PASS delayed results for either previous sparse tool ID rejected before launch (4)')
     print('PASS tool mode after text retry allocates IDs from the new history in JSON and SSE (2)')
 
 
