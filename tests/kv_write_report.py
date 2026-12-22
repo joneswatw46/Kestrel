@@ -292,6 +292,20 @@ def self_test():
              [lines[0], lines[1].replace('64', '64.0')] + lines[2:],
              [lines[0], lines[1].replace('dense_static', 'full_static')] + lines[2:],
              lines[:2] + [lines[2].replace('rows=1024', 'rows=1024 rows=1024')] + lines[3:]]
+    # Compiled bytes are unsigned ASCII integers. Zero is valid and
+    # must not be replaced by the theoretical peak array size.
+    for i, reduction in enumerate(REDUCTIONS):
+        for path in PAYLOAD:
+            field = f'{path}_static_shared_bytes='
+            prefix, suffix = lines[i].split(field)
+            _, space, rest = suffix.partition(' ')
+            for value in ('0', '+1', '1_0', '1e2', '０', '0x10', '1 B', '', ' 1'):
+                candidate = lines.copy()
+                candidate[i] = prefix + field + value + space + rest
+                if value != '0':
+                    cases.append(candidate)
+                elif report('\n'.join(candidate))[path][reduction]['compiled_static_shared_B'] != 0:
+                    raise AssertionError(candidate[i])
     # These changed decimal values all round back to the original binary64.
     # Cover the event, per-row latency and rate in fixed and exponent form.
     for original, old, new in [
