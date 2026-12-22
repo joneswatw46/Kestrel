@@ -30,8 +30,10 @@ def sample(line, path, pair, order, reduction, size):
     match = re.fullmatch(prefix + f'event_ms={NUMBER} mean_us_per_row={NUMBER} payload_B_per_s={NUMBER}', line)
     if not match:
         raise ValueError(f'expected {prefix!r}, got {line!r}')
-    event, micros, rate = map(float, match.groups())
-    if not all(0 < value < math.inf for value in (event, micros, rate)):
+    # Only the event enters the arithmetic. Both derived values must
+    # exactly match the positive finite results below, in field order.
+    event = float(match.group(1))
+    if not 0 < event < math.inf:
         raise ValueError(f'invalid timing: {line}')
 
     # Nine significant digits round-trip the CUDA float. Reconstruct it
@@ -398,6 +400,17 @@ def self_test():
         case = lines.copy()
         case[i] = re.sub(r'event_ms=\S+', 'event_ms=0', lines[i])
         expect_diagnostic(case, f'invalid timing: {case[i]}')
+        # A zero rate cannot hide a prior conversion error. Restore
+        # each field in turn until the rate itself is the first fault.
+        prefix, event, micros, rate = lines[i].rsplit(' ', 3)
+        timing = ['event_ms=0' + event.split('=')[1], 'mean_us_per_row=0', 'payload_B_per_s=0']
+        for index, original in enumerate((event, micros, rate)):
+            field, value = original.split('=')
+            bad = timing[index].split('=')[1]
+            case[i] = ' '.join([prefix, *timing])
+            expect_diagnostic(case, f'inconsistent event conversion: {field} expected {value}, '
+                                    f'got {bad} in {case[i]}')
+            timing[index] = original
         # Keep each value numerically unchanged but corrupt its printed precision.
         # A later error on the same line or next event must not mask the first.
         for field in ('event_ms', 'mean_us_per_row', 'payload_B_per_s'):
