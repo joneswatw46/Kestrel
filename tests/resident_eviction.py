@@ -14,6 +14,9 @@ from eviction_report import audit_tail, greedy_pair, validate_prompt
 from resident_fp8 import LAYOUT, WORKSPACE
 
 
+WEIGHTS = int(LAYOUT.partition(b'bytes=')[2])
+
+
 def check_prompt(rows, path, expected):
     if not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('expected a lowercase SHA-256 digest')
@@ -26,7 +29,7 @@ def check_prompt(rows, path, expected):
 
 
 def check_capture(rows, status, stdout, stderr):
-    if status != 0:
+    if type(status) is not int or status != 0:
         raise ValueError(f'resident exit {status}')
     ids = greedy_pair(stdout)
     suffix = audit_tail(rows)
@@ -47,7 +50,9 @@ def check_capture(rows, status, stdout, stderr):
     if not match:
         raise ValueError('resident layout or first token mismatch')
     free, load, first = match.groups()
-    if not 268435456 <= int(free) < 2**64 or not 0 < float(load) <= float(first) < math.inf:
+    if WEIGHTS + workspace + int(free) >= 2**64:
+        raise ValueError('resident device byte count overflow')
+    if int(free) < 268435456 or not 0 < float(load) <= float(first) < math.inf:
         raise ValueError('invalid resident reserve or first token timing')
     # Distinct decimal timestamps may round to the same binary double.
     if Decimal(load.decode('ascii')) > Decimal(first.decode('ascii')):

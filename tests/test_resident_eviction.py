@@ -63,6 +63,20 @@ class Eviction(unittest.TestCase):
                      b'0 +1\n', b'0 1\n0 1\n', b'0 1 2\n', b'0  1\n'):
             self.assertRaises(ValueError, check_capture, 2049, 0, data, log)
         self.assertRaises(ValueError, check_capture, 2049, 1, b'0 0\n', log)
+        for status in (False, 0.0):
+            self.assertRaises(ValueError, check_capture, 2049, status, b'0 0\n', log)
+
+    def test_total_bytes(self):
+        for fixture in ((2049, 129, 10766592, 80497068, 16801800),
+                        (262143, 16384, 1367408640, 1438179492, 274876858368)):
+            log = self.capture(*fixture)
+            # The reserve is already part of free_after.
+            limit = (1 << 64) - 1 - 63283852200 - fixture[3]
+            def with_free(free):
+                return log.replace(b'free_after=268435456', f'free_after={free}'.encode())
+            self.assertEqual(check_capture(fixture[0], 0, b'0 1\n', with_free(limit)), (0, 1))
+            self.assertRaisesRegex(ValueError, 'overflow', check_capture, fixture[0],
+                                   0, b'0 1\n', with_free(limit + 1))
 
     def test_resource_and_readback(self):
         log = self.capture()
