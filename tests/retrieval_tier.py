@@ -7,7 +7,7 @@ import argparse
 import os
 from pathlib import Path
 
-from resident_eviction import check_capture, check_prompt
+from resident_eviction import check_capture_readers, check_prompt
 from retrieval_fixture import retrieval_manifest
 
 
@@ -26,21 +26,21 @@ def check_tier(count, captures):
             # Rotations share correct answers. Equal bytes are legitimate,
             # but the same physical capture cannot prove two executions.
             # Check the same open files we consume, even if a path rotates.
-            captured = []
-            for path in (output, log):
+            def read_capture(path):
                 with path.open('rb') as stream:
                     stat = os.fstat(stream.fileno())
                     source = stat.st_dev, stat.st_ino
                     if source in sources:
                         raise ValueError(f'capture file reused from {sources[source]}')
                     sources[source] = case
-                    captured.append(stream.read())
+                    return stream.read()
 
             def verify_first(first):
                 if first != answer:
                     raise ValueError(f'expected={answer} got={first}')
 
-            check_capture(count + 1, status, *captured, verify_first=verify_first)
+            check_capture_readers(count + 1, status, lambda: read_capture(output),
+                                  lambda: read_capture(log), verify_first=verify_first)
         except (ValueError, OSError) as exc:
             raise ValueError(f'record {case}: {exc or "invalid capture"}') from exc
     if remaining:

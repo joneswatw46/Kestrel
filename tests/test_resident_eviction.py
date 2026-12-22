@@ -307,6 +307,22 @@ class Eviction(unittest.TestCase):
             self.assertEqual(result.stdout, b'')
             self.assertIn(b'retrieval slot=0 variant=0 expected=6309 got=2', result.stderr)
 
+            # Missing diagnostics must not displace an earlier wrong ID.
+            (root / 'log').rename(root / 'saved')
+            result = audit()
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b'')
+            self.assertIn(b'retrieval slot=0 variant=0 expected=6309 got=2', result.stderr)
+
+            (root / 'saved').rename(root / 'log')
+            (root / 'out').write_bytes(f'{answer} 1\n'.encode())
+            (root / 'step').write_bytes(b'2\n')
+            (root / 'retry').rename(root / 'saved')
+            result = audit()
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b'')
+            self.assertIn(b"reset output line=1 expected=b'6309' got=b'2'", result.stderr)
+
     def test_cli_reset_pins_layout_not_free_memory_or_timing(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
