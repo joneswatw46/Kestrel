@@ -505,8 +505,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T05:25:34+00:00",
-    "checked_revision": 1748,
+    "checked_at": "2026-12-22T05:28:47+00:00",
+    "checked_revision": 1753,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -2841,6 +2841,16 @@
       "summary": "同版執行檔、硬體、權重、解碼負載及退出仍須核對外部收據。尚未取得 T-48 同版長答與效能配對。保留 EVD-114。",
       "title": "拒絕來源混用和錯誤型別的配對收據",
       "updated_revision": 1747
+    },
+    {
+      "artifact": "tests/chat_delivery.cpp",
+      "created_revision": 1749,
+      "id": "EVD-214",
+      "method": "b32c0a3 兩種主機建置各 39/39、TP1 27/27。固定詞表與模擬程序各 12 正例、15 反例。後續 99cfef9 和 035fe64 的 chat_delivery 已用 clang++ -O2 及 ASan/UBSan 驗過。",
+      "status": "unknown",
+      "summary": "隔離 HTTP 分開工具文字與模型控制 ID，錯誤確認禁止重用。local/qwen38 驗雙索引短寫、跨請求換序、排空例外及 UTF-8 交錯截斷。缺固定版官方工具回填 ID 對照，待同版裝置實際生成與即時串流。",
+      "title": "固定詞表工具邊界、短寫與跨請求重用",
+      "updated_revision": 1752
     }
   ],
   "findings": [],
@@ -20218,6 +20228,56 @@
       "operation": "activity.update",
       "revision": 1748,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T05:28:44+00:00",
+      "changed_ids": [
+        "EVD-214"
+      ],
+      "operation": "evidence.add",
+      "revision": 1749,
+      "summary": "新增 EVD-214 固定詞表工具邊界、短寫與跨請求重用"
+    },
+    {
+      "at": "2026-12-22T05:28:45+00:00",
+      "changed_ids": [
+        "EVD-214",
+        "LINK-619",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 1750,
+      "summary": "新增 produced_by：TASK-028 → EVD-214"
+    },
+    {
+      "at": "2026-12-22T05:28:46+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-214",
+        "LINK-620"
+      ],
+      "operation": "link.add",
+      "revision": 1751,
+      "summary": "新增 validates：AC-036 → EVD-214"
+    },
+    {
+      "at": "2026-12-22T05:28:46+00:00",
+      "changed_ids": [
+        "EVD-214"
+      ],
+      "operation": "evidence.status",
+      "revision": 1752,
+      "summary": "EVD-214：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T05:28:47+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 1753,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -25782,6 +25842,24 @@
       "to": "EVD-213",
       "type": "validates",
       "updated_revision": 1746
+    },
+    {
+      "created_revision": 1750,
+      "from": "TASK-028",
+      "id": "LINK-619",
+      "label": "",
+      "to": "EVD-214",
+      "type": "produced_by",
+      "updated_revision": 1750
+    },
+    {
+      "created_revision": 1751,
+      "from": "AC-036",
+      "id": "LINK-620",
+      "label": "",
+      "to": "EVD-214",
+      "type": "validates",
+      "updated_revision": 1751
     }
   ],
   "phase": "implementation_validation",
@@ -26086,7 +26164,7 @@
       "updated_revision": 1564
     }
   ],
-  "revision": 1748,
+  "revision": 1753,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -26122,9 +26200,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "running",
-        "summary": "單輪程序控制和固定詞表離線驗過，續驗工具控制序列、短寫與真實生成。",
-        "updated_at": "2026-12-22T05:19:55+00:00",
-        "updated_revision": 1734
+        "summary": "單輪與傳輸故障回歸通過，固定版工具模板、實際生成與串流仍需核對。",
+        "updated_at": "2026-12-22T05:28:47+00:00",
+        "updated_revision": 1753
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -26773,6 +26851,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T05:25:33+00:00",
+  "updated_at": "2026-12-22T05:28:47+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
