@@ -2077,17 +2077,33 @@ def test_selected_boundary_evictions():
     v = np.zeros((2052, 256), dtype='<f4')
     v[markers, np.arange(8)] = 448
     _, values = page_keys(v)
+    # The largest attention logit belongs to the lowest ranked index
+    # key. Including it even in the max reduction zeroes every kept exp.
+    k = np.zeros_like(v)
+    k[losers[0], 0] = 16384
+    k[2048, 0] = 16
+    _, keys = page_keys(k)
+    logits = keys[:, 0].astype(np.float64) / 16
+    require(math.exp(1 - logits.max()) == 0, 'missing max reduction counterexample')
     for n in range(1, 5):
         visible = 2048 + n
         _, orders = rank_prefix(np.eye(4, 128), np.ones(4), index[:visible], lambda b: b)
         causal = np.delete(np.arange(visible), losers[:n])
         expected = np.zeros(256, dtype='<f4')
         expected[n:4+n] = 448 / 2048
+        weighted = np.zeros(256, dtype='<f4')
+        weighted[n:4+n] = 448 / (2047 + math.e)
+        weighted[4] = 448 * math.e / (2047 + math.e)
         for order in orders:
             ids = np.sort(order)
             np.testing.assert_array_equal(ids, causal)
             np.testing.assert_array_equal(values[ids].mean(axis=0), expected)
+            kept = logits[ids]
+            weights = np.exp(kept - kept.max())
+            context = (weights @ values[ids].astype(np.float64)) / weights.sum()
+            np.testing.assert_array_equal(context.astype('<f4'), weighted)
     print('PASS synthetic selected_boundary_evictions lengths=2049..2052 formats=2 components=2048')
+    print('PASS synthetic selected_softmax_max excluded_logit=1024 retained_max=1 components=2048')
 
 
 def test_subnormal_cutoff():
