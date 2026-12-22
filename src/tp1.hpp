@@ -33,6 +33,16 @@ inline std::uint64_t sum_device_bytes(std::initializer_list<std::uint64_t> sizes
     return bytes;
 }
 
+inline std::uint64_t device_byte_product(std::initializer_list<std::uint64_t> factors) {
+    std::uint64_t n = 1;
+    for (auto factor : factors) {
+        if (factor && n > std::numeric_limits<std::uint64_t>::max() / factor)
+            throw std::overflow_error("VRAM budget overflow");
+        n *= factor;
+    }
+    return n;
+}
+
 // Element counts for one prefix Session. Only the convolution probe is
 // always FP32, independent of the Session storage type.
 struct PrefixWorkspace {
@@ -41,21 +51,12 @@ struct PrefixWorkspace {
     template<class T>
     std::uint64_t required(std::uint64_t slots, std::uint64_t attentions,
                            std::uint64_t capacity) const {
-        auto product = [](std::initializer_list<std::uint64_t> factors) {
-            std::uint64_t n = 1;
-            for (auto factor : factors) {
-                if (factor && n > std::numeric_limits<std::uint64_t>::max() / factor)
-                    throw std::overflow_error("VRAM budget overflow");
-                n *= factor;
-            }
-            return n;
-        };
         // Keep the original prefix allowance as a floor, not an extra copy.
         return sum_device_bytes({
-            product({std::max<std::uint64_t>(3, slots), state_size, sizeof(T)}),
-            product({std::max<std::uint64_t>(1, attentions), 2, capacity, head_dim, sizeof(T)}),
-            product({other_values, sizeof(T)}),
-            product({probe_values, sizeof(float)})});
+            device_byte_product({std::max<std::uint64_t>(3, slots), state_size, sizeof(T)}),
+            device_byte_product({std::max<std::uint64_t>(1, attentions), 2, capacity, head_dim, sizeof(T)}),
+            device_byte_product({other_values, sizeof(T)}),
+            device_byte_product({probe_values, sizeof(float)})});
     }
 };
 
@@ -68,5 +69,23 @@ struct DeviceBudget {
         return sum_device_bytes({weights, adapter, workspace, reserve});
     }
 };
+
+// Nano 95B single-row greedy/step. PrefixWorkspace already covers Session.
+// Each MoE owns its Gate and Experts scratch until the last token. Bias,
+// scales and packed matrices are views into the aligned weight allocation.
+template<class T>
+DeviceBudget resident_budget(std::uint64_t aligned_weights, std::uint64_t session_bytes,
+                             std::uint64_t moe_count, std::uint64_t routing_bytes,
+                             std::uint64_t reserve) {
+    constexpr std::uint64_t vocab = 262144, experts = 512, selected = 10;
+    constexpr std::uint64_t latent = 768, expert_hidden = 4096, width = 3072;
+    // Gate logits, then input, hidden_rows, outputs, merged, normalized, result.
+    constexpr auto values = experts + latent + expert_hidden + selected * latent +
+                            latent + latent + width;
+    const auto per_moe = sum_device_bytes({values * sizeof(T), routing_bytes});
+    const auto workspace = sum_device_bytes({
+        session_bytes, vocab * sizeof(T), device_byte_product({moe_count, per_moe})});
+    return {aligned_weights, 0, workspace, reserve};
+}
 
 } // namespace kestrel

@@ -65,9 +65,34 @@ int main() {
     check(prefix.required<float>(4, 1, 1) == 3'111'296 + 247'296 * 4);
     check(prefix.required<float>(3, 2, 3) == 3'111'296 + 5 * 2 * 256 * 4);
     check(prefix.required<double>(32, 8, 2048) == 130'700'032);
+    // All 28 text MoEs stay allocated. Each has 141,312 bytes of doubles
+    // and one Routing<double> with ten int IDs and ten weights.
+    const auto session = prefix.required<double>(32, 8, 2048);
+    constexpr std::uint64_t aligned = 63'300'000'000, reserve = 256ULL << 20;
+    const auto resident = kestrel::resident_budget<double>(aligned, session, 28, 120, reserve);
+    check(resident.weights == aligned && resident.adapter == 0 && resident.reserve == reserve);
+    check(resident.workspace == 136'757'280);
+    check(resident.required() == aligned + 136'757'280 + reserve);
+    check(kestrel::resident_budget<float>(0, 0, 1, 80, 0).required() ==
+          1'048'576 + 70'656 + 80);
+    check(kestrel::resident_budget<double>(limit - 2'097'152, 0, 0, 0, 0).required() == limit);
+    rejects<std::overflow_error>([] {
+        kestrel::resident_budget<double>(0, 0, 1, limit, 0);
+    });
+    rejects<std::overflow_error>([] {
+        kestrel::resident_budget<double>(0, 0, limit / 141'432 + 1, 120, 0);
+    });
+    rejects<std::overflow_error>([] {
+        kestrel::resident_budget<double>(0, limit, 1, 120, 0);
+    });
+    rejects<std::overflow_error>([] {
+        kestrel::resident_budget<double>(limit - 2'097'152, 0, 0, 0, 1).required();
+    });
     prefix.probe_values = 4 * 16'896;
     check(prefix.required<float>(3, 1, 1) == 3'111'296 + 270'336);
     check(prefix.required<double>(32, 8, 2048) == 130'700'032 + 270'336);
+    check(kestrel::resident_budget<double>(aligned, prefix.required<double>(32, 8, 2048),
+          28, 120, reserve).required() == resident.required() + 270'336);
     rejects<std::overflow_error>([&] { prefix.required<float>(limit, 1, 1); });
     rejects<std::overflow_error>([&] { prefix.required<float>(3, 1, limit); });
     // The individual buffers fit, but the sum does not.
