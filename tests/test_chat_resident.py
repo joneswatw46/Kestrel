@@ -1101,6 +1101,32 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     print('PASS tool mode after text retry allocates IDs from the new history in JSON and SSE (2)')
 
 
+def check_request_tool_names(buffered, streamed, request):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
+    from chat_resident import valid_json_object, valid_stream
+
+    # A later valid JSON call can still name a function that this user
+    # never offered. Check both replies against the same per-turn list.
+    for stream, reply in ((False, buffered), (True, streamed)):
+        def valid(payload, body):
+            if stream:
+                return valid_stream(payload, True, request=body)
+            return valid_json_object(payload, request=body)
+
+        body = dict(request, stream=stream)
+        first, name, last = reply.rpartition(b'"read"')
+        if not name or b'"read"' not in first:
+            raise AssertionError('expected two read calls')
+        changed = first + b'"write"' + last
+        if (valid(changed, body) or valid(reply, dict(body, tools=[])) or
+                valid(reply, dict(messages=body['messages'], stream=stream))):
+            raise AssertionError('accepted an undeclared generated tool')
+        write = dict(type='function', function=dict(name='write', description='Write',
+                                                    parameters=dict(type='object')))
+        if not valid(changed, dict(body, tools=[write, *body['tools']])) or not valid(reply, body):
+            raise AssertionError('rejected declared tools on retry')
+
+
 def tool_replay(command, root):
     check_duplicate_tool_fields()
     check_tool_choice_indices()
@@ -1121,7 +1147,8 @@ def tool_replay(command, root):
 
     result = run('calls', [first], False)
     result.check_returncode()
-    choice, = tool_choices(result.stdout)
+    buffered = result.stdout
+    choice, = tool_choices(buffered)
     answer = choice['message']
     calls = answer['tool_calls']
     if (choice['finish_reason'] != 'tool_calls' or answer['content'] is not None or
@@ -1132,6 +1159,7 @@ def tool_replay(command, root):
     result = run('calls', [first], True)
     result.check_returncode()
     tool_sse = result.stdout
+    check_request_tool_names(buffered, tool_sse, dict(messages=[first], tools=[tool]))
     # Reuse the native two-call reply after reset. If stream was omitted,
     # a complete finish_reason cannot make up for a lost final [DONE].
     from test_chat_prompt import launch

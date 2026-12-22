@@ -149,7 +149,12 @@ def check_argument_values(value):
 
 
 class ToolBindings:
-    def __init__(self):
+    def __init__(self, request=None):
+        # A standalone framing replay has no request vocabulary. For an
+        # admitted chat, omitted tools means no function may be generated.
+        self.allowed = None
+        if request is not None and ('messages' in request or 'tools' in request):
+            self.allowed = {tool['function']['name'] for tool in request.get('tools', [])}
         self.completion = {}
         self.native_completion = False
         self.standalone_payload = False
@@ -180,7 +185,7 @@ class ToolBindings:
                 raise ValueError('conflicting completion metadata')
 
 
-def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
+def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=None):
     """Return None for a frame without a choice, or the single choice's end state."""
     def invalid_number(value):
         raise ValueError(value)
@@ -211,7 +216,7 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
         return None
     streaming = tool_bindings is not None
     if not streaming:
-        tool_bindings = ToolBindings()
+        tool_bindings = ToolBindings(request)
     tool_bindings.check_completion(obj, streaming=streaming)
     # Never skip a misplaced fragment, even if the remaining arguments
     # still parse. Keep unrelated metadata and finish-only choices legal.
@@ -297,6 +302,8 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
                     raise ValueError('unsupported tool function field')
                 if whole or 'name' in function:
                     name = tool_text(function.get('name'))
+                    if tool_bindings.allowed is not None and name not in tool_bindings.allowed:
+                        raise ValueError('undeclared generated tool')
                     if tool_bindings.names.setdefault(owner, name) != name:
                         raise ValueError('conflicting tool name')
                 parts = tool_bindings.arguments.setdefault(owner, [])
@@ -326,7 +333,8 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
             raise ValueError('missing completed tool call')
         # ChatResponse introduces each call as a function. If every
         # introduction was lost, argument-only shorthand must not mask it.
-        if tool_bindings.native_completion and tool_bindings.declared != id_by_index.keys():
+        if ((tool_bindings.native_completion or tool_bindings.allowed is not None) and
+                tool_bindings.declared != id_by_index.keys()):
             raise ValueError('missing native tool declaration')
         # Preserve argument-only streams. Once IDs are used, every
         # completed call needs one for the next turn's result lookup.
@@ -353,17 +361,17 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None):
     return reason is not None
 
 
-def valid_json_object(payload):
+def valid_json_object(payload, *, request=None):
     try:
-        return choice_finished(payload) is not False
+        return choice_finished(payload, request=request) is not False
     except (ValueError, RecursionError):
         return False
 
 
-def valid_stream(response, require_done):
+def valid_stream(response, require_done, *, request=None):
     """Check complete SSE events without rewriting the original wire bytes."""
     fields = []
-    tool_bindings = ToolBindings()
+    tool_bindings = ToolBindings(request)
     seen = done = False
     finished = None
     for line in response.splitlines():
@@ -460,12 +468,13 @@ def generate(codec, prefix, checkpoint, body):
             raise RuntimeError('resident response failed') from None
         # With implicit framing a comment or SSE field may precede data.
         # Validate the entire reply in that case, including the first line.
-        stream = json.loads(body).get('stream')
+        request = json.loads(body)
+        stream = request.get('stream')
         if stream is True or (stream is None and body_start.startswith(SSE_PREFIXES)):
-            if not valid_stream(response, stream is True):
+            if not valid_stream(response, stream is True, request=request):
                 raise RuntimeError('resident response failed')
         elif stream is False or body_start.startswith(b'{'):
-            if not valid_json_object(response):
+            if not valid_json_object(response, request=request):
                 raise RuntimeError('resident response failed')
         return response
 
