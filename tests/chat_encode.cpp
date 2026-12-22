@@ -785,9 +785,10 @@ void reject_before_launch(const bench::ChatCodec& codec) {
 void image_request(const std::filesystem::path& root, const bench::ChatCodec& codec) {
     // A 1x1 RGB red PNG. The trailing image precedes the caption in the
     // pinned Nano template, while keeping its original part index.
-    const auto request = parse_chat_request(R"({"model":"Nano","messages":[{"role":"user",
+    const std::string body = R"({"model":"Nano","messages":[{"role":"user",
         "content":[{"type":"text","text":"aab"},{"type":"image_url",
-        "image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}]}]})", 2);
+        "image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}]}]})";
+    const auto request = parse_chat_request(body, 2);
     reject<std::invalid_argument>([&] { codec.encode(request); });
 #ifdef KESTREL_IMAGE_CHAT
     const bench::ImageLimits limits{1, 3, 3 * 28 * 28 * sizeof(float), 21};
@@ -817,6 +818,37 @@ void image_request(const std::filesystem::path& root, const bench::ChatCodec& co
     check(second.tokens == expected);
     retry.messages[1].role = "user";
     reject<std::invalid_argument>([&] { bench::encode_image_chat(root, retry, history, 69); });
+    ChatDelivery slot([](bool cancel) { return !cancel; });
+    for (bool stream : {false, true}) {
+        const auto input = stream ? body.substr(0, body.size() - 1) + R"(,"stream":true})" : body;
+        ChatEndpoint api{"Nano", 20, 2, 1024};
+        unsigned opened = 0, generated = 0;
+        std::size_t bytes = 69;
+        auto serve = [&] {
+            api.serve("POST", "/v1/chat/completions", input, "id", 1, slot,
+                [&](const ChatRequest& r) { return bench::encode_image_chat(root, r, limits, bytes); },
+                [&](std::string_view type) {
+                    ++opened;
+                    check(type == (stream ? "text/event-stream" : "application/json"));
+                    return [](std::string_view data) { return data.size(); };
+                },
+                [&](const bench::ImagePrompt& actual, auto limit, ChatDelivery&) {
+                    ++generated;
+                    check(limit == 2 && actual.tokens == prompt.tokens &&
+                          actual.images.at(0).pixels.chw == image.pixels.chw &&
+                          actual.images.at(0).positions == image.positions);
+                    return false;
+                });
+        };
+        reject<std::invalid_argument>(serve);
+        ++api.context;
+        --bytes;
+        reject<std::invalid_argument>(serve);
+        check(!opened && !generated && slot.ready());
+        ++bytes;
+        serve();
+        check(opened == 1 && generated == 1 && slot.ready());
+    }
 #endif
 }
 
