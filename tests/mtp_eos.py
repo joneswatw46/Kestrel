@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import struct
+import sys
 import tempfile
 
 import numpy as np
@@ -32,6 +33,61 @@ def check_trace(clean, actual, start, depth, writes, replay):
             offset += n
     assert np.array_equal(rows[0], rows[1])
     return rows[0, trial:trial+depth].view('<f4')
+
+
+def self_test():
+    """Replay the four EOS layouts without weights, CUDA or external trace files."""
+    # Row numbers distinguish causal histories. Negative IDs stand for
+    # noncanonical staged rows. The second column exposes +0/-0 mismatches.
+    def trace(ids):
+        result = np.zeros((len(ids), 2), dtype='<f4')
+        result[:, 0] = ids
+        return result
+
+    clean = trace(range(390))
+    cases = (
+        # A correction rewrites two rows. A bonus EOS writes neither.
+        ('correction', 388, [388, 389, -1], 5, 388),
+        ('bonus', 388, [388, 389], 2, 390),
+        # A live draft can stop at EOS before its third proposal.
+        ('first-reject', 388, [-1, -2], 3, 388),
+        ('first-reject', 388, [-1, -2, -3], 4, 388),
+        ('accepted', 389, [389, -1], 3, 389),
+    )
+    faults = 0
+    for name, start, draft, writes, replay in cases:
+        retry = draft + list(range(replay, 390))
+        history = list(range(start)) + draft  # initial discard
+        attempts = [start]
+        for stop in range(1, writes + 1):
+            attempts.append(len(history))
+            history.extend(retry[:stop])
+        attempts.append(len(history))
+        history.extend(retry)
+        pair = np.stack([trace(history)] * 2)
+        args = clean, pair.ravel(), start, len(draft), writes, replay
+        assert check_trace(*args).tobytes() == trace(draft).tobytes()
+
+        def reject(request, row):
+            pair[request, row, 1] = -0.0
+            try:
+                check_trace(*args)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(('missed EOS trace fault', name, len(draft), request, row))
+            finally:
+                pair[request, row, 1] = 0.0
+
+        # Identical damage in both answers evades a reset-only comparison.
+        for row in range(len(history)):
+            for request in (0, 1, slice(None)):
+                reject(request, row)
+                faults += 1
+        # Internally consistent retries, but a stale first row after reset.
+        reject(1, attempts)
+        faults += 1
+    print('PASS EOS synthetic layouts', len(cases), 'trace faults', faults)
 
 
 def draft_scores(exe, root, seq, ids, trace):
@@ -195,6 +251,9 @@ def audit(exe, pixels, root, tmp):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+        sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix')
     parser.add_argument('pixels')
