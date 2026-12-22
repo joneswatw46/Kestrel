@@ -1000,6 +1000,23 @@ def self_test():
             values = stats[name]
             if values['aggregate_payload_B_per_s'] != 1000 * values['total_payload_B'] / (outlier + extra):
                 raise AssertionError((path, name, values['aggregate_payload_B_per_s']))
+    # In the five-pair group the extra 4 and 8 ms both round away if
+    # converted to binary64 before division. The two rates are adjacent
+    # doubles. Move that group from AB to BA, preserving each reduction.
+    moved = uneven.copy()
+    for start in (2, 22):
+        for offset in range(4):
+            i, j = start + offset, start + 3 - offset
+            moved[i] = uneven[i].split('event_ms=')[0] + 'event_ms=' + uneven[j].split('event_ms=')[1]
+    for capture, leader, other in ((uneven, 'shared_tree', 'warp'), (moved, 'warp', 'shared_tree')):
+        for path, stats in report('\n'.join(capture + [PASS])).items():
+            payload = 667648000 if path == 'full' else 532480000
+            fast = 5 * payload / outlier
+            slow = math.nextafter(fast, 0.)
+            for name, rate, ms in (('shared_tree', fast, 1), ('warp', slow, 2)):
+                expected = {leader: rate, other: payload / ms}
+                if stats[name][rate_by_order] != expected:
+                    raise AssertionError((path, name, stats[name][rate_by_order], expected))
     # Another parser boundary. The exact median and MAD of five short
     # and five long events are half their sum and difference respectively.
     spread = tied.copy()
