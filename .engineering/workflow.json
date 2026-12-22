@@ -440,8 +440,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T02:58:18+00:00",
-    "checked_revision": 1474,
+    "checked_at": "2026-12-22T03:02:31+00:00",
+    "checked_revision": 1475,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -17110,6 +17110,16 @@
       "operation": "activity.update",
       "revision": 1474,
       "summary": "更新 ACT-021"
+    },
+    {
+      "at": "2026-12-22T03:02:31+00:00",
+      "changed_ids": [
+        "ACT-021",
+        "TASK-019"
+      ],
+      "operation": "activity.update",
+      "revision": 1475,
+      "summary": "更新 ACT-021"
     }
   ],
   "links": [
@@ -22022,7 +22032,7 @@
       "updated_revision": 1097
     }
   ],
-  "revision": 1474,
+  "revision": 1475,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -22045,10 +22055,10 @@
         "node_id": "TASK-019",
         "stage": "implementation",
         "started_at": "2026-12-21T15:47:10+00:00",
-        "state": "waiting",
-        "summary": "T-47 TASK-019 EVD-182。原生全載至首 token 已接入離線候選，兩套 18/18。僅 T-48 解除保護及核實授權、程序、鎖與佇列後可驗。下一輪先核對單路 qwen38 與現行設定，續外部首詞時間、主機與裝置峰值及容量拒絕回復驗證，不重派實機。依 ~/Default-Workspace/task-closeout/README.md 先記基線並附前後磁碟記憶體與殘留收據。",
-        "updated_at": "2026-12-22T02:58:18+00:00",
-        "updated_revision": 1474
+        "state": "running",
+        "summary": "T-47 接續 497fbae。沿用單份全載與原生預算，分工離線核對容量拒絕後重播、外部首詞時間與尖峰證據，T-48 未解保不送測。",
+        "updated_at": "2026-12-22T03:02:31+00:00",
+        "updated_revision": 1475
       }
     ],
     "primary_activity_id": "ACT-021"
@@ -22579,6 +22589,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T02:58:18+00:00",
+  "updated_at": "2026-12-22T03:02:31+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
