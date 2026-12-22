@@ -33,6 +33,12 @@ def encode(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), "duplicate JSON field")
+    return fields
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -187,7 +193,7 @@ def prepare(root, inspect, files, source, cache, mode):
 
 
 def consume(cache, source, mode):
-    lock = json.loads((cache / "model.lock").read_bytes())
+    lock = json.loads((cache / "model.lock").read_bytes(), object_pairs_hook=unique_fields)
     require(isinstance(lock, dict) and all(lock.get(k) == v for k, v in source.items()),
             "stale model.lock, prepare again")
     require(digest((cache / "model.kir").read_bytes()) == lock.get("ir_sha256"), "corrupt IR")
@@ -231,7 +237,7 @@ def budget(args, files, source, inspector):
     gpu = hardware()
     raw = subprocess.check_output([inspector, args.root, "budget", str(args.context),
                                    str(args.slots), str(args.extra_bytes), str(args.reserve_bytes)])
-    b = json.loads(raw)
+    b = json.loads(raw, object_pairs_hook=unique_fields)
     # Independent layout check for the pinned Nano revision. A balanced
     # undercount can still satisfy the total reported by the inspector.
     count = (args.context + 15) // 16

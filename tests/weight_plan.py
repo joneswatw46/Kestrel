@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import fixture
 import official
-from budget_fixture import inconsistent_budgets, invalid_memory_readings
+from budget_fixture import duplicate_fields, inconsistent_budgets, invalid_memory_readings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import weights as w
@@ -94,19 +94,23 @@ class WeightPlan(unittest.TestCase):
             if cmd[2] != "budget":
                 return real(cmd, **kwargs)
             self.assertEqual(cmd[3:], ["262144", "6", "0", "268435456"])
-            return w.encode(report)
+            return raw_report
         receipt = self.cache / "validation.json"
         before = receipt.read_bytes()
+        raw_report = w.encode(report)
         with patch.object(w, "hardware", return_value=GPU), patch.object(
                 subprocess, "check_output", side_effect=run), patch.object(w, "free_memory") as free:
             free.return_value = (required, 4 << 20)
             result = self.invoke("budget", *options)
             self.assertEqual((result["margin_bytes"], result["scope"]), (0, "preload-estimate-only"))
-            valid = report
-            for report in inconsistent_budgets(valid, 6):
-                with self.subTest(report=report), self.assertRaisesRegex(ValueError, "budget report"):
+            for bad in inconsistent_budgets(report, 6):
+                raw_report = w.encode(bad)
+                with self.subTest(report=bad), self.assertRaisesRegex(ValueError, "budget report"):
                     self.invoke("budget", *options)
-            report = valid
+            for raw_report in duplicate_fields(w.encode(report)):
+                with self.subTest(raw=raw_report), self.assertRaisesRegex(ValueError, "duplicate JSON"):
+                    self.invoke("budget", *options)
+            raw_report = w.encode(report)
             free.return_value = (required-1, 4 << 20)
             with self.assertRaisesRegex(ValueError, "VRAM"):
                 self.invoke("budget", *options)
@@ -237,6 +241,20 @@ class WeightPlan(unittest.TestCase):
         with patch.object(w, "deep", swap), self.assertRaisesRegex(ValueError, "replaced"):
             self.invoke("prepare")
         self.assertFalse((self.cache / "execution.kplan").exists())
+
+    def test_duplicate_lock_fields(self):
+        self.invoke("prepare")
+        lock = self.cache / "model.lock"
+        original = lock.read_bytes()
+        for bad in duplicate_fields(original):
+            lock.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, "duplicate JSON"):
+                self.invoke("verify", "--immutable")
+        nested = original.replace(b'"location":{', b'"location":{"root":null,', 1)
+        self.assertNotEqual(original, nested)
+        lock.write_bytes(nested)
+        with self.assertRaisesRegex(ValueError, "duplicate JSON"):
+            self.invoke("verify", "--immutable")
 
     def test_corruption(self):
         for item in ["model.lock", "model.kir", "execution.kplan"]:
