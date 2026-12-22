@@ -26,6 +26,8 @@ def token_case():
 
 def codec(http):
     expected = b'{}'.ljust(1 << 20) if os.environ['TOKEN'] == 'max-body' else b'{}'
+    if os.environ['TOKEN'].startswith('stream:'):
+        expected = b'{"stream":true}'
     if not http and sys.stdin.buffer.readline() != expected + b'\n':
         raise ValueError('missing request')
     if http and os.environ['TOKEN'] in ('rejected', 'rejected-exit'):
@@ -139,7 +141,7 @@ def codec(http):
         if case != 'paired':
             split_command(b'cancel\n')
         ack = b'cancelled\n'
-    elif case in ('eos', 'double-response', 'response-content') or case.startswith('second:'):
+    elif case in ('eos', 'double-response', 'response-content') or case.startswith(('second:', 'stream:')):
         if token != b'2\n':
             raise ValueError('missing EOS')
         print('cancel', flush=True)
@@ -200,9 +202,10 @@ def codec(http):
             if os.environ['TOKEN'].startswith('sse-done-exit:'):
                 print('codec failed after SSE terminator', file=sys.stderr)
                 raise SystemExit(7)
-        elif case.startswith('second:'):
+        elif case.startswith(('second:', 'stream:')):
             os.write(1, b'response\n' + case.partition(':')[2].encode())
-            print('partial second marker after reset', file=sys.stderr)
+            if case.startswith('second:'):
+                print('partial second marker after reset', file=sys.stderr)
         elif http:
             os.write(int(sys.argv[3]), b'ok')
         elif case == 'split':
@@ -316,7 +319,7 @@ def worker():
                 print('worker EOF after next', file=sys.stderr)
             return
         token = 'eos'
-    if token in ('eos', 'double-response', 'response-content') or token.startswith('second:'):
+    if token in ('eos', 'double-response', 'response-content') or token.startswith(('second:', 'stream:')):
         print(2, flush=True)
         if sys.stdin.buffer.readline() != b'cancel\n':
             raise ValueError('missing early cancel')
@@ -659,6 +662,21 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((token, result, data))
     print('PASS buffered SSE exact terminal line (2), no prefix after mid-character codec failure (2)')
+    # A clean codec exit after cancellation cannot authorize truncated or
+    # repeated terminal events, even when the last content mentions [DONE].
+    chunk = 'data: {"content":"[DONE]"}\n\n'
+    done = 'data: [DONE]\n\n'
+    for reply in ('da', chunk, chunk + done[:-4], chunk + done[:-1],
+                  chunk + done + done, chunk + done + chunk, chunk + done + 'x'):
+        result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+        if (result.returncode != 1 or result.stdout or data or
+                not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
+            raise AssertionError((reply, result, data))
+    for reply in (chunk + done, ('\n' + chunk + done).replace('\n', '\r\n')):
+        result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
+        if result.returncode or data or result.stdout != reply.encode():
+            raise AssertionError((reply, result, data))
+    print('PASS buffered SSE rejects truncated streams or nonfinal terminators (7), LF/CRLF retry (2)')
     for count in (1, 2, 3):
         result, data = launch(False, f'{count} 0\n', 'sse-done-exit:eof-reset')
         if (result.returncode != 1 or result.stdout or data or
