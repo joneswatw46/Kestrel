@@ -1,9 +1,30 @@
 #pragma once
 
 #include "checkpoint.hpp"
+#include "dsa_select.hpp"
 #include "tp1.hpp"
 
 namespace bench {
+// The diagnostic capture follows the prefix limit, independently of KV capacity.
+template<std::size_t Columns>
+struct IndexerRows {
+    std::vector<float> values;
+
+    void append(std::size_t position, const std::vector<float>& row) {
+        if (row.size() != Columns || position >= kestrel::kDsaTopK || position * Columns != values.size())
+            throw std::runtime_error("invalid indexer trace position");
+        for (float value : row)
+            if (!std::isfinite(value)) throw std::runtime_error("nonfinite indexer input");
+        values.insert(values.end(), row.begin(), row.end());
+    }
+
+    std::size_t bytes(std::size_t rows) const {
+        if (!rows || rows > kestrel::kDsaTopK || values.size() != rows * Columns)
+            throw std::runtime_error("incomplete indexer trace");
+        return values.size() * sizeof(float);
+    }
+};
+
 // The key branch uses unscaled BF16, unlike the query projection.
 // Validate the complete set before opening any of the three ranges.
 inline std::uint64_t indexer_key_bytes(const std::map<std::string, kestrel::Tensor>& tensors,
