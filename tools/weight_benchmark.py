@@ -242,6 +242,10 @@ def summarize(path):
 
     if trials.keys() != expected_pairs:
         raise ValueError("missing mode/stage")
+    # cudaMemGetInfo's total identifies a common device budget. Free
+    # memory can vary between launches on that same device.
+    if len({trial["capacity"] for trial in trials.values()}) != 1:
+        raise ValueError("device capacity mismatch across loader trials")
     _check_reuse_bytes(trials)
     _check_reuse_pages(trials)
 

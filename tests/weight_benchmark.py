@@ -81,7 +81,9 @@ class ReportTests(unittest.TestCase):
             rows = [r[:] for r in ROWS]
             cell = HEADER.index(name)
             limit = rows[0][HEADER.index("spawn_ms")] if name == "ready_ms" else str(2**64 - 1)
-            rows[0][cell] = limit
+            targets = rows if name == "capacity" else rows[:1]
+            for row in targets:
+                row[cell] = limit
             self.assertIsInstance(summarize(self.write(rows)), dict)
             rows[0][cell] = limit + "000000000000000001" if name == "ready_ms" else str(2**64)
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
@@ -90,6 +92,18 @@ class ReportTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
             self.assertIn(name, result.stderr)
+
+    def test_same_device_capacity(self):
+        capacity = HEADER.index("capacity")
+        for i, original in enumerate(ROWS):
+            rows = [row[:] for row in ROWS]
+            rows[i][capacity] = str(int(original[capacity]) + 1)
+            with self.subTest(row=i), self.assertRaisesRegex(ValueError, "capacity"):
+                summarize(self.write(reversed(rows)))
+        result = self.cli(self.path)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("capacity", result.stderr)
 
     def test_matching_but_undersized_cache(self):
         for rows in undersized_cache_trials(HEADER, ROWS):
