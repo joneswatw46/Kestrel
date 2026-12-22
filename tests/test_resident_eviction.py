@@ -4,8 +4,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from resident_eviction import check_capture, check_prompt, check_reset
+from resident_eviction import check_capture, check_prompt, check_reset, check_retrieval
 from eviction_counter_fixture import replay_prompt, shifted_key_counts
+from retrieval_fixture import retrieval_prompt
 
 
 class Eviction(unittest.TestCase):
@@ -62,6 +63,19 @@ class Eviction(unittest.TestCase):
                 check_prompt(count + 1, path, digest)
         for count in (True, 2048.0, 2047, 2049, 262143):
             self.assertRaises(ValueError, replay_prompt, count)
+
+    def test_retrieval_answer_and_input(self):
+        # A self-consistent output and first-token log can both be wrong.
+        for slot, answer in enumerate((6309, 16080, 18677)):
+            for variant, expected in enumerate((answer, (18677, 6309, 16080)[slot])):
+                prompt, _ = retrieval_prompt(8190, slot, variant)
+                digest = hashlib.sha256(prompt).hexdigest()
+                check_retrieval(8191, slot, variant, digest, expected)
+                self.assertRaisesRegex(ValueError, 'expected=', check_retrieval,
+                                       8191, slot, variant, digest, 2)
+                for other, rotation in (((slot + 1) % 3, variant), (slot, 1 - variant)):
+                    self.assertRaisesRegex(ValueError, 'prompt', check_retrieval,
+                                           8191, other, rotation, digest, expected)
 
     def test_prompt_receipt(self):
         digest = 'ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4'

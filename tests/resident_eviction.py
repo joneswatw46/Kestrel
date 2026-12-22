@@ -1,10 +1,10 @@
 """Offline audit of one Nano FP8 selected --resident-greedy 2 capture.
 
 Use the number of written rows (prompt length plus one feedback token).
-Optionally compare a same-build --resident-step 2 capture with the prompt
-listed twice as positional IDs separated by reset, stdin b'cancel\\nnext\\n'.
+Optionally compare a same-build --resident-step 2 --stdin-replay capture
+using the same LF-terminated prompt followed by cancel and next actions.
 Check build, weights, arguments and flags against the external run receipt.
-This checks the diagnostic transcript, not model quality or retrieval.
+Only --retrieval checks the expected first completion token for a fixed record.
 """
 import argparse
 import hashlib
@@ -32,6 +32,16 @@ def check_run(rows, status):
         raise ValueError(f'resident exit {status}')
     if type(rows) is not int or not 2049 <= rows <= 262143:
         raise ValueError('invalid eviction row count')
+
+
+def check_retrieval(rows, slot, variant, digest, first):
+    from retrieval_fixture import retrieval_prompt
+
+    prompt, answer = retrieval_prompt(rows - 1, slot, variant)
+    if hashlib.sha256(prompt).hexdigest() != digest:
+        raise ValueError('retrieval prompt does not match the requested record and variant')
+    if first != answer:
+        raise ValueError(f'retrieval slot={slot} variant={variant} expected={answer} got={first}')
 
 
 def check_header(rows, stderr, first):
@@ -94,15 +104,21 @@ if __name__ == '__main__':
     parser.add_argument('stderr', type=Path)
     parser.add_argument('--prompt', type=Path, help='original --stdin-ids bytes')
     parser.add_argument('--prompt-sha256', help='independently pinned input digest')
+    parser.add_argument('--retrieval', nargs=2, type=int, metavar=('SLOT', 'VARIANT'),
+                        help='verify the fixed prompt and answer for record 0..2 and rotation 0..1')
     parser.add_argument('--reset', nargs=3, metavar=('EXIT_CODE', 'STDOUT', 'STDERR'),
                         help='compare the stepped cancel and retry with the greedy capture')
     args = parser.parse_args()
     if (args.prompt is None) != (args.prompt_sha256 is None):
         parser.error('supply --prompt and --prompt-sha256 together')
+    if args.retrieval and args.prompt is None:
+        parser.error('--retrieval requires --prompt and --prompt-sha256')
     try:
         if args.prompt is not None:
             check_prompt(args.rows, args.prompt, args.prompt_sha256)
         pair = check_capture(args.rows, args.exit_code, args.stdout.read_bytes(), args.stderr.read_bytes())
+        if args.retrieval:
+            check_retrieval(args.rows, *args.retrieval, args.prompt_sha256, pair[0])
         if args.reset:
             code, output, log = args.reset
             check_reset(args.rows, int(code), Path(output).read_bytes(), Path(log).read_bytes(), pair)
@@ -111,5 +127,7 @@ if __name__ == '__main__':
     print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')
     if args.prompt is not None:
         print(f'PASS prompt ids={args.rows - 1} sha256={args.prompt_sha256}')
+    if args.retrieval:
+        print(f'PASS retrieval slot={args.retrieval[0]} variant={args.retrieval[1]} first={pair[0]}')
     if args.reset:
         print(f'PASS selected reset rows={args.rows - 1}+{args.rows} scores={8 * args.rows**2}')
