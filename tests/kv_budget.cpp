@@ -193,6 +193,15 @@ int main() {
                 check(std::string_view(e.what()).ends_with(why), "wrong sparse rank error");
             }
         };
+        // An inactive head can hide a nonfinite dot or weight behind
+        // ReLU. Even an unchanged top-k must not advance the audit.
+        for (std::size_t word : {128u, 511u, 513u, 515u}) {
+            q[word] = word < 512 ? std::numeric_limits<float>::quiet_NaN() :
+                                  -std::numeric_limits<float>::infinity();
+            rejected("slot=0 query=2048 word=" + std::to_string(word));
+            check(audit.verified_scores == 0, "published nonfinite sparse query");
+            q[word] = 0;
+        }
         ids.push_back(kDsaTopK - 1);
         rejected("incomplete resident index rank");
         ids.pop_back();
