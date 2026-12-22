@@ -62,5 +62,52 @@ class ParseResultTest(unittest.TestCase):
                     parse_result(line, check, stage, mode)
 
 
+class TrialTest(unittest.TestCase):
+    def test_trial_csv_row_and_rejections(self):
+        import io
+        from contextlib import redirect_stdout
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        from sm120_compare import trial
+
+        args = SimpleNamespace(exe=Path("/fake/exe"), root=Path("/fake/root"),
+                               cache=Path("/fake/cache"))
+
+        def run(stage, mode, line, check, wait_code=0):
+            proc = MagicMock()
+            proc.stdout.readline.return_value = line + "\n"
+            proc.stdout.read.return_value = check + "\n"
+            proc.wait.return_value = wait_code
+            proc.__enter__.return_value = proc
+            with patch("sm120_compare.Path.glob", return_value=[]), \
+                 patch("sm120_compare.resident", return_value=(3, 5)), \
+                 patch("sm120_compare.subprocess.Popen", return_value=proc), \
+                 patch("sm120_compare.time.perf_counter_ns",
+                       side_effect=(1000000, 4500000)), \
+                 redirect_stdout(io.StringIO()):
+                return trial(args, stage, mode)
+
+        row = run("first", "A", FIRST, CHECK)
+        self.assertEqual(row["stage"], "first")
+        self.assertEqual(row["mode"], "A")
+        self.assertEqual(row["present"], 3)
+        self.assertEqual(row["total_pages"], 5)
+        self.assertEqual(row["spawn_ms"], 3.5)
+        self.assertEqual(row["hit"], "0")
+        self.assertEqual(row["pages"], "0")
+        self.assertEqual(row["payload"], "63283851710")
+        self.assertEqual(row["sent"], "63283851710")
+        self.assertEqual(row["exact_values"], "9437184")
+        self.assertEqual(row["verified_bytes"], "63283851710")
+        self.assertEqual(row["index_ms"], "0.1")
+
+        with self.assertRaises(ValueError):
+            run("first", "A", FIRST, CHECK, wait_code=1)
+        with self.assertRaises(ValueError):
+            run("first", "B", FIRST, CHECK)
+
+
 if __name__ == "__main__":
     unittest.main()
