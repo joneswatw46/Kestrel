@@ -272,6 +272,21 @@ def self_test():
                                   a.replace('order=0', 'order=1')] + lines[i+2:])
         cases.append(lines[:i] + [a.replace('order=0', 'order=1'), b] + lines[i+2:])
         cases.append(lines[:i] + [a, b.replace('order=1', 'order=0')] + lines[i+2:])
+    # Losing the same pair on both paths can leave their index sets equal.
+    # Also pad the missing slots with samples from a pair of the same parity:
+    # this preserves line counts, launch order, reductions and valid timings.
+    missing_orders = ((0,), (1,), (0, 1))
+    for pair in range(PAIRS):
+        full_start = 2 + 2 * pair
+        dense_start = full_start + 2 * PAIRS
+        offset = 4 if pair + 2 < PAIRS else -4
+        for full_orders in missing_orders:
+            for dense_orders in missing_orders:
+                missing = {full_start + order for order in full_orders}
+                missing.update(dense_start + order for order in dense_orders)
+                cases.append([line for i, line in enumerate(lines) if i not in missing])
+                cases.append([lines[i + offset] if i in missing else line
+                              for i, line in enumerate(lines)])
     for i, line in enumerate(lines[2:-1], 2):
         # Keep event duration and row latency intact. Inject the opposite
         # path's payload (including untouched DSA for dense), or drop the
