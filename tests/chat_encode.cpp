@@ -114,7 +114,8 @@ void live_launcher() {
     // Unavailable or invalid inputs must not open a stream. For valid
     // prompts, the second lookup observes the first delta before EOS.
     const ChatEndpoint endpoint{"Nano", 32768, 16, 1024};
-    std::istringstream replies("1097\n1419\n2\ncancelled\n1097\n1419\ncancelled\n");
+    std::istringstream replies("1097\n1419\n2\ncancelled\n1097\n1419\ncancelled\n"
+                               "cancelled\n1097\n2\ncancelled\n");
     std::ostringstream commands;
     ResidentChatStep worker(replies, commands, 4);
     std::string output;
@@ -155,6 +156,28 @@ void live_launcher() {
     check(opened == 2 && worker.slot.ready() && output.find(R"("finish_reason":"length")") != output.npos);
     check(output.ends_with("data: [DONE]\n\n"));
     check(commands.str() == "4 1 3 1097 1419 4\nnext\ncancel\n");
+
+    // A duplicate acknowledgement is not the first token of a new
+    // request. Do not consume the following valid reply to resynchronize.
+    commands.str("");
+    const auto stale = replies.tellg();
+    try {
+        run(4);
+        check(false);
+    } catch (const std::runtime_error& error) {
+        check(std::string_view(error.what()) == "invalid Nano token ID; cancellation unconfirmed");
+        reject<std::runtime_error>([&] { std::rethrow_if_nested(error); });
+    }
+    ChatResponse pending("id", "Nano", 1, true);
+    const auto role = pending.start();
+    auto quarantined = [&] {
+        check(opened == 3 && !worker.slot.ready() && output == role);
+        check(commands.str() == "4 1 3 1097 1419 4\n");
+        check(replies.tellg() == stale + std::streamoff(std::string_view("cancelled\n").size()));
+    };
+    quarantined();
+    reject<std::logic_error>([&] { run(2); });
+    quarantined();
 }
 
 void resident(const bench::ChatCodec& codec) {
