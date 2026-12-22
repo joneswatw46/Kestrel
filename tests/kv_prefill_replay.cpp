@@ -183,9 +183,45 @@ int main() {
         check(scores.back() == dirty_score && std::equal(tail.begin(), tail.end(), dirty_page.begin()));
     }
     check(fill(2048, prompt, false));
+    {
+        auto prefix = slot.read(key);
+        check(prefix.size() == prompt && prefix.delta() == prompt && prefix.table().size() == 129);
+        check(prefix.delta() == uninterrupted.delta() && scores == reference);
+    }
+    // Decode shares the prompt's last page. Cancel after staging all
+    // layers, then overwrite the same lane before it can win the top-k.
+    auto decode = [&](bool cancel) {
+        return slot.append(key, prompt, 1, capacity,
+            [&](std::size_t layer, std::size_t token, Placement p) {
+                check(token == prompt && p.page == 128);
+                store_row(page(p.page), p.page, layer, token, capacity,
+                          fixture(layer, cancel ? token + 256 : token));
+                return !cancel || layer != kLayers - 1;
+            });
+    };
+    check(!decode(true));
+    {
+        auto prefix = slot.read(key);
+        check(prefix.size() == prompt && prefix.delta() == prompt);
+        check(prefix.select(scores, prompt - 1) == uninterrupted.select(reference, prompt - 1));
+        try {
+            (void)prefix.row(0, prompt);
+            check(false);
+        } catch (const std::out_of_range&) {}
+    }
+    check(decode(false));
+    scores.push_back(load_row(tail, 128, 0, prompt, capacity).dsa[prompt % 128]);
     auto view = slot.read(key);
-    check(view.size() == prompt && view.delta() == prompt && view.table().size() == 129);
-    check(view.delta() == uninterrupted.delta() && scores == reference);
+    check(view.size() == capacity && view.delta() == capacity && view.table().size() == 129);
+    auto decoded = view.select(scores, prompt);
+    check(decoded.size() == kDsaTopK);
+    for (std::size_t rank = 0; rank < decoded.size(); ++rank)
+        check(decoded[rank] == prompt - rank);
+    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+        const auto row = load_row(tail, 128, layer, prompt, capacity);
+        const auto expected = fixture(layer, prompt);
+        check(row.k == expected.k && row.v == expected.v && row.dsa == expected.dsa);
+    }
     for (std::size_t t = 0; t < prompt; ++t) {
         // Later rows score higher. Any leak across the causal boundary wins
         // outright, even when the query is in the middle of a committed page.
