@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kv_page.hpp"
+#include "kv_prefill.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -78,8 +78,32 @@ public:
     template<class Write>
     bool append(Key key, std::size_t first, std::size_t count,
                 std::uint64_t next_delta, Write&& write) {
+        return append_chunk(key, {first, count}, write,
+                            [next_delta](PrefillChunk, std::uint64_t) { return next_delta; });
+    }
+
+    // Admit the entire prompt and output before writing any chunk.
+    // finish(chunk, committed_delta) supplies a staged Delta handle only
+    // after all KV rows succeed. Retry a cancelled tail from read(key).size().
+    template<class Finish, class Write>
+    bool prefill(Key key, std::size_t first, std::size_t prompt, std::size_t output,
+                 std::size_t chunk_limit, Finish&& finish, Write&& write) {
         check(key);
         require_idle();
+        const auto remaining = capacity_ - size_;
+        if (first != size_ || prompt > remaining || output > remaining - prompt)
+            throw std::out_of_range("invalid KV prefill range");
+        return visit_prefill(first, prompt, output, chunk_limit, [&](PrefillChunk chunk) {
+            return append_chunk(key, chunk, write, finish);
+        });
+    }
+
+private:
+    template<class Write, class Finish>
+    bool append_chunk(Key key, PrefillChunk chunk, Write& write, Finish&& finish) {
+        check(key);
+        require_idle();
+        const auto [first, count] = chunk;
         if (first != size_ || !count || count > capacity_ - size_)
             throw std::out_of_range("invalid KV append range");
         writing_ = true;
@@ -91,13 +115,13 @@ public:
         const auto end = first + count;
         for (auto token = first; token < end; ++token)
             for (std::size_t layer = 0; layer < kLayers; ++layer)
-                if (!write(layer, token, locate(layer, token, end))) return false;
-        delta_ = next_delta;
+                if (!write(std::size_t{layer}, std::size_t{token}, locate(layer, token, end)))
+                    return false;
+        delta_ = finish(chunk, std::uint64_t{delta_});
         size_ = end;
         return true;
     }
 
-private:
     void check(Key key) const {
         if (!key_.generation || key != key_)
             throw std::invalid_argument("stale KV key");

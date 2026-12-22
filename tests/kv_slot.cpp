@@ -18,9 +18,67 @@ void reject(F f) {
     catch (const Error&) { return; }
     throw std::runtime_error("unexpected KV slot acceptance");
 }
+
+void check_prefill() {
+    KvSlot slot(2061);
+    constexpr KvIdentity model{7, 4, 1, 1};
+    auto stale = slot.reset(model);
+    auto key = slot.reset(model);
+    check(slot.append(key, 0, 2043, 91, [](auto, auto, auto) { return true; }));
+    std::size_t writes = 0, commits = 0;
+    bool cancel = true;
+    auto write = [&](auto l, auto t, Placement p) {
+        check(t == 2043 + writes / kLayers && l == writes % kLayers && p.page == t / 16);
+        ++writes;
+        return !(cancel && t == 2050 && l == 6);
+    };
+    auto finish = [&](PrefillChunk c, std::uint64_t previous) {
+        reject<std::logic_error>([&] { slot.reset(model); });
+        check(previous == 91 + commits);
+        constexpr PrefillChunk expected[]{{2043, 5}, {2048, 7}, {2055, 3}};
+        check(commits < 3 && c.position == expected[commits].position &&
+              c.count == expected[commits].count);
+        ++commits;
+        return previous + 1;
+    };
+    auto run = [&](auto start, auto prompt, auto output) {
+        return slot.prefill(key, start, prompt, output, 7, finish, write);
+    };
+    const auto huge = std::numeric_limits<std::size_t>::max();
+    reject<std::out_of_range>([&] { run(2043, 19, 0); });
+    reject<std::out_of_range>([&] { run(2043, 15, 4); });
+    reject<std::out_of_range>([&] { run(2043, huge, 0); });
+    reject<std::out_of_range>([&] { run(2043, 1, huge); });
+    reject<std::invalid_argument>([&] { slot.prefill(stale, 2043, 1, 0, 7, finish, write); });
+    reject<std::invalid_argument>([&] { slot.prefill(key, 2043, 1, 0, 0, finish, write); });
+    {
+        auto pinned = slot.read(key);
+        reject<std::logic_error>([&] { run(2043, 15, 3); });
+        check(pinned.size() == 2043 && pinned.delta() == 91);
+    }
+    check(writes == 0 && commits == 0);
+    check(!run(2043, 15, 3));
+    check(writes == 7 * kLayers + 7 && commits == 1);
+    check(slot.read(key).size() == 2048 && slot.read(key).delta() == 92);
+    reject<std::out_of_range>([&] { run(2043, 1, 0); });
+    cancel = false;
+    writes = 5 * kLayers;
+    struct DeltaFailure {};
+    reject<DeltaFailure>([&] {
+        slot.prefill(key, 2048, 10, 3, 7,
+                     [](auto, auto) -> std::uint64_t { throw DeltaFailure{}; }, write);
+    });
+    check(slot.read(key).size() == 2048 && slot.read(key).delta() == 92);
+    writes = 5 * kLayers;
+    check(run(2048, 10, 3));
+    check(run(2058, 0, 3));
+    check(writes == 15 * kLayers && commits == 3);
+    check(slot.read(key).size() == 2058 && slot.read(key).delta() == 94);
+}
 }
 
 int main() {
+    check_prefill();
     constexpr KvIdentity model{17, 3, 1, 2};
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();
     reject<std::invalid_argument>([] { KvSlot slot(0); });
