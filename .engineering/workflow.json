@@ -557,8 +557,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T13:07:46+00:00",
-    "checked_revision": 2230,
+    "checked_at": "2026-12-22T13:08:15+00:00",
+    "checked_revision": 2234,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3769,6 +3769,16 @@
       "summary": "主機隔離測試通過。仍待同版生成器、HTTP 與真實工具回填。",
       "title": "請求與工具 ID 隔離",
       "updated_revision": 2229
+    },
+    {
+      "artifact": "tests/weight_benchmark.py",
+      "created_revision": 2231,
+      "id": "EVD-299",
+      "method": "B、C 冷讀各增加一位元組，暖讀各減一位元組。原序與倒序均定位冷讀，修正後再查暖讀，命令列與函式一致，還原後與基準相符。",
+      "status": "unknown",
+      "summary": "九項主機報表測試通過。仍缺同版裝置冷暖首答配對及完整載入證據。",
+      "title": "冷暖快取讀取量不可互抵",
+      "updated_revision": 2234
     }
   ],
   "findings": [],
@@ -25952,6 +25962,46 @@
       "operation": "activity.update",
       "revision": 2230,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T13:08:12+00:00",
+      "changed_ids": [
+        "EVD-299"
+      ],
+      "operation": "evidence.add",
+      "revision": 2231,
+      "summary": "新增 EVD-299 冷暖快取讀取量不可互抵"
+    },
+    {
+      "at": "2026-12-22T13:08:13+00:00",
+      "changed_ids": [
+        "EVD-299",
+        "LINK-810",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2232,
+      "summary": "新增 produced_by：TASK-032 → EVD-299"
+    },
+    {
+      "at": "2026-12-22T13:08:14+00:00",
+      "changed_ids": [
+        "AC-041",
+        "EVD-299",
+        "LINK-811"
+      ],
+      "operation": "link.add",
+      "revision": 2233,
+      "summary": "新增 validates：AC-041 → EVD-299"
+    },
+    {
+      "at": "2026-12-22T13:08:15+00:00",
+      "changed_ids": [
+        "EVD-299"
+      ],
+      "operation": "evidence.status",
+      "revision": 2234,
+      "summary": "EVD-299：not_run → unknown"
     }
   ],
   "links": [
@@ -33235,6 +33285,24 @@
       "to": "EVD-298",
       "type": "validates",
       "updated_revision": 2228
+    },
+    {
+      "created_revision": 2232,
+      "from": "TASK-032",
+      "id": "LINK-810",
+      "label": "",
+      "to": "EVD-299",
+      "type": "produced_by",
+      "updated_revision": 2232
+    },
+    {
+      "created_revision": 2233,
+      "from": "AC-041",
+      "id": "LINK-811",
+      "label": "",
+      "to": "EVD-299",
+      "type": "validates",
+      "updated_revision": 2233
     }
   ],
   "phase": "implementation_validation",
@@ -33577,7 +33645,7 @@
       "updated_revision": 2215
     }
   ],
-  "revision": 2230,
+  "revision": 2234,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -34332,6 +34400,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T13:07:46+00:00",
+  "updated_at": "2026-12-22T13:08:15+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
