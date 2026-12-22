@@ -20,7 +20,8 @@ def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
-                             'ack-tail-exit', 'ack-nul', 'ack-crlf', 'ack-split') else os.environ['TOKEN']
+                             'ack-tail-exit', 'ack-nul', 'ack-crlf', 'ack-split',
+                             'extra-next', 'extra-cancel') else os.environ['TOKEN']
 
 
 def codec(http):
@@ -102,6 +103,9 @@ def codec(http):
                 raise ValueError('missing final ID')
         if count == 3:
             print('cancel', flush=True)
+        if os.environ['TOKEN'].startswith('extra-'):
+            # This command arrives before the reset, but no step remains.
+            print(os.environ['TOKEN'].split(':')[0].removeprefix('extra-'), flush=True)
         ack = b'cancelled\n' if count == 3 else b'done\n'
     elif case in ('full', 'one-extra', 'one-short', 'final-cancel'):
         if token != b'0\n':
@@ -154,7 +158,9 @@ def codec(http):
         print('codec EOF without reset', file=sys.stderr)
         return
     if received == ack:
-        if os.environ['TOKEN'].startswith('tail:'):
+        if os.environ['TOKEN'].startswith('extra-'):
+            print('codec saw exact reset after extra action', file=sys.stderr)
+        elif os.environ['TOKEN'].startswith('tail:'):
             # HTTP has no stdout payload after either reset. The launcher
             # must reject the first stray byte and release a blocked writer.
             try:
@@ -423,6 +429,14 @@ def replay():
         for count in (1, 2, 3):
             check_prompt(http, f'{count} 0\n', True, 'ack-split:eof-reset')
     print('PASS CLI/HTTP byte-wise worker reset after lone ID, final next or cancel (6)')
+    for count in (1, 2, 3):
+        for command in ('next', 'cancel'):
+            result, data = launch(True, f'{count} 0\n', f'extra-{command}:eof-reset')
+            if (result.returncode != 1 or result.stdout or data or
+                    b'codec saw exact reset after extra action' not in result.stderr or
+                    not result.stderr.rstrip().endswith(b'RuntimeError: resident HTTP delivery failed')):
+                raise AssertionError((count, command, result, data))
+    print('PASS HTTP commands after final ID or cancel rejected without forwarding to worker (6)')
     for http in (False, True):
         result, data = launch(http, 'oversize')
         error = b'invalid resident HTTP prompt' if http else b'missing resident prompt'
