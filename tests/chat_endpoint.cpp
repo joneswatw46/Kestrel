@@ -136,9 +136,11 @@ void fixed_worker_limits() {
     check(output.find(R"("finish_reason":"length")") != output.npos && output.ends_with("data: [DONE]\n\n"));
 }
 
-void tool_argument_retry(bool stream, bool confirmed) {
+void tool_argument_retry(bool stream, bool confirmed, bool final_token) {
     using namespace kestrel;
-    std::istringstream replies(confirmed ? "1\n2\ncancelled\n1\n2\ndone\n" : "1\n2\ndone\n1\n2\ndone\n");
+    const std::string ack = final_token == confirmed ? "done\n" : "cancelled\n";
+    const std::string first_actions = final_token ? "next\n" : "next\ncancel\n";
+    std::istringstream replies("1\n2\n" + ack + "1\n2\ndone\n");
     std::ostringstream actions;
     ResidentChatStep engine(replies, actions);
     const ChatEndpoint api{"Nano", 32, 3, 4096};
@@ -164,13 +166,13 @@ void tool_argument_retry(bool stream, bool confirmed) {
                 });
             });
     };
-    try { run(3, R"(,"path":"b"}]})"); throw std::runtime_error("duplicate path accepted"); }
+    try { run(final_token ? 2 : 3, R"(,"path":"b"}]})"); throw std::runtime_error("duplicate path accepted"); }
     catch (const std::invalid_argument& e) {
         check(confirmed && std::string_view(e.what()) == "duplicate chat field");
     } catch (const std::runtime_error& e) {
         check(!confirmed && std::string_view(e.what()) == "resident reset unconfirmed; cancellation unconfirmed");
     }
-    check(engine.slot.ready() == confirmed && actions.str() == "next\ncancel\n" && replies.peek() == '1');
+    check(engine.slot.ready() == confirmed && actions.str() == first_actions && replies.peek() == '1');
     check(output.empty() == !stream && output.find("[DONE]") == output.npos &&
           output.find(R"("finish_reason":"tool_calls")") == output.npos);
     if (!confirmed) {
@@ -179,13 +181,13 @@ void tool_argument_retry(bool stream, bool confirmed) {
         const auto prefix = output;
         try { run(2, R"(},{"path":"c"}]})"); throw std::runtime_error("blocked retry accepted"); }
         catch (const std::logic_error& e) { check(std::string_view(e.what()) == "chat slot unavailable"); }
-        check(output == prefix && actions.str() == "next\ncancel\n" && replies.peek() == '1');
+        check(output == prefix && actions.str() == first_actions && replies.peek() == '1');
         return;
     }
     // The same key in two distinct objects is valid. Reuse the same ID
     // and finish at the final token without another cancellation.
     run(2, R"(},{"path":"c"}]})");
-    check(engine.slot.ready() && actions.str() == "next\ncancel\nnext\n" &&
+    check(engine.slot.ready() && actions.str() == first_actions + "next\n" &&
           replies.peek() == std::char_traits<char>::eof());
     check(output.find(R"("finish_reason":"tool_calls")") != output.npos &&
           output.ends_with("data: [DONE]\n\n") == stream);
@@ -255,7 +257,8 @@ int main() {
     fixed_worker_limits();
     for (bool stream : {false, true})
         for (bool confirmed : {false, true})
-            tool_argument_retry(stream, confirmed);
+            for (bool final_token : {false, true})
+                tool_argument_retry(stream, confirmed, final_token);
     // First case follows the resident-step fixture in tests/resident.py.
     resident_replay("13125\ncancelled\n", 13125, true, "cancel\n");
     resident_replay("13125\n1046\ncancelled\n", 1046, true, "next\ncancel\n");
