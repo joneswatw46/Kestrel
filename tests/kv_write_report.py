@@ -598,6 +598,26 @@ def self_test():
     # Equal kernels with a 4x first-launch penalty give 4 and 1/4. The
     # arithmetic median of those ten ratios would suggest a false speedup.
     order_key = 'adjacent_ab_ba_first_ms_over_second_ms'
+    # Keep both kernels' duration distributions identical even within
+    # each launch order. Swapping only two warp timings breaks two ties
+    # without moving either throughput aggregate or the paired median.
+    aligned = lines.copy()
+    for pair in range(PAIRS):
+        tree = 2 + 2 * pair + pair % 2
+        warp = 2 + 2 * pair + 1 - pair % 2
+        aligned[warp] = aligned[warp].split('event_ms=')[0] + 'event_ms=' + lines[tree].split('event_ms=')[1]
+    for i, j in ((0, 8), (1, 9)):
+        shifted = aligned.copy()
+        for a, b in ((i, j), (j, i)):
+            x, y = (2 + 2 * p + 1 - p % 2 for p in (a, b))
+            shifted[x] = aligned[x].split('event_ms=')[0] + 'event_ms=' + aligned[y].split('event_ms=')[1]
+        stats = report('\n'.join(shifted))['full']
+        expected = [1.] * PAIRS
+        expected[i], expected[j] = (i + 1) / (j + 1), (j + 1) / (i + 1)
+        if (stats[aggregate_by_order] != dict.fromkeys(REDUCTIONS, 1.) or stats[key] != 1. or
+                stats['paired_speedup_shared_tree_ms_over_warp_ms'] != expected or
+                stats[wins] != {'shared_tree': 1, 'warp': 1, 'tie': 8}):
+            raise AssertionError(('lost within-order pairing', i, j, stats))
     for path in report('\n'.join(biased + [PASS])).values():
         if path[order_key] != {'by_block': [4.] * 5, 'median': 4., 'median_absolute_deviation': 0.}:
             raise AssertionError(path)
