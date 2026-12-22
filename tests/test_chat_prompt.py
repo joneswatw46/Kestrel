@@ -76,7 +76,7 @@ def codec(http):
         if not sys.stdin.buffer.read():
             print('codec EOF after next', file=sys.stderr)
         return
-    case = os.environ['TOKEN'].removeprefix('tail:')
+    case = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:')
     if case in ('full', 'one-extra', 'one-short'):
         if token != b'0\n':
             raise ValueError('missing first ID')
@@ -151,7 +151,7 @@ def worker():
     fields = os.environ['PROMPT'].split()
     if sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
-    token = os.environ['TOKEN'].removeprefix('tail:')
+    token = os.environ['TOKEN'].removeprefix('tail:').removeprefix('exit:')
     if token == 'bad-action-exit' or token.startswith('action-exit:'):
         print(42, flush=True)
         if sys.stdin.buffer.read():
@@ -204,7 +204,10 @@ def worker():
         print(2, flush=True)
         if sys.stdin.buffer.readline() != b'cancel\n':
             raise ValueError('missing early cancel')
-        print('cancelled')
+        print('cancelled', flush=True)
+        if os.environ['TOKEN'].startswith('exit:'):
+            print('worker failed after cancel ack', file=sys.stderr)
+            raise SystemExit(7)
         return
     if token == 'oversize':
         # Exceed the pipe capacity. On failure both launchers must close
@@ -353,6 +356,18 @@ def replay():
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((case, result, data))
     print('PASS CLI duplicate response marker after cancel or done rejected, JSON content preserved')
+    # A partial control line fails before worker validation. Once the
+    # marker is complete, the worker exit must be checked before the body.
+    for case, marker, error in [
+        ('partial:response', b'partial response after reset', b'ValueError: incomplete resident exchange'),
+        ('double-response', b'two markers after reset', b'RuntimeError: resident worker failed'),
+    ]:
+        result, data = launch(False, '3 0\n', 'exit:' + case)
+        if (result.returncode != 1 or result.stdout or data or marker not in result.stderr or
+                b'worker failed after cancel ack' not in result.stderr or
+                not result.stderr.rstrip().endswith(error)):
+            raise AssertionError((case, result, data))
+    print('PASS CLI partial marker before worker failure, worker failure before invalid body (2)')
     for http in (False, True):
         result, data = launch(http, '2 0\n', 'bad-action-exit')
         error = b'incomplete resident HTTP exchange' if http else b'incomplete resident exchange'
