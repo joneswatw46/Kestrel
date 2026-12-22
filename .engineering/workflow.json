@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T14:14:57+00:00",
-    "checked_revision": 2349,
+    "checked_at": "2026-12-22T14:48:43+00:00",
+    "checked_revision": 2363,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -3960,6 +3960,16 @@
       "summary": "TASK-032 檢核完整首行、跨行衝突、快取流量、輸出與顯存，9 組歷史回放及 27 組容量錯誤。TASK-017 換序列綁定 19 個提示位置。僅離線驗證，EVD-114 及同版裝置缺口保留。",
       "title": "驗證預載兩行完整性、計時與固定提示長度",
       "updated_revision": 2349
+    },
+    {
+      "artifact": "tests/weight_plan.py",
+      "created_revision": 2350,
+      "id": "EVD-311",
+      "method": "df2bd968aa1c2c0bcb083521b1ea911e06ac54de，T47-2240-jo_kq36c，31/31 來源差異比對。Mac Release、ASan/UBSan 候選各 6/6，權重各 24/24、報表 16/16，8 組快取重建。C 工具取消雙錯誤 8 組及 16 組啟動器對照。EOS 7/7，含 6296 追蹤反例。",
+      "status": "unknown",
+      "summary": "032 預載與報表各 12 例未執行階段計時誤收已補。027 首淘汰及非有限值首差、028 工具 UTF-8 與取消、017 第 23 列及重置回放僅離線通過。保留 EVD-114，缺完整同版 390 列、新序列、EOS、中止、配對及 SM120 生成與長文實測。",
+      "title": "重驗載入階段、常駐首差、工具取消及 EOS 重置",
+      "updated_revision": 2360
     }
   ],
   "findings": [],
@@ -27338,6 +27348,153 @@
       "operation": "evidence.status",
       "revision": 2349,
       "summary": "EVD-310：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T14:48:33+00:00",
+      "changed_ids": [
+        "EVD-311"
+      ],
+      "operation": "evidence.add",
+      "revision": 2350,
+      "summary": "新增 EVD-311 重驗載入階段、常駐首差、工具取消及 EOS 重置"
+    },
+    {
+      "at": "2026-12-22T14:48:34+00:00",
+      "changed_ids": [
+        "EVD-311",
+        "LINK-867",
+        "TASK-017"
+      ],
+      "operation": "link.add",
+      "revision": 2351,
+      "summary": "新增 produced_by：TASK-017 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:34+00:00",
+      "changed_ids": [
+        "AC-025",
+        "EVD-311",
+        "LINK-868"
+      ],
+      "operation": "link.add",
+      "revision": 2352,
+      "summary": "新增 validates：AC-025 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:35+00:00",
+      "changed_ids": [
+        "EVD-311",
+        "LINK-869",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2353,
+      "summary": "新增 produced_by：TASK-027 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:36+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-311",
+        "LINK-870"
+      ],
+      "operation": "link.add",
+      "revision": 2354,
+      "summary": "新增 validates：AC-035 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:37+00:00",
+      "changed_ids": [
+        "EVD-311",
+        "LINK-871",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2355,
+      "summary": "新增 produced_by：TASK-028 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:37+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-311",
+        "LINK-872"
+      ],
+      "operation": "link.add",
+      "revision": 2356,
+      "summary": "新增 validates：AC-036 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:38+00:00",
+      "changed_ids": [
+        "EVD-311",
+        "LINK-873",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2357,
+      "summary": "新增 produced_by：TASK-032 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:39+00:00",
+      "changed_ids": [
+        "AC-040",
+        "EVD-311",
+        "LINK-874"
+      ],
+      "operation": "link.add",
+      "revision": 2358,
+      "summary": "新增 validates：AC-040 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:39+00:00",
+      "changed_ids": [
+        "AC-041",
+        "EVD-311",
+        "LINK-875"
+      ],
+      "operation": "link.add",
+      "revision": 2359,
+      "summary": "新增 validates：AC-041 → EVD-311"
+    },
+    {
+      "at": "2026-12-22T14:48:40+00:00",
+      "changed_ids": [
+        "EVD-311"
+      ],
+      "operation": "evidence.status",
+      "revision": 2360,
+      "summary": "EVD-311：not_run → unknown"
+    },
+    {
+      "at": "2026-12-22T14:48:41+00:00",
+      "changed_ids": [
+        "ACT-020",
+        "TASK-017"
+      ],
+      "operation": "activity.update",
+      "revision": 2361,
+      "summary": "更新 ACT-020"
+    },
+    {
+      "at": "2026-12-22T14:48:42+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2362,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T14:48:42+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2363,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -35134,6 +35291,87 @@
       "to": "EVD-310",
       "type": "validates",
       "updated_revision": 2348
+    },
+    {
+      "created_revision": 2351,
+      "from": "TASK-017",
+      "id": "LINK-867",
+      "label": "",
+      "to": "EVD-311",
+      "type": "produced_by",
+      "updated_revision": 2351
+    },
+    {
+      "created_revision": 2352,
+      "from": "AC-025",
+      "id": "LINK-868",
+      "label": "",
+      "to": "EVD-311",
+      "type": "validates",
+      "updated_revision": 2352
+    },
+    {
+      "created_revision": 2353,
+      "from": "TASK-027",
+      "id": "LINK-869",
+      "label": "",
+      "to": "EVD-311",
+      "type": "produced_by",
+      "updated_revision": 2353
+    },
+    {
+      "created_revision": 2354,
+      "from": "AC-035",
+      "id": "LINK-870",
+      "label": "",
+      "to": "EVD-311",
+      "type": "validates",
+      "updated_revision": 2354
+    },
+    {
+      "created_revision": 2355,
+      "from": "TASK-028",
+      "id": "LINK-871",
+      "label": "",
+      "to": "EVD-311",
+      "type": "produced_by",
+      "updated_revision": 2355
+    },
+    {
+      "created_revision": 2356,
+      "from": "AC-036",
+      "id": "LINK-872",
+      "label": "",
+      "to": "EVD-311",
+      "type": "validates",
+      "updated_revision": 2356
+    },
+    {
+      "created_revision": 2357,
+      "from": "TASK-032",
+      "id": "LINK-873",
+      "label": "",
+      "to": "EVD-311",
+      "type": "produced_by",
+      "updated_revision": 2357
+    },
+    {
+      "created_revision": 2358,
+      "from": "AC-040",
+      "id": "LINK-874",
+      "label": "",
+      "to": "EVD-311",
+      "type": "validates",
+      "updated_revision": 2358
+    },
+    {
+      "created_revision": 2359,
+      "from": "AC-041",
+      "id": "LINK-875",
+      "label": "",
+      "to": "EVD-311",
+      "type": "validates",
+      "updated_revision": 2359
     }
   ],
   "phase": "implementation_validation",
@@ -35505,7 +35743,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2349,
+  "revision": 2363,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -35517,9 +35755,9 @@
         "stage": "implementation",
         "started_at": "2026-12-21T11:35:43+00:00",
         "state": "waiting",
-        "summary": "390 列同步裁增及遞迴首差已補主機驗證，保留 EVD-114，待實測。",
-        "updated_at": "2026-12-22T13:28:42+00:00",
-        "updated_revision": 2260
+        "summary": "第 23 列與 EOS 重置已離線複核，保留 EVD-114，待同版完整 390 列及配對。",
+        "updated_at": "2026-12-22T14:48:41+00:00",
+        "updated_revision": 2361
       },
       {
         "actor": "T-47",
@@ -35529,9 +35767,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "主機已驗逐層排名、跨頁及重置；待原 T-48 管理員驗 SM120 及長文。",
-        "updated_at": "2026-12-22T13:33:17+00:00",
-        "updated_revision": 2268
+        "summary": "首淘汰、位元首差、異常計數已離線核對，待同版實填與持續解碼。",
+        "updated_at": "2026-12-22T14:48:42+00:00",
+        "updated_revision": 2362
       },
       {
         "actor": "T-47",
@@ -35541,9 +35779,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "HTTP 准入、跨輪 ID 和回應表頭已離線核對，待同版生成。",
-        "updated_at": "2026-12-22T13:28:42+00:00",
-        "updated_revision": 2261
+        "summary": "工具字元錯誤及取消失敗已合併診斷，待同版實際生成與重試。",
+        "updated_at": "2026-12-22T14:48:42+00:00",
+        "updated_revision": 2363
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -36288,6 +36526,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T14:14:56+00:00",
+  "updated_at": "2026-12-22T14:48:42+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
