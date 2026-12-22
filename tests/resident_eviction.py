@@ -96,17 +96,25 @@ def check_reset(rows, status, stdout, stderr, ids):
         raise ValueError('extra reset resident_index_keys')
 
 
+class StoreOnce(argparse.Action):
+    """A later option must never replace evidence from the first capture."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, 'duplicate evidence for a single capture')
+        setattr(namespace, self.dest, values)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('rows', type=int)
     parser.add_argument('exit_code', type=int)
     parser.add_argument('stdout', type=Path)
     parser.add_argument('stderr', type=Path)
-    parser.add_argument('--prompt', type=Path, help='original --stdin-ids bytes')
-    parser.add_argument('--prompt-sha256', help='independently pinned input digest')
-    parser.add_argument('--retrieval', nargs=2, type=int, metavar=('SLOT', 'VARIANT'),
+    parser.add_argument('--prompt', action=StoreOnce, type=Path, help='original --stdin-ids bytes')
+    parser.add_argument('--prompt-sha256', action=StoreOnce, help='independently pinned input digest')
+    parser.add_argument('--retrieval', action=StoreOnce, nargs=2, type=int, metavar=('SLOT', 'VARIANT'),
                         help='verify the fixed prompt and answer for record 0..2 and rotation 0..1')
-    parser.add_argument('--reset', nargs=3, metavar=('EXIT_CODE', 'STDOUT', 'STDERR'),
+    parser.add_argument('--reset', action=StoreOnce, nargs=3, metavar=('EXIT_CODE', 'STDOUT', 'STDERR'),
                         help='compare the stepped cancel and retry with the greedy capture')
     args = parser.parse_args()
     if (args.prompt is None) != (args.prompt_sha256 is None):
