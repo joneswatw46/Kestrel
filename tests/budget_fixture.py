@@ -176,3 +176,18 @@ def undersized_cache_trials(header, rows):
                     row[cache_read_idx] = value
 
         yield dataset
+
+
+def tight_memory_trials(header, rows):
+    free_before_index = header.index("free_before")
+    free_after_index = header.index("free_after")
+    sent_index = header.index("sent")
+    capacity_index = header.index("capacity")
+    margin = 64 * 1024 * 1024
+    for target_index in range(len(rows)):
+        trial = [list(row) for row in rows]
+        sent = int(trial[target_index][sent_index])
+        capacity = int(trial[target_index][capacity_index])
+        trial[target_index][free_before_index] = str(sent + margin + 1)
+        trial[target_index][free_after_index] = str(capacity - sent)
+        yield trial
