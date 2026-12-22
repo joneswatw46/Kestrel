@@ -536,8 +536,12 @@ def test_capture_files(root):
             f'sha256={hashlib.sha256(rows).hexdigest()}\n', 'capture digest')
     require(reader_difference(history_rows(history), actual)['bit_changes'] == 0,
             'unpaired history rows')
-    with np.testing.assert_raises_regex(ValueError, 'expected separate logits captures'):
-        capture_rows(on, on)
+    # Different paths must not let a single capture stand in for both runs.
+    alias = root/'on-linked'
+    alias.hardlink_to(on)
+    for trace, baseline in ((on, on), (on, alias), (alias, on)):
+        with np.testing.assert_raises_regex(ValueError, 'expected separate logits captures'):
+            capture_rows(trace, baseline)
     rows[1, -1] = -0.
     rows.tofile(off)
     with np.testing.assert_raises_regex(ValueError, f'changed stdout row=1 col={LOGITS_STRIDE-1}'):
@@ -552,7 +556,7 @@ def test_capture_files(root):
     expected[:1].tofile(history)
     with np.testing.assert_raises_regex(ValueError, 'unpaired indexer capture'):
         reader_difference(history_rows(history), actual)
-    print('PASS synthetic capture_files rows=2 invalid=5')
+    print('PASS synthetic capture_files rows=2 invalid=7 hardlinks=2')
 
 
 def test_device_files(root):
