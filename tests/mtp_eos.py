@@ -532,6 +532,21 @@ def self_test():
                     else:
                         raise AssertionError(('missed EOS write', name, request, phase, row, reset_row))
                     faults += 1
+                if phase == 'retry':
+                    # The interrupted and final writes can agree with
+                    # each other while both disagree with the clean row.
+                    final = attempts[-1] + len(draft) + history[row] - replay
+                    assert history[final] == history[row]
+                    for affected in ([0], [1], [0, 1]):
+                        damaged = pair.copy()
+                        damaged[affected, row, col] = damaged[affected, final, col] = stale_value
+                        try:
+                            check_trace(clean, damaged.ravel(), *args[2:])
+                        except AssertionError as error:
+                            assert error.args[0][:5] == ('EOS mismatch', affected[0], 'retry', row, col)
+                        else:
+                            raise AssertionError(('matching stale EOS writes', name, affected, row, final))
+                        faults += 1
         if name == 'correction':
             # Change only the last canonical input. All visual prefix
             # words still match, so a stale reset first differs in the
