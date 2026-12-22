@@ -132,6 +132,41 @@ class WeightPlan(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             real([BUILD / "kestrel-inspect", self.root, "budget", "1", "1", "0", "0"])
 
+    def test_budget_physical_rows(self):
+        self.invoke("prepare")
+        receipt = self.cache / "validation.json"
+        before = receipt.read_bytes()
+        real = subprocess.check_output
+
+        def run(cmd, **kwargs):
+            if cmd[2] != "budget":
+                return real(cmd, **kwargs)
+            self.assertEqual(cmd[3:], [str(context), str(slots), "0", "0"])
+            # A legacy inspector can return consistent byte totals even when
+            # the shared pool cannot be addressed by the attention kernel.
+            return w.encode(dict(weights=63_283_852_200, pages=slots * pages * 83_456,
+                                 tables=slots * 256, delta=slots * 63_307_776,
+                                 per_slot=per_slot, required=required))
+
+        with patch.object(w, "hardware", return_value=GPU), patch.object(
+                subprocess, "check_output", side_effect=run), patch.object(w, "free_memory") as free:
+            # Three pages per slot leave two unused pages. Four fit exactly.
+            for context, pages, last in ((33, 3, 44_739_242), (49, 4, 33_554_432)):
+                per_slot = 69_722_280 + pages * 83_456 + 256
+                for slots in (last + 1, last):
+                    required = 63_283_852_200 + slots * per_slot
+                    free.reset_mock()
+                    free.return_value = (required, 4 << 20)
+                    options = ("--context", str(context), "--slots", str(slots),
+                               "--extra-bytes", "0", "--reserve-bytes", "0")
+                    if slots > last:
+                        with self.assertRaisesRegex(ValueError, "physical KV row index"):
+                            self.invoke("budget", *options)
+                        free.assert_not_called()
+                    else:
+                        self.assertEqual(self.invoke("budget", *options)["margin_bytes"], 0)
+        self.assertEqual(receipt.read_bytes(), before)
+
     def test_budget_score_boundary(self):
         slots, extra, reserve = 2, 13, 17
         self.invoke("prepare")
