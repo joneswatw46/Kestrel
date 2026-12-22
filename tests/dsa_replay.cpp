@@ -366,6 +366,19 @@ int main() {
         grown.pop_back();
         grown.insert(grown.begin(), static_cast<uint32_t>(len - 1));
         verify_reset(len, grown);
+        // Relocate the same encoded pages without rewriting any rows.
+        // In particular, the last winner now lives on physical page zero.
+        vector<span<const uint8_t>> forward(pages);
+        for (const auto token : want) {
+            const auto logical = token / kestrel::kPageTokens;
+            forward[logical] = sparse.at(table[logical]);
+        }
+        const vector<span<const uint8_t>> backward(forward.rbegin(), forward.rend());
+        const vector<uint32_t> reversed(view.table().rbegin(), view.table().rend());
+        const auto direct = kestrel::dsa_rows(7, len, selected, view.table(), pages);
+        const auto reverse = kestrel::dsa_rows(7, len, selected, reversed, pages);
+        if (direct.size() != want.size() || reverse.size() != want.size())
+            fail("page relocation changed rank count");
         for (size_t rank = 0; order_ok && map_ok && rank < want.size(); ++rank) {
             const auto token = selected[rank];
             const auto logical = kestrel::locate(7, token, len);
@@ -375,6 +388,13 @@ int main() {
             const auto expected = marker(want[rank]);
             if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
                 fail("ranked FP8 retrieval after page retry");
+            const auto& a = direct.at(rank);
+            const auto& b = reverse.at(rank);
+            if (a.page != logical.page || b.page != pages - 1 - logical.page ||
+                a.offsets != logical.offsets || b.offsets != logical.offsets ||
+                forward.at(a.page).data() != sparse.at(physical.page).data() ||
+                backward.at(b.page).data() != sparse.at(physical.page).data())
+                fail("page relocation changed the selected FP8 row");
         }
 
         vector<uint32_t> bad_table = table;
