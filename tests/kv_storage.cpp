@@ -532,6 +532,20 @@ void exercise(std::size_t capacity, Fault fault, std::uint64_t scratch = 0) {
 } // namespace
 
 int main() {
+    // Cross the first eviction with exactly the workspace that prefix.cu
+    // leaves outstanding. No charge for already allocated short staging.
+    for (auto n : {2048, 2049, 8192, 32768, 131072, 262144}) {
+        const auto next = device::resident_kv_pending(n, true, pending.reserve);
+        const auto expected = 24644u + (n > 2048 ? 4u * n : 0u);
+        check(next.workspace == expected && next.required() == pending.reserve + expected);
+        exercise(n, Fault::lost_byte, next.workspace);
+    }
+    check(device::resident_kv_pending(2048, false, 17).required() == 17);
+    rejects<std::out_of_range>([] { device::resident_kv_pending(0, true, 0); });
+    rejects<std::out_of_range>([] { device::resident_kv_pending(262145, true, 0); });
+    rejects<std::overflow_error>([] {
+        device::resident_kv_pending(2049, true, std::numeric_limits<std::uint64_t>::max()).required();
+    });
     retry_resized_table(2049, 1024, 258, 64);
     retry_resized_table(1024, 2049, 128, 129);
     committed_table_boundary();
