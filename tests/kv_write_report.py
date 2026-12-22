@@ -292,6 +292,13 @@ def self_test():
              [lines[0], lines[1].replace('64', '64.0')] + lines[2:],
              [lines[0], lines[1].replace('dense_static', 'full_static')] + lines[2:],
              lines[:2] + [lines[2].replace('rows=1024', 'rows=1024 rows=1024')] + lines[3:]]
+    # Reject concatenated runs, including two sample sets that share a
+    # header and final marker. A premature PASS must also fail in place
+    # of any resource line or sample even if the line count is unchanged.
+    cases.extend([lines + lines, lines[:-1] + lines, lines[:-1] + lines[2:],
+                  lines + [PASS], [PASS] + lines])
+    for i in range(len(lines) - 1):
+        cases.append(lines[:i] + [PASS] + lines[i + 1:])
     # Compiled bytes are unsigned ASCII integers. Zero is valid and
     # must not be replaced by the theoretical peak array size.
     for i, reduction in enumerate(REDUCTIONS):
