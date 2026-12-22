@@ -2,6 +2,7 @@
 
 #include "device.hpp"
 #include "kv_page.hpp"
+#include "kv_scratch.hpp"
 #include "text.cuh"
 #include <cuda_fp8.h>
 #include <cmath>
@@ -9,18 +10,9 @@
 
 namespace device {
 
-// Reference path only. A separate staging area prevents a bad head from
-// publishing part of the context. Reuse after completion on the same stream.
-struct ShortKvScratch {
-    float context[text::query_width];
-    int valid[text::query_heads];
-};
-
-struct SelectedKvScratch {
-    ShortKvScratch attention;
-    std::uint32_t rows[text::top_k];
-    int valid;
-};
+static_assert(std::extent_v<decltype(ShortKvScratch::context)> == text::query_width);
+static_assert(std::extent_v<decltype(ShortKvScratch::valid)> == text::query_heads);
+static_assert(std::extent_v<decltype(SelectedKvScratch::rows)> == text::top_k);
 
 namespace kv_detail {
 // Map the supplied ranking once for all query heads. Preserve its order.
