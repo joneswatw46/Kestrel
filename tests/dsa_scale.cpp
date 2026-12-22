@@ -22,9 +22,7 @@ void check(bool ok) {
 constexpr std::size_t length = 2049;
 constexpr std::size_t layer = 1;
 
-float peak(std::size_t token) {
-    return token < 2047 ? 2.f : token == 2047 ? 1.f : 1.05f;
-}
+using indexer_test::cutoff_peak;
 
 // Independent of the page codec. For these three positive peaks, rounding
 // peak/448 up to a power of two gives 1/128 or 1/256. The normalized
@@ -37,7 +35,7 @@ float pow2_reference(float value) {
 
 // Only the first head contributes: query[0] = 2, head weight = 2.
 float score(float key) {
-    return 4.f * key / std::sqrt(512.f);
+    return float(4.0 * key / std::sqrt(512.0));
 }
 
 void capture_test() {
@@ -113,7 +111,7 @@ int main() {
     };
     for (std::size_t t = 0; t < length; ++t) {
         KvRow row;
-        row.dsa[0] = peak(t);
+        row.dsa[0] = cutoff_peak(t);
         const auto p = t / kPageTokens;
         store_row(page(p), p, layer, t, length, row);
     }
@@ -124,11 +122,11 @@ int main() {
         auto bytes = page(loc.page);
         float scale;
         std::memcpy(&scale, bytes.data() + loc.offsets[5], sizeof scale);
-        check(bytes[loc.offsets[2]] == 0x7e && scale == peak(t) / 448.f);
+        check(bytes[loc.offsets[2]] == 0x7e && scale == cutoff_peak(t) / 448.f);
         const auto row = load_row(bytes, loc.page, layer, t, length);
-        check(std::abs(row.dsa[0] - peak(t)) < 1e-6f);
+        check(std::abs(row.dsa[0] - cutoff_peak(t)) < 1e-6f);
         replay[t] = score(row.dsa[0]);
-        reference[t] = score(pow2_reference(peak(t)));
+        reference[t] = score(pow2_reference(cutoff_peak(t)));
     }
     check(reference[2047] == reference[2048] && replay[2047] < replay[2048]);
     const auto tied = select_dsa_positions(reference, 2048);
@@ -136,4 +134,15 @@ int main() {
     check(tied.size() == 2048 && distinct.size() == 2048);
     for (std::size_t i = 0; i < 2047; ++i) check(tied[i] == i && distinct[i] == i);
     check(tied.back() == 2047 && distinct.back() == 2048);
+    indexer_test::check_cutoff(reference, tied, false);
+    indexer_test::check_cutoff(replay, distinct, true);
+    auto reject = [&](const auto& values, const auto& ids) {
+        try { indexer_test::check_cutoff(values, ids, true); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("accepted wrong cutoff result");
+    };
+    reject(replay, tied);
+    reject(reference, distinct);
+    reject(std::span(replay).first(2048), distinct);
+    reject(replay, std::span(distinct).first(2047));
 }

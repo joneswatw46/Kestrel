@@ -13,6 +13,31 @@ namespace indexer_test {
 // Q is captured before the final per-head dynamic round. Only the last
 // query competes against the full prefix. Its four mixing weights stay FP32.
 using Query = std::array<float, 516>;
+
+// The last two positions straddle a page and compete for the last
+// selected ID. A power-of-two scale rounds 1.05 and 1 to the same key.
+inline float cutoff_peak(std::size_t token) {
+    return token < kestrel::kDsaTopK - 1 ? 2.f : token == kestrel::kDsaTopK - 1 ? 1.f : 1.05f;
+}
+
+inline void check_cutoff(std::span<const float> scores,
+                         std::span<const std::uint32_t> ids, bool replaced) {
+    using namespace kestrel;
+    if (scores.size() != kDsaTopK + 1 || ids.size() != kDsaTopK)
+        throw std::runtime_error("wrong cutoff result size");
+    for (std::size_t i = 0; i < scores.size(); ++i) {
+        const auto peak = i == kDsaTopK && !replaced ? 1.f : cutoff_peak(i);
+        // Only component zero contributes. The peak always encodes to 448.
+        const float key = (peak / 448.f) * 448.f;
+        const auto expected = float(4.0 * key / std::sqrt(512.0));
+        if (scores[i] != expected)
+            throw std::runtime_error("cutoff score mismatch at position " + std::to_string(i));
+    }
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        if (ids[i] != i + (replaced && i == kDsaTopK - 1))
+            throw std::runtime_error("cutoff selection mismatch at rank " + std::to_string(i));
+}
+
 inline Query read_last_query(std::istream& input, std::size_t count) {
     if (!count || count > kestrel::kDsaTopK)
         throw std::invalid_argument("invalid query count");
