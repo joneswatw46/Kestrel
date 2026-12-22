@@ -219,7 +219,9 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
         for col, ((a,), (b,)) in enumerate(zip(off, on)):
             if not math.isfinite(a) or not math.isfinite(b):
                 raise ValueError(f'nonfinite row={row} col={col} base={a} fp8={b}')
-            if first is None and a != b:
+            # Preserve a signed-zero change in the first divergence, including
+            # the shared embedding and stages before the KV switch.
+            if first is None and (a != b or (a == 0 and math.copysign(1., a) != math.copysign(1., b))):
                 first = (col, a, b)
             delta = abs(a - b)
             logits = col >= hidden
@@ -867,6 +869,14 @@ def self_test():
     replay(valid_trial)
     assert len(logs) == 5 and 'first_diff=(1, 3.0, 2.0)' in logs[-1]
     assert 'hidden_max_abs=1.0' in logs[-1] and 'logits_max_abs=1.0' in logs[-1]
+    # The later hidden and logit changes must not mask a pre-KV sign flip.
+    for a, b in ((0., -0.), (-0., 0.)):
+        try:
+            replay(history + row(2, 5, 0, b), history + row(3, 4, 0, a))
+        except ValueError as exc:
+            assert str(exc) == f'pre-KV mismatch row=4 first_diff=(0, {a}, {b})'
+        else:
+            raise AssertionError('lost signed zero before KV')
     for bad in (valid_trial[:-4], valid_trial + b'!', row(2, 2, 0) + valid_trial[16:],
                 reference, history + row(3, 5, 0), history + row(2, 5, 0, embedding=99),
                 history + row(2, 0, 4), history + row(math.inf, 4, 0),
