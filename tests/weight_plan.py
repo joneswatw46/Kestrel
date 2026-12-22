@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import fixture
 import official
+from budget_fixture import inconsistent_budgets, invalid_memory_readings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import weights as w
@@ -87,12 +88,13 @@ class WeightPlan(unittest.TestCase):
                    "--reserve-bytes", "268435456")
         real = subprocess.check_output
         required = 72181364632
+        report = dict(weights=63283852200, pages=8204058624, tables=393216,
+                      delta=379846656, per_slot=1438179496, required=required)
         def run(cmd, **kwargs):
             if cmd[2] != "budget":
                 return real(cmd, **kwargs)
             self.assertEqual(cmd[3:], ["262144", "6", "0", "268435456"])
-            return w.encode(dict(weights=63283852200, pages=8204058624, tables=393216,
-                                 delta=379846656, per_slot=1438179496, required=required))
+            return w.encode(report)
         receipt = self.cache / "validation.json"
         before = receipt.read_bytes()
         with patch.object(w, "hardware", return_value=GPU), patch.object(
@@ -100,6 +102,11 @@ class WeightPlan(unittest.TestCase):
             free.return_value = (required, 4 << 20)
             result = self.invoke("budget", *options)
             self.assertEqual((result["margin_bytes"], result["scope"]), (0, "preload-estimate-only"))
+            valid = report
+            for report in inconsistent_budgets(valid, 6):
+                with self.subTest(report=report), self.assertRaisesRegex(ValueError, "budget report"):
+                    self.invoke("budget", *options)
+            report = valid
             free.return_value = (required-1, 4 << 20)
             with self.assertRaisesRegex(ValueError, "VRAM"):
                 self.invoke("budget", *options)
@@ -120,6 +127,11 @@ class WeightPlan(unittest.TestCase):
             real([BUILD / "kestrel-inspect", self.root, "budget", "1", "1", "0", "0"])
 
     def test_free_memory(self):
+        for gpu, host in invalid_memory_readings():
+            with self.subTest(gpu=gpu, host=host), patch.object(
+                    subprocess, "check_output", return_value=gpu), patch.object(
+                    Path, "read_text", return_value=host), self.assertRaises(ValueError):
+                w.free_memory(GPU)
         with patch.object(subprocess, "check_output", return_value="42000\n") as query, \
                 patch.object(Path, "read_text", return_value="MemAvailable:  1024 kB\n"):
             self.assertEqual(w.free_memory(GPU), (42000 << 20, 1024 << 10))
