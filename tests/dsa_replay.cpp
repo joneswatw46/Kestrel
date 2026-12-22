@@ -379,7 +379,7 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
             const auto winner = order[kDsaTopK - 1];
             const auto other = std::find_if(order.begin() + kDsaTopK, order.end(),
                 [&](auto t) { return scores[t] == scores[winner] &&
-                                     t / kPageTokens != winner / kPageTokens; });
+                                     t % kPageTokens == winner % kPageTokens; });
             if (other == order.end()) throw std::runtime_error("missing distinct tied page");
             auto& a = mapping[winner / kPageTokens];
             auto& b = mapping[*other / kPageTokens];
@@ -402,6 +402,15 @@ void replay_sparse(const kestrel::KvSlot::Reader& view, std::span<const std::uin
                 } catch (const std::invalid_argument&) {}
                 byte = saved;
             }
+            // The old address now holds an excluded tie at the exact
+            // same offsets. Its bad DSA scale must not invalidate the
+            // following full sparse read, even for other lanes on b.
+            const auto old = pages.at(b).begin() + kPartOffsets[5] + lane * sizeof(float);
+            std::fill_n(old, sizeof(float), 0);
+            try {
+                (void)load_row(pages.at(b), *other / kPageTokens, 5, *other, visible);
+                throw std::runtime_error("stale cutoff scale still readable");
+            } catch (const std::invalid_argument&) {}
         }
         order.resize(kDsaTopK);
         const auto ranked = view.select(scores, visible - 1);
