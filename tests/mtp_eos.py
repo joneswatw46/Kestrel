@@ -463,25 +463,31 @@ def self_test():
         else:
             raise AssertionError(('stale EOS history accepted', name))
         faults += 1
-        if name == 'correction':
+        if replay < len(clean):
             # The first accepted writes, interrupted rewrites, and final
             # rewrites share IDs but occupy distinct physical trace rows.
-            locations = [('accepted', start), ('accepted', start + 1)]
+            locations = [('accepted', start), ('accepted', start + 1)] if name == 'correction' else []
+            # Exercise the rejected/accepted live paths with a stale draft
+            # marker in the ID column, separate from the signed-zero sweep.
+            col, stale_value = (1, -0.) if name == 'correction' else (0, -1.)
             for stop, offset in enumerate(attempts[1:-1], 1):
                 locations.extend(('retry', offset + j) for j in range(len(draft), stop))
             locations.extend(('replay', attempts[-1] + j) for j in range(len(draft), len(retry)))
             for request in (0, 1):
                 for phase, row in locations:
                     damaged = pair.copy()
-                    damaged[request, row, 1] = -0.0
+                    damaged[request, row, col] = stale_value
+                    actual_bits = hex(int(damaged.view('<u4')[request, row, col]))
+                    expected_bits = hex(int(pair.view('<u4')[request, row, col]))
                     try:
                         check_trace(clean, damaged.ravel(), *args[2:])
                     except AssertionError as error:
-                        assert error.args[0] == ('EOS mismatch', request, phase, row, 1,
-                                                 '0x80000000', '0x0')
+                        assert error.args[0] == ('EOS mismatch', request, phase, row, col,
+                                                 actual_bits, expected_bits)
                     else:
-                        raise AssertionError(('missed correction write', request, phase, row))
+                        raise AssertionError(('missed EOS write', name, request, phase, row))
                     faults += 1
+        if name == 'correction':
             # Change only the last canonical input. All visual prefix
             # words still match, so a stale reset first differs in the
             # accepted span. Include every interrupted rewrite of row 389.
