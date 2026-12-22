@@ -16,6 +16,10 @@ from resident import GREEDY, STEP, check
 IDS = tuple(map(int, GREEDY.split()))
 CAPACITY = 9  # pinned six-ID prompt and three feedback tokens
 MARKER = b'resident_kv format=e4m3 scale=fp32 path=short capacity=9 pages=1 bytes=83712\n'
+LAYOUT = b'resident_ready tensors=60861 bytes=63283852200 '
+# The pinned Nano trace has three residual streams at embedding and after
+# each of stages 0..4. Only stage 5 and later can observe the KV switch.
+PRE_KV = 6 * 3 * 3072
 # Baseline without the double KV history, one projection row per attention
 # layer, ShortKvScratch, acceptance flag, one aligned data page and page table.
 WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
@@ -24,13 +28,15 @@ WORKSPACE = 69_648_416 + 32_768 + 16_448 + 4 + 83_456 + 256
 def check_run(output, err, expected, fp8):
     if not fp8:
         check(output, err, expected)
+        if not err.startswith(LAYOUT):
+            raise ValueError(f'unpaired resident layout: {err!r}')
         return
     if output != expected:
         raise ValueError(f'FP8 output mismatch: {output!r}')
     if not err.startswith(MARKER):
         raise ValueError(f'missing FP8 dispatch: {err!r}')
     match = re.fullmatch(
-        rb'resident_ready tensors=60861 bytes=63283852200 workspace=(\d+) reserve=268435456 '
+        LAYOUT + rb'workspace=(\d+) reserve=268435456 '
         rb'free_after=(\d+) load_ms=([0-9eE+\-.]+)\n'
         rb'resident_first token=13125 elapsed_ms=([0-9eE+\-.]+)\n', err[len(MARKER):])
     if not match:
@@ -42,7 +48,8 @@ def check_run(output, err, expected, fp8):
         raise ValueError(f'invalid FP8 timing: {err!r}')
 
 
-def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS, emit=print):
+def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS,
+            pre_kv=PRE_KV, emit=print):
     """Rows are prompt before cancel, then prompt and feedback after reset."""
     rows = 2 * prompt + len(ids) - 1
     stride = 4 * (hidden + vocab)
@@ -56,6 +63,7 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS, em
                 raise ValueError(f'{mode} reset mismatch at position {i}')
 
     mismatch = None
+    hidden_changed = False
     for row in range(rows):
         start = row * stride
         off = struct.iter_unpack('<f', base[start:start + stride])
@@ -82,6 +90,9 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS, em
         # the first changed value and both maxima even on matching predictions.
         emit(f'row={row} first_diff={first} hidden_max_abs={peak[0]} col={peak_at[0]} '
              f'logits_max_abs={peak[1]} col={peak_at[1]} top1={top}')
+        if first is not None and first[0] < pre_kv and mismatch is None:
+            mismatch = f'pre-KV mismatch row={row} first_diff={first}'
+        hidden_changed |= peak[0] > 0
         expected = None
         if row == prompt - 1:
             expected = ids[0]
@@ -91,6 +102,8 @@ def compare(base, trial, prompt, *, hidden=248 * 3072, vocab=262144, ids=IDS, em
             mismatch = f'Top-1 mismatch row={row} top1={top} expected={expected}'
     if mismatch is not None:
         raise ValueError(mismatch)
+    if not hidden_changed:
+        raise ValueError('inconclusive: no observable KV effect in hidden trace')
 
 
 def gpu(exe, root):
@@ -133,7 +146,7 @@ def gpu(exe, root):
                 compare(base, trial, len(prompt))
         check_run(result.stdout, result.stderr, STEP, True)
     for fp8 in (False, True):
-        result = run('--resident-greedy', dict(env, KESTREL_FP8_KV='1') if fp8 else env)
+        result = run('--resident-greedy', dict(env, KESTREL_FP8_KV=str(int(fp8))))
         print('greedy', fp8, result.stderr.decode(errors='replace'), result.stdout, flush=True)
         result.check_returncode()
         check_run(result.stdout, result.stderr, GREEDY * 2, fp8)
@@ -153,6 +166,7 @@ def self_test():
              b'resident_first token=13125 elapsed_ms=2.0\n')
     base = valid.replace(b'69781348', b'69943328')
     check_run(STEP, base, STEP, False)
+    rejects(check_run, STEP, base.replace(b'63283852200', b'63283851710'), STEP, False)
     check_run(STEP, MARKER + valid, STEP, True)
     rejects(check_run, STEP, MARKER + valid, STEP, False)
     rejects(check_run, GREEDY, MARKER + valid, GREEDY * 2, True)
@@ -162,23 +176,30 @@ def self_test():
                 MARKER + valid.replace(b'2.0', b'1e999')):
         rejects(check_run, STEP, err, STEP, True)
 
-    def row(value, left, right):
-        return struct.pack('<fff', value, left, right)
+    def row(value, left, right, embedding=42):
+        return struct.pack('<ffff', embedding, value, left, right)
 
     prompt = row(1, 2, 0) + row(2, 0, 3)
-    reference = prompt * 2 + row(3, 4, 0)
+    history = prompt * 2
+    reference = history + row(3, 4, 0)
     logs = []
 
-    def replay(candidate):
-        compare(reference, candidate, 2, hidden=1, vocab=2, ids=(1, 0), emit=logs.append)
+    def replay(candidate, baseline=reference):
+        compare(baseline, candidate, 2, hidden=2, pre_kv=1, vocab=2,
+                ids=(1, 0), emit=logs.append)
 
-    replay(reference[:-12] + row(2, 5, 0))
-    assert len(logs) == 5 and 'first_diff=(0, 3.0, 2.0)' in logs[-1]
+    valid_trial = history + row(2, 5, 0)
+    replay(valid_trial)
+    assert len(logs) == 5 and 'first_diff=(1, 3.0, 2.0)' in logs[-1]
     assert 'hidden_max_abs=1.0' in logs[-1] and 'logits_max_abs=1.0' in logs[-1]
-    for bad in (reference[:-1], reference + b'!', prompt + row(2, 2, 0) + reference[36:],
-                reference[:-12] + row(3, 0, 4), reference[:-12] + row(math.inf, 4, 0),
-                reference[:-12] + row(3, 4, math.nan)):
+    for bad in (valid_trial[:-4], valid_trial + b'!', row(2, 2, 0) + valid_trial[16:],
+                reference, history + row(3, 5, 0), history + row(2, 5, 0, embedding=99),
+                history + row(2, 0, 4), history + row(math.inf, 4, 0),
+                history + row(2, 4, math.nan)):
         rejects(replay, bad)
+    rejects(replay, valid_trial, history + row(-math.inf, 4, 0))
+    rejects(replay, valid_trial, history + row(3, math.nan, 0))
+    rejects(replay, valid_trial, valid_trial[:-4])
 
 
 if __name__ == '__main__':
