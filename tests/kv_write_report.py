@@ -240,6 +240,24 @@ def self_test():
     for invalid in [fractional.replace('0.0976562515', '0.097656251'),
                     fractional.replace('6.6764799e+09', '6.67647993e+09')]:
         cases.append(lines[:2] + [invalid, adjacent] + lines[4:])
+    # Adjacent float events straddling defaultfloat's exponent switches.
+    # The first three columns are literal C++ setprecision(9) output.
+    # Reformatting just the boundary field retains its numeric value.
+    for ms, us, rate, original, alternate in [
+            ('9.99999975e-05', '9.76562475e-05', '6.67648017e+12', '9.99999975e-05', '0.0000999999975'),
+            ('0.000100000005', '9.76562546e-05', '6.67647968e+12', '0.000100000005', '1.00000005e-04'),
+            ('0.000102399994', '9.99999941e-05', '6.52000039e+12', '9.99999941e-05', '0.0000999999941'),
+            ('0.000102400001', '0.000100000001', '6.51999992e+12', '0.000100000001', '1.00000001e-04'),
+            ('999999936', '976562438', '0.667648043', '999999936', '9.99999936e+08'),
+            ('1e+09', '976562500', '0.667648', '1e+09', '1000000000'),
+            ('1.02399994e+09', '999999938', '0.652000041', '999999938', '9.99999938e+08'),
+            ('1.024e+09', '1e+09', '0.652', '1e+09', '1000000000'),
+            ('0.667647958', '0.651999959', '1.00000006e+09', '1.00000006e+09', '1000000060'),
+            ('0.667648017', '0.652000017', '999999974', '999999974', '9.99999974e+08')]:
+        valid = lines[2].split('event_ms=')[0] + (
+            f'event_ms={ms} mean_us_per_row={us} payload_B_per_s={rate}')
+        report('\n'.join(lines[:2] + [valid] + lines[3:]))
+        cases.append(lines[:2] + [valid.replace(original, alternate)] + lines[3:])
     for old, new in [('pair=0', 'pair=1'), ('shared_tree', 'warp'), ('rows=1024', 'rows=1025'),
                      ('row=652', 'row=520'), ('ms=1', 'ms=0'), ('ms=1', 'ms=nan'),
                      ('ms=1', 'ms=1e100'), ('ms=1', 'ms=1e-100'), ('ms=1', 'ms=2'),
