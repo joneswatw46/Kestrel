@@ -60,6 +60,60 @@ void replay_shared_page() {
     }
 }
 
+// Fail a write in the second chunk, relocate both pages, then retry
+// with single-row commits. The published first chunk must never change.
+void replay_relocated_retry() {
+    using namespace kestrel;
+    constexpr auto len = kPageTokens + 2;
+    KvSlot slot(len);
+    const auto key = slot.reset({1, 0, 1, 1});
+    std::array<std::uint32_t, 2> table{0, 1};
+    std::vector<std::vector<std::uint8_t>> pages(2, std::vector<std::uint8_t>(kPageBytes));
+    std::array<float, len> scores{};
+    auto finish = [](PrefillChunk c, std::uint64_t delta) { return delta + c.count; };
+    bool retry = false;
+    auto write = [&](std::size_t layer, std::size_t token, Placement p) {
+        const bool dirty = !retry && token >= kPageTokens;
+        const auto value = (token + (dirty ? len : 0)) * kLayers + layer;
+        store_row(pages.at(table.at(p.page)), p.page, layer, token, len, marker(value));
+        scores[token] = dirty ? 100.f : float(token);
+        return !(dirty && token == len - 1 && layer == kLayers / 2);
+    };
+    auto verify = [&](std::size_t count) {
+        const auto view = slot.read(key);
+        if (view.size() != count || view.delta() != count || view.table().size() != pageCount(count))
+            throw std::runtime_error("relocated retry published the wrong prefix");
+        const auto ranked = view.select(scores, count - 1);
+        for (std::size_t layer = 0; layer < kLayers; ++layer) {
+            const auto rows = dsa_rows(layer, count, ranked, table, pages.size());
+            for (std::size_t rank = 0; rank < count; ++rank) {
+                const auto token = count - 1 - rank;
+                const auto logical = token / kPageTokens;
+                const auto& p = rows.at(rank);
+                if (ranked.at(rank) != token || p.page != table[logical] ||
+                    p.offsets != view.row(layer, token).offsets)
+                    throw std::runtime_error("retry used an old page mapping or score");
+                const auto row = load_row(pages.at(p.page), logical, layer, token, count);
+                const auto expected = marker(token * kLayers + layer);
+                if (row.k != expected.k || row.v != expected.v || row.dsa != expected.dsa)
+                    throw std::runtime_error("retry retained a dirty row on the relocated page");
+            }
+        }
+    };
+    if (slot.prefill(key, 0, len, 0, kPageTokens, finish, write) || scores.back() != 100.f)
+        throw std::runtime_error("second page write failure missed");
+    verify(kPageTokens);
+    std::swap(pages[0], pages[1]);
+    std::swap(table[0], table[1]);
+    verify(kPageTokens);
+    retry = true;
+    for (auto token = kPageTokens; token < len; ++token) {
+        if (!slot.append(key, token, 1, token + 1, write))
+            throw std::runtime_error("relocated row retry rejected");
+        verify(token + 1);
+    }
+}
+
 // The final two places start on the old page. Signed zeros from the
 // next page tie them, then two higher scores evict them one at a time.
 void replay_cutoff(std::size_t length, std::span<const std::uint32_t> table) {
@@ -511,6 +565,7 @@ int main() {
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
     replay_shared_page();
+    replay_relocated_retry();
     replay_shrunk_tail();
     replay_reset_boundary();
     for (size_t len : {size_t{8192}, size_t{32768}, size_t{131072}, size_t{262144}}) {
