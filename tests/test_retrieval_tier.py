@@ -9,6 +9,48 @@ from retrieval_tier import check_tier
 
 
 class TestRetrievalTier(unittest.TestCase):
+    def test_tier_sub_ulp_clock_reversal(self):
+        count = 32766
+        captured_stderr = fixtures.Eviction.capture(
+            32767, 2048, 170926080, 240779428, 4294836224
+        )
+        cases = []
+        final_stderr_path = None
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for slot in range(3):
+                for variant in range(2):
+                    raw, answer = retrieval_prompt(count, slot, variant)
+                    prompt_path = root / f"{slot}_{variant}.prompt"
+                    stdout_path = root / f"{slot}_{variant}.stdout"
+                    stderr_path = root / f"{slot}_{variant}.stderr"
+                    stderr = captured_stderr.replace(
+                        b"token=0 ", f"token={answer} ".encode()
+                    )
+                    if slot == 2 and variant == 1:
+                        stderr = stderr.replace(
+                            b"load_ms=5.2e+04", b"load_ms=52000.000000000001"
+                        )
+                        final_stderr_path = stderr_path
+                    prompt_path.write_bytes(raw)
+                    stdout_path.write_bytes(f"{answer} 1\n".encode())
+                    stderr_path.write_bytes(stderr)
+                    cases.append(
+                        (slot, variant, 0, prompt_path, stdout_path, stderr_path)
+                    )
+            self.assertEqual(float("52000.000000000001"), float("52000"))
+            with self.assertRaisesRegex(
+                ValueError, r"record \(2, 1\): first token precedes load"
+            ):
+                check_tier(count, cases)
+            data = final_stderr_path.read_bytes()
+            final_stderr_path.write_bytes(
+                data.replace(
+                    b"elapsed_ms=52000", b"elapsed_ms=52000.000000000001"
+                )
+            )
+            self.assertIsNone(check_tier(count, cases))
+
     def test_tier_cli_distinct_records(self):
         import subprocess
         import sys
