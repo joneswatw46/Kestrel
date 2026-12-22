@@ -48,6 +48,13 @@ def worker():
             return
         if input() != 'cancel' or sys.stdin.read():
             raise ValueError('expected one cancel after lost connection')
+        if case == 'disconnect-reset-tail':
+            # A wrong ack plus more than one pipe buffer must be drained
+            # even when the socket write has already failed.
+            sys.stdout.buffer.write(b'done\n' + b'1097\n' * 32768)
+            sys.stdout.buffer.flush()
+            print('fixture disconnect tail flushed', file=sys.stderr)
+            return
         if case == 'disconnect-reset-exit':
             print('done', flush=True)
             print('fixture disconnect wrong ack', file=sys.stderr)
@@ -88,7 +95,7 @@ def worker():
     ids = '1 36 3745 69242 1322 7435 1719 1449 1557 1418 34037 23665 37 3 1097 1419 4'
     if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *ids.split()]:
         raise ValueError('wrong resident arguments')
-    if case in ('disconnect', 'last-disconnect', 'disconnect-reset-exit'):
+    if case in ('disconnect', 'last-disconnect', 'disconnect-reset-exit', 'disconnect-reset-tail'):
         print(1097, flush=True)
         if input() != 'next':
             raise ValueError('expected next after first text')
@@ -334,6 +341,9 @@ def http_replay(command, root, tool_body, tool_sse):
             if case == 'disconnect-reset-exit':
                 ack = b'wrong ack'
                 expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=7)'
+            elif case == 'disconnect-reset-tail':
+                ack = b'tail flushed'
+                expected = b'RuntimeError: unconfirmed resident HTTP reset (ack_match=False, worker_exit=0)'
             if (proc.returncode != 1 or out or b'fixture disconnect ' + ack not in err or
                     b'chat write' not in err or not err.rstrip().endswith(expected)):
                 raise AssertionError((proc.returncode, out, err))
@@ -361,6 +371,9 @@ def http_replay(command, root, tool_body, tool_sse):
     if disconnect('disconnect-reset-exit', 6) != prefix:
         raise AssertionError('failed reset changed the visible prefix')
     print('PASS isolated SSE write failure, wrong cancellation ack and worker exit 7')
+    if disconnect('disconnect-reset-tail', 6) != prefix:
+        raise AssertionError('extra worker output changed the visible prefix')
+    print('PASS isolated SSE write failure, wrong cancellation ack and 160 KiB drained before exit 0')
     frames = tool_sse.split(b'\n\n')
     # Role, first ID, six argument pieces, second ID. Stop before the
     # selected call's first argument and require the exact prefix on wire.
