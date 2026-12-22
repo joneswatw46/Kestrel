@@ -652,6 +652,25 @@ def score_test():
             0, token, 'float32', got, 'float64', expected)
         ref[0, token - 258048] = actual[0, token - 258048] = 0.
     assert first_score_error(None, actual, ref, 258048) is None
+    # Two short image histories share the long-run score checker. A's
+    # final token beats a lower token number on the first row of B.
+    short = np.zeros((46, 4097), dtype='<f4')
+    short[:23, 4096] = 1.
+    short[23:, 4095] = 1.
+    short_ref = short.astype('<f8')
+    short_ref[22, 4096] += 2.**-27
+    ids, delta = check_draft_scores(short, lambda block: short_ref[:, block])
+    np.testing.assert_array_equal(ids, [4096] * 23 + [4095] * 23)
+    assert delta == 2.**-27
+    short[22, 4096] = short[23, 0] = -1.
+    for row, token in ((22, 4096), (23, 0)):
+        try:
+            check_draft_scores(short, lambda block: short_ref[:, block])
+        except AssertionError as error:
+            assert error.args[0][:3] == ('draft score mismatch', row, token)
+        else:
+            raise AssertionError(('missed short image mismatch', row, token))
+        short[row, token] = short_ref[row, token]
     # Exercise the production tile loop with strided rows, a short final
     # tile and FP64 differences that vanish when rounded to FP32.
     for shape in ((0, 4096), (390, 0)):
