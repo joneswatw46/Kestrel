@@ -107,21 +107,23 @@ def decode_costs(row, *, live=True):
     return draft, verify, decision, elapsed
 
 
+def check_trace_row(src, expected, location, field):
+    """Locate the first differing FP32 word, even in a truncated row."""
+    actual = src.read(len(expected))
+    if actual != expected:
+        byte = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                    len(actual))
+        word = byte // 4 * 4
+        raise AssertionError((*location, len(actual), field, word // 4,
+                              actual[word:word+4].hex(), expected[word:word+4].hex()))
+
+
 def check_retry_scores(src, rows, writes):
     """Check the discard, every stop and the retry, including rejected tails."""
     for request in range(2):
         for attempt in range(writes + 2):
             for step, expected in enumerate(rows):
-                actual = src.read(len(expected))
-                if actual != expected:
-                    # Live logits are packed float32. Preserve the first
-                    # damaged token even if a later word is truncated.
-                    byte = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
-                                len(actual))
-                    word = byte // 4 * 4
-                    raise AssertionError(('draft mismatch', request, attempt, step, len(actual),
-                                          'token', word // 4, actual[word:word+4].hex(),
-                                          expected[word:word+4].hex()))
+                check_trace_row(src, expected, ('draft mismatch', request, attempt, step), 'token')
     assert not src.read(1), 'extra draft bytes'
 
 
@@ -263,15 +265,13 @@ def check_switched(result, ids, target, draft, first, second, *, count, depth=3,
             segments.append(rows[start:])
         for segment, block in enumerate(segments):
             for i, row in enumerate(block):
-                expected = bytes(row)
-                assert target.read(len(expected)) == expected, ('target', request, segment, i)
+                check_trace_row(target, bytes(row), ('target', request, segment, i), 'word')
         attempts = 1 + writes + retry
         if cancel:
             expected_limits.append(f'draft_requests={request} limits=' + f'{depth},' * attempts + '\n')
         for attempt in range(attempts):
             for step, row in enumerate(scores):
-                expected = bytes(row)
-                assert draft.read(len(expected)) == expected, ('draft', request, attempt, step)
+                check_trace_row(draft, bytes(row), ('draft', request, attempt, step), 'token')
     assert not target.read(1), 'extra target bytes'
     assert not draft.read(1), 'extra draft bytes'
     # requests.print follows replay_policy for each request. The cancelled
