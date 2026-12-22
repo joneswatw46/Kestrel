@@ -117,6 +117,28 @@ def trace_input(trace, logits, norm):
     return x
 
 
+def reader_difference(capture, reconstructed):
+    """Distinguish the first changed FP32 bit pattern from peak numeric error."""
+    require(capture.shape == reconstructed.shape and capture.ndim == 2
+            and capture.shape[1] == 3072 and len(capture)
+            and capture.dtype == reconstructed.dtype == np.dtype('<f4')
+            and np.isfinite(capture).all() and np.isfinite(reconstructed).all(),
+            'unpaired indexer capture')
+    actual, ref = capture.view('<u4'), reconstructed.view('<u4')
+    mismatch = actual != ref
+    diff = np.abs(capture.astype(np.float64) - reconstructed)
+
+    def point(flat):
+        row, col = divmod(int(flat), 3072)
+        return dict(row=row, col=col, captured=hex(int(actual[row, col])),
+                    reconstructed=hex(int(ref[row, col])))
+
+    return dict(max_abs=float(diff.max()), changed=int(np.count_nonzero(diff)),
+                bit_changes=int(np.count_nonzero(mismatch)),
+                first=point(mismatch.argmax()) if mismatch.any() else None,
+                peak=point(diff.argmax()) if diff.any() else None)
+
+
 def rank_prefix(q, weights, rows, project_keys):
     """Only retain two scores per row. Stable order resolves ties across blocks."""
     require(0 < len(rows) <= 262144, 'invalid prefix length')
@@ -163,11 +185,10 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
             x = reconstructed
             source = 'reconstructed_input'
         else:
-            require(x.shape == reconstructed.shape and np.isfinite(x).all(),
-                    'unpaired indexer capture')
-            diff = np.abs(x.astype(np.float64) - reconstructed)
-            print(f'reader_capture max_abs={diff.max():.9g} changed={np.count_nonzero(diff)} '
+            errors = reader_difference(x, reconstructed)
+            print(f'reader_capture max_abs={errors["max_abs"]:.9g} changed={errors["changed"]} '
                   'ranking_source=history')
+            print('reader_difference', json.dumps(errors))
 
     def tensor(name, shape, dtype='<u2'):
         key = 'layers.12.attention.indexer.' + name
@@ -252,6 +273,19 @@ def self_test():
     mixed = .001 * .5 + .002 * .75 + .003 * .25
     expected = mixed / math.sqrt(mixed**2 + 1e-5) * norm
     np.testing.assert_allclose(x, [expected, -expected], rtol=2e-7)
+    require(reader_difference(x, x) == dict(max_abs=0, changed=0, bit_changes=0,
+                                             first=None, peak=None), 'identical readers')
+    ref = x.copy()
+    ref[0, 17] = 0
+    altered = ref.copy()
+    altered[0, 17] = -0.0
+    altered[-1, -1] = 1
+    error = json.loads(json.dumps(reader_difference(altered, ref)))
+    require(error['changed'] == 1 and error['bit_changes'] == 2 and
+            error['first'] == dict(row=0, col=17, captured='0x80000000', reconstructed='0x0')
+            and error['peak']['row'] == 1 and error['peak']['col'] == 3071 and
+            error['max_abs'] == 1 - float(ref[-1, -1]), 'reader difference location')
+    print('PASS synthetic reader_difference equal signed_zero first_and_peak')
     baseline = trace.copy()
     compare_capture(trace, baseline)
     baseline[1, -1] = -0.0
