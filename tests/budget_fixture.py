@@ -70,3 +70,16 @@ def invalid_preloads(sent, exact):
         f"mode=A ready_ms=7 sent=0_{s}\n" + second_line,
         f"mode=A ready_ms=7 sent={fullwidth_sent}\n" + second_line,
     ]
+
+
+def invalid_memory_fields():
+    return [
+        "free_before=1001 free_after=200 capacity=1000",
+        "free_before=900 free_after=1001 capacity=1000",
+        "free_before=900 free_after=200 capacity=0",
+        "free_before=900 free_after=200 capacity=18446744073709551616",
+        "free_before=900 free_after=-1 capacity=1000",
+        "free_after=200 capacity=1000",
+        "free_before=900 capacity=1000",
+        "free_before=900 free_after=200",
+    ]
