@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T19:59:37+00:00",
-    "checked_revision": 2654,
+    "checked_at": "2026-12-22T20:14:05+00:00",
+    "checked_revision": 2657,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -30904,6 +30904,36 @@
       "operation": "activity.update",
       "revision": 2654,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T20:14:03+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2655,
+      "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-22T20:14:04+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2656,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-22T20:14:05+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2657,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -40187,7 +40217,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2654,
+  "revision": 2657,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -40210,10 +40240,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "waiting",
-        "summary": "待同版 SM120 短文、首淘汰、四級長文取回及取消重置。",
-        "updated_at": "2026-12-22T19:59:26+00:00",
-        "updated_revision": 2640
+        "state": "running",
+        "summary": "複核長文取消重置與首淘汰判據",
+        "updated_at": "2026-12-22T20:14:04+00:00",
+        "updated_revision": 2656
       },
       {
         "actor": "T-47",
@@ -40222,10 +40252,10 @@
         "node_id": "TASK-028",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
-        "state": "waiting",
-        "summary": "待同版圖文生成、HTTP 串流工具回填與取消後重試。",
-        "updated_at": "2026-12-22T19:59:30+00:00",
-        "updated_revision": 2645
+        "state": "running",
+        "summary": "核對工具回填及串流完整性",
+        "updated_at": "2026-12-22T20:14:05+00:00",
+        "updated_revision": 2657
       },
       {
         "actor": "T-47",
@@ -40234,10 +40264,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "waiting",
-        "summary": "待同版 SM120 預載、容量、分派與冷暖對照。六路純文字及混載各 256K 實填持續解碼另驗。",
-        "updated_at": "2026-12-22T19:59:37+00:00",
-        "updated_revision": 2654
+        "state": "running",
+        "summary": "驗證權重報表共同頁尺寸及 1M 投影位址",
+        "updated_at": "2026-12-22T20:14:03+00:00",
+        "updated_revision": 2655
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -40982,6 +41012,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T19:59:37+00:00",
+  "updated_at": "2026-12-22T20:14:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
