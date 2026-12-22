@@ -241,6 +241,17 @@ void tool_prompt(const bench::ChatCodec& codec) {
     invalid([](auto& r) { r.messages[1].tool_calls[0].name = "write"; });
     invalid([](auto& r) { r.messages[1].tool_calls[0].arguments = "[]"; });
     invalid([](auto& r) { r.messages[1].tool_calls[0].arguments = "{"; });
+    // Callers may construct ChatRequest directly. Do not rely on the
+    // wire parser to catch aliases in the second call after encoding A.
+    invalid([](auto& r) {
+        r.messages[1].tool_calls[1].arguments = R"({"files":[{"path":"a","pa\u0074h":"b"}]})";
+    });
+    auto siblings = request;
+    siblings.messages[1].tool_calls[1].arguments = R"({"files":[{"path":"a"},{"pa\u0074h":"b"}]})";
+    auto canonical = siblings;
+    canonical.messages[1].tool_calls[1].arguments = R"({"files":[{"path":"a"},{"path":"b"}]})";
+    check(codec.encode(siblings) == codec.encode(canonical));
+    check(codec.encode(request) == expected);
     invalid([](auto& r) { r.messages[1].tool_calls[0].id = "B00000002"; });
     invalid([](auto& r) { r.messages[2].tool_call_id = "A00000001"; });
     invalid([](auto& r) { r.messages[2].content.reset(); });
