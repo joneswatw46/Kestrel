@@ -666,17 +666,23 @@ def replay():
     # repeated terminal events, even when the last content mentions [DONE].
     chunk = 'data: {"content":"[DONE]"}\n\n'
     done = 'data: [DONE]\n\n'
+    compact = 'data:[DONE]\n\n'
     for reply in ('da', chunk, chunk + done[:-4], chunk + done[:-1],
-                  chunk + done + done, chunk + done + chunk, chunk + done + 'x'):
+                  chunk + done + done, chunk + done + chunk, chunk + done + 'x',
+                  chunk + compact + done, chunk + done + compact,
+                  'data: {\n\n' + done, chunk[:-1] + done,
+                  'data: {"count":NaN}\n\n' + done, 'data: []\n\n' + done):
         result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
         if (result.returncode != 1 or result.stdout or data or
                 not result.stderr.rstrip().endswith(b'RuntimeError: resident response failed')):
             raise AssertionError((reply, result, data))
-    for reply in (chunk + done, ('\n' + chunk + done).replace('\n', '\r\n')):
+    multiline = ': keepalive\n\nevent: message\ndata: {"content":\ndata:"[DONE]"}\n\n'
+    for reply in (chunk + done, ('\n' + chunk + done).replace('\n', '\r\n'),
+                  chunk + compact, multiline + compact):
         result, data = launch(False, '2 0\n', 'stream:' + reply, body=b'{"stream":true}')
         if result.returncode or data or result.stdout != reply.encode():
             raise AssertionError((reply, result, data))
-    print('PASS buffered SSE rejects truncated streams or nonfinal terminators (7), LF/CRLF retry (2)')
+    print('PASS buffered SSE rejects invalid chunks or terminators (13), LF/CRLF and multiline retry (4)')
     for count in (1, 2, 3):
         result, data = launch(False, f'{count} 0\n', 'sse-done-exit:eof-reset')
         if (result.returncode != 1 or result.stdout or data or
