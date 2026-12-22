@@ -474,17 +474,24 @@ int main() {
         for (size_t token = prompt; token < len; ++token)
             rising[token] = float(token - prompt + 1);
         for (size_t token = prompt; token < len; ++token) {
-            // Interrupt just before and after allocating the final logical
-            // page. A partially written high score must not become visible.
-            if (token == prompt || token == resume || token == len - 1) {
+            // Keep the boundary cancellations, then alternate cancellation
+            // and a last-layer exception inside the final page.
+            {
                 const float old = scores[token];
-                if (split.append(split_key, token, 1, token + 1,
-                                 [&](size_t layer, size_t pos, kestrel::Placement p) {
-                                     scores.at(pos) = 100.f;
-                                     if (layer == 6) stage(pos, p, len);
-                                     return layer != 6;
-                                 }))
-                    fail("cancelled decode committed");
+                const bool throws = token > resume && token != len - 1 && (token - resume) % 2;
+                struct DecodeFailure {};
+                try {
+                    const bool committed = split.append(split_key, token, 1, token + 1,
+                        [&](size_t layer, size_t pos, kestrel::Placement p) {
+                            scores.at(pos) = 100.f;
+                            if (layer == 6) stage(pos, p, len);
+                            if (throws && layer == kestrel::kLayers - 1) throw DecodeFailure{};
+                            return throws || layer != 6;
+                        });
+                    if (committed || throws) fail("failed decode returned the wrong status");
+                } catch (const DecodeFailure&) {
+                    if (!throws) fail("unexpected decode exception");
+                }
                 auto pending = split.read(split_key);
                 if (pending.size() != token || pending.delta() != token ||
                     pending.table().size() != kestrel::pageCount(token) ||
