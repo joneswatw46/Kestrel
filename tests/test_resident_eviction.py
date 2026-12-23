@@ -407,6 +407,12 @@ class Eviction(unittest.TestCase):
             result = audit(0, 0, 0)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'PASS retrieval slot=0 variant=0 first=6309', result.stdout)
+            for slot, variant in (('0_0', 0), (0, '0_0')):
+                with self.subTest(slot=slot, variant=variant):
+                    bad = audit(0, slot, variant)
+                    self.assertEqual(bad.returncode, 2)
+                    self.assertEqual(bad.stdout, b'')
+                    self.assertIn(b'0_0', bad.stderr)
 
     def test_cli_does_not_replace_failed_evidence(self):
         with tempfile.TemporaryDirectory() as folder:

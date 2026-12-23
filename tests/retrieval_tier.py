@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from resident_eviction import (STDOUT_LIMIT, check_capture_readers, check_prompt,
-                               check_run, check_step_readers, parse_exit)
+                               check_run, check_step_readers, parse_decimal)
 from retrieval_fixture import retrieval_manifest
 
 
@@ -91,7 +91,7 @@ def check_tier(count, captures, *, reset=None, step=None, step_first=False, mini
 
 def _cli_int(value, *, exit_code=False):
     try:
-        return parse_exit(value) if exit_code else int(value)
+        return parse_decimal(value)
     except ValueError:
         # Leave rejection to check_tier and check_run in capture order.
         # The record tuple already quotes invalid coordinates, unlike EXIT.
