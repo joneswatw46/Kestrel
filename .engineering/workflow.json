@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T02:51:45+00:00",
-    "checked_revision": 3046,
+    "checked_at": "2026-12-23T02:56:21+00:00",
+    "checked_revision": 3051,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5270,6 +5270,16 @@
       "summary": "T47-1040-c-wa9g5vv_、T47-1040-dmbinz9i。保留 invalid write progress 與排空狀態；未確認的槽不可重用。原 #3864 短例沿 #3883 等同版真生成、工具結果回填及斷線重置。",
       "title": "自訂寫入端回報無效長度及取消未確認",
       "updated_revision": 3044
+    },
+    {
+      "artifact": "T48-3828I-evidence/run.json (report_sha256 32df6165cdc7d70982587b80304fcaffa4677c98a23744e326d73aab11a34513)",
+      "created_revision": 3047,
+      "id": "EVD-442",
+      "method": "b422c14d1e377c829174fb803f11258622debd6a，Nano 8b1fcd46，RTX5000 #3879、#3889。I 批 basalt-hm4ysij0，09:11:38–10:54:58，退出 0/0。與 EVD-430 同版合驗首答 6309、18677、16080、6309、18677、16080，次答均 1046。0-0 取消重播 1753 秒，6309/cancelled/6309/1046/done，八層各 16381 列、131048 calls、536739848 scores。",
+      "status": "unknown",
+      "summary": "8K 六題及取消重置階段通過。保留 EVD-425 首敗，未把同版收據轉用至 7323346。J 批 32K 六題已接，待實測及後續級別、記憶體與回收驗收，AC-035 尚未完整。",
+      "title": "T48-3828H/I 同版 8K 六題取回及取消後重播",
+      "updated_revision": 3050
     }
   ],
   "findings": [],
@@ -35643,6 +35653,56 @@
       "operation": "activity.update",
       "revision": 3046,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T02:56:10+00:00",
+      "changed_ids": [
+        "EVD-442"
+      ],
+      "operation": "evidence.add",
+      "revision": 3047,
+      "summary": "新增 EVD-442 T48-3828H/I 同版 8K 六題取回及取消後重播"
+    },
+    {
+      "at": "2026-12-23T02:56:11+00:00",
+      "changed_ids": [
+        "EVD-442",
+        "LINK-1155",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3048,
+      "summary": "新增 produced_by：TASK-027 → EVD-442"
+    },
+    {
+      "at": "2026-12-23T02:56:12+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-442",
+        "LINK-1156"
+      ],
+      "operation": "link.add",
+      "revision": 3049,
+      "summary": "新增 validates：AC-035 → EVD-442"
+    },
+    {
+      "at": "2026-12-23T02:56:14+00:00",
+      "changed_ids": [
+        "EVD-442"
+      ],
+      "operation": "evidence.status",
+      "revision": 3050,
+      "summary": "EVD-442：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T02:56:20+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3051,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -46031,6 +46091,24 @@
       "to": "EVD-441",
       "type": "validates",
       "updated_revision": 3043
+    },
+    {
+      "created_revision": 3048,
+      "from": "TASK-027",
+      "id": "LINK-1155",
+      "label": "",
+      "to": "EVD-442",
+      "type": "produced_by",
+      "updated_revision": 3048
+    },
+    {
+      "created_revision": 3049,
+      "from": "AC-035",
+      "id": "LINK-1156",
+      "label": "",
+      "to": "EVD-442",
+      "type": "validates",
+      "updated_revision": 3049
     }
   ],
   "phase": "implementation_validation",
@@ -46402,7 +46480,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3046,
+  "revision": 3051,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -46426,9 +46504,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "7323346 雙排名首差主機驗過，待 #3883 同版建置與分級實測。b422c14 的 8K 六題與取消重播分開核收。",
-        "updated_at": "2026-12-23T02:51:43+00:00",
-        "updated_revision": 3045
+        "summary": "b422c14 的 8K 六題與重播通過，10:55:05 T48-3828J 取得四鎖開始同版 32K 建置，#3883 新版排後。",
+        "updated_at": "2026-12-23T02:56:20+00:00",
+        "updated_revision": 3051
       },
       {
         "actor": "T-47",
@@ -47197,6 +47275,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T02:51:44+00:00",
+  "updated_at": "2026-12-23T02:56:20+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
