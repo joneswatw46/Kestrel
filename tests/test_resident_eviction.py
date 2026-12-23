@@ -250,6 +250,28 @@ class Eviction(unittest.TestCase):
         for raw in (b'2', b'2\n', b'02 1\n', b'262144 1\n', b' 1\n'):
             self.assertRaises(ValueError, check_capture, 8191, 0, raw, log, verify_first=self.fail)
 
+    def test_step_first_prediction_precedes_stderr(self):
+        ids = (6309, 1046)
+        for mode in ("done", "cancel"):
+            remainder = b"1046\ndone\n" if mode == "done" else b"cancelled\n"
+            with self.assertRaisesRegex(
+                ValueError,
+                rf"(?s)(?=.*{mode})(?=.* output line=1 expected=)(?=.*6309)(?=.*18677)",
+            ):
+                check_step_readers(
+                    8191, 0,
+                    lambda: b"18677\n" + remainder,
+                    lambda: self.fail("stderr reader must not be called"),
+                    ids, mode,
+                )
+            with self.assertRaisesRegex(ValueError, r"resident exit 7"):
+                check_step_readers(
+                    8191, 7,
+                    lambda: self.fail("stdout reader called before status check"),
+                    lambda: self.fail("stderr reader called before status check"),
+                    ids, mode,
+                )
+
     def test_reset_reader_order(self):
         from resident_eviction import check_reset_readers
 
