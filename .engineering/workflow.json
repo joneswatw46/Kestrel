@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T06:19:20+00:00",
-    "checked_revision": 3225,
+    "checked_at": "2026-12-23T06:37:59+00:00",
+    "checked_revision": 3241,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5620,6 +5620,36 @@
       "summary": "T47-231410-6iy7kyul。獨立 B 300/486 至 486/486，兩流最多讀 61 與 65537 B，冷暖計時合成 180/180，F 修後 profile 17/17。T15 第628輪核 J-cont 原版 1-0 已退出 0，16080/1046。尾段、重播和新版原生效能未驗。",
       "title": "限制讀取量並在過長輸出中保留較早錯誤",
       "updated_revision": 3224
+    },
+    {
+      "artifact": "bench/dsa_select.cuh",
+      "created_revision": 3228,
+      "id": "EVD-477",
+      "method": "9f8899a、7e2fbe6、de29ad6。主機哨兵、八執行緒、單項末塊同步和負溢位故障注入。",
+      "status": "unknown",
+      "summary": "T47-231430-d-qd7w2vd_ 與 T47-231430-y2edbex3。27/27 並行對照、2/2 變體攔截，B 獨立序列 460/460。已還原後續測資。每個落選塊免搬舊榜 24 KiB，CUDA 正確性與效能尚待 T-48。",
+      "title": "FP64 全落選分塊略過舊榜暫存",
+      "updated_revision": 3231
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 3232,
+      "id": "EVD-478",
+      "method": "85ae8f7。固定詞表模擬斷線前後同時混入相同文字或角色。",
+      "status": "unknown",
+      "summary": "T47-231430-c-rdnxpf55 與 T47-231430-y2edbex3。宣告及參數共 26 個污染反例從 0/26 到 26/26 攔截，Release 詞表重播通過。仍待同版原生 HTTP 生成。",
+      "title": "工具串流重試拒絕中間段舊文字及重複角色",
+      "updated_revision": 3235
+    },
+    {
+      "artifact": "tests/dsa_run.py",
+      "created_revision": 3237,
+      "id": "EVD-479",
+      "method": "e9389d5、c7c1213、5d53cfe。選題和啟動前分開核對長度、槽位、變體與答案，模擬拒絕和正常啟動。",
+      "status": "unknown",
+      "summary": "T47-231430-y2edbex3。B 正常 36/36，固定漂移與僅二次漂移各 216/216 攔截，計畫欄位 180/180，DAG 120/120，F 回歸 10/10。未作實機驗收。",
+      "title": "擷取前以固定提示和答案查核產生器",
+      "updated_revision": 3240
     }
   ],
   "findings": [],
@@ -37783,6 +37813,166 @@
       "operation": "activity.update",
       "revision": 3225,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T06:33:16+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3226,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T06:33:44+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3227,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T06:37:15+00:00",
+      "changed_ids": [
+        "EVD-477"
+      ],
+      "operation": "evidence.add",
+      "revision": 3228,
+      "summary": "新增 EVD-477 FP64 全落選分塊略過舊榜暫存"
+    },
+    {
+      "at": "2026-12-23T06:37:47+00:00",
+      "changed_ids": [
+        "EVD-477",
+        "LINK-1225",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3229,
+      "summary": "新增 produced_by：TASK-027 → EVD-477"
+    },
+    {
+      "at": "2026-12-23T06:37:48+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-477",
+        "LINK-1226"
+      ],
+      "operation": "link.add",
+      "revision": 3230,
+      "summary": "新增 validates：AC-035 → EVD-477"
+    },
+    {
+      "at": "2026-12-23T06:37:48+00:00",
+      "changed_ids": [
+        "EVD-477"
+      ],
+      "operation": "evidence.status",
+      "revision": 3231,
+      "summary": "EVD-477：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T06:37:49+00:00",
+      "changed_ids": [
+        "EVD-478"
+      ],
+      "operation": "evidence.add",
+      "revision": 3232,
+      "summary": "新增 EVD-478 工具串流重試拒絕中間段舊文字及重複角色"
+    },
+    {
+      "at": "2026-12-23T06:37:50+00:00",
+      "changed_ids": [
+        "EVD-478",
+        "LINK-1227",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3233,
+      "summary": "新增 produced_by：TASK-028 → EVD-478"
+    },
+    {
+      "at": "2026-12-23T06:37:51+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-478",
+        "LINK-1228"
+      ],
+      "operation": "link.add",
+      "revision": 3234,
+      "summary": "新增 validates：AC-036 → EVD-478"
+    },
+    {
+      "at": "2026-12-23T06:37:52+00:00",
+      "changed_ids": [
+        "EVD-478"
+      ],
+      "operation": "evidence.status",
+      "revision": 3235,
+      "summary": "EVD-478：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T06:37:53+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3236,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T06:37:54+00:00",
+      "changed_ids": [
+        "EVD-479"
+      ],
+      "operation": "evidence.add",
+      "revision": 3237,
+      "summary": "新增 EVD-479 擷取前以固定提示和答案查核產生器"
+    },
+    {
+      "at": "2026-12-23T06:37:55+00:00",
+      "changed_ids": [
+        "EVD-479",
+        "LINK-1229",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3238,
+      "summary": "新增 produced_by：TASK-027 → EVD-479"
+    },
+    {
+      "at": "2026-12-23T06:37:56+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-479",
+        "LINK-1230"
+      ],
+      "operation": "link.add",
+      "revision": 3239,
+      "summary": "新增 validates：AC-035 → EVD-479"
+    },
+    {
+      "at": "2026-12-23T06:37:57+00:00",
+      "changed_ids": [
+        "EVD-479"
+      ],
+      "operation": "evidence.status",
+      "revision": 3240,
+      "summary": "EVD-479：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T06:37:58+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3241,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -48801,6 +48991,60 @@
       "to": "EVD-476",
       "type": "validates",
       "updated_revision": 3223
+    },
+    {
+      "created_revision": 3229,
+      "from": "TASK-027",
+      "id": "LINK-1225",
+      "label": "",
+      "to": "EVD-477",
+      "type": "produced_by",
+      "updated_revision": 3229
+    },
+    {
+      "created_revision": 3230,
+      "from": "AC-035",
+      "id": "LINK-1226",
+      "label": "",
+      "to": "EVD-477",
+      "type": "validates",
+      "updated_revision": 3230
+    },
+    {
+      "created_revision": 3233,
+      "from": "TASK-028",
+      "id": "LINK-1227",
+      "label": "",
+      "to": "EVD-478",
+      "type": "produced_by",
+      "updated_revision": 3233
+    },
+    {
+      "created_revision": 3234,
+      "from": "AC-036",
+      "id": "LINK-1228",
+      "label": "",
+      "to": "EVD-478",
+      "type": "validates",
+      "updated_revision": 3234
+    },
+    {
+      "created_revision": 3238,
+      "from": "TASK-027",
+      "id": "LINK-1229",
+      "label": "",
+      "to": "EVD-479",
+      "type": "produced_by",
+      "updated_revision": 3238
+    },
+    {
+      "created_revision": 3239,
+      "from": "AC-035",
+      "id": "LINK-1230",
+      "label": "",
+      "to": "EVD-479",
+      "type": "validates",
+      "updated_revision": 3239
     }
   ],
   "phase": "implementation_validation",
@@ -49172,7 +49416,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3225,
+  "revision": 3241,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -49196,9 +49440,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "離線核對 FP64 無入選分塊與雙流首差。原 J-cont 2-0 及重播待核，再接同版 8K、32K 必要 quick/native 配對。",
-        "updated_at": "2026-12-23T06:19:19+00:00",
-        "updated_revision": 3225
+        "summary": "固定選題和舊榜延後暫存已離線核對。原 J-cont 尾段與取消重播在前，待同版 CUDA 與原生取樣。",
+        "updated_at": "2026-12-23T06:37:58+00:00",
+        "updated_revision": 3241
       },
       {
         "actor": "T-47",
@@ -49208,9 +49452,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "同端點重試生成上限和確認行已離線核對。原生 207/208、JSON/SSE 與追問仍待實測。",
-        "updated_at": "2026-12-23T06:17:48+00:00",
-        "updated_revision": 3220
+        "summary": "固定工具重播已攔舊文字與重複角色，待同版原生斷線、重試及追問。",
+        "updated_at": "2026-12-23T06:37:53+00:00",
+        "updated_revision": 3236
       },
       {
         "actor": "T-47",
@@ -49967,6 +50211,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T06:19:19+00:00",
+  "updated_at": "2026-12-23T06:37:58+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
