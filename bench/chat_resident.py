@@ -89,6 +89,22 @@ def submit_payload(destination, replies, payload, mode):
         pending = pending[sent:]
 
 
+def relay_token(api, worker):
+    token = worker.stdout.readline(len(b'262143\n'))
+    if not token.endswith(b'\n') or not nano_id(token[:-1]):
+        raise ValueError('missing resident token')
+    api.stdin.write(token)
+    api.stdin.flush()
+
+
+def send_action(worker, action):
+    replies = select.poll()
+    replies.register(worker.stdout, select.POLLIN)
+    if replies.poll(0):
+        raise ValueError('premature resident step reply')
+    worker.stdin.write(action)
+
+
 def relay_worker(api, args, count, payload, mode, transport):
     # Read the worker directly during a large upload. A codec waiting
     # for a one-step reset will never send next/cancel for an early ID.
@@ -97,24 +113,16 @@ def relay_worker(api, args, count, payload, mode, transport):
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as worker:
         if payload:
             submit_payload(worker.stdin, worker.stdout, payload, mode)
-        replies = select.poll()
-        replies.register(worker.stdout, select.POLLIN)
         ack = b'done\n'
         for step in range(int(count)):
-            token = worker.stdout.readline(len(b'262143\n'))
-            if not token.endswith(b'\n') or not nano_id(token[:-1]):
-                raise ValueError('missing resident token')
-            api.stdin.write(token)
-            api.stdin.flush()
+            relay_token(api, worker)
             if step + 1 == int(count):
                 break
             # Reject an unterminated command at the longest legal line.
             action = api.stdout.readline(len(b'cancel\n'))
             if action not in (b'next\n', b'cancel\n'):
                 raise ValueError(f'incomplete resident {transport} exchange')
-            if replies.poll(0):
-                raise ValueError('premature resident step reply')
-            worker.stdin.write(action)
+            send_action(worker, action)
             if action == b'cancel\n':
                 ack = b'cancelled\n'
                 break
@@ -517,25 +525,42 @@ def generate(codec, prefix, checkpoint, body, *, selected=False):
             if api.stdout.readline(len(marker)) != marker:
                 raise ValueError('incomplete resident exchange')
         else:
-            # Short prompts travel in argv. Keep the direct token pipe,
-            # dropping the duplicate write end so a failed model produces EOF.
-            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
-                api.stdin.close()
+            # Only a single-step reply can go straight to the codec. With
+            # more steps, its buffered ID reader could hide an early reply.
+            remaining = int(count) - 1
+            output = subprocess.PIPE if remaining else api.stdin
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=output, bufsize=0) as worker:
+                if not remaining:
+                    api.stdin.close()
                 # The first ID needs no action. Each next consumes one more
                 # step, and cancel ends the exchange before the last step.
-                remaining = int(count) - 1
                 while remaining:
+                    relay_token(api, worker)
                     action = api.stdout.readline(len(marker))
                     if action == marker:
                         break
                     if action not in (b'next\n', b'cancel\n'):
                         raise ValueError('incomplete resident exchange')
-                    worker.stdin.write(action)
-                    worker.stdin.flush()
+                    send_action(worker, action)
                     remaining = 0 if action == b'cancel\n' else remaining - 1
                 # No further commands are legal. A worker may wait for EOF
                 # before its reset, and the codec waits for that reset.
                 worker.stdin.close()
+                if worker.stdout is not None:
+                    # Preserve native CLI diagnostics for a wrong reset.
+                    # A matching prefix cannot justify pumping arbitrary
+                    # trailing bytes into a codec that may no longer read.
+                    if not remaining:
+                        limit = len(b'262143\ndone\n')
+                        while chunk := worker.stdout.read(limit + 1):
+                            limit -= len(chunk)
+                            if limit < 0:
+                                raise ValueError('incomplete resident exchange')
+                            api.stdin.write(chunk)
+                    else:
+                        # Early response marker: no worker action follows.
+                        worker.stdout.close()
+                    api.stdin.close()
                 if not remaining and api.stdout.readline(len(marker)) != marker:
                     raise ValueError('incomplete resident exchange')
                 if worker.wait():

@@ -254,14 +254,14 @@ def worker():
             return
         if sys.stdin.buffer.readline() != os.environ['PROMPT'].partition(' ')[2].encode():
             raise ValueError('wrong stdin prompt')
-        if os.environ['TOKEN'] == 'premature-step':
-            # One atomic write: the reply to next/cancel already exists
-            # before the codec can see the first ID and request that action.
-            os.write(1, b'42\n2\ndone\n' if fields[0] == '2' else b'42\ncancelled\n')
-            print('worker received', repr(sys.stdin.buffer.read()), file=sys.stderr)
-            return
     elif sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
+    if os.environ['TOKEN'] == 'premature-step':
+        # One atomic write: the reply to next/cancel already exists
+        # before the codec can see the first ID and request that action.
+        os.write(1, b'42\n2\ndone\n' if fields[0] == '2' else b'42\ncancelled\n')
+        print('worker received', repr(sys.stdin.buffer.read()), file=sys.stderr)
+        return
     token = token_case()
     if token == 'eof-reset':
         # A worker may verify the command pipe before confirming reset.
@@ -633,6 +633,20 @@ def replay():
         for count in (1, 2, 3):
             check_prompt(http, f'{count} 0\n', True, 'eof-reset')
     print('PASS CLI/HTTP close action pipe before reset on lone ID, final next or cancel (6)')
+    for http in (False, True):
+        for prompt in ('2 0\n', '3 0\n'):
+            result, data = launch(http, prompt, 'premature-step')
+            if (result.returncode != 1 or data or result.stdout or b"worker received b''" not in result.stderr
+                    or b'premature resident step reply' not in result.stderr):
+                raise AssertionError((http, prompt, result, data))
+            check_prompt(http, prompt, True, 'eof-reset')
+    print('PASS short CLI/HTTP premature ID and cancellation withheld, clean retries (4)')
+    for count in (2, 3):
+        result, data = launch(False, f'{count} 0\n', 'ack-overlong:eof-reset')
+        if (result.returncode != 1 or result.stdout or data or
+                not result.stderr.rstrip().endswith(b'ValueError: incomplete resident exchange')):
+            raise AssertionError((count, result, data))
+    print('PASS short CLI overlong worker tail after final next or cancel rejected (2)')
     for count in (1, 2, 3):
         result, data = launch(True, f'{count} 0\n', 'ack-tail-exit:eof-reset')
         if (result.returncode != 1 or result.stdout or data or
