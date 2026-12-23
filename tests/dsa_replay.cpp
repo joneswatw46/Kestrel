@@ -59,6 +59,38 @@ void replay_precision_pair(unsigned count, unsigned rank) {
         throw std::runtime_error("incomplete dual rank replay");
 }
 
+// A sorted, duplicate-free prefix can still omit a better winner. All
+// scores tie here, so the omitted position beats the last one only by ID.
+void replay_missing_rank() {
+    constexpr unsigned count = 32768;
+    bench::IndexReadback audit;
+    bench::IndexQuery query{};
+    bench::IndexHeads heads{};
+    for (unsigned i = 0; i < count; ++i)
+        audit.append(0, i, std::array<float, 128>{});
+    std::vector<float> scores(count);
+    std::vector<std::uint32_t> order(kestrel::kDsaTopK);
+    std::iota(order.begin(), order.end(), 0u);
+    for (auto rank : {0u, 1023u, 2047u}) {
+        auto bad = order;
+        bad.erase(bad.begin() + rank);
+        bad.push_back(count - 1);
+        for (bool exact : {false, true}) {
+            try {
+                audit.check_rank(0, query, scores, exact ? order : bad, &heads, bad);
+                throw std::runtime_error("accepted missing tied winner");
+            } catch (const std::runtime_error& e) {
+                const auto expected = std::string("resident index mismatch slot=0 query=32767") +
+                                      (exact ? " fp64_rank=" : " rank=") + std::to_string(rank);
+                if (expected != e.what() || audit.verified_scores) throw;
+            }
+        }
+    }
+    audit.check_rank(0, query, scores, order, &heads, order);
+    if (audit.verified_scores != count)
+        throw std::runtime_error("missing rank retry failed");
+}
+
 kestrel::KvRow marker(std::size_t token) {
     kestrel::KvRow row;
     const float peak = 448.f * float(token + 1);
@@ -1369,6 +1401,7 @@ int main() {
     replay_precision_pair(45, 25);
     replay_precision_pair(1025, 1023);
     replay_precision_pair(3073, 2047);
+    replay_missing_rank();
     replay_wide_positions();
     for (size_t retained : {0u, 1u, 7u, 14u}) {
         replay_relocated_retry(retained);
