@@ -78,7 +78,7 @@ T-48 在全載實例排空後獨立執行 `kestrel-vision-test CHECKPOINT`。用
 
 主機串流測試另在第一個工具 ID 後斷線並以新連線重播兩個呼叫。最後一個 token 寫入失敗時只准回覆 `done`。工具解碼或寫入失敗若遇排空異常，須保留原始錯誤。啟動器讀完回覆後分列 `ack_match` 與 `worker_exit`。模擬程序以錯誤回覆及退出碼 7 驗證兩個診斷都能保留，禁止送出完成事件。
 
-`chat_http` 與 `chat_delivery` 分別用已斷線的 socket 和自訂寫入回呼交叉檢查 JSON、SSE。寫入拋出 `std::system_error` 時，若取消已確認，原例外直接傳回。若排空也失敗，須保留錯誤碼與原訊息，附上一次 `cancellation unconfirmed`，並可由巢狀例外取得原始型別。只取消一次，未確認排空的槽不得重用。
+`chat_http` 與 `chat_delivery` 分別用已斷線的 socket 和自訂寫入回呼交叉檢查 JSON、SSE。寫入拋出 `std::system_error` 時，若取消已確認，原例外直接傳回。若排空也失敗，須保留錯誤碼與原訊息，附上一次 `cancellation unconfirmed`，並可由巢狀例外取得原始型別。每次失敗只排空一次。還有後續步數才送一次 `cancel`，末步只等 `done`。未確認排空的槽不得重用。
 
 用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行 Nano 請求，明送 `max_tokens`。預設提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，不得當作可見答案。
 
