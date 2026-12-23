@@ -96,8 +96,13 @@ def _cli_record(fields):
 
 class _StepGroup(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
+        # Preserve the prefix before the first duplicate. An earlier failed
+        # capture must be diagnosed before a repeated reset or step group.
+        if namespace.duplicate_group:
+            return
         if getattr(namespace, self.dest) is not None:
-            parser.error(f'supply --{self.dest} once with --capture only')
+            namespace.duplicate_group = self.dest
+            return
         if self.dest == 'step':
             namespace.step_first = namespace.reset is None
         setattr(namespace, self.dest, values)
@@ -110,7 +115,7 @@ if __name__ == '__main__':
     mode.add_argument('--manifest', action='store_true', help='print expected inputs only')
     fields = ('SLOT', 'VARIANT', 'EXIT', 'PROMPT', 'STDOUT', 'STDERR')
     mode.add_argument('--capture', action='append', nargs=6, metavar=fields)
-    parser.set_defaults(step_first=False)
+    parser.set_defaults(step_first=False, duplicate_group=None)
     parser.add_argument('--reset', action=_StepGroup, nargs=6, metavar=fields,
                         help='audit one --stdin-replay cancel and retry after all six captures')
     step_fields = fields[:2] + tuple(f'{run}_{field}' for run in ('DONE', 'CANCEL') for field in fields[2:])
@@ -131,6 +136,8 @@ if __name__ == '__main__':
                 step = (slot, variant, _cli_run(args.step[2:6]), _cli_run(args.step[6:]))
             check_tier(args.count, map(_cli_record, args.capture), reset=reset,
                        step=step, step_first=args.step_first)
+            if args.duplicate_group:
+                parser.error(f'supply --{args.duplicate_group} once with --capture only')
         except ValueError as exc:
             parser.error(str(exc))
         print(f'PASS retrieval inputs and answers count={args.count} cases=6')

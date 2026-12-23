@@ -236,6 +236,9 @@ class TestRetrievalTier(unittest.TestCase):
             wrong_pair = ['--step', '1', '1', '0', rotated, done, done_log, 'bad', rotated, cancel, cancel_log]
             for args, reason in (
                     (cli + step * 2, b'supply --step once'),
+                    (cli + step * 2 + reset, b'supply --step once'),
+                    (cli + reset + step * 2, b'reset record (0, 0): resident exit 137'),
+                    (cli + wrong_pair + reset * 2, b"done output line=2 expected=b'1047'"),
                     (cli[:4] + ['--manifest'] + step, b'supply --step once'),
                     (cli + step[:6] + [link] + step[7:], b'capture file reused'),
                     (cli + step[:8] + [rotated] + step[9:], b'cancel record (0, 0): prompt digest mismatch'),
@@ -251,6 +254,12 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, b'PASS retrieval inputs and answers count=8190 cases=6\n'
                                             b'PASS retrieval step slot=0 variant=0\n')
+
+            cases[0][4].write_bytes(b'18677 1046\n')
+            result = subprocess.run(cli + reset * 2, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b'')
+            self.assertIn(b'record (0, 0): expected=6309 got=18677', result.stderr)
 
     def test_cli_bad_exit_keeps_first_difference(self):
         import subprocess
