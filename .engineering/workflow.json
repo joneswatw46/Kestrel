@@ -521,6 +521,60 @@
       "status": "passed",
       "title": "三指標配對實測與數值對照",
       "updated_revision": 3606
+    },
+    {
+      "created_revision": 3611,
+      "id": "AC-059",
+      "oracle": "多列 GEMM 及單列投影 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "required": true,
+      "status": "passed",
+      "title": "多列 GEMM 及單列投影",
+      "updated_revision": 3675
+    },
+    {
+      "created_revision": 3617,
+      "id": "AC-060",
+      "oracle": "MoE 分組與權重重用 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "required": true,
+      "status": "ready",
+      "title": "MoE 分組與權重重用",
+      "updated_revision": 3619
+    },
+    {
+      "created_revision": 3623,
+      "id": "AC-061",
+      "oracle": "GPU 常駐 Attention 與完整歷史選列 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "required": true,
+      "status": "ready",
+      "title": "GPU 常駐 Attention 與完整歷史選列",
+      "updated_revision": 3625
+    },
+    {
+      "created_revision": 3629,
+      "id": "AC-062",
+      "oracle": "DeltaProduct 因果分塊 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "required": true,
+      "status": "ready",
+      "title": "DeltaProduct 因果分塊",
+      "updated_revision": 3631
+    },
+    {
+      "created_revision": 3635,
+      "id": "AC-063",
+      "oracle": "GPU 執行與同步 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "required": true,
+      "status": "ready",
+      "title": "GPU 執行與同步",
+      "updated_revision": 3637
+    },
+    {
+      "created_revision": 3641,
+      "id": "AC-064",
+      "oracle": "有模型支援的 MTP、回滾與七點驗收 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "required": true,
+      "status": "ready",
+      "title": "有模型支援的 MTP、回滾與七點驗收",
+      "updated_revision": 3643
     }
   ],
   "completion": {
@@ -613,6 +667,31 @@
       {
         "code": "task",
         "id": "TASK-041",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-048",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-049",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-050",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-051",
+        "message": "Task 尚未 verified"
+      },
+      {
+        "code": "task",
+        "id": "TASK-052",
         "message": "Task 尚未 verified"
       },
       {
@@ -724,10 +803,35 @@
         "code": "acceptance",
         "id": "AC-053",
         "message": "最新 Evidence 為 unknown"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-060",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-061",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-062",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-063",
+        "message": "最新 Evidence 為 not_run"
+      },
+      {
+        "code": "acceptance",
+        "id": "AC-064",
+        "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T14:40:03+00:00",
-    "checked_revision": 3607,
+    "checked_at": "2026-12-23T15:12:18+00:00",
+    "checked_revision": 3676,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -1004,6 +1108,19 @@
       "tradeoffs": "優先減少注意力逐位置同步，測短與較長上下文的固定成本，不以單一吞吐判定",
       "updated_revision": 3586,
       "verification": "8入64出及固定文本代表長度實測並核對完整輸出，首答、預填、解碼、波動與回讀同報，退步隔離追因及重驗"
+    },
+    {
+      "created_revision": 3651,
+      "id": "DES-022",
+      "impact": "獨立選配，不改既有預設或七點記錄",
+      "reuse": "沿用 Native GDP WARP QK、原模型精度、既有實機配對、真實前綴及 Reference",
+      "risks": "尾塊、資源壓力、重排、長文排名、EOS、狀態回滾與 MTP 可用性，退步留原路",
+      "solution": "多列分塊投影分離滿列與單列，保持 FP64 順序。再按序重用專家、裝置上精確選列、遞推分塊、縮減提交與模型原生 MTP。各層前重新核對邊界。",
+      "status": "converged",
+      "title": "每層獨立選項與同版實測",
+      "tradeoffs": "SM120 低精度 MMA 不能保證原 FP64 歸約，採用適用的資料布局與多列重用，不改精度",
+      "updated_revision": 3663,
+      "verification": "每層獨立 T48 單變因配對，先數值後三指標及原始收據，報告後再繼續"
     }
   ],
   "evidence": [
@@ -6022,6 +6139,16 @@
       "summary": "1536 個 ID 一致，KV 邊界及破損、17 列殘差、狀態、8 列路由及 DSA 通過。常駐 8 入 TTFT -0.152%、Prefill +0.149%、Decode +1.003%，512 入 -8.408%、+9.183%、+12.623%。每請求 512 B 顯式回讀。載入另列。僅此兩組，保留預設。",
       "title": "SM120 QK 核對與同版三指標",
       "updated_revision": 3604
+    },
+    {
+      "artifact": "7e866a913f28b1fc4a719234912d683c51757726 T48-4312-evidence/samples.csv 73480ed61e4ee788899a9c0aea57c982a36082c0e16e260449587f08d8dfda20，report 66220f7b7890fd6f8a980248f56ecdf33161f9850dc471b1436b41e131d8c27d",
+      "created_revision": 3670,
+      "id": "EVD-498",
+      "method": "RTX PRO 5000 同版單層 8/512 入 64 出，首次與重置，交替 4/2 對，核實分派和獨立 Reference",
+      "status": "passed",
+      "summary": "64 張量無損、滿列命中 372/23808，24 筆 1536 ID 一致，8 入常駐三項 -0.803/+0.827/+1.527%，512 入 -0.856/+0.864/+1.781%。顯存成本 1920 MiB，每請求顯式回讀 512 B。",
+      "title": "L1 矩陣同版對照",
+      "updated_revision": 3673
     }
   ],
   "findings": [],
@@ -41933,6 +42060,691 @@
       "operation": "task.status",
       "revision": 3607,
       "summary": "TASK-046：implemented → verified"
+    },
+    {
+      "at": "2026-12-23T14:58:47+00:00",
+      "changed_ids": [
+        "SPEC-020"
+      ],
+      "operation": "spec.add",
+      "revision": 3608,
+      "summary": "新增 SPEC-020 SM120 TP1 逐層調校"
+    },
+    {
+      "at": "2026-12-23T14:58:52+00:00",
+      "changed_ids": [
+        "REQ-029"
+      ],
+      "operation": "requirement.add",
+      "revision": 3609,
+      "summary": "新增 REQ-029 單變因串行驗收"
+    },
+    {
+      "at": "2026-12-23T14:58:57+00:00",
+      "changed_ids": [
+        "LINK-1352",
+        "REQ-029",
+        "SPEC-020"
+      ],
+      "operation": "link.add",
+      "revision": 3610,
+      "summary": "新增 contains：SPEC-020 → REQ-029"
+    },
+    {
+      "at": "2026-12-23T14:59:02+00:00",
+      "changed_ids": [
+        "AC-059"
+      ],
+      "operation": "acceptance.add",
+      "revision": 3611,
+      "summary": "新增 AC-059 多列 GEMM 及單列投影"
+    },
+    {
+      "at": "2026-12-23T14:59:07+00:00",
+      "changed_ids": [
+        "AC-059",
+        "LINK-1353",
+        "REQ-029"
+      ],
+      "operation": "link.add",
+      "revision": 3612,
+      "summary": "新增 contains：REQ-029 → AC-059"
+    },
+    {
+      "at": "2026-12-23T14:59:12+00:00",
+      "changed_ids": [
+        "AC-059"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3613,
+      "summary": "AC-059：draft → ready"
+    },
+    {
+      "at": "2026-12-23T14:59:17+00:00",
+      "changed_ids": [
+        "TASK-047"
+      ],
+      "operation": "task.add",
+      "revision": 3614,
+      "summary": "新增 TASK-047 L1 多列 GEMM 及單列投影"
+    },
+    {
+      "at": "2026-12-23T14:59:22+00:00",
+      "changed_ids": [
+        "AC-059",
+        "LINK-1354",
+        "TASK-047"
+      ],
+      "operation": "link.add",
+      "revision": 3615,
+      "summary": "新增 implements：AC-059 → TASK-047"
+    },
+    {
+      "at": "2026-12-23T14:59:27+00:00",
+      "changed_ids": [
+        "LINK-1355",
+        "TASK-046",
+        "TASK-047"
+      ],
+      "operation": "link.add",
+      "revision": 3616,
+      "summary": "新增 depends_on：TASK-046 → TASK-047"
+    },
+    {
+      "at": "2026-12-23T14:59:32+00:00",
+      "changed_ids": [
+        "AC-060"
+      ],
+      "operation": "acceptance.add",
+      "revision": 3617,
+      "summary": "新增 AC-060 MoE 分組與權重重用"
+    },
+    {
+      "at": "2026-12-23T14:59:37+00:00",
+      "changed_ids": [
+        "AC-060",
+        "LINK-1356",
+        "REQ-029"
+      ],
+      "operation": "link.add",
+      "revision": 3618,
+      "summary": "新增 contains：REQ-029 → AC-060"
+    },
+    {
+      "at": "2026-12-23T14:59:42+00:00",
+      "changed_ids": [
+        "AC-060"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3619,
+      "summary": "AC-060：draft → ready"
+    },
+    {
+      "at": "2026-12-23T14:59:47+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.add",
+      "revision": 3620,
+      "summary": "新增 TASK-048 L2 MoE 分組與權重重用"
+    },
+    {
+      "at": "2026-12-23T14:59:52+00:00",
+      "changed_ids": [
+        "AC-060",
+        "LINK-1357",
+        "TASK-048"
+      ],
+      "operation": "link.add",
+      "revision": 3621,
+      "summary": "新增 implements：AC-060 → TASK-048"
+    },
+    {
+      "at": "2026-12-23T14:59:57+00:00",
+      "changed_ids": [
+        "LINK-1358",
+        "TASK-047",
+        "TASK-048"
+      ],
+      "operation": "link.add",
+      "revision": 3622,
+      "summary": "新增 depends_on：TASK-047 → TASK-048"
+    },
+    {
+      "at": "2026-12-23T15:00:02+00:00",
+      "changed_ids": [
+        "AC-061"
+      ],
+      "operation": "acceptance.add",
+      "revision": 3623,
+      "summary": "新增 AC-061 GPU 常駐 Attention 與完整歷史選列"
+    },
+    {
+      "at": "2026-12-23T15:00:07+00:00",
+      "changed_ids": [
+        "AC-061",
+        "LINK-1359",
+        "REQ-029"
+      ],
+      "operation": "link.add",
+      "revision": 3624,
+      "summary": "新增 contains：REQ-029 → AC-061"
+    },
+    {
+      "at": "2026-12-23T15:00:12+00:00",
+      "changed_ids": [
+        "AC-061"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3625,
+      "summary": "AC-061：draft → ready"
+    },
+    {
+      "at": "2026-12-23T15:00:17+00:00",
+      "changed_ids": [
+        "TASK-049"
+      ],
+      "operation": "task.add",
+      "revision": 3626,
+      "summary": "新增 TASK-049 L3 GPU 常駐 Attention 與完整歷史選列"
+    },
+    {
+      "at": "2026-12-23T15:00:22+00:00",
+      "changed_ids": [
+        "AC-061",
+        "LINK-1360",
+        "TASK-049"
+      ],
+      "operation": "link.add",
+      "revision": 3627,
+      "summary": "新增 implements：AC-061 → TASK-049"
+    },
+    {
+      "at": "2026-12-23T15:00:28+00:00",
+      "changed_ids": [
+        "LINK-1361",
+        "TASK-048",
+        "TASK-049"
+      ],
+      "operation": "link.add",
+      "revision": 3628,
+      "summary": "新增 depends_on：TASK-048 → TASK-049"
+    },
+    {
+      "at": "2026-12-23T15:00:33+00:00",
+      "changed_ids": [
+        "AC-062"
+      ],
+      "operation": "acceptance.add",
+      "revision": 3629,
+      "summary": "新增 AC-062 DeltaProduct 因果分塊"
+    },
+    {
+      "at": "2026-12-23T15:00:38+00:00",
+      "changed_ids": [
+        "AC-062",
+        "LINK-1362",
+        "REQ-029"
+      ],
+      "operation": "link.add",
+      "revision": 3630,
+      "summary": "新增 contains：REQ-029 → AC-062"
+    },
+    {
+      "at": "2026-12-23T15:00:43+00:00",
+      "changed_ids": [
+        "AC-062"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3631,
+      "summary": "AC-062：draft → ready"
+    },
+    {
+      "at": "2026-12-23T15:00:48+00:00",
+      "changed_ids": [
+        "TASK-050"
+      ],
+      "operation": "task.add",
+      "revision": 3632,
+      "summary": "新增 TASK-050 L4 DeltaProduct 因果分塊"
+    },
+    {
+      "at": "2026-12-23T15:00:53+00:00",
+      "changed_ids": [
+        "AC-062",
+        "LINK-1363",
+        "TASK-050"
+      ],
+      "operation": "link.add",
+      "revision": 3633,
+      "summary": "新增 implements：AC-062 → TASK-050"
+    },
+    {
+      "at": "2026-12-23T15:00:59+00:00",
+      "changed_ids": [
+        "LINK-1364",
+        "TASK-049",
+        "TASK-050"
+      ],
+      "operation": "link.add",
+      "revision": 3634,
+      "summary": "新增 depends_on：TASK-049 → TASK-050"
+    },
+    {
+      "at": "2026-12-23T15:01:04+00:00",
+      "changed_ids": [
+        "AC-063"
+      ],
+      "operation": "acceptance.add",
+      "revision": 3635,
+      "summary": "新增 AC-063 GPU 執行與同步"
+    },
+    {
+      "at": "2026-12-23T15:01:09+00:00",
+      "changed_ids": [
+        "AC-063",
+        "LINK-1365",
+        "REQ-029"
+      ],
+      "operation": "link.add",
+      "revision": 3636,
+      "summary": "新增 contains：REQ-029 → AC-063"
+    },
+    {
+      "at": "2026-12-23T15:01:14+00:00",
+      "changed_ids": [
+        "AC-063"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3637,
+      "summary": "AC-063：draft → ready"
+    },
+    {
+      "at": "2026-12-23T15:01:19+00:00",
+      "changed_ids": [
+        "TASK-051"
+      ],
+      "operation": "task.add",
+      "revision": 3638,
+      "summary": "新增 TASK-051 L5 GPU 執行與同步"
+    },
+    {
+      "at": "2026-12-23T15:01:25+00:00",
+      "changed_ids": [
+        "AC-063",
+        "LINK-1366",
+        "TASK-051"
+      ],
+      "operation": "link.add",
+      "revision": 3639,
+      "summary": "新增 implements：AC-063 → TASK-051"
+    },
+    {
+      "at": "2026-12-23T15:01:30+00:00",
+      "changed_ids": [
+        "LINK-1367",
+        "TASK-050",
+        "TASK-051"
+      ],
+      "operation": "link.add",
+      "revision": 3640,
+      "summary": "新增 depends_on：TASK-050 → TASK-051"
+    },
+    {
+      "at": "2026-12-23T15:01:35+00:00",
+      "changed_ids": [
+        "AC-064"
+      ],
+      "operation": "acceptance.add",
+      "revision": 3641,
+      "summary": "新增 AC-064 有模型支援的 MTP、回滾與七點驗收"
+    },
+    {
+      "at": "2026-12-23T15:01:40+00:00",
+      "changed_ids": [
+        "AC-064",
+        "LINK-1368",
+        "REQ-029"
+      ],
+      "operation": "link.add",
+      "revision": 3642,
+      "summary": "新增 contains：REQ-029 → AC-064"
+    },
+    {
+      "at": "2026-12-23T15:01:45+00:00",
+      "changed_ids": [
+        "AC-064"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3643,
+      "summary": "AC-064：draft → ready"
+    },
+    {
+      "at": "2026-12-23T15:01:51+00:00",
+      "changed_ids": [
+        "TASK-052"
+      ],
+      "operation": "task.add",
+      "revision": 3644,
+      "summary": "新增 TASK-052 L6 有模型支援的 MTP、回滾與七點驗收"
+    },
+    {
+      "at": "2026-12-23T15:01:56+00:00",
+      "changed_ids": [
+        "AC-064",
+        "LINK-1369",
+        "TASK-052"
+      ],
+      "operation": "link.add",
+      "revision": 3645,
+      "summary": "新增 implements：AC-064 → TASK-052"
+    },
+    {
+      "at": "2026-12-23T15:02:01+00:00",
+      "changed_ids": [
+        "LINK-1370",
+        "TASK-051",
+        "TASK-052"
+      ],
+      "operation": "link.add",
+      "revision": 3646,
+      "summary": "新增 depends_on：TASK-051 → TASK-052"
+    },
+    {
+      "at": "2026-12-23T15:02:06+00:00",
+      "changed_ids": [
+        "LINK-1371",
+        "TASK-022",
+        "TASK-052"
+      ],
+      "operation": "link.add",
+      "revision": 3647,
+      "summary": "新增 depends_on：TASK-052 → TASK-022"
+    },
+    {
+      "at": "2026-12-23T15:02:11+00:00",
+      "changed_ids": [
+        "REQ-029"
+      ],
+      "operation": "requirement.status",
+      "revision": 3648,
+      "summary": "REQ-029：draft → converged"
+    },
+    {
+      "at": "2026-12-23T15:02:17+00:00",
+      "changed_ids": [
+        "SPEC-020"
+      ],
+      "operation": "spec.status",
+      "revision": 3649,
+      "summary": "SPEC-020：draft → in_review"
+    },
+    {
+      "at": "2026-12-23T15:02:22+00:00",
+      "changed_ids": [
+        "SPEC-020"
+      ],
+      "operation": "spec.status",
+      "revision": 3650,
+      "summary": "SPEC-020：in_review → converged"
+    },
+    {
+      "at": "2026-12-23T15:02:27+00:00",
+      "changed_ids": [
+        "DES-022"
+      ],
+      "operation": "design.add",
+      "revision": 3651,
+      "summary": "新增 DES-022 每層獨立選項與同版實測"
+    },
+    {
+      "at": "2026-12-23T15:02:32+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1372",
+        "SPEC-020"
+      ],
+      "operation": "link.add",
+      "revision": 3652,
+      "summary": "新增 designed_by：SPEC-020 → DES-022"
+    },
+    {
+      "at": "2026-12-23T15:02:37+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1373",
+        "TASK-047"
+      ],
+      "operation": "link.add",
+      "revision": 3653,
+      "summary": "新增 implements：DES-022 → TASK-047"
+    },
+    {
+      "at": "2026-12-23T15:02:43+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1374",
+        "TASK-048"
+      ],
+      "operation": "link.add",
+      "revision": 3654,
+      "summary": "新增 implements：DES-022 → TASK-048"
+    },
+    {
+      "at": "2026-12-23T15:02:48+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1375",
+        "TASK-049"
+      ],
+      "operation": "link.add",
+      "revision": 3655,
+      "summary": "新增 implements：DES-022 → TASK-049"
+    },
+    {
+      "at": "2026-12-23T15:02:53+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1376",
+        "TASK-050"
+      ],
+      "operation": "link.add",
+      "revision": 3656,
+      "summary": "新增 implements：DES-022 → TASK-050"
+    },
+    {
+      "at": "2026-12-23T15:02:58+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1377",
+        "TASK-051"
+      ],
+      "operation": "link.add",
+      "revision": 3657,
+      "summary": "新增 implements：DES-022 → TASK-051"
+    },
+    {
+      "at": "2026-12-23T15:03:03+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1378",
+        "TASK-052"
+      ],
+      "operation": "link.add",
+      "revision": 3658,
+      "summary": "新增 implements：DES-022 → TASK-052"
+    },
+    {
+      "at": "2026-12-23T15:03:09+00:00",
+      "changed_ids": [
+        "DES-022"
+      ],
+      "operation": "design.status",
+      "revision": 3659,
+      "summary": "DES-022：draft → in_review"
+    },
+    {
+      "at": "2026-12-23T15:03:14+00:00",
+      "changed_ids": [
+        "REV-022"
+      ],
+      "operation": "review.add",
+      "revision": 3660,
+      "summary": "新增 REV-022 逐層邊界與對照審查"
+    },
+    {
+      "at": "2026-12-23T15:03:19+00:00",
+      "changed_ids": [
+        "DES-022",
+        "LINK-1379",
+        "REV-022"
+      ],
+      "operation": "link.add",
+      "revision": 3661,
+      "summary": "新增 reviews：DES-022 → REV-022"
+    },
+    {
+      "at": "2026-12-23T15:03:24+00:00",
+      "changed_ids": [
+        "REV-022"
+      ],
+      "operation": "review.status",
+      "revision": 3662,
+      "summary": "REV-022：changes_required → converged"
+    },
+    {
+      "at": "2026-12-23T15:03:29+00:00",
+      "changed_ids": [
+        "DES-022"
+      ],
+      "operation": "design.status",
+      "revision": 3663,
+      "summary": "DES-022：in_review → converged"
+    },
+    {
+      "at": "2026-12-23T15:03:35+00:00",
+      "changed_ids": [
+        "TASK-047"
+      ],
+      "operation": "task.status",
+      "revision": 3664,
+      "summary": "TASK-047：planned → ready"
+    },
+    {
+      "at": "2026-12-23T15:03:41+00:00",
+      "changed_ids": [
+        "TASK-047"
+      ],
+      "operation": "task.status",
+      "revision": 3665,
+      "summary": "TASK-047：ready → in_progress"
+    },
+    {
+      "at": "2026-12-23T15:03:46+00:00",
+      "changed_ids": [
+        "ACT-048",
+        "TASK-047"
+      ],
+      "operation": "activity.start",
+      "revision": 3666,
+      "summary": "啟動 ACT-048：TASK-047 implementation"
+    },
+    {
+      "at": "2026-12-23T15:04:48+00:00",
+      "changed_ids": [
+        "ACT-048",
+        "TASK-047"
+      ],
+      "operation": "activity.stop",
+      "revision": 3667,
+      "summary": "停止 ACT-048（completed）：7e866a91 L1 矩陣預處理與滿列 GEMM"
+    },
+    {
+      "at": "2026-12-23T15:04:54+00:00",
+      "changed_ids": [
+        "TASK-047"
+      ],
+      "operation": "task.status",
+      "revision": 3668,
+      "summary": "TASK-047：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-23T15:04:59+00:00",
+      "changed_ids": [
+        "ACT-049",
+        "TASK-047"
+      ],
+      "operation": "activity.start",
+      "revision": 3669,
+      "summary": "啟動 ACT-049：TASK-047 validation"
+    },
+    {
+      "at": "2026-12-23T15:11:41+00:00",
+      "changed_ids": [
+        "EVD-498"
+      ],
+      "operation": "evidence.add",
+      "revision": 3670,
+      "summary": "新增 EVD-498 L1 矩陣同版對照"
+    },
+    {
+      "at": "2026-12-23T15:11:46+00:00",
+      "changed_ids": [
+        "EVD-498",
+        "LINK-1380",
+        "TASK-047"
+      ],
+      "operation": "link.add",
+      "revision": 3671,
+      "summary": "新增 produced_by：TASK-047 → EVD-498"
+    },
+    {
+      "at": "2026-12-23T15:11:51+00:00",
+      "changed_ids": [
+        "AC-059",
+        "EVD-498",
+        "LINK-1381"
+      ],
+      "operation": "link.add",
+      "revision": 3672,
+      "summary": "新增 validates：AC-059 → EVD-498"
+    },
+    {
+      "at": "2026-12-23T15:11:56+00:00",
+      "changed_ids": [
+        "EVD-498"
+      ],
+      "operation": "evidence.status",
+      "revision": 3673,
+      "summary": "EVD-498：not_run → passed"
+    },
+    {
+      "at": "2026-12-23T15:12:01+00:00",
+      "changed_ids": [
+        "ACT-049",
+        "TASK-047"
+      ],
+      "operation": "activity.stop",
+      "revision": 3674,
+      "summary": "停止 ACT-049（completed）：L1 矩陣同版對照 逐筆核收"
+    },
+    {
+      "at": "2026-12-23T15:12:07+00:00",
+      "changed_ids": [
+        "AC-059"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3675,
+      "summary": "AC-059：ready → passed"
+    },
+    {
+      "at": "2026-12-23T15:12:12+00:00",
+      "changed_ids": [
+        "TASK-047"
+      ],
+      "operation": "task.status",
+      "revision": 3676,
+      "summary": "TASK-047：implemented → verified"
     }
   ],
   "links": [
@@ -54094,6 +54906,276 @@
       "to": "EVD-497",
       "type": "validates",
       "updated_revision": 3603
+    },
+    {
+      "created_revision": 3610,
+      "from": "SPEC-020",
+      "id": "LINK-1352",
+      "label": "",
+      "to": "REQ-029",
+      "type": "contains",
+      "updated_revision": 3610
+    },
+    {
+      "created_revision": 3612,
+      "from": "REQ-029",
+      "id": "LINK-1353",
+      "label": "",
+      "to": "AC-059",
+      "type": "contains",
+      "updated_revision": 3612
+    },
+    {
+      "created_revision": 3615,
+      "from": "AC-059",
+      "id": "LINK-1354",
+      "label": "",
+      "to": "TASK-047",
+      "type": "implements",
+      "updated_revision": 3615
+    },
+    {
+      "created_revision": 3616,
+      "from": "TASK-046",
+      "id": "LINK-1355",
+      "label": "",
+      "to": "TASK-047",
+      "type": "depends_on",
+      "updated_revision": 3616
+    },
+    {
+      "created_revision": 3618,
+      "from": "REQ-029",
+      "id": "LINK-1356",
+      "label": "",
+      "to": "AC-060",
+      "type": "contains",
+      "updated_revision": 3618
+    },
+    {
+      "created_revision": 3621,
+      "from": "AC-060",
+      "id": "LINK-1357",
+      "label": "",
+      "to": "TASK-048",
+      "type": "implements",
+      "updated_revision": 3621
+    },
+    {
+      "created_revision": 3622,
+      "from": "TASK-047",
+      "id": "LINK-1358",
+      "label": "",
+      "to": "TASK-048",
+      "type": "depends_on",
+      "updated_revision": 3622
+    },
+    {
+      "created_revision": 3624,
+      "from": "REQ-029",
+      "id": "LINK-1359",
+      "label": "",
+      "to": "AC-061",
+      "type": "contains",
+      "updated_revision": 3624
+    },
+    {
+      "created_revision": 3627,
+      "from": "AC-061",
+      "id": "LINK-1360",
+      "label": "",
+      "to": "TASK-049",
+      "type": "implements",
+      "updated_revision": 3627
+    },
+    {
+      "created_revision": 3628,
+      "from": "TASK-048",
+      "id": "LINK-1361",
+      "label": "",
+      "to": "TASK-049",
+      "type": "depends_on",
+      "updated_revision": 3628
+    },
+    {
+      "created_revision": 3630,
+      "from": "REQ-029",
+      "id": "LINK-1362",
+      "label": "",
+      "to": "AC-062",
+      "type": "contains",
+      "updated_revision": 3630
+    },
+    {
+      "created_revision": 3633,
+      "from": "AC-062",
+      "id": "LINK-1363",
+      "label": "",
+      "to": "TASK-050",
+      "type": "implements",
+      "updated_revision": 3633
+    },
+    {
+      "created_revision": 3634,
+      "from": "TASK-049",
+      "id": "LINK-1364",
+      "label": "",
+      "to": "TASK-050",
+      "type": "depends_on",
+      "updated_revision": 3634
+    },
+    {
+      "created_revision": 3636,
+      "from": "REQ-029",
+      "id": "LINK-1365",
+      "label": "",
+      "to": "AC-063",
+      "type": "contains",
+      "updated_revision": 3636
+    },
+    {
+      "created_revision": 3639,
+      "from": "AC-063",
+      "id": "LINK-1366",
+      "label": "",
+      "to": "TASK-051",
+      "type": "implements",
+      "updated_revision": 3639
+    },
+    {
+      "created_revision": 3640,
+      "from": "TASK-050",
+      "id": "LINK-1367",
+      "label": "",
+      "to": "TASK-051",
+      "type": "depends_on",
+      "updated_revision": 3640
+    },
+    {
+      "created_revision": 3642,
+      "from": "REQ-029",
+      "id": "LINK-1368",
+      "label": "",
+      "to": "AC-064",
+      "type": "contains",
+      "updated_revision": 3642
+    },
+    {
+      "created_revision": 3645,
+      "from": "AC-064",
+      "id": "LINK-1369",
+      "label": "",
+      "to": "TASK-052",
+      "type": "implements",
+      "updated_revision": 3645
+    },
+    {
+      "created_revision": 3646,
+      "from": "TASK-051",
+      "id": "LINK-1370",
+      "label": "",
+      "to": "TASK-052",
+      "type": "depends_on",
+      "updated_revision": 3646
+    },
+    {
+      "created_revision": 3647,
+      "from": "TASK-052",
+      "id": "LINK-1371",
+      "label": "",
+      "to": "TASK-022",
+      "type": "depends_on",
+      "updated_revision": 3647
+    },
+    {
+      "created_revision": 3652,
+      "from": "SPEC-020",
+      "id": "LINK-1372",
+      "label": "",
+      "to": "DES-022",
+      "type": "designed_by",
+      "updated_revision": 3652
+    },
+    {
+      "created_revision": 3653,
+      "from": "DES-022",
+      "id": "LINK-1373",
+      "label": "",
+      "to": "TASK-047",
+      "type": "implements",
+      "updated_revision": 3653
+    },
+    {
+      "created_revision": 3654,
+      "from": "DES-022",
+      "id": "LINK-1374",
+      "label": "",
+      "to": "TASK-048",
+      "type": "implements",
+      "updated_revision": 3654
+    },
+    {
+      "created_revision": 3655,
+      "from": "DES-022",
+      "id": "LINK-1375",
+      "label": "",
+      "to": "TASK-049",
+      "type": "implements",
+      "updated_revision": 3655
+    },
+    {
+      "created_revision": 3656,
+      "from": "DES-022",
+      "id": "LINK-1376",
+      "label": "",
+      "to": "TASK-050",
+      "type": "implements",
+      "updated_revision": 3656
+    },
+    {
+      "created_revision": 3657,
+      "from": "DES-022",
+      "id": "LINK-1377",
+      "label": "",
+      "to": "TASK-051",
+      "type": "implements",
+      "updated_revision": 3657
+    },
+    {
+      "created_revision": 3658,
+      "from": "DES-022",
+      "id": "LINK-1378",
+      "label": "",
+      "to": "TASK-052",
+      "type": "implements",
+      "updated_revision": 3658
+    },
+    {
+      "created_revision": 3661,
+      "from": "DES-022",
+      "id": "LINK-1379",
+      "label": "",
+      "to": "REV-022",
+      "type": "reviews",
+      "updated_revision": 3661
+    },
+    {
+      "created_revision": 3671,
+      "from": "TASK-047",
+      "id": "LINK-1380",
+      "label": "",
+      "to": "EVD-498",
+      "type": "produced_by",
+      "updated_revision": 3671
+    },
+    {
+      "created_revision": 3672,
+      "from": "AC-059",
+      "id": "LINK-1381",
+      "label": "",
+      "to": "EVD-498",
+      "type": "validates",
+      "updated_revision": 3672
     }
   ],
   "phase": "implementation_validation",
@@ -54346,6 +55428,15 @@
       "summary": "同版交替配對，分列首答、預填與首詞後 63 間隔，輸出、退步與取捨逐項判定",
       "title": "每輪用同條件實測三指標",
       "updated_revision": 3576
+    },
+    {
+      "created_revision": 3609,
+      "id": "REQ-029",
+      "required": true,
+      "status": "converged",
+      "summary": "以2098be1 QK 開始，每次以前一通過版為控制，T48 同條件 AB BA，8/512 入64出，逐筆比對和報告；長文與最後七點須多輸出",
+      "title": "單變因串行驗收",
+      "updated_revision": 3648
     }
   ],
   "reviews": [
@@ -54558,9 +55649,19 @@
       "summary": "版本先後隔離。僅查核各點前綴與時序，不用單輸出算解碼；需跨實際長度檢查退步，保留回退。",
       "title": "三指標決策與數值邊界",
       "updated_revision": 3585
+    },
+    {
+      "basis_revision": 3659,
+      "created_revision": 3660,
+      "id": "REV-022",
+      "reviewer": "T47 技術自審",
+      "status": "converged",
+      "summary": "確認只啟動 L1，固定縮窄位置與歸約樹，無法同精度的 Basalt MMA 不搬用。其餘層以已驗版本作前置，未驗不跨層。",
+      "title": "逐層邊界與對照審查",
+      "updated_revision": 3662
     }
   ],
-  "revision": 3607,
+  "revision": 3676,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -54932,6 +56033,23 @@
       "status": "converged",
       "title": "單卡三指標共同調校",
       "updated_revision": 3578
+    },
+    {
+      "created_revision": 3608,
+      "goal": "依 #4308 完成一層、實測一層，三指標與數值核收後才進下一層",
+      "id": "SPEC-020",
+      "out_of_scope": [
+        "其他設備、正式服務、排程及部署"
+      ],
+      "preserved_behaviors": [
+        "Reference、精度、模型條件分派、四鎖、T48 唯一入口"
+      ],
+      "scope": [
+        "矩陣、專家、長文、GDP、GPU 執行、可用 MTP，最後七點三指標"
+      ],
+      "status": "converged",
+      "title": "SM120 TP1 逐層調校",
+      "updated_revision": 3650
     }
   ],
   "tasks": [
@@ -55608,8 +56726,92 @@
       "validation_intent": [
         "8入64出及固定文本代表長度實測並核對完整輸出，首答、預填、解碼、波動與回讀同報，退步隔離追因及重驗"
       ]
+    },
+    {
+      "created_revision": 3614,
+      "expected_outcome": "多列 GEMM 及單列投影 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "id": "TASK-047",
+      "impact": [
+        "多列 GEMM 及單列投影"
+      ],
+      "status": "verified",
+      "title": "L1 多列 GEMM 及單列投影",
+      "updated_revision": 3676,
+      "validation_intent": [
+        "多列 GEMM 及單列投影 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行"
+      ]
+    },
+    {
+      "created_revision": 3620,
+      "expected_outcome": "MoE 分組與權重重用 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "id": "TASK-048",
+      "impact": [
+        "MoE 分組與權重重用"
+      ],
+      "status": "planned",
+      "title": "L2 MoE 分組與權重重用",
+      "updated_revision": 3620,
+      "validation_intent": [
+        "MoE 分組與權重重用 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行"
+      ]
+    },
+    {
+      "created_revision": 3626,
+      "expected_outcome": "GPU 常駐 Attention 與完整歷史選列 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "id": "TASK-049",
+      "impact": [
+        "GPU 常駐 Attention 與完整歷史選列"
+      ],
+      "status": "planned",
+      "title": "L3 GPU 常駐 Attention 與完整歷史選列",
+      "updated_revision": 3626,
+      "validation_intent": [
+        "GPU 常駐 Attention 與完整歷史選列 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行"
+      ]
+    },
+    {
+      "created_revision": 3632,
+      "expected_outcome": "DeltaProduct 因果分塊 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "id": "TASK-050",
+      "impact": [
+        "DeltaProduct 因果分塊"
+      ],
+      "status": "planned",
+      "title": "L4 DeltaProduct 因果分塊",
+      "updated_revision": 3632,
+      "validation_intent": [
+        "DeltaProduct 因果分塊 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行"
+      ]
+    },
+    {
+      "created_revision": 3638,
+      "expected_outcome": "GPU 執行與同步 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "id": "TASK-051",
+      "impact": [
+        "GPU 執行與同步"
+      ],
+      "status": "planned",
+      "title": "L5 GPU 執行與同步",
+      "updated_revision": 3638,
+      "validation_intent": [
+        "GPU 執行與同步 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行"
+      ]
+    },
+    {
+      "created_revision": 3644,
+      "expected_outcome": "有模型支援的 MTP、回滾與七點驗收 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行",
+      "id": "TASK-052",
+      "impact": [
+        "有模型支援的 MTP、回滾與七點驗收"
+      ],
+      "status": "planned",
+      "title": "L6 有模型支援的 MTP、回滾與七點驗收",
+      "updated_revision": 3644,
+      "validation_intent": [
+        "有模型支援的 MTP、回滾與七點驗收 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行"
+      ]
     }
   ],
-  "updated_at": "2026-12-23T14:39:58+00:00",
+  "updated_at": "2026-12-23T15:12:12+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
