@@ -9,7 +9,7 @@ import argparse
 import os
 from pathlib import Path
 
-from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt, check_step_readers
+from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt, check_run, check_step_readers
 from retrieval_fixture import retrieval_manifest
 
 
@@ -60,6 +60,10 @@ def check_tier(count, captures, *, reset=None, step=None, step_first=False):
         # verified above, even if another case predicted the same color.
         digest, ids = verified[case]
         try:
+            # A failed standalone step may leave no prompt capture. Keep
+            # the original input-first order for greedy and --reset.
+            if mode in ('done', 'cancel'):
+                check_run(count + 1, status)
             check_prompt(count + 1, prompt, digest)
             check_step_readers(count + 1, status, lambda: read_capture(case, output, STDOUT_LIMIT),
                                lambda: read_capture(case, log), ids, mode)
