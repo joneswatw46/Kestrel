@@ -14,6 +14,10 @@ from resident_eviction import (STDOUT_LIMIT, check_capture_readers, check_prompt
 from retrieval_fixture import retrieval_manifest
 
 
+# Match the DSA profile reader. The fixed resident records fit in 1 KiB.
+STDERR_LIMIT = 65536
+
+
 def tier_manifest(count, minimal):
     # Only an explicit opt-in may omit the rotated versions. Never infer
     # the scope from which captures happen to be available.
@@ -27,18 +31,26 @@ def check_tier(count, captures, *, reset=None, step=None, step_first=False, mini
                  for s, v, digest, answer in tier_manifest(count, minimal)}
     verified = {}
     sources = {}
+    oversized_log = False
 
     # Rotations share correct answers. Equal bytes are legitimate,
     # but the same physical capture cannot prove two executions.
     # Check the same open files we consume, even if a path rotates.
-    def read_capture(case, path, limit=-1):
+    def read_capture(case, path, limit=STDERR_LIMIT + 1):
+        nonlocal oversized_log
         with path.open('rb') as stream:
             stat = os.fstat(stream.fileno())
             source = stat.st_dev, stat.st_ino
             if source in sources:
                 raise ValueError(f'capture file reused from {sources[source]}')
             sources[source] = case
-            return stream.read(limit)
+            data = stream.read(limit)
+            # Parse the bounded prefix first so a large diagnostic tail
+            # cannot hide an earlier bad ID, header or counter. Never pass
+            # a truncated log even if that prefix ends on a valid record.
+            if len(data) > STDERR_LIMIT:
+                oversized_log = True
+            return data
 
     for slot, variant, status, prompt, output, log in captures:
         case = (slot, variant)
@@ -55,6 +67,8 @@ def check_tier(count, captures, *, reset=None, step=None, step_first=False, mini
 
             ids = check_capture_readers(count + 1, status, lambda: read_capture(case, output, STDOUT_LIMIT),
                                         lambda: read_capture(case, log), verify_first=verify_first)
+            if oversized_log:
+                raise ValueError('oversized resident log')
             verified[case] = digest, ids
         except (ValueError, OSError) as exc:
             raise ValueError(f'record {case}: {exc or "invalid capture"}') from exc
@@ -76,6 +90,8 @@ def check_tier(count, captures, *, reset=None, step=None, step_first=False, mini
             check_prompt(count + 1, prompt, digest)
             check_step_readers(count + 1, status, lambda: read_capture(case, output, STDOUT_LIMIT),
                                lambda: read_capture(case, log), ids, mode)
+            if oversized_log:
+                raise ValueError('oversized resident log')
         except (ValueError, OSError) as exc:
             raise ValueError(f'{mode} record {case}: {exc}') from exc
 
