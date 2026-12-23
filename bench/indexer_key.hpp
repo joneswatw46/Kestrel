@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 namespace bench {
 using IndexHeads = std::array<double, 4>;
@@ -65,7 +66,8 @@ public:
     // host-encoded projection, not the same bytes the device just read.
     void check_rank(std::size_t layer, const IndexQuery& query,
                     std::span<const float> scores, std::span<const std::uint32_t> ids,
-                    const IndexHeads* heads = nullptr) {
+                    const IndexHeads* heads = nullptr,
+                    std::span<const std::uint32_t> exact_ids = {}) {
         const auto& rows = layers.at(layer);
         // Beyond the cutoff, even evicted rows need a score check.
         if (rows.empty())
@@ -109,14 +111,29 @@ public:
             }
             return sum / std::sqrt(512.);
         };
+        // Keep the unrounded host score for every candidate, including
+        // rows outside the device's FP32 top-k. Ordering (-score, position)
+        // gives earlier absolute positions precedence on an exact tie.
+        std::vector<std::pair<double, std::uint32_t>> exact;
+        if (!exact_ids.empty()) {
+            if (!heads) throw std::runtime_error("missing FP64 resident index heads");
+            exact.reserve(rows.size());
+        }
         for (std::size_t t = 0; t < rows.size(); ++t) {
-            if (!std::isfinite(scores[t]) || scores[t] != float(score(t)))
+            const auto reference = score(t);
+            if (!std::isfinite(scores[t]) || scores[t] != float(reference))
                 fail(" position=", t);
+            if (!exact_ids.empty()) exact.emplace_back(-reference, std::uint32_t(t));
         }
         const auto order = kestrel::select_dsa_positions(scores, scores.size() - 1);
         const auto mismatch = std::mismatch(order.begin(), order.end(), ids.begin());
         if (mismatch.first != order.end()) fail(" rank=", mismatch.first - order.begin());
-        if (heads) {
+        if (!exact_ids.empty()) {
+            std::partial_sort(exact.begin(), exact.begin() + ids.size(), exact.end());
+            for (std::size_t r = 0; r < std::min(ids.size(), exact_ids.size()); ++r)
+                if (exact[r].second != exact_ids[r]) fail(" fp64_rank=", r);
+            require_size(" fp64_rank=", exact_ids.size(), ids.size());
+        } else if (heads) {
             // Rounding is monotone. Only FP32 ties can hide an FP64
             // inversion. Stable ordering puts every omitted cutoff tie
             // after the last retained position. Walk tied runs backwards
