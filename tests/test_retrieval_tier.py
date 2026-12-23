@@ -142,25 +142,31 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(retry.stderr, b"")
             self.assertEqual(retry.stdout, b"PASS retrieval inputs and answers count=8190 cases=6\n")
 
+    @staticmethod
+    def _tier_8k(root):
+        import sys
+
+        cli = [sys.executable, '-B', Path(__file__).with_name('retrieval_tier.py'), '8190']
+        greedy = fixtures.Eviction.capture(8191, 512, 42731520, 112486564, 268402688)
+        cases = []
+        for slot in range(3):
+            for variant in range(2):
+                raw, answer = retrieval_prompt(8190, slot, variant)
+                stem = root / f'{slot}-{variant}'
+                prompt, out, log = (stem.with_suffix(ext) for ext in ('.prompt', '.out', '.err'))
+                prompt.write_bytes(raw)
+                out.write_bytes(f'{answer} {1046 + slot}\n'.encode())
+                log.write_bytes(greedy.replace(b'token=0 ', f'token={answer} '.encode()))
+                cases.append((slot, variant, 0, prompt, out, log))
+                cli.extend(['--capture', str(slot), str(variant), '0', prompt, out, log])
+        return cli, cases
+
     def test_tier_reset_uses_exact_greedy_pair(self):
         import subprocess
-        import sys
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cli = [sys.executable, '-B', Path(__file__).with_name('retrieval_tier.py'), '8190']
-            greedy = fixtures.Eviction.capture(8191, 512, 42731520, 112486564, 268402688)
-            cases = []
-            for slot in range(3):
-                for variant in range(2):
-                    raw, answer = retrieval_prompt(8190, slot, variant)
-                    stem = root / f'{slot}-{variant}'
-                    prompt, out, log = (stem.with_suffix(ext) for ext in ('.prompt', '.out', '.err'))
-                    prompt.write_bytes(raw)
-                    out.write_bytes(f'{answer} {1046 + slot}\n'.encode())
-                    log.write_bytes(greedy.replace(b'token=0 ', f'token={answer} '.encode()))
-                    cases.append((slot, variant, 0, prompt, out, log))
-                    cli.extend(['--capture', str(slot), str(variant), '0', prompt, out, log])
+            cli, cases = self._tier_8k(root)
 
             step, log = root / 'reset.out', root / 'reset.err'
             step.write_bytes(b'6309\ncancelled\n6309\n1046\ndone\n')
@@ -205,6 +211,46 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(retry.returncode, 0, retry.stderr)
             self.assertEqual(retry.stdout, b'PASS retrieval inputs and answers count=8190 cases=6\n'
                                            b'PASS retrieval reset slot=0 variant=0\n')
+
+    def test_tier_step_uses_independent_captures_and_first_failure(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli, cases = self._tier_8k(root)
+            prompt, _, greedy_log = cases[0][3:]
+            done, done_log = root / 'done.out', root / 'done.err'
+            cancel, cancel_log = root / 'cancel.out', root / 'cancel.err'
+            done.write_bytes(b'6309\n1046\ndone\n')
+            done_log.write_bytes(greedy_log.read_bytes())
+            cancel.write_bytes(b'6309\ncancelled\n')
+            cancel_log.write_bytes(fixtures.Eviction.capture(
+                8190, 512, 42731520, 112486564, 268337160, capacity=8191
+            ).replace(b'token=0 ', b'token=6309 '))
+            link = root / 'alias'
+            link.symlink_to(greedy_log)
+            step = ['--step', '0', '0', '0', prompt, done, done_log, '0', prompt, cancel, cancel_log]
+            reset = ['--reset', '0', '0', '137', prompt, root / 'missing', root / 'missing']
+            # Same first answer at (1, 1), but neither the prompt nor second ID matches.
+            rotated = cases[3][3]
+            wrong_pair = ['--step', '1', '1', '0', rotated, done, done_log, 'bad', rotated, cancel, cancel_log]
+            for args, reason in (
+                    (cli + step * 2, b'supply --step once'),
+                    (cli[:4] + ['--manifest'] + step, b'supply --step once'),
+                    (cli + step[:6] + [link] + step[7:], b'capture file reused'),
+                    (cli + step[:8] + [rotated] + step[9:], b'cancel record (0, 0): prompt digest mismatch'),
+                    (cli + step[:-1] + [done_log], b'capture file reused'),
+                    (cli + wrong_pair + reset, b"done output line=2 expected=b'1047'"),
+                    (cli + reset + wrong_pair, b'reset record (0, 0): resident exit 137')):
+                with self.subTest(reason=reason):
+                    result = subprocess.run(args, capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b'')
+                    self.assertIn(reason, result.stderr)
+            result = subprocess.run(cli + step, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b'PASS retrieval inputs and answers count=8190 cases=6\n'
+                                            b'PASS retrieval step slot=0 variant=0\n')
 
     def test_cli_bad_exit_keeps_first_difference(self):
         import subprocess

@@ -2,17 +2,18 @@
 
 Keep build, checkpoint and environment provenance with the original captures.
 Only the raw inputs, answers and per-run resource counters are checked here.
-Optionally audit one cancel and retry against its original greedy pair.
+Optionally audit a cancel and retry, or separate completion and cancellation
+captures, against their original greedy pairs. Supply groups in capture order.
 """
 import argparse
 import os
 from pathlib import Path
 
-from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt, check_reset_readers
+from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt, check_step_readers
 from retrieval_fixture import retrieval_manifest
 
 
-def check_tier(count, captures, *, reset=None):
+def check_tier(count, captures, *, reset=None, step=None, step_first=False):
     remaining = {(s, v): (digest, answer)
                  for s, v, digest, answer in retrieval_manifest(count)}
     verified = {}
@@ -50,20 +51,29 @@ def check_tier(count, captures, *, reset=None):
             raise ValueError(f'record {case}: {exc or "invalid capture"}') from exc
     if remaining:
         raise ValueError(f'missing records {sorted(remaining)}')
-    if reset is not None:
-        slot, variant, status, prompt, output, log = reset
+
+    def check_step(mode, slot, variant, status, prompt, output, log):
         case = (slot, variant)
         if type(slot) is not int or type(variant) is not int or case not in verified:
-            raise ValueError(f'unexpected reset record {case}')
+            raise ValueError(f'unexpected {mode} record {case}')
         # Do not reopen greedy outputs. Bind both IDs to the exact prompt
         # verified above, even if another case predicted the same color.
         digest, ids = verified[case]
         try:
             check_prompt(count + 1, prompt, digest)
-            check_reset_readers(count + 1, status, lambda: read_capture(case, output, STDOUT_LIMIT),
-                                lambda: read_capture(case, log), ids)
+            check_step_readers(count + 1, status, lambda: read_capture(case, output, STDOUT_LIMIT),
+                               lambda: read_capture(case, log), ids, mode)
         except (ValueError, OSError) as exc:
-            raise ValueError(f'reset record {case}: {exc}') from exc
+            raise ValueError(f'{mode} record {case}: {exc}') from exc
+
+    if reset is not None and not step_first:
+        check_step('reset', *reset)
+    if step is not None:
+        slot, variant, done, cancel = step
+        check_step('done', slot, variant, *done)
+        check_step('cancel', slot, variant, *cancel)
+    if reset is not None and step_first:
+        check_step('reset', *reset)
 
 
 def _cli_int(value, *, quote=False):
@@ -75,9 +85,22 @@ def _cli_int(value, *, quote=False):
         return repr(value[:24]) if quote else value[:24]
 
 
+def _cli_run(fields):
+    code, prompt, out, err = fields
+    return (_cli_int(code, quote=True), Path(prompt), Path(out), Path(err))
+
+
 def _cli_record(fields):
-    s, v, code, prompt, out, err = fields
-    return (_cli_int(s), _cli_int(v), _cli_int(code, quote=True), Path(prompt), Path(out), Path(err))
+    return (_cli_int(fields[0]), _cli_int(fields[1]), *_cli_run(fields[2:]))
+
+
+class _StepGroup(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f'supply --{self.dest} once with --capture only')
+        if self.dest == 'step':
+            namespace.step_first = namespace.reset is None
+        setattr(namespace, self.dest, values)
 
 
 if __name__ == '__main__':
@@ -87,20 +110,31 @@ if __name__ == '__main__':
     mode.add_argument('--manifest', action='store_true', help='print expected inputs only')
     fields = ('SLOT', 'VARIANT', 'EXIT', 'PROMPT', 'STDOUT', 'STDERR')
     mode.add_argument('--capture', action='append', nargs=6, metavar=fields)
-    parser.add_argument('--reset', action='append', nargs=6, metavar=fields,
+    parser.set_defaults(step_first=False)
+    parser.add_argument('--reset', action=_StepGroup, nargs=6, metavar=fields,
                         help='audit one --stdin-replay cancel and retry after all six captures')
+    step_fields = fields[:2] + tuple(f'{run}_{field}' for run in ('DONE', 'CANCEL') for field in fields[2:])
+    parser.add_argument('--step', action=_StepGroup, nargs=10, metavar=step_fields,
+                        help='audit separate --stdin-prompt completion and cancellation for one case')
     args = parser.parse_args()
-    if args.reset and (args.manifest or len(args.reset) != 1):
-        parser.error('supply --reset once with --capture only')
     if args.manifest:
+        if args.reset or args.step:
+            parser.error(f'supply --{"reset" if args.reset else "step"} once with --capture only')
         for entry in retrieval_manifest(args.count):
             print(*entry)
     else:
         try:
-            reset = _cli_record(args.reset[0]) if args.reset else None
-            check_tier(args.count, map(_cli_record, args.capture), reset=reset)
+            reset = _cli_record(args.reset) if args.reset else None
+            step = None
+            if args.step:
+                slot, variant = map(_cli_int, args.step[:2])
+                step = (slot, variant, _cli_run(args.step[2:6]), _cli_run(args.step[6:]))
+            check_tier(args.count, map(_cli_record, args.capture), reset=reset,
+                       step=step, step_first=args.step_first)
         except ValueError as exc:
             parser.error(str(exc))
         print(f'PASS retrieval inputs and answers count={args.count} cases=6')
         if reset:
             print(f'PASS retrieval reset slot={reset[0]} variant={reset[1]}')
+        if step:
+            print(f'PASS retrieval step slot={step[0]} variant={step[1]}')
