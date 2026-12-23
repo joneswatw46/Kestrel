@@ -248,6 +248,29 @@ class Profiles(unittest.TestCase):
                 read_run(self.runs[index], self.root)
             path.write_bytes(raw)
 
+    def test_sub_float_profile_clocks(self):
+        quick, native = self.runs[0], self.runs[2]
+        cases = (
+            (quick, b'reference_ms=1 verify_ms=2',
+             b'reference_ms=1.0000000000000001 verify_ms=1'),
+            (native, b'reference_ms=0 verify_ms=0',
+             b'reference_ms=1e-400 verify_ms=1e-400'),
+            (quick, b'reference_ms=1 verify_ms=2',
+             b'reference_ms=30.000000000000001 verify_ms=31'),
+        )
+        for run, old, new in cases:
+            with self.subTest(mode=run['mode'], new=new):
+                path = self.root / run['stderr']
+                original = path.read_bytes()
+                self.assertIn(old, original)
+                path.write_bytes(original.replace(old, new, 1))
+                try:
+                    with self.assertRaisesRegex(ValueError, 'inconsistent profile clocks'):
+                        read_run(run, self.root)
+                finally:
+                    path.write_bytes(original)
+                read_run(run, self.root)
+
     def test_capture_directories(self):
         # Same relative names, different captures. Pair across manifests,
         # but never count a hard link to an earlier capture as a new run.
