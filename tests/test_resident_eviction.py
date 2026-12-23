@@ -623,6 +623,42 @@ class Eviction(unittest.TestCase):
             (root / 'done').write_bytes(b'0\n2\ndone\n')
             self.assertIn(b"done output line=2 expected=b'1' got=b'2'", audit(code='unknown').stderr)
 
+    def test_cli_exit_before_duplicate_group(self):
+        script = Path(__file__).resolve().with_name('resident_eviction.py')
+        groups = (
+            ['--reset', '0', 'r.out', 'r.err'],
+            ['--single-step', '0', 'd.out', 'd.err', '0', 'c.out', 'c.err'],
+        )
+        with tempfile.TemporaryDirectory() as td:
+            for group in groups:
+                with self.subTest(group=group):
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            '-B',
+                            script,
+                            '8191',
+                            '17',
+                            'missing.out',
+                            'missing.err',
+                            *group,
+                            *group,
+                        ],
+                        cwd=td,
+                        capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b'')
+                    first = b'resident exit 17'
+                    second = b'duplicate evidence for a single capture'
+                    self.assertIn(first, result.stderr)
+                    self.assertIn(second, result.stderr)
+                    self.assertLess(
+                        result.stderr.index(first),
+                        result.stderr.index(second),
+                    )
+                    self.assertNotIn(b'No such file', result.stderr)
+
     def test_cli_preserves_first_step_capture_failure(self):
         cli = Path(__file__).resolve().with_name('resident_eviction.py')
         with tempfile.TemporaryDirectory() as folder:
