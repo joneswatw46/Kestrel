@@ -496,6 +496,35 @@ class WeightPlan(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "matching"):
                     self.invoke("verify", "--reuse")
 
+    def test_failed_preload_exit_retry(self):
+        self.invoke("prepare")
+        ok = f"mode=A ready_ms=7 sent={self.total} {self.ready_fields()} free_before=900000000 free_after=100000000 capacity=1000000000\nexact_values={w.EXACT} verified_bytes={self.total}"
+        failed = subprocess.CalledProcessError(17, "binary")
+        with patch.object(w, "hardware", return_value=GPU), patch.object(
+            subprocess, "check_output", side_effect=[ok, failed, ok]
+        ) as call:
+            result = self.invoke("verify")
+            self.assertFalse(result["reused"])
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                self.invoke("verify")
+            self.assertIs(raised.exception, failed)
+            self.assertEqual(raised.exception.returncode, 17)
+            validation = json.loads((self.cache / "validation.json").read_bytes())
+            self.assertEqual(validation, {"status": "pending"})
+            calls_before_reuse = call.call_count
+            with self.assertRaisesRegex(ValueError, "matching"):
+                self.invoke("verify", "--reuse")
+            self.assertEqual(call.call_count, calls_before_reuse)
+            with self.assertRaisesRegex(ValueError, "matching"):
+                self.invoke("verify", "--reuse", "--immutable")
+            self.assertEqual(call.call_count, calls_before_reuse)
+            retried = self.invoke("verify")
+            self.assertFalse(retried["reused"])
+            reused = self.invoke("verify", "--reuse")
+            self.assertTrue(reused["reused"])
+            self.assertEqual(call.call_count, 3)
+        self.assertEqual(self.hashes_now(), self.hashes)
+
     def test_exact_preload_order(self):
         fields = dict(token.split("=") for token in self.ready_fields().split())
         fields.update(mode="A", sent=self.total, ready_ms="7", free_before=900000000,
