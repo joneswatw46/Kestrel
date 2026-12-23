@@ -102,10 +102,14 @@ class IndexReadback {
     bool require_all_ranks;
     std::array<std::size_t, kestrel::kLayers> ranked{};
 
+    // Put the four heads of a feature next to one another. Every visible
+    // row reuses these same exact FP32 inputs widened to double.
+    using QueryFeatures = std::array<IndexHeads, 128>;
+
     // Interleave independent rows to reuse each query feature. Keep each
     // dot in feature order, including cancellation at late positions.
     template<std::size_t N>
-    static std::array<IndexHeads, N> key_dots(const Entry* rows, const IndexQuery& query) {
+    static std::array<IndexHeads, N> key_dots(const Entry* rows, const QueryFeatures& query) {
         std::array<std::array<float, 128>, N> keys;
         for (std::size_t r = 0; r < N; ++r)
             kestrel::decode_fp8_kv(rows[r].codes, rows[r].scale, keys[r]);
@@ -113,7 +117,7 @@ class IndexReadback {
         for (std::size_t i = 0; i < keys[0].size(); ++i)
             for (std::size_t r = 0; r < N; ++r)
                 for (std::size_t h = 0; h < dots[r].size(); ++h)
-                    dots[r][h] += double(keys[r][i]) * query[h * keys[r].size() + i];
+                    dots[r][h] += double(keys[r][i]) * query[i][h];
         return dots;
     }
 
@@ -220,7 +224,11 @@ public:
             }
             return sum / std::sqrt(512.);
         };
-        auto score = [&](std::size_t t) { return mix(key_dots<1>(&rows[t], query).front()); };
+        QueryFeatures features;
+        for (std::size_t i = 0; i < features.size(); ++i)
+            for (std::size_t h = 0; h < features[i].size(); ++h)
+                features[i][h] = query[h * features.size() + i];
+        auto score = [&](std::size_t t) { return mix(key_dots<1>(&rows[t], features).front()); };
         // Keep the unrounded host score for every candidate, including
         // rows outside the device's FP32 top-k.
         std::vector<double> exact;
@@ -239,7 +247,7 @@ public:
         for (; pos + batch <= rows.size(); pos += batch) {
             std::array<IndexHeads, batch> dots;
             try {
-                dots = key_dots<batch>(&rows[pos], query);
+                dots = key_dots<batch>(&rows[pos], features);
             } catch (const std::invalid_argument&) {
                 // Replay this batch one row at a time so a later decode
                 // error cannot hide an earlier score mismatch.
