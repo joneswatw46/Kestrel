@@ -1852,6 +1852,33 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     std::optional<sm120_native::Batch> batch;
     if (mode == "--native-layout" || native_forward) native_table.emplace(cp, *resident_device);
     if (native_forward) batch.emplace(native_rows);
+    std::optional<sm120_native::PackedMatrices> matrices;
+    if (native_forward) {
+        const char* value = std::getenv("KESTREL_SM120_MATRIX");
+        if (value && std::string_view(value) != "0") {
+            if (std::string_view(value) != "1" || curve)
+                throw std::invalid_argument("invalid matrix option or frozen curve");
+            auto& pack = matrices.emplace();
+            auto collect = [&](const Layer& l, const Shared* f) {
+                if (l.kind == Layer::Kind::dense && l.qscale && l.oscale) {
+                    pack.add(l.up,l.qscale.data(),width,hidden);
+                    pack.add(l.down,l.oscale.data(),hidden,width);
+                }
+                if (f) {
+                    pack.add(f->up,f->up_scale.data(),width,expert_hidden);
+                    pack.add(f->down,f->down_scale.data(),expert_hidden,width);
+                }
+            };
+            for (const auto& layer : layers) collect(layer,nullptr);
+            for (const auto& stage : tail) collect(stage.layer,stage.shared.get());
+            if (shared) {
+                pack.add(shared->up,shared->up_scale.data(),width,expert_hidden);
+                pack.add(shared->down,shared->down_scale.data(),expert_hidden,width);
+            }
+            pack.build(budget.reserve);
+            std::cerr << "matrix_ready count=" << pack.entries.size() << " bytes=" << pack.bytes << '\n';
+        }
+    }
     if (resident) {
         check(cudaDeviceSynchronize());
         size_t free_bytes = 0, total_bytes = 0;
@@ -2058,7 +2085,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 if (warp_qk && (!batch->tuned || !tiled || curve))
                     throw std::invalid_argument("SM120 QK requires GDP + WARP outside the frozen curve");
             }
+            if (matrices && !warp_qk) throw std::invalid_argument("matrix requires QK");
+            dispatch.packed = matrices ? &*matrices : nullptr;
             auto report_tiles = [&] {
+                if (matrices)
+                    std::cerr << "sm120_matrix hits=" << dispatch.hits << " full=" << dispatch.full << '\n';
                 if (warp_qk) {
                     std::cerr << "sm120_qk calls=" << s.short_kv->warp_qk_calls << '\n';
                     s.short_kv->warp_qk_calls = 0;
@@ -2067,6 +2098,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     std::cerr << "sm120_warp single=" << dispatch.single << " multi=" << dispatch.multi
                               << " expert=" << dispatch.expert << '\n';
                     dispatch = {};
+                    dispatch.packed = matrices ? &*matrices : nullptr;
                 }
                 if (!tiled) return;
                 std::cerr << "native_batch_gdp tiles=" << gdp_tiles << " chunk=" << native_rows << '\n';
