@@ -56,6 +56,56 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"")
         self.assertIn(b"0_1", result.stderr)
 
+    def test_capture_isolates_trace_flags(self):
+        import os
+
+        trace_keys = [
+            "KESTREL_FP8_PROJECTION_TRACE",
+            "KESTREL_STEP_TRACE",
+            "KESTREL_DRAFT_TRACE",
+            "KESTREL_MIXER_TRACE",
+            "KESTREL_CONV_TRACE",
+            "KESTREL_CPU_TRACE",
+            "KESTREL_INDEXER12_TRACE",
+            "KESTREL_INDEXER12_KEYS",
+            "KESTREL_INDEXER12_QUERIES",
+            "KESTREL_INDEXER12_SCALES",
+        ]
+        inherited = {key: "1" for key in trace_keys}
+        inherited.update({
+            "KESTREL_DSA_MODE": "full",
+            "CUDA_VISIBLE_DEVICES": "3",
+        })
+
+        with patch.dict(os.environ, inherited):
+            plan = run.select(self.graph, "32k", 1, "quick")
+            with tempfile.TemporaryDirectory() as td:
+                with patch.object(
+                    subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 17),
+                ) as launch:
+                    with self.assertRaisesRegex(ValueError, "exit 17"):
+                        run.capture(
+                            plan,
+                            "prefix",
+                            "checkpoint",
+                            Path(td) / "case",
+                            "a" * 40,
+                            "cold",
+                        )
+                    launch.assert_called_once()
+                    child_env = launch.call_args.kwargs["env"]
+                    for key in trace_keys:
+                        self.assertNotIn(key, child_env)
+                    self.assertEqual(child_env["KESTREL_DSA_MODE"], "quick")
+                    self.assertEqual(
+                        child_env["CUDA_VISIBLE_DEVICES"],
+                        inherited["CUDA_VISIBLE_DEVICES"],
+                    )
+                    for key, value in inherited.items():
+                        self.assertEqual(os.environ[key], value)
+
     def test_single_launch(self):
         for slot, mode in enumerate(("quick", "full", "native")):
             plan = run.select(self.graph, "32k", slot, mode)
