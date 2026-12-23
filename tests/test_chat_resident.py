@@ -415,10 +415,12 @@ def tool_choices(payload):
         return obj
 
     frame = json.loads(payload, object_pairs_hook=unique_fields)
+    if not isinstance(frame, dict):
+        raise ValueError('expected a JSON object')
     if (frame.get('error') is not None or
             frame.keys() & {'message', 'delta', 'content', 'tool_calls', 'function', 'arguments'}):
         raise ValueError('unexpected tool response payload')
-    choices = frame['choices']
+    choices = frame.get('choices')
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError('expected one tool choice')
     # A buffered answer may omit the sole index. Dict equality alone
@@ -513,6 +515,13 @@ def check_tool_choice_indices():
 
 
 def check_tool_headers():
+    for payload in (b'[]', b'null', b'false', b'""', b'1', b'{}'):
+        try:
+            tool_choices(payload)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'accepted invalid tool response {payload!r}')
     for field, kind in (('delta', 'chat.completion.chunk'), ('message', 'chat.completion')):
         reply = dict(id='id', model='Nano', created=1, object=kind,
                      choices=[{'index': 0, field: {'content': 'a'}}])
