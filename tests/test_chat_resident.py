@@ -626,6 +626,23 @@ def check_buffered_tool_headers():
                 raise AssertionError((stream, result, data))
 
 
+def check_http_head(head, stream):
+    # Both the interrupted response and its retry use close-delimited
+    # bodies. Reading raw bytes to EOF would hide conflicting framing.
+    status, *fields = head.split(b'\r\n')
+    expected = b'text/event-stream' if stream else b'application/json'
+    framing = []
+    for field in fields:
+        name, sep, value = field.lower().partition(b':')
+        if not sep or not name or name.strip() != name:
+            raise AssertionError(head)
+        if name in (b'connection', b'content-type', b'content-length', b'transfer-encoding'):
+            framing.append((name, value.strip(b' \t')))
+    if status != b'HTTP/1.1 200 OK' or sorted(framing) != [(b'connection', b'close'),
+                                                         (b'content-type', expected)]:
+        raise AssertionError(head)
+
+
 def http_replay(command, root, tool_body, tool_sse, followup_body):
     def request(limit, stream, body=None):
         if body is None:
@@ -664,15 +681,9 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     wire != b'HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'):
                 raise AssertionError((wire, result))
             return result, data
-        # A correct body still cannot be consumed as SSE if a retry
-        # inherits the previous JSON media type (or sends both).
-        fields = head.lower().split(b'\r\n')[1:]
-        types = [f.split(b':', 1)[1].strip() for f in fields if f.startswith(b'content-type:')]
-        connections = [f.split(b':', 1)[1].strip() for f in fields if f.startswith(b'connection:')]
-        expected = b'text/event-stream' if stream else b'application/json'
-        if (result.stdout or not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or types != [expected]
-                or connections != [b'close']):
+        if result.stdout or not sep:
             raise AssertionError((head, result.stderr))
+        check_http_head(head, stream)
         return result, data
 
     for stream in (False, True):
@@ -778,9 +789,9 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     (b'chat write' in err) != write_expected or not err.rstrip().endswith(expected)):
                 raise AssertionError((proc.returncode, out, err))
         head, sep, prefix = bytes(wire).partition(b'\r\n\r\n')
-        content_type = b'text/event-stream' if event_count else b'application/json'
-        if not sep or not head.startswith(b'HTTP/1.1 200 OK\r\n') or content_type not in head:
+        if not sep:
             raise AssertionError(head)
+        check_http_head(head, bool(event_count))
         return prefix
 
     prefix = disconnect('disconnect', 6)
