@@ -2018,11 +2018,20 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             std::vector<Routing<double>> ref_picks;
             std::vector<double> ref_routed;
             size_t verified_routes = 0;
-            auto forward = [&](std::span<const int> ids) {
+            std::unique_ptr<sm120_native::StageProfile> stages;
+            if (const auto* value = std::getenv("KESTREL_NATIVE_STAGES")) {
+                if (!fixed_samples || std::string_view(value) != "1")
+                    throw std::invalid_argument("use KESTREL_NATIVE_STAGES=1 with --native-bench");
+                stages = std::make_unique<sm120_native::StageProfile>();
+                batch->profile = stages.get();
+            }
+            auto forward = [&](std::span<const int> ids, bool decoding=false) {
                 const int n = int(ids.size());
                 if (!n || n > native_rows) throw std::logic_error("bad native chunk");
+                if (stages) stages->begin();
                 for (int i=0; i<n; ++i)
                     embed<<<streams*width/128,128>>>(table, ids[i], s.residual.data()+i*streams*width);
+                if (stages) stages->cut("embed");
                 unsigned slot = 0;
                 auto block = [&](Layer& layer, Router<double>* r, Experts<double>* e, Shared* f) {
                     if (r) batch->shortcut(s, *r, *e, native_table->at(slot++), n);
@@ -2045,8 +2054,11 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     // Mixer/attention rows share one causal history. Dense
                     // and both expert paths consume the whole row tile.
                     s.step(layer,n,tiled ? &*batch : nullptr);
+                    if (stages) stages->cut(layer.kind == Layer::Kind::delta ? "delta" :
+                                            layer.kind == Layer::Kind::dense ? "dense" : "attention");
                     if (tiled && n > 1 && layer.kind == Layer::Kind::delta) ++gdp_tiles;
                     if (f) batch->finish(s,*f,n);
+                    if (stages && f) stages->cut("shared");
                 };
                 for (int i=0; i<depth; ++i) {
                     if (i==5) block(layers[i],router.get(),moe.get(),shared.get());
@@ -2055,6 +2067,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 for (auto& stage : tail)
                     block(stage.layer,stage.router.get(),stage.moe.get(),stage.shared.get());
                 if (slot != kestrel::native::routed_layers) throw std::runtime_error("Native MoE count");
+                if (stages) stages->collect(decoding);
             };
             if (mode == "--native-layers" || compare_dsa) {
                 if (tokens.size() < 2 || tokens.size() > 32)
@@ -2160,16 +2173,19 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 prefill.mark();
                 for (int step=0; step<count; ++step) {
                     if (step) {
-                        forward(std::span<const int>(&generated.back(),1));
+                        forward(std::span<const int>(&generated.back(),1),true);
                         last_row = 0;
                     }
                     // Project only the final row, then publish one device
                     // verdict with the greedy token instead of all logits.
+                    if (stages) stages->begin();
                     read_mix<double><<<1,128>>>(s.residual.data()+last_row*streams*width,
                         readout->read,readout->norm,s.input.data(),s.eps);
                     project<double><<<vocab,128>>>(readout->output,s.input.data(),width,readout->scores.data());
+                    if (stages) stages->cut("head");
                     check(cudaGetLastError());
                     const int id = output.greedy(readout->scores.data());
+                    if (stages) stages->collect(step != 0);
                     metric.token(sm120_native::Sample::Clock::now());
                     generated.push_back(id);
                     const bool done = step+1 == count || (!fixed_samples && id == bench::image_eos);
@@ -2182,6 +2198,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 if (sample && generated != previous)
                     throw std::runtime_error("Native reset drift");
                 previous = generated;
+                if (stages) stages->write(std::cerr,sample);
                 report_tiles();
                 std::cerr << "native_prefill sample=" << sample << " trunk_ms=" << ms
                           << " trunk_tps=" << tokens.size()*1000.0/ms << '\n';

@@ -3,6 +3,9 @@
 #include "native_linear.cuh"
 #include "native_reduce.cuh"
 #include "moe.cuh"
+#include <map>
+#include <ostream>
+#include <string>
 
 namespace sm120_native {
 using Picks = text::Routing<double>;
@@ -72,7 +75,45 @@ __global__ void grouped(const Expert* table, const Picks* choices,
     }
 }
 
+// Diagnostic only. Record boundaries in default-stream order and read the
+// timestamps after a whole tile, never synchronize between layers.
+struct StageProfile {
+    static constexpr int capacity = 512;
+    Interval events[capacity];
+    const char* names[capacity]{};
+    int used = 0;
+    struct Total { double ms = 0; int calls = 0; };
+    std::map<std::string,Total> totals[2];
+
+    void begin() { used = 0; events[0].begin(); }
+    void cut(const char* name) {
+        if (used + 1 >= capacity) throw std::logic_error("stage profile overflow");
+        names[used++] = name;
+        events[used].begin();
+    }
+    void collect(bool decode) {
+        device::check(cudaEventSynchronize(events[used].start));
+        for (int i=0; i<used; ++i) {
+            float ms = 0;
+            device::check(cudaEventElapsedTime(&ms, events[i].start, events[i+1].start));
+            auto& t = totals[decode][names[i]];
+            t.ms += ms;
+            ++t.calls;
+        }
+    }
+    void write(std::ostream& os, int sample) {
+        for (int p=0; p<2; ++p) {
+            for (const auto& entry : totals[p])
+                os << "native_stage sample=" << sample << " phase=" << (p ? "decode" : "prefill")
+                   << " stage=" << entry.first << " calls=" << entry.second.calls
+                   << " gpu_ms=" << entry.second.ms << '\n';
+            totals[p].clear();
+        }
+    }
+};
+
 struct Batch {
+    StageProfile* profile = nullptr;
     const std::size_t hidden_elements;
     device::Buffer logits, picks, input, hidden, rows, merged, normalized, routed;
     Output output;
@@ -97,15 +138,20 @@ struct Batch {
         linear(router.gate, nullptr, s.input.data(), width, data(logits), experts, n);
         top<<<n,experts>>>(data(logits), router.bias.data(), routes, output.status());
         linear(moe.down, nullptr, s.input.data(), width, data(input), latent, n);
+        if (profile) profile->cut("route");
         grouped<true><<<dim3(expert_hidden,n*selected),128>>>(
             table, routes, data(input), data(hidden), output.status());
+        if (profile) profile->cut("expand");
         expert_activation<<<n*selected*expert_hidden/128,128>>>(data(hidden));
+        if (profile) profile->cut("activation");
         grouped<false><<<dim3(latent,n*selected),128>>>(
             table, routes, data(hidden), data(rows), output.status());
+        if (profile) profile->cut("reduce");
         for (int i=0; i<n; ++i)
             expert_combine<double><<<1,128>>>(data(rows)+i*selected*latent, routes+i, moe.norm,
                 data(merged)+i*latent, data(normalized)+i*latent, s.eps);
         linear(moe.up, nullptr, data(normalized), latent, data(routed), width, n);
+        if (profile) profile->cut("combine");
     }
 
     template<class Session, class Shared>
