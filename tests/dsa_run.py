@@ -24,6 +24,19 @@ FLAGS = ("KESTREL_FP8_KV", "KESTREL_FP8_INDEX_KEYS", "KESTREL_FP8_INDEX_CHECK",
          "KESTREL_FP8_INDEX_RANK", "KESTREL_FP8_SELECTED")
 
 
+def fixed_prompt(tier, slot):
+    """Check the generator against the independent profile before launch."""
+    from dsa_profile import ANSWERS, FIXED
+
+    count = TIERS[tier]
+    raw, answer = retrieval_prompt(count, slot, 0)
+    if hashlib.sha256(raw).hexdigest() != FIXED[count][slot]:
+        raise ValueError("input changed for selected tier or position")
+    if answer != ANSWERS[slot]:
+        raise ValueError("unexpected retrieval answer")
+    return raw, answer, FIXED[count][slot]
+
+
 def select(state, tier, slot, mode):
     """Resolve dependencies from the canonical graph, never from a phase label."""
     if mode not in ("full", "quick", "native"):
@@ -66,9 +79,9 @@ def select(state, tier, slot, mode):
         raise ValueError("unverified prerequisites: " + ", ".join(pending))
     if tier not in TIERS or type(slot) is not int or slot not in (0, 1, 2):
         raise ValueError("invalid tier or position")
-    prompt, answer = retrieval_prompt(TIERS[tier], slot, 0)
+    _, answer, digest = fixed_prompt(tier, slot)
     return dict(task=target, tier=tier, mode=mode, slot=slot, variant=0,
-                expected_first=answer, prompt_sha256=hashlib.sha256(prompt).hexdigest())
+                expected_first=answer, prompt_sha256=digest)
 
 
 def capture(plan, binary, checkpoint, output, sha, phase):
@@ -78,9 +91,11 @@ def capture(plan, binary, checkpoint, output, sha, phase):
         raise ValueError("capture needs the build SHA and measured cold/warm classification")
     from dsa_profile import read_run
 
-    raw, _ = retrieval_prompt(TIERS[plan["tier"]], plan["slot"], 0)
-    if hashlib.sha256(raw).hexdigest() != plan["prompt_sha256"]:
+    raw, answer, digest = fixed_prompt(plan["tier"], plan["slot"])
+    if digest != plan["prompt_sha256"] or plan["variant"] != 0:
         raise ValueError("input changed")
+    if answer != plan["expected_first"]:
+        raise ValueError("unexpected retrieval answer")
     # Exclusively create one directory per attempt. Leave even a failed
     # attempt intact and let the administrator decide on full diagnostics.
     output.mkdir(mode=0o700)
