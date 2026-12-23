@@ -214,6 +214,27 @@ Ranking rank_pages(device::KvStorage& pool, std::size_t layer, const indexer_tes
     return result;
 }
 
+// A fused second term would give row 1 a positive residual and move
+// it ahead of row 0. Keep the original double head weights on the GPU.
+template<KvReduction Reduction>
+void exercise_signed_heads() {
+    Fixture<Reduction> f(2);
+    f.seed(0);
+    KvRow row;
+    row.dsa.back() = 448.f;
+    f.write(0, 0, row);
+    row.dsa[0] = 1.f;
+    f.write(0, 1, row);
+    indexer_test::Query q{};
+    q[0] = 1.f;
+    q[128] = 3.f;
+    const indexer_test::Heads weights{1., -1. / 3., 0., 0.};
+    const auto result = rank_pages(f.pool, 0, q, &weights);
+    if (result.scores != std::vector<float>{0.f, 0.f} ||
+        result.order != std::vector<std::uint32_t>{0, 1})
+        throw std::runtime_error("incorrect signed DSA head cancellation");
+}
+
 // Unlike the short capture, the first row on the 129th page must
 // displace an older row. Check a tie, a failed overwrite and a retry
 // on the same device allocation without uploading a host page image.
@@ -529,6 +550,8 @@ int main(int argc, char** argv) try {
     check(cudaGetDeviceProperties(&prop, 0));
     device::require_sm120(prop.major, prop.minor);
     if (cutoff) {
+        exercise_signed_heads<KvReduction::shared_tree>();
+        exercise_signed_heads<KvReduction::warp>();
         exercise_cutoff<KvReduction::shared_tree>();
         exercise_cutoff<KvReduction::warp>();
         return 0;
