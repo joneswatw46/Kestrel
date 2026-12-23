@@ -415,6 +415,9 @@ def tool_choices(payload):
         return obj
 
     frame = json.loads(payload, object_pairs_hook=unique_fields)
+    if (frame.get('error') is not None or
+            frame.keys() & {'message', 'delta', 'content', 'tool_calls', 'function', 'arguments'}):
+        raise ValueError('unexpected tool response payload')
     choices = frame['choices']
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError('expected one tool choice')
@@ -523,6 +526,19 @@ def check_tool_headers():
             else:
                 raise AssertionError(f'accepted wrong tool header {change!r}')
         tool_choices(json.dumps(reply))
+        # HTTP retries sometimes compare only the changed choice. The
+        # cancelled turn must not survive beside an otherwise valid one.
+        stale = [dict(index=0, id='previous')]
+        for extra in (dict(tool_calls=stale), {field: dict(tool_calls=stale)},
+                      dict(function=dict(arguments='old')), dict(arguments='old'),
+                      dict(content='old'), dict(error=dict(message='cancelled'))):
+            try:
+                tool_choices(json.dumps(dict(reply, **extra)))
+            except ValueError as error:
+                if str(error) != 'unexpected tool response payload':
+                    raise
+            else:
+                raise AssertionError(f'accepted stale payload in {kind}: {extra!r}')
 
 
 def check_buffered_tool_headers():
