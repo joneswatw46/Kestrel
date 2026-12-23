@@ -10,9 +10,9 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <sstream>
 #include <string_view>
-#include <utility>
 
 namespace bench {
 using IndexHeads = std::array<double, 4>;
@@ -84,6 +84,34 @@ class IndexReadback {
     // Page-only diagnostics and isolated last-row probes may skip queries.
     bool require_all_ranks;
     std::array<std::size_t, kestrel::kLayers> ranked{};
+
+    // Scores are finite and the history is nonempty. A strict order gives
+    // K distinct positions. If exactly K-1 visible positions beat the last
+    // one, none of them can be missing, including ties across the cutoff.
+    template<class Scores>
+    static std::size_t matching_ranks(const Scores& values, std::span<const std::uint32_t> order) {
+        const auto k = std::min(values.size(), kestrel::kDsaTopK);
+        auto better = [&](std::uint32_t a, std::uint32_t b) {
+            return values[a] == values[b] ? a < b : values[a] > values[b];
+        };
+        bool sorted = order.size() == k;
+        for (std::size_t i = 0; sorted && i < k; ++i)
+            sorted = order[i] < values.size() && (!i || better(order[i - 1], order[i]));
+        if (sorted) {
+            if (k == values.size()) return k;
+            std::size_t ahead = 0;
+            for (std::uint32_t t = 0; t < values.size(); ++t)
+                ahead += better(t, order.back());
+            if (ahead == k - 1) return k;
+        }
+        // An inversion or a missing winner can displace an earlier rank.
+        // Reconstruct the expected prefix for the original first difference.
+        std::vector<std::uint32_t> expected(values.size());
+        std::iota(expected.begin(), expected.end(), 0u);
+        std::partial_sort(expected.begin(), expected.begin() + k, expected.end(), better);
+        return std::mismatch(expected.begin(), expected.begin() + k,
+                             order.begin(), order.end()).first - expected.begin();
+    }
 
     void require_prefix(std::size_t layer, std::size_t count) const {
         if (require_all_ranks && ranked.at(layer) != count)
@@ -164,9 +192,8 @@ public:
             return sum / std::sqrt(512.);
         };
         // Keep the unrounded host score for every candidate, including
-        // rows outside the device's FP32 top-k. Ordering (-score, position)
-        // gives earlier absolute positions precedence on an exact tie.
-        std::vector<std::pair<double, std::uint32_t>> exact;
+        // rows outside the device's FP32 top-k.
+        std::vector<double> exact;
         if (!exact_ids.empty()) {
             if (!heads) throw std::runtime_error("missing FP64 resident index heads");
             exact.reserve(rows.size());
@@ -176,15 +203,13 @@ public:
             if (!std::isfinite(scores[t]) || scores[t] != float(reference))
                 throw IndexScoreMismatch(layer, rows.size() - 1, t, float(reference),
                                          scores[t], rows[t].scale, rows[t].codes);
-            if (!exact_ids.empty()) exact.emplace_back(-reference, std::uint32_t(t));
+            if (!exact_ids.empty()) exact.push_back(reference);
         }
-        const auto order = kestrel::select_dsa_positions(scores, scores.size() - 1);
-        const auto mismatch = std::mismatch(order.begin(), order.end(), ids.begin());
-        if (mismatch.first != order.end()) fail(" rank=", mismatch.first - order.begin());
+        const auto rank = matching_ranks(scores, ids);
+        if (rank != ids.size()) fail(" rank=", rank);
         if (!exact_ids.empty()) {
-            std::partial_sort(exact.begin(), exact.begin() + ids.size(), exact.end());
-            for (std::size_t r = 0; r < std::min(ids.size(), exact_ids.size()); ++r)
-                if (exact[r].second != exact_ids[r]) fail(" fp64_rank=", r);
+            const auto matched = matching_ranks(exact, exact_ids);
+            if (matched != std::min(ids.size(), exact_ids.size())) fail(" fp64_rank=", matched);
             require_size(" fp64_rank=", exact_ids.size(), ids.size());
         } else if (heads) {
             // Rounding is monotone. Only FP32 ties can hide an FP64
