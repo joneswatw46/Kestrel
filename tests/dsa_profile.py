@@ -60,7 +60,10 @@ def counts(mode, rows):
 
 
 def timings(mode, rows, err, first):
-    tail = check_header(rows, err, first)
+    return _profile_timings(mode, rows, err, check_header(rows, err, first))
+
+
+def _profile_timings(mode, rows, err, tail):
     selected, ranked, verified, keys = audit_tail(rows).splitlines(keepends=True)
     audited, scores = counts(mode, rows)
     prefix = (selected + (ranked if mode == 'full' else b'') +
@@ -139,14 +142,19 @@ def read_run(run, root, used=None):
     rows = PROMPTS[digest] + 1
     check_run(rows, run['exit'])
     expected = ANSWERS[SLOTS[digest]]
+    err = tail = None
 
     def verify_first(first):
+        nonlocal err, tail
         if first != expected:
             raise ValueError(f'greedy output mismatch expected={expected} got={first}')
+        # The resident process logs the first ID before decoding the second.
+        err = read_capture(root / run['stderr'], used, 65536)
+        tail = check_header(rows, err, first)
 
     ids = greedy_pair(read_capture(root / run['stdout'], used, STDOUT_LIMIT),
                       verify_first=verify_first)
-    sample = timings(mode, rows, read_capture(root / run['stderr'], used, 65536), ids[0])
+    sample = _profile_timings(mode, rows, err, tail)
     for key in TELEMETRY:
         if key in run:
             value = run[key]

@@ -148,6 +148,14 @@ class Profiles(unittest.TestCase):
             out.write_bytes(raw)
             with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, error):
                 compare([self.runs[0]], self.root)
+        err = self.root / self.runs[0]['stderr']
+        raw = err.read_bytes()
+        err.write_bytes(raw.replace(b'token=6309 ', b'token=17 '))
+        with self.assertRaisesRegex(ValueError, 'resident first token mismatch'):
+            compare([self.runs[0]], self.root)
+        err.write_bytes(raw.replace(b'scores=277488', b'scores=0'))
+        with self.assertRaisesRegex(ValueError, 'index=1'):
+            compare([self.runs[0]], self.root)
 
     def test_audit_and_clock_tampering(self):
         for index, before, after in (
