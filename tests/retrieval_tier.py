@@ -9,7 +9,8 @@ import argparse
 import os
 from pathlib import Path
 
-from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt, check_run, check_step_readers
+from resident_eviction import (STDOUT_LIMIT, check_capture_readers, check_prompt,
+                               check_run, check_step_readers, parse_exit)
 from retrieval_fixture import retrieval_manifest
 
 
@@ -88,18 +89,18 @@ def check_tier(count, captures, *, reset=None, step=None, step_first=False, mini
         check_step('reset', *reset)
 
 
-def _cli_int(value, *, quote=False):
+def _cli_int(value, *, exit_code=False):
     try:
-        return int(value)
+        return parse_exit(value) if exit_code else int(value)
     except ValueError:
         # Leave rejection to check_tier and check_run in capture order.
         # The record tuple already quotes invalid coordinates, unlike EXIT.
-        return repr(value[:24]) if quote else value[:24]
+        return repr(value[:24]) if exit_code else value[:24]
 
 
 def _cli_run(fields):
     code, prompt, out, err = fields
-    return (_cli_int(code, quote=True), Path(prompt), Path(out), Path(err))
+    return (_cli_int(code, exit_code=True), Path(prompt), Path(out), Path(err))
 
 
 def _cli_record(fields):

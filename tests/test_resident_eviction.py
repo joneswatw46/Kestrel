@@ -431,6 +431,10 @@ class Eviction(unittest.TestCase):
             self.assertEqual(valid.returncode, 0, valid.stderr)
             self.assertIn(b'PASS selected reset', valid.stdout)
             self.assertIn(b"resident exit 'unknown'", audit(reset_code='unknown').stderr)
+            mislabeled = audit(reset_code='0_0')
+            self.assertEqual(mislabeled.returncode, 2)
+            self.assertEqual(mislabeled.stdout, b'')
+            self.assertIn(b"resident exit '0_0'", mislabeled.stderr)
             for prefix in (('--reset', '1', 'step', 'retry'), ('--rese', '1', 'step', 'retry'),
                            ('--retrieval', '1', '0'), ('--prompt', 'out'),
                            ('--prompt-sha256', '0' * 64)):

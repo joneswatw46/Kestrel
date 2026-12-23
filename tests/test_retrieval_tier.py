@@ -224,7 +224,9 @@ class TestRetrievalTier(unittest.TestCase):
                 ['--capture', str(s), str(v), str(code), *paths] for s, v, code, *paths in cases
             ]
             captures = last + first + middle
-            out, log = root / 'retry.out', root / 'retry.err'
+            retry = root / 'replay'
+            retry.mkdir()
+            out, log = retry / '0-0.out', retry / '0-0.err'
             out.write_bytes(b'6309\ncancelled\n6309\n1046\ndone\n')
             log.write_bytes(fixtures.Eviction.capture(
                 16381, 512, 42731520, 112486564, 536739848, capacity=8191
@@ -243,6 +245,10 @@ class TestRetrievalTier(unittest.TestCase):
                     (minimal + captures + rotated, b'unexpected or repeated record (0, 1)'),
                     (minimal + captures + ['--reset', '0', '1', *reset[3:]],
                      b'unexpected reset record (0, 1)'),
+                    (minimal + captures + reset[:3] + ['0_0'] + reset[4:],
+                     b"reset record (0, 0): resident exit '0_0'"),
+                    (minimal + first[:3] + ['-9'] + first[4:] + middle + last
+                     + reset[:3] + ['0_0'] + reset[4:], b'record (0, 0): resident exit -9'),
                     (minimal + first[:3] + ['17'] + first[4:] + rotated, b'resident exit 17')):
                 with self.subTest(reason=reason):
                     result = subprocess.run(args, capture_output=True)
