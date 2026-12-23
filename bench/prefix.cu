@@ -1508,7 +1508,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          bool check_index = false, bool rank_index = false, bool selected_index = false,
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    const bool native_forward = mode == "--native-layers";
+    const bool compare_dsa = mode == "--native-dsa";
+    const bool native_forward = mode == "--native-layers" || compare_dsa;
     const bool native_core = mode == "--native-check" || mode == "--native-layout" || native_forward;
     const bool resident_greedy = mode == "--resident-greedy" || native_core;
     const bool resident_step = mode == "--resident-step";
@@ -1649,7 +1650,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     if (length) kv_capacity.include(length, count);
     const int capacity = kv_capacity.rows();
     if (native_core)
-        kestrel::native::require_request(tokens, count, !fp8_kv || index_keys || stepped ||
+        kestrel::native::require_request(tokens, count, !fp8_kv || (index_keys && !compare_dsa) || stepped ||
             !prompts.empty() || std::getenv("KESTREL_CONV_TRACE") ||
             std::getenv("KESTREL_MIXER_TRACE") || std::getenv("KESTREL_STEP_TRACE"));
     const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
@@ -1996,7 +1997,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     block(stage.layer,stage.router.get(),stage.moe.get(),stage.shared.get());
                 if (slot != kestrel::native::routed_layers) throw std::runtime_error("Native MoE count");
             };
-            if (mode == "--native-layers") {
+            if (mode == "--native-layers" || compare_dsa) {
                 if (tokens.size() < 2 || tokens.size() > 32)
                     throw std::invalid_argument("Native diagnostic requires 2..32 IDs");
                 auto pages = s.short_kv->pool.pages();
@@ -2019,6 +2020,18 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 }
                 auto state = bytes(s.cache.ptr,state_bytes);
                 auto kv = bytes(pages.data(),pages.size());
+                if (compare_dsa) {
+                    // When every visible row fits in TopK, the sorted winner
+                    // set is the entire causal prefix. Verify that shortcut
+                    // against the original ranked selection and its CPU audit.
+                    if (s.short_kv->profile.audited != tokens.size()*kestrel::kLayers ||
+                        s.short_kv->selected_calls != s.short_kv->profile.audited)
+                        throw std::runtime_error("incomplete DSA reference");
+                    s.short_kv->check_pages();
+                    s.short_kv->readback.reset();
+                    s.short_kv->index_queries.clear();
+                    s.short_kv->selected.reset();
+                }
                 clear();
                 s.short_kv->deferred = batch->output.status();
                 sm120_native::Interval timer;
@@ -2044,6 +2057,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 for (const auto& layer : s.attention_cache)
                     if (layer->position != int(tokens.size())) throw std::runtime_error("Native position mismatch");
                 std::cerr << "native_layers tokens=" << tokens.size() << " chunk=" << native_rows
+                          << " dsa_audits=" << s.short_kv->profile.audited
                           << " residual_values=" << expected.size() << " state_bytes=" << state_bytes
                           << " kv_bytes=" << pages.size() << " device_ms=" << gpu_ms
                           << " native_audit_d2h_bytes=" << expected.size()*sizeof(double)+state_bytes+
@@ -2496,7 +2510,9 @@ int main(int argc, char** argv) try {
         return 0;
     }
 #endif
-    if (mode == "--native-check" || mode == "--native-layout" || mode == "--native-layers")
+    if (mode == "--native-dsa")
+        run<double>(argc, argv, {}, {}, true, true, true, true, true, "full");
+    else if (mode == "--native-check" || mode == "--native-layout" || mode == "--native-layers")
         run<double>(argc, argv, {}, {}, true);
     else if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step") {
