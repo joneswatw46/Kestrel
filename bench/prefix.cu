@@ -3,6 +3,7 @@
 #include "fp8_scales.hpp"
 #include "sm120.hpp"
 #include "native.hpp"
+#include "native_linear.cuh"
 #include "text.cuh"
 #include "moe.cuh"
 #include "plan.hpp"
@@ -1489,7 +1490,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          bool check_index = false, bool rank_index = false, bool selected_index = false,
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    const bool native_core = mode == "--native";
+    const bool native_core = mode == "--native-check";
     const bool resident_greedy = mode == "--resident-greedy" || native_core;
     const bool resident_step = mode == "--resident-step";
     const bool resident = resident_greedy || resident_step;
@@ -1785,6 +1786,41 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                   << " reserve=" << budget.reserve
                   << " free_after=" << free_bytes
                   << " load_ms=" << load_ms << "\n";
+    }
+    if constexpr (std::is_same_v<T, double>) {
+        if (native_core) {
+            if (native_rows < 2) throw std::runtime_error("two rows required for Native check");
+            const auto it = std::find_if(layers.begin(), layers.end(),
+                [](const Layer& l){ return l.kind == Layer::Kind::dense; });
+            if (it == layers.end() || !it->qscale) throw std::runtime_error("missing dense projection");
+            for (int r = 0; r < native_rows; ++r)
+                embed<<<streams * width / 128,128>>>(table, tokens[r], s.residual.data()+r*streams*width);
+            read_mix<double><<<dim3(1,native_rows),128>>>(s.residual.data(), it->read,
+                                                         it->norm, s.input.data(), s.eps);
+            dynamic_round<<<(native_rows*width/32+127)/128,128>>>(
+                s.input.data(), nullptr, s.input.data(), native_rows*width/32);
+            check(cudaGetLastError());
+            scaled_project<double><<<dim3(hidden,native_rows),128>>>(
+                it->up, it->qscale.data(), s.input.data(), width, s.scratch.data());
+            const size_t n = native_rows * hidden;
+            std::vector<double> ref(n), actual(n);
+            check(cudaMemcpy(ref.data(), s.scratch.ptr, n*sizeof(double), cudaMemcpyDeviceToHost));
+            check(cudaMemset(s.scratch.ptr, 0xff, n*sizeof(double)));
+            check(cudaDeviceSynchronize());
+            const auto start = DsaProfile::Clock::now();
+            sm120_native::linear(it->up, it->qscale.data(), s.input.data(),
+                                 width, s.scratch.data(), hidden, native_rows, true);
+            check(cudaDeviceSynchronize());
+            const auto elapsed = DsaProfile::Millis(DsaProfile::Clock::now()-start).count();
+            check(cudaMemcpy(actual.data(), s.scratch.ptr, n*sizeof(double), cudaMemcpyDeviceToHost));
+            for (size_t i = 0; i < n; ++i)
+                if (!std::isfinite(ref[i]) || ref[i] != actual[i])
+                    throw std::runtime_error("bad Native projection at " + std::to_string(i));
+            std::cerr << "native_check rows=" << native_rows << " values=" << n
+                      << " projection_wall_ms=" << elapsed << " diagnostic_d2h_bytes="
+                      << 2*n*sizeof(double) << '\n';
+            return;
+        }
     }
     // Match the wide prefix's projection accumulators at the MoE boundaries.
     auto run_routed = [&](Session<T>& s, Router<T>& r, Experts<T>& e, T* residual) {
@@ -2315,7 +2351,8 @@ int main(int argc, char** argv) try {
         return 0;
     }
 #endif
-    if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
+    if (mode == "--native-check") run<double>(argc, argv, {}, {}, true);
+    else if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step") {
         std::vector<bench::ImagePrompt> prompts;
 #ifdef KESTREL_IMAGE_CHAT
