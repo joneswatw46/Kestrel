@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T02:56:21+00:00",
-    "checked_revision": 3051,
+    "checked_at": "2026-12-23T03:02:45+00:00",
+    "checked_revision": 3053,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -35703,6 +35703,26 @@
       "operation": "activity.update",
       "revision": 3051,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T03:02:37+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3052,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T03:02:44+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3053,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -46480,7 +46500,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3051,
+  "revision": 3053,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -46503,10 +46523,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "waiting",
-        "summary": "b422c14 的 8K 六題與重播通過，10:55:05 T48-3828J 取得四鎖開始同版 32K 建置，#3883 新版排後。",
-        "updated_at": "2026-12-23T02:56:20+00:00",
-        "updated_revision": 3051
+        "state": "running",
+        "summary": "T48-3828J 32K 首題待收據。離線核對完整分數檢查開銷、32K 重播及逐題原始證據。",
+        "updated_at": "2026-12-23T03:02:37+00:00",
+        "updated_revision": 3052
       },
       {
         "actor": "T-47",
@@ -46515,10 +46535,10 @@
         "node_id": "TASK-028",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
-        "state": "waiting",
-        "summary": "7323346 無效寫入長度及排空雙錯離線驗過。#3864 沿 #3883 待工具真生成、斷線及下一請求。",
-        "updated_at": "2026-12-23T02:51:44+00:00",
-        "updated_revision": 3046
+        "state": "running",
+        "summary": "複核隔離 HTTP 請求取消與錯誤復原，保留原 7323346 待實機。",
+        "updated_at": "2026-12-23T03:02:44+00:00",
+        "updated_revision": 3053
       },
       {
         "actor": "T-47",
@@ -47275,6 +47295,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T02:56:20+00:00",
+  "updated_at": "2026-12-23T03:02:44+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
