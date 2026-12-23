@@ -28,6 +28,19 @@ TOOL_HISTORY = [
 ]
 
 
+def write_fixture(data):
+    # With PYTHONUNBUFFERED, a pipe write can return a short count when
+    # the reader closes. Only the next write reports BrokenPipeError.
+    out = sys.stdout.buffer
+    pending = memoryview(data)
+    while pending:
+        sent = out.write(pending)
+        if not sent:
+            raise RuntimeError('fixture write made no progress')
+        pending = pending[sent:]
+    out.flush()
+
+
 def worker():
     # Behave like prefix.cu. A non-final EOS still requires an action.
     signal.alarm(10)
@@ -40,8 +53,7 @@ def worker():
             raise AssertionError('missing maximum image payload')
         print('fixture premature image output', file=sys.stderr)
         try:
-            sys.stdout.buffer.write(b'1' * (1 << 20))
-            sys.stdout.buffer.flush()
+            write_fixture(b'1' * (1 << 20))
         except BrokenPipeError:
             print('fixture image reader closed', file=sys.stderr)
         return
@@ -66,8 +78,7 @@ def worker():
                 ack = ack[:-1]
             elif case in ('followup-double-ack', 'followup-pair-double-ack'):
                 ack *= 2
-            sys.stdout.buffer.write(ack)
-            sys.stdout.buffer.flush()
+            write_fixture(ack)
             print('fixture disconnect ' + case, file=sys.stderr)
             if case in ('followup-ack-exit', 'followup-pair-ack-exit'):
                 raise SystemExit(7)
@@ -87,8 +98,7 @@ def worker():
         if case == 'disconnect-reset-tail':
             # A wrong ack plus more than one pipe buffer must be drained
             # even when the socket write has already failed.
-            sys.stdout.buffer.write(b'done\n' + b'1097\n' * 32768)
-            sys.stdout.buffer.flush()
+            write_fixture(b'done\n' + b'1097\n' * 32768)
             print('fixture disconnect tail flushed', file=sys.stderr)
             return
         if case in ('disconnect-reset-exit', 'finish-reset', 'followup-finish-reset',
@@ -220,8 +230,7 @@ def worker():
         print(1097)
     if case == 'long-tail':
         # Force multiple pipe reads after a correct done/cancelled ack.
-        sys.stdout.buffer.write(b'1097\n' * 32768)
-        sys.stdout.buffer.flush()
+        write_fixture(b'1097\n' * 32768)
         print('fixture tail flushed', file=sys.stderr)
     if case in ('exit', 'tool-reset-exit'):
         raise SystemExit(7)
