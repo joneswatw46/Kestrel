@@ -555,6 +555,40 @@ class Eviction(unittest.TestCase):
                     self.assertIn(b'PASS selected single-step', passed.stdout)
                     self.assertIn(b'PASS selected reset', passed.stdout)
 
+    def test_8k_reset_greedy_pair(self):
+        greedy_log = self.capture(
+            8191, 512, 42731520, 112486564, 268402688
+        ).replace(b'token=0 ', b'token=6309 ')
+        ids = check_capture(
+            8191, 0, b'6309 1046\n', greedy_log
+        )
+        reset_log = self.capture(
+            16381, 512, 42731520, 112486564, 8 * 8191 ** 2,
+            capacity=8191
+        ).replace(b'token=0 ', b'token=6309 ')
+        check_reset(
+            8191, 0,
+            b'6309\ncancelled\n6309\n1046\ndone\n',
+            reset_log, ids
+        )
+        with self.assertRaisesRegex(ValueError, r'line=3 '):
+            check_reset(
+                8191, 0,
+                b'6309\ncancelled\n6310\n1046\ndone',
+                reset_log, ids
+            )
+        with self.assertRaisesRegex(ValueError, r'line=4 '):
+            check_reset(
+                8191, 0,
+                b'6309\ncancelled\n6309\n1047\ndone',
+                reset_log, ids
+            )
+        check_reset(
+            8191, 0,
+            b'6309\ncancelled\n6309\n1046\ndone\n',
+            reset_log, ids
+        )
+
     def test_reset_score_width(self):
         R = 32767
         rows = 2 * R - 1
