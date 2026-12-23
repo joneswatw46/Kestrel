@@ -98,7 +98,8 @@ __device__
 #endif
 inline void rank_exact(Block block, double* values, std::uint32_t* ids,
                        const double* tile, unsigned base, unsigned count,
-                       double* winners, std::uint32_t* out, int* accepted) {
+                       double* winners, std::uint32_t* out, int* accepted,
+                       bool check_float_range = false) {
     // Tiles are issued in order on one stream. A rejected tile poisons
     // this query, including its last tile. Base zero starts a fresh query.
     if (base && *accepted != 1) return;
@@ -112,6 +113,16 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
         } else if (i >= start && i - start < count) {
             const double value = tile[i - start];
             invalid |= !(value >= -DBL_MAX && value <= DBL_MAX);
+            // Without the parallel FP32 audit, reject narrowing overflow
+            // during the same tile load. Keep the original FP64 sort key.
+            if (check_float_range) {
+#if defined(__CUDA_ARCH__)
+                invalid |= !isfinite(__double2float_rn(value));
+#else
+                // Round-to-nearest overflow midpoint, including ties.
+                invalid |= !(value > -0x1.ffffffp127 && value < 0x1.ffffffp127);
+#endif
+            }
             values[i] = value;
             ids[i] = base + (i - start);
         } else {
@@ -183,11 +194,12 @@ static __global__ void select(const float* scores, unsigned visible,
 }
 
 static __global__ void select_exact(const double* tile, unsigned base, unsigned count,
-                                    double* winners, std::uint32_t* out, int* accepted) {
+                                    double* winners, std::uint32_t* out, int* accepted,
+                                    bool check_float_range) {
     __shared__ double values[width + chunk];
     __shared__ std::uint32_t ids[width + chunk];
     rank_exact(CudaBlock{threadIdx.x, blockDim.x}, values, ids, tile, base, count,
-               winners, out, accepted);
+               winners, out, accepted, check_float_range);
 }
 } // namespace dsa_detail
 
@@ -195,14 +207,16 @@ static __global__ void select_exact(const double* tile, unsigned base, unsigned 
 // must wait for a successful final verdict before using the retained IDs.
 inline void select_dsa_exact(std::span<const double> tile, std::size_t base,
                              std::span<double> winners, std::span<std::uint32_t> out,
-                             int* accepted, cudaStream_t stream = nullptr) {
+                             int* accepted, cudaStream_t stream = nullptr,
+                             bool check_float_range = false) {
     if (tile.empty() || tile.size() > dsa_detail::chunk || base % dsa_detail::chunk ||
         base > kestrel::kMaxTokens - tile.size() || !tile.data() || !accepted ||
         winners.size() != kestrel::kDsaTopK || out.size() != kestrel::kDsaTopK ||
         !winners.data() || !out.data())
         throw std::invalid_argument("invalid exact DSA tile");
     dsa_detail::select_exact<<<1, 256, 0, stream>>>(
-        tile.data(), unsigned(base), unsigned(tile.size()), winners.data(), out.data(), accepted);
+        tile.data(), unsigned(base), unsigned(tile.size()), winners.data(), out.data(), accepted,
+        check_float_range);
     check(cudaGetLastError());
 }
 
