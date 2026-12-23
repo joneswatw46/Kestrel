@@ -425,17 +425,30 @@ def tool_choices(payload):
         raise ValueError('expected one tool choice')
     # A buffered answer may omit the sole index. Dict equality alone
     # would also accept false and 0.0 in place of integer zero.
-    index = choices[0].get('index', 0)
+    choice = choices[0]
+    index = choice.get('index', 0)
     if type(index) is not int or index != 0:
         raise ValueError('wrong tool choice index')
+    streaming = 'delta' in choice
+    if ((streaming and 'message' in choice) or
+            choice.keys() & {'content', 'tool_calls', 'function', 'arguments'}):
+        raise ValueError('unexpected tool choice payload')
+    part = choice.get('delta' if streaming else 'message', {})
+    if not isinstance(part, dict):
+        raise ValueError('invalid tool choice framing')
+    calls = part.get('tool_calls', [])
+    if not isinstance(calls, list) or (not streaming and 'tool_calls' in part and not calls):
+        raise ValueError('invalid tool calls')
     # Retry checks may compare only the changed SSE frame. Check every
     # delta here, leaving buffered message.tool_calls unindexed.
-    for call in choices[0].get('delta', {}).get('tool_calls', []):
-        if type(call.get('index')) is not int or call['index'] < 0:
+    for call in calls:
+        if not isinstance(call, dict):
+            raise ValueError('invalid tool call')
+        if streaming and (type(call.get('index')) is not int or call['index'] < 0):
             raise ValueError('wrong tool call index')
     # Both replay entry points pin the same response header. A retry can
     # change a single delta without changing the completion it belongs to.
-    kind = 'chat.completion.chunk' if 'delta' in choices[0] else 'chat.completion'
+    kind = 'chat.completion.chunk' if streaming else 'chat.completion'
     if (frame.get('id') != 'id' or frame.get('model') != 'Nano' or
             type(frame.get('created')) is not int or frame['created'] != 1 or
             frame.get('object') != kind):
@@ -453,6 +466,8 @@ def tool_events(frames):
         event, = tool_choices(frame[6:])
         if 'index' not in event:
             raise ValueError('missing tool choice index')
+        if 'delta' not in event or 'finish_reason' not in event:
+            raise ValueError('incomplete tool event')
         events.append(event)
     if (events[0]['delta'] != {'role': 'assistant'} or
             any(event['finish_reason'] is not None for event in events[:-1]) or
@@ -535,6 +550,17 @@ def check_tool_headers():
             else:
                 raise AssertionError(f'accepted wrong tool header {change!r}')
         tool_choices(json.dumps(reply))
+        choice, = reply['choices']
+        invalid = [None, [], {'tool_calls': None}, {'tool_calls': {}}, {'tool_calls': [None]}]
+        if field == 'message':
+            invalid.append({'tool_calls': []})
+        for part in invalid:
+            try:
+                tool_choices(json.dumps(dict(reply, choices=[dict(choice, **{field: part})])))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f'accepted malformed {field}: {part!r}')
         # HTTP retries sometimes compare only the changed choice. The
         # cancelled turn must not survive beside an otherwise valid one.
         stale = [dict(index=0, id='previous')]
@@ -548,6 +574,31 @@ def check_tool_headers():
                     raise
             else:
                 raise AssertionError(f'accepted stale payload in {kind}: {extra!r}')
+
+
+def check_tool_retry_frames():
+    def event(**choice):
+        kind = 'chat.completion.chunk' if 'delta' in choice else 'chat.completion'
+        reply = dict(id='id', model='Nano', created=1, object=kind, choices=[dict(index=0, **choice)])
+        return b'data: ' + json.dumps(reply).encode()
+
+    delta = dict(tool_calls=[dict(index=0)])
+    frames = [event(delta=dict(role='assistant'), finish_reason=None),
+              event(delta=delta, finish_reason=None),
+              event(delta={}, finish_reason='tool_calls'), b'data: [DONE]', b'']
+    tool_events(frames)
+    previous = dict(content='cancelled')
+    for change in (dict(message=previous, delta=delta, finish_reason=None),
+                   dict(message=previous, finish_reason=None),
+                   dict(content='cancelled', delta=delta, finish_reason=None),
+                   dict(delta=delta)):
+        frames[1] = event(**change)
+        try:
+            tool_events(frames)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'accepted malformed retry frame: {change!r}')
 
 
 def check_buffered_tool_headers():
@@ -1360,6 +1411,7 @@ def tool_replay(command, root):
     check_duplicate_tool_fields()
     check_tool_choice_indices()
     check_tool_headers()
+    check_tool_retry_frames()
     check_buffered_tool_headers()
     tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
         type='object', properties=dict(path=dict(type='string')), required=['path'])))
