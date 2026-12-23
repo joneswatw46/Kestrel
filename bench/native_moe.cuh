@@ -268,8 +268,7 @@ struct Batch {
             const dim3 grid((expert_hidden+3)/4,n*selected);
             if (reuse_count && n>1) warp_expert<true,true,true><<<grid,128>>>(
                 table,routes,data(input),data(hidden),output.status(),partners);
-            else if (reuse_count) warp_expert<true,true><<<grid,128>>>(
-                table,routes,data(input),data(hidden),output.status());
+            // A single row has no duplicate experts. Use the control kernel.
             else warp_expert<true><<<grid,128>>>(
                 table, routes, data(input), data(hidden), output.status());
             ++tuned->expert;
@@ -282,8 +281,6 @@ struct Batch {
             const dim3 grid((latent+3)/4,n*selected);
             if (reuse_count && n>1) warp_expert<false,true,true><<<grid,128>>>(
                 table,routes,data(hidden),data(rows),output.status(),partners);
-            else if (reuse_count) warp_expert<false,true><<<grid,128>>>(
-                table,routes,data(hidden),data(rows),output.status());
             else warp_expert<false><<<grid,128>>>(
                 table, routes, data(hidden), data(rows), output.status());
             ++tuned->expert;

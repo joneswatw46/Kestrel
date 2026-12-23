@@ -2102,7 +2102,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     check(cudaMemcpy(&pairs,batch->reuse_count->ptr,sizeof(int),cudaMemcpyDeviceToHost));
                     check(cudaMemset(batch->reuse_count->ptr,0,sizeof(int)));
                     std::cerr << "sm120_group tiles=" << batch->grouped_tiles << " pairs=" << pairs
-                              << " single=" << batch->single_tiles << " audit_bytes=" << sizeof(int) << '\n';
+                              << " single=" << batch->single_tiles << " single_path=control audit_bytes=" << sizeof(int) << '\n';
                     batch->grouped_tiles = batch->single_tiles = 0;
                 }
                 if (matrices)
