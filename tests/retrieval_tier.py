@@ -1,4 +1,4 @@
-"""Freeze or audit one complete six-case Nano retrieval tier, offline.
+"""Freeze or audit one Nano retrieval tier offline, six cases by default.
 
 Keep build, checkpoint and environment provenance with the original captures.
 Only the raw inputs, answers and per-run resource counters are checked here.
@@ -13,9 +13,17 @@ from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt,
 from retrieval_fixture import retrieval_manifest
 
 
-def check_tier(count, captures, *, reset=None, step=None, step_first=False):
+def tier_manifest(count, minimal):
+    # Only an explicit opt-in may omit the rotated versions. Never infer
+    # the scope from which captures happen to be available.
+    if type(minimal) is not bool:
+        raise ValueError('expected a boolean minimal flag')
+    return tuple(row for row in retrieval_manifest(count) if not minimal or row[1] == 0)
+
+
+def check_tier(count, captures, *, reset=None, step=None, step_first=False, minimal=False):
     remaining = {(s, v): (digest, answer)
-                 for s, v, digest, answer in retrieval_manifest(count)}
+                 for s, v, digest, answer in tier_manifest(count, minimal)}
     verified = {}
     sources = {}
 
@@ -113,15 +121,17 @@ class _StepGroup(argparse.Action):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('count', type=int, choices=(8190, 32766, 131070, 262142))
+    parser.add_argument('--minimal', action='store_true',
+                        help='only the three first, middle and last queries with variant 0')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--manifest', action='store_true', help='print expected inputs only')
     fields = ('SLOT', 'VARIANT', 'EXIT', 'PROMPT', 'STDOUT', 'STDERR')
     mode.add_argument('--capture', action='append', nargs=6, metavar=fields)
     parser.set_defaults(step_first=False, duplicate_group=None)
     parser.add_argument('--reset', action=_StepGroup, nargs=6, metavar=fields,
-                        help='audit one --stdin-replay cancel and retry after all six captures')
+                        help='audit one --stdin-replay cancel and retry after all requested captures')
     step_fields = fields[:2] + tuple(f'{run}_{field}' for run in ('DONE', 'CANCEL') for field in fields[2:])
     parser.add_argument('--step', action=_StepGroup, nargs=10, metavar=step_fields,
                         help='audit separate --stdin-prompt completion and cancellation for one case')
@@ -129,7 +139,7 @@ if __name__ == '__main__':
     if args.manifest:
         if args.reset or args.step:
             parser.error(f'supply --{"reset" if args.reset else "step"} once with --capture only')
-        for entry in retrieval_manifest(args.count):
+        for entry in tier_manifest(args.count, args.minimal):
             print(*entry)
     else:
         try:
@@ -139,7 +149,7 @@ if __name__ == '__main__':
                 slot, variant = map(_cli_int, args.step[:2])
                 step = (slot, variant, _cli_run(args.step[2:6]), _cli_run(args.step[6:]))
             check_tier(args.count, map(_cli_record, args.capture), reset=reset,
-                       step=step, step_first=args.step_first)
+                       step=step, step_first=args.step_first, minimal=args.minimal)
         except ValueError as exc:
             message = str(exc)
             if args.duplicate_group:
@@ -147,7 +157,8 @@ if __name__ == '__main__':
             parser.error(message)
         if args.duplicate_group:
             parser.error(f'supply --{args.duplicate_group} once with --capture only')
-        print(f'PASS retrieval inputs and answers count={args.count} cases=6')
+        scope = 'cases=3 scope=minimal slots=0,1,2 variant=0' if args.minimal else 'cases=6'
+        print(f'PASS retrieval inputs and answers count={args.count} {scope}')
         if reset:
             print(f'PASS retrieval reset slot={reset[0]} variant={reset[1]}')
         if step:

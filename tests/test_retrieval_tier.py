@@ -212,6 +212,44 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(retry.stdout, b'PASS retrieval inputs and answers count=8190 cases=6\n'
                                            b'PASS retrieval reset slot=0 variant=0\n')
 
+    def test_minimal_requires_three_originals_and_binds_reset(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli, cases = self._tier_8k(root)
+            command = cli[:4]
+            minimal = command + ['--minimal']
+            first, rotated, middle, _, last, _ = [
+                ['--capture', str(s), str(v), str(code), *paths] for s, v, code, *paths in cases
+            ]
+            captures = last + first + middle
+            out, log = root / 'retry.out', root / 'retry.err'
+            out.write_bytes(b'6309\ncancelled\n6309\n1046\ndone\n')
+            log.write_bytes(fixtures.Eviction.capture(
+                16381, 512, 42731520, 112486564, 536739848, capacity=8191
+            ).replace(b'token=0 ', b'token=6309 '))
+            reset = ['--reset', '0', '0', '0', cases[0][3], out, log]
+            good = subprocess.run(minimal + captures + reset, capture_output=True)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertEqual(good.stdout, b'PASS retrieval inputs and answers count=8190 cases=3 '
+                                          b'scope=minimal slots=0,1,2 variant=0\n'
+                                          b'PASS retrieval reset slot=0 variant=0\n')
+            for args, reason in (
+                    (command + captures, b'missing records [(0, 1), (1, 1), (2, 1)]'),
+                    (minimal + first + last, b'missing records [(1, 0)]'),
+                    (minimal + first + last + first, b'unexpected or repeated record (0, 0)'),
+                    (minimal + rotated + middle + last, b'unexpected or repeated record (0, 1)'),
+                    (minimal + captures + rotated, b'unexpected or repeated record (0, 1)'),
+                    (minimal + captures + ['--reset', '0', '1', *reset[3:]],
+                     b'unexpected reset record (0, 1)'),
+                    (minimal + first[:3] + ['17'] + first[4:] + rotated, b'resident exit 17')):
+                with self.subTest(reason=reason):
+                    result = subprocess.run(args, capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b'')
+                    self.assertIn(reason, result.stderr)
+
     def test_tier_step_uses_independent_captures_and_first_failure(self):
         import subprocess
 
@@ -417,6 +455,12 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stderr, b"")
             self.assertEqual(result.stdout, b"".join(expected_lines))
+            minimal = subprocess.run(
+                [sys.executable, "-B", script, str(count), "--minimal", "--manifest"],
+                capture_output=True, timeout=20,
+            )
+            self.assertEqual(minimal.returncode, 0, minimal.stderr)
+            self.assertEqual(minimal.stdout, b"".join(expected_lines[::2]))
 
     def test_32k_pinned_tier_manifest(self):
         # Pin actual b422c14 Nano 32K retrieval manifest serialization.
