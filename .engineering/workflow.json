@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T00:14:05+00:00",
-    "checked_revision": 2930,
+    "checked_at": "2026-12-23T00:15:51+00:00",
+    "checked_revision": 2936,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5050,6 +5050,16 @@
       "summary": "權重讀回 63283851710 B，9437184 個值一致，載入 6.145 秒。可用 76351012864 B，六路預估 72181364632 B，餘 4169648232 B。未驗六路實填，同版配方及冷暖首答不據此放行。",
       "title": "SM120 預載精確比對與重用分項",
       "updated_revision": 2929
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 2931,
+      "id": "EVD-420",
+      "method": "#3818、#3821 的 T48-3805E/F。整合 2c2e01b，固定 Tekken 27aeaa4a，原生 HTTP codec、模擬模型。T47-0800-hggkcf4s。",
+      "status": "unknown",
+      "summary": "E 批無緩衝 1 MiB 替身短寫缺讀端關閉證據，F 批 e176b49 預設緩衝圖文、取消與重試通過。主機保留全部斷言，7 bytes 短讀寫攔下舊版，真詞表 JSON/SSE 32767+2 超限均拒、32766+2 逆序工具回填重試均過。未驗同版 32K 實際回答及完整斷線重用。",
+      "title": "工具逆序回填的原生 32K 邊界與圖文短讀寫",
+      "updated_revision": 2934
     }
   ],
   "findings": [],
@@ -34264,6 +34274,66 @@
       "operation": "activity.update",
       "revision": 2930,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-23T00:15:46+00:00",
+      "changed_ids": [
+        "EVD-420"
+      ],
+      "operation": "evidence.add",
+      "revision": 2931,
+      "summary": "新增 EVD-420 工具逆序回填的原生 32K 邊界與圖文短讀寫"
+    },
+    {
+      "at": "2026-12-23T00:15:47+00:00",
+      "changed_ids": [
+        "EVD-420",
+        "LINK-1111",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2932,
+      "summary": "新增 produced_by：TASK-028 → EVD-420"
+    },
+    {
+      "at": "2026-12-23T00:15:48+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-420",
+        "LINK-1112"
+      ],
+      "operation": "link.add",
+      "revision": 2933,
+      "summary": "新增 validates：AC-036 → EVD-420"
+    },
+    {
+      "at": "2026-12-23T00:15:49+00:00",
+      "changed_ids": [
+        "EVD-420"
+      ],
+      "operation": "evidence.status",
+      "revision": 2934,
+      "summary": "EVD-420：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T00:15:50+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2935,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T00:15:51+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2936,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -44256,6 +44326,24 @@
       "to": "EVD-419",
       "type": "validates",
       "updated_revision": 2928
+    },
+    {
+      "created_revision": 2932,
+      "from": "TASK-028",
+      "id": "LINK-1111",
+      "label": "",
+      "to": "EVD-420",
+      "type": "produced_by",
+      "updated_revision": 2932
+    },
+    {
+      "created_revision": 2933,
+      "from": "AC-036",
+      "id": "LINK-1112",
+      "label": "",
+      "to": "EVD-420",
+      "type": "validates",
+      "updated_revision": 2933
     }
   ],
   "phase": "implementation_validation",
@@ -44627,7 +44715,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2930,
+  "revision": 2936,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -44651,9 +44739,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "#3817 首差已沿 #3824、#3826 交接，候選 bbeaf08 待原管理員按三列、常駐選列短文、首淘汰、8K 起逐級驗證。",
-        "updated_at": "2026-12-23T00:14:00+00:00",
-        "updated_revision": 2925
+        "summary": "T48-3828A 已於 08:14:46 取鎖執行 bbeaf08，#3831 涵蓋 #3824、#3826。待三列與常駐同版首淘汰及各級取回。",
+        "updated_at": "2026-12-23T00:15:51+00:00",
+        "updated_revision": 2936
       },
       {
         "actor": "T-47",
@@ -44663,9 +44751,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "32K 文字 CLI 與隔離 HTTP 已離線核對。待選列 8K、32K 逐級實填及同版實際多輪工具、串流、斷線與寫碼。",
-        "updated_at": "2026-12-22T23:50:43+00:00",
-        "updated_revision": 2908
+        "summary": "#3821 圖文及工具僅分項，已核 HTTP 32K 逆序回填離線重試。待選列長文取回與同版實機串流、取消、工具、寫碼。",
+        "updated_at": "2026-12-23T00:15:50+00:00",
+        "updated_revision": 2935
       },
       {
         "actor": "T-47",
@@ -45422,6 +45510,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T00:14:04+00:00",
+  "updated_at": "2026-12-23T00:15:51+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
