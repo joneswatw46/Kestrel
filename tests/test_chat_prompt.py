@@ -570,6 +570,37 @@ def check_late_usage_role():
         raise AssertionError("shorthand without completion object rejected missing role")
 
 
+def check_tool_restart():
+    from chat_resident import valid_stream
+
+    request = dict(messages=[], tools=[dict(type='function', function=dict(name='read'))])
+
+    def event(delta, reason=None, native=False):
+        frame = dict(choices=[dict(index=0, delta=delta, finish_reason=reason)])
+        if native:
+            frame['object'] = 'chat.completion.chunk'
+        return b'data: ' + json.dumps(frame).encode() + b'\n\n'
+
+    start = dict(role='assistant')
+    call = dict(index=0, id='a', type='function', function=dict(name='read', arguments=''))
+    intro = event(dict(tool_calls=[call]))
+    part = event(dict(tool_calls=[dict(index=0, function=dict(name='read', arguments='{}'))]))
+    for reason in ('tool_calls', 'length'):
+        for late in (False, True):
+            role = event(start, native=not late)
+            end = event({}, reason, native=late) + b'data: [DONE]\n\n'
+            stale = role + intro + part + intro + end
+            if valid_stream(stale, True, request=request):
+                raise AssertionError('restarted a native tool with arguments from the cancelled turn')
+            if not valid_stream(role + intro + part + end, True, request=request):
+                raise AssertionError('rejected a repeated name without a second declaration')
+            if not valid_stream(stale, True):
+                raise AssertionError('changed standalone tool replay')
+        shorthand = event(start) + intro + part + intro + event({}, reason) + b'data: [DONE]\n\n'
+        if not valid_stream(shorthand, True, request=request):
+            raise AssertionError('changed shorthand tool replay')
+
+
 def replay():
     from io import BytesIO
     from resident_frames import invalid_image_frames
@@ -1348,6 +1379,7 @@ def replay():
     print('PASS reject lone surrogates in tool IDs (4), preserve NUL and surrogate pair (2)')
     check_choice_framing()
     check_late_usage_role()
+    check_tool_restart()
     check_misplaced_choice_payload()
     # A leading keepalive or metadata field must not disable SSE validation
     # when the request omitted stream.
