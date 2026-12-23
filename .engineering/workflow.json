@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T00:44:48+00:00",
-    "checked_revision": 2968,
+    "checked_at": "2026-12-23T01:04:16+00:00",
+    "checked_revision": 2978,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5130,6 +5130,26 @@
       "summary": "主機反例證明兩種算術可造成差異，未證實 F 原因。沿 #3856 補 CUDA --indexer-cutoff、前級及原 8K 第一題、各級取回與效能。",
       "title": "順序點積、獨立混頭捨入與第一筆分數失配回讀",
       "updated_revision": 2966
+    },
+    {
+      "artifact": "tests/test_retrieval_tier.py",
+      "created_revision": 2969,
+      "id": "EVD-428",
+      "method": "c7dc6c4、5eae7b4。tests/test_resident_eviction.py 25/25，tests/test_retrieval_tier.py 12/12，8K/32K 雙序保留第一筆錯誤。128K 六題中 (1,0) 截到 4294443008 遭拒，還原 68718952448 後全過。",
+      "status": "unknown",
+      "summary": "只驗證離線判據。#3859 原 b422c14 通過兩種截止列歸約、短文、2049 及重置。保留 T48-3828F 失配，待 8K 原檔、六題、重置及各級實填。",
+      "title": "按擷取順序核對步進與重置，拒絕 128K 計分截斷",
+      "updated_revision": 2972
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 2973,
+      "id": "EVD-429",
+      "method": "b02ed4b。修前 32K CLI / HTTP 共 4 個提前回覆被接受，修後均拒絕且重試成功。tests/test_chat_prompt.py 66 行 PASS。整合 5eae7b4 固定詞表、圖文配對 56 行 PASS。",
+      "status": "unknown",
+      "summary": "原語法、動作與重置契約不變。僅驗模擬程序及原生詞表，待同版實機長文及工具串流。",
+      "title": "拒絕 next 或 cancel 前已排入管線的後續回覆",
+      "updated_revision": 2976
     }
   ],
   "findings": [],
@@ -34724,6 +34744,106 @@
       "operation": "activity.update",
       "revision": 2968,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T01:04:08+00:00",
+      "changed_ids": [
+        "EVD-428"
+      ],
+      "operation": "evidence.add",
+      "revision": 2969,
+      "summary": "新增 EVD-428 按擷取順序核對步進與重置，拒絕 128K 計分截斷"
+    },
+    {
+      "at": "2026-12-23T01:04:09+00:00",
+      "changed_ids": [
+        "EVD-428",
+        "LINK-1127",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2970,
+      "summary": "新增 produced_by：TASK-027 → EVD-428"
+    },
+    {
+      "at": "2026-12-23T01:04:10+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-428",
+        "LINK-1128"
+      ],
+      "operation": "link.add",
+      "revision": 2971,
+      "summary": "新增 validates：AC-035 → EVD-428"
+    },
+    {
+      "at": "2026-12-23T01:04:10+00:00",
+      "changed_ids": [
+        "EVD-428"
+      ],
+      "operation": "evidence.status",
+      "revision": 2972,
+      "summary": "EVD-428：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T01:04:11+00:00",
+      "changed_ids": [
+        "EVD-429"
+      ],
+      "operation": "evidence.add",
+      "revision": 2973,
+      "summary": "新增 EVD-429 拒絕 next 或 cancel 前已排入管線的後續回覆"
+    },
+    {
+      "at": "2026-12-23T01:04:12+00:00",
+      "changed_ids": [
+        "EVD-429",
+        "LINK-1129",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 2974,
+      "summary": "新增 produced_by：TASK-028 → EVD-429"
+    },
+    {
+      "at": "2026-12-23T01:04:13+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-429",
+        "LINK-1130"
+      ],
+      "operation": "link.add",
+      "revision": 2975,
+      "summary": "新增 validates：AC-036 → EVD-429"
+    },
+    {
+      "at": "2026-12-23T01:04:14+00:00",
+      "changed_ids": [
+        "EVD-429"
+      ],
+      "operation": "evidence.status",
+      "revision": 2976,
+      "summary": "EVD-429：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T01:04:15+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2977,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T01:04:16+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 2978,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -44860,6 +44980,42 @@
       "to": "EVD-427",
       "type": "validates",
       "updated_revision": 2965
+    },
+    {
+      "created_revision": 2970,
+      "from": "TASK-027",
+      "id": "LINK-1127",
+      "label": "",
+      "to": "EVD-428",
+      "type": "produced_by",
+      "updated_revision": 2970
+    },
+    {
+      "created_revision": 2971,
+      "from": "AC-035",
+      "id": "LINK-1128",
+      "label": "",
+      "to": "EVD-428",
+      "type": "validates",
+      "updated_revision": 2971
+    },
+    {
+      "created_revision": 2974,
+      "from": "TASK-028",
+      "id": "LINK-1129",
+      "label": "",
+      "to": "EVD-429",
+      "type": "produced_by",
+      "updated_revision": 2974
+    },
+    {
+      "created_revision": 2975,
+      "from": "AC-036",
+      "id": "LINK-1130",
+      "label": "",
+      "to": "EVD-429",
+      "type": "validates",
+      "updated_revision": 2975
     }
   ],
   "phase": "implementation_validation",
@@ -45231,7 +45387,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2968,
+  "revision": 2978,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -45255,9 +45411,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "保留 T48-3828F 8K 首差 slot=3 query=1762 position=908。b422c14 已交 #3856，待裝置算術、雙排名與同輸入。",
-        "updated_at": "2026-12-23T00:44:46+00:00",
-        "updated_revision": 2967
+        "summary": "5eae7b4 已驗步進順序與 128K 計數。沿 #3856 和 #3861 核對 b422c14 的 8K 首題、餘五題及取消重置，保留原首敗。",
+        "updated_at": "2026-12-23T01:04:15+00:00",
+        "updated_revision": 2977
       },
       {
         "actor": "T-47",
@@ -45267,9 +45423,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "82f171a 32K 提前交付修正已驗 CLI、HTTP 與工具回填替身，待同版生成、取消重試及寫碼。",
-        "updated_at": "2026-12-23T00:44:47+00:00",
-        "updated_revision": 2968
+        "summary": "b02ed4b 已拒絕提前 ID 或取消確認，離線重試通過。待同版實際生成、工具串流、取消及寫碼。",
+        "updated_at": "2026-12-23T01:04:16+00:00",
+        "updated_revision": 2978
       },
       {
         "actor": "T-47",
@@ -46026,6 +46182,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T00:44:47+00:00",
+  "updated_at": "2026-12-23T01:04:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }

@@ -74,6 +74,8 @@ T-48 在全載實例排空後獨立執行 `kestrel-vision-test CHECKPOINT`。用
 
 ### 單輪生成與索引資料
 
+常駐程序每次回傳 ID 後，除末步外，都必須等候 `next` 或 `cancel`。若送出動作前回覆管線中已經有下一個 ID 或取消確認，CLI 和 HTTP 都應中止本次交換，禁止回報成功。用 `python3 -B tests/test_chat_prompt.py` 核對兩種提前輸出和同輸入重試。
+
 主機串流測試另在第一個工具 ID 後斷線並以新連線重播兩個呼叫。最後一個 token 寫入失敗時只准回覆 `done`。工具解碼或寫入失敗若遇排空異常，須保留原始錯誤。啟動器讀完回覆後分列 `ack_match` 與 `worker_exit`。模擬程序以錯誤回覆及退出碼 7 驗證兩個診斷都能保留，禁止送出完成事件。
 
 用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行 Nano 請求，明送 `max_tokens`。預設提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，不得當作可見答案。
@@ -512,6 +514,8 @@ T48-3828E 在 `70c65c2` 通過原輸入短文、2,049 列與取消重置，重�
 
 兩個獨立單次步進程序可在上述 greedy 核對指令追加 `--single-step "$done_code" "$done_out" "$done_err" "$cancel_code" "$cancel_out" "$cancel_err"`。先交完成，再交取消。兩者均配置 R 列，分別實寫 R、R−1 列，各自以 8×N×(N+1)/2 計算分數總數。三份 stderr 分開留存，另有同程序重試時仍須加驗 `--reset`。
 
+同時提供 `--reset` 和 `--single-step` 時，請按實際擷取順序排列這兩組參數。工具先核提示與 greedy，接著依給定的組別順序回報第一筆錯誤。`--single-step` 組內仍先核完成、再核取消。
+
 #### 長文首中尾的固定答案
 
 先跑 `python3 -B tests/test_retrieval_fixture.py "$CHECKPOINT"`，以固定 Nano 詞表核對 24 個輸入與答案。執行前用 [retrieval_prompt](../tests/retrieval_fixture.py) 產生原始提示及預期首個 ID，分別固定提示摘要、輸入、答案和版本。每級保留兩個輸出位置。提示長度依序為 8190、32766、131070、262142。以 0 起算，三筆紀錄從第 8、提示長度整除 2、提示長度減 24 個位置開始。查詢槽位 0、1、2 各跑兩版。版本 0 的答案依序為紅、綠、藍，版本 1 只交換三個顏色詞元，應依序答藍、紅、綠。
@@ -519,6 +523,8 @@ T48-3828E 在 `70c65c2` 通過原輸入短文、2,049 列與取消重置，重�
 沿用同版選列 greedy 及原始收據，寫入列數為提示長度加一。在上述提示摘要核對指令加入 `--retrieval "$SLOT" "$VARIANT"`。工具先比對實際提示與指定槽位及版本，再檢查預測首個 ID。首差連同兩版輸出保留。每級六組都應取回對應詞元，另驗同版重置和數值。這是固定詞元的補全測試，實際模型取回與完整長文驗收仍須由 T-48 執行。
 
 執行前以 `python3 -B tests/retrieval_tier.py 8190 --manifest` 固定六列槽位、版本、LF 提示摘要與預期答案。收齊同一級後，以同一版 `python3 -B tests/retrieval_tier.py 8190` 接六組 `--capture SLOT VARIANT EXIT PROMPT STDOUT STDERR`。其他級替換提示長度。順序不限，每組須有獨立的原始輸出與日誌。兩組答案相同時允許內容逐位相同，重用同一檔案或連結則拒絕。缺組、重複、輸入不符、退出失敗、錯答或計數不合均保留首差。另核執行收據、版本、五開關與檔案來源，單靠複製檔案無法證明分別執行過。
+
+128K 是上述四級中第一個單題分數總數超過 32 位元無號整數上限的級別。`python3 -B tests/test_retrieval_tier.py` 將其中一題的 68,718,952,448 筆截為低 32 位元的 4,294,443,008 筆，核對拒絕位置，還原原始紀錄後再驗全部六題。
 
 ### 12 月 22 日 17:35 HTTP 斷線與權重回讀
 
