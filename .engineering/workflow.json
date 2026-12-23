@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T04:19:49+00:00",
-    "checked_revision": 3136,
+    "checked_at": "2026-12-23T04:41:30+00:00",
+    "checked_revision": 3150,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5440,6 +5440,36 @@
       "summary": "T47-1210-50qf0agr。F 原模型回修四次，B 獨立實測兩個弱化對照均遭攔截，整合 9 項回歸通過。只驗收據完整性，無真實冷暖效能結論。",
       "title": "跨冷暖批次比對兩個輸出 ID",
       "updated_revision": 3135
+    },
+    {
+      "artifact": "tests/retrieval_tier.py",
+      "created_revision": 3137,
+      "id": "EVD-459",
+      "method": "#3954、T-15 第618輪核實 b422c14 與原退出收據。a724751、f3e5c6f 對照輸入及位置。",
+      "status": "unknown",
+      "summary": "T48-3828J 單題 0-0 退出 0，6309/1046，262136 calls、4294836224 scores，首答含完整驗證 5663.68 秒。原迴圈受控退出 1，換色未測。T48-3905J-cont 等 1-0、2-0 與同版取消重播。T47-1230-105y8an0，D 兩入口 49 項通過，選題腳本誤判 0_1 已修。獨立拒絕 12/12，合法 8/8，未核實整級或原生效能。",
+      "title": "32K 首題與題界停止、選題及重播識別",
+      "updated_revision": 3140
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 3141,
+      "id": "EVD-460",
+      "method": "14e3533、bd220ea，固定詞表離線 HTTP、JSON 與 SSE 重播，另驗頂層殘留和無效 JSON 物件。",
+      "status": "unknown",
+      "summary": "T47-1230-c-10d_sx3f 模擬 51 項通過。T47-1230-105y8an0 獨立拒絕 14 個殘留、6 個無效物件，4 個正常保留。原先非物件回報錯誤型別，回修重驗。尚待 T-48 同版 207/208。",
+      "title": "HTTP 重試的頂層工具殘留與無效回覆",
+      "updated_revision": 3144
+    },
+    {
+      "artifact": "tests/test_dsa_profile.py",
+      "created_revision": 3146,
+      "id": "EVD-461",
+      "method": "cdaa8c8、0b1a746。在 32K 暖樣次答改壞後同時截斷尾列或破壞解碼時鐘。8K 合成 quick 與 native 冷暖樣區分實測零及缺測。",
+      "status": "unknown",
+      "summary": "T47-1230-105y8an0。B 獨立核次答優先 2/2。F 原模型修正漏建暖樣，異常缺值、零值及計數錯置皆攔截 6/6。選題與報表合計 16 項通過。尚無同版 8K 與 32K 原生配對或長文實測，未外推工期。",
+      "title": "同版次答首差與分模式冷暖監控缺值",
+      "updated_revision": 3149
     }
   ],
   "findings": [],
@@ -36713,6 +36743,146 @@
       "operation": "activity.update",
       "revision": 3136,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T04:38:47+00:00",
+      "changed_ids": [
+        "EVD-459"
+      ],
+      "operation": "evidence.add",
+      "revision": 3137,
+      "summary": "新增 EVD-459 32K 首題與題界停止、選題及重播識別"
+    },
+    {
+      "at": "2026-12-23T04:38:48+00:00",
+      "changed_ids": [
+        "EVD-459",
+        "LINK-1189",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3138,
+      "summary": "新增 produced_by：TASK-027 → EVD-459"
+    },
+    {
+      "at": "2026-12-23T04:38:49+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-459",
+        "LINK-1190"
+      ],
+      "operation": "link.add",
+      "revision": 3139,
+      "summary": "新增 validates：AC-035 → EVD-459"
+    },
+    {
+      "at": "2026-12-23T04:38:50+00:00",
+      "changed_ids": [
+        "EVD-459"
+      ],
+      "operation": "evidence.status",
+      "revision": 3140,
+      "summary": "EVD-459：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:38:50+00:00",
+      "changed_ids": [
+        "EVD-460"
+      ],
+      "operation": "evidence.add",
+      "revision": 3141,
+      "summary": "新增 EVD-460 HTTP 重試的頂層工具殘留與無效回覆"
+    },
+    {
+      "at": "2026-12-23T04:38:51+00:00",
+      "changed_ids": [
+        "EVD-460",
+        "LINK-1191",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3142,
+      "summary": "新增 produced_by：TASK-028 → EVD-460"
+    },
+    {
+      "at": "2026-12-23T04:38:52+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-460",
+        "LINK-1192"
+      ],
+      "operation": "link.add",
+      "revision": 3143,
+      "summary": "新增 validates：AC-036 → EVD-460"
+    },
+    {
+      "at": "2026-12-23T04:38:53+00:00",
+      "changed_ids": [
+        "EVD-460"
+      ],
+      "operation": "evidence.status",
+      "revision": 3144,
+      "summary": "EVD-460：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:38:54+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3145,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T04:41:25+00:00",
+      "changed_ids": [
+        "EVD-461"
+      ],
+      "operation": "evidence.add",
+      "revision": 3146,
+      "summary": "新增 EVD-461 同版次答首差與分模式冷暖監控缺值"
+    },
+    {
+      "at": "2026-12-23T04:41:26+00:00",
+      "changed_ids": [
+        "EVD-461",
+        "LINK-1193",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3147,
+      "summary": "新增 produced_by：TASK-027 → EVD-461"
+    },
+    {
+      "at": "2026-12-23T04:41:27+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-461",
+        "LINK-1194"
+      ],
+      "operation": "link.add",
+      "revision": 3148,
+      "summary": "新增 validates：AC-035 → EVD-461"
+    },
+    {
+      "at": "2026-12-23T04:41:28+00:00",
+      "changed_ids": [
+        "EVD-461"
+      ],
+      "operation": "evidence.status",
+      "revision": 3149,
+      "summary": "EVD-461：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:41:29+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3150,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -47407,6 +47577,60 @@
       "to": "EVD-458",
       "type": "validates",
       "updated_revision": 3134
+    },
+    {
+      "created_revision": 3138,
+      "from": "TASK-027",
+      "id": "LINK-1189",
+      "label": "",
+      "to": "EVD-459",
+      "type": "produced_by",
+      "updated_revision": 3138
+    },
+    {
+      "created_revision": 3139,
+      "from": "AC-035",
+      "id": "LINK-1190",
+      "label": "",
+      "to": "EVD-459",
+      "type": "validates",
+      "updated_revision": 3139
+    },
+    {
+      "created_revision": 3142,
+      "from": "TASK-028",
+      "id": "LINK-1191",
+      "label": "",
+      "to": "EVD-460",
+      "type": "produced_by",
+      "updated_revision": 3142
+    },
+    {
+      "created_revision": 3143,
+      "from": "AC-036",
+      "id": "LINK-1192",
+      "label": "",
+      "to": "EVD-460",
+      "type": "validates",
+      "updated_revision": 3143
+    },
+    {
+      "created_revision": 3147,
+      "from": "TASK-027",
+      "id": "LINK-1193",
+      "label": "",
+      "to": "EVD-461",
+      "type": "produced_by",
+      "updated_revision": 3147
+    },
+    {
+      "created_revision": 3148,
+      "from": "AC-035",
+      "id": "LINK-1194",
+      "label": "",
+      "to": "EVD-461",
+      "type": "validates",
+      "updated_revision": 3148
     }
   ],
   "phase": "implementation_validation",
@@ -47778,7 +48002,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3136,
+  "revision": 3150,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -47802,9 +48026,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "已核 T-48 #3948 接件，離線修正退出碼、首差和冷暖配對回歸。待 J 0-0 實際退出、1-0、2-0、同版取消重播，8K/32K 僅必要同條件實測。",
-        "updated_at": "2026-12-23T04:19:49+00:00",
-        "updated_revision": 3136
+        "summary": "J 首題 0-0 退出 0，原迴圈題界受控退出 1。#3954 由 T48-3905J-cont 續補 1-0、2-0 和一次同版取消重播。離線已修槽位及次答首差，等待完整原始收據與必要冷暖配對。",
+        "updated_at": "2026-12-23T04:41:29+00:00",
+        "updated_revision": 3150
       },
       {
         "actor": "T-47",
@@ -47814,9 +48038,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "原生工具回覆與回填契約已離線對核，待原 T-48 207/208 同版 JSON 與串流收據，保留四份舊紀錄。",
-        "updated_at": "2026-12-23T04:18:27+00:00",
-        "updated_revision": 3131
+        "summary": "離線 HTTP 重試已拒絕頂層舊工具資料和無效回覆。沿 T-48 等待 207/208 JSON 與 SSE 實機擷取。",
+        "updated_at": "2026-12-23T04:38:54+00:00",
+        "updated_revision": 3145
       },
       {
         "actor": "T-47",
@@ -48573,6 +48797,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T04:19:49+00:00",
+  "updated_at": "2026-12-23T04:41:29+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
