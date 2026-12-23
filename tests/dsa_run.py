@@ -1,0 +1,104 @@
+"""Select one T-48 probe. No device access unless --capture is given.
+
+Run only inside the administrator's guarded single-batch environment. The
+administrator checks the previous tier, build, power and lease receipts.
+This command neither schedules follow-ups nor retries an unsuccessful run.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from retrieval_fixture import retrieval_prompt
+
+
+TIERS = {"8k": 8190, "32k": 32766, "128k": 131070, "256k": 262142}
+WORKFLOW = Path(__file__).resolve().parents[1] / ".engineering/workflow.json"
+FLAGS = ("KESTREL_FP8_KV", "KESTREL_FP8_INDEX_KEYS", "KESTREL_FP8_INDEX_CHECK",
+         "KESTREL_FP8_INDEX_RANK", "KESTREL_FP8_SELECTED")
+
+
+def select(state, tier, slot, mode):
+    """Resolve dependencies from the canonical graph, never from a phase label."""
+    if mode not in ("full", "quick", "native"):
+        raise ValueError("unknown DSA mode")
+    multi = tier in ("six-text", "six-mixed")
+    target = "TASK-011" if multi else "TASK-027"
+    tasks = {t["id"]: t["status"] for t in state["tasks"]}
+    requires = {link["from"] for link in state["links"]
+                if link["type"] == "depends_on" and link["to"] == target}
+    expected = ({"TASK-007", "TASK-009", "TASK-020"} if multi else {"TASK-019", "TASK-030"})
+    if not expected <= requires or target not in tasks:
+        raise ValueError("missing release dependencies")
+    pending = sorted(t for t in requires if tasks.get(t) != "verified")
+    if multi:
+        # Six simultaneous independent histories. Do not substitute six
+        # sequential calls or use the text fixture as an image request.
+        return dict(task=target, tier=tier, mode=mode, pending=pending,
+                    positions_per_slot=262144, retrieval_slots=[0, 1, 2, 0, 1, 2],
+                    blocked="requires the concurrent resident driver")
+    if pending:
+        raise ValueError("unverified prerequisites: " + ", ".join(pending))
+    if tier not in TIERS or type(slot) is not int or slot not in (0, 1, 2):
+        raise ValueError("invalid tier or position")
+    prompt, answer = retrieval_prompt(TIERS[tier], slot, 0)
+    return dict(task=target, tier=tier, mode=mode, slot=slot, variant=0,
+                expected_first=answer, prompt_sha256=hashlib.sha256(prompt).hexdigest())
+
+
+def capture(plan, binary, checkpoint, output, sha, phase):
+    if "blocked" in plan:
+        raise ValueError(plan["blocked"])
+    if not sha or not re.fullmatch("[0-9a-f]{40}", sha) or phase not in ("cold", "warm"):
+        raise ValueError("capture needs the build SHA and measured cold/warm classification")
+    from dsa_profile import read_run
+
+    raw, _ = retrieval_prompt(TIERS[plan["tier"]], plan["slot"], 0)
+    if hashlib.sha256(raw).hexdigest() != plan["prompt_sha256"]:
+        raise ValueError("input changed")
+    # Exclusively create one directory per attempt. Leave even a failed
+    # attempt intact and let the administrator decide on full diagnostics.
+    output.mkdir(mode=0o700)
+    (output / "prompt.ids").write_bytes(raw)
+    env = os.environ.copy()
+    for key in ("FP8_PROJECTION_TRACE", "STEP_TRACE", "DRAFT_TRACE", "MIXER_TRACE",
+                "CONV_TRACE", "CPU_TRACE", "INDEXER12_TRACE", "INDEXER12_KEYS",
+                "INDEXER12_QUERIES", "INDEXER12_SCALES"):
+        env.pop("KESTREL_" + key, None)
+    env.update(dict.fromkeys(FLAGS, "1"), KESTREL_DSA_MODE=plan["mode"])
+    argv = [binary, "--resident-greedy", "2", checkpoint, "--stdin-ids"]
+    with (output / "out").open("xb") as out, (output / "err").open("xb") as err:
+        result = subprocess.run(argv, input=raw, stdout=out, stderr=err, env=env)
+    run = dict(sha=sha, mode=plan["mode"], phase=phase, prompt="prompt.ids",
+               stdout="out", stderr="err", exit=result.returncode)
+    (output / "runs.json").write_text(json.dumps([run]) + "\n")
+    _, ids, sample = read_run(run, output)
+    if ids[0] != plan["expected_first"]:
+        raise ValueError("unexpected retrieval answer")
+    return dict(plan=plan, ids=ids, sample=sample, acceptance=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("tier", choices=(*TIERS, "six-text", "six-mixed"))
+    parser.add_argument("--slot", choices=(0, 1, 2), type=int, default=0)
+    parser.add_argument("--mode", choices=("quick", "full", "native"), default="quick")
+    parser.add_argument("--capture", nargs=3, metavar=("PREFIX", "CHECKPOINT", "NEW_DIR"))
+    parser.add_argument("--sha")
+    parser.add_argument("--phase", choices=("cold", "warm"))
+    args = parser.parse_args()
+    try:
+        plan = select(json.loads(WORKFLOW.read_bytes()), args.tier, args.slot, args.mode)
+        if args.capture:
+            binary, root, output = args.capture
+            plan = capture(plan, binary, root, Path(output), args.sha, args.phase)
+        print(json.dumps(plan, allow_nan=False))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

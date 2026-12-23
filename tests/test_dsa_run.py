@@ -1,0 +1,53 @@
+"""Exercise the administrator's command without a model, GPU or service."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import dsa_run as run
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.graph = json.loads(run.WORKFLOW.read_bytes())
+
+    def test_dependencies(self):
+        for tier in ("six-text", "six-mixed"):
+            plan = run.select(self.graph, tier, 0, "quick")
+            self.assertEqual(plan["retrieval_slots"], [0, 1, 2, 0, 1, 2])
+            self.assertEqual(plan["positions_per_slot"], 262144)
+            with self.assertRaisesRegex(ValueError, "concurrent"):
+                run.capture(plan, None, None, None, None, None)
+        for task in self.graph["tasks"]:
+            if task["id"] == "TASK-030":
+                task["status"] = "planned"
+        with self.assertRaisesRegex(ValueError, "TASK-030"):
+            run.select(self.graph, "32k", 0, "native")
+        self.graph["links"] = []
+        with self.assertRaisesRegex(ValueError, "missing"):
+            run.select(self.graph, "32k", 0, "full")
+
+    def test_single_launch(self):
+        for slot, mode in enumerate(("quick", "full", "native")):
+            plan = run.select(self.graph, "32k", slot, mode)
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "case"
+                with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 17)) as launch:
+                    with self.assertRaisesRegex(ValueError, "exit 17"):
+                        run.capture(plan, "prefix", "checkpoint", target, "a" * 40, "warm")
+                    with self.assertRaises(FileExistsError):
+                        run.capture(plan, "prefix", "checkpoint", target, "a" * 40, "warm")
+                    launch.assert_called_once()
+                    self.assertEqual(launch.call_args.args[0],
+                                     ["prefix", "--resident-greedy", "2", "checkpoint", "--stdin-ids"])
+                    kwargs = launch.call_args.kwargs
+                    self.assertEqual(kwargs["env"]["KESTREL_DSA_MODE"], mode)
+                    self.assertTrue(all(kwargs["env"][key] == "1" for key in run.FLAGS))
+                    self.assertEqual(kwargs["input"], run.retrieval_prompt(32766, slot, 0)[0])
+                    self.assertEqual(json.loads((target / "runs.json").read_bytes())[0]["exit"], 17)
+
+
+if __name__ == "__main__":
+    unittest.main()
