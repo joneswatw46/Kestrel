@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T03:31:37+00:00",
-    "checked_revision": 3091,
+    "checked_at": "2026-12-23T03:45:28+00:00",
+    "checked_revision": 3094,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -36173,6 +36173,36 @@
       "operation": "activity.update",
       "revision": 3091,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-23T03:45:25+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3092,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T03:45:26+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3093,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T03:45:27+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 3094,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -47076,7 +47106,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3091,
+  "revision": 3094,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -47099,10 +47129,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "waiting",
-        "summary": "查詢轉置、獨立擷取與 32K 固定摘要離線通過，待 #3899 同版核對及原 J 批長文首題。",
-        "updated_at": "2026-12-23T03:31:35+00:00",
-        "updated_revision": 3089
+        "state": "running",
+        "summary": "複核 32K 主機逐列解碼與整級擷取首差，J 批在途。",
+        "updated_at": "2026-12-23T03:45:25+00:00",
+        "updated_revision": 3092
       },
       {
         "actor": "T-47",
@@ -47111,10 +47141,10 @@
         "node_id": "TASK-028",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
-        "state": "waiting",
-        "summary": "207/208 排空後斷線、換格式重試及回填離線通過，保留 #3864 併 #3899 實機。",
-        "updated_at": "2026-12-23T03:31:36+00:00",
-        "updated_revision": 3090
+        "state": "running",
+        "summary": "對照 native SSE 多工具宣告順序與固定詞表回歸。",
+        "updated_at": "2026-12-23T03:45:26+00:00",
+        "updated_revision": 3093
       },
       {
         "actor": "T-47",
@@ -47123,10 +47153,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "waiting",
-        "summary": "驗過預載異常退出後拒絕重用及復原，待同版實機來源與成本。",
-        "updated_at": "2026-12-23T03:31:36+00:00",
-        "updated_revision": 3091
+        "state": "running",
+        "summary": "核對跨越 32K 的頁表預算與錯誤拒絕。",
+        "updated_at": "2026-12-23T03:45:27+00:00",
+        "updated_revision": 3094
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -47871,6 +47901,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T03:31:36+00:00",
+  "updated_at": "2026-12-23T03:45:27+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
