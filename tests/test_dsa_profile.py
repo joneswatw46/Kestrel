@@ -321,6 +321,19 @@ class Profiles(unittest.TestCase):
         self.assertEqual(median['gpu_util_pct'], 100.0)
         self.assertEqual(median['bandwidth_gb_s'], 0.0)
 
+    def test_nonzero_median_underflow(self):
+        self.add_runs(8190)
+        self.add_runs(8190)
+        first, second, third = [r for r in self.runs if r['mode'] == 'quick']
+        first['bandwidth_gb_s'] = 0.0
+        second['bandwidth_gb_s'] = 5e-324
+        third['bandwidth_gb_s'] = 0.0
+        with self.assertRaisesRegex(ValueError, 'underflowed median for bandwidth_gb_s'):
+            compare([first, second], self.root)
+        quick = compare([first, second, third], self.root)['groups'][0]['modes']['quick']
+        self.assertEqual(quick['median']['bandwidth_gb_s'], 0.0)
+        self.assertEqual(quick['bandwidth_gb_s_samples'], 3)
+
     def test_cli(self):
         manifest = self.root / 'runs.json'
         manifest.write_text(json.dumps(self.runs))
