@@ -585,6 +585,9 @@ def check_tool_restart():
     call = dict(index=0, id='a', type='function', function=dict(name='read', arguments=''))
     intro = event(dict(tool_calls=[call]))
     part = event(dict(tool_calls=[dict(index=0, function=dict(name='read', arguments='{}'))]))
+    second = event(dict(tool_calls=[dict(call, index=1, id='b')]))
+    prefix = event(dict(tool_calls=[dict(index=1, function=dict(arguments='{"path":"'))]))
+    suffix = event(dict(tool_calls=[dict(index=1, function=dict(arguments='b"}'))]))
     for reason in ('tool_calls', 'length'):
         for late in (False, True):
             role = event(start, native=not late)
@@ -596,9 +599,21 @@ def check_tool_restart():
                 raise AssertionError('rejected a repeated name without a second declaration')
             if not valid_stream(stale, True):
                 raise AssertionError('changed standalone tool replay')
+            # A delayed fragment from the previous turn can precede the
+            # second introduction yet leave a valid JSON argument object.
+            early = role + intro + prefix + part + second + suffix + end
+            if valid_stream(early, True, request=request):
+                raise AssertionError('accepted arguments before the second tool declaration')
+            if not valid_stream(role + intro + second + prefix + part + suffix + end, True, request=request):
+                raise AssertionError('rejected interleaved arguments after both declarations')
+            if not valid_stream(early, True):
+                raise AssertionError('changed standalone argument replay')
         shorthand = event(start) + intro + part + intro + event({}, reason) + b'data: [DONE]\n\n'
         if not valid_stream(shorthand, True, request=request):
             raise AssertionError('changed shorthand tool replay')
+        early = event(start) + intro + prefix + part + second + suffix + event({}, reason) + b'data: [DONE]\n\n'
+        if not valid_stream(early, True, request=request):
+            raise AssertionError('changed shorthand argument replay')
 
 
 def replay():
