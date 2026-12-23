@@ -479,6 +479,36 @@ class Eviction(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'PASS selected reset', result.stdout)
 
+    def test_cancel_checks_unemitted_oracle_before_read(self):
+        def fail_if_read():
+            raise AssertionError("reader must not be touched")
+
+        for bad in (-1, 262144, True, False, 1.0, '1046', None):
+            with self.assertRaises(ValueError) as caught:
+                check_step_readers(
+                    8191,
+                    0,
+                    fail_if_read,
+                    fail_if_read,
+                    (6309, bad),
+                    'cancel',
+                )
+            self.assertEqual(str(caught.exception), "invalid cancel greedy ID index=1")
+
+        stdout = b'6309\ncancelled\n'
+        stderr = self.capture(
+            8190, 512, 42731520, 112486564, 268337160, capacity=8191
+        ).replace(b'token=0 ', b'token=6309 ')
+        for second in (0, 262143):
+            check_step_readers(
+                8191,
+                0,
+                lambda: stdout,
+                lambda: stderr,
+                (6309, second),
+                'cancel',
+            )
+
     def test_single_step_capacity_and_counters(self):
         for rows, pages, storage, workspace, done, cancel in (
             (2049, 129, 10766592, 80497068, 16801800, 16785408),
