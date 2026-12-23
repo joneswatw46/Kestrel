@@ -256,6 +256,25 @@ class Profiles(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, pattern):
                     compare(runs, self.root)
 
+    def test_oversized_stderr_first_difference(self):
+        runs = [self.runs[0], self.runs[2]]
+        log = self.root / runs[1]["stderr"]
+        out = self.root / runs[1]["stdout"]
+        log.write_bytes(log.read_bytes() + b"x" * 65536)
+        cases = (
+            (b"6309 1047\n", r"greedy output mismatch.*1047.*1046"),
+            (b"6309 1047", r"missing LF"),
+            (b"6309 1046\n", r"oversized capture"),
+        )
+        for payload, required in cases:
+            with self.subTest(payload=payload):
+                out.write_bytes(payload)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"run\[1\]:.*{required}",
+                ):
+                    compare(runs, self.root)
+
     def test_audit_and_clock_tampering(self):
         for index, before, after in (
                 (0, b'rows=8191', b'rows=8190'), (0, b'calls=65528', b'calls=65527'),
