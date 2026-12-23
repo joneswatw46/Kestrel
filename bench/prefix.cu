@@ -713,7 +713,7 @@ struct ShortKv {
         }
         // Every mode consumes the same device-selected FP64 set. Restore
         // causal accumulation order and free selected scratch for attention.
-        std::sort(exact.begin(), exact.end());
+        kestrel::order_dsa_positions(exact, count);
         check(cudaMemcpy(ids, exact.data(), keep * sizeof(*ids), cudaMemcpyHostToDevice));
         return {ids, keep};
     }
