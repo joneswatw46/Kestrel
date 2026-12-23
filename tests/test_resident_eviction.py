@@ -251,26 +251,27 @@ class Eviction(unittest.TestCase):
             self.assertRaises(ValueError, check_capture, 8191, 0, raw, log, verify_first=self.fail)
 
     def test_step_first_prediction_precedes_stderr(self):
-        ids = (6309, 1046)
-        for mode in ("done", "cancel"):
-            remainder = b"1046\ndone\n" if mode == "done" else b"cancelled\n"
-            with self.assertRaisesRegex(
-                ValueError,
-                rf"(?s)(?=.*{mode})(?=.* output line=1 expected=)(?=.*6309)(?=.*18677)",
-            ):
-                check_step_readers(
-                    8191, 0,
-                    lambda: b"18677\n" + remainder,
-                    lambda: self.fail("stderr reader must not be called"),
-                    ids, mode,
-                )
-            with self.assertRaisesRegex(ValueError, r"resident exit 7"):
-                check_step_readers(
-                    8191, 7,
-                    lambda: self.fail("stdout reader called before status check"),
-                    lambda: self.fail("stderr reader called before status check"),
-                    ids, mode,
-                )
+        rows, ids = 8191, (6309, 1046)
+        for mode, remainder in (("done", b"1046\ndone\n"), ("cancel", b"cancelled\n")):
+            with self.subTest(mode=mode):
+                def read_stdout():
+                    return b"18677\n" + remainder
+                def read_stderr():
+                    self.fail("stderr reader invoked")
+
+                with self.assertRaises(ValueError) as cm:
+                    check_step_readers(rows, 0, read_stdout, read_stderr, ids, mode)
+                expected_text = f"{mode} output line=1 expected=b'6309' got=b'18677'"
+                self.assertEqual(str(cm.exception), expected_text)
+
+                with self.assertRaises(ValueError) as cm:
+                    check_step_readers(
+                        rows, 7,
+                        lambda: self.fail("stdout reader invoked"),
+                        lambda: self.fail("stderr reader invoked"),
+                        ids, mode,
+                    )
+                self.assertEqual(str(cm.exception), "resident exit 7")
 
     def test_reset_reader_order(self):
         from resident_eviction import check_reset_readers
