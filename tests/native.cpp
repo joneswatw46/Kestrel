@@ -1,5 +1,6 @@
 #include "native.hpp"
 #include "native_prefill.hpp"
+#include "native_curve.hpp"
 #include "native_metrics.hpp"
 #include <sstream>
 #include <iostream>
@@ -83,6 +84,34 @@ int main() {
     check(config(0,false,base+159).chunk == 7);
     check(config(0,false,base+160).budget.required() == base+160);
     check(config(0,false,base+999).chunk == max_chunk);
+    std::vector<int> curve_ids(curve_limit,42);
+    require_request(curve_ids,1,false,Tp1{},true);
+    reject([&]{ require_request(curve_ids,1,false); });
+    reject([&]{ require_request(curve_ids,2,false,Tp1{},true); });
+    curve_ids.push_back(1);
+    reject([&]{ require_request(curve_ids,1,false,Tp1{},true); });
+    check(configure(12,0,false,pattern,8192,budget,base+160,10,20,true).chunk==8);
+    reject([&]{ configure(12,0,false,pattern,8193,budget,base+160,10,20,true); });
+    {
+        bench::CurveRank rank;
+        constexpr size_t count = kDsaTopK+1;
+        std::vector<std::uint8_t> pages(totalPageBytes(count));
+        for (size_t i=0;i<count;++i) {
+            const auto loc = locate(7,i,count);
+            auto* page = pages.data()+loc.page*kPageBytes;
+            const float scale=1;
+            std::memcpy(page+loc.offsets[5],&scale,sizeof(scale));
+            if (i+1==count) page[loc.offsets[2]]=0x38;
+        }
+        rank.query[0]=1;
+        rank.heads[0]=1;
+        rank.ranked.resize(kDsaTopK);
+        rank.ranked[0]=count-1;
+        std::iota(rank.ranked.begin()+1,rank.ranked.end(),0u);
+        rank.verify(pages,7,count);
+        rank.ranked[0]=0;
+        try { rank.verify(pages,7,count); return 1; } catch (const std::runtime_error&) {}
+    }
     try { config(0,false,base+19); return 1; } catch (const std::runtime_error&) {}
     try { config(1,false,base+160); return 1; } catch (const std::runtime_error&) {}
     reject([&]{ config(0,true,base+160); });

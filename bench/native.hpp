@@ -32,6 +32,7 @@ struct Expert {
 };
 
 constexpr int max_chunk = 8;
+constexpr int curve_limit = 8192;
 constexpr unsigned routed_layers = 28, expert_count = 512;
 constexpr unsigned selected_count = 10;
 constexpr unsigned long long table_bytes = routed_layers * expert_count * sizeof(Expert);
@@ -45,9 +46,9 @@ struct Config {
 // current device. Avoid an allocation probe that can consume the reservation.
 inline Config configure(int major, int minor, bool integrated, std::string_view pattern,
                         size_t prompt, DeviceBudget base, std::uint64_t free,
-                        std::uint64_t fixed, std::uint64_t per_row) {
+                        std::uint64_t fixed, std::uint64_t per_row, bool curve = false) {
     device::require_sm120(major, minor);
-    if (integrated || pattern.size() != 72 || !prompt || prompt > 2048 ||
+    if (integrated || pattern.size() != 72 || !prompt || prompt > (curve ? curve_limit : 2048u) ||
         !base.weights || !base.reserve || !per_row ||
         std::count(pattern.begin(),pattern.end(),'M') != 32 ||
         std::count(pattern.begin(),pattern.end(),'*') != 8 ||
@@ -86,11 +87,12 @@ inline void validate_pair(const std::string& name, Projection p,
 
 // No implicit switch from the reference/diagnostic modes. Short TP1 only.
 inline void require_request(std::span<const int> ids, int outputs, bool tracing,
-                            Tp1 = Tp1{}) {
-    if (ids.empty() || ids.size() > 2048 || outputs < 1 ||
-        size_t(outputs - 1) > 2048 - ids.size() || tracing ||
+                            Tp1 = Tp1{}, bool curve = false) {
+    const size_t limit = curve ? curve_limit : 2048;
+    if (ids.empty() || ids.size() > limit || outputs < 1 || (curve && outputs != 1) ||
+        size_t(outputs - 1) > limit - ids.size() || tracing ||
         std::any_of(ids.begin(), ids.end(), [](int id){ return id < 0 || id >= 262144; }))
-        throw std::invalid_argument("Native requires short untraced TP1 text");
+        throw std::invalid_argument("invalid Native TP1 text length, output or trace");
 }
 
 // Stable greedy order is defined on the same FP32 boundary as Reference.

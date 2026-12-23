@@ -24,6 +24,7 @@
 #include "native_table.cuh"
 #include "native_moe.cuh"
 #include "native_metrics.hpp"
+#include "native_curve.hpp"
 #include "resident_options.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
@@ -585,6 +586,8 @@ struct ShortKv {
     std::optional<Values<device::SelectedKvScratch>> selected;
     std::optional<Values<float>> long_scores;
     size_t selected_calls = 0;
+    using FinalRanks = std::array<bench::CurveRank,kestrel::kLayers>;
+    std::unique_ptr<FinalRanks> curve_ranks;
     DsaProfile profile;
     Values<int> accepted{1};
     sm120_native::Report* deferred = nullptr;
@@ -624,7 +627,8 @@ struct ShortKv {
 
     void project_index(size_t layer, const double* x, double* q, double* context) {
         index_keys.at(layer).compute(x, q, context);
-        if (index_queries.empty()) return;
+        if (index_queries.empty() || (curve_ranks && indexed_rows.at(layer)<kestrel::kDsaTopK))
+            return;
         const auto* projected = index_queries.at(layer).compute(x, q, nullptr);
         if (selected) {
             // The normal attention projection overwrites q next. Save the
@@ -713,6 +717,12 @@ struct ShortKv {
                               offsetof(device::SelectedKvScratch, valid);
         check(cudaMemcpy(&result, verdict, device::SelectedRank::bytes(keep), cudaMemcpyDeviceToHost));
         auto exact = result.checked_rows(keep);
+        if (curve_ranks && count == size_t(capacity)) {
+            auto& last = curve_ranks->at(layer);
+            last.query = query;
+            last.heads = mixing;
+            last.ranked.assign(exact.begin(),exact.end());
+        }
         if (audit) {
             const auto start = profile.start();
             try {
@@ -749,8 +759,9 @@ struct ShortKv {
             profile.charge(start);
         }
         std::span<const std::uint32_t> ids;
-        if (!index_queries.empty()) ids = check_rank(layer, token);
-        if (selected) {
+        const bool dense_prefix = curve_ranks && token < kestrel::kDsaTopK;
+        if (!index_queries.empty() && !dense_prefix) ids = check_rank(layer, token);
+        if (selected && !dense_prefix) {
             // ids lives in scratch until the verdict. Mapping and publication
             // use a disjoint buffer, including on cancellation and reset.
             device::attend_selected_kv(pool.pages(), layer, token + 1, token, ids, pool.table(),
@@ -762,7 +773,7 @@ struct ShortKv {
                                     scratch.data(), accepted.data());
         }
         require_accepted("FP8 KV attention rejected", 2);
-        if (selected) ++selected_calls;
+        if (selected && !dense_prefix) ++selected_calls;
         if (!index_keys.empty()) ++indexed_rows.at(layer);
     }
 };
@@ -1538,7 +1549,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool compare_dsa = mode == "--native-dsa";
-    const bool fixed_samples = mode == "--native-bench";
+    const bool curve = mode == "--native-curve";
+    const bool fixed_samples = mode == "--native-bench" || curve;
     const bool generate_native = mode == "--native" || fixed_samples;
     const bool native_forward = mode == "--native-layers" || compare_dsa || generate_native;
     const bool native_core = mode == "--native-check" || mode == "--native-layout" || native_forward;
@@ -1624,7 +1636,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     // Only the checked selected path can consume a history longer than
     // the dense kernel. The final prediction occupies no page but is
     // still part of the logical context.
-    const int history_limit = selected_index ? int(kestrel::kMaxTokens) - 1 : top_k;
+    const int history_limit = curve ? kestrel::native::curve_limit :
+                              selected_index ? int(kestrel::kMaxTokens) - 1 : top_k;
     bench::KvCapacity kv_capacity(history_limit);
     int length = 0;
     for (const auto& prompt : prompts) {
@@ -1647,7 +1660,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     for (int i = root + 1; prompts.empty() && i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--stdin-ids") {
-            tokens = bench::resident_stdin_ids(std::cin, resident_greedy && selected_index,
+            tokens = bench::resident_stdin_ids(std::cin, resident_greedy && (selected_index || curve),
                                                argc - root - 1, history_limit, vocab);
             length = static_cast<int>(tokens.size());
             break;
@@ -1683,7 +1696,20 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     if (native_core)
         kestrel::native::require_request(tokens, count, !fp8_kv || (index_keys && !compare_dsa) || stepped ||
             !prompts.empty() || std::getenv("KESTREL_CONV_TRACE") ||
-            std::getenv("KESTREL_MIXER_TRACE") || std::getenv("KESTREL_STEP_TRACE"));
+            std::getenv("KESTREL_MIXER_TRACE") || std::getenv("KESTREL_STEP_TRACE"), kestrel::Tp1{}, curve);
+    if (curve) {
+        auto enabled = [](const char* name) {
+            const auto* flag = std::getenv(name);
+            return flag && std::string_view(flag)=="1";
+        };
+        if (!enabled("KESTREL_NATIVE_BATCH_GDP") || !enabled("KESTREL_SM120_WARP") ||
+            std::getenv("KESTREL_NATIVE_STAGES") || tokens.size()!=size_t(capacity))
+            throw std::invalid_argument("curve requires GDP and WARP without stage profiling");
+        if (capacity > top_k) {
+            index_keys = rank_index = selected_index = true;
+            dsa_mode = "native";
+        }
+    }
     const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (projection_path) {
         if (capacity > top_k) throw std::invalid_argument("projection capture requires a short prefix");
@@ -1744,7 +1770,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 experts + latent * (3 + selected) + selected * expert_hidden + width) +
                 sizeof(Routing<double>);
             auto cfg = kestrel::native::configure(prop.major, prop.minor, prop.integrated,
-                pattern, tokens.size(), budget, free_bytes, sm120_native::Output::workspace, per_row);
+                pattern, tokens.size(), budget, free_bytes, sm120_native::Output::workspace, per_row, curve);
             budget = cfg.budget;
             native_rows = cfg.chunk;
         }
@@ -1787,6 +1813,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         if (check_index && dsa_mode != "native")
             s.short_kv->readback.emplace(rank_index && dsa_mode != "quick");
         if (selected_index) {
+            if (curve) s.short_kv->curve_ranks = std::make_unique<ShortKv::FinalRanks>();
             auto* tmp = s.short_kv->selected.emplace(1).data();
             // A rejected first tile writes only its verdict. Initialize the
             // adjacent payload once so even the failure copy reads defined bytes.
@@ -2173,6 +2200,14 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             // positions overwrite every visible row. No cross-prompt reuse.
             for (int sample=0; sample < (fixed_samples ? 2 : 1); ++sample) {
                 if (sample) s.reset();
+                if (curve) {
+                    s.short_kv->indexed_rows.fill(0);
+                    s.short_kv->selected_calls = 0;
+                    if (auto& ranks = s.short_kv->curve_ranks)
+                        for (auto& rank : *ranks) rank.ranked.clear();
+                    auto pages = s.short_kv->pool.pages();
+                    check(cudaMemset(pages.data(),0,pages.size()));
+                }
                 std::vector<int> generated;
                 generated.reserve(count);
                 auto& output = batch->output;
@@ -2225,6 +2260,29 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                           << " trunk_tps=" << tokens.size()*1000.0/ms << '\n';
                 metric.write(std::cerr,sample,int(tokens.size()),chunks,native_rows,
                              output.bytes-bytes,output.copies-copies);
+                if (curve) {
+                    auto& kv = *s.short_kv;
+                    for (const auto& layer : s.attention_cache)
+                        if (layer->position != capacity) throw std::runtime_error("incomplete curve history");
+                    const size_t sparse = size_t(std::max(0,capacity-top_k))*kestrel::kLayers;
+                    if (kv.selected_calls != sparse) throw std::runtime_error("curve selection count");
+                    size_t audit_bytes = 0;
+                    if (sparse) {
+                        if (!kv.curve_ranks) throw std::runtime_error("missing curve rank");
+                        auto pages = kv.pool.pages();
+                        std::vector<std::uint8_t> host(pages.size());
+                        check(cudaMemcpy(host.data(),pages.data(),pages.size(),cudaMemcpyDeviceToHost));
+                        audit_bytes = pages.size();
+                        for (size_t l=0;l<kestrel::kLayers;++l) {
+                            if (kv.indexed_rows[l]!=tokens.size()) throw std::runtime_error("curve index count");
+                            kv.curve_ranks->at(l).verify(host,l,tokens.size());
+                        }
+                    }
+                    std::cerr << "native_curve sample=" << sample << " positions=" << capacity
+                              << " selections=" << sparse << " final_rank_layers=" << (sparse?kestrel::kLayers:0)
+                              << " rank_d2h_bytes=" << sparse*(516*sizeof(double)+device::SelectedRank::bytes(top_k))
+                              << " audit_d2h_bytes=" << audit_bytes << '\n';
+                }
             }
             return;
         }
@@ -2676,7 +2734,7 @@ int main(int argc, char** argv) try {
     if (mode == "--native-dsa")
         run<double>(argc, argv, {}, {}, true, true, true, true, true, "full");
     else if (mode == "--native-check" || mode == "--native-layout" || mode == "--native-layers" ||
-             mode == "--native" || mode == "--native-bench")
+             mode == "--native" || mode == "--native-bench" || mode == "--native-curve")
         run<double>(argc, argv, {}, {}, true);
     else if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step") {
