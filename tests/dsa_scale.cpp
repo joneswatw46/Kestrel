@@ -148,6 +148,46 @@ void signed_heads() {
     }
 }
 
+void ordered_dot() {
+    using device::kv_detail::score_row;
+    // All components survive E4M3 round trips. The warp tree used to
+    // cancel lanes 0 and 2 before adding the small value from lane 1.
+    constexpr float scale = 0x1.000002p0f;
+    std::array<float, 128> key{};
+    key[0] = 448.f * scale;
+    key[1] = 0x1p-9f * scale;
+    key[2] = -key[0];
+    std::array<std::uint8_t, 128> codes;
+    check(encode_fp8_kv(key, codes) == scale);
+    std::array<float, 128> decoded;
+    decode_fp8_kv(codes, scale, decoded);
+    check(key == decoded);
+    bench::IndexQuery q{};
+    q[0] = q[2] = 448.f;
+    q[1] = 0x1p-9f;
+    auto rounded = q;
+    bench::round_index_query(rounded);
+    check(q == rounded);
+    const double tree = double(q[1]) * key[1] / std::sqrt(512.);
+    const double ordered = 0x1p-18 / std::sqrt(512.);
+    check(float(tree) == 0x1.6a09eap-23f && float(ordered) == 0x1.6a09e6p-23f);
+    indexer_test::Heads weights{1., 0., 0., 0.};
+    auto exact = [&] { return score_row<double>(codes.data(), scale, q.data(), weights.data()); };
+    check(exact() == ordered);
+    check(score_row<float>(codes.data(), scale, q.data(), weights.data()) == float(ordered));
+    check(std::isinf(score_row<float>(codes.data(), 0.f, q.data(), weights.data())));
+    weights[3] = NAN;
+    check(std::isinf(exact()));
+    weights[3] = 0.;
+    q[511] = INFINITY;
+    check(std::isinf(exact()));
+    q[511] = 0.f;
+    codes[127] = 0xff;
+    check(std::isinf(exact()));
+    codes[127] = 0;
+    check(exact() == ordered);
+}
+
 void query_overflow_retry() {
     for (std::size_t last = 127; last < 512; last += 128) {
         bench::IndexQuery q{};
@@ -173,6 +213,7 @@ int main() {
     capture_test();
     head_capture_test();
     signed_heads();
+    ordered_dot();
     query_overflow_retry();
     std::vector<std::uint8_t> storage(totalPageBytes(length));
     auto page = [&](std::size_t i) {
