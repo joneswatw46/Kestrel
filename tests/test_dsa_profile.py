@@ -77,6 +77,39 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'greedy output mismatch'):
             compare(runs, self.root)
 
+    def test_missing_telemetry_per_phase(self):
+        self.add_runs(8190, phase='warm')
+        runs = [
+            run for run in self.runs if run['mode'] in ('quick', 'native')
+        ]
+        for run in runs:
+            if run['phase'] == 'cold' and run['mode'] == 'quick':
+                run['gpu_util_pct'] = 0
+                run['bandwidth_gb_s'] = 0.0
+            elif run['phase'] == 'warm' and run['mode'] == 'native':
+                run['gpu_util_pct'] = 72
+                run['bandwidth_gb_s'] = 120.5
+        result = compare(runs, self.root)
+        self.assertEqual(len(result['groups']), 2)
+        self.assertIs(result['acceptance'], False)
+        actual = {
+            (group['phase'], mode): (
+                group['modes'][mode]['median']['gpu_util_pct'],
+                group['modes'][mode]['median']['bandwidth_gb_s'],
+                group['modes'][mode]['gpu_util_pct_samples'],
+                group['modes'][mode]['bandwidth_gb_s_samples'],
+            )
+            for group in result['groups']
+            for mode in ('quick', 'native')
+        }
+        expected = {
+            ('cold', 'quick'): (0, 0.0, 1, 1),
+            ('cold', 'native'): (None, None, 0, 0),
+            ('warm', 'quick'): (None, None, 0, 0),
+            ('warm', 'native'): (72, 120.5, 1, 1),
+        }
+        self.assertEqual(actual, expected)
+
     def test_tiers_and_medians(self):
         for n in (32766, 131070, 262142):
             self.add_runs(n)
