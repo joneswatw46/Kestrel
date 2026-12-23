@@ -113,6 +113,13 @@ void exact_network() {
     append(width + chunk, 17);
     check(accepted == 1 && out[0] == width + chunk + 16 && winners[0] == tail[16]);
     for (unsigned i = 1; i < width; ++i) check(out[i] == i - 1 && winners[i] == 1.);
+    // A winning singleton has no tile sort. Lane zero must wait for the
+    // last retained ID before the split, then synchronize the split and
+    // each of the log2(width) merge stages.
+    run(equal);
+    tail[0] = 2.;
+    check(append(width, 1) >= 2 + std::countr_zero(width));
+    check(accepted == 1 && out[0] == width && winners[0] == 2. && out.back() == width - 2);
     // Reject a losing overflow and keep the failure through a later tile.
     run(equal);
     tail[16] = -0x1.ffffffp127;
