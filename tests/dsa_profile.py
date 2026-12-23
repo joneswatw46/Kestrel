@@ -112,17 +112,15 @@ def _profile_timings(mode, rows, err, tail):
     return sample
 
 
-def read_capture(path, used, limit):
+def read_capture_prefix(path, used, limit):
+    """Read one overflow byte. The caller checks it in diagnostic order."""
     with path.open('rb') as stream:
         stat = os.fstat(stream.fileno())
         key = stat.st_dev, stat.st_ino
         if key in used:
             raise ValueError(f'reused capture {path}')
         used.add(key)
-        data = stream.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError(f'oversized capture {path}')
-        return data
+        return stream.read(limit + 1)
 
 
 def summarize(mode, rows, samples):
@@ -166,21 +164,30 @@ def read_run(run, root, used=None, *, prior_answers=None):
     expected = ANSWERS[SLOTS[digest]]
     err = tail = None
 
+    log = root / run['stderr']
+
     def verify_first(first):
         nonlocal err, tail
         if first != expected:
             raise ValueError(f'greedy output mismatch expected={expected} got={first}')
         # The resident process logs the first ID before decoding the second.
-        err = read_capture(root / run['stderr'], used, 65536)
+        err = read_capture_prefix(log, used, 65536)
         tail = check_header(rows, err, first)
+
+    output = root / run['stdout']
+    raw = read_capture_prefix(output, used, STDOUT_LIMIT)
 
     def verify_pair(pair):
         # Compare a complete second ID before diagnosing any trailing bytes.
         if prior_answers is not None and digest in prior_answers and prior_answers[digest] != pair:
             raise ValueError(f'greedy output mismatch {pair} expected={prior_answers[digest]}')
 
-    ids = greedy_pair(read_capture(root / run['stdout'], used, STDOUT_LIMIT),
-                      verify_first=verify_first, verify_pair=verify_pair)
+        if len(raw) > STDOUT_LIMIT:
+            raise ValueError(f'oversized capture {output}')
+
+    ids = greedy_pair(raw, verify_first=verify_first, verify_pair=verify_pair)
+    if len(err) > 65536:
+        raise ValueError(f'oversized capture {log}')
     sample = _profile_timings(mode, rows, err, tail)
     for key in TELEMETRY:
         if key in run:
