@@ -67,6 +67,33 @@ class RunTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run.select(self.graph, "8k", 1, "quick")
 
+    def test_capture_rejects_changed_answer_before_output_or_launch(self):
+        plan = run.select(self.graph, "8k", 0, "quick")
+        raw, answer = run.retrieval_prompt(8190, 0, 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            case_path = Path(td) / "case"
+
+            with patch.object(
+                run, "retrieval_prompt", return_value=(raw, answer + 1)
+            ), patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 17),
+            ) as launch:
+                with self.assertRaises(ValueError):
+                    run.capture(
+                        plan,
+                        "prefix",
+                        "checkpoint",
+                        case_path,
+                        "a" * 40,
+                        "cold",
+                    )
+
+                launch.assert_not_called()
+                self.assertFalse(case_path.exists())
+
     def test_same_slot_wrong_tier(self):
         plan = run.select(self.graph, "32k", 0, "quick")
         other = run.select(self.graph, "8k", 0, "quick")
