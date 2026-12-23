@@ -491,6 +491,47 @@ class Eviction(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'PASS selected reset', result.stdout)
 
+    def test_cli_rejects_rewritten_reset_files(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        import os
+        import runpy
+        from unittest.mock import patch
+
+        cli = Path(__file__).resolve().with_name('resident_eviction.py')
+        greedy = (b'0 1\n', self.capture(32767, 2048, 170926080, 240779428, 4294836224))
+        replay = (b'0\ncancelled\n0\n1\ndone\n',
+                  self.capture(65533, 2048, 170926080, 240779428, 8589410312, capacity=32767))
+        for index, channel in enumerate(('stdout', 'stderr')):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                outputs = [root / name for name in ('out', 'log', 'retry.out', 'retry.log')]
+                for path, data in zip(outputs, greedy + replay):
+                    path.write_bytes(data)
+                shared = outputs[index + 2]
+                link = root / 'link'
+                os.link(outputs[index], link)
+                original_open = Path.open
+
+                # A rotating writer replaces the retry file with a link to
+                # the greedy capture and overwrites its bytes before reading.
+                def rotate(path, *args, **kwargs):
+                    if path == shared:
+                        link.replace(shared)
+                        with original_open(shared, 'wb') as stream:
+                            stream.write(replay[index])
+                    return original_open(path, *args, **kwargs)
+
+                argv = [str(cli), '32767', '0', *map(str, outputs[:2]),
+                        '--reset', '0', *map(str, outputs[2:])]
+                out, err = StringIO(), StringIO()
+                with patch.object(sys, 'argv', argv), patch.object(Path, 'open', rotate), \
+                        redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                    runpy.run_path(str(cli), run_name='__main__')
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(out.getvalue(), '')
+                self.assertIn(f'reset reused greedy {channel}', err.getvalue())
+
     def test_cancel_checks_unemitted_oracle_before_read(self):
         def fail_if_read():
             raise AssertionError("reader must not be touched")
