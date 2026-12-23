@@ -3,11 +3,13 @@
 Use the number of written rows (prompt length plus one feedback token).
 Optionally compare a same-build --resident-step 2 --stdin-replay capture
 using the same LF-terminated prompt followed by cancel and next actions.
+For two independent --stdin-prompt captures use --single-step, done first.
 Check build, weights, arguments and flags against the external run receipt.
 Only --retrieval checks the expected first completion token for a fixed record.
 """
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 
@@ -95,29 +97,43 @@ def check_reset(rows, status, stdout, stderr, ids):
 
 
 def check_reset_readers(rows, status, read_stdout, read_stderr, ids):
+    check_step_readers(rows, status, read_stdout, read_stderr, ids, 'reset')
+
+
+def check_step_readers(rows, status, read_stdout, read_stderr, ids, mode):
     check_run(rows, status)
     if not isinstance(ids, (tuple, list)) or len(ids) != 2:
-        raise ValueError('invalid reset greedy ID pair')
+        raise ValueError(f'invalid {mode} greedy ID pair')
     for index, token in enumerate(ids):
         if type(token) is not int or not 0 <= token < 262144:
-            raise ValueError(f'invalid reset greedy ID index={index}')
+            raise ValueError(f'invalid {mode} greedy ID index={index}')
     first, second = (str(token).encode() for token in ids)
-    expected = (first, b'cancelled', first, second, b'done', b'')
-    fields = read_stdout().split(b'\n', 5)
+    # All runs reserve the same capacity. Only a completed request writes
+    # the first prediction back. The cancelled prefix starts a new history
+    # on retry, so its triangular score count must be summed separately.
+    done, cancel = (first, second, b'done'), (first, b'cancelled')
+    if mode == 'reset':
+        expected, lengths = cancel + done, (rows - 1, rows)
+    elif mode == 'done':
+        expected, lengths = done, (rows,)
+    elif mode == 'cancel':
+        expected, lengths = cancel, (rows - 1,)
+    else:
+        raise ValueError('unknown step mode')
+    fields = read_stdout().split(b'\n', len(expected))
+    expected += (b'',)
     for i, value in enumerate(expected):
         if i >= len(fields) or fields[i] != value:
             got = repr(fields[i][:24]) if i < len(fields) else 'missing'
-            raise ValueError(f'reset output line={i + 1} expected={value!r} got={got}')
+            raise ValueError(f'{mode} output line={i + 1} expected={value!r} got={got}')
         if i + 1 == len(fields) < len(expected):
-            raise ValueError(f'reset output line={i + 1} missing LF')
+            raise ValueError(f'{mode} output line={i + 1} missing LF')
         if i == 0:
             # prefix.cu flushes the ID before logging resident_first. If both
             # repeat the same wrong ID, retain the actual prediction above.
             tail = check_header(rows, read_stderr(), ids[0])
-    # The cancelled prompt writes rows-1 positions. The retry writes rows.
-    # Sum both triangular score counts per layer, never one continuous history.
-    total = 2 * rows - 1
-    scores = 8 * rows * rows
+    total = sum(lengths)
+    scores = sum(8 * (n * (n + 1) // 2) for n in lengths)
     for record in (f'resident_selected rows {total} calls {8 * total}',
                    f'resident_index_ranked rows {total} scores {scores}',
                    f'resident_index_verified rows {total}'):
@@ -130,26 +146,26 @@ def check_reset_readers(rows, status, read_stdout, read_stderr, ids):
                     continue
                 if value.isdigit():
                     got = repr(fields[pos][:24]) if pos < len(fields) else 'missing'
-                    raise ValueError(f'reset {wanted[0]} {wanted[pos - 1]} expected={value} got={got}')
+                    raise ValueError(f'{mode} {wanted[0]} {wanted[pos - 1]} expected={value} got={got}')
                 break
-            raise ValueError(f'malformed reset {wanted[0]}')
+            raise ValueError(f'malformed {mode} {wanted[0]}')
         if not lf:
-            raise ValueError(f'missing LF after reset {record.split()[0]}')
+            raise ValueError(f'missing LF after {mode} {record.split()[0]}')
     # Check the eight counters before any missing LF or trailing diagnostics.
     line, lf, tail = tail.partition(b'\n')
     if not line.startswith(b'resident_index_keys rows '):
-        raise ValueError('malformed reset resident_index_keys')
+        raise ValueError(f'malformed {mode} resident_index_keys')
     keys = line[len(b'resident_index_keys rows '):].split(b' ', 8)
     for slot in range(8):
         if slot >= len(keys) or keys[slot] != str(total).encode():
             got = repr(keys[slot][:24]) if slot < len(keys) else 'missing'
-            raise ValueError(f'reset resident_index_keys slot={slot} expected={total} got={got}')
+            raise ValueError(f'{mode} resident_index_keys slot={slot} expected={total} got={got}')
     if len(keys) != 8:
-        raise ValueError('extra reset resident_index_keys')
+        raise ValueError(f'extra {mode} resident_index_keys')
     if not lf:
-        raise ValueError('missing LF after reset resident_index_keys')
+        raise ValueError(f'missing LF after {mode} resident_index_keys')
     if tail:
-        raise ValueError('extra bytes after reset resident_index_keys')
+        raise ValueError(f'extra bytes after {mode} resident_index_keys')
 
 
 class StoreOnce(argparse.Action):
@@ -180,6 +196,10 @@ if __name__ == '__main__':
                         help='verify the fixed prompt and answer for record 0..2 and rotation 0..1')
     parser.add_argument('--reset', action=StoreOnce, nargs=3, metavar=('EXIT_CODE', 'STDOUT', 'STDERR'),
                         help='compare the stepped cancel and retry with the greedy capture')
+    parser.add_argument('--single-step', action=StoreOnce, nargs=6,
+                        metavar=('DONE_EXIT', 'DONE_STDOUT', 'DONE_STDERR',
+                                 'CANCEL_EXIT', 'CANCEL_STDOUT', 'CANCEL_STDERR'),
+                        help='compare separate --stdin-prompt completion and cancellation with greedy')
     args = parser.parse_args()
     if (args.prompt is None) != (args.prompt_sha256 is None):
         parser.error('supply --prompt and --prompt-sha256 together')
@@ -192,11 +212,29 @@ if __name__ == '__main__':
         if args.retrieval:
             verify_first = retrieval_verifier(args.rows, *args.retrieval, args.prompt_sha256)
 
+        # Greedy and done have identical counter geometry and can have
+        # identical bytes. Compare the open files used to read the evidence.
+        logs = {}
+
+        def read_log(path, mode):
+            with path.open('rb') as stream:
+                stat = os.fstat(stream.fileno())
+                source = stat.st_dev, stat.st_ino
+                if source in logs:
+                    raise ValueError(f'{mode} reused {logs[source]} stderr')
+                logs[source] = mode
+                return stream.read()
+
         pair = check_capture_readers(args.rows, parse_exit(args.exit_code), args.stdout.read_bytes,
-                                     args.stderr.read_bytes, verify_first=verify_first)
+                                     lambda: read_log(args.stderr, 'greedy'), verify_first=verify_first)
         if args.reset:
             code, output, log = args.reset
             check_reset_readers(args.rows, parse_exit(code), Path(output).read_bytes, Path(log).read_bytes, pair)
+        if args.single_step:
+            for mode, capture in (('done', args.single_step[:3]), ('cancel', args.single_step[3:])):
+                code, output, log = capture
+                check_step_readers(args.rows, parse_exit(code), Path(output).read_bytes,
+                                   lambda: read_log(Path(log), mode), pair, mode)
     except (ValueError, OSError) as exc:
         parser.error(str(exc) or 'invalid greedy ID pair')
     print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')
@@ -206,3 +244,5 @@ if __name__ == '__main__':
         print(f'PASS retrieval slot={args.retrieval[0]} variant={args.retrieval[1]} first={pair[0]}')
     if args.reset:
         print(f'PASS selected reset rows={args.rows - 1}+{args.rows} scores={8 * args.rows**2}')
+    if args.single_step:
+        print(f'PASS selected single-step done={args.rows} cancelled={args.rows - 1}')

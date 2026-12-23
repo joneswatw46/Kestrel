@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from resident_eviction import check_capture, check_prompt, check_reset, check_retrieval
+from resident_eviction import check_capture, check_prompt, check_reset, check_retrieval, check_step_readers
 from eviction_counter_fixture import replay_prompt, shifted_key_counts
 from retrieval_fixture import retrieval_prompt
 
@@ -455,6 +455,67 @@ class Eviction(unittest.TestCase):
             result = audit(reset)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'PASS selected reset', result.stdout)
+
+    def test_single_step_capacity_and_counters(self):
+        for rows, pages, storage, workspace, done, cancel in (
+            (2049, 129, 10766592, 80497068, 16801800, 16785408),
+            (8191, 512, 42731520, 112486564, 268402688, 268337160),
+            (32767, 2048, 170926080, 240779428, 4294836224, 4294574088),
+        ):
+            for mode, count, score, raw in (
+                ('done', rows, done, b'0\n262143\ndone\n'),
+                ('cancel', rows - 1, cancel, b'0\ncancelled\n'),
+            ):
+                log = self.capture(count, pages, storage, workspace, score, capacity=rows)
+
+                def audit(output, stderr):
+                    check_step_readers(rows, 0, lambda: output, lambda: stderr, (0, 262143), mode)
+
+                audit(raw, log)
+                for damaged in (raw[:-1], raw + b'0\n', raw.replace(b'\n', b'\r\n'),
+                                b'0\ncancelled\n0\n262143\ndone\n'):
+                    self.assertRaisesRegex(ValueError, mode + ' output', audit, damaged, log)
+                self.assertRaisesRegex(ValueError, 'layout mismatch', audit, raw,
+                                       log.replace(f'capacity={rows}'.encode(), b'capacity=2048'))
+                self.assertRaisesRegex(ValueError, mode + ' resident_index_ranked scores', audit, raw,
+                                       log.replace(str(score).encode(), str(score - 1).encode())[:-1])
+                prefix = log[:log.index(b'resident_index_keys')]
+                for slot, invalid in enumerate(shifted_key_counts(count)):
+                    first = 0 if slot == 7 else slot
+                    self.assertRaisesRegex(ValueError, f'{mode} resident_index_keys slot={first} ',
+                                           audit, raw, prefix + invalid)
+
+    def test_cli_single_step(self):
+        cli = Path(__file__).resolve().with_name('resident_eviction.py')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'greedy').write_bytes(b'0 1\n')
+            (root / 'done').write_bytes(b'0\n1\ndone\n')
+            (root / 'cancel').write_bytes(b'0\ncancelled\n')
+            for path in ('greedy.log', 'done.log'):
+                (root / path).write_bytes(self.capture())
+            (root / 'cancel.log').write_bytes(self.capture(2048, scores=16785408, capacity=2049))
+            (root / 'alias').symlink_to('greedy.log')
+
+            def audit(*extra, log='done.log', code='0'):
+                return subprocess.run(
+                    [sys.executable, '-B', cli, '2049', '0', 'greedy', 'greedy.log', *extra,
+                     '--single-step', '0', 'done', log, code, 'cancel', 'cancel.log'],
+                    cwd=root, capture_output=True)
+
+            ok = audit()
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn(b'PASS selected single-step done=2049 cancelled=2048', ok.stdout)
+            for result, reason in (
+                (audit(log='alias'), b'done reused greedy stderr'),
+                (audit(code='137'), b'resident exit 137'),
+                (audit('--single-step', *['unknown'] * 6), b'duplicate evidence'),
+            ):
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b'')
+                self.assertIn(reason, result.stderr)
+            (root / 'done').write_bytes(b'0\n2\ndone\n')
+            self.assertIn(b"done output line=2 expected=b'1' got=b'2'", audit(code='unknown').stderr)
 
     def test_reset_score_width(self):
         R = 32767
