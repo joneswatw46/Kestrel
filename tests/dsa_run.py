@@ -28,11 +28,22 @@ def select(state, tier, slot, mode):
     multi = tier in ("six-text", "six-mixed")
     target = "TASK-011" if multi else "TASK-027"
     tasks = {t["id"]: t["status"] for t in state["tasks"]}
-    requires = {link["from"] for link in state["links"]
-                if link["type"] == "depends_on" and link["to"] == target}
+    upstream = {}
+    for link in state["links"]:
+        if link["type"] == "depends_on":
+            upstream.setdefault(link["to"], set()).add(link["from"])
+    requires = set(upstream.get(target, ()))
     expected = ({"TASK-007", "TASK-009", "TASK-020"} if multi else {"TASK-019", "TASK-030"})
     if not expected <= requires or target not in tasks:
         raise ValueError("missing release dependencies")
+    frontier = list(requires)
+    while frontier:
+        for parent in upstream.get(frontier.pop(), ()):
+            if parent not in requires:
+                requires.add(parent)
+                frontier.append(parent)
+    if target in requires or tasks[target] not in ("planned", "in_progress", "verified"):
+        raise ValueError("unavailable target: " + target)
     pending = sorted(t for t in requires if tasks.get(t) != "verified")
     if multi:
         # Six simultaneous independent histories. Do not substitute six
@@ -75,7 +86,9 @@ def capture(plan, binary, checkpoint, output, sha, phase):
     run = dict(sha=sha, mode=plan["mode"], phase=phase, prompt="prompt.ids",
                stdout="out", stderr="err", exit=result.returncode)
     (output / "runs.json").write_text(json.dumps([run]) + "\n")
-    _, ids, sample = read_run(run, output)
+    digest, ids, sample = read_run(run, output)
+    if digest != plan["prompt_sha256"]:
+        raise ValueError("captured input differs from selected prompt")
     if ids[0] != plan["expected_first"]:
         raise ValueError("unexpected retrieval answer")
     return dict(plan=plan, ids=ids, sample=sample, acceptance=False)

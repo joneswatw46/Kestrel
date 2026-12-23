@@ -29,6 +29,25 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             run.select(self.graph, "32k", 0, "full")
 
+    def test_blocked_target_and_ancestors(self):
+        for task in self.graph["tasks"]:
+            if task["id"] in ("TASK-027", "TASK-009", "TASK-016"):
+                original = task["status"]
+                for status in ("blocked", "cancelled", "needs_rework"):
+                    task["status"] = status
+                    with self.assertRaisesRegex(ValueError, task["id"]):
+                        run.select(self.graph, "32k", 0, "quick")
+                task["status"] = original
+
+    def test_same_slot_wrong_tier(self):
+        plan = run.select(self.graph, "32k", 0, "quick")
+        other = run.select(self.graph, "8k", 0, "quick")
+        capture = other["prompt_sha256"], [plan["expected_first"], 1046], {}
+        with tempfile.TemporaryDirectory() as td, patch("dsa_profile.read_run", return_value=capture), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            with self.assertRaisesRegex(ValueError, "captured input"):
+                run.capture(plan, "prefix", "checkpoint", Path(td) / "case", "a" * 40, "cold")
+
     def test_single_launch(self):
         for slot, mode in enumerate(("quick", "full", "native")):
             plan = run.select(self.graph, "32k", slot, mode)
