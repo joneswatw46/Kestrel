@@ -102,6 +102,61 @@ int main() {
     }
 
     {
+        // Query 44 first diverges at rank 25 when the last key wins an
+        // FP32 tie. At the eviction boundary it replaces the final member.
+        for (std::size_t count : {45u, 2049u}) {
+            const std::size_t first = count == 45 ? 25 : 2047;
+            bench::IndexReadback audit;
+            bench::IndexHeads heads{1., 1. + 0x1p-26};
+            bench::IndexQuery query{};
+            query[0] = query[129] = query[512] = query[513] = 1.f;
+            std::vector<float> scores(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                std::array<float, 128> key{};
+                key[127] = 448.f;  // unit scale
+                key[i == count - 1 ? 1 : 0] = i < first ? 2.f : 1.f;
+                scores[i] = float((i < first ? 2. : 1.) / std::sqrt(512.));
+                audit.append(0, i, key);
+            }
+            std::vector<std::uint32_t> ids(std::min(count, kDsaTopK));
+            std::iota(ids.begin(), ids.end(), 0u);
+            auto exact = ids;
+            exact.insert(exact.begin() + first, std::uint32_t(count - 1));
+            exact.pop_back();
+            auto reject = [&](const auto& supplied, const std::string& why) {
+                try {
+                    audit.check_rank(0, query, scores, ids, &heads, supplied);
+                    check(false, "accepted corrupt paired ranking");
+                } catch (const std::runtime_error& e) {
+                    check(std::string_view(e.what()).find(why) != std::string_view::npos,
+                          "wrong paired ranking first difference");
+                }
+                check(!audit.verified_scores, "failed paired ranking advanced scores");
+            };
+            reject(ids, " fp64_rank=" + std::to_string(first));
+            auto bad = exact;
+            std::swap(bad[1], bad[3]);
+            bad.back() = count;
+            reject(bad, " fp64_rank=1");
+            bad = exact;
+            bad.pop_back();
+            reject(bad, " fp64_rank=" + std::to_string(bad.size()) + " expected=");
+            bad = exact;
+            bad.push_back(0);
+            reject(bad, " fp64_rank=" + std::to_string(ids.size()) + " expected=");
+            std::swap(ids[0], ids[1]);
+            reject(exact, " rank=0");
+            std::swap(ids[0], ids[1]);
+            const auto saved = scores.back();
+            scores.back() = std::numeric_limits<float>::infinity();
+            reject(exact, " position=" + std::to_string(count - 1));
+            scores.back() = saved;
+            audit.check_rank(0, query, scores, ids, &heads, exact);
+            check(audit.verified_scores == count, "paired ranking retry failed");
+        }
+    }
+
+    {
         // A missing query and a repeated query at the same position leave
         // the total score count unchanged. Verify each layer before reuse.
         bench::IndexReadback audit(true);
