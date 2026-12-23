@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
+from decimal import Decimal, InvalidOperation, localcontext
 from statistics import median
 
 from eviction_report import audit_tail, greedy_pair
@@ -76,14 +77,28 @@ def _profile_timings(mode, rows, err, tail):
                           + b'\n', tail[len(prefix):])
     if not record:
         raise ValueError('invalid profile timings')
-    sample = dict(zip(CLOCKS, map(float, record.groups())))
-    load, prefill, decode, reference, verify = sample.values()
+    # A nonzero native clock can underflow to zero, and distinct timestamps
+    # can round to the same float. Check the recorded values before reporting.
+    try:
+        clocks = [Decimal(raw.decode('ascii')) for raw in record.groups()]
+    except InvalidOperation as exc:
+        raise ValueError('invalid profile timings') from exc
+    sample = dict(zip(CLOCKS, map(float, clocks)))
+    load, prefill, decode, _, _ = sample.values()
+    _, prefill_clock, decode_clock, reference, verify = clocks
     # Verification overlaps inference and includes the final page check.
     # Reference is a subset of both, not another additive time interval.
     if (not all(map(math.isfinite, sample.values())) or min(load, prefill, decode) <= 0
-            or reference > verify or reference > prefill + decode
-            or (verify != 0 if mode == 'native' else reference <= 0)):
+            or reference > verify
+            or (verify != 0 if mode == 'native' else sample['reference_ms'] <= 0)):
         raise ValueError('inconsistent profile clocks')
+    with localcontext() as ctx:
+        # Keep every digit from the least significant place to a possible carry.
+        high = max(prefill_clock.adjusted(), decode_clock.adjusted())
+        low = min(prefill_clock.as_tuple().exponent, decode_clock.as_tuple().exponent)
+        ctx.prec = high - low + 2
+        if reference > prefill_clock + decode_clock:
+            raise ValueError('inconsistent profile clocks')
     ttft = load + prefill
     sample.update(ttft_ms=ttft, prefill_tok_s=(rows - 1) * 1000 / prefill,
                   decode_tok_s=1000 / decode)
@@ -92,7 +107,7 @@ def _profile_timings(mode, rows, err, tail):
     # The original ready and first records use six significant digits.
     for field, value in ((b'load_ms', load), (b'elapsed_ms', ttft)):
         header = re.search(field + b'=' + NUMBER + b'\n', err[:len(err) - len(tail)])
-        if float(header[1]) != float(format(value, '.6g')):
+        if Decimal(header[1].decode('ascii')) != Decimal(format(value, '.6g')):
             raise ValueError(f'inconsistent {field.decode()} in resident header')
     return sample
 
@@ -117,7 +132,10 @@ def summarize(mode, rows, samples):
         values = [s[key] for s in samples if key in s]
         if key in TELEMETRY:
             result[key + '_samples'] = len(values)
-        result['median'][key] = median(values) if values else None
+        value = median(values) if values else None
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f'nonfinite median for {key}')
+        result['median'][key] = value
     return result
 
 
