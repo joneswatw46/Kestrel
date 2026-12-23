@@ -30,6 +30,15 @@ def payload(length):
 
 
 def codec(http, count, length, cancel):
+    def write_all(data):
+        view = memoryview(data)
+        offset = 0
+        while offset < len(view):
+            written = out.write(view[offset:])
+            if written is None or written <= 0:
+                raise ValueError('no write progress')
+            offset += written
+
     if http:
         if sys.argv[2] != CHECKPOINT:
             raise ValueError('wrong HTTP checkpoint')
@@ -39,9 +48,9 @@ def codec(http, count, length, cancel):
     # in the same write as the header. Pipe read sizes are not prescribed.
     data = payload(length)
     out = sys.stdout.buffer
-    out.write(f'image {count} {length}\n'.encode() + data[:10])
+    write_all(f'image {count} {length}\n'.encode() + data[:10])
     out.flush()
-    out.write(data[10:])
+    write_all(data[10:])
     out.flush()
     for i in range(cancel or count):
         if sys.stdin.buffer.readline() != f'{42 + i}\n'.encode():
@@ -55,7 +64,7 @@ def codec(http, count, length, cancel):
         with socket.socket(fileno=int(sys.argv[3])) as client:
             client.sendall(REPLY)
     else:
-        out.write(b'response\n' + REPLY)
+        write_all(b'response\n' + REPLY)
 
 
 def worker(count, length, cancel):
