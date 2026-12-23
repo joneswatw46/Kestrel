@@ -91,6 +91,51 @@ def worker(count, length, cancel):
     print('cancelled' if cancel else 'done')
 
 
+def check_short_pipes():
+    import sys
+    from io import BytesIO
+    from unittest import mock
+
+    class Cap(BytesIO):
+        def read(self, n=-1):
+            return super().read(n if n < 0 else min(n, 7))
+        def write(self, b):
+            return super().write(b[:7])
+
+    class Txt:
+        def __init__(self, buffer): self.buffer = buffer
+        def write(self, text): return self.buffer.write(text.encode())
+        def flush(self): pass
+
+    codec_in = Cap(b'{}\n42\ndone\n')
+    codec_out = Cap()
+    argv = ['cli', 'x', CHECKPOINT]
+    with mock.patch.object(sys, 'argv', argv), \
+         mock.patch.object(sys, 'stdin', Txt(codec_in)), \
+         mock.patch.object(sys, 'stdout', Txt(codec_out)):
+        codec(False, 1, 257, 0)
+
+    frame = b'image 1 257\n' + payload(257)
+    reply = b'response\n' + REPLY
+    got = codec_out.getvalue()
+    if got[:len(frame)] != frame:
+        raise AssertionError('encoded frame mismatch')
+    if got[len(frame):] != reply:
+        raise AssertionError('codec reply mismatch')
+
+    worker_in = Cap(payload(257))
+    worker_out = Cap()
+    argv = ['worker', '--resident-step', '1', CHECKPOINT,
+            '--stdin-image', '257']
+    with mock.patch.object(sys, 'argv', argv), \
+         mock.patch.object(sys, 'stdin', Txt(worker_in)), \
+         mock.patch.object(sys, 'stdout', Txt(worker_out)):
+        worker(1, 257, 0)
+
+    if worker_out.getvalue() != b'42\ndone\n':
+        raise AssertionError('worker output mismatch')
+
+
 def launch(launcher, http, index):
     script = Path(__file__).resolve()
     command = [sys.executable, '-B', launcher, script, script, CHECKPOINT]
@@ -198,6 +243,7 @@ if __name__ == '__main__':
         replay_pair(Path(sys.argv[2]).resolve(), sys.argv[3])
     else:
         default = Path(__file__).resolve().parents[1] / 'bench' / 'chat_resident.py'
+        check_short_pipes()
         launcher = Path(sys.argv[1]) if len(sys.argv) > 1 else default
         for http in (False, True):
             for index in range(len(CASES)):
