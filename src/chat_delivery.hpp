@@ -6,6 +6,7 @@
 #include <exception>
 #include <functional>
 #include <optional>
+#include <system_error>
 #include <vector>
 
 namespace kestrel {
@@ -104,6 +105,15 @@ public:
     }
 
 private:
+    // Reconstructing a system_error from code() and what() would append
+    // the platform message twice. Copy the code and retain the typed cause.
+    struct UnconfirmedWrite : std::system_error, std::nested_exception {
+        std::string message;
+        explicit UnconfirmedWrite(const std::system_error& cause)
+            : std::system_error(cause), message(std::string(cause.what()) + "; cancellation unconfirmed") {}
+        const char* what() const noexcept override { return message.c_str(); }
+    };
+
     Drain drain_;
     ChatUtf8 utf8_;
     std::vector<ChatUtf8> argument_utf8_;
@@ -146,6 +156,10 @@ private:
             if (!close(true))
                 std::throw_with_nested(std::runtime_error(
                     std::string(cause.what()) + "; cancellation unconfirmed"));
+            throw;
+        } catch (const std::system_error& cause) {
+            writing_ = false;
+            if (!close(true)) throw UnconfirmedWrite(cause);
             throw;
         } catch (...) {
             writing_ = false;

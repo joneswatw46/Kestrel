@@ -879,6 +879,34 @@ void abandoned_tools(bool stream) {
     }
 }
 
+void failed_sink_reset(bool stream) {
+    struct SinkError : std::system_error {
+        SinkError() : std::system_error(std::make_error_code(std::errc::io_error), "custom sink") {}
+    };
+    const SinkError original;
+    int cancels = 0;
+    ChatDelivery slot([&](bool cancel) { cancels += cancel; return false; });
+    bool drop = false, nested = false;
+    slot.start([&](std::string_view bytes) {
+        if (drop) throw original;
+        return bytes.size();
+    }, "id", "Nano", 1, stream);
+    slot.tool("a", "read");
+    drop = true;
+    try {
+        slot.arguments(0, "{}");
+        slot.finish();
+    } catch (const std::system_error& error) {
+        check(error.code() == original.code());
+        check(error.what() == std::string(original.what()) + "; cancellation unconfirmed");
+        try { std::rethrow_if_nested(error); }
+        catch (const SinkError& cause) {
+            nested = cause.code() == original.code() && std::string_view(cause.what()) == original.what();
+        }
+    }
+    check(nested && cancels == 1 && !slot.active() && !slot.ready());
+}
+
 void throwing_sink_recovery(bool stream) {
     for (int mode = 0; mode < 2; ++mode) {
         const bool reject = mode == 1;
@@ -2602,6 +2630,8 @@ int main() {
     switch_transport_after_cancel(true);
     length_then_replay(false);
     length_then_replay(true);
+    failed_sink_reset(false);
+    failed_sink_reset(true);
     throwing_sink_recovery(false);
     throwing_sink_recovery(true);
     abandoned_tools(false);
