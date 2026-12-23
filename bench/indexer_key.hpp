@@ -110,14 +110,22 @@ class IndexReadback {
     // dot in feature order, including cancellation at late positions.
     template<std::size_t N>
     static std::array<IndexHeads, N> key_dots(const Entry* rows, const QueryFeatures& query) {
-        std::array<std::array<float, 128>, N> keys;
-        for (std::size_t r = 0; r < N; ++r)
-            kestrel::decode_fp8_kv(rows[r].codes, rows[r].scale, keys[r]);
         std::array<IndexHeads, N> dots{};
-        for (std::size_t i = 0; i < keys[0].size(); ++i)
-            for (std::size_t r = 0; r < N; ++r)
+        for (std::size_t i = 0; i < query.size(); ++i)
+            for (std::size_t r = 0; r < N; ++r) {
+                // Round the scaled key to FP32 before widening for all four heads.
+                const float key = kestrel::fp8_kv_detail::level(rows[r].codes[i]) * rows[r].scale;
                 for (std::size_t h = 0; h < dots[r].size(); ++h)
-                    dots[r][h] += double(keys[r][i]) * query[i][h];
+                    dots[r][h] += double(key) * query[i][h];
+            }
+        // A nonfinite key contaminates every dot, even with a zero query.
+        // Finite FP32 inputs cannot overflow a 128-term FP64 dot. Replay
+        // only a failed row through the checked decoder for its exact error.
+        for (std::size_t r = 0; r < N; ++r)
+            if (!(rows[r].scale > 0) || !std::isfinite(dots[r][0])) {
+                std::array<float, 128> key;
+                kestrel::decode_fp8_kv(rows[r].codes, rows[r].scale, key);
+            }
         return dots;
     }
 
