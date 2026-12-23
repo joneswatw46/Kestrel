@@ -269,6 +269,8 @@ def budget(args, files, source, inspector):
             "invalid budget report")
     require(consume(args.cache, source, "A") == p and hardware() == gpu, "changed during budget")
     free, host = free_memory(gpu)
+    # The external memory probe can outlive the plan it is sizing.
+    require(consume(args.cache, source, "A") == p, "changed during budget")
     check_tools(inspector, source)
     staging = 4 << 20
     require(host >= staging, f"insufficient host staging: need {staging}, free {host}")
