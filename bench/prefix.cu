@@ -21,6 +21,7 @@
 #include "kv_page.cuh"
 #include "kv_storage.cuh"
 #include "resident.hpp"
+#include "native_table.cuh"
 #include "resident_options.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
@@ -1505,7 +1506,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          bool check_index = false, bool rank_index = false, bool selected_index = false,
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    const bool native_core = mode == "--native-check";
+    const bool native_core = mode == "--native-check" || mode == "--native-layout";
     const bool resident_greedy = mode == "--resident-greedy" || native_core;
     const bool resident_step = mode == "--resident-step";
     const bool resident = resident_greedy || resident_step;
@@ -1708,7 +1709,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 experts + latent * (3 + selected) + selected * expert_hidden + width) +
                 sizeof(Routing<double>);
             auto cfg = kestrel::native::configure(prop.major, prop.minor, prop.integrated,
-                pattern, tokens.size(), budget, free_bytes, 4096, per_row);
+                pattern, tokens.size(), budget, free_bytes, sm120_native::Output::workspace, per_row);
             budget = cfg.budget;
             native_rows = cfg.chunk;
         }
@@ -1782,6 +1783,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto moe = with_experts || with_block ? std::make_unique<Experts<T>>(weights) : nullptr;
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
     if (with_block) moe->reporting = false;
+    std::optional<sm120_native::Table> native_table;
+    if (mode == "--native-layout") native_table.emplace(cp, *resident_device);
     if (resident) {
         check(cudaDeviceSynchronize());
         size_t free_bytes = 0, total_bytes = 0;
@@ -1803,7 +1806,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                   << " load_ms=" << load_ms << "\n";
     }
     if constexpr (std::is_same_v<T, double>) {
-        if (native_core) {
+        if (mode == "--native-check" || mode == "--native-layout") {
             if (native_rows < 2) throw std::runtime_error("two rows required for Native check");
             const auto it = std::find_if(layers.begin(), layers.end(),
                 [](const Layer& l){ return l.kind == Layer::Kind::dense; });
@@ -1812,6 +1815,49 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 embed<<<streams * width / 128,128>>>(table, tokens[r], s.residual.data()+r*streams*width);
             read_mix<double><<<dim3(1,native_rows),128>>>(s.residual.data(), it->read,
                                                          it->norm, s.input.data(), s.eps);
+            if (mode == "--native-layout") {
+                const auto verified_bytes = native_table->audit(cp, *resident_device);
+                std::cerr << "native_layout experts=" << kestrel::native::routed_layers*kestrel::native::expert_count
+                          << " diagnostic_d2h_bytes=" << verified_bytes << '\n';
+                // Independent host order, only in the diagnostic process.
+                const auto n = size_t(native_rows) * width;
+                std::vector<double> input(n), actual(n);
+                std::vector<uint16_t> gates(streams), gains(width);
+                for (int row = 0; row < native_rows; ++row)
+                    check(cudaMemcpy(input.data()+row*width, s.residual.data()+row*streams*width,
+                                     width*sizeof(double), cudaMemcpyDeviceToHost));
+                check(cudaMemcpy(actual.data(), s.input.ptr, n*sizeof(double), cudaMemcpyDeviceToHost));
+                check(cudaMemcpy(gates.data(), it->read, streams*2, cudaMemcpyDeviceToHost));
+                check(cudaMemcpy(gains.data(), it->norm, width*2, cudaMemcpyDeviceToHost));
+                auto as_float = [](uint16_t bits) {
+                    const uint32_t high = uint32_t(bits) << 16;
+                    float value;
+                    std::memcpy(&value, &high, sizeof(value));
+                    return value;
+                };
+                double worst = 0;
+                for (int row = 0; row < native_rows; ++row) {
+                    long double ss = 0;
+                    for (int c = 0; c < width; ++c) {
+                        auto& x = input[row*width+c];
+                        long double mixed = 0;
+                        for (auto g : gates) mixed += x/(1 + std::exp(-double(as_float(g))));
+                        ss += mixed*mixed;
+                        x = double(mixed);
+                    }
+                    for (int c = 0; c < width; ++c) {
+                        const auto i = row*width+c;
+                        const double ref = input[i]*as_float(gains[c])/std::sqrt(ss/width+s.eps);
+                        const double err = std::abs(actual[i]-ref);
+                        if (!std::isfinite(err) || err > 1e-10 * (1+std::abs(ref)))
+                            throw std::runtime_error("Native RMS mismatch at " + std::to_string(i));
+                        worst = std::max(worst, err);
+                    }
+                }
+                std::cerr << "native_rms values=" << n << " max_abs=" << worst
+                          << " diagnostic_d2h_bytes=" << 2*n*sizeof(double)+2*(streams+width) << '\n';
+                return;
+            }
             dynamic_round<<<(native_rows*width/32+127)/128,128>>>(
                 s.input.data(), nullptr, s.input.data(), native_rows*width/32);
             check(cudaGetLastError());
@@ -2366,7 +2412,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
 #endif
-    if (mode == "--native-check") run<double>(argc, argv, {}, {}, true);
+    if (mode == "--native-check" || mode == "--native-layout") run<double>(argc, argv, {}, {}, true);
     else if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step") {
         std::vector<bench::ImagePrompt> prompts;

@@ -12,6 +12,7 @@ struct Report {
     int error;
     int token;
 };
+static_assert(sizeof(Report) == 8 && sizeof(Choice) == 8);
 
 __global__ void latch(const int* accepted, Report* report, int code) {
     if (*accepted != 1 && !report->error) report->error = code;
@@ -54,6 +55,7 @@ class Output {
     device::Buffer report{sizeof(Report)}, partial{256 * sizeof(Choice)};
 public:
     size_t bytes = 0, copies = 0;
+    static constexpr size_t workspace = sizeof(Report) + 256 * sizeof(Choice);
     Output() { device::check(cudaMemset(report.ptr, 0, sizeof(Report))); }
     Report* status() { return reinterpret_cast<Report*>(report.ptr); }
     int greedy(const double* scores) {

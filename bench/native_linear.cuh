@@ -33,7 +33,8 @@ __global__ void tile(text::Weight w, const float* scales, const double* x,
 inline void linear(text::Weight w, const float* scales, const double* x,
                    int cols, double* y, int channels, int rows, bool narrow = false) {
     if (!w || !x || !y || rows < 1 || rows > kestrel::native::max_chunk ||
-        cols < 1 || cols % 32 || channels < 1 || channels > INT_MAX / cols || (!scales && narrow))
+        cols < 1 || cols % 32 || channels < 1 || channels > INT_MAX / cols ||
+        rows > INT_MAX / cols || rows > INT_MAX / channels || (!scales && narrow))
         throw std::invalid_argument("invalid native tile");
     if (!scales)
         tile<false,false><<<channels,128>>>(w, nullptr, x, cols, y, rows);
