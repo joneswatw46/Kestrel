@@ -20,6 +20,31 @@
 #include "rank_replay_fixture.hpp"
 
 namespace {
+// Probe each query word with a single nonzero key component. Reuse the
+// history with a different active head, including three scalar tail rows.
+void replay_query_features() {
+    bench::IndexReadback audit;
+    std::array<float, 131> scores;
+    for (std::size_t t = 0; t < scores.size(); ++t) {
+        std::array<float, 128> key{};
+        key[t % 128] = 448.f;
+        audit.append(0, t, key);
+    }
+    for (std::size_t h = 0; h < 4; ++h) {
+        bench::IndexQuery query{};
+        bench::IndexHeads heads{};
+        heads[h] = query[512 + h] = h % 2 ? -1.f : 1.f;
+        for (std::size_t i = 0; i < 128; ++i)
+            query[h * 128 + i] = float(1 + i);
+        for (std::size_t t = 0; t < scores.size(); ++t)
+            scores[t] = float(heads[h] * 448. * (1 + t % 128) / std::sqrt(512.));
+        const auto ids = kestrel::select_dsa_positions(scores, scores.size() - 1);
+        audit.check_rank(0, query, scores, ids, &heads, ids);
+    }
+    if (audit.verified_scores != 4 * scores.size())
+        throw std::runtime_error("incomplete query feature replay");
+}
+
 // Exercise the device sorting network and the independent readback together.
 // Reproduce the *location* of T48-3828B's first inversion with synthetic keys.
 void replay_precision_pair(unsigned count, unsigned rank) {
@@ -1404,6 +1429,7 @@ int main() {
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
     replay_shared_page();
+    replay_query_features();
     replay_precision_pair(45, 25);
     replay_precision_pair(1025, 1023);
     replay_precision_pair(3073, 2047);
