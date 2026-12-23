@@ -44,6 +44,64 @@ int main() {
     DeviceBudget base{weights, adapter, nonkv, reserve};
 
     {
+        // A new high-precision head wins in the final row, either inside
+        // the ranking or just outside the first 2048 retained positions.
+        for (std::size_t count : {3u, 2049u}) {
+            bench::IndexReadback audit;
+            std::vector<float> scores(count, float(2. / std::sqrt(512.)));
+            for (std::size_t i = 0; i < count; ++i) {
+                std::array<float, 128> key{};
+                key[i == count - 1 ? 1 : 0] = i < count - 2 ? 2.f : 1.f;
+                audit.append(0, i, key);
+            }
+            scores[count - 2] = scores.back() = float(1. / std::sqrt(512.));
+            auto ids = select_dsa_positions(scores, count - 1);
+            std::array<double, 516> projected{};
+            projected[0] = projected[129] = projected[512] = 1.;
+            projected[513] = 1. + 0x1p-26;
+            projected[515] = -0.;
+            bench::IndexQuery query{};
+            auto heads = bench::selected_query(projected, query);
+            bench::round_index_query(query);
+            check(query[513] == 1.f && heads[1] == projected[513] && std::signbit(heads[3]),
+                  "lost projection before selection");
+            // The original FP32 rank-only diagnostic still accepts its tie.
+            audit.check_rank(0, query, scores, ids);
+            auto reject = [&](const std::string& why) {
+                try { audit.check_rank(0, query, scores, ids, &heads); check(false, "bad FP64 rank"); }
+                catch (const std::runtime_error& e) {
+                    check(e.what() == "resident index mismatch slot=0 query=" +
+                          std::to_string(count - 1) + why, "wrong FP64 first difference");
+                }
+                check(audit.verified_scores == count, "failed FP64 replay advanced scores");
+            };
+            heads[3] = 0.;
+            reject(" word=515");
+            heads[3] = -0.;
+            heads[2] = std::numeric_limits<double>::infinity();
+            reject(" word=514");
+            heads[2] = 0.;
+            std::swap(ids[0], ids[1]);
+            reject(" rank=0");
+            std::swap(ids[0], ids[1]);
+            reject(" fp64_rank=" + std::to_string(count - 2));
+            // One more bit puts the new winner one FP32 ULP ahead.
+            heads[1] = 1. + 0x1p-25;
+            reject(" position=" + std::to_string(count - 1));
+            scores.back() = std::nextafter(scores.back(), std::numeric_limits<float>::infinity());
+            ids = select_dsa_positions(scores, count - 1);
+            check(ids[count - 2] == count - 1, "last row not selected");
+            audit.check_rank(0, query, scores, ids, &heads);
+            check(audit.verified_scores == 2 * count, "failed FP64 retry");
+            const auto before = query;
+            projected[515] = std::nextafter(double(std::numeric_limits<float>::max()),
+                                             std::numeric_limits<double>::infinity());
+            try { bench::selected_query(projected, query); check(false, "accepted excess head"); }
+            catch (const std::runtime_error&) { check(query == before, "partially updated query"); }
+        }
+    }
+
+    {
         // A missing query and a repeated query at the same position leave
         // the total score count unchanged. Verify each layer before reuse.
         bench::IndexReadback audit(true);
