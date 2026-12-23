@@ -7,10 +7,26 @@
 #include "kv_page.hpp"
 #include "tp1.hpp"
 
+#include <bit>
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 namespace bench {
+using IndexHeads = std::array<double, 4>;
+
+// Q traces retain their original FP32 layout. Keep the signed projection
+// before narrowing, while the device query scratch is still available.
+inline IndexHeads selected_query(std::span<const double, 516> projected, IndexQuery& query) {
+    for (double v : projected)
+        if (!std::isfinite(v) || std::abs(v) > std::numeric_limits<float>::max())
+            throw std::runtime_error("nonfinite index query");
+    std::copy(projected.begin(), projected.end(), query.begin());
+    IndexHeads heads;
+    std::copy_n(projected.begin() + 512, heads.size(), heads.begin());
+    return heads;
+}
+
 // Keep only the host reference for the current request. Verify after the
 // final write so a later layer overwriting a previous slot is observable.
 class IndexReadback {
@@ -48,7 +64,8 @@ public:
     // Validate every causal score before accepting the ranking. Use the
     // host-encoded projection, not the same bytes the device just read.
     void check_rank(std::size_t layer, const IndexQuery& query,
-                    std::span<const float> scores, std::span<const std::uint32_t> ids) {
+                    std::span<const float> scores, std::span<const std::uint32_t> ids,
+                    const IndexHeads* heads = nullptr) {
         const auto& rows = layers.at(layer);
         // Beyond the cutoff, even evicted rows need a score check.
         if (rows.empty())
@@ -72,7 +89,15 @@ public:
         // Checking just the final score misses dots skipped by ReLU.
         for (std::size_t i = 0; i < query.size(); ++i)
             if (!std::isfinite(query[i])) fail(" word=", i);
-        for (std::size_t t = 0; t < rows.size(); ++t) {
+        if (heads) {
+            for (std::size_t h = 0; h < heads->size(); ++h) {
+                const auto value = (*heads)[h];
+                if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max() ||
+                    std::bit_cast<std::uint32_t>(float(value)) != std::bit_cast<std::uint32_t>(query[512 + h]))
+                    fail(" word=", 512 + h);
+            }
+        }
+        auto score = [&](std::size_t t) {
             std::array<float, 128> key;
             kestrel::decode_fp8_kv(rows[t].codes, rows[t].scale, key);
             double sum = 0;
@@ -80,14 +105,38 @@ public:
                 double dot = 0;
                 for (std::size_t i = 0; i < key.size(); ++i)
                     dot += double(key[i]) * query[h * key.size() + i];
-                if (dot > 0) sum += dot * query[512 + h];
+                if (dot > 0) sum += dot * (heads ? (*heads)[h] : query[512 + h]);
             }
-            if (!std::isfinite(scores[t]) || scores[t] != float(sum / std::sqrt(512.)))
+            return sum / std::sqrt(512.);
+        };
+        for (std::size_t t = 0; t < rows.size(); ++t) {
+            if (!std::isfinite(scores[t]) || scores[t] != float(score(t)))
                 fail(" position=", t);
         }
         const auto order = kestrel::select_dsa_positions(scores, scores.size() - 1);
         const auto mismatch = std::mismatch(order.begin(), order.end(), ids.begin());
         if (mismatch.first != order.end()) fail(" rank=", mismatch.first - order.begin());
+        if (heads) {
+            // Rounding is monotone. Only FP32 ties can hide an FP64
+            // inversion. Stable ordering puts every omitted cutoff tie
+            // after the last retained position. Walk tied runs backwards
+            // for the first displaced rank without a second score buffer.
+            constexpr double none = -std::numeric_limits<double>::infinity();
+            double best = none;
+            const auto last = ids.back();
+            for (std::size_t t = last + 1; t < scores.size(); ++t)
+                if (scores[t] == scores[last]) best = std::max(best, score(t));
+            auto first = ids.size();
+            for (std::size_t r = ids.size(); r-- > 0;) {
+                const auto value = scores[ids[r]];
+                if (r + 1 < ids.size() && value != scores[ids[r + 1]]) best = none;
+                if (best == none && (!r || value != scores[ids[r - 1]])) continue;
+                const auto exact = score(ids[r]);
+                if (exact < best) first = r;
+                best = std::max(best, exact);
+            }
+            if (first != ids.size()) fail(" fp64_rank=", first);
+        }
         ++ranked[layer];
         verified_scores += rows.size();
     }

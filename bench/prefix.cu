@@ -32,6 +32,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
@@ -558,6 +559,7 @@ struct ShortKv {
     std::vector<IndexKey> index_keys;
     std::vector<IndexQueryProjection> index_queries;
     bench::IndexQuery query;
+    bench::IndexHeads mixing;
     std::array<size_t, kestrel::kLayers> indexed_rows{};
     std::optional<bench::IndexReadback> readback;
     std::optional<Indexer12Trace<bench::projection_words>> projections;
@@ -582,11 +584,19 @@ struct ShortKv {
         index_keys.at(layer).compute(x, q, context);
         if (index_queries.empty()) return;
         const auto* projected = index_queries.at(layer).compute(x, q, nullptr);
-        auto values = trace_values(projected, query.size());
+        if (selected) {
+            // The normal attention projection overwrites q next. Save the
+            // original mixing weights in the same transfer as the query.
+            std::array<double, 516> row;
+            check(cudaMemcpy(row.data(), projected, row.size() * sizeof(double), cudaMemcpyDeviceToHost));
+            mixing = bench::selected_query(row, query);
+        } else {
+            auto values = trace_values(projected, query.size());
+            std::copy(values.begin(), values.end(), query.begin());
+        }
         if (projections)
             bench::append_projection(*projections, layer, trace_values(x, width),
-                                     trace_values(context, 128), values);
-        std::copy(values.begin(), values.end(), query.begin());
+                                     trace_values(context, 128), query);
         bench::round_index_query(query);
     }
 
@@ -603,15 +613,27 @@ struct ShortKv {
         const auto keep = std::min(count, limit);
         auto* scores = long_scores ? long_scores->data() : scratch.data()->context;
         auto* input = scratch.data()->context + limit;
-        check(cudaMemcpy(input, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
-        device::score_dsa(pool.pages(), layer, token, pool.table(), {input, 512},
-                          {input + 512, 4}, {scores, count});
+        if (selected) {
+            constexpr size_t bytes = 512 * sizeof(float);
+            static_assert(bytes + sizeof(mixing) <= limit * sizeof(std::uint32_t));
+            static_assert((offsetof(device::ShortKvScratch, context) + limit * sizeof(float) +
+                           bytes) % alignof(double) == 0);
+            auto* weights = reinterpret_cast<double*>(input + 512);
+            check(cudaMemcpy(input, query.data(), bytes, cudaMemcpyHostToDevice));
+            check(cudaMemcpy(weights, mixing.data(), mixing.size() * sizeof(double), cudaMemcpyHostToDevice));
+            device::score_dsa<double>(pool.pages(), layer, token, pool.table(), {input, 512},
+                                      {weights, 4}, {scores, count});
+        } else {
+            check(cudaMemcpy(input, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
+            device::score_dsa(pool.pages(), layer, token, pool.table(), {input, 512},
+                              {input + 512, 4}, {scores, count});
+        }
         auto* ids = reinterpret_cast<std::uint32_t*>(input);
         device::select_dsa({scores, count}, token, {ids, keep}, accepted.data());
         require_accepted("resident DSA selection rejected");
         std::vector<std::uint32_t> order(keep);
         check(cudaMemcpy(order.data(), ids, keep * sizeof(*ids), cudaMemcpyDeviceToHost));
-        readback->check_rank(layer, query, trace_values(scores, count), order);
+        readback->check_rank(layer, query, trace_values(scores, count), order, selected ? &mixing : nullptr);
         if (selected) {
             // Preserve the verified set and the causal accumulation order.
             std::sort(order.begin(), order.end());
