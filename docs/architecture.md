@@ -14,6 +14,21 @@
 
 ## 2. 執行邊界
 
+### Native 單卡核心
+
+SPEC-015／DES-017。保留上層與高精度 Reference，明示選擇 Native；拒絕不支援的裝置、權重與診斷混用。TP1 僅 rank 0／world 1，無通訊。偵測 SM120 獨顯與 Nano 95B 張量，按可用顯存扣常駐權重、KV、狀態、保留及峰值工作區決定分塊。權重唯讀，按專家、投影與尺度建立裝置視圖，原生布局相符就零複製，變更排列須反排逐位核對。
+
+契約固定行列、stride、對齊、型別、量化組與生命期。GPU 保留層間狀態、路由、選列、KV、DeltaProduct 與詞表。分塊共用矩陣讀取，因果狀態依序推進。主機只控制提交、停止與回收，回讀選詞與有限錯誤狀態。診斷與原生計時分開。驗收見 [核心驗收順序](validation-plan.md#核心驗收順序)。
+
+依 #4126 研究鎖版，歷史服務版本另記。下表為設計依據，未引入上游程式碼。移植前逐檔核對來源提交、授權、第三方元件、NOTICE、建置及硬體限制。
+
+| 來源與授權 | 可比介面和限制 |
+| --- | --- |
+| Basalt v0.11.0 14a54d72 MIT | mistral5/session_prompt.cpp、session_forward.cpp、prompt.cpp 的分塊、稀疏注意力與分組 MoE。原 Blackwell MMA 依專用建置與分派，先在現有 CUDA 層驗證資料流。 |
+| Strata v0.2.40 715c2c3b MIT | ncx_kernels.cu、ncx_expert_grouped.inc、ncx_main.cu 的權重視圖、工作區與 SM120a 限制。不可直接推廣至 SM121。 |
+| TensorFold v1.4.9 2e284b6f Apache-2.0 | exl3.zig、fabric/tp/tp.zig 涉及 Zig、混合位寬及 NCCL／RoCE，留待後續。 |
+| REXL3 v0.1.5 ed252cc2 AGPL-3.0-only | 只參考混合量化及跨機驗證方法。與 TensorFold 部分共源，不計獨立數值證據。 |
+
 1. **權重與模型描述**。讀設定、權重索引、tokenizer、模板與版本清單，解析每個 tensor 的格式、尺度、形狀、軸序和分片。完整檢查後才分配 GPU 資源。轉換產物帶輸入 revision、工具與輸出雜湊。
 2. **模型與運算**。模型各自描述 forward。格式解碼、GEMM、attention 和 sampling 共用可驗證的介面。第一條可判讀路徑使用 BF16 參考、小 fixture、固定 token，然後接入實際格式的通用及特化路徑。明確記錄每個算子的權重、activation、累加精度及回退路徑，模型 pack 遇到未支援格式時回傳錯誤。
 3. **執行與狀態**。先完成單請求 prefill、decode 及重置，再加入多槽、KV/模型狀態預算與取消。SM120 需要分開量測 GPU 駐留、host RAM、傳輸和工作區。優先維持單卡可測。
