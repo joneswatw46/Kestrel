@@ -4,6 +4,7 @@ Use the number of written rows (prompt length plus one feedback token).
 Optionally compare a same-build --resident-step 2 --stdin-replay capture
 using the same LF-terminated prompt followed by cancel and next actions.
 For two independent --stdin-prompt captures use --single-step, done first.
+Supply --reset and --single-step in capture order to report the first failure.
 Check build, weights, arguments and flags against the external run receipt.
 Only --retrieval checks the expected first completion token for a fixed record.
 """
@@ -185,6 +186,8 @@ class StoreOnce(argparse.Action):
         if getattr(namespace, self.dest) is not None:
             raise argparse.ArgumentError(self, 'duplicate evidence for a single capture')
         setattr(namespace, self.dest, values)
+        if self.dest in ('reset', 'single_step'):
+            namespace.step_order += (self.dest,)
 
 
 def parse_exit(value):
@@ -197,6 +200,7 @@ def parse_exit(value):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.set_defaults(step_order=())
     parser.add_argument('rows', type=int)
     parser.add_argument('exit_code')
     parser.add_argument('stdout', type=Path)
@@ -238,11 +242,12 @@ if __name__ == '__main__':
 
         pair = check_capture_readers(args.rows, parse_exit(args.exit_code), lambda: read_stdout(args.stdout),
                                      lambda: read_log(args.stderr, 'greedy'), verify_first=verify_first)
-        if args.reset:
-            code, output, log = args.reset
-            check_reset_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
-                                Path(log).read_bytes, pair)
-        if args.single_step:
+        for group in args.step_order:
+            if group == 'reset':
+                code, output, log = args.reset
+                check_reset_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
+                                    Path(log).read_bytes, pair)
+                continue
             for mode, capture in (('done', args.single_step[:3]), ('cancel', args.single_step[3:])):
                 code, output, log = capture
                 check_step_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
