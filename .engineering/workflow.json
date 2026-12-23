@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T03:02:45+00:00",
-    "checked_revision": 3053,
+    "checked_at": "2026-12-23T03:10:47+00:00",
+    "checked_revision": 3064,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5280,6 +5280,26 @@
       "summary": "8K 六題及取消重置階段通過。保留 EVD-425 首敗，未把同版收據轉用至 7323346。J 批 32K 六題已接，待實測及後續級別、記憶體與回收驗收，AC-035 尚未完整。",
       "title": "T48-3828H/I 同版 8K 六題取回及取消後重播",
       "updated_revision": 3050
+    },
+    {
+      "artifact": "bench/indexer_key.hpp",
+      "created_revision": 3055,
+      "id": "EVD-443",
+      "method": "d6201d054fc34ec49631ac7db5f27c2d94dcf131。Release、ASan/UBSan 各 49/49。D 獨立驗原版與新版，Apple clang 21 arm64 -O3，fp-contract off、fast 各 103850 scores、363 組故障首差與重試。B 固定種子 417，32767 列每輪四遍，單程序九輪交替完整雙排名，主機每分數中位 134.424→91.1448 ns。F 32K 取消重播低 32 位截斷拒絕，D 分段獨立累加 8589410312 筆。",
+      "status": "unknown",
+      "summary": "T47-1100-q4lw8ce8。#3897 待 T-48 同版編譯與重播，不外推 SM120 效能。保留 EVD-425 及 EVD-442，原 J 批 b422c14 測 32K 六題，未判通過。",
+      "title": "四列交錯的主機參考核對與 32K 重播計數",
+      "updated_revision": 3058
+    },
+    {
+      "artifact": "tests/chat_http.cpp",
+      "created_revision": 3059,
+      "id": "EVD-444",
+      "method": "f63a3aa→4eba506，d6201d0 兩版各 49/49，另複跑 chat_http 各 8/8。socketpair 緩衝 8 KiB、寫入期限 20 ms、工具參數 256 KiB。單次取消，正確確認可在新連線完整重試，錯誤確認不得消耗下一筆 ID。固定詞表和圖文 56 項，長文 fixture 24 題、12 組換色、27 拒絕。",
+      "status": "unknown",
+      "summary": "T47-1100-q4lw8ce8、T47-1100-c-ta63xadl。受控程序與隔離 socket，原 #3864 真生成及工具重試沿 #3897，仍待管理員實測。",
+      "title": "工具參數部分傳送後停讀的取消與跨連線隔離",
+      "updated_revision": 3062
     }
   ],
   "findings": [],
@@ -35723,6 +35743,116 @@
       "operation": "activity.update",
       "revision": 3053,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T03:10:37+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 3054,
+      "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-23T03:10:38+00:00",
+      "changed_ids": [
+        "EVD-443"
+      ],
+      "operation": "evidence.add",
+      "revision": 3055,
+      "summary": "新增 EVD-443 四列交錯的主機參考核對與 32K 重播計數"
+    },
+    {
+      "at": "2026-12-23T03:10:39+00:00",
+      "changed_ids": [
+        "EVD-443",
+        "LINK-1157",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3056,
+      "summary": "新增 produced_by：TASK-027 → EVD-443"
+    },
+    {
+      "at": "2026-12-23T03:10:40+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-443",
+        "LINK-1158"
+      ],
+      "operation": "link.add",
+      "revision": 3057,
+      "summary": "新增 validates：AC-035 → EVD-443"
+    },
+    {
+      "at": "2026-12-23T03:10:41+00:00",
+      "changed_ids": [
+        "EVD-443"
+      ],
+      "operation": "evidence.status",
+      "revision": 3058,
+      "summary": "EVD-443：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T03:10:41+00:00",
+      "changed_ids": [
+        "EVD-444"
+      ],
+      "operation": "evidence.add",
+      "revision": 3059,
+      "summary": "新增 EVD-444 工具參數部分傳送後停讀的取消與跨連線隔離"
+    },
+    {
+      "at": "2026-12-23T03:10:42+00:00",
+      "changed_ids": [
+        "EVD-444",
+        "LINK-1159",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3060,
+      "summary": "新增 produced_by：TASK-028 → EVD-444"
+    },
+    {
+      "at": "2026-12-23T03:10:43+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-444",
+        "LINK-1160"
+      ],
+      "operation": "link.add",
+      "revision": 3061,
+      "summary": "新增 validates：AC-036 → EVD-444"
+    },
+    {
+      "at": "2026-12-23T03:10:44+00:00",
+      "changed_ids": [
+        "EVD-444"
+      ],
+      "operation": "evidence.status",
+      "revision": 3062,
+      "summary": "EVD-444：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T03:10:45+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3063,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T03:10:46+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3064,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -46129,6 +46259,42 @@
       "to": "EVD-442",
       "type": "validates",
       "updated_revision": 3049
+    },
+    {
+      "created_revision": 3056,
+      "from": "TASK-027",
+      "id": "LINK-1157",
+      "label": "",
+      "to": "EVD-443",
+      "type": "produced_by",
+      "updated_revision": 3056
+    },
+    {
+      "created_revision": 3057,
+      "from": "AC-035",
+      "id": "LINK-1158",
+      "label": "",
+      "to": "EVD-443",
+      "type": "validates",
+      "updated_revision": 3057
+    },
+    {
+      "created_revision": 3060,
+      "from": "TASK-028",
+      "id": "LINK-1159",
+      "label": "",
+      "to": "EVD-444",
+      "type": "produced_by",
+      "updated_revision": 3060
+    },
+    {
+      "created_revision": 3061,
+      "from": "AC-036",
+      "id": "LINK-1160",
+      "label": "",
+      "to": "EVD-444",
+      "type": "validates",
+      "updated_revision": 3061
     }
   ],
   "phase": "implementation_validation",
@@ -46500,7 +46666,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3053,
+  "revision": 3064,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -46523,10 +46689,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "running",
-        "summary": "T48-3828J 32K 首題待收據。離線核對完整分數檢查開銷、32K 重播及逐題原始證據。",
-        "updated_at": "2026-12-23T03:02:37+00:00",
-        "updated_revision": 3052
+        "state": "waiting",
+        "summary": "原 J 批 b422c14 32K 首題待原管理員收據，d6201d0 已沿 #3897 交接，#3898 待確認接手。",
+        "updated_at": "2026-12-23T03:10:45+00:00",
+        "updated_revision": 3063
       },
       {
         "actor": "T-47",
@@ -46535,10 +46701,10 @@
         "node_id": "TASK-028",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
-        "state": "running",
-        "summary": "複核隔離 HTTP 請求取消與錯誤復原，保留原 7323346 待實機。",
-        "updated_at": "2026-12-23T03:02:44+00:00",
-        "updated_revision": 3053
+        "state": "waiting",
+        "summary": "停讀與取消後隔離離線通過，保留原 #3864 工具真生成及 207/208 步重試，併 #3897 待 T-48。",
+        "updated_at": "2026-12-23T03:10:46+00:00",
+        "updated_revision": 3064
       },
       {
         "actor": "T-47",
@@ -46547,10 +46713,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "waiting",
-        "summary": "冷暖報表跨行欄位拒絕及逆序恢復核過，待同版來源、數值與成本實測。",
-        "updated_at": "2026-12-23T02:32:16+00:00",
-        "updated_revision": 3034
+        "state": "running",
+        "summary": "以單槽實填 32767 列和 32768 容量的四位元組差額核對預算報表。",
+        "updated_at": "2026-12-23T03:10:37+00:00",
+        "updated_revision": 3054
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -47295,6 +47461,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T03:02:44+00:00",
+  "updated_at": "2026-12-23T03:10:46+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
