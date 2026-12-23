@@ -470,6 +470,19 @@ void incremental_tools() {
     }
 }
 
+void check_disconnect(const std::system_error& error, bool confirmed) {
+    check(error.code() == std::errc::broken_pipe || error.code() == std::errc::connection_reset);
+    const std::string original = std::system_error(error.code(), "chat write").what();
+    check(error.what() == original + (confirmed ? "" : "; cancellation unconfirmed"));
+    try {
+        std::rethrow_if_nested(error);
+        check(confirmed);
+    } catch (const std::system_error& cause) {
+        check(!confirmed && cause.code() == error.code());
+        check(cause.what() == original);
+    }
+}
+
 void resident(bool stream) {
     const ChatEndpoint endpoint{"Nano", 11, 8, 1024};
     unsigned encoded = 0;
@@ -697,7 +710,10 @@ void resident(bool stream) {
             try {
                 serve(engine, lost, limit, stream ? expected({51}, false, false) : "\r\n\r\n",
                       drop == Drop::middle ? 1 : limit);
-            } catch (const std::system_error&) { failed = true; }
+            } catch (const std::system_error& e) {
+                check_disconnect(e, true);
+                failed = true;
+            }
             check(failed && lost.fd[1] == -1 && engine.slot.ready() && !engine.slot.active());
             check(generated == (drop != Drop::middle));
             std::string sent = limit == 2 ? "next\n" : "";
@@ -778,8 +794,8 @@ void resident(bool stream) {
                     });
                 });
         } catch (const std::system_error& e) {
-            disconnected = e.code() == std::errc::broken_pipe ||
-                           e.code() == std::errc::connection_reset;
+            check_disconnect(e, false);
+            disconnected = true;
         }
         check(disconnected && lost.fd[1] == -1 && !engine.slot.active() && !engine.slot.ready());
         const auto before = encoded;
@@ -1295,7 +1311,10 @@ void pinned_tools(const bench::ChatCodec& codec) {
             };
             bool failed = false;
             try { bench::serve_resident_http(lost.fd[0], first, "id", 1, engine, dropping); }
-            catch (const std::system_error&) { failed = true; }
+            catch (const std::system_error& e) {
+                check_disconnect(e, confirmed);
+                failed = true;
+            }
             check(failed && lost.fd[1] == -1 && engine.slot.ready() == confirmed && !engine.slot.active());
             check(sent.str() == first_actions && replies.tellg() == std::streamoff(first_turn.size()));
             retry.send_request(retry_stream ? request_wire :
