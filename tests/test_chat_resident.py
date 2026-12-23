@@ -1214,6 +1214,18 @@ def check_request_tools(buffered, streamed, request, history):
             return valid_json_object(payload, request=body)
 
         body = dict(request, stream=stream)
+        # Tekken closes the previous argument object at the next tool
+        # marker. At a length stop only the last object may be incomplete.
+        limited = reply.replace(b'"finish_reason":"tool_calls"', b'"finish_reason":"length"')
+        # Both arguments end in a closing brace inside a JSON string.
+        first, middle, last = limited.split(b'}"')
+        partial = first + b'}"' + middle + b'"' + last
+        broken = first + b'"' + middle + b'}"' + last
+        unnamed = limited.replace(b'"name":"read",', b'')
+        if (limited == reply or unnamed == limited or not valid(limited, body)
+                or not valid(partial, body) or valid(broken, body)
+                or valid(unnamed, dict(body, tools=[])) or not valid(broken, dict(stream=stream))):
+            raise AssertionError('wrong native tool boundary on length stop')
         # A complete pair of calls is unusable as history if the native
         # assistant message lost its role or its initial SSE event.
         if stream:
