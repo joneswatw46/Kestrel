@@ -46,12 +46,12 @@ void exact_network() {
     std::array<double, width> winners;
     std::array<std::uint32_t, width> out;
     int accepted = -1;
-    auto run = [&](const std::vector<double>& scores) {
+    auto run = [&](const std::vector<double>& scores, bool check_float_range = false) {
         for (unsigned base = 0; base < scores.size(); base += chunk) {
             const auto n = std::min(chunk, unsigned(scores.size()) - base);
             unsigned waits = 0;
             rank_exact(SerialBlock{waits}, values.data(), ids.data(), scores.data() + base, base, n,
-                       winners.data(), out.data(), &accepted);
+                       winners.data(), out.data(), &accepted, check_float_range);
             // No first-tile merge and at most a padded four-way tail sort.
             if (!base) check(waits <= 55 + 1);
             if (n <= 4) check(waits <= 3 + (base ? 12 : 0) + 1);
@@ -87,6 +87,18 @@ void exact_network() {
     }
     std::vector<double> equal(2 * chunk + 1, 1.);
     for (unsigned pos : {0u, chunk + 1, 2 * chunk}) {
+        // Halfway between FLT_MAX and 2^128 rounds to infinity, even
+        // when the score is negative and would drop out of the top K.
+        for (double edge : {0x1.ffffffp127, -0x1.ffffffp127}) {
+            equal[pos] = edge;
+            run(equal, true);
+            check(accepted == 0);
+            equal[pos] = std::nextafter(edge, 0.);
+            run(equal, true);
+            check(accepted == 1);
+            if (edge > 0) check(out[0] == pos && winners[0] == equal[pos]);
+            equal[pos] = 1.;
+        }
         for (double bad : {double(NAN), double(INFINITY), -double(INFINITY)}) {
             equal[pos] = bad;
             run(equal);

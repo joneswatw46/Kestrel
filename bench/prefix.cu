@@ -570,14 +570,6 @@ struct DsaProfile {
     }
 };
 
-// Without the parallel FP32 audit, retain its rejection of a score that
-// overflows on narrowing. Poison the exact tile before rank_exact consumes
-// it. All finite, representable scores retain their full FP64 precision.
-__global__ void check_score_range(double* scores, unsigned count) {
-    const auto i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count && !isfinite(__double2float_rn(scores[i]))) scores[i] = CUDART_INF_F;
-}
-
 // Selected attention scores the full history but attends at most kDsaTopK rows.
 // A single reusable context scratch is safe because each operation waits
 // for a device verdict before advancing the layer's history cursor.
@@ -701,11 +693,8 @@ struct ShortKv {
             const auto n = std::min(chunk, count - base);
             device::score_dsa<double, double>(pool.pages(), layer, base + n - 1, pool.table(),
                 {input, 512}, {weights, 4}, {tile, n}, nullptr, base);
-            if (!audit) {
-                check_score_range<<<(n + 127) / 128, 128>>>(tile, unsigned(n));
-                check(cudaGetLastError());
-            }
-            device::select_dsa_exact({tile, n}, base, {winners, limit}, {ranked, limit}, accepted.data());
+            device::select_dsa_exact({tile, n}, base, {winners, limit}, {ranked, limit},
+                                     accepted.data(), nullptr, !audit);
         }
         require_accepted("resident FP64 DSA selection rejected");
         std::vector<std::uint32_t> exact(keep);
