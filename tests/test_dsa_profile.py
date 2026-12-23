@@ -157,6 +157,32 @@ class Profiles(unittest.TestCase):
                 read_run(self.runs[index], self.root)
             path.write_bytes(raw)
 
+    def test_capture_directories(self):
+        # Same relative names, different captures. Pair across manifests,
+        # but never count a hard link to an earlier capture as a new run.
+        cmd = [sys.executable, '-B', Path(__file__).with_name('dsa_profile.py')]
+        for run in self.runs[::2]:
+            folder = self.root / run['mode']
+            folder.mkdir()
+            record = run.copy()
+            for field in ('prompt', 'stdout', 'stderr'):
+                os.link(self.root / run[field], folder / field)
+                record[field] = field
+            path = folder / 'runs.json'
+            path.write_text(json.dumps([record]))
+            cmd.append(path)
+        result = subprocess.run(cmd, capture_output=True, check=True)
+        modes = json.loads(result.stdout)['groups'][0]['modes']
+        self.assertEqual(modes.keys(), {'quick', 'native'})
+        for field, value, error in (('sha', 'b' * 40, b'build SHA mismatch'),
+                                    ('phase', 'warm', b'unpaired modes'),
+                                    ('stdout', '../0.out', b'reused capture')):
+            path.write_text(json.dumps([dict(record, **{field: value})]))
+            failed = subprocess.run(cmd, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(failed.stdout)
+            self.assertIn(error, failed.stderr)
+
     def test_cli(self):
         manifest = self.root / 'runs.json'
         manifest.write_text(json.dumps(self.runs))
