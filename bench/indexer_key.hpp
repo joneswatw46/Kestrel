@@ -146,15 +146,18 @@ public:
         auto score = [&](std::size_t t) {
             std::array<float, 128> key;
             kestrel::decode_fp8_kv(rows[t].codes, rows[t].scale, key);
+            // Interleave the independent heads. Each dot still accumulates
+            // in feature order, including cancellation at late positions.
+            IndexHeads dots{};
+            for (std::size_t i = 0; i < key.size(); ++i)
+                for (std::size_t h = 0; h < dots.size(); ++h)
+                    dots[h] += double(key[i]) * query[h * key.size() + i];
             double sum = 0;
-            for (std::size_t h = 0; h < 4; ++h) {
-                double dot = 0;
-                for (std::size_t i = 0; i < key.size(); ++i)
-                    dot += double(key[i]) * query[h * key.size() + i];
-                if (dot > 0) {
+            for (std::size_t h = 0; h < dots.size(); ++h) {
+                if (dots[h] > 0) {
                     // Preserve the FP64 product rounding on hosts that
                     // contract multiply-add by default.
-                    const volatile double term = dot * (heads ? (*heads)[h] : query[512 + h]);
+                    const volatile double term = dots[h] * (heads ? (*heads)[h] : query[512 + h]);
                     sum += term;
                 }
             }

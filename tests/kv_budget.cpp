@@ -111,6 +111,31 @@ int main() {
         audit.check_rank(0, query, std::array<float, 1>{0}, ids, &heads, ids);
         check(audit.verified_scores == 1, "signed heads contracted");
     }
+    {
+        // Distinct features at both ends of the four query slices. Negating
+        // the key switches which heads survive ReLU before signed mixing.
+        bench::IndexReadback audit;
+        std::array<float, 128> key{};
+        key[0] = 1; key[31] = 2; key[86] = 3; key[127] = 4;
+        key[65] = 448; // unit scale
+        audit.append(0, 0, key);
+        for (auto& x : key) x = -x;
+        audit.append(0, 1, key);
+        bench::IndexQuery query{};
+        query[0] = -1;
+        query[128 + 31] = 1;
+        query[256 + 86] = 2;
+        query[384 + 127] = 1;
+        const bench::IndexHeads heads{1, -2, 3, -4};
+        std::copy(heads.begin(), heads.end(), query.begin() + 512);
+        bench::round_index_query(query);
+        // (-1, 2, 6, 4) -> -4 + 18 - 16. The opposite row keeps just 1.
+        const std::array scores{float(-2. / std::sqrt(512.)), float(1. / std::sqrt(512.))};
+        const std::array<std::uint32_t, 2> ids{1, 0};
+        audit.check_rank(0, query, scores, ids);
+        audit.check_rank(0, query, scores, ids, &heads, ids);
+        check(audit.verified_scores == 4, "four-head ranking incomplete");
+    }
 
     {
         // A new high-precision head wins in the final row, either inside
