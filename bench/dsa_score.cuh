@@ -6,15 +6,17 @@
 #include <math_constants.h>
 #include <cmath>
 #include <span>
+#include <type_traits>
 
 namespace device {
 namespace kv_detail {
 
 // One warp per logical row. Reuse the dequantized key across the four
 // heads; never materialize a dense key history or a query-by-token matrix.
+template<class Head>
 static __global__ void dsa_scores(const std::uint8_t* codes, const std::uint8_t* scales,
                                   const std::uint32_t* table, unsigned physical_pages,
-                                  const float* q, const float* weights, float* scores,
+                                  const float* q, const Head* weights, float* scores,
                                   unsigned count) {
     const unsigned token = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
     const unsigned lane = threadIdx.x % 32;
@@ -61,10 +63,14 @@ static __global__ void dsa_scores(const std::uint8_t* codes, const std::uint8_t*
 // for selected attention, the slot owns a unique logical-to-physical map.
 // Only the visible prefix is read. q is already quantized and restored by
 // the caller. Reject nonfinite scores before publishing any selection.
+// Existing callers supply FP32 heads. Replay can preserve the original
+// projected weights without changing query, page or score precision.
+template<class Head = float>
 inline void score_dsa(std::span<const std::uint8_t> pages, std::size_t layer,
                       std::size_t position, std::span<const std::uint32_t> table,
-                      std::span<const float> q, std::span<const float> weights,
+                      std::span<const float> q, std::span<const std::type_identity_t<Head>> weights,
                       std::span<float> scores, cudaStream_t stream = nullptr) {
+    static_assert(std::is_same_v<Head, float> || std::is_same_v<Head, double>);
     static_assert(kestrel::kVecBytes[2] == 128 && kestrel::kVecBytes[5] == sizeof(float));
     if (layer >= kestrel::kLayers || position >= kestrel::kMaxTokens)
         throw std::out_of_range("invalid DSA score range");
@@ -78,7 +84,7 @@ inline void score_dsa(std::span<const std::uint8_t> pages, std::size_t layer,
         throw std::invalid_argument("invalid DSA score storage");
     const auto loc = kestrel::locate(layer, 0, count);
     constexpr unsigned warps = 4;
-    kv_detail::dsa_scores<<<(count + warps - 1) / warps, warps * 32, 0, stream>>>(
+    kv_detail::dsa_scores<Head><<<(count + warps - 1) / warps, warps * 32, 0, stream>>>(
         pages.data() + loc.offsets[2], pages.data() + loc.offsets[5], table.data(),
         unsigned(pages.size() / kestrel::kPageBytes), q.data(), weights.data(),
         scores.data(), unsigned(count));
