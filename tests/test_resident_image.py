@@ -61,7 +61,13 @@ def codec(http, count, length, cancel):
 def worker(count, length, cancel):
     if sys.argv[1:] != ['--resident-step', str(count), CHECKPOINT, '--stdin-image', str(length)]:
         raise ValueError('wrong image arguments')
-    if sys.stdin.buffer.read(length) != payload(length):
+    image = bytearray()
+    while len(image) < length:
+        chunk = sys.stdin.buffer.read(length - len(image))
+        if not chunk:
+            raise ValueError('image payload changed')
+        image.extend(chunk)
+    if image != payload(length):
         raise ValueError('image payload changed')
     for i in range(cancel or count):
         print(42 + i, flush=True)
