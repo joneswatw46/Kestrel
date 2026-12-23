@@ -195,6 +195,10 @@ class StoreOnce(argparse.Action):
 def parse_exit(value):
     # Validate the pinned input before reporting a missing process status.
     try:
+        # int("0_0") accepts a case label as zero. Process statuses are
+        # decimal, including negative signal codes from subprocess.
+        if not re.fullmatch(r'[+-]?[0-9]+', value.strip()):
+            raise ValueError
         return int(value)
     except ValueError:
         raise ValueError(f'resident exit {value[:24]!r}') from None
