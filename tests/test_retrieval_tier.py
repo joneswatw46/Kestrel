@@ -9,6 +9,69 @@ from retrieval_tier import check_tier
 
 
 class TestRetrievalTier(unittest.TestCase):
+    def test_bounded_stdout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_path = Path(tmp) / "prompt.txt"
+            out_path = Path(tmp) / "stdout.txt"
+            log_path = Path(tmp) / "retrieval.log"
+
+            raw, answer = retrieval_prompt(8190, 0, 0)
+            prompt_path.write_bytes(raw)
+
+            log_path.write_bytes(
+                fixtures.Eviction.capture(
+                    8191, 512, 42731520, 112486564, 268402688
+                ).replace(b"token=0 ", f"token={answer} ".encode())
+            )
+            out_path.write_bytes(
+                f"{answer} 1\n".encode() + b"X" * 4096
+            )
+
+            reads = []
+            original_open = Path.open
+
+            class _OutputProxy:
+                def __init__(self, stream):
+                    self._stream = stream
+
+                def __enter__(self):
+                    self._stream.__enter__()
+                    return self
+
+                def __exit__(self, exc_type, exc_value, traceback):
+                    return self._stream.__exit__(
+                        exc_type, exc_value, traceback
+                    )
+
+                def read(self, size=-1):
+                    if not (0 < size <= 128):
+                        raise AssertionError(
+                            f"expected bounded read, got {size}"
+                        )
+                    reads.append(size)
+                    return self._stream.read(size)
+
+                def fileno(self):
+                    return self._stream.fileno()
+
+            def guarded_open(path_obj, *args, **kwargs):
+                stream = original_open(path_obj, *args, **kwargs)
+                if path_obj == out_path:
+                    return _OutputProxy(stream)
+                return stream
+
+            capture = (0, 0, 0, prompt_path, out_path, log_path)
+            with patch.object(Path, "open", new=guarded_open):
+                with self.assertRaisesRegex(
+                    ValueError, "extra bytes after LF"
+                ):
+                    check_tier(8190, [capture])
+
+            self.assertTrue(reads)
+            self.assertTrue(
+                all(0 < size <= 128 for size in reads)
+            )
+
     def test_tier_sub_ulp_clock_reversal(self):
         count = 32766
         captured_stderr = fixtures.Eviction.capture(
