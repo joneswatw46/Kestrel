@@ -135,6 +135,10 @@ def summarize(mode, rows, samples):
         value = median(values) if values else None
         if value is not None and not math.isfinite(value):
             raise ValueError(f'nonfinite median for {key}')
+        # All readings are nonnegative. With exactly half zeros the
+        # midpoint includes a positive value, even if halving it underflows.
+        if value == 0 and values.count(0) * 2 == len(values):
+            raise ValueError(f'underflowed median for {key}')
         result['median'][key] = value
     return result
 
@@ -179,10 +183,13 @@ def read_run(run, root, used=None, *, prior_answers=None):
     for key in TELEMETRY:
         if key in run:
             value = run[key]
-            if (type(value) not in (float, int) or not math.isfinite(value)
-                    or value < 0 or (key == 'gpu_util_pct' and value > 100)):
+            # Check the recorded decimal before rounding to the report's
+            # numeric format. A nonzero reading must not become measured zero.
+            if (type(value) not in (float, int, Decimal) or not math.isfinite(value)
+                    or value < 0 or (key == 'gpu_util_pct' and value > 100)
+                    or (value != 0 and float(value) == 0)):
                 raise ValueError(f'invalid {key}')
-            sample[key] = value
+            sample[key] = float(value) if isinstance(value, Decimal) else value
     return digest, ids, sample
 
 
@@ -239,8 +246,9 @@ if __name__ == '__main__':
     parser.add_argument('runs', type=Path, nargs='+')
     args = parser.parse_args()
     try:
-        batches = ((json.loads(path.read_bytes(), object_pairs_hook=unique_fields), path.parent)
+        batches = ((json.loads(path.read_bytes(), object_pairs_hook=unique_fields,
+                               parse_float=Decimal), path.parent)
                    for path in args.runs)
         print(json.dumps(compare_batches(batches), allow_nan=False, indent=2))
-    except (OSError, ValueError, RecursionError) as error:
+    except (OSError, ValueError, RecursionError, InvalidOperation) as error:
         parser.error(str(error))
