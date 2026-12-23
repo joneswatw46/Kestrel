@@ -242,6 +242,20 @@ class Profiles(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, pattern):
                     compare(runs, self.root)
 
+    def test_oversized_stdout_first_difference(self):
+        runs = [self.runs[0], self.runs[2]]
+        out = self.root / runs[1]["stdout"]
+        cases = [
+            (b"1234 1046\n", r"run\[1\]: greedy output mismatch expected=6309 got=1234"),
+            (b"6309 1047\n", r"run\[1\]: greedy output mismatch.*1047.*1046"),
+            (b"6309 1046\n", r"run\[1\]: oversized capture"),
+        ]
+        for line, pattern in cases:
+            with self.subTest(line=line):
+                out.write_bytes(line + b"x" * 128)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    compare(runs, self.root)
+
     def test_audit_and_clock_tampering(self):
         for index, before, after in (
                 (0, b'rows=8191', b'rows=8190'), (0, b'calls=65528', b'calls=65527'),
