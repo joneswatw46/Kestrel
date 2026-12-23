@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from resident_eviction import parse_decimal
 from retrieval_fixture import retrieval_prompt
 
 
@@ -97,7 +98,7 @@ def capture(plan, binary, checkpoint, output, sha, phase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("tier", choices=(*TIERS, "six-text", "six-mixed"))
-    parser.add_argument("--slot", choices=(0, 1, 2), type=int, default=0)
+    parser.add_argument("--slot", choices=(0, 1, 2), type=parse_decimal, default=0)
     parser.add_argument("--mode", choices=("quick", "full", "native"), default="quick")
     parser.add_argument("--capture", nargs=3, metavar=("PREFIX", "CHECKPOINT", "NEW_DIR"))
     parser.add_argument("--sha")

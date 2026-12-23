@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -47,6 +48,13 @@ class RunTests(unittest.TestCase):
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
             with self.assertRaisesRegex(ValueError, "captured input"):
                 run.capture(plan, "prefix", "checkpoint", Path(td) / "case", "a" * 40, "cold")
+
+    def test_case_label_cannot_select_a_different_slot(self):
+        result = subprocess.run([sys.executable, "-B", run.__file__, "32k", "--slot", "0_1"],
+                                capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"0_1", result.stderr)
 
     def test_single_launch(self):
         for slot, mode in enumerate(("quick", "full", "native")):
