@@ -228,6 +228,20 @@ class Profiles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, message):
                 compare(runs, self.root)
 
+    def test_paired_second_before_extra_bytes(self):
+        runs = [self.runs[0], self.runs[2]]
+        native = self.root / runs[1]["stdout"]
+        cases = [
+            (b"6309 1047\nextra", r"run\[1\]: greedy output mismatch.*1047.*1046"),
+            (b"6309 1046\nextra", r"extra bytes after LF"),
+            (b"6309 1047", r"missing LF"),
+        ]
+        for data, pattern in cases:
+            with self.subTest(data=data):
+                native.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    compare(runs, self.root)
+
     def test_audit_and_clock_tampering(self):
         for index, before, after in (
                 (0, b'rows=8191', b'rows=8190'), (0, b'calls=65528', b'calls=65527'),
