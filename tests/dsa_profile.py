@@ -1,12 +1,12 @@
 """Compare explicit DSA modes offline. This report does not grant acceptance.
 
-python3 -B tests/dsa_profile.py RUNS.json
+python3 -B tests/dsa_profile.py RUNS.json [RUNS.json ...]
 
-One array of {sha, mode, phase, prompt, exit, stdout, stderr} runs. Files are
-relative to RUNS.json. The administrator supplies the build SHA, cold/warm
+Each input holds an array of {sha, mode, phase, prompt, exit, stdout, stderr}
+runs. Paths are relative to that file. The administrator supplies the build SHA, cold/warm
 classification and optional measured gpu_util_pct and bandwidth_gb_s (GB/s).
 For daily checks use one mode. For a comparison, each fixed prompt and
-phase needs equal sample counts for the modes present in this manifest.
+phase needs equal sample counts for the modes present across all inputs.
 Keep the original launch, device, telemetry and weight receipts separately.
 """
 import argparse
@@ -154,24 +154,34 @@ def read_run(run, root, used=None):
 
 
 def compare(runs, root):
-    if not isinstance(runs, list) or not runs:
-        raise ValueError('expected a nonempty array of runs')
+    return compare_batches([(runs, root)])
+
+
+def compare_batches(batches):
+    sha = None
     used = set()
     answers = {}
     groups = {}
     modes = set()
-    for i, run in enumerate(runs):
-        try:
-            digest, ids, sample = read_run(run, root, used)
-            if runs[0]['sha'] != run['sha']:
-                raise ValueError('build SHA mismatch')
-            if answers.setdefault(digest, ids) != ids:
-                raise ValueError(f'greedy output mismatch {ids}')
-            modes.add(run['mode'])
-            group = groups.setdefault((digest, run['phase']), {})
-            group.setdefault(run['mode'], []).append(sample)
-        except (OSError, ValueError, OverflowError) as exc:
-            raise ValueError(f'run[{i}]: {exc}') from exc
+    for batch, (runs, root) in enumerate(batches):
+        if not isinstance(runs, list) or not runs:
+            raise ValueError(f'batch[{batch}]: expected a nonempty array of runs')
+        for i, run in enumerate(runs):
+            try:
+                digest, ids, sample = read_run(run, root, used)
+                if sha is None:
+                    sha = run['sha']
+                if sha != run['sha']:
+                    raise ValueError('build SHA mismatch')
+                if answers.setdefault(digest, ids) != ids:
+                    raise ValueError(f'greedy output mismatch {ids}')
+                modes.add(run['mode'])
+                group = groups.setdefault((digest, run['phase']), {})
+                group.setdefault(run['mode'], []).append(sample)
+            except (OSError, ValueError, OverflowError) as exc:
+                raise ValueError(f'batch[{batch}] run[{i}]: {exc}') from exc
+    if not groups:
+        raise ValueError('missing runs')
     report = []
     for (digest, phase), group in groups.items():
         n = PROMPTS[digest]
@@ -182,7 +192,7 @@ def compare(runs, root):
                            slot=SLOTS[digest], variant=0, ids=answers[digest], samples_per_mode=sizes.pop(),
                            modes={m: summarize(m, n + 1, samples) for m, samples in group.items()}))
     return dict(scope='offline single-sequence comparison only', acceptance=False,
-                sha=runs[0]['sha'], groups=report)
+                sha=sha, groups=report)
 
 
 def unique_fields(pairs):
@@ -194,10 +204,11 @@ def unique_fields(pairs):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('runs', type=Path)
+    parser.add_argument('runs', type=Path, nargs='+')
     args = parser.parse_args()
     try:
-        runs = json.loads(args.runs.read_bytes(), object_pairs_hook=unique_fields)
-        print(json.dumps(compare(runs, args.runs.parent), allow_nan=False, indent=2))
+        batches = ((json.loads(path.read_bytes(), object_pairs_hook=unique_fields), path.parent)
+                   for path in args.runs)
+        print(json.dumps(compare_batches(batches), allow_nan=False, indent=2))
     except (OSError, ValueError, RecursionError) as error:
         parser.error(str(error))
