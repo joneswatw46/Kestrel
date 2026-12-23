@@ -178,6 +178,23 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'index=1'):
             compare([self.runs[0]], self.root)
 
+    def test_paired_second_before_profile_tail(self):
+        self.add_runs(32766)
+        self.add_runs(32766, phase='warm')
+        runs = [r for r in self.runs if r['mode'] in ('quick', 'native')]
+        out = self.root / runs[-1]['stdout']
+        err = self.root / runs[-1]['stderr']
+        raw = err.read_bytes()
+        for broken, message in ((raw.split(b'resident_profile')[0], 'wrong audit trail'),
+                                (raw.replace(b'decode_ms=20', b'decode_ms=0'), 'profile clocks')):
+            err.write_bytes(broken)
+            out.write_bytes(b'6309 1047\n')
+            with self.assertRaisesRegex(ValueError, r'run\[5\]: greedy output mismatch .*1047'):
+                compare(runs, self.root)
+            out.write_bytes(b'6309 1046\n')
+            with self.assertRaisesRegex(ValueError, message):
+                compare(runs, self.root)
+
     def test_audit_and_clock_tampering(self):
         for index, before, after in (
                 (0, b'rows=8191', b'rows=8190'), (0, b'calls=65528', b'calls=65527'),

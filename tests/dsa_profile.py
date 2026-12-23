@@ -121,7 +121,7 @@ def summarize(mode, rows, samples):
     return result
 
 
-def read_run(run, root, used=None):
+def read_run(run, root, used=None, *, prior_answers=None):
     """Check one capture before collecting a complete comparison."""
     if used is None:
         used = set()
@@ -154,6 +154,9 @@ def read_run(run, root, used=None):
 
     ids = greedy_pair(read_capture(root / run['stdout'], used, STDOUT_LIMIT),
                       verify_first=verify_first)
+    # The second ID is emitted before the audit counters and timing record.
+    if prior_answers is not None and digest in prior_answers and prior_answers[digest] != ids:
+        raise ValueError(f'greedy output mismatch {ids} expected={prior_answers[digest]}')
     sample = _profile_timings(mode, rows, err, tail)
     for key in TELEMETRY:
         if key in run:
@@ -180,13 +183,12 @@ def compare_batches(batches):
             raise ValueError(f'batch[{batch}]: expected a nonempty array of runs')
         for i, run in enumerate(runs):
             try:
-                digest, ids, sample = read_run(run, root, used)
+                if sha is not None and isinstance(run, dict) and run.get('sha') != sha:
+                    raise ValueError('build SHA mismatch')
+                digest, ids, sample = read_run(run, root, used, prior_answers=answers)
                 if sha is None:
                     sha = run['sha']
-                if sha != run['sha']:
-                    raise ValueError('build SHA mismatch')
-                if answers.setdefault(digest, ids) != ids:
-                    raise ValueError(f'greedy output mismatch {ids}')
+                answers[digest] = ids
                 modes.add(run['mode'])
                 group = groups.setdefault((digest, run['phase']), {})
                 group.setdefault(run['mode'], []).append(sample)
