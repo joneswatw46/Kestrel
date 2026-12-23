@@ -10,6 +10,7 @@
 #include "round.cuh"
 #include "image_prompt.hpp"
 #include "indexer_key.hpp"
+#include "dsa_audit.hpp"
 #include "dsa_score.cuh"
 #include "dsa_select.cuh"
 #include "kv_attention.cuh"
@@ -36,6 +37,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -544,6 +546,38 @@ void verify_metadata(const std::filesystem::path& root) {
            "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c");
 }
 
+// A profile is opt-in. In particular, an unset mode keeps the original
+// complete diagnostics and does not read a clock in the per-layer checks.
+struct DsaProfile {
+    using Clock = std::chrono::steady_clock;
+    using Millis = std::chrono::duration<double, std::milli>;
+    std::string_view mode;
+    size_t audited = 0;
+    Millis reference{}, verify{};
+    Clock::time_point ready{}, first{}, second{};
+
+    bool audit(size_t token, size_t rows) const {
+        return mode.empty() || mode == "full" || (mode == "quick" && bench::sample_dsa(token, rows));
+    }
+
+    Clock::time_point start() const { return mode.empty() ? Clock::time_point{} : Clock::now(); }
+
+    void charge(Clock::time_point begin, bool cpu = false) {
+        if (mode.empty()) return;
+        const Millis elapsed = Clock::now() - begin;
+        verify += elapsed;
+        if (cpu) reference += elapsed;
+    }
+};
+
+// Without the parallel FP32 audit, retain its rejection of a score that
+// overflows on narrowing. Poison the exact tile before rank_exact consumes
+// it. All finite, representable scores retain their full FP64 precision.
+__global__ void check_score_range(double* scores, unsigned count) {
+    const auto i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count && !isfinite(__double2float_rn(scores[i]))) scores[i] = CUDART_INF_F;
+}
+
 // Selected attention scores the full history but attends at most kDsaTopK rows.
 // A single reusable context scratch is safe because each operation waits
 // for a device verdict before advancing the layer's history cursor.
@@ -553,6 +587,7 @@ struct ShortKv {
     std::optional<Values<device::SelectedKvScratch>> selected;
     std::optional<Values<float>> long_scores;
     size_t selected_calls = 0;
+    DsaProfile profile;
     Values<int> accepted{1};
     device::KvStorage pool;
     const int capacity;
@@ -565,9 +600,12 @@ struct ShortKv {
     std::optional<Indexer12Trace<bench::projection_words>> projections;
 
     void check_pages() {
-        if (readback) readback->finish([&](size_t n, std::span<std::uint8_t> host) {
+        if (!readback) return;
+        const auto start = profile.start();
+        readback->finish([&](size_t n, std::span<std::uint8_t> host) {
             check(cudaMemcpy(host.data(), pool.page(n).data(), host.size(), cudaMemcpyDeviceToHost));
         });
+        profile.charge(start);
     }
 
     ShortKv(int size, kestrel::DeviceBudget pending) : pool(size, pending), capacity(size) {
@@ -610,6 +648,7 @@ struct ShortKv {
         if (token >= size_t(capacity)) throw std::out_of_range("resident rank too long");
         const auto count = token + 1;
         const auto keep = std::min(count, limit);
+        const bool audit = profile.audit(token, capacity);
         auto* scores = long_scores ? long_scores->data() : scratch.data()->context;
         auto* input = scratch.data()->context + limit;
         if (selected) {
@@ -620,8 +659,6 @@ struct ShortKv {
             auto* weights = reinterpret_cast<double*>(input + 512);
             check(cudaMemcpy(input, query.data(), bytes, cudaMemcpyHostToDevice));
             check(cudaMemcpy(weights, mixing.data(), mixing.size() * sizeof(double), cudaMemcpyHostToDevice));
-            device::score_dsa<double>(pool.pages(), layer, token, pool.table(), {input, 512},
-                                      {weights, 4}, {scores, count});
         } else {
             check(cudaMemcpy(input, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
             device::score_dsa(pool.pages(), layer, token, pool.table(), {input, 512},
@@ -629,11 +666,22 @@ struct ShortKv {
         }
         auto* ids = reinterpret_cast<std::uint32_t*>(input);
         auto* ranked = selected ? selected->data()->rows : ids;
-        device::select_dsa({scores, count}, token, {ranked, keep}, accepted.data());
-        require_accepted("resident DSA selection rejected");
-        std::vector<std::uint32_t> order(keep);
-        check(cudaMemcpy(order.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
-        auto rounded = trace_values(scores, count);
+        std::vector<std::uint32_t> order;
+        std::vector<float> rounded;
+        if (audit) {
+            const auto start = profile.start();
+            if (selected) {
+                auto* weights = reinterpret_cast<const double*>(input + 512);
+                device::score_dsa<double>(pool.pages(), layer, token, pool.table(), {input, 512},
+                                          {weights, 4}, {scores, count});
+            }
+            device::select_dsa({scores, count}, token, {ranked, keep}, accepted.data());
+            require_accepted("resident DSA selection rejected");
+            order.resize(keep);
+            check(cudaMemcpy(order.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
+            rounded = trace_values(scores, count);
+            profile.charge(start);
+        }
         if (!selected) {
             readback->check_rank(layer, query, rounded, order);
             return {ids, keep};
@@ -653,19 +701,28 @@ struct ShortKv {
             const auto n = std::min(chunk, count - base);
             device::score_dsa<double, double>(pool.pages(), layer, base + n - 1, pool.table(),
                 {input, 512}, {weights, 4}, {tile, n}, nullptr, base);
+            if (!audit) {
+                check_score_range<<<(n + 127) / 128, 128>>>(tile, unsigned(n));
+                check(cudaGetLastError());
+            }
             device::select_dsa_exact({tile, n}, base, {winners, limit}, {ranked, limit}, accepted.data());
         }
         require_accepted("resident FP64 DSA selection rejected");
         std::vector<std::uint32_t> exact(keep);
         check(cudaMemcpy(exact.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
-        try {
-            readback->check_rank(layer, query, rounded, order, &mixing, exact);
-        } catch (const bench::IndexScoreMismatch& mismatch) {
-            throw std::runtime_error(mismatch.diagnostic(pool, [](void* dst, const void* src, size_t n) {
-                check(cudaMemcpy(dst, src, n, cudaMemcpyDeviceToHost));
-            }));
+        if (audit) {
+            const auto start = profile.start();
+            try {
+                readback->check_rank(layer, query, rounded, order, &mixing, exact);
+            } catch (const bench::IndexScoreMismatch& mismatch) {
+                throw std::runtime_error(mismatch.diagnostic(pool, [](void* dst, const void* src, size_t n) {
+                    check(cudaMemcpy(dst, src, n, cudaMemcpyDeviceToHost));
+                }));
+            }
+            profile.charge(start, true);
+            ++profile.audited;
         }
-        // Only the independently verified FP64 set is consumed. Restore
+        // Every mode consumes the same device-selected FP64 set. Restore
         // causal accumulation order and free selected scratch for attention.
         std::sort(exact.begin(), exact.end());
         check(cudaMemcpy(ids, exact.data(), keep * sizeof(*ids), cudaMemcpyHostToDevice));
@@ -683,7 +740,11 @@ struct ShortKv {
                                        k, v, context, accepted.data());
         require_accepted("FP8 KV encoding rejected");
         // The projected key still occupies context until attention starts.
-        if (readback) readback->append(layer, token, trace_values(context, 128));
+        if (readback) {
+            const auto start = profile.start();
+            readback->append(layer, token, trace_values(context, 128));
+            profile.charge(start);
+        }
         std::span<const std::uint32_t> ids;
         if (!index_queries.empty()) ids = check_rank(layer, token);
         if (selected) {
@@ -1433,7 +1494,8 @@ void image_chunks(const kestrel::Checkpoint& cp, const std::vector<bench::ImageP
 template<class T>
 void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts = {},
          std::span<const size_t> cuts = {}, bool fp8_kv = false, bool index_keys = false,
-         bool check_index = false, bool rank_index = false, bool selected_index = false) {
+         bool check_index = false, bool rank_index = false, bool selected_index = false,
+         std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool resident_greedy = mode == "--resident-greedy";
     const bool resident_step = mode == "--resident-step";
@@ -1660,7 +1722,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                  text_output ? 1e-5 : 1e-6, trace_out, conv_path, max_rows,
                  pending_kv);
     if (index_keys) {
-        if (check_index) s.short_kv->readback.emplace(rank_index);
+        s.short_kv->profile.mode = dsa_mode;
+        if (check_index && dsa_mode != "native")
+            s.short_kv->readback.emplace(rank_index && dsa_mode != "quick");
         if (selected_index) s.short_kv->selected.emplace(1);
         if (projection_path) s.short_kv->projections.emplace();
         for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern)) {
@@ -1693,9 +1757,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
         budget.check_resident_reserve(free_bytes);
-        const double load_ms =
-            std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - resident_start).count();
+        const auto ready = std::chrono::steady_clock::now();
+        if (!dsa_mode.empty()) s.short_kv->profile.ready = ready;
+        const double load_ms = DsaProfile::Millis(ready - resident_start).count();
         if (s.short_kv)
             std::cerr << "resident_kv format=e4m3 scale=fp32 path="
                       << (capacity > top_k ? "selected" : "short") << " capacity=" << capacity
@@ -1946,11 +2010,20 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 const bool last_id = n + 1 == limit || (stop_at_eos && id == bench::image_eos);
                 std::cout << id << (stepped || last_id ? '\n' : ' ') << std::flush;
                 if (resident && !resident_first_reported) {
-                    const auto elapsed_ms = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - resident_start).count();
+                    const auto first = std::chrono::steady_clock::now();
+                    auto elapsed_ms = DsaProfile::Millis(first - resident_start).count();
+                    if (!dsa_mode.empty()) {
+                        auto& p = s.short_kv->profile;
+                        p.first = first;
+                        // Match the reported sum even at a six-digit rounding boundary.
+                        elapsed_ms = DsaProfile::Millis(p.ready - resident_start).count()
+                                   + DsaProfile::Millis(first - p.ready).count();
+                    }
                     std::cerr << "resident_first token=" << id
                               << " elapsed_ms=" << elapsed_ms << '\n';
                     resident_first_reported = true;
+                } else if (!dsa_mode.empty()) {
+                    s.short_kv->profile.second = std::chrono::steady_clock::now();
                 }
                 if (last_id) break;
                 if (stepped) {
@@ -2005,7 +2078,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     if (index_keys) {
         if (check_index) {
             s.short_kv->check_pages();
-            const auto n = s.short_kv->readback->verified_rows;
+            const auto& audit = s.short_kv->readback;
+            const auto n = audit ? audit->verified_rows : size_t(capacity);
             for (auto count : s.short_kv->indexed_rows)
                 if (count != n) throw std::runtime_error("resident index readback count mismatch");
             if (selected_index && s.short_kv->selected_calls != n * kestrel::kLayers)
@@ -2015,14 +2089,37 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             if (selected_index)
                 std::cerr << "resident_selected rows " << n
                           << " calls " << s.short_kv->selected_calls << '\n';
-            if (rank_index)
+            if (rank_index && audit && dsa_mode != "quick")
                 std::cerr << "resident_index_ranked rows " << n
-                          << " scores " << s.short_kv->readback->verified_scores << '\n';
-            std::cerr << "resident_index_verified rows " << n << '\n';
+                          << " scores " << audit->verified_scores << '\n';
+            if (audit) std::cerr << "resident_index_verified rows " << n << '\n';
         }
         std::cerr << "resident_index_keys rows";
         for (auto count : s.short_kv->indexed_rows) std::cerr << ' ' << count;
         std::cerr << '\n';
+        if (!dsa_mode.empty()) {
+            const auto& kv = *s.short_kv;
+            const auto& p = kv.profile;
+            const auto scores = kv.readback ? kv.readback->verified_scores : 0;
+            size_t expected = 0, expected_scores = 0;
+            for (int token = 0; token < capacity; ++token) {
+                if (!p.audit(token, capacity)) continue;
+                expected += kestrel::kLayers;
+                expected_scores += (token + 1) * kestrel::kLayers;
+            }
+            if (p.audited != expected || scores != expected_scores ||
+                kv.selected_calls != size_t(capacity) * kestrel::kLayers ||
+                p.first <= p.ready || p.second <= p.first)
+                throw std::runtime_error("incomplete resident profile");
+            std::cerr << std::setprecision(17) << "resident_profile mode=" << dsa_mode
+                      << " rows=" << capacity << " calls=" << kv.selected_calls
+                      << " audited=" << p.audited << " scores=" << scores
+                      << " load_ms=" << DsaProfile::Millis(p.ready - resident_start).count()
+                      << " prefill_ms=" << DsaProfile::Millis(p.first - p.ready).count()
+                      << " decode_ms=" << DsaProfile::Millis(p.second - p.first).count()
+                      << " reference_ms=" << p.reference.count()
+                      << " verify_ms=" << p.verify.count() << '\n';
+        }
     }
     if (s.indexer_trace) s.indexer_trace->publish(indexer_path, tokens.size());
     if (s.indexer_keys) s.indexer_keys->trace.publish(key_path, tokens.size());
@@ -2107,6 +2204,20 @@ int main(int argc, char** argv) try {
         selected_index = value == "1";
         if (selected_index && !rank_index)
             throw std::invalid_argument("KESTREL_FP8_SELECTED requires KESTREL_FP8_INDEX_RANK=1");
+    }
+    std::string_view dsa_mode;
+    if (const auto* flag = std::getenv("KESTREL_DSA_MODE")) {
+        dsa_mode = flag;
+        if (dsa_mode != "full" && dsa_mode != "quick" && dsa_mode != "native")
+            throw std::invalid_argument("KESTREL_DSA_MODE must be full, quick or native");
+        if (!selected_index || mode != "--resident-greedy" || argc != 5 ||
+            std::string_view(argv[2]) != "2" || std::string_view(argv[4]) != "--stdin-ids")
+            throw std::invalid_argument("KESTREL_DSA_MODE requires selected --resident-greedy 2 CHECKPOINT --stdin-ids");
+        for (const auto* trace : {"KESTREL_FP8_PROJECTION_TRACE", "KESTREL_STEP_TRACE",
+                                  "KESTREL_DRAFT_TRACE", "KESTREL_MIXER_TRACE",
+                                  "KESTREL_CONV_TRACE", "KESTREL_CPU_TRACE"})
+            if (std::getenv(trace))
+                throw std::invalid_argument("KESTREL_DSA_MODE does not support traces");
     }
     if (const auto* path = std::getenv("KESTREL_FP8_PROJECTION_TRACE")) {
         const auto* step = std::getenv("KESTREL_STEP_TRACE");
@@ -2196,7 +2307,7 @@ int main(int argc, char** argv) try {
 #ifdef KESTREL_IMAGE_CHAT
         prompts = bench::resident_image_prompts(std::cin, argc, argv);
 #endif
-        run<double>(argc, argv, prompts, {}, fp8_kv, index_keys, check_index, rank_index, selected_index);
+        run<double>(argc, argv, prompts, {}, fp8_kv, index_keys, check_index, rank_index, selected_index, dsa_mode);
     } else run<float>(argc, argv);
 } catch (const bench::IndexRankMismatch& e) {
     std::cerr << e.diagnostic() << '\n';
