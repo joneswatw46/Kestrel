@@ -132,6 +132,27 @@ class WeightPlan(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             real([BUILD / "kestrel-inspect", self.root, "budget", "1", "1", "0", "0"])
 
+    def test_budget_distinguishes_32k_from_greedy(self):
+        self.invoke("prepare")
+        real = subprocess.check_output
+        report = dict(weights=63283852200, pages=170917888, tables=8192, delta=63307776,
+                      per_slot=240779428, required=63793067084)
+        def run(cmd, **kwargs):
+            return w.encode(report) if cmd[2] == "budget" else real(cmd, **kwargs)
+        with patch.object(w, "hardware", return_value=GPU):
+            with patch.object(subprocess, "check_output", side_effect=run):
+                with patch.object(w, "free_memory",
+                                  return_value=(63793067088, 4 << 20)) as free:
+                    args = ("budget", "--context", "32768", "--slots", "1",
+                            "--extra-bytes", "0", "--reserve-bytes", "268435456")
+                    with self.assertRaisesRegex(ValueError, "invalid budget report"):
+                        self.invoke(*args)
+                    free.assert_not_called()
+                    report["per_slot"] += 4
+                    report["required"] += 4
+                    result = self.invoke(*args)
+                    self.assertEqual(result["margin_bytes"], 0)
+
     def test_budget_physical_rows(self):
         self.invoke("prepare")
         receipt = self.cache / "validation.json"
