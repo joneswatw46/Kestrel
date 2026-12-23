@@ -19,7 +19,7 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    if name in ('json', 'nonstream', 'premature', 'premature-final'):
+    if name in ('json', 'nonstream', 'premature', 'premature-final', 'premature-step'):
         return 'eof-reset'
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
@@ -254,6 +254,12 @@ def worker():
             return
         if sys.stdin.buffer.readline() != os.environ['PROMPT'].partition(' ')[2].encode():
             raise ValueError('wrong stdin prompt')
+        if os.environ['TOKEN'] == 'premature-step':
+            # One atomic write: the reply to next/cancel already exists
+            # before the codec can see the first ID and request that action.
+            os.write(1, b'42\n2\ndone\n' if fields[0] == '2' else b'42\ncancelled\n')
+            print('worker received', repr(sys.stdin.buffer.read()), file=sys.stderr)
+            return
     elif sys.argv[2:] != [fields[0], 'fixture', *fields[1:]]:
         raise ValueError('prompt arguments changed')
     token = token_case()
@@ -434,6 +440,13 @@ def check_selected_prompt():
             if not result.returncode or data or result.stdout or b'premature resident prompt reply' not in result.stderr:
                 raise AssertionError((http, result, data))
         check_prompt(http, 'long:1:32767', True, 'eof-reset', selected=True)
+        for prompt in ('long:2:32766', 'long:3:32765'):
+            result, data = launch(http, prompt, 'premature-step', selected=True)
+            if (result.returncode != 1 or data or result.stdout or b"worker received b''" not in result.stderr
+                    or b'premature resident step reply' not in result.stderr):
+                raise AssertionError((http, prompt, result, data))
+            check_prompt(http, prompt, True, 'eof-reset', selected=True)
+    print('PASS selected 32K CLI/HTTP premature ID and cancellation withheld, clean retries (4)')
     print('PASS selected 32K CLI/HTTP stdin prompt, actions, early output and admission')
 
 

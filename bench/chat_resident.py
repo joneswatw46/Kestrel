@@ -92,9 +92,13 @@ def submit_payload(destination, replies, payload, mode):
 def relay_worker(api, args, count, payload, mode, transport):
     # Read the worker directly during a large upload. A codec waiting
     # for a one-step reset will never send next/cancel for an early ID.
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+    # Do not read ahead into a Python buffer: poll must see any bytes
+    # the worker sent before the corresponding next/cancel command.
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as worker:
         if payload:
             submit_payload(worker.stdin, worker.stdout, payload, mode)
+        replies = select.poll()
+        replies.register(worker.stdout, select.POLLIN)
         ack = b'done\n'
         for step in range(int(count)):
             token = worker.stdout.readline(len(b'262143\n'))
@@ -108,15 +112,16 @@ def relay_worker(api, args, count, payload, mode, transport):
             action = api.stdout.readline(len(b'cancel\n'))
             if action not in (b'next\n', b'cancel\n'):
                 raise ValueError(f'incomplete resident {transport} exchange')
+            if replies.poll(0):
+                raise ValueError('premature resident step reply')
             worker.stdin.write(action)
-            worker.stdin.flush()
             if action == b'cancel\n':
                 ack = b'cancelled\n'
                 break
         worker.stdin.close()
         # Streaming deltas may already be visible. Withhold the reset
         # until the worker has exited cleanly with exactly one ack.
-        ack_match = worker.stdout.read(len(ack)) == ack
+        ack_match = worker.stdout.readline(len(ack)) == ack
         # Drain unexpected output in bounded chunks before waiting.
         # A full pipe must not prevent the worker from reporting its exit.
         while worker.stdout.read(65536):
