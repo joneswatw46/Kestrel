@@ -56,6 +56,27 @@ class Profiles(unittest.TestCase):
             self.runs.append(dict(sha='a' * 40, mode=mode, phase=phase, prompt=prompt,
                                   exit=0, stdout=f'{stem}.out', stderr=f'{stem}.err'))
 
+    def test_cold_warm_pair_integrity(self):
+        self.add_runs(8190, phase='warm')
+        runs = [run for run in self.runs if run['mode'] in ('quick', 'native')]
+        result = compare(runs, self.root)
+        self.assertFalse(result['acceptance'])
+        groups = result['groups']
+        self.assertEqual(len(groups), 2)
+        self.assertEqual({group['phase'] for group in groups}, {'cold', 'warm'})
+        for group in groups:
+            self.assertEqual(set(group['modes']), {'quick', 'native'})
+            self.assertEqual(group['samples_per_mode'], 1)
+            self.assertIs(type(group['samples_per_mode']), int)
+
+        for run in runs:
+            if run['phase'] == 'warm':
+                path = self.root / run['stdout']
+                path.write_bytes(path.read_bytes().replace(b'6309 1046\n', b'6309 1047\n'))
+
+        with self.assertRaisesRegex(ValueError, 'greedy output mismatch'):
+            compare(runs, self.root)
+
     def test_tiers_and_medians(self):
         for n in (32766, 131070, 262142):
             self.add_runs(n)
