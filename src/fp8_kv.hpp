@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 
@@ -30,8 +31,7 @@ inline std::uint8_t encode(float value) {
                                      + (exponent + 6) * 8 + rounded);
 }
 
-inline float decode(std::uint8_t code) {
-    if ((code & 127) == 127) throw std::invalid_argument("NaN in FP8 KV vector");
+inline float level(std::uint8_t code) {
     // A causal rank audit decodes every visible key on each query.
     // Tabulate exact multiples of 2^-9, leaving each row's scale separate.
     static constexpr auto levels = [] {
@@ -42,9 +42,15 @@ inline float decode(std::uint8_t code) {
             table[mag] = float(units) * 0x1p-9f;
             table[mag + 128] = -table[mag];
         }
+        table[127] = table[255] = std::numeric_limits<float>::quiet_NaN();
         return table;
     }();
     return levels[code];
+}
+
+inline float decode(std::uint8_t code) {
+    if ((code & 127) == 127) throw std::invalid_argument("NaN in FP8 KV vector");
+    return level(code);
 }
 } // namespace fp8_kv_detail
 
@@ -73,9 +79,18 @@ inline void decode_fp8_kv(std::span<const std::uint8_t> input, float scale, std:
         throw std::invalid_argument("invalid FP8 KV scale");
 
     std::array<float, 256> values;
+    // Check the whole row without a branch per lane. On rejection, report
+    // the first invalid code or overflow before publishing any output.
+    bool invalid = false;
     for (std::size_t i = 0; i < input.size(); ++i) {
-        values[i] = fp8_kv_detail::decode(input[i]) * scale;
-        if (!std::isfinite(values[i])) throw std::invalid_argument("FP8 KV result overflow");
+        values[i] = fp8_kv_detail::level(input[i]) * scale;
+        invalid |= !std::isfinite(values[i]);
+    }
+    if (invalid) {
+        for (float value : std::span(values).first(input.size()))
+            if (!std::isfinite(value))
+                throw std::invalid_argument(std::isnan(value) ? "NaN in FP8 KV vector"
+                                                              : "FP8 KV result overflow");
     }
     std::copy_n(values.begin(), input.size(), output.begin());
 }

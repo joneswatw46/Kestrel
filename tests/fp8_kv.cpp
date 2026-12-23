@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 using kestrel::decode_fp8_kv;
@@ -120,6 +121,31 @@ void page_round_trip() {
     });
 }
 
+void reject_first_bad_lane() {
+    std::array<std::uint8_t, 256> codes{};
+    std::array<float, 256> output{};
+    output.fill(7.f);
+    for (unsigned width : {128, 256}) {
+        for (unsigned i = 0; i + 1 < width; ++i) {
+            for (bool nan_first : {false, true}) {
+                codes.fill(0);
+                codes[i] = nan_first ? 255 : 126;
+                codes[i + 1] = nan_first ? 254 : 127;
+                rejects_unchanged(output, [&] {
+                    try {
+                        decode_fp8_kv(std::span(codes).first(width), std::numeric_limits<float>::max(),
+                                      std::span(output).first(width));
+                    } catch (const std::invalid_argument& e) {
+                        check(std::string_view(e.what()) == (nan_first ? "NaN in FP8 KV vector"
+                                                                       : "FP8 KV result overflow"));
+                        throw;
+                    }
+                });
+            }
+        }
+    }
+}
+
 void invalid_vectors() {
     using limits = std::numeric_limits<float>;
     std::array<float, 256> input{}, output{};
@@ -161,5 +187,6 @@ int main() {
     levels_and_midpoints();
     vector_scales();
     page_round_trip();
+    reject_first_bad_lane();
     invalid_vectors();
 }
