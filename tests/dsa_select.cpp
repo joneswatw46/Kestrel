@@ -103,7 +103,11 @@ void exact_network() {
     };
     tail.fill(1.);
     tail[0] = -2.;
+    // A losing tile must not stage the 24 KiB of retained scores and IDs.
+    std::fill_n(values.begin(), width, -7.);
+    std::fill_n(ids.begin(), width, UINT32_MAX);
     check(append(width, chunk) == 0 && accepted == 1);
+    for (unsigned i = 0; i < width; ++i) check(values[i] == -7. && ids[i] == UINT32_MAX);
     for (unsigned i = 0; i < width; ++i) check(out[i] == i && winners[i] == 1.);
     tail[16] = std::nextafter(1., 2.);
     append(width + chunk, 17);
