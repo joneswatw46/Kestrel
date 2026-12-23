@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <numeric>
 #include <random>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include "dsa_select.hpp"
@@ -47,8 +49,10 @@ void replay_query_features() {
 
 // Exercise the device sorting network and the independent readback together.
 // Reproduce the *location* of T48-3828B's first inversion with synthetic keys.
-void replay_precision_pair(unsigned count, unsigned rank) {
+void replay_precision_pair(unsigned count, unsigned rank, bool report = false) {
     using namespace device::dsa_detail;
+    using Clock = std::chrono::steady_clock;
+    const auto start = report ? Clock::now() : Clock::time_point{};
     struct Serial {
         unsigned lane = 0, size = 1;
         void wait() const {}
@@ -77,11 +81,27 @@ void replay_precision_pair(unsigned count, unsigned rank) {
     for (unsigned base = 0; base < count; base += chunk)
         rank_exact(Serial{}, scratch.data(), ids.data(), exact.data() + base, base,
                    std::min(chunk, count - base), winners.data(), out.data(), &accepted);
-    if (accepted != 1 || rounded[rank] != rank || out[rank] != count - 1)
+    const auto computed = report ? Clock::now() : Clock::time_point{};
+    // Keep the original suite's failure order. In local mode let the
+    // independent audit report the earliest differing rank and both IDs.
+    const bool distinct = accepted == 1 && rounded[rank] == rank && out[rank] == count - 1;
+    if (!distinct && (!report || accepted != 1))
         throw std::runtime_error("lost distinct FP32 and FP64 winners");
     audit.check_rank(0, query, scores, rounded, &heads, {out.data(), rounded.size()});
+    if (!distinct)
+        throw std::runtime_error("lost distinct FP32 and FP64 winners");
     if (audit.verified_scores != count)
         throw std::runtime_error("incomplete dual rank replay");
+    if (report) {
+        using namespace std::chrono;
+        const auto verified = Clock::now();
+        const auto compute_ns = duration_cast<nanoseconds>(computed - start).count();
+        const auto verify_ns = duration_cast<nanoseconds>(verified - computed).count();
+        if (compute_ns <= 0 || verify_ns <= 0)
+            throw std::runtime_error("local pair timing unavailable");
+        std::cout << "{\"rows\":" << count << ",\"rank\":" << rank
+                  << ",\"compute_ns\":" << compute_ns << ",\"verify_ns\":" << verify_ns << "}\n";
+    }
 }
 
 // A sorted, duplicate-free prefix can still omit a better winner. All
@@ -1423,8 +1443,24 @@ void replay_reset_boundary() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     using namespace std;
+    if (argc != 1) {
+        if (argc != 2 || string_view(argv[1]) != "--local-pair") {
+            cerr << "usage: " << argv[0] << " [--local-pair]\n";
+            return 2;
+        }
+        try {
+            // The final singleton replaces the last retained FP64 winner.
+            replay_precision_pair(3073, 2047, true);
+            return 0;
+        } catch (const bench::IndexRankMismatch& e) {
+            cerr << e.diagnostic() << '\n';
+        } catch (const exception& e) {
+            cerr << e.what() << '\n';
+        }
+        return 1;
+    }
     bool ok = true;
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
