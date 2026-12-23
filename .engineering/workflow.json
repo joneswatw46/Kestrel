@@ -491,9 +491,18 @@
       "id": "AC-055",
       "oracle": "主機檢查短尾、跨度與容量，SM120 對照原版及 Reference 數值、狀態、回讀與同條件時間，無實測不得提為預設",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "DeltaProduct 預填跨列共用投影",
-      "updated_revision": 3459
+      "updated_revision": 3502
+    },
+    {
+      "created_revision": 3507,
+      "id": "AC-056",
+      "oracle": "T48 先定位兩段熱點，同版 GDP 開啟交替配對，核對真實分派、Reference、尾塊與狀態，分列首次及常駐吞吐、TTFT、波動、回讀與退步",
+      "required": true,
+      "status": "passed",
+      "title": "單卡數值與效能回歸",
+      "updated_revision": 3539
     }
   ],
   "completion": {
@@ -586,11 +595,6 @@
       {
         "code": "task",
         "id": "TASK-041",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
-        "id": "TASK-043",
         "message": "Task 尚未 verified"
       },
       {
@@ -702,15 +706,10 @@
         "code": "acceptance",
         "id": "AC-053",
         "message": "最新 Evidence 為 unknown"
-      },
-      {
-        "code": "acceptance",
-        "id": "AC-055",
-        "message": "最新 Evidence 為 unknown"
       }
     ],
-    "checked_at": "2026-12-23T13:29:35+00:00",
-    "checked_revision": 3496,
+    "checked_at": "2026-12-23T14:00:09+00:00",
+    "checked_revision": 3540,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -948,6 +947,19 @@
       "tradeoffs": "不移植不同精度、TP 或專屬架構 kernel",
       "updated_revision": 3475,
       "verification": "主機邊界檢查，後續同版實機依授權驗證"
+    },
+    {
+      "created_revision": 3517,
+      "id": "DES-019",
+      "impact": "僅 SM120 Native，無模型名稱與特定 token 特判",
+      "reuse": "既有 GDP 分塊、量化尺度及 resident-greedy、native-layers",
+      "risks": "共享記憶體競爭、尾列越界、退步或分派未命中，保持原路可切回",
+      "solution": "以 T48 分段量測選擇投影或專家熱點。按行列尺寸選擇特化，保持原 128 lane 加法樹。只在 Native 啟用且可 A/B。",
+      "status": "converged",
+      "title": "固定 SM120 的精度保守調校",
+      "tradeoffs": "先以同精度縮減同步、索引及讀取，拒絕改精度的 MMA",
+      "updated_revision": 3524,
+      "verification": "T48 先定位兩段熱點，同版 GDP 開啟交替配對，核對真實分派、Reference、尾塊與狀態，分列首次及常駐吞吐、TTFT、波動、回讀與退步"
     }
   ],
   "evidence": [
@@ -5916,6 +5928,36 @@
       "summary": "Native contracts OK，2–8 列跨度、尾塊、容量和順序通過，217 組日誌與 6 組拒絕、2 組隔離。無 nvcc，未做 SM120 數值、TTFT、持續 Decode 或回讀比較，預設關閉。",
       "title": "GDP 短預填主機契約及實機缺口",
       "updated_revision": 3496
+    },
+    {
+      "artifact": "T48-4216-evidence/samples.csv SHA256 371372b78e9a6facac707fb426827e458b2357a68f528b6dde7a5bb160d56176，basalt-k95bmtc5",
+      "created_revision": 3497,
+      "id": "EVD-493",
+      "method": "b2337c6 SM120 8入64出四對，17列殘差、KV、狀態及 Reference",
+      "status": "passed",
+      "summary": "8b1fcd46 七檔通過。常駐主幹 35.21→40.9189 tok/s，TTFT 199.26 ms，Decode 16.893 tok/s，512 B 回讀。",
+      "title": "GDP 合批 RTX5000 交替對照",
+      "updated_revision": 3500
+    },
+    {
+      "artifact": "T48-4235-evidence/evidence/artifacts/native.stderr，basalt-1tq7ue38，c8e2d42",
+      "created_revision": 3531,
+      "id": "EVD-494",
+      "method": "GPU 同流邊界，核對 4216 ref64。主機另核 720 組歸約與 4080 種有效解碼，ASan/UBSan Native 契約",
+      "status": "passed",
+      "summary": "常駐 GPU 預填 delta 71.478、專家兩投影 76.909 ms，解碼 63 間隔 shared 974.748、delta 883.918 ms。只定位熱點。",
+      "title": "同流分段診斷與主機檢查",
+      "updated_revision": 3533
+    },
+    {
+      "artifact": "7e4366f，6af432b docs/native-sm120.md，T48-4243-evidence/samples.csv SHA256 09a932961deb3dceeeaee252a2e918919b790bf13088cb5521013c8f28220d98",
+      "created_revision": 3534,
+      "id": "EVD-495",
+      "method": "basalt-_tjloj1_ 單卡 SM120 300 W，GDP=1，WARP 0/1，AB BA AB BA，8入64出分首次與常駐；另驗17列、DSA、EOS",
+      "status": "passed",
+      "summary": "常駐 Prefill 40.9226→45.9478，TTFT 199.234→177.561ms，Decode 16.89575→24.52525，回讀512 B，載入中位慢7.015ms。1024 ID、狀態、KV、路由正確，分派已核。限已測形狀。",
+      "title": "RTX PRO 5000 同版四對與完整原始回讀核對",
+      "updated_revision": 3537
     }
   ],
   "findings": [],
@@ -40751,6 +40793,433 @@
       "operation": "evidence.status",
       "revision": 3496,
       "summary": "EVD-492：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T13:48:15+00:00",
+      "changed_ids": [
+        "EVD-493"
+      ],
+      "operation": "evidence.add",
+      "revision": 3497,
+      "summary": "新增 EVD-493 GDP 合批 RTX5000 交替對照"
+    },
+    {
+      "at": "2026-12-23T13:48:18+00:00",
+      "changed_ids": [
+        "EVD-493",
+        "LINK-1320",
+        "TASK-043"
+      ],
+      "operation": "link.add",
+      "revision": 3498,
+      "summary": "新增 produced_by：TASK-043 → EVD-493"
+    },
+    {
+      "at": "2026-12-23T13:48:21+00:00",
+      "changed_ids": [
+        "AC-055",
+        "EVD-493",
+        "LINK-1321"
+      ],
+      "operation": "link.add",
+      "revision": 3499,
+      "summary": "新增 validates：AC-055 → EVD-493"
+    },
+    {
+      "at": "2026-12-23T13:48:24+00:00",
+      "changed_ids": [
+        "EVD-493"
+      ],
+      "operation": "evidence.status",
+      "revision": 3500,
+      "summary": "EVD-493：not_run → passed"
+    },
+    {
+      "at": "2026-12-23T13:48:27+00:00",
+      "changed_ids": [
+        "ACT-041",
+        "TASK-043"
+      ],
+      "operation": "activity.stop",
+      "revision": 3501,
+      "summary": "停止 ACT-041（completed）：核收原管理員交替對照與數值證據"
+    },
+    {
+      "at": "2026-12-23T13:48:30+00:00",
+      "changed_ids": [
+        "AC-055"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3502,
+      "summary": "AC-055：ready → passed"
+    },
+    {
+      "at": "2026-12-23T13:48:33+00:00",
+      "changed_ids": [
+        "TASK-043"
+      ],
+      "operation": "task.status",
+      "revision": 3503,
+      "summary": "TASK-043：implemented → verified"
+    },
+    {
+      "at": "2026-12-23T13:48:37+00:00",
+      "changed_ids": [
+        "SPEC-017"
+      ],
+      "operation": "spec.add",
+      "revision": 3504,
+      "summary": "新增 SPEC-017 RTX PRO 5000 單卡實測調校"
+    },
+    {
+      "at": "2026-12-23T13:48:40+00:00",
+      "changed_ids": [
+        "REQ-026"
+      ],
+      "operation": "requirement.add",
+      "revision": 3505,
+      "summary": "新增 REQ-026 依分段熱點調校 RTX5000"
+    },
+    {
+      "at": "2026-12-23T13:48:43+00:00",
+      "changed_ids": [
+        "LINK-1322",
+        "REQ-026",
+        "SPEC-017"
+      ],
+      "operation": "link.add",
+      "revision": 3506,
+      "summary": "新增 contains：SPEC-017 → REQ-026"
+    },
+    {
+      "at": "2026-12-23T13:48:47+00:00",
+      "changed_ids": [
+        "AC-056"
+      ],
+      "operation": "acceptance.add",
+      "revision": 3507,
+      "summary": "新增 AC-056 單卡數值與效能回歸"
+    },
+    {
+      "at": "2026-12-23T13:48:50+00:00",
+      "changed_ids": [
+        "AC-056",
+        "LINK-1323",
+        "REQ-026"
+      ],
+      "operation": "link.add",
+      "revision": 3508,
+      "summary": "新增 contains：REQ-026 → AC-056"
+    },
+    {
+      "at": "2026-12-23T13:48:54+00:00",
+      "changed_ids": [
+        "AC-056"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3509,
+      "summary": "AC-056：draft → ready"
+    },
+    {
+      "at": "2026-12-23T13:48:57+00:00",
+      "changed_ids": [
+        "TASK-044"
+      ],
+      "operation": "task.add",
+      "revision": 3510,
+      "summary": "新增 TASK-044 SM120 原生熱點優化與配對實測"
+    },
+    {
+      "at": "2026-12-23T13:49:00+00:00",
+      "changed_ids": [
+        "AC-056",
+        "LINK-1324",
+        "TASK-044"
+      ],
+      "operation": "link.add",
+      "revision": 3511,
+      "summary": "新增 implements：AC-056 → TASK-044"
+    },
+    {
+      "at": "2026-12-23T13:49:04+00:00",
+      "changed_ids": [
+        "LINK-1325",
+        "TASK-043",
+        "TASK-044"
+      ],
+      "operation": "link.add",
+      "revision": 3512,
+      "summary": "新增 depends_on：TASK-043 → TASK-044"
+    },
+    {
+      "at": "2026-12-23T13:49:07+00:00",
+      "changed_ids": [
+        "LINK-1326",
+        "TASK-022",
+        "TASK-044"
+      ],
+      "operation": "link.add",
+      "revision": 3513,
+      "summary": "新增 depends_on：TASK-044 → TASK-022"
+    },
+    {
+      "at": "2026-12-23T13:49:11+00:00",
+      "changed_ids": [
+        "REQ-026"
+      ],
+      "operation": "requirement.status",
+      "revision": 3514,
+      "summary": "REQ-026：draft → converged"
+    },
+    {
+      "at": "2026-12-23T13:49:14+00:00",
+      "changed_ids": [
+        "SPEC-017"
+      ],
+      "operation": "spec.status",
+      "revision": 3515,
+      "summary": "SPEC-017：draft → in_review"
+    },
+    {
+      "at": "2026-12-23T13:49:18+00:00",
+      "changed_ids": [
+        "SPEC-017"
+      ],
+      "operation": "spec.status",
+      "revision": 3516,
+      "summary": "SPEC-017：in_review → converged"
+    },
+    {
+      "at": "2026-12-23T13:49:21+00:00",
+      "changed_ids": [
+        "DES-019"
+      ],
+      "operation": "design.add",
+      "revision": 3517,
+      "summary": "新增 DES-019 固定 SM120 的精度保守調校"
+    },
+    {
+      "at": "2026-12-23T13:49:25+00:00",
+      "changed_ids": [
+        "DES-019",
+        "LINK-1327",
+        "SPEC-017"
+      ],
+      "operation": "link.add",
+      "revision": 3518,
+      "summary": "新增 designed_by：SPEC-017 → DES-019"
+    },
+    {
+      "at": "2026-12-23T13:49:28+00:00",
+      "changed_ids": [
+        "DES-019",
+        "LINK-1328",
+        "TASK-044"
+      ],
+      "operation": "link.add",
+      "revision": 3519,
+      "summary": "新增 implements：DES-019 → TASK-044"
+    },
+    {
+      "at": "2026-12-23T13:49:31+00:00",
+      "changed_ids": [
+        "DES-019"
+      ],
+      "operation": "design.status",
+      "revision": 3520,
+      "summary": "DES-019：draft → in_review"
+    },
+    {
+      "at": "2026-12-23T13:49:35+00:00",
+      "changed_ids": [
+        "REV-019"
+      ],
+      "operation": "review.add",
+      "revision": 3521,
+      "summary": "新增 REV-019 精度及實機範圍審查"
+    },
+    {
+      "at": "2026-12-23T13:49:38+00:00",
+      "changed_ids": [
+        "DES-019",
+        "LINK-1329",
+        "REV-019"
+      ],
+      "operation": "link.add",
+      "revision": 3522,
+      "summary": "新增 reviews：DES-019 → REV-019"
+    },
+    {
+      "at": "2026-12-23T13:49:42+00:00",
+      "changed_ids": [
+        "REV-019"
+      ],
+      "operation": "review.status",
+      "revision": 3523,
+      "summary": "REV-019：changes_required → converged"
+    },
+    {
+      "at": "2026-12-23T13:49:45+00:00",
+      "changed_ids": [
+        "DES-019"
+      ],
+      "operation": "design.status",
+      "revision": 3524,
+      "summary": "DES-019：in_review → converged"
+    },
+    {
+      "at": "2026-12-23T13:49:49+00:00",
+      "changed_ids": [
+        "TASK-044"
+      ],
+      "operation": "task.status",
+      "revision": 3525,
+      "summary": "TASK-044：planned → ready"
+    },
+    {
+      "at": "2026-12-23T13:49:53+00:00",
+      "changed_ids": [
+        "TASK-044"
+      ],
+      "operation": "task.status",
+      "revision": 3526,
+      "summary": "TASK-044：ready → in_progress"
+    },
+    {
+      "at": "2026-12-23T13:49:56+00:00",
+      "changed_ids": [
+        "ACT-042",
+        "TASK-044"
+      ],
+      "operation": "activity.start",
+      "revision": 3527,
+      "summary": "啟動 ACT-042：TASK-044 implementation"
+    },
+    {
+      "at": "2026-12-23T13:55:35+00:00",
+      "changed_ids": [
+        "TASK-044"
+      ],
+      "operation": "task.status",
+      "revision": 3528,
+      "summary": "TASK-044：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-23T13:55:55+00:00",
+      "changed_ids": [
+        "ACT-042",
+        "TASK-044"
+      ],
+      "operation": "activity.stop",
+      "revision": 3529,
+      "summary": "停止 ACT-042（completed）：候選已實作"
+    },
+    {
+      "at": "2026-12-23T13:55:58+00:00",
+      "changed_ids": [
+        "ACT-043",
+        "TASK-044"
+      ],
+      "operation": "activity.start",
+      "revision": 3530,
+      "summary": "啟動 ACT-043：TASK-044 validation"
+    },
+    {
+      "at": "2026-12-23T13:56:02+00:00",
+      "changed_ids": [
+        "EVD-494"
+      ],
+      "operation": "evidence.add",
+      "revision": 3531,
+      "summary": "新增 EVD-494 同流分段診斷與主機檢查"
+    },
+    {
+      "at": "2026-12-23T13:56:05+00:00",
+      "changed_ids": [
+        "EVD-494",
+        "LINK-1330",
+        "TASK-044"
+      ],
+      "operation": "link.add",
+      "revision": 3532,
+      "summary": "新增 produced_by：TASK-044 → EVD-494"
+    },
+    {
+      "at": "2026-12-23T13:56:09+00:00",
+      "changed_ids": [
+        "EVD-494"
+      ],
+      "operation": "evidence.status",
+      "revision": 3533,
+      "summary": "EVD-494：not_run → passed"
+    },
+    {
+      "at": "2026-12-23T13:59:44+00:00",
+      "changed_ids": [
+        "EVD-495"
+      ],
+      "operation": "evidence.add",
+      "revision": 3534,
+      "summary": "新增 EVD-495 RTX PRO 5000 同版四對與完整原始回讀核對"
+    },
+    {
+      "at": "2026-12-23T13:59:47+00:00",
+      "changed_ids": [
+        "EVD-495",
+        "LINK-1331",
+        "TASK-044"
+      ],
+      "operation": "link.add",
+      "revision": 3535,
+      "summary": "新增 produced_by：TASK-044 → EVD-495"
+    },
+    {
+      "at": "2026-12-23T13:59:51+00:00",
+      "changed_ids": [
+        "AC-056",
+        "EVD-495",
+        "LINK-1332"
+      ],
+      "operation": "link.add",
+      "revision": 3536,
+      "summary": "新增 validates：AC-056 → EVD-495"
+    },
+    {
+      "at": "2026-12-23T13:59:54+00:00",
+      "changed_ids": [
+        "EVD-495"
+      ],
+      "operation": "evidence.status",
+      "revision": 3537,
+      "summary": "EVD-495：not_run → passed"
+    },
+    {
+      "at": "2026-12-23T13:59:58+00:00",
+      "changed_ids": [
+        "ACT-043",
+        "TASK-044"
+      ],
+      "operation": "activity.stop",
+      "revision": 3538,
+      "summary": "停止 ACT-043（completed）：核收 T48-4243；保持原設備隔離與未合併成果"
+    },
+    {
+      "at": "2026-12-23T14:00:01+00:00",
+      "changed_ids": [
+        "AC-056"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3539,
+      "summary": "AC-056：ready → passed"
+    },
+    {
+      "at": "2026-12-23T14:00:05+00:00",
+      "changed_ids": [
+        "TASK-044"
+      ],
+      "operation": "task.status",
+      "revision": 3540,
+      "summary": "TASK-044：implemented → verified"
     }
   ],
   "links": [
@@ -52624,6 +53093,123 @@
       "to": "EVD-492",
       "type": "validates",
       "updated_revision": 3495
+    },
+    {
+      "created_revision": 3498,
+      "from": "TASK-043",
+      "id": "LINK-1320",
+      "label": "",
+      "to": "EVD-493",
+      "type": "produced_by",
+      "updated_revision": 3498
+    },
+    {
+      "created_revision": 3499,
+      "from": "AC-055",
+      "id": "LINK-1321",
+      "label": "",
+      "to": "EVD-493",
+      "type": "validates",
+      "updated_revision": 3499
+    },
+    {
+      "created_revision": 3506,
+      "from": "SPEC-017",
+      "id": "LINK-1322",
+      "label": "",
+      "to": "REQ-026",
+      "type": "contains",
+      "updated_revision": 3506
+    },
+    {
+      "created_revision": 3508,
+      "from": "REQ-026",
+      "id": "LINK-1323",
+      "label": "",
+      "to": "AC-056",
+      "type": "contains",
+      "updated_revision": 3508
+    },
+    {
+      "created_revision": 3511,
+      "from": "AC-056",
+      "id": "LINK-1324",
+      "label": "",
+      "to": "TASK-044",
+      "type": "implements",
+      "updated_revision": 3511
+    },
+    {
+      "created_revision": 3512,
+      "from": "TASK-043",
+      "id": "LINK-1325",
+      "label": "",
+      "to": "TASK-044",
+      "type": "depends_on",
+      "updated_revision": 3512
+    },
+    {
+      "created_revision": 3513,
+      "from": "TASK-044",
+      "id": "LINK-1326",
+      "label": "",
+      "to": "TASK-022",
+      "type": "depends_on",
+      "updated_revision": 3513
+    },
+    {
+      "created_revision": 3518,
+      "from": "SPEC-017",
+      "id": "LINK-1327",
+      "label": "",
+      "to": "DES-019",
+      "type": "designed_by",
+      "updated_revision": 3518
+    },
+    {
+      "created_revision": 3519,
+      "from": "DES-019",
+      "id": "LINK-1328",
+      "label": "",
+      "to": "TASK-044",
+      "type": "implements",
+      "updated_revision": 3519
+    },
+    {
+      "created_revision": 3522,
+      "from": "DES-019",
+      "id": "LINK-1329",
+      "label": "",
+      "to": "REV-019",
+      "type": "reviews",
+      "updated_revision": 3522
+    },
+    {
+      "created_revision": 3532,
+      "from": "TASK-044",
+      "id": "LINK-1330",
+      "label": "",
+      "to": "EVD-494",
+      "type": "produced_by",
+      "updated_revision": 3532
+    },
+    {
+      "created_revision": 3535,
+      "from": "TASK-044",
+      "id": "LINK-1331",
+      "label": "",
+      "to": "EVD-495",
+      "type": "produced_by",
+      "updated_revision": 3535
+    },
+    {
+      "created_revision": 3536,
+      "from": "AC-056",
+      "id": "LINK-1332",
+      "label": "",
+      "to": "EVD-495",
+      "type": "validates",
+      "updated_revision": 3536
     }
   ],
   "phase": "implementation_validation",
@@ -52849,6 +53435,15 @@
       "summary": "鎖定版本、授權與路徑，保留前後回歸依據",
       "title": "查核上游並獨立實作有依據的 Prefill 改善",
       "updated_revision": 3464
+    },
+    {
+      "created_revision": 3505,
+      "id": "REQ-026",
+      "required": true,
+      "status": "converged",
+      "summary": "固定硬體，依尺寸選擇核心，不依特定輸入或模型名稱調度",
+      "title": "依分段熱點調校 RTX5000",
+      "updated_revision": 3514
     }
   ],
   "reviews": [
@@ -53031,9 +53626,19 @@
       "summary": "只借前層消費後的暫存。單列及 Reference 走原路，不啟動測試排程，不宣稱 GPU 通過。",
       "title": "預填相依與隔離審查",
       "updated_revision": 3474
+    },
+    {
+      "basis_revision": 3520,
+      "created_revision": 3521,
+      "id": "REV-019",
+      "reviewer": "T-47 技術自審",
+      "status": "converged",
+      "summary": "只優化量到的熱點，分離診斷與正式計時，保留數值順序與退路。",
+      "title": "精度及實機範圍審查",
+      "updated_revision": 3523
     }
   ],
-  "revision": 3496,
+  "revision": 3540,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -53048,21 +53653,9 @@
         "summary": "待保留官方 8b1fcd46 BF16 及尺度的 Basalt 對照入口；兩舊封裝及強制 MXFP8 路徑均不等價，不啟動外圍功能。",
         "updated_at": "2026-12-23T12:59:19+00:00",
         "updated_revision": 3441
-      },
-      {
-        "actor": "",
-        "created_revision": 3486,
-        "id": "ACT-041",
-        "node_id": "TASK-043",
-        "stage": "validation",
-        "started_at": "2026-12-23T13:29:04+00:00",
-        "state": "waiting",
-        "summary": "Mac 主機 L0 通過，待原 T-48 獲授權核對 SM120，未排程。",
-        "updated_at": "2026-12-23T13:29:04+00:00",
-        "updated_revision": 3486
       }
     ],
-    "primary_activity_id": "ACT-041"
+    "primary_activity_id": "ACT-038"
   },
   "schema_version": 1,
   "specs": [
@@ -53358,6 +53951,26 @@
       "status": "converged",
       "title": "SM120 單卡 Prefill 與三庫持續查核",
       "updated_revision": 3466
+    },
+    {
+      "created_revision": 3504,
+      "goal": "單卡 SM120 TP1 量熱點後改善預填與持續解碼，保留模型配置",
+      "id": "SPEC-017",
+      "out_of_scope": [
+        "其他硬體",
+        "長文 L4",
+        "正式服務"
+      ],
+      "preserved_behaviors": [
+        "Reference、精度、模型尺寸及權重、KV 與容量決策"
+      ],
+      "scope": [
+        "原生 GPU 投影、專家與歸約",
+        "短輸入實測"
+      ],
+      "status": "converged",
+      "title": "RTX PRO 5000 單卡實測調校",
+      "updated_revision": 3516
     }
   ],
   "tasks": [
@@ -53984,14 +54597,29 @@
         "SM120 Prefill",
         "驗證計畫"
       ],
-      "status": "implemented",
+      "status": "verified",
       "title": "DeltaProduct 預填跨列共用投影",
-      "updated_revision": 3485,
+      "updated_revision": 3503,
       "validation_intent": [
         "主機檢查短尾、跨度與容量，SM120 對照原版及 Reference 數值、狀態、回讀與同條件時間，無實測不得提為預設"
       ]
+    },
+    {
+      "created_revision": 3510,
+      "expected_outcome": "T48 先定位兩段熱點，同版 GDP 開啟交替配對，核對真實分派、Reference、尾塊與狀態，分列首次及常駐吞吐、TTFT、波動、回讀與退步",
+      "id": "TASK-044",
+      "impact": [
+        "Native GPU",
+        "驗證文件"
+      ],
+      "status": "verified",
+      "title": "SM120 原生熱點優化與配對實測",
+      "updated_revision": 3540,
+      "validation_intent": [
+        "T48 先定位兩段熱點，同版 GDP 開啟交替配對，核對真實分派、Reference、尾塊與狀態，分列首次及常駐吞吐、TTFT、波動、回讀與退步"
+      ]
     }
   ],
-  "updated_at": "2026-12-23T13:29:32+00:00",
+  "updated_at": "2026-12-23T14:00:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
