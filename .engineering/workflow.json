@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T05:00:30+00:00",
-    "checked_revision": 3164,
+    "checked_at": "2026-12-23T05:21:36+00:00",
+    "checked_revision": 3178,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5500,6 +5500,36 @@
       "summary": "T47-231250-c-ceiisgcd 結構 41/41，T47-231250-ax2so9sm 獨立 14 拒絕及 2 正常，固定詞表 51 組通過。保留原 207/208 步及追問實測缺口。",
       "title": "工具重試區別 JSON 與 SSE 欄位",
       "updated_revision": 3162
+    },
+    {
+      "artifact": "src/dsa_select.hpp",
+      "created_revision": 3165,
+      "id": "EVD-465",
+      "method": "eceff3d、7e76b2b、4fb4fc2。對照原 std::sort，覆核升降序、字界、重複、越界、不改原序及跨答，保留裝置實體頁別名檢查。",
+      "status": "unknown",
+      "summary": "T47-231310-d-fastpath-wygw2paf 雙建置各 43/43。T47-231310-mrgf0vzx/order-final，Apple M4 單執行緒 clang 21 -O3，固定種子 2048 入選位置，7 輪每輪 64 組各 8 次含複製。32767 列亂序中位數 24.328→3.984 微秒，主機堆疊最多增加 32 KiB。CUDA 建置、實際吞吐與同版實填仍缺。",
+      "title": "FP64 入選位置恢復因果順序",
+      "updated_revision": 3168
+    },
+    {
+      "artifact": "tests/dsa_profile.py",
+      "created_revision": 3169,
+      "id": "EVD-466",
+      "method": "be75074、ea7dd45、888c98d。CLI 檢查 JSON 原始十進位及中位數下溢，保留缺測、零值和有效樣本數。",
+      "status": "unknown",
+      "summary": "T47-231310-mrgf0vzx，8K 單題模擬原 7/26 誤放、修後 26/26，獨立中位數 3430/3430。實機同版 8K、32K 冷暖資料未收。",
+      "title": "保留監測數值的有效範圍及真零",
+      "updated_revision": 3172
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 3173,
+      "id": "EVD-467",
+      "method": "be98c0d。離線反序回填後的文字 JSON、SSE 核對標頭、重複鍵、型別、錯誤與舊工具欄位。",
+      "status": "unknown",
+      "summary": "T47-231310-c-vg_v0626 26/26 漏判改拒，T47-231310-mrgf0vzx 獨立 56 拒絕及 8 正常，固定詞表模擬 51/51。207/208 原生追問待 T-48。",
+      "title": "工具重試前核對完整文字回應",
+      "updated_revision": 3176
     }
   ],
   "findings": [],
@@ -37053,6 +37083,146 @@
       "operation": "activity.update",
       "revision": 3164,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T05:21:23+00:00",
+      "changed_ids": [
+        "EVD-465"
+      ],
+      "operation": "evidence.add",
+      "revision": 3165,
+      "summary": "新增 EVD-465 FP64 入選位置恢復因果順序"
+    },
+    {
+      "at": "2026-12-23T05:21:24+00:00",
+      "changed_ids": [
+        "EVD-465",
+        "LINK-1201",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3166,
+      "summary": "新增 produced_by：TASK-027 → EVD-465"
+    },
+    {
+      "at": "2026-12-23T05:21:25+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-465",
+        "LINK-1202"
+      ],
+      "operation": "link.add",
+      "revision": 3167,
+      "summary": "新增 validates：AC-035 → EVD-465"
+    },
+    {
+      "at": "2026-12-23T05:21:26+00:00",
+      "changed_ids": [
+        "EVD-465"
+      ],
+      "operation": "evidence.status",
+      "revision": 3168,
+      "summary": "EVD-465：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:21:27+00:00",
+      "changed_ids": [
+        "EVD-466"
+      ],
+      "operation": "evidence.add",
+      "revision": 3169,
+      "summary": "新增 EVD-466 保留監測數值的有效範圍及真零"
+    },
+    {
+      "at": "2026-12-23T05:21:28+00:00",
+      "changed_ids": [
+        "EVD-466",
+        "LINK-1203",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3170,
+      "summary": "新增 produced_by：TASK-027 → EVD-466"
+    },
+    {
+      "at": "2026-12-23T05:21:28+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-466",
+        "LINK-1204"
+      ],
+      "operation": "link.add",
+      "revision": 3171,
+      "summary": "新增 validates：AC-035 → EVD-466"
+    },
+    {
+      "at": "2026-12-23T05:21:29+00:00",
+      "changed_ids": [
+        "EVD-466"
+      ],
+      "operation": "evidence.status",
+      "revision": 3172,
+      "summary": "EVD-466：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:21:30+00:00",
+      "changed_ids": [
+        "EVD-467"
+      ],
+      "operation": "evidence.add",
+      "revision": 3173,
+      "summary": "新增 EVD-467 工具重試前核對完整文字回應"
+    },
+    {
+      "at": "2026-12-23T05:21:31+00:00",
+      "changed_ids": [
+        "EVD-467",
+        "LINK-1205",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3174,
+      "summary": "新增 produced_by：TASK-028 → EVD-467"
+    },
+    {
+      "at": "2026-12-23T05:21:32+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-467",
+        "LINK-1206"
+      ],
+      "operation": "link.add",
+      "revision": 3175,
+      "summary": "新增 validates：AC-036 → EVD-467"
+    },
+    {
+      "at": "2026-12-23T05:21:33+00:00",
+      "changed_ids": [
+        "EVD-467"
+      ],
+      "operation": "evidence.status",
+      "revision": 3176,
+      "summary": "EVD-467：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:21:34+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3177,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T05:21:35+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3178,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -47855,6 +48025,60 @@
       "to": "EVD-464",
       "type": "validates",
       "updated_revision": 3161
+    },
+    {
+      "created_revision": 3166,
+      "from": "TASK-027",
+      "id": "LINK-1201",
+      "label": "",
+      "to": "EVD-465",
+      "type": "produced_by",
+      "updated_revision": 3166
+    },
+    {
+      "created_revision": 3167,
+      "from": "AC-035",
+      "id": "LINK-1202",
+      "label": "",
+      "to": "EVD-465",
+      "type": "validates",
+      "updated_revision": 3167
+    },
+    {
+      "created_revision": 3170,
+      "from": "TASK-027",
+      "id": "LINK-1203",
+      "label": "",
+      "to": "EVD-466",
+      "type": "produced_by",
+      "updated_revision": 3170
+    },
+    {
+      "created_revision": 3171,
+      "from": "AC-035",
+      "id": "LINK-1204",
+      "label": "",
+      "to": "EVD-466",
+      "type": "validates",
+      "updated_revision": 3171
+    },
+    {
+      "created_revision": 3174,
+      "from": "TASK-028",
+      "id": "LINK-1205",
+      "label": "",
+      "to": "EVD-467",
+      "type": "produced_by",
+      "updated_revision": 3174
+    },
+    {
+      "created_revision": 3175,
+      "from": "AC-036",
+      "id": "LINK-1206",
+      "label": "",
+      "to": "EVD-467",
+      "type": "validates",
+      "updated_revision": 3175
     }
   ],
   "phase": "implementation_validation",
@@ -48226,7 +48450,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3164,
+  "revision": 3178,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -48250,9 +48474,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "J-cont #3958 在途。非抽樣 FP64 排名合併溢位檢查，離線邊界與計時反例通過。待原管理員同版 CUDA、quick、配對與實填。",
-        "updated_at": "2026-12-23T05:00:29+00:00",
-        "updated_revision": 3163
+        "summary": "J-cont #3960 持鎖。FP64 入選位置主機排序與監測精度已離線驗證，仍待同版裝置 quick、8K/32K 校準與正式實填。",
+        "updated_at": "2026-12-23T05:21:34+00:00",
+        "updated_revision": 3177
       },
       {
         "actor": "T-47",
@@ -48262,9 +48486,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "離線固定詞表 51 組通過，混合訊框、殘留工具資料及錯誤型別已拒絕。待 T-48 原生 JSON、SSE 與 207/208 重試。",
-        "updated_at": "2026-12-23T05:00:30+00:00",
-        "updated_revision": 3164
+        "summary": "文字重試基準檢核及固定詞表 51 組模擬通過，待 T-48 原生 JSON、SSE 與 207/208 追問。",
+        "updated_at": "2026-12-23T05:21:35+00:00",
+        "updated_revision": 3178
       },
       {
         "actor": "T-47",
@@ -49021,6 +49245,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T05:00:30+00:00",
+  "updated_at": "2026-12-23T05:21:35+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
