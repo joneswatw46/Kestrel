@@ -138,6 +138,16 @@ void position_order_failures() {
     invalid({2, 1, 0}, 2);
     invalid({2, 1, 2}, 3);
     invalid({2, 1, 3}, 3);
+    // Both monotone shortcuts require strict order and a visible maximum.
+    invalid({0, 1, 1}, 3);
+    invalid({2, 1, 1}, 3);
+    invalid({0, 1, 3}, 3);
+    invalid({3, 1, 0}, 3);
+    std::array<std::uint32_t, 3> ascending{0, 1, 2};
+    const auto original = ascending;
+    order_dsa_positions(ascending, ascending.size());
+    check(ascending == original);
+
     std::vector<std::uint32_t> ids(kestrel::kDsaTopK);
     std::iota(ids.rbegin(), ids.rend(), 0u);
     invalid(ids, kestrel::kMaxTokens + 1);
