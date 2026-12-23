@@ -1,4 +1,6 @@
 #include "native.hpp"
+#include "native_metrics.hpp"
+#include <sstream>
 #include <iostream>
 #include <limits>
 
@@ -12,6 +14,20 @@ static void reject(auto op) {
     throw std::runtime_error("unsafe contract accepted");
 }
 int main() {
+    using sm120_native::Sample;
+    using namespace std::chrono_literals;
+    Sample s;
+    s.token(s.start+25ms);
+    s.token(s.start+50ms);
+    std::ostringstream pair;
+    s.write(pair,0,8,1,8,16,2);
+    check(pair.str().find("decode_tps=") == std::string::npos);
+    s.token(s.start+75ms);
+    std::ostringstream full;
+    s.write(full,1,9,2,8,24,3);
+    check(full.str().find("ttft_ms=25 prefill_inclusive_tps=360 decode_intervals=2 decode_ms=50 decode_tps=40 ") != std::string::npos);
+    try { s.write(full,1,9,2,8,23,3); return 1; } catch (const std::logic_error&) {}
+    try { s.write(full,1,9,1,8,24,3); return 1; } catch (const std::logic_error&) {}
     std::string pattern(8, '*');
     for (int i = 0; i < 32; ++i) pattern += i < 4 ? "M-" : "ME";
     const DeviceBudget budget{100,0,40,10};
