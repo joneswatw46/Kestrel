@@ -84,6 +84,8 @@ T-48 在全載實例排空後獨立執行 `kestrel-vision-test CHECKPOINT`。用
 
 `chat_http` 另以本機 socketpair 模擬讀端停讀。工具參數只送出一部分就遇到 `EAGAIN` 或 `EWOULDBLOCK` 時，已送出的內容須為完整回應的前綴，且只送一次取消。確認取消後，用新連線重試並逐位元組比對回應。取消未確認時須拒絕重用該槽，也不得讀取下一筆預測。
 
+另以固定詞表模擬兩個工具呼叫已產生、工作程序已排空，但最後回應寫入前用戶端斷線。分別核對第 207 步的 `done`、上限 208 步時唯一一次 `cancel` 與 `cancelled`。改用另一種回應格式（JSON 或 SSE）重試 92 個 ID 的原題，再反序回填兩個結果。124 個 ID 的追問須能正常完成，前一次斷線不得多讀下一答的首個 ID。
+
 用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行 Nano 請求，明送 `max_tokens`。預設提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，不得當作可見答案。
 
 Unix 隔離測試可在上述啟動命令末尾加 `--http-fd FD`。由測試端以 `socketpair` 建立連線，透過 `pass_fds` 傳入一端，另一端並行送收一次 HTTP/1.1 請求。呼叫端負責期限和關閉，不監聽連接埠。啟動器按首行步數和提示 ID 啟動模型，轉送每一列與 next／cancel，核對唯一的 done／cancelled 和模型成功退出後才能確認結束。失敗時 SSE 可能已有片段，禁止送出完成事件或完整 JSON。以 `kestrel-chat-http-test "$CHECKPOINT"` 驗固定詞表和模擬回覆，再用同版模型驗實際生成。主機回歸以獨享檔案鎖讓模擬程序等到第一段文字送達且客戶端關閉才繼續，核對寫入錯誤、單次取消、排空與新連線的唯一終止事件。
@@ -514,6 +516,8 @@ T48-3828E 在 `70c65c2` 通過原輸入短文、2,049 列與取消重置，重�
 
 `d6201d0` 的主機參考計分每組交錯處理四列，沿用各列的 FP8 解碼、四頭特徵順序及雙精度排名核對。尾端不足四列時逐列計算。若組內解碼失敗，從該組第一列逐列重驗，保留較早的分數首差。`kv_budget` 以七列不同尺度核對每次修正後的首差及最終計數。實機需沿用原五個開關，比對固定輸入、完整計數、重置與首答時間，主機微基準僅供診斷。
 
+`b3d9422` 在每次核對排名前，把四頭查詢的 512 個有限 FP32 值按特徵排列並轉為 FP64，主機暫存為 4,096 B。`dsa_replay` 用每列只有一個非零分量的鍵逐頭核對全部特徵及尾端三列。實機仍須核對同版雙排名與首差。
+
 選列模式的長提示可用 `"$PREFIX" --resident-greedy 2 "$CHECKPOINT" --stdin-ids < "$PROMPT"`，沿用上述五個開關。輸入為單一序列的十進位 ID 0 至 262143，以一個 ASCII 空格分隔，禁止前置零，結尾一個 LF 後即 EOF。不要混用位置參數或 `reset`。`--resident-step` 保留 stdin 供步進控制。每次核對完整輸入的長度及摘要。兩個預測時，256K 上限為 262142 個提示 ID，一個回填位置，末個預測不寫入。主機只驗解析、順序和容量，不能藉此放行裝置長文驗收。
 
 原管理員交回單序列 `--resident-greedy 2` 的退出碼、原始 stdout 與 stderr 後，以 `python3 -B tests/resident_eviction.py 2049 "$exit_code" "$stdout_path" "$stderr_path"` 離線核對。第一個參數是寫入列數，等於提示長度加一。核對兩個詞表 ID、首答 ID、記憶體、時間、八層讀回、選列和分數計數。保留原始位元組及換行，另核版本、權重、輸入與五個開關。此工具不啟動模型，不判定取回品質。主機回歸為 `python3 -B tests/test_resident_eviction.py`。
@@ -529,6 +533,8 @@ T48-3828E 在 `70c65c2` 通過原輸入短文、2,049 列與取消重置，重�
 兩個獨立單次步進程序可在上述 greedy 核對指令追加 `--single-step "$done_code" "$done_out" "$done_err" "$cancel_code" "$cancel_out" "$cancel_err"`。先交完成，再交取消。兩者均配置 R 列，分別實寫 R、R−1 列，各自以 8×N×(N+1)/2 計算分數總數。三份 stderr 分開留存，另有同程序重試時仍須加驗 `--reset`。
 
 同時提供 `--reset` 和 `--single-step` 時，請按實際擷取順序排列這兩組參數。工具先核提示與 greedy，接著依給定的組別順序回報第一筆錯誤。`--single-step` 組內仍先核完成、再核取消。
+
+每次執行的 stdout 和 stderr 都要分檔保留。工具在開檔後比對裝置編號與 inode，包括跨組和跨輸出通道的重用。即使原檔已被覆寫，透過硬連結或符號連結再次讀到同一檔案也會拒絕。相同內容可以分別出現在不同檔案，執行來源另核原始收據。
 
 若其中一組重複，整次核對失敗。仍要依序核對首次重複前的擷取，在重複參數診斷前保留較早的退出碼或輸出首差。例如，若 greedy 以 17 退出，後面附了兩組 `--reset`，應先見 `resident exit 17`，再見 `duplicate evidence`，標準輸出為空。
 
