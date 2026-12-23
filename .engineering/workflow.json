@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T03:55:59+00:00",
-    "checked_revision": 3113,
+    "checked_at": "2026-12-23T04:04:14+00:00",
+    "checked_revision": 3122,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5390,6 +5390,26 @@
       "summary": "T47-1140-34_z7cn8。只核對查詢前後的計畫與原收據，不提供跨檔案原子快照，仍待實際配置核對。",
       "title": "跨頁預檢及記憶體查詢期間的計畫替換",
       "updated_revision": 3110
+    },
+    {
+      "artifact": "bench/prefix.cu",
+      "created_revision": 3114,
+      "id": "EVD-454",
+      "method": "a17a8a5、52198dd、48a0965 主機替身與獨立錯誤注入。保留完整逐筆驗收。",
+      "status": "unknown",
+      "summary": "T47-1140-34_z7cn8。3918-b-bk85qsm_、3918-d-500sx55w 另存原證。8K 和 32K 抽樣 136/184 個層位置，保留每個抽中位置的全前綴。未抽中暫態錯誤可漏。需 T-48 同版 CUDA 建置、實測輸出、計時與正式核驗。",
+      "title": "選列抽樣與原生計時的離線差異檢驗",
+      "updated_revision": 3117
+    },
+    {
+      "artifact": "tests/dsa_run.py",
+      "created_revision": 3118,
+      "id": "EVD-455",
+      "method": "d00640c 選題、擷取、清單比較與整級驗證。離線合成和記憶體 mock。",
+      "status": "unknown",
+      "summary": "T47-1140-34_z7cn8。3918-review 4+7+16 測試通過，D 獨驗 2f8928c 同槽換級 36/36 首驗誤放，cbdbaf6 正常 36/36、換級拒絕 36/36、相依阻擋 39/39。J 批保護在途，未測不得計通過。",
+      "title": "精簡長文覆蓋及各模式的配對收據",
+      "updated_revision": 3121
     }
   ],
   "findings": [],
@@ -36433,6 +36453,96 @@
       "operation": "activity.update",
       "revision": 3113,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T04:04:06+00:00",
+      "changed_ids": [
+        "EVD-454"
+      ],
+      "operation": "evidence.add",
+      "revision": 3114,
+      "summary": "新增 EVD-454 選列抽樣與原生計時的離線差異檢驗"
+    },
+    {
+      "at": "2026-12-23T04:04:07+00:00",
+      "changed_ids": [
+        "EVD-454",
+        "LINK-1179",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3115,
+      "summary": "新增 produced_by：TASK-027 → EVD-454"
+    },
+    {
+      "at": "2026-12-23T04:04:08+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-454",
+        "LINK-1180"
+      ],
+      "operation": "link.add",
+      "revision": 3116,
+      "summary": "新增 validates：AC-035 → EVD-454"
+    },
+    {
+      "at": "2026-12-23T04:04:09+00:00",
+      "changed_ids": [
+        "EVD-454"
+      ],
+      "operation": "evidence.status",
+      "revision": 3117,
+      "summary": "EVD-454：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:04:10+00:00",
+      "changed_ids": [
+        "EVD-455"
+      ],
+      "operation": "evidence.add",
+      "revision": 3118,
+      "summary": "新增 EVD-455 精簡長文覆蓋及各模式的配對收據"
+    },
+    {
+      "at": "2026-12-23T04:04:11+00:00",
+      "changed_ids": [
+        "EVD-455",
+        "LINK-1181",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3119,
+      "summary": "新增 produced_by：TASK-027 → EVD-455"
+    },
+    {
+      "at": "2026-12-23T04:04:11+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-455",
+        "LINK-1182"
+      ],
+      "operation": "link.add",
+      "revision": 3120,
+      "summary": "新增 validates：AC-035 → EVD-455"
+    },
+    {
+      "at": "2026-12-23T04:04:12+00:00",
+      "changed_ids": [
+        "EVD-455"
+      ],
+      "operation": "evidence.status",
+      "revision": 3121,
+      "summary": "EVD-455：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:04:13+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3122,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -47037,6 +47147,42 @@
       "to": "EVD-453",
       "type": "validates",
       "updated_revision": 3109
+    },
+    {
+      "created_revision": 3115,
+      "from": "TASK-027",
+      "id": "LINK-1179",
+      "label": "",
+      "to": "EVD-454",
+      "type": "produced_by",
+      "updated_revision": 3115
+    },
+    {
+      "created_revision": 3116,
+      "from": "AC-035",
+      "id": "LINK-1180",
+      "label": "",
+      "to": "EVD-454",
+      "type": "validates",
+      "updated_revision": 3116
+    },
+    {
+      "created_revision": 3119,
+      "from": "TASK-027",
+      "id": "LINK-1181",
+      "label": "",
+      "to": "EVD-455",
+      "type": "produced_by",
+      "updated_revision": 3119
+    },
+    {
+      "created_revision": 3120,
+      "from": "AC-035",
+      "id": "LINK-1182",
+      "label": "",
+      "to": "EVD-455",
+      "type": "validates",
+      "updated_revision": 3120
     }
   ],
   "phase": "implementation_validation",
@@ -47408,7 +47554,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3113,
+  "revision": 3122,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -47431,10 +47577,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "running",
-        "summary": "#3918、#3925 分離完整核對、固定抽樣與原生計時。原 32K J 批及同版重播優先。",
-        "updated_at": "2026-12-23T03:55:59+00:00",
-        "updated_revision": 3113
+        "state": "waiting",
+        "summary": "選列抽樣、原生計時及最小選題完成離線覆核，待 T-48 核 J 批首中尾、同版取消重播及 #3918 必要配對，保留完整驗收。",
+        "updated_at": "2026-12-23T04:04:13+00:00",
+        "updated_revision": 3122
       },
       {
         "actor": "T-47",
@@ -48203,6 +48349,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T03:55:59+00:00",
+  "updated_at": "2026-12-23T04:04:13+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
