@@ -2198,6 +2198,9 @@ int main(int argc, char** argv) try {
 #endif
         run<double>(argc, argv, prompts, {}, fp8_kv, index_keys, check_index, rank_index, selected_index);
     } else run<float>(argc, argv);
+} catch (const bench::IndexRankMismatch& e) {
+    std::cerr << e.diagnostic() << '\n';
+    return 1;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

@@ -60,6 +60,23 @@ struct IndexScoreMismatch : std::runtime_error {
     }
 };
 
+// Preserve the offline error contract and keep both positions for the
+// resident log. An invalid device position is data, never a host index.
+struct IndexRankMismatch : std::runtime_error {
+    std::uint32_t expected, actual;
+
+    IndexRankMismatch(std::size_t slot, std::size_t query, const char* field,
+                      std::size_t rank, std::uint32_t ref, std::uint32_t got)
+        : std::runtime_error("resident index mismatch slot=" + std::to_string(slot) +
+              " query=" + std::to_string(query) + field + std::to_string(rank)),
+          expected(ref), actual(got) {}
+
+    std::string diagnostic() const {
+        return std::string(what()) + " expected_position=" + std::to_string(expected) +
+               " actual_position=" + std::to_string(actual);
+    }
+};
+
 // Q traces retain their original FP32 layout. Keep the signed projection
 // before narrowing, while the device query scratch is still available.
 inline IndexHeads selected_query(std::span<const double, 516> projected, IndexQuery& query) {
@@ -89,7 +106,8 @@ class IndexReadback {
     // K distinct positions. If exactly K-1 visible positions beat the last
     // one, none of them can be missing, including ties across the cutoff.
     template<class Scores>
-    static std::size_t matching_ranks(const Scores& values, std::span<const std::uint32_t> order) {
+    static void check_ranks(std::size_t layer, const char* field,
+                            const Scores& values, std::span<const std::uint32_t> order) {
         const auto k = std::min(values.size(), kestrel::kDsaTopK);
         auto better = [&](std::uint32_t a, std::uint32_t b) {
             return values[a] == values[b] ? a < b : values[a] > values[b];
@@ -98,19 +116,23 @@ class IndexReadback {
         for (std::size_t i = 0; sorted && i < k; ++i)
             sorted = order[i] < values.size() && (!i || better(order[i - 1], order[i]));
         if (sorted) {
-            if (k == values.size()) return k;
+            if (k == values.size()) return;
             std::size_t ahead = 0;
             for (std::uint32_t t = 0; t < values.size(); ++t)
                 ahead += better(t, order.back());
-            if (ahead == k - 1) return k;
+            if (ahead == k - 1) return;
         }
         // An inversion or a missing winner can displace an earlier rank.
         // Reconstruct the expected prefix for the original first difference.
         std::vector<std::uint32_t> expected(values.size());
         std::iota(expected.begin(), expected.end(), 0u);
         std::partial_sort(expected.begin(), expected.begin() + k, expected.end(), better);
-        return std::mismatch(expected.begin(), expected.begin() + k,
-                             order.begin(), order.end()).first - expected.begin();
+        const auto [ref, got] = std::mismatch(expected.begin(), expected.begin() + k,
+                                               order.begin(), order.end());
+        // The caller diagnoses an otherwise matching short or long prefix.
+        if (ref != expected.begin() + k && got != order.end())
+            throw IndexRankMismatch(layer, values.size() - 1, field,
+                                    ref - expected.begin(), *ref, *got);
     }
 
     void require_prefix(std::size_t layer, std::size_t count) const {
@@ -205,11 +227,9 @@ public:
                                          scores[t], rows[t].scale, rows[t].codes);
             if (!exact_ids.empty()) exact.push_back(reference);
         }
-        const auto rank = matching_ranks(scores, ids);
-        if (rank != ids.size()) fail(" rank=", rank);
+        check_ranks(layer, " rank=", scores, ids);
         if (!exact_ids.empty()) {
-            const auto matched = matching_ranks(exact, exact_ids);
-            if (matched != std::min(ids.size(), exact_ids.size())) fail(" fp64_rank=", matched);
+            check_ranks(layer, " fp64_rank=", exact, exact_ids);
             require_size(" fp64_rank=", exact_ids.size(), ids.size());
         } else if (heads) {
             // Rounding is monotone. Only FP32 ties can hide an FP64
