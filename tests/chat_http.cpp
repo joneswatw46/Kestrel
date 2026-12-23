@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -958,14 +959,18 @@ void pinned_tools(const bench::ChatCodec& codec) {
             check(commands.str() == launch(tokens));
             commands.str("");
         };
+        enum class Attempt { original, cross_format, lost };
         auto expected_calls = [&](bool bytes, bool confirmed, std::size_t missing = 0,
-                                  bool switch_format = false) {
-            ChatResponse ref("id", "Nano", 1, stream != switch_format);
+                                  Attempt attempt = Attempt::original) {
+            const bool lost = attempt == Attempt::lost;
+            ChatResponse ref(lost ? "lost" : "id", "Nano", lost ? 0 : 1,
+                             stream != (attempt == Attempt::cross_format));
             auto result = ref.start();
             for (unsigned i = 0; i < (bytes ? 1u : 2u); ++i) {
                 const auto id = bytes ? "000000003" : (i ? "000000002" : "000000001");
                 result += ref.tool(id, "read");
-                for (auto piece : {"{\"", "path", "\":", " \"", bytes ? "你" : (i ? "b" : "a")})
+                const auto path = (i == 0) != lost ? "a" : "b";
+                for (auto piece : {"{\"", "path", "\":", " \"", bytes ? "你" : path})
                     result += ref.arguments(i, piece);
                 // The last two original IDs close the second object and
                 // emit EOS, respectively. Never invent the missing suffix.
@@ -1156,7 +1161,8 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     std::string full_line = std::to_string(generated.size());
                     for (int id : initial) full_line += " " + std::to_string(id);
                     commands += full_line + "\n" + action_lines(generated.size(), generated.size());
-                    const auto full = expected_calls(false, true, 0, switch_retry);
+                    const auto full = expected_calls(false, true, 0,
+                            switch_retry ? Attempt::cross_format : Attempt::original);
                     check(repeat.read_until() == response_head(retry_stream) + full);
                     check(engine.slot.ready() && sent.str() == commands &&
                           replies.tellg() == std::streamoff(turn.size() + retry_turn.size()));
@@ -1225,10 +1231,19 @@ void pinned_tools(const bench::ChatCodec& codec) {
             // Both calls have decoded and the worker has acknowledged the
             // reset, but the client vanishes before the terminal write.
             // A second drain would consume the next launcher's first ID.
+            // Give the lost answer distinct arguments, leaving both the
+            // 92-ID prompt and the successful retry unchanged. Reusing its
+            // paths would otherwise be invisible even with a fresh header.
+            auto lost_ids = generated;
+            const auto start = lost_ids.size() - calls.size();
+            check(lost_ids[start + 7] == 1097 && lost_ids[start + 16] == 1098);
+            std::swap(lost_ids[start + 7], lost_ids[start + 16]);
             for (std::size_t limit : {207, 208}) {
                 const ChatEndpoint turn{"Nano", 2048, limit, 4096};
-                const auto reply = transcript(generated, limit == generated.size() ? "done" : "cancelled");
-                std::istringstream replies(reply + reply + transcript({11441, 2}, "cancelled"));
+                const auto ack = limit == generated.size() ? "done" : "cancelled";
+                const auto reply = transcript(lost_ids, ack);
+                const auto retry_reply = transcript(generated, ack);
+                std::istringstream replies(reply + retry_reply + transcript({11441, 2}, "cancelled"));
                 std::ostringstream sent;
                 ResidentChatStep engine(replies, sent);
                 auto command = [&](const std::vector<int>& ids, std::size_t count) {
@@ -1237,13 +1252,13 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     return line + "\n" + action_lines(count, limit);
                 };
                 const auto original_action = command(initial, generated.size());
-                const auto prefix = response_head(stream) + expected_calls(false, false);
+                const auto prefix = response_head(stream) + expected_calls(false, false, 0, Attempt::lost);
                 Pair lost, retry, result;
                 lost.send_request(frame(body_in));
                 bool failed = false;
                 try {
                     bench::with_resident_codec(engine, codec, [&](auto encode, auto generate) {
-                        serve_chat_http(lost.fd[0], turn, "id", 1, engine, encode,
+                        serve_chat_http(lost.fd[0], turn, "lost", 0, engine, encode,
                             [&](const auto& ids, auto count, ChatDelivery& events) {
                                 const bool truncated = generate(ids, count, events);
                                 check(!truncated && sent.str() == original_action &&
@@ -1263,12 +1278,13 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 check(sent.str() == original_action && replies.tellg() == std::streamoff(reply.size()));
                 retry.send_request(frame(payload(original, !stream)));
                 bench::serve_resident_http(retry.fd[0], turn, "id", 1, engine, codec);
-                check(retry.read_until() == response_head(!stream) + expected_calls(false, true, 0, true));
+                check(retry.read_until() == response_head(!stream) +
+                      expected_calls(false, true, 0, Attempt::cross_format));
                 check(engine.slot.ready() && !engine.slot.active() && sent.str() == original_action + original_action &&
-                      replies.tellg() == std::streamoff(2 * reply.size()));
+                      replies.tellg() == std::streamoff(reply.size() + retry_reply.size()));
                 result.send_request(frame(follow_body));
-                bench::serve_resident_http(result.fd[0], turn, "id", 1, engine, codec);
-                ChatResponse follow("id", "Nano", 1, stream);
+                bench::serve_resident_http(result.fd[0], turn, "follow", 2, engine, codec);
+                ChatResponse follow("follow", "Nano", 2, stream);
                 auto bytes = follow.start();
                 bytes += follow.text("first");
                 bytes += follow.finish();
