@@ -46,6 +46,14 @@ void levels_and_midpoints() {
             check(bytes[i] == sign + i);
             check(restored[i] == input[i] && std::signbit(restored[i]) == bool(sign));
         }
+        // Reuse the same codes across rows, including signed underflow.
+        for (float scale : {1.f / 448, std::numeric_limits<float>::denorm_min(), 1.25f}) {
+            decode_fp8_kv(bytes, scale, restored);
+            for (int i = 0; i <= 126; ++i) {
+                check(restored[i] == input[i] * scale);
+                check(std::signbit(restored[i]) == bool(sign));
+            }
+        }
         // Keep lane 126 at +/-448 to pin the scale while probing every tie.
         for (int side : {-1, 0, 1}) {
             for (int i = 0; i < 126; ++i) {
