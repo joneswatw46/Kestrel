@@ -55,6 +55,18 @@ class RunTests(unittest.TestCase):
                 run.select(graph, "8k", 0, "quick")
         self.assertEqual(run.select(self.graph, "8k", 0, "quick")["task"], "TASK-027")
 
+    def test_select_rejects_prompt_generator_regressions(self):
+        slot1_bytes, slot1_answer = run.retrieval_prompt(8190, 1, 0)
+        slot2_bytes, slot2_answer = run.retrieval_prompt(8190, 2, 0)
+
+        with patch.object(run, "retrieval_prompt", return_value=(slot2_bytes, slot2_answer)):
+            with self.assertRaises(ValueError):
+                run.select(self.graph, "8k", 1, "quick")
+
+        with patch.object(run, "retrieval_prompt", return_value=(slot1_bytes, slot2_answer)):
+            with self.assertRaises(ValueError):
+                run.select(self.graph, "8k", 1, "quick")
+
     def test_same_slot_wrong_tier(self):
         plan = run.select(self.graph, "32k", 0, "quick")
         other = run.select(self.graph, "8k", 0, "quick")
