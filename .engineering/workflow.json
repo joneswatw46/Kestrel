@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T02:09:06+00:00",
-    "checked_revision": 3015,
+    "checked_at": "2026-12-23T02:15:13+00:00",
+    "checked_revision": 3016,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5207,9 +5207,9 @@
       "id": "EVD-435",
       "method": "bb68df3 含 15872a8、941bc5d、a5dc5da。128/256 向量相鄰 NaN 與溢位 764 組。Mac arm64 clang 21 O3 隨機鍵 8191/32767/131071/262143 列單次排名中位 1.308/4.743/18.601/37.064 ms。重播及獨立步進 14+28 測例過，首錯優先序交錯 322 組另核。",
       "status": "unknown",
-      "summary": "T47-1000-r3cemw4i 與 T47-1000-b-k1t3_2ka。僅主機與離線驗證。原 I 仍在途，待 T-48 新版分級取回與實填重播。",
+      "summary": "T47-1000-r3cemw4i、T47-1000-b-k1t3_2ka。b0d3723 補強獨立步進首差方向，原測例誤收互換的預期和實際 ID，原線修正後 12 個變異均拒絕、28 測例過。僅主機與離線，7b478d4 實機候選程式未變。待原 I 與新版逐級實填。",
       "title": "主機整列 FP8 解碼及長文重播首差",
-      "updated_revision": 3009
+      "updated_revision": 3016
     },
     {
       "artifact": "bench/chat_resident.py",
@@ -35284,6 +35284,15 @@
       "operation": "activity.update",
       "revision": 3015,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T02:15:12+00:00",
+      "changed_ids": [
+        "EVD-435"
+      ],
+      "operation": "evidence.update",
+      "revision": 3016,
+      "summary": "更新 EVD-435"
     }
   ],
   "links": [
@@ -45953,7 +45962,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3015,
+  "revision": 3016,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -46748,6 +46757,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T02:09:05+00:00",
+  "updated_at": "2026-12-23T02:15:12+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
