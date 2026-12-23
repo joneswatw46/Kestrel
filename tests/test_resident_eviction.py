@@ -485,6 +485,59 @@ class Eviction(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, f'{mode} resident_index_keys slot={first} ',
                                            audit, raw, prefix + invalid)
 
+    def test_long_single_step_score_width(self):
+        for R, pages, storage, workspace in (
+            (131071, 8192, 683704320, 753950884),
+            (262143, 16384, 1367408640, 1438179492),
+        ):
+            done_scores = 4 * R * (R + 1)
+            cancel_scores = 4 * (R - 1) * R
+            for mode in ('done', 'cancel'):
+                rows = R if mode == 'done' else R - 1
+                output = (
+                    b'0\n262143\ndone\n'
+                    if mode == 'done'
+                    else b'0\ncancelled\n'
+                )
+                scores = done_scores if mode == 'done' else cancel_scores
+                opposite_scores = cancel_scores if mode == 'done' else done_scores
+                log = self.capture(
+                    rows, pages, storage, workspace, scores, capacity=R
+                )
+                check_step_readers(
+                    R, 0, lambda: output, lambda: log, (0, 262143), mode
+                )
+                for rejected_scores in (
+                    scores & 0xFFFFFFFF,
+                    opposite_scores,
+                ):
+                    bad_log = self.capture(
+                        rows,
+                        pages,
+                        storage,
+                        workspace,
+                        rejected_scores,
+                        capacity=R,
+                    )
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        mode
+                        + ' resident_index_ranked scores expected='
+                        + str(scores)
+                        + ' got=',
+                    ):
+                        check_step_readers(
+                            R,
+                            0,
+                            lambda: output,
+                            lambda: bad_log,
+                            (0, 262143),
+                            mode,
+                        )
+                    check_step_readers(
+                        R, 0, lambda: output, lambda: log, (0, 262143), mode
+                    )
+
     def test_cli_single_step(self):
         cli = Path(__file__).resolve().with_name('resident_eviction.py')
         with tempfile.TemporaryDirectory() as folder:
