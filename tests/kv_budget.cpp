@@ -5,11 +5,17 @@
 #include "dsa_select.hpp"
 #include "rank_replay_fixture.hpp"
 #include "index_mismatch_fixture.hpp"
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <stdexcept>
+#include <string_view>
 
 using namespace kestrel;
 
@@ -751,6 +757,68 @@ int main() {
     static_assert(device::selected_kv_scratch_bytes == ids + selected + sizeof(int));
     check(paged_budget(resident, 9, attention + sizeof(int)).workspace == 69'781'348,
           "short resident FP8 control");
+
+    {
+        // Compare with the two original transfers. The signed mixing weights
+        // must retain their double precision even when the query tail rounds.
+        bench::IndexQuery query{};
+        for (std::size_t i = 0; i < 512; ++i) query[i] = float(i) - 255.f;
+        query[0] = -0.f;
+        const bench::IndexHeads heads{0x1.0000000000001p0, -1. / 3, -0., 0x1.fffffffffffffp-1};
+        std::copy(heads.begin(), heads.end(), query.begin() + 512);
+        const auto packed = device::SelectedQuery::pack(query, heads);
+        std::array<std::byte, 2080> expected_bytes;
+        static_assert(sizeof(packed) == expected_bytes.size());
+        std::memcpy(expected_bytes.data(), query.data(), 2048);
+        std::memcpy(expected_bytes.data() + 2048, heads.data(), 32);
+        check(std::memcmp(&packed, expected_bytes.data(), expected_bytes.size()) == 0,
+              "selected query changed a projected value or head");
+    }
+    {
+        // Only the verdict and populated prefix may cross the scratch boundary.
+        device::SelectedKvScratch source{};
+        source.valid = 1;
+        const auto bytes = std::as_bytes(std::span(&source, 1))
+                               .subspan(offsetof(device::SelectedKvScratch, valid));
+        static_assert(sizeof(device::SelectedRank) == 8196);
+        for (std::size_t keep = 1; keep <= kDsaTopK; ++keep) {
+            // The FP64 audit still needs rank order before attention reorders IDs.
+            for (std::size_t i = 0; i < keep; ++i) source.rows[i] = keep - 1 - i;
+            if (keep == kDsaTopK) source.rows[0] = kMaxTokens - 1;
+            const auto length = device::SelectedRank::bytes(keep);
+            if (length != 4 + 4 * keep) {
+                check(false, "incorrect selected rank transfer length");
+                break;
+            }
+            device::SelectedRank packet;
+            std::memset(&packet, 0xff, sizeof(packet));
+            std::memcpy(&packet, bytes.data(), length);
+            const auto ids = packet.checked_rows(keep);
+            check(ids.size() == keep && ids.data() == packet.rows &&
+                      std::equal(ids.begin(), ids.end(), source.rows),
+                  "selected rank changed the returned prefix");
+            check(keep == kDsaTopK || packet.rows[keep] == UINT32_MAX, "selected rank clobbered suffix");
+        }
+        device::SelectedRank good;
+        std::memcpy(&good, bytes.data(), sizeof(good));
+        for (auto invalid : {std::size_t{0}, kDsaTopK + 1, std::numeric_limits<std::size_t>::max()}) {
+            check(oor([&] { (void)device::SelectedRank::bytes(invalid); }), "invalid transfer size");
+            check(oor([&] { (void)good.checked_rows(invalid); }), "accepted invalid rank length");
+        }
+        // A failed tile can leave plausible IDs from the last successful tile.
+        for (int verdict : {0, -1, 2}) {
+            source.valid = verdict;
+            device::SelectedRank packet;
+            std::memcpy(&packet, bytes.data(), sizeof(packet));
+            try {
+                (void)packet.checked_rows(kDsaTopK);
+                check(false, "accepted stale selected rank");
+            } catch (const std::runtime_error& error) {
+                check(std::string_view(error.what()) == "resident FP64 DSA selection rejected",
+                      "wrong selected rank rejection");
+            }
+        }
+    }
 
     // Each 64th page fills a 256-byte table block. The next score adds
     // four bytes even when the selected-row workspace stays fixed.
