@@ -644,13 +644,11 @@ struct ShortKv {
         auto* scores = long_scores ? long_scores->data() : scratch.data()->context;
         auto* input = scratch.data()->context + limit;
         if (selected) {
-            constexpr size_t bytes = 512 * sizeof(float);
-            static_assert(bytes + sizeof(mixing) <= limit * sizeof(std::uint32_t));
+            static_assert(sizeof(device::SelectedQuery) <= limit * sizeof(std::uint32_t));
             static_assert((offsetof(device::ShortKvScratch, context) + limit * sizeof(float) +
-                           bytes) % alignof(double) == 0);
-            auto* weights = reinterpret_cast<double*>(input + 512);
-            check(cudaMemcpy(input, query.data(), bytes, cudaMemcpyHostToDevice));
-            check(cudaMemcpy(weights, mixing.data(), mixing.size() * sizeof(double), cudaMemcpyHostToDevice));
+                           offsetof(device::SelectedQuery, heads)) % alignof(double) == 0);
+            const auto packed = device::SelectedQuery::pack(query, mixing);
+            check(cudaMemcpy(input, &packed, sizeof(packed), cudaMemcpyHostToDevice));
         } else {
             check(cudaMemcpy(input, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
             device::score_dsa(pool.pages(), layer, token, pool.table(), {input, 512},
@@ -694,11 +692,15 @@ struct ShortKv {
             device::score_dsa<double, double>(pool.pages(), layer, base + n - 1, pool.table(),
                 {input, 512}, {weights, 4}, {tile, n}, nullptr, base);
             device::select_dsa_exact({tile, n}, base, {winners, limit}, {ranked, limit},
-                                     accepted.data(), nullptr, !audit);
+                                     &selected->data()->valid, nullptr, !audit);
         }
-        require_accepted("resident FP64 DSA selection rejected");
-        std::vector<std::uint32_t> exact(keep);
-        check(cudaMemcpy(exact.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
+        // Read the verdict and only the visible IDs in one synchronization.
+        // map_selected overwrites both fields after the checked IDs move to ids.
+        device::SelectedRank result;
+        const auto* verdict = reinterpret_cast<const std::byte*>(selected->data()) +
+                              offsetof(device::SelectedKvScratch, valid);
+        check(cudaMemcpy(&result, verdict, device::SelectedRank::bytes(keep), cudaMemcpyDeviceToHost));
+        auto exact = result.checked_rows(keep);
         if (audit) {
             const auto start = profile.start();
             try {
@@ -1714,7 +1716,12 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         s.short_kv->profile.mode = dsa_mode;
         if (check_index && dsa_mode != "native")
             s.short_kv->readback.emplace(rank_index && dsa_mode != "quick");
-        if (selected_index) s.short_kv->selected.emplace(1);
+        if (selected_index) {
+            auto* tmp = s.short_kv->selected.emplace(1).data();
+            // A rejected first tile writes only its verdict. Initialize the
+            // adjacent payload once so even the failure copy reads defined bytes.
+            check(cudaMemset(tmp->rows, 0, sizeof(tmp->rows)));
+        }
         if (projection_path) s.short_kv->projections.emplace();
         for (const auto& prefix : bench::resident_key_prefixes(cp.tensors(), pattern)) {
             s.short_kv->index_keys.emplace_back(weights, prefix);
