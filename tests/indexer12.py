@@ -353,7 +353,7 @@ def rank_prefix(q, weights, rows, project_keys, *, key_scales=None, head_scores=
         require(key_scales is None or not overlaps(key_scales, head_scores),
                 'overlapping diagnostic outputs')
         staged_scores = np.empty_like(head_scores)
-        # dsa_score.cuh receives four float weights before FP64 reduction.
+        # Diagnose the original Q-only path with four rounded weights.
         heads = finite_fp32(weights, 'head weight')
     for start in range(0, len(rows), 512):
         block = rows[start:start+512]
@@ -543,6 +543,26 @@ def write_replay_heads(path, weights, queries_path):
     print(f'replay_heads bytes={len(raw)} sha256={hashlib.sha256(raw).hexdigest()}')
 
 
+def report_history(source, x, values, order, scales, heads,
+                   device_order, device_scores, device_key_scales):
+    row, page = values
+    a, b = order
+    difference = key_difference(values, order, scales)
+    first = difference['first_rank']
+    print(f'layer12 {source} sha256={hashlib.sha256(x).hexdigest()} '
+          f'position={len(x)-1} visible={len(x)} selected={len(a)} '
+          f'key_scale_score_differences={np.count_nonzero(row != page)} '
+          f'max_abs={np.abs(row-page).max():.9g} first_rank_diff={first} '
+          f'changed_members={len(np.setdiff1d(a, b))} '
+          f'pow2_cutoff={a[-1]} page_cutoff={b[-1]} cuda=not_tested')
+    print('key_difference', json.dumps(difference, allow_nan=False))
+    for name, positions in (('pow2', a), ('page', b)):
+        print(f'{name}_order_u32le_sha256={hashlib.sha256(positions.astype("<u4")).hexdigest()}')
+    if device_order:
+        check_device_files(device_order, device_scores, device_key_scales,
+                           values, order, scales, heads)
+
+
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
               device_order=None, device_scores=None, device_key_scales=None, device_keys=None,
               device_queries=None, device_scales=None, replay_heads=None):
@@ -621,22 +641,8 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
                                 sources=(device_keys, device_queries, logits_trace, logits_baseline,
                                          device_order[1] if device_order else None,
                                          device_scores, device_key_scales))
-        row, page = values
-        a, b = order
-        difference = key_difference(values, order, scales)
-        first = difference['first_rank']
-        print(f'layer12 {source} sha256={hashlib.sha256(x).hexdigest()} '
-              f'position={len(x)-1} visible={len(x)} selected={len(a)} '
-              f'key_scale_score_differences={np.count_nonzero(row != page)} '
-              f'max_abs={np.abs(row-page).max():.9g} first_rank_diff={first} '
-              f'changed_members={len(np.setdiff1d(a, b))} '
-              f'pow2_cutoff={a[-1]} page_cutoff={b[-1]} cuda=not_tested')
-        print('key_difference', json.dumps(difference, allow_nan=False))
-        for name, order in (('pow2', a), ('page', b)):
-            print(f'{name}_order_u32le_sha256={hashlib.sha256(order.astype("<u4")).hexdigest()}')
-        if device_order:
-            check_device_files(device_order, device_scores, device_key_scales,
-                               values, order, scales, heads)
+        report_history(source, x, values, order, scales, heads,
+                       device_order, device_scores, device_key_scales)
         if replay_heads is not None:
             write_replay_heads(replay_heads, weights[0], device_queries)
         return
@@ -1383,6 +1389,32 @@ def test_evicted_capture(root):
     np.testing.assert_array_equal(scales[0], np.float32(1/16))
     np.testing.assert_array_equal(scales[1], np.float32(16/448))
     print('PASS synthetic evicted_capture rows=2049 rejected=1 retry_formats=2')
+
+
+def test_history_report(root):
+    # The two digests are logged before checking the requested device rank.
+    # Keep both orders available, even when the captured scores match exactly.
+    keys = np.zeros((3, 128), dtype='<f4')
+    keys[:, 0] = (1., 1.05, 0.)
+    scales = np.empty((2, 3), dtype='<f4')
+    heads = np.empty_like(scales)
+    values, orders = rank_prefix(np.eye(4, 128), np.array([1., 0., 0., 0.]),
+                                 keys, lambda block: block, key_scales=scales, head_scores=heads)
+    np.testing.assert_array_equal(orders, [[0, 1, 2], [1, 0, 2]])
+    ranks, score_file = root/'history_order', root/'history_scores'
+    for i, fmt in enumerate(('pow2', 'page')):
+        orders[i].astype('<u4').tofile(ranks)
+        values[i].astype('<f4').tofile(score_file)
+        with redirect_stdout(io.StringIO()) as log:
+            report_history('synthetic', keys, values, orders, scales, heads,
+                           (fmt, ranks), score_file, None)
+        require(f'supplied_order match=true format={fmt} count=3' in log.getvalue(),
+                'missing history rank receipt')
+        orders[i, ::-1].astype('<u4').tofile(ranks)
+        with redirect_stdout(io.StringIO()), np.testing.assert_raises_regex(ValueError, 'rank=0'):
+            report_history('synthetic', keys, values, orders, scales, heads,
+                           (fmt, ranks), None, None)
+    print('PASS synthetic history_report formats=2 reversed=2')
 
 
 def test_device_files(root):
@@ -2776,6 +2808,7 @@ if __name__ == '__main__':
             test_query_slot_exchange(Path(tmp))
             test_evicted_capture(Path(tmp))
             test_device_files(Path(tmp))
+            test_history_report(Path(tmp))
             test_first_eviction_widths()
             test_wide_key_cutoff()
             test_long_device_order()
