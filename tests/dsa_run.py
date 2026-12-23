@@ -5,6 +5,8 @@ administrator checks the previous tier, build, power and lease receipts.
 This command neither schedules follow-ups nor retries an unsuccessful run.
 """
 import argparse
+from collections import Counter
+from graphlib import TopologicalSorter
 import hashlib
 import json
 import os
@@ -43,8 +45,16 @@ def select(state, tier, slot, mode):
             if parent not in requires:
                 requires.add(parent)
                 frontier.append(parent)
+    # Never let a later verified record shadow an earlier blocked one.
+    # Check just this probe's dependency graph, including upstream cycles.
+    scope = requires | {target}
+    occurrences = Counter(t["id"] for t in state["tasks"])
+    duplicates = sorted(t for t in scope if occurrences[t] > 1)
+    if duplicates:
+        raise ValueError("duplicate tasks: " + ", ".join(duplicates))
     if target in requires or tasks[target] not in ("planned", "in_progress", "verified"):
         raise ValueError("unavailable target: " + target)
+    TopologicalSorter({t: upstream.get(t, ()) for t in scope}).prepare()
     pending = sorted(t for t in requires if tasks.get(t) != "verified")
     if multi:
         # Six simultaneous independent histories. Do not substitute six
