@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T05:40:12+00:00",
-    "checked_revision": 3193,
+    "checked_at": "2026-12-23T05:59:26+00:00",
+    "checked_revision": 3209,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5560,6 +5560,36 @@
       "summary": "T47-231330-c-r1-on_xt26l、T47-231330-30ew6vi_。B 首驗 6 個裸換行漏判，原線修正後 24 正 68 反均符合，F 2 正 8 反及固定詞表 51 組通過。原生 207/208 與追問待驗。",
       "title": "斷線與重試按關閉連線分隔 HTTP 正文",
       "updated_revision": 3191
+    },
+    {
+      "artifact": "bench/kv_attention.cuh",
+      "created_revision": 3196,
+      "id": "EVD-471",
+      "method": "9843136，以 dsa_rows 檢查 1 至 16,384 頁、末頁高位、別名拒絕及反例。獨立複核映射前的上下界與同步。",
+      "status": "unknown",
+      "summary": "T47-231350-d-8s40dbjm、T47-231350-_601tfq5。主機 Release 與 ASan/UBSan 通過。8K 和 32K 每次清零 256 與 1,024 個 32 位字，256K 保留 8,192，配置仍 32 KiB。未驗 CUDA 建置與實機效能。",
+      "title": "選列別名位圖按可達實體頁清零",
+      "updated_revision": 3199
+    },
+    {
+      "artifact": "tests/chat_http.cpp",
+      "created_revision": 3200,
+      "id": "EVD-472",
+      "method": "701fcc6，固定詞表重播 207/208 步、JSON/SSE，對調失聯答的路徑並區分各答 ID 與建立時間。",
+      "status": "unknown",
+      "summary": "T47-231350-c-muh3yvnz、T47-231350-_601tfq5。舊測漏掉 20/20 筆故障，新測 20/20 拒絕，正常各 4/4。整合版固定詞表 Release 與 ASan/UBSan 通過。原生實測仍待核。",
+      "title": "辨識斷線工具答遭跨格式重用",
+      "updated_revision": 3203
+    },
+    {
+      "artifact": "tests/dsa_run.py",
+      "created_revision": 3205,
+      "id": "EVD-473",
+      "method": "baa5903、d3cad00、62f4054、bda8c04。固定 8K 模擬擷取，交錯衝突和等價選項，完整次答接尾碼及缺換行。",
+      "status": "unknown",
+      "summary": "T47-231350-_601tfq5。B 獨立 172/172，84 個衝突停止擷取，配對首差 28/36 至 36/36。計時重算 384 欄相符，294 個反例拒絕，F 修後 15/15 及 8/8。未取得同版 native 和正式長文收據。",
+      "title": "單題選項一致性與同版次答首差",
+      "updated_revision": 3208
     }
   ],
   "findings": [],
@@ -37403,6 +37433,166 @@
       "operation": "activity.update",
       "revision": 3193,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T05:53:57+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3194,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T05:54:50+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3195,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T05:58:51+00:00",
+      "changed_ids": [
+        "EVD-471"
+      ],
+      "operation": "evidence.add",
+      "revision": 3196,
+      "summary": "新增 EVD-471 選列別名位圖按可達實體頁清零"
+    },
+    {
+      "at": "2026-12-23T05:58:52+00:00",
+      "changed_ids": [
+        "EVD-471",
+        "LINK-1213",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3197,
+      "summary": "新增 produced_by：TASK-027 → EVD-471"
+    },
+    {
+      "at": "2026-12-23T05:58:53+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-471",
+        "LINK-1214"
+      ],
+      "operation": "link.add",
+      "revision": 3198,
+      "summary": "新增 validates：AC-035 → EVD-471"
+    },
+    {
+      "at": "2026-12-23T05:58:54+00:00",
+      "changed_ids": [
+        "EVD-471"
+      ],
+      "operation": "evidence.status",
+      "revision": 3199,
+      "summary": "EVD-471：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:58:54+00:00",
+      "changed_ids": [
+        "EVD-472"
+      ],
+      "operation": "evidence.add",
+      "revision": 3200,
+      "summary": "新增 EVD-472 辨識斷線工具答遭跨格式重用"
+    },
+    {
+      "at": "2026-12-23T05:58:55+00:00",
+      "changed_ids": [
+        "EVD-472",
+        "LINK-1215",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3201,
+      "summary": "新增 produced_by：TASK-028 → EVD-472"
+    },
+    {
+      "at": "2026-12-23T05:58:56+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-472",
+        "LINK-1216"
+      ],
+      "operation": "link.add",
+      "revision": 3202,
+      "summary": "新增 validates：AC-036 → EVD-472"
+    },
+    {
+      "at": "2026-12-23T05:58:57+00:00",
+      "changed_ids": [
+        "EVD-472"
+      ],
+      "operation": "evidence.status",
+      "revision": 3203,
+      "summary": "EVD-472：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:58:58+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3204,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T05:59:22+00:00",
+      "changed_ids": [
+        "EVD-473"
+      ],
+      "operation": "evidence.add",
+      "revision": 3205,
+      "summary": "新增 EVD-473 單題選項一致性與同版次答首差"
+    },
+    {
+      "at": "2026-12-23T05:59:22+00:00",
+      "changed_ids": [
+        "EVD-473",
+        "LINK-1217",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3206,
+      "summary": "新增 produced_by：TASK-027 → EVD-473"
+    },
+    {
+      "at": "2026-12-23T05:59:23+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-473",
+        "LINK-1218"
+      ],
+      "operation": "link.add",
+      "revision": 3207,
+      "summary": "新增 validates：AC-035 → EVD-473"
+    },
+    {
+      "at": "2026-12-23T05:59:24+00:00",
+      "changed_ids": [
+        "EVD-473"
+      ],
+      "operation": "evidence.status",
+      "revision": 3208,
+      "summary": "EVD-473：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:59:25+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3209,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -48313,6 +48503,60 @@
       "to": "EVD-470",
       "type": "validates",
       "updated_revision": 3190
+    },
+    {
+      "created_revision": 3197,
+      "from": "TASK-027",
+      "id": "LINK-1213",
+      "label": "",
+      "to": "EVD-471",
+      "type": "produced_by",
+      "updated_revision": 3197
+    },
+    {
+      "created_revision": 3198,
+      "from": "AC-035",
+      "id": "LINK-1214",
+      "label": "",
+      "to": "EVD-471",
+      "type": "validates",
+      "updated_revision": 3198
+    },
+    {
+      "created_revision": 3201,
+      "from": "TASK-028",
+      "id": "LINK-1215",
+      "label": "",
+      "to": "EVD-472",
+      "type": "produced_by",
+      "updated_revision": 3201
+    },
+    {
+      "created_revision": 3202,
+      "from": "AC-036",
+      "id": "LINK-1216",
+      "label": "",
+      "to": "EVD-472",
+      "type": "validates",
+      "updated_revision": 3202
+    },
+    {
+      "created_revision": 3206,
+      "from": "TASK-027",
+      "id": "LINK-1217",
+      "label": "",
+      "to": "EVD-473",
+      "type": "produced_by",
+      "updated_revision": 3206
+    },
+    {
+      "created_revision": 3207,
+      "from": "AC-035",
+      "id": "LINK-1218",
+      "label": "",
+      "to": "EVD-473",
+      "type": "validates",
+      "updated_revision": 3207
     }
   ],
   "phase": "implementation_validation",
@@ -48684,7 +48928,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3193,
+  "revision": 3209,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -48708,9 +48952,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "選題相依與兩向傳輸已離線驗證。J-cont 仍在途，待原管理員同版建置、8K 與 32K 取樣及正式實填。",
-        "updated_at": "2026-12-23T05:40:10+00:00",
-        "updated_revision": 3192
+        "summary": "位圖清零範圍、選題及配對首差已離線核對。J-cont 保留原三項，待同版建置與 8K、32K quick/native 必要取樣。",
+        "updated_at": "2026-12-23T05:59:25+00:00",
+        "updated_revision": 3209
       },
       {
         "actor": "T-47",
@@ -48720,9 +48964,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "斷線與重試的 HTTP 分隔檢查已修正，固定詞表回歸通過，原生 207/208、JSON、SSE 及追問待驗。",
-        "updated_at": "2026-12-23T05:40:11+00:00",
-        "updated_revision": 3193
+        "summary": "失聯答、重試與追問的路徑和回覆欄位已離線核對。待原生 207/208、JSON、SSE 與追問收據。",
+        "updated_at": "2026-12-23T05:58:58+00:00",
+        "updated_revision": 3204
       },
       {
         "actor": "T-47",
@@ -49479,6 +49723,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T05:40:11+00:00",
+  "updated_at": "2026-12-23T05:59:25+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
