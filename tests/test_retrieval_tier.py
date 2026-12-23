@@ -72,6 +72,36 @@ class TestRetrievalTier(unittest.TestCase):
                 all(0 < size <= 128 for size in reads)
             )
 
+    def test_minimal_log_limit_preserves_first_counter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, cases = self._tier_8k(root)
+            out, log = root / 'reset.out', root / 'reset.err'
+            out.write_bytes(b'6309\ncancelled\n6309\n1046\ndone\n')
+            log.write_bytes(fixtures.Eviction.capture(
+                16381, 512, 42731520, 112486564, 536739848, capacity=8191
+            ).replace(b'token=0 ', b'token=6309 '))
+            reset = (0, 0, 0, cases[0][3], out, log)
+
+            def audit():
+                check_tier(8190, cases[::2], minimal=True, reset=reset)
+
+            for path, scores in ((cases[0][-1], b'268402688'), (log, b'536739848')):
+                with self.subTest(log=path.name):
+                    raw = path.read_bytes()
+                    path.write_bytes(raw.replace(scores, b'0') + b'X' * 131072)
+                    with self.assertRaisesRegex(ValueError, 'scores expected=' + scores.decode()):
+                        audit()
+                    # A valid log exactly filling the read buffer must not
+                    # hide trailing data, even with a padded decimal clock.
+                    boundary = raw.replace(b'elapsed_ms=', b'elapsed_ms=' + b'0' * (65536 - len(raw)))
+                    path.write_bytes(boundary)
+                    audit()
+                    path.write_bytes(boundary.replace(b'elapsed_ms=', b'elapsed_ms=0') + b'X')
+                    with self.assertRaisesRegex(ValueError, 'oversized'):
+                        audit()
+                path.write_bytes(raw)
+
     def test_tier_sub_ulp_clock_reversal(self):
         count = 32766
         captured_stderr = fixtures.Eviction.capture(
