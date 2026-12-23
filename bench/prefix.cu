@@ -22,6 +22,8 @@
 #include "kv_storage.cuh"
 #include "resident.hpp"
 #include "native_table.cuh"
+#include "native_moe.cuh"
+#include "native_metrics.hpp"
 #include "resident_options.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
@@ -1506,7 +1508,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          bool check_index = false, bool rank_index = false, bool selected_index = false,
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    const bool native_core = mode == "--native-check" || mode == "--native-layout";
+    const bool native_forward = mode == "--native-layers";
+    const bool native_core = mode == "--native-check" || mode == "--native-layout" || native_forward;
     const bool resident_greedy = mode == "--resident-greedy" || native_core;
     const bool resident_step = mode == "--resident-step";
     const bool resident = resident_greedy || resident_step;
@@ -1784,7 +1787,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
     if (with_block) moe->reporting = false;
     std::optional<sm120_native::Table> native_table;
-    if (mode == "--native-layout") native_table.emplace(cp, *resident_device);
+    std::optional<sm120_native::Batch> batch;
+    if (mode == "--native-layout" || native_forward) native_table.emplace(cp, *resident_device);
+    if (native_forward) batch.emplace(native_rows);
     if (resident) {
         check(cudaDeviceSynchronize());
         size_t free_bytes = 0, total_bytes = 0;
@@ -1894,7 +1899,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
     };
     std::unique_ptr<Values<T>> shortcuts;
-    if (max_rows > 1) shortcuts = std::make_unique<Values<T>>(max_rows * width);
+    if (max_rows > 1 && !native_core) shortcuts = std::make_unique<Values<T>>(max_rows * width);
     s.reset();
     // Each mixer stores both the recurrent matrix and convolution history.
     // KV rows are append-only. A rewound suffix is overwritten before use.
@@ -1968,6 +1973,85 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto advance = [&](Session<T>& s, int token, const float* image) {
         advance_rows(s, std::span<const int>(&token, 1), image, {});
     };
+    if constexpr (std::is_same_v<T,double>) {
+        if (native_forward) {
+            auto forward = [&](std::span<const int> ids) {
+                const int n = int(ids.size());
+                if (!n || n > native_rows) throw std::logic_error("bad native chunk");
+                for (int i=0; i<n; ++i)
+                    embed<<<streams*width/128,128>>>(table, ids[i], s.residual.data()+i*streams*width);
+                unsigned slot = 0;
+                auto block = [&](Layer& layer, Router<double>* r, Experts<double>* e, Shared* f) {
+                    if (r) batch->shortcut(s, *r, *e, native_table->at(slot++), n);
+                    // Mixer/attention rows share one causal history. Dense
+                    // and both expert paths consume the whole row tile.
+                    s.step(layer,n);
+                    if (f) batch->finish(s,*f,n);
+                };
+                for (int i=0; i<depth; ++i) {
+                    if (i==5) block(layers[i],router.get(),moe.get(),shared.get());
+                    else block(layers[i],nullptr,nullptr,nullptr);
+                }
+                for (auto& stage : tail)
+                    block(stage.layer,stage.router.get(),stage.moe.get(),stage.shared.get());
+                if (slot != kestrel::native::routed_layers) throw std::runtime_error("Native MoE count");
+            };
+            if (mode == "--native-layers") {
+                if (tokens.size() < 2 || tokens.size() > 32)
+                    throw std::invalid_argument("Native diagnostic requires 2..32 IDs");
+                auto pages = s.short_kv->pool.pages();
+                auto clear = [&] {
+                    s.reset();
+                    check(cudaMemset(pages.data(),0,pages.size()));
+                };
+                auto bytes = [](const void* ptr, size_t count) {
+                    kestrel::Bytes copy(count);
+                    check(cudaMemcpy(copy.data(),ptr,count,cudaMemcpyDeviceToHost));
+                    return copy;
+                };
+                constexpr size_t stride = streams*width;
+                std::vector<double> expected(tokens.size()*stride);
+                clear();
+                for (size_t i=0; i<tokens.size(); ++i) {
+                    advance(s,tokens[i],nullptr);
+                    check(cudaMemcpy(expected.data()+i*stride,s.residual.ptr,
+                                     stride*sizeof(double),cudaMemcpyDeviceToHost));
+                }
+                auto state = bytes(s.cache.ptr,state_bytes);
+                auto kv = bytes(pages.data(),pages.size());
+                clear();
+                s.short_kv->deferred = batch->output.status();
+                sm120_native::Interval timer;
+                double gpu_ms = 0;
+                for (size_t i=0; i<tokens.size(); i+=native_rows) {
+                    auto window = std::span<const int>(tokens).subspan(i,
+                        std::min<size_t>(native_rows,tokens.size()-i));
+                    timer.begin();
+                    forward(window);
+                    gpu_ms += timer.finish();
+                    std::vector<double> actual(window.size()*stride);
+                    check(cudaMemcpy(actual.data(),s.residual.ptr,actual.size()*sizeof(double),
+                                     cudaMemcpyDeviceToHost));
+                    for (size_t j=0; j<actual.size(); ++j)
+                        if (!std::isfinite(actual[j]) || expected[i*stride+j] != actual[j])
+                            throw std::runtime_error("Native residual mismatch at "+std::to_string(i*stride+j));
+                }
+                sm120_native::Report report{};
+                check(cudaMemcpy(&report,batch->output.status(),sizeof(report),cudaMemcpyDeviceToHost));
+                if (report.error) throw std::runtime_error("Native verdict "+std::to_string(report.error));
+                if (state != bytes(s.cache.ptr,state_bytes)) throw std::runtime_error("Native state mismatch");
+                if (kv != bytes(pages.data(),pages.size())) throw std::runtime_error("Native KV mismatch");
+                for (const auto& layer : s.attention_cache)
+                    if (layer->position != int(tokens.size())) throw std::runtime_error("Native position mismatch");
+                std::cerr << "native_layers tokens=" << tokens.size() << " chunk=" << native_rows
+                          << " residual_values=" << expected.size() << " state_bytes=" << state_bytes
+                          << " kv_bytes=" << pages.size() << " device_ms=" << gpu_ms
+                          << " native_audit_d2h_bytes=" << expected.size()*sizeof(double)+state_bytes+
+                              pages.size()+sizeof(report) << '\n';
+                return;
+            }
+        }
+    }
 #ifdef KESTREL_IMAGE_CHAT
     if (!cuts.empty()) {
         std::unique_ptr<Session<T>> peer;
@@ -2412,7 +2496,8 @@ int main(int argc, char** argv) try {
         return 0;
     }
 #endif
-    if (mode == "--native-check" || mode == "--native-layout") run<double>(argc, argv, {}, {}, true);
+    if (mode == "--native-check" || mode == "--native-layout" || mode == "--native-layers")
+        run<double>(argc, argv, {}, {}, true);
     else if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step") {
         std::vector<bench::ImagePrompt> prompts;

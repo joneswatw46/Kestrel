@@ -1,0 +1,121 @@
+#pragma once
+#include "native_table.cuh"
+#include "native_linear.cuh"
+#include "native_reduce.cuh"
+#include "moe.cuh"
+
+namespace sm120_native {
+using Picks = text::Routing<double>;
+static_assert(text::experts == expert_count && text::selected == selected_count);
+static_assert(text::latent == shape(Projection::expand).columns &&
+              text::expert_hidden == shape(Projection::expand).rows);
+
+__global__ void top(const double* logits, const float* bias, Picks* choices, Report* report) {
+    using namespace text;
+    const int row = blockIdx.x, e = threadIdx.x;
+    const double x = logits[row*experts+e];
+    const auto score = sigmoid(x);
+    __shared__ double rank_score[experts], values[selected];
+    // Keep valid indices even after a failed row. The latch prevents publication.
+    const bool bad = __syncthreads_or(!isfinite(x) || !isfinite(bias[e]));
+    if (bad) {
+        if (!e) atomicCAS(&report->error,0,4);
+        if (e < selected) {
+            choices[row].ids[e] = e;
+            choices[row].weights[e] = 0;
+        }
+        return;
+    }
+    rank_score[e] = score + bias[e];
+    __syncthreads();
+    int rank = 0;
+    for (int i=0; i<experts && rank<selected; ++i)
+        rank += rank_score[i] > rank_score[e] || (rank_score[i] == rank_score[e] && i < e);
+    if (rank < selected) {
+        choices[row].ids[rank] = e;
+        values[rank] = score;
+    }
+    __syncthreads();
+    if (e < selected) {
+        double total = 0;
+        for (int j=0; j<selected; ++j) total += values[j];
+        if (!(total > 0)) atomicCAS(&report->error,0,5);
+        choices[row].weights[e] = total > 0 ? 3.16 * values[e] / total : 0.;
+    }
+}
+
+// One grid per projection over all (row, selected expert) pairs. No host
+// routing or per-expert launches. Preserve the 128-lane reference order.
+template<bool expand>
+__global__ void grouped(const Expert* table, const Picks* choices,
+                        const double* x, double* y, Report* report) {
+    using namespace text;
+    constexpr int cols = expand ? latent : expert_hidden;
+    constexpr int channels = expand ? expert_hidden : latent;
+    const int pair = blockIdx.y, r = pair/selected, k = pair%selected;
+    const int id = choices[r].ids[k];
+    const ExpertView w = expand ? table[id].expand : table[id].reduce;
+    x += (expand ? r : pair) * cols;
+    double dot = 0;
+    for (int c = threadIdx.x; c < cols; c += 128) {
+        const int i = blockIdx.x * cols + c;
+        const unsigned bits = (w.packed[i/2] >> (4*(i%2))) & 15;
+        const __half v = __nv_cvt_fp4_to_halfraw(bits, __NV_E2M1);
+        const auto scale = w.scales[i/32];
+        const float a = scale == 255 ? nanf("") : ldexpf(__half2float(v), int(scale)-127);
+        dot += double(a)*x[c];
+    }
+    const auto total = sum(dot);
+    if (!threadIdx.x) {
+        if (!isfinite(total)) atomicCAS(&report->error,0,6);
+        y[pair*channels+blockIdx.x] = total;
+    }
+}
+
+struct Batch {
+    device::Buffer logits, picks, input, hidden, rows, merged, normalized, routed;
+    Output output;
+
+    explicit Batch(int n) :
+        logits(n*text::experts*sizeof(double)), picks(n*sizeof(Picks)),
+        input(n*text::latent*sizeof(double)),
+        hidden(n*text::selected*text::expert_hidden*sizeof(double)),
+        rows(n*text::selected*text::latent*sizeof(double)),
+        merged(n*text::latent*sizeof(double)), normalized(n*text::latent*sizeof(double)),
+        routed(n*text::width*sizeof(double)) {}
+
+    static double* data(device::Buffer& b) { return reinterpret_cast<double*>(b.ptr); }
+
+    template<class Session, class Router, class Moe>
+    void shortcut(Session& s, Router& router, Moe& moe, const Expert* table, int n) {
+        using namespace text;
+        auto* routes = reinterpret_cast<Picks*>(picks.ptr);
+        read_mix<double><<<dim3(1,n),128>>>(s.residual.data(), router.reader, router.norm,
+                                             s.input.data(), s.eps);
+        linear(router.gate, nullptr, s.input.data(), width, data(logits), experts, n);
+        top<<<n,experts>>>(data(logits), router.bias.data(), routes, output.status());
+        linear(moe.down, nullptr, s.input.data(), width, data(input), latent, n);
+        grouped<true><<<dim3(expert_hidden,n*selected),128>>>(
+            table, routes, data(input), data(hidden), output.status());
+        expert_activation<<<n*selected*expert_hidden/128,128>>>(data(hidden));
+        grouped<false><<<dim3(latent,n*selected),128>>>(
+            table, routes, data(hidden), data(rows), output.status());
+        for (int i=0; i<n; ++i)
+            expert_combine<double><<<1,128>>>(data(rows)+i*selected*latent, routes+i, moe.norm,
+                data(merged)+i*latent, data(normalized)+i*latent, s.eps);
+        linear(moe.up, nullptr, data(normalized), latent, data(routed), width, n);
+    }
+
+    template<class Session, class Shared>
+    void finish(Session& s, Shared& f, int n) {
+        using namespace text;
+        read_mix<double><<<dim3(1,n),128>>>(s.residual.data(), f.read, f.norm, s.input.data(), s.eps);
+        quantized(f.up, f.up_scale.data(), s.input.data(), width, s.scratch.data(), expert_hidden, n);
+        expert_activation<<<n*expert_hidden/128,128>>>(s.scratch.data());
+        quantized(f.down, f.down_scale.data(), s.scratch.data(), expert_hidden, s.update.data(), width, n);
+        add_routed<<<n*width/128,128>>>(s.update.data(), data(routed));
+        write_mix<double><<<dim3(streams*width/128,n),128>>>(s.residual.data(), f.retain, f.write, s.update.data());
+        device::check(cudaGetLastError());
+    }
+};
+} // namespace sm120_native
