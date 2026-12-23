@@ -340,6 +340,18 @@ class Eviction(unittest.TestCase):
             self.assertRaisesRegex(ValueError, 'reset greedy ID', check_reset,
                                    2049, 0, b'', log, pair)
 
+    def test_32k_reset_score_wrap_retry(self):
+        log = self.capture(
+            65533, 2048, 170926080, 240779428, 8589410312, capacity=32767
+        ).replace(b"token=0 ", b"token=6309 ")
+        reset = b"6309\ncancelled\n6309\n1046\ndone\n"
+        bad_log = log.replace(b"scores 8589410312\n", b"scores 4294443016\n")
+        msg = "reset resident_index_ranked scores expected=8589410312 got=b'4294443016'"
+        with self.assertRaises(ValueError) as cm:
+            check_reset(32767, 0, reset, bad_log, (6309,1046))
+        self.assertEqual(str(cm.exception), msg)
+        self.assertIsNone(check_reset(32767, 0, reset, log, (6309,1046)))
+
     def test_reset_first_counter_difference(self):
         output = b'0\ncancelled\n0\n262143\ndone\n'
         for rows, log in (
