@@ -1,5 +1,6 @@
 #pragma once
 #include "native.hpp"
+#include "native_prefill.hpp"
 #include "device.hpp"
 #include <climits>
 #include "text.cuh"
@@ -12,7 +13,7 @@ namespace sm120_native {
 // or scaled E4M3 weight across rows without changing the 128-lane sum tree.
 template<bool scaled, bool narrow>
 __global__ void tile(text::Weight w, const float* scales, const double* x,
-                     int cols, double* y, int rows) {
+                     int cols, double* y, int rows, int pitch) {
     double accum[kestrel::native::max_chunk]{};
     const int channel = blockIdx.x;
     for (int c = threadIdx.x; c < cols; c += 128) {
@@ -28,22 +29,23 @@ __global__ void tile(text::Weight w, const float* scales, const double* x,
     }
     for (int r = 0; r < rows; ++r) {
         const auto dot = text::sum(accum[r]);
-        if (!threadIdx.x) y[r * gridDim.x + channel] = narrow ? double(float(dot)) : dot;
+        if (!threadIdx.x) y[r * pitch + channel] = narrow ? double(float(dot)) : dot;
     }
 }
 
 inline void linear(text::Weight w, const float* scales, const double* x,
-                   int cols, double* y, int channels, int rows, bool narrow = false) {
+                   int cols, double* y, int channels, int rows, bool narrow = false, int pitch = 0) {
     if (!w || !x || !y || rows < 1 || rows > kestrel::native::max_chunk ||
         cols < 1 || cols % 32 || channels < 1 || channels > INT_MAX / cols ||
         rows > INT_MAX / cols || rows > INT_MAX / channels || (!scales && narrow))
         throw std::invalid_argument("invalid native tile");
+    pitch = kestrel::native::projection_pitch(rows, channels, pitch);
     if (!scales)
-        tile<false,false><<<channels,128>>>(w, nullptr, x, cols, y, rows);
+        tile<false,false><<<channels,128>>>(w, nullptr, x, cols, y, rows, pitch);
     else if (narrow)
-        tile<true,true><<<channels,128>>>(w, scales, x, cols, y, rows);
+        tile<true,true><<<channels,128>>>(w, scales, x, cols, y, rows, pitch);
     else
-        tile<true,false><<<channels,128>>>(w, scales, x, cols, y, rows);
+        tile<true,false><<<channels,128>>>(w, scales, x, cols, y, rows, pitch);
     device::check(cudaGetLastError());
 }
 

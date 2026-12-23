@@ -27,6 +27,41 @@ python3 -B tests/native_pair.py build/gpu/kestrel-prefix "$NANO"
 
 目前分塊共用每個輸出通道的權重，沿用原 128 lane 歸約樹，維持既有 FP32 縮窄位置及 FP64 累加。MXFP4 兩個投影各以單一 grid 跨所有列與入選專家。這保留數值對照能力，尚未實作 Basalt 的 Blackwell MMA 或按專家重排共用權重。因果注意力和 DeltaProduct 狀態仍按列更新。
 
+## 三庫 Prefill 查核與實驗路徑
+
+2026-12-23 21:27 台北，TASK-042、043。核對 GitHub 正式發版、tag 指向及 main 原始碼。沿用 #4200 的 Basalt 短窗研究。下表固定本輪觀察點，後面的實測表只適用舊版。
+
+| 官方庫 | 正式版及提交 | main | 頂層授權 |
+| --- | --- | --- | --- |
+| [Niko1221/Strata](https://github.com/Niko1221/Strata) | [v0.2.40](https://github.com/Niko1221/Strata/releases/tag/v0.2.40) [715c2c3b1d](https://github.com/Niko1221/Strata/commit/715c2c3b1d19d4b87b1a930e20a3286d25765d11) | [715c2c3b1d](https://github.com/Niko1221/Strata/commit/715c2c3b1d19d4b87b1a930e20a3286d25765d11) | [MIT](https://github.com/Niko1221/Strata/blob/715c2c3b1d19d4b87b1a930e20a3286d25765d11/LICENSE) |
+| [ashhart/TensorFold](https://github.com/ashhart/TensorFold) | [v1.4.9](https://github.com/ashhart/TensorFold/releases/tag/v1.4.9) [2e284b6f84](https://github.com/ashhart/TensorFold/commit/2e284b6f843d9a2ccf9af8be1b7bb5c2e6ae1749) | [c6dccbd79a](https://github.com/ashhart/TensorFold/commit/c6dccbd79a64394afba0c3634ce9a4513001a61b) | [Apache-2.0](https://github.com/ashhart/TensorFold/blob/c6dccbd79a64394afba0c3634ce9a4513001a61b/LICENSE) |
+| [jesdga95/basalt](https://github.com/jesdga95/basalt) | [v0.11.0](https://github.com/jesdga95/basalt/releases/tag/v0.11.0) [14a54d7236](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6) | [238c36651b](https://github.com/jesdga95/basalt/commit/238c36651bc06fd1e0d9bd03f4c660ed7525adb2) | [MIT](https://github.com/jesdga95/basalt/blob/238c36651bc06fd1e0d9bd03f4c660ed7525adb2/LICENSE) |
+
+- [Strata](https://github.com/Niko1221/Strata/blob/715c2c3b1d19d4b87b1a930e20a3286d25765d11/engine/src/nemochonk/ncx/ncx_expert_grouped.inc#L2-L16) 發版和主線相同。對照 b17f8530a 的裝置分派修正及第 335 行，按專家分組最多 16 對，解碼權重後跨列共用。SM120 的雙 MXFP4 矩陣路徑另用 FP8 啟用值，通用 TF32 也改變輸入精度。採用同權重跨列計算的原理。短窗專家命中重疊未量到，先不排序或改變專家算術。
+- [TensorFold](https://github.com/ashhart/TensorFold/blob/c6dccbd79a64394afba0c3634ce9a4513001a61b/zig/src/families/nemochonk/cuda/kernels_seq.zig#L207-L227) 將 GDP 分成 QKV、WY 和 MMA 遞推。相對發版新增 wideWrite、addRmsNorm 入口。另見 DeepSeek V4.1 的 forward_prefill.zig 第 163 行共用工作區，及 [b03bcfd](https://github.com/ashhart/TensorFold/commit/b03bcfdba10352dc11c5a16426d81fae62c16d7d) 收齊預取流。只借已結束使用的暫存，保持同流，不引入額外同步或改寫遞推。
+- [Basalt](https://github.com/jesdga95/basalt/blob/238c36651bc06fd1e0d9bd03f4c660ed7525adb2/src/models/mistral5/prompt.cpp#L745-L751) 的 PromptPath 從分兩次取 BF16 高低項改成一次拆分，暫借 routed。這是大塊 router 的變更。短窗仍走 session_prompt.cpp 分派，最多 16 列。採用跨列投影、按生命週期借空間，不套用高低項或量化。6、8 列在 Kestrel 各只需一塊。比較服務時需計入 Basalt 留給首解碼的末列，禁止直接比兩種純 Prefill 分母。
+
+獨立撰寫，無引入來源碼或二進位相依。若未來直接引入，逐檔核對第三方條款，MIT 保留著作權與許可文字，Apache-2.0 隨附授權、標示修改、保留適用聲明及 NOTICE。權重與配方另核。
+
+### 重現差異
+
+T-42 於 21:10 自然觸發，見其 9d4d9d94c 的 validation/engine-distill/library-round-20261223-2110/receipt.md。鏡像依序為 Strata 715c2c3、TensorFold 23876e2、Basalt 98e671a。後兩者落後本輪 GitHub 查核點。
+
+```sh
+python3 -B tools/review_prefill.py ~/develop/DGX-distill-985
+python3 -B tools/review_prefill.py ~/develop/DGX-distill-985 --release
+```
+
+預設唯讀比上次審查的鏡像。0 表示三庫鏡像未變，1 表示有新增待審，2 表示缺物件、來源不明或歷史不連續。另選 --release 比固定發版至鏡像，正常差異不報錯。這輪預設 0，模擬舊基準與無效物件分別為 1、2。發版模式列出全部變更物件及可用差異，退出 2。部分鏡像缺 Basalt serve 和 kernels.hpp，以及 TensorFold nemochonk 內容。由公開固定 SHA 補讀三個 session 檔、kernels.hpp 與 kernels_seq.zig，查到歷史還原、進度通知、快取識別及上述算子差異。其餘未逐檔審完，禁止視作全庫等價。
+
+### 驗證範圍
+
+原版、單列和 Reference 保留。僅 Native 設 KESTREL_NATIVE_BATCH_GDP=1 啟用。不與逐列 mixer 或卷積 trace 混用。每個多列塊每個 GDP 層將六個輸入和一個輸出投影從 7n 次 launch 變 7 次。BF16 讀取、128 lane FP64 歸約與逐列卷積、遞推及 gate_norm 不變。Batch.hidden 在 shortcut 消費後借出每列 20,064 個 double，上限 40,960，finish 讀的是另一個 routed。未來若改多流必須重驗生命週期。
+
+本輪主機 L0 用前述 clang++ 命令加 `-fsanitize=address,undefined -fno-sanitize-recover=all` 通過布局、尾塊、錯誤跨度與容量檢查。配對腳本以模擬日誌核對 217 種長度與分塊、拒絕 6 組無效記錄，模擬兩組程序環境確認 Reference 不繼承開關。主機沒有 nvcc，未測 CUDA、真實數值及收益。
+
+後續僅於原管理員取得實機授權後，對同一候選用上文 17 ID 的 --native-layers 比對殘差、狀態及 KV，再用 tests/native_pair.py 的原參數與附加 --batch-gdp 各一次，核對首次及重置 32 ID 和實際 GDP 塊數，對帳顯式回讀、TTFT、主幹與含首詞速率、31 間隔解碼。沿用相同權重、硬體條件及冷暖邊界。異常保留首差，關閉開關回到原路。交接遵循 ~/Default-Workspace/task-closeout/README.md 逐機附 closeout.py 起訖資源、工作樹、鎖和殘留收據。
+
 ## 首次單卡實測
 
 2026-12-23，T48-4182，`b9a508ea6096d88b20c381df21aabbe7035b8038`。RTX PRO 5000 72GB Blackwell，73,415 MiB，300 W，SM120 TP1，driver 595.71.05，CUDA 13.2.86，Release。官方 Nano 95B A7B Preview 8b1fcd46，七檔 SHA256 通過，BF16 原排列、既有 E4M3 縮放、MXFP4 專家與 FP8 KV。輸入 `1 2599 9056 1398 10188 1460`，固定 greedy 32，無 MTP。兩組對照同版 Reference 均為 32/32，首四個 ID 為 `13125 1046 3339 1460`。Reference 為獨立程序，共用部分算子。

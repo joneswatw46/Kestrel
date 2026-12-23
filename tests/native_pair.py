@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -46,7 +47,18 @@ def verify(ref, samples, n):
                 raise ValueError(f"first difference sample={j} pos={i} ref={a} actual={b}")
 
 
-def main(exe, root):
+def verify_tiles(log, length):
+    records = re.findall(r"^native_batch_gdp tiles=(\d+) chunk=(\d+)$", log, re.M)
+    if len(records) != 2 or records[0] != records[1]:
+        raise ValueError("missing or inconsistent GDP samples")
+    tiles, chunk = map(int, records[0])
+    if not 2 <= chunk <= 8 or tiles != 32 * (length // chunk + (length % chunk > 1)):
+        raise ValueError("GDP dispatch count mismatch")
+
+
+def main(exe, root, option=None):
+    if option not in (None, "--batch-gdp"):
+        raise ValueError("expected optional --batch-gdp")
     ids = prompt(Path(root))
     n = 32
     print("input", *ids, "fixed_outputs", n, flush=True)
@@ -54,15 +66,24 @@ def main(exe, root):
 
     def run(mode, settings):
         start = time.monotonic()
+        capture = bool(option) and mode == "--native-bench"
         result = subprocess.run([exe, mode, str(n), root, *map(str, ids)],
                                 env=settings, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE if capture else None,
                                 text=True, timeout=120)
+        if capture:
+            print(result.stderr, file=sys.stderr, end="", flush=True)
         print(mode, "wall_s", time.monotonic()-start, flush=True)
         print(result.stdout, end="", flush=True)
         result.check_returncode()
+        if capture:
+            verify_tiles(result.stderr, len(ids))
         return result.stdout
 
-    samples = run("--native-bench", env)
+    native_env = env.copy()
+    if option:
+        native_env["KESTREL_NATIVE_BATCH_GDP"] = "1"
+    samples = run("--native-bench", native_env)
     ref = run("--resident-greedy", {**env, "KESTREL_FP8_KV":"1"})
     verify(ref, samples, n)
     print("native_pair matched=32 reset_matched=32", flush=True)

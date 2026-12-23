@@ -888,19 +888,41 @@ struct Session {
             conv_trace.write(reinterpret_cast<const char*>(host.data()), host.size() * sizeof(float));
             if (!conv_trace) throw std::runtime_error("cannot write convolve trace");
         }
+        recur(w, slot, state, qkv, gates.data(), ab.data(), mixed.data());
+        linear(width, w.wo, mixed.data(), out, y);
+        observe(y, width, slot);
+    }
+
+    void recur(const Layer& w, int slot, T* state, T* qkv, T* gate, T* terms, T* result) {
+        T* history = state + out * key;
         convolve<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true);
         convolve<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim, kdim, true);
         convolve<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
                                       history + 3 * (qdim + kdim), vdim, false);
         observe(qkv, channels, slot);
         observe(state, out * key, slot);
-        delta<<<out, 128>>>(qkv, ab.data(), w.log_a, w.bias, state, mixed.data());
+        delta<<<out, 128>>>(qkv, terms, w.log_a, w.bias, state, result);
         observe(state, out * key, slot);
-        observe(mixed.data(), out, slot);
-        gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm, eps);
-        observe(mixed.data(), out, slot);
-        linear(width, w.wo, mixed.data(), out, y);
-        observe(y, width, slot);
+        observe(result, out, slot);
+        gate_norm<<<heads, 128>>>(result, gate, w.out_norm, eps);
+        observe(result, out, slot);
+    }
+
+    void mixer_tile(const Layer& w, int rows, sm120_native::Batch& batch) {
+        const int slot = w.state_slot;
+        if (slot < 0 || slot >= delta_slots) throw std::runtime_error("invalid DeltaProduct slot");
+        using Tile = kestrel::native::DeltaTile<qdim,kdim,vdim,out,heads,steps>;
+        static_assert(Tile::per_row <= selected * expert_hidden);
+        // shortcut's reduction has consumed hidden on this stream. The routed
+        // output lives separately until finish. No concurrent use is permitted.
+        auto* result = Tile::run(rows, batch.data(batch.hidden), batch.hidden_elements, w,
+            [&](Weight weight, double* dst, int size, int pitch) {
+                sm120_native::linear(weight, nullptr, input.data(), width, dst, size, rows, false, pitch);
+            },
+            [&](double* qkv, double* gate, double* terms, double* dst) {
+                recur(w, slot, cache.data() + slot * state_size, qkv, gate, terms, dst);
+            });
+        sm120_native::linear(w.wo, nullptr, result, out, update.data(), width, rows);
     }
 
     void attention(const Layer& w, T* x, T* y) {
@@ -968,7 +990,7 @@ struct Session {
         scaled_project<double><<<dim3(channels, rows), 128>>>(w, scales, x, cols, y);
     }
 
-    void step(const Layer& w, int rows = 1) {
+    void step(const Layer& w, int rows = 1, sm120_native::Batch* loan = nullptr) {
         if (rows < 1 || rows > max_rows || (rows > 1 && !wide))
             throw std::logic_error("invalid target batch");
         if (wide) read_mix<double><<<dim3(1, rows), 128>>>(residual.data(), w.read, w.norm, input.data(), eps);
@@ -985,6 +1007,9 @@ struct Session {
                 dynamic_round<<<(rows * hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), rows * hidden / 32);
                 dense_projection(w.down, w.oscale.data(), scratch.data(), hidden, update.data(), width, rows);
             } else linear(width, w.down, scratch.data(), hidden, update.data());
+        } else if (loan && w.kind == Layer::Kind::delta && rows > 1) {
+            if constexpr (std::is_same_v<T,double>) mixer_tile(w, rows, *loan);
+            else throw std::logic_error("native tile requires double");
         } else {
             // A layer owns one causal history. Advance its rows in order before
             // the next layer sees any of them, including on a rejected suffix.
@@ -1978,6 +2003,18 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     };
     if constexpr (std::is_same_v<T,double>) {
         if (native_forward) {
+            const char* option = std::getenv("KESTREL_NATIVE_BATCH_GDP");
+            const bool tiled = option && std::string_view(option) == "1";
+            if (option && !tiled && std::string_view(option) != "0")
+                throw std::invalid_argument("KESTREL_NATIVE_BATCH_GDP requires 0 or 1");
+            if (tiled && (s.mixer_trace.is_open() || s.conv_probe))
+                throw std::invalid_argument("batched GDP cannot produce serial mixer traces");
+            size_t gdp_tiles = 0;
+            auto report_tiles = [&] {
+                if (!tiled) return;
+                std::cerr << "native_batch_gdp tiles=" << gdp_tiles << " chunk=" << native_rows << '\n';
+                gdp_tiles = 0;
+            };
             std::vector<Routing<double>> ref_picks;
             std::vector<double> ref_routed;
             size_t verified_routes = 0;
@@ -2007,7 +2044,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     }
                     // Mixer/attention rows share one causal history. Dense
                     // and both expert paths consume the whole row tile.
-                    s.step(layer,n);
+                    s.step(layer,n,tiled ? &*batch : nullptr);
+                    if (tiled && n > 1 && layer.kind == Layer::Kind::delta) ++gdp_tiles;
                     if (f) batch->finish(s,*f,n);
                 };
                 for (int i=0; i<depth; ++i) {
@@ -2086,6 +2124,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 if (compare_dsa && verified_routes != tokens.size()) throw std::runtime_error("missing routes");
                 for (const auto& layer : s.attention_cache)
                     if (layer->position != int(tokens.size())) throw std::runtime_error("Native position mismatch");
+                report_tiles();
                 std::cerr << "native_layers tokens=" << tokens.size() << " chunk=" << native_rows
                           << " dsa_audits=" << s.short_kv->profile.audited
                           << " route_rows=" << verified_routes
@@ -2143,6 +2182,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 if (sample && generated != previous)
                     throw std::runtime_error("Native reset drift");
                 previous = generated;
+                report_tiles();
                 std::cerr << "native_prefill sample=" << sample << " trunk_ms=" << ms
                           << " trunk_tps=" << tokens.size()*1000.0/ms << '\n';
                 metric.write(std::cerr,sample,int(tokens.size()),chunks,native_rows,

@@ -73,13 +73,15 @@ __global__ void grouped(const Expert* table, const Picks* choices,
 }
 
 struct Batch {
+    const std::size_t hidden_elements;
     device::Buffer logits, picks, input, hidden, rows, merged, normalized, routed;
     Output output;
 
     explicit Batch(int n) :
+        hidden_elements(n*text::selected*text::expert_hidden),
         logits(n*text::experts*sizeof(double)), picks(n*sizeof(Picks)),
         input(n*text::latent*sizeof(double)),
-        hidden(n*text::selected*text::expert_hidden*sizeof(double)),
+        hidden(hidden_elements*sizeof(double)),
         rows(n*text::selected*text::latent*sizeof(double)),
         merged(n*text::latent*sizeof(double)), normalized(n*text::latent*sizeof(double)),
         routed(n*text::width*sizeof(double)) {}

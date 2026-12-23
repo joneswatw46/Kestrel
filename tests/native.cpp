@@ -1,4 +1,5 @@
 #include "native.hpp"
+#include "native_prefill.hpp"
 #include "native_metrics.hpp"
 #include <sstream>
 #include <iostream>
@@ -13,7 +14,50 @@ static void reject(auto op) {
     try { op(); } catch (const std::invalid_argument&) { return; }
     throw std::runtime_error("unsafe contract accepted");
 }
+static void prefill_contract() {
+    using Tile = DeltaTile<3072,9216,4608,1536,24,3>;
+    struct { int wq=1, wk=2, wv=3, gate=4, decay=5, beta=6; } layer;
+    check(projection_pitch(8, 3072, 0) == 3072);
+    reject([] { projection_pitch(2, 16, 15); });
+    reject([] { projection_pitch(3, 1, INT_MAX); });
+    reject([] { projection_pitch(2, 0, 0); });
+    for (int n=2; n<=max_chunk; ++n) {
+        const auto count = std::size_t(n)*20064;
+        std::vector<double> buf(count+2, -1);
+        int calls=0, row=0;
+        auto fill = [&](int id, double* p, int size, int pitch) {
+            check(++calls == id);
+            for (int i=0; i<n; ++i)
+                for (int j=0; j<size; ++j) {
+                    auto& x = p[i*projection_pitch(n,size,pitch)+j];
+                    check(x == -1);
+                    x = i*10 + id;
+                }
+        };
+        auto advance = [&](double* qkv, double* gate, double* terms, double* dst) {
+            check(calls == 6);
+            for (int j=0; j<16896; ++j)
+                check(qkv[j] == row*10 + (j<3072 ? 1 : j<12288 ? 2 : 3));
+            for (int j=0; j<96; ++j) check(terms[j] == row*10 + (j<24 ? 5 : 6));
+            for (int j=0; j<1536; ++j) {
+                check(gate[j] == row*10+4 && dst[j] == -1);
+                dst[j] = row;
+            }
+            ++row;
+        };
+        auto run = [&](int rows, std::size_t capacity) {
+            return Tile::run(rows, buf.data()+1, capacity, layer, fill, advance);
+        };
+        reject([&] { run(n,count-1); });
+        reject([&] { run(1,count); });
+        reject([&] { run(9,9*20064); });
+        double* result = run(n,count);
+        check(row == n && buf.front() == -1 && buf.back() == -1);
+        for (int j=0; j<n*1536; ++j) check(result[j] == j/1536);
+    }
+}
 int main() {
+    prefill_contract();
     using sm120_native::Sample;
     using namespace std::chrono_literals;
     Sample s;
