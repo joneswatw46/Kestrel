@@ -121,6 +121,37 @@ class RunTests(unittest.TestCase):
                     for key, value in inherited.items():
                         self.assertEqual(os.environ[key], value)
 
+    def test_conflicting_probe_options(self):
+        import contextlib
+        import io
+
+        conflicts = [
+            ["--slot", "0", "--slot=1"],
+            ["--mode", "quick", "--mode", "full"],
+            ["--phase", "cold", "--phase", "warm"],
+            ["--sha", "a" * 40, "--sha", "b" * 40],
+            ["--capture", "prefix", "model", "dir1", "--capture", "prefix", "model", "dir2"],
+        ]
+        for opts in conflicts:
+            with self.subTest(opts=opts):
+                argv = ["dsa_run.py", "8k"] + opts
+                with patch.object(sys, "argv", argv), patch.object(run, "capture") as capture:
+                    with contextlib.redirect_stderr(io.StringIO()) as err:
+                        with self.assertRaises(SystemExit) as cm:
+                            run.main()
+                    self.assertEqual(cm.exception.code, 2)
+                    self.assertIn("conflicting values", err.getvalue())
+                    capture.assert_not_called()
+
+        argv = ["dsa_run.py", "8k", "--mode", "quick", "--mode=quick", "--slot", "01", "--slot", "1"]
+        with patch.object(sys, "argv", argv), patch.object(run, "capture") as capture:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                run.main()
+            data = json.loads(out.getvalue())
+            self.assertEqual(data["slot"], 1)
+            self.assertEqual(data["mode"], "quick")
+            capture.assert_not_called()
+
     def test_single_launch(self):
         for slot, mode in enumerate(("quick", "full", "native")):
             plan = run.select(self.graph, "32k", slot, mode)
