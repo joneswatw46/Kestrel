@@ -486,6 +486,87 @@ void committed_read() {
     slot.reset(model);
 }
 
+// Fill the table and payload in one allocation. After the 32K request,
+// the shorter generation must not expose the old pages or last decode row.
+void long_resident_replay() {
+    using namespace kestrel;
+    constexpr std::size_t capacity = 32768;
+    const auto next = device::resident_kv_pending(capacity, true, pending.reserve);
+    State state{paged_budget(next, capacity, 0).required()};
+    auto pool = std::make_shared<Storage>(capacity, next, Host{state});
+    KvSlot slot(capacity);
+    for (std::size_t length : {32768, 8192}) {
+        const auto key = slot.reset({1, 0, 1, 1}, pool);
+        const auto prompt = length - 2; // Feed back only the first prediction.
+        const auto boundary = length - kPageTokens;
+        auto fixture = [&](std::size_t layer, std::size_t token) {
+            KvRow row;
+            const float peak = (length == capacity ? 448.f : -448.f) *
+                               float(1 + token * kLayers + layer);
+            row.k[layer] = peak;
+            row.v[255 - layer] = -peak / 2;
+            row.dsa[token % 128] = peak / 4;
+            return row;
+        };
+        auto write = [&](std::size_t layer, std::size_t token, Placement p) {
+            store_row(pool->page(p.page), p.page, layer, token, length, fixture(layer, token));
+            return true;
+        };
+        auto finish = [](PrefillChunk chunk, std::uint64_t previous) {
+            check(previous == chunk.position);
+            return previous + chunk.count;
+        };
+        auto verify = [&](std::size_t visible) {
+            device::submit_kv_read(slot, key, pool, [&](device::CommittedKv view) {
+                check(view.length == visible && view.delta == visible);
+                check(view.table.size() == (visible + 15) / 16);
+                check(view.pages.size() == view.table.size() * kPageBytes);
+                auto inspect = [&](std::size_t token) {
+                    const auto n = view.table[token / kPageTokens];
+                    check(n == token / kPageTokens);
+                    const auto page = view.pages.subspan(n * kPageBytes, kPageBytes);
+                    for (std::size_t layer = 0; layer < kLayers; ++layer) {
+                        const auto row = load_row(page, n, layer, token, view.length);
+                        const auto expected = fixture(layer, token);
+                        check(row.k == expected.k && row.v == expected.v && row.dsa == expected.dsa);
+                    }
+                };
+                if (visible == prompt + 1) {
+                    for (std::size_t token = 0; token < visible; ++token) inspect(token);
+                } else {
+                    for (auto token : {std::size_t{0}, visible / 2, visible - 1}) inspect(token);
+                }
+                if (visible % kPageTokens) {
+                    const auto n = view.table.back();
+                    const auto page = view.pages.subspan(n * kPageBytes, kPageBytes);
+                    rejects<std::out_of_range>([&] { (void)load_row(page, n, 0, visible, view.length); });
+                }
+            }, [] { return true; });
+            check(slot.drain_read(key));
+        };
+        // Cancel on the last layer after dirtying the final page. Retry
+        // with a different split and ensure that no staged bytes survive.
+        check(!slot.prefill(key, 0, prompt, 2, kPageTokens, finish,
+            [&](std::size_t layer, std::size_t token, Placement p) {
+                if (token < boundary) return write(layer, token, p);
+                store_row(pool->page(p.page), p.page, layer, token, length, KvRow{});
+                return token + 1 != prompt || layer + 1 != kLayers;
+            }));
+        verify(boundary);
+        rejects<std::out_of_range>([&] {
+            slot.prefill(key, boundary, prompt - boundary, capacity - prompt + 1, 5, finish,
+                         [](auto, auto, auto) { check(false); return false; });
+        });
+        verify(boundary);
+        check(slot.prefill(key, boundary, prompt - boundary, 2, 5, finish, write));
+        verify(prompt);
+        check(slot.append(key, prompt, 1, prompt + 1, write));
+        verify(prompt + 1);
+    }
+    check(state.attempts == 1 && state.uploaded == 2048 * sizeof(std::uint32_t));
+    check(state.free == next.required());
+}
+
 void exercise(std::size_t capacity, Fault fault, std::uint64_t scratch = 0) {
     const auto count = (capacity + 15) / 16;
     const auto bytes = count * 83456 + ((count + 63) / 64) * 256;
@@ -554,6 +635,7 @@ int main() {
     layer_completion();
     generation_reuse();
     committed_read();
+    long_resident_replay();
     State state{std::numeric_limits<std::size_t>::max()};
     rejects<std::out_of_range>([&] { Storage(0, pending, Host{state}); });
     rejects<std::out_of_range>([&] { Storage(262145, pending, Host{state}); });
