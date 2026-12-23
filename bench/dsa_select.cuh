@@ -12,6 +12,16 @@ namespace device::dsa_detail {
 inline constexpr unsigned width = kestrel::kDsaTopK;
 static_assert(width && !(width & (width - 1)));
 
+// Pad only the final partial tile to the next bitonic network size.
+#if defined(__CUDACC__) || defined(__CUDA__)
+__device__
+#endif
+inline unsigned padded(unsigned count) {
+    unsigned n = 1;
+    while (n < count) n *= 2;
+    return n;
+}
+
 // One block owns both the retained top K and a tile of K new candidates.
 // The host test runs the same network with a serial block.
 template<class Block>
@@ -21,8 +31,8 @@ __device__
 inline void rank(Block block, std::uint64_t* keys, const float* scores,
                  unsigned visible, std::uint32_t* out, int* accepted) {
     // Each pass partitions the tile into disjoint pairs at this stride.
-    auto exchange = [&](std::uint64_t* tile, unsigned span, unsigned stride, bool reverse) {
-        for (unsigned p = block.lane; p < width / 2; p += block.size) {
+    auto exchange = [&](std::uint64_t* tile, unsigned n, unsigned span, unsigned stride, bool reverse) {
+        for (unsigned p = block.lane; p < n / 2; p += block.size) {
             const unsigned left = 2 * p - (p & (stride - 1));
             const unsigned right = left + stride;
             const auto a = tile[left], b = tile[right];
@@ -37,8 +47,9 @@ inline void rank(Block block, std::uint64_t* keys, const float* scores,
 
     for (unsigned base = 0; base < visible; base += width) {
         auto* tile = base ? keys + width : keys;
+        const unsigned n = visible - base >= width ? width : padded(visible - base);
         bool invalid = false;
-        for (unsigned i = block.lane; i < width; i += block.size) {
+        for (unsigned i = block.lane; i < n; i += block.size) {
             const unsigned pos = base + i;
             if (pos >= visible) {
                 tile[i] = ~std::uint64_t{0};
@@ -58,16 +69,18 @@ inline void rank(Block block, std::uint64_t* keys, const float* scores,
         }
         // Keep the first tile ascending. Each subsequent descending tile
         // forms a bitonic sequence with the ascending winners so far.
-        for (unsigned span = 2; span <= width; span *= 2)
+        for (unsigned span = 2; span <= n; span *= 2)
             for (unsigned stride = span / 2; stride; stride /= 2)
-                exchange(tile, span, stride, base != 0);
+                exchange(tile, n, span, stride, base != 0);
         if (base) {
-            // Split at K and only finish merging the better half.
-            for (unsigned i = block.lane; i < width; i += block.size)
-                if (tile[i] < keys[i]) keys[i] = tile[i];
+            // A short descending tile has K-n implicit leading sentinels.
+            // Only the last n retained keys can lose the initial split.
+            auto* tail = keys + (width - n);
+            for (unsigned i = block.lane; i < n; i += block.size)
+                if (tile[i] < tail[i]) tail[i] = tile[i];
             block.wait();
             for (unsigned stride = width / 2; stride; stride /= 2)
-                exchange(keys, width, stride, false);
+                exchange(keys, width, width, stride, false);
         }
     }
     for (unsigned i = block.lane; i < width && i < visible; i += block.size)
@@ -89,16 +102,18 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
     // Tiles are issued in order on one stream. A rejected tile poisons
     // this query, including its last tile. Base zero starts a fresh query.
     if (base && *accepted != 1) return;
+    const unsigned n = count == chunk ? chunk : padded(count);
+    const unsigned start = base ? width : 0;
     bool invalid = false;
-    for (unsigned i = block.lane; i < width + chunk; i += block.size) {
-        if (i < width && i < base) {
+    for (unsigned i = block.lane; i < start + n; i += block.size) {
+        if (i < start && i < base) {
             values[i] = winners[i];
             ids[i] = out[i];
-        } else if (i >= width && i - width < count) {
-            const double value = tile[i - width];
+        } else if (i >= start && i - start < count) {
+            const double value = tile[i - start];
             invalid |= !(value >= -DBL_MAX && value <= DBL_MAX);
             values[i] = value;
-            ids[i] = base + (i - width);
+            ids[i] = base + (i - start);
         } else {
             values[i] = -DBL_MAX;
             ids[i] = ~std::uint32_t{0};
@@ -118,27 +133,29 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
             ids[a] = j; ids[b] = i;
         }
     };
-    // Retained scores are best first. Sort the new ones worst first.
-    for (unsigned span = 2; span <= chunk; span *= 2) {
+    // Sort the first tile directly into the winners. Subsequent tiles
+    // start worst first for a bitonic merge against the previous winners.
+    for (unsigned span = 2; span <= n; span *= 2) {
         for (unsigned stride = span / 2; stride; stride /= 2) {
-            for (unsigned p = block.lane; p < chunk / 2; p += block.size) {
+            for (unsigned p = block.lane; p < n / 2; p += block.size) {
                 const unsigned left = 2 * p - (p & (stride - 1));
-                compare(width + left, width + left + stride, !(left & span));
+                compare(start + left, start + left + stride, ((left & span) != 0) != (base != 0));
             }
             block.wait();
         }
     }
-    // The new half of this bitonic merge has K/2 implicit leading
-    // sentinels. Their partners in the top half win without a comparison.
-    for (unsigned i = block.lane; i < chunk; i += block.size)
-        compare(width - chunk + i, width + i, false);
-    block.wait();
-    for (unsigned stride = width / 2; stride; stride /= 2) {
-        for (unsigned p = block.lane; p < width / 2; p += block.size) {
-            const unsigned left = 2 * p - (p & (stride - 1));
-            compare(left, left + stride, false);
-        }
+    if (base) {
+        // The K-n implicit leading sentinels cannot displace a winner.
+        for (unsigned i = block.lane; i < n; i += block.size)
+            compare(width - n + i, width + i, false);
         block.wait();
+        for (unsigned stride = width / 2; stride; stride /= 2) {
+            for (unsigned p = block.lane; p < width / 2; p += block.size) {
+                const unsigned left = 2 * p - (p & (stride - 1));
+                compare(left, left + stride, false);
+            }
+            block.wait();
+        }
     }
     for (unsigned i = block.lane; i < width && i < base + count; i += block.size) {
         winners[i] = values[i];

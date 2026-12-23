@@ -16,7 +16,8 @@ void check(bool ok) {
 
 struct SerialBlock {
     static constexpr unsigned lane = 0, size = 1;
-    void wait() const {}
+    unsigned& waits;
+    void wait() const { ++waits; }
     bool any(bool value) const { return value; }
     unsigned bits(float score) const { return std::bit_cast<std::uint32_t>(score); }
 };
@@ -27,10 +28,15 @@ void compare_network(std::span<const float> scores, unsigned visible,
     std::vector<std::uint32_t> out(std::min(visible, 2048u), 0xdeadbeefu);
     const auto initial = out;
     int accepted = -1;
-    device::dsa_detail::rank(SerialBlock{}, keys.data(), scores.data(), visible,
+    unsigned waits = 0;
+    device::dsa_detail::rank(SerialBlock{waits}, keys.data(), scores.data(), visible,
                              out.data(), &accepted);
     check(accepted == (expected.empty() ? 0 : 1));
     check(out == (expected.empty() ? initial : expected));
+    // A singleton needs no internal sort. A singleton tail needs only
+    // the split and eleven merge stages after the first 66-stage sort.
+    if (visible == 1) check(waits <= 1);
+    if (visible == 2049) check(waits <= 66 + 12 + 1);
 }
 
 void exact_network() {
@@ -43,12 +49,16 @@ void exact_network() {
     auto run = [&](const std::vector<double>& scores) {
         for (unsigned base = 0; base < scores.size(); base += chunk) {
             const auto n = std::min(chunk, unsigned(scores.size()) - base);
-            rank_exact(SerialBlock{}, values.data(), ids.data(), scores.data() + base, base, n,
+            unsigned waits = 0;
+            rank_exact(SerialBlock{waits}, values.data(), ids.data(), scores.data() + base, base, n,
                        winners.data(), out.data(), &accepted);
+            // No first-tile merge and at most a padded four-way tail sort.
+            if (!base) check(waits <= 55 + 1);
+            if (n <= 4) check(waits <= 3 + (base ? 12 : 0) + 1);
         }
     };
     for (unsigned size : {1u, 2u, 7u, 1023u, 1024u, 1025u, 2047u, 2048u, 2049u,
-                          3071u, 3072u, 3073u, 8192u, 32768u, 131072u, 262144u}) {
+                          3071u, 3072u, 3073u, 8192u, 8195u, 32768u, 32771u, 131072u, 262144u}) {
         std::vector<double> scores(size);
         for (unsigned i = 0; i < size; ++i) {
             const double base = double((i * 73) % 17) - 8.;
@@ -178,6 +188,6 @@ int main() {
         compare_network(scores, 2049, ranked);
     }
     for (auto n : {15u, 16u, 17u, 2047u, 2048u, 2049u, 4095u, 4096u, 4097u,
-                   8192u, 32768u, 131072u, 262144u})
+                   8192u, 8195u, 32768u, 32771u, 131072u, 262144u})
         compare_history(n);
 }
