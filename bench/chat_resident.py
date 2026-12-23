@@ -343,7 +343,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             content.encode('utf-8')
             if field == 'delta' and id_by_index and content:
                 raise ValueError('unexpected text after tool calls')
-            if content:
+            # A complete tool history requires absent or null content,
+            # even though an empty SSE fragment adds no text.
+            if content or field == 'message':
                 tool_bindings.has_text = True
         # A native empty answer still carries message.content="" or
         # the initial assistant role delta before its finish event.
