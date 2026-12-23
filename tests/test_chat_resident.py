@@ -643,6 +643,21 @@ def check_http_head(head, stream):
         raise AssertionError(head)
 
 
+def check_http_framing():
+    fields = [b'Content-Length: 0', b'Transfer-Encoding: chunked', b'X-Trace: ok\nContent-Length: 0', b'X-Trace: ok\rTransfer-Encoding: chunked']
+    types = {False: b'application/json', True: b'text/event-stream'}
+    for stream in (False, True):
+        base = b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ' + types[stream]
+        check_http_head(base, stream)
+        for field in fields:
+            try:
+                check_http_head(base + b'\r\n' + field, stream)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f'unexpected success for stream={stream}, field={field!r}')
+
+
 def http_replay(command, root, tool_body, tool_sse, followup_body):
     def request(limit, stream, body=None):
         if body is None:
@@ -1425,6 +1440,7 @@ def tool_replay(command, root):
     check_tool_headers()
     check_tool_retry_frames()
     check_buffered_tool_headers()
+    check_http_framing()
     tool = dict(type='function', function=dict(name='read', description='Read a file', parameters=dict(
         type='object', properties=dict(path=dict(type='string')), required=['path'])))
     first = dict(role='user', content='Read a and b.')
