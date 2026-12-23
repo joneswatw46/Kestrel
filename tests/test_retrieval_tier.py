@@ -414,6 +414,21 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(result.stderr, b"")
             self.assertEqual(result.stdout, b"".join(expected_lines))
 
+    def test_32k_pinned_tier_manifest(self):
+        # Pin actual b422c14 Nano 32K retrieval manifest serialization.
+        import hashlib
+        from retrieval_fixture import retrieval_manifest
+
+        payload = "".join(
+            f"{slot} {variant} {digest} {answer}\n"
+            for slot, variant, digest, answer in retrieval_manifest(32766)
+        ).encode("ascii")
+
+        self.assertEqual(
+            hashlib.sha256(payload).hexdigest(),
+            "9c96fac9b944320b6e61acedef09f65f88ff09518e51f27ae74d13f44c4792e1",
+        )
+
     def test_frozen_manifest(self):
         import hashlib
         from retrieval_fixture import retrieval_manifest
