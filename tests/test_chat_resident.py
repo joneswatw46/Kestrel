@@ -469,7 +469,10 @@ def tool_events(frames):
         if 'delta' not in event or 'finish_reason' not in event:
             raise ValueError('incomplete tool event')
         events.append(event)
+    # The same stale text or repeated role could appear in both the
+    # interrupted prefix and its retry, leaving their bytes identical.
     if (events[0]['delta'] != {'role': 'assistant'} or
+            any(event['delta'].keys() != {'tool_calls'} for event in events[1:-1]) or
             any(event['finish_reason'] is not None for event in events[:-1]) or
             events[-1] != dict(index=0, delta={}, finish_reason='tool_calls')):
         raise ValueError('wrong tool events')
@@ -591,6 +594,8 @@ def check_tool_retry_frames():
     for change in (dict(message=previous, delta=delta, finish_reason=None),
                    dict(message=previous, finish_reason=None),
                    dict(content='cancelled', delta=delta, finish_reason=None),
+                   dict(delta=dict(delta, content='cancelled'), finish_reason=None),
+                   dict(delta=dict(delta, role='assistant'), finish_reason=None),
                    dict(delta=delta)):
         frames[1] = event(**change)
         try:
