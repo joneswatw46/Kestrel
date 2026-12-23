@@ -142,6 +142,70 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(retry.stderr, b"")
             self.assertEqual(retry.stdout, b"PASS retrieval inputs and answers count=8190 cases=6\n")
 
+    def test_tier_reset_uses_exact_greedy_pair(self):
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = [sys.executable, '-B', Path(__file__).with_name('retrieval_tier.py'), '8190']
+            greedy = fixtures.Eviction.capture(8191, 512, 42731520, 112486564, 268402688)
+            cases = []
+            for slot in range(3):
+                for variant in range(2):
+                    raw, answer = retrieval_prompt(8190, slot, variant)
+                    stem = root / f'{slot}-{variant}'
+                    prompt, out, log = (stem.with_suffix(ext) for ext in ('.prompt', '.out', '.err'))
+                    prompt.write_bytes(raw)
+                    out.write_bytes(f'{answer} {1046 + slot}\n'.encode())
+                    log.write_bytes(greedy.replace(b'token=0 ', f'token={answer} '.encode()))
+                    cases.append((slot, variant, 0, prompt, out, log))
+                    cli.extend(['--capture', str(slot), str(variant), '0', prompt, out, log])
+
+            step, log = root / 'reset.out', root / 'reset.err'
+            step.write_bytes(b'6309\ncancelled\n6309\n1046\ndone\n')
+            stderr = fixtures.Eviction.capture(16381, 512, 42731520, 112486564, 536739848,
+                                               capacity=8191).replace(b'token=0 ', b'token=6309 ')
+            log.write_bytes(stderr)
+            reset = (0, 0, 0, cases[0][3], step, log)
+
+            def rotated():
+                yield from reversed(cases)
+                # Greedy results can move after the six checks. Never reopen
+                # the path to obtain a different oracle for reset.
+                cases[0][4].rename(root / 'saved.out')
+
+            self.assertIsNone(check_tier(8190, rotated(), reset=reset))
+            (root / 'saved.out').rename(cases[0][4])
+            # (1, 1) also predicts red, but has a different prompt and second token.
+            for bad, reason in (
+                    ((1, 1, *reset[2:]), 'prompt digest mismatch'),
+                    ((1, 1, 0, cases[3][3], step, log), "line=4 expected=b'1047'"),
+                    ((False, 0, *reset[2:]), 'unexpected reset record'),
+                    ((0, 0, 1, reset[3], root / 'absent', log), 'resident exit 1'),
+                    ((*reset[:4], cases[0][4], log), 'capture file reused')):
+                with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    check_tier(8190, cases, reset=bad)
+            with self.assertRaisesRegex(ValueError, 'missing records'):
+                check_tier(8190, cases[:-1], reset=(5, 0, *reset[2:]))
+
+            option = ['--reset', '0', '0', '0', reset[3], step, log]
+            for args in (cli + option * 2, cli[:4] + ['--manifest'] + option):
+                bad = subprocess.run(args, capture_output=True)
+                self.assertEqual(bad.returncode, 2)
+                self.assertEqual(bad.stdout, b'')
+                self.assertIn(b'supply --reset once with --capture only', bad.stderr)
+            log.write_bytes(stderr.replace(b'workspace=112486564', b'workspace=112486565'))
+            bad = subprocess.run(cli + option, capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(bad.stdout, b'')
+            self.assertIn(b'reset record (0, 0): resident layout mismatch', bad.stderr)
+            log.write_bytes(stderr)
+            retry = subprocess.run(cli + option, capture_output=True)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self.assertEqual(retry.stdout, b'PASS retrieval inputs and answers count=8190 cases=6\n'
+                                           b'PASS retrieval reset slot=0 variant=0\n')
+
     def test_cli_bad_exit_keeps_first_difference(self):
         import subprocess
         import sys

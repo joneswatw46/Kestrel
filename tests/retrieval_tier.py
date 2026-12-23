@@ -2,19 +2,34 @@
 
 Keep build, checkpoint and environment provenance with the original captures.
 Only the raw inputs, answers and per-run resource counters are checked here.
+Optionally audit one cancel and retry against its original greedy pair.
 """
 import argparse
 import os
 from pathlib import Path
 
-from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt
+from resident_eviction import STDOUT_LIMIT, check_capture_readers, check_prompt, check_reset_readers
 from retrieval_fixture import retrieval_manifest
 
 
-def check_tier(count, captures):
+def check_tier(count, captures, *, reset=None):
     remaining = {(s, v): (digest, answer)
                  for s, v, digest, answer in retrieval_manifest(count)}
+    verified = {}
     sources = {}
+
+    # Rotations share correct answers. Equal bytes are legitimate,
+    # but the same physical capture cannot prove two executions.
+    # Check the same open files we consume, even if a path rotates.
+    def read_capture(case, path, limit=-1):
+        with path.open('rb') as stream:
+            stat = os.fstat(stream.fileno())
+            source = stat.st_dev, stat.st_ino
+            if source in sources:
+                raise ValueError(f'capture file reused from {sources[source]}')
+            sources[source] = case
+            return stream.read(limit)
+
     for slot, variant, status, prompt, output, log in captures:
         case = (slot, variant)
         # Match retrieval_prompt before lookup: False and 0.0 alias the key 0.
@@ -23,28 +38,32 @@ def check_tier(count, captures):
         digest, answer = remaining.pop(case)
         try:
             check_prompt(count + 1, prompt, digest)
-            # Rotations share correct answers. Equal bytes are legitimate,
-            # but the same physical capture cannot prove two executions.
-            # Check the same open files we consume, even if a path rotates.
-            def read_capture(path, limit=-1):
-                with path.open('rb') as stream:
-                    stat = os.fstat(stream.fileno())
-                    source = stat.st_dev, stat.st_ino
-                    if source in sources:
-                        raise ValueError(f'capture file reused from {sources[source]}')
-                    sources[source] = case
-                    return stream.read(limit)
 
             def verify_first(first):
                 if first != answer:
                     raise ValueError(f'expected={answer} got={first}')
 
-            check_capture_readers(count + 1, status, lambda: read_capture(output, STDOUT_LIMIT),
-                                  lambda: read_capture(log), verify_first=verify_first)
+            ids = check_capture_readers(count + 1, status, lambda: read_capture(case, output, STDOUT_LIMIT),
+                                        lambda: read_capture(case, log), verify_first=verify_first)
+            verified[case] = digest, ids
         except (ValueError, OSError) as exc:
             raise ValueError(f'record {case}: {exc or "invalid capture"}') from exc
     if remaining:
         raise ValueError(f'missing records {sorted(remaining)}')
+    if reset is not None:
+        slot, variant, status, prompt, output, log = reset
+        case = (slot, variant)
+        if type(slot) is not int or type(variant) is not int or case not in verified:
+            raise ValueError(f'unexpected reset record {case}')
+        # Do not reopen greedy outputs. Bind both IDs to the exact prompt
+        # verified above, even if another case predicted the same color.
+        digest, ids = verified[case]
+        try:
+            check_prompt(count + 1, prompt, digest)
+            check_reset_readers(count + 1, status, lambda: read_capture(case, output, STDOUT_LIMIT),
+                                lambda: read_capture(case, log), ids)
+        except (ValueError, OSError) as exc:
+            raise ValueError(f'reset record {case}: {exc}') from exc
 
 
 def _cli_int(value, *, quote=False):
@@ -56,22 +75,32 @@ def _cli_int(value, *, quote=False):
         return repr(value[:24]) if quote else value[:24]
 
 
+def _cli_record(fields):
+    s, v, code, prompt, out, err = fields
+    return (_cli_int(s), _cli_int(v), _cli_int(code, quote=True), Path(prompt), Path(out), Path(err))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('count', type=int, choices=(8190, 32766, 131070, 262142))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--manifest', action='store_true', help='print expected inputs only')
-    mode.add_argument('--capture', action='append', nargs=6,
-                      metavar=('SLOT', 'VARIANT', 'EXIT', 'PROMPT', 'STDOUT', 'STDERR'))
+    fields = ('SLOT', 'VARIANT', 'EXIT', 'PROMPT', 'STDOUT', 'STDERR')
+    mode.add_argument('--capture', action='append', nargs=6, metavar=fields)
+    parser.add_argument('--reset', action='append', nargs=6, metavar=fields,
+                        help='audit one --stdin-replay cancel and retry after all six captures')
     args = parser.parse_args()
+    if args.reset and (args.manifest or len(args.reset) != 1):
+        parser.error('supply --reset once with --capture only')
     if args.manifest:
         for entry in retrieval_manifest(args.count):
             print(*entry)
     else:
         try:
-            check_tier(args.count, ((_cli_int(s), _cli_int(v), _cli_int(code, quote=True),
-                                     Path(p), Path(out), Path(err))
-                                    for s, v, code, p, out, err in args.capture))
+            reset = _cli_record(args.reset[0]) if args.reset else None
+            check_tier(args.count, map(_cli_record, args.capture), reset=reset)
         except ValueError as exc:
             parser.error(str(exc))
         print(f'PASS retrieval inputs and answers count={args.count} cases=6')
+        if reset:
+            print(f'PASS retrieval reset slot={reset[0]} variant={reset[1]}')
