@@ -1976,6 +1976,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     };
     if constexpr (std::is_same_v<T,double>) {
         if (native_forward) {
+            std::vector<Routing<double>> ref_picks;
+            std::vector<double> ref_routed;
+            size_t verified_routes = 0;
             auto forward = [&](std::span<const int> ids) {
                 const int n = int(ids.size());
                 if (!n || n > native_rows) throw std::logic_error("bad native chunk");
@@ -1984,6 +1987,22 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 unsigned slot = 0;
                 auto block = [&](Layer& layer, Router<double>* r, Experts<double>* e, Shared* f) {
                     if (r) batch->shortcut(s, *r, *e, native_table->at(slot++), n);
+                    if (compare_dsa && r && slot == 1) {
+                        std::vector<Routing<double>> picks(n);
+                        std::vector<double> actual(n*width);
+                        check(cudaMemcpy(picks.data(),batch->picks.ptr,n*sizeof(Routing<double>),cudaMemcpyDeviceToHost));
+                        check(cudaMemcpy(actual.data(),batch->routed.ptr,actual.size()*sizeof(double),cudaMemcpyDeviceToHost));
+                        for (int i=0; i<n; ++i) {
+                            const auto& expected = ref_picks.at(verified_routes+i);
+                            for (int j=0; j<selected; ++j)
+                                if (picks[i].ids[j] != expected.ids[j] || picks[i].weights[j] != expected.weights[j])
+                                    throw std::runtime_error("Native TopK mismatch");
+                            for (int c=0; c<width; ++c)
+                                if (actual[i*width+c] != ref_routed.at((verified_routes+i)*width+c))
+                                    throw std::runtime_error("Native expert output mismatch");
+                        }
+                        verified_routes += n;
+                    }
                     // Mixer/attention rows share one causal history. Dense
                     // and both expert paths consume the whole row tile.
                     s.step(layer,n);
@@ -2012,9 +2031,17 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 };
                 constexpr size_t stride = streams*width;
                 std::vector<double> expected(tokens.size()*stride);
+                if (compare_dsa) {
+                    ref_picks.resize(tokens.size());
+                    ref_routed.resize(tokens.size()*width);
+                }
                 clear();
                 for (size_t i=0; i<tokens.size(); ++i) {
                     advance(s,tokens[i],nullptr);
+                    if (compare_dsa) {
+                        check(cudaMemcpy(&ref_picks[i],router->result.ptr,sizeof(Routing<double>),cudaMemcpyDeviceToHost));
+                        check(cudaMemcpy(ref_routed.data()+i*width,moe->result.ptr,width*sizeof(double),cudaMemcpyDeviceToHost));
+                    }
                     check(cudaMemcpy(expected.data()+i*stride,s.residual.ptr,
                                      stride*sizeof(double),cudaMemcpyDeviceToHost));
                 }
@@ -2054,14 +2081,16 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 if (report.error) throw std::runtime_error("Native verdict "+std::to_string(report.error));
                 if (state != bytes(s.cache.ptr,state_bytes)) throw std::runtime_error("Native state mismatch");
                 if (kv != bytes(pages.data(),pages.size())) throw std::runtime_error("Native KV mismatch");
+                if (compare_dsa && verified_routes != tokens.size()) throw std::runtime_error("missing routes");
                 for (const auto& layer : s.attention_cache)
                     if (layer->position != int(tokens.size())) throw std::runtime_error("Native position mismatch");
                 std::cerr << "native_layers tokens=" << tokens.size() << " chunk=" << native_rows
                           << " dsa_audits=" << s.short_kv->profile.audited
+                          << " route_rows=" << verified_routes
                           << " residual_values=" << expected.size() << " state_bytes=" << state_bytes
                           << " kv_bytes=" << pages.size() << " device_ms=" << gpu_ms
                           << " native_audit_d2h_bytes=" << expected.size()*sizeof(double)+state_bytes+
-                              pages.size()+sizeof(report) << '\n';
+                              pages.size()+sizeof(report)+verified_routes*(sizeof(Routing<double>)+width*sizeof(double)) << '\n';
                 return;
             }
         }
