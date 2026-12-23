@@ -4,6 +4,7 @@
 #include "kv_page_codec.hpp"
 #include "dsa_select.hpp"
 #include "rank_replay_fixture.hpp"
+#include "index_mismatch_fixture.hpp"
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -42,6 +43,74 @@ int main() {
     const std::uint64_t reserve = 256ULL * 1024ULL * 1024ULL;
     const std::uint64_t scratch = 8192ULL;
     DeviceBudget base{weights, adapter, nonkv, reserve};
+
+    {
+        // Synthetic cancellation at the 8K probe's first failing coordinates.
+        // The original activation values are not part of this fixture.
+        bench::IndexReadback audit;
+        bench::IndexQuery query{};
+        query[0] = query[2] = 448.f;
+        query[1] = 0x1p-9f;
+        query[512] = 1;
+        bench::round_index_query(query);
+        bench::IndexHeads heads{1};
+        std::vector<float> scores(1763);
+        for (std::size_t i = 0; i < scores.size(); ++i)
+            audit.append(3, i, fixture::index_mismatch_key(i));
+        scores[908] = std::bit_cast<float>(0x2fcee117u); // tree reduction
+        const auto order = select_dsa_positions(scores, 1762);
+        try {
+            audit.check_rank(3, query, scores, order, &heads, order);
+            check(false, "accepted nonsequential dot");
+        } catch (const bench::IndexScoreMismatch& mismatch) {
+            struct Pool {
+                std::array<std::uint32_t, 111> map{};
+                std::vector<std::uint8_t> bytes = std::vector<std::uint8_t>(kPageBytes);
+                auto table() { return std::span(map); }
+                auto page(std::size_t n) {
+                    if (n != 9) throw std::runtime_error("wrong physical page");
+                    return std::span(bytes);
+                }
+            } pool;
+            pool.map[56] = 9;
+            auto* key = pool.bytes.data() + 73216;
+            key[0] = 126; key[1] = 1; key[2] = 254;
+            const float scale = 1.f / 448;
+            std::memcpy(pool.bytes.data() + 83184, &scale, sizeof(scale));
+            auto copy = [](void* dst, const void* src, std::size_t n) { std::memcpy(dst, src, n); };
+            const std::string prefix = "resident index mismatch slot=3 query=1762 position=908"
+                " expected_bits=0x2fcee13d actual_bits=0x2fcee117 page=56 physical=";
+            check(mismatch.diagnostic(pool, copy) == prefix + "9 key=match scale=match",
+                  "missing first score bits");
+            key[127] ^= 1;
+            pool.bytes[83184] ^= 1;
+            check(mismatch.diagnostic(pool, copy) == prefix + "9 key_byte=127 scale=mismatch",
+                  "wrong page diagnostic");
+            pool.map[56] = 111;
+            check(mismatch.diagnostic(pool, copy) == prefix + "111 invalid page", "bad page followed");
+            pool.map[56] = 3;
+            check(mismatch.diagnostic(pool, copy) == prefix + "3 page readback failed: wrong physical page",
+                  "lost first score on readback error");
+        }
+        check(audit.verified_scores == 0, "advanced score count on mismatch");
+        scores[908] = std::bit_cast<float>(0x2fcee13du);
+        audit.check_rank(3, query, scores, order, &heads, order);
+        check(audit.verified_scores == 1763, "score retry not counted");
+    }
+    {
+        bench::IndexReadback audit;
+        std::array<float, 128> key{1};
+        audit.append(0, 0, key);
+        bench::IndexQuery query{};
+        bench::IndexHeads heads{1, -1. / 3};
+        query[0] = query[512] = 1;
+        query[128] = 3;
+        query[513] = float(heads[1]);
+        bench::round_index_query(query);
+        std::array<std::uint32_t, 1> ids{};
+        audit.check_rank(0, query, std::array<float, 1>{0}, ids, &heads, ids);
+        check(audit.verified_scores == 1, "signed heads contracted");
+    }
 
     {
         // A new high-precision head wins in the final row, either inside

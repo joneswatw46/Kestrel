@@ -10,11 +10,55 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <sstream>
 #include <string_view>
 #include <utility>
 
 namespace bench {
 using IndexHeads = std::array<double, 4>;
+
+// Keep what() stable for offline callers. Only a failed row needs another
+// device read to distinguish changed storage from a score discrepancy.
+struct IndexScoreMismatch : std::runtime_error {
+    std::size_t layer, position;
+    float expected, actual, scale;
+    std::array<std::uint8_t, 128> codes;
+
+    IndexScoreMismatch(std::size_t slot, std::size_t token, std::size_t pos,
+                       float ref, float got, float multiplier,
+                       const std::array<std::uint8_t, 128>& key)
+        : std::runtime_error("resident index mismatch slot=" + std::to_string(slot) +
+              " query=" + std::to_string(token) + " position=" + std::to_string(pos)),
+          layer(slot), position(pos), expected(ref), actual(got), scale(multiplier), codes(key) {}
+
+    template<class Pool, class Copy>
+    std::string diagnostic(Pool& pool, Copy copy) const {
+        std::ostringstream text;
+        text << what() << std::hex << " expected_bits=0x" << std::bit_cast<std::uint32_t>(expected)
+             << " actual_bits=0x" << std::bit_cast<std::uint32_t>(actual) << std::dec;
+        try {
+            const auto loc = kestrel::locate(layer, position, position + 1);
+            std::uint32_t physical;
+            const auto table = pool.table();
+            if (loc.page >= table.size()) return text.str() + " missing page";
+            copy(&physical, table.data() + loc.page, sizeof(physical));
+            text << " page=" << loc.page << " physical=" << physical;
+            if (physical >= table.size()) return text.str() + " invalid page";
+            const auto page = pool.page(physical);
+            std::array<std::uint8_t, 128> device_codes;
+            float device_scale;
+            copy(device_codes.data(), page.data() + loc.offsets[2], device_codes.size());
+            copy(&device_scale, page.data() + loc.offsets[5], sizeof(device_scale));
+            const auto diff = std::mismatch(codes.begin(), codes.end(), device_codes.begin());
+            if (diff.first != codes.end()) text << " key_byte=" << diff.first - codes.begin();
+            else text << " key=match";
+            text << " scale=" << (std::memcmp(&scale, &device_scale, sizeof(scale)) ? "mismatch" : "match");
+        } catch (const std::exception& e) {
+            text << " page readback failed: " << e.what();
+        }
+        return text.str();
+    }
+};
 
 // Q traces retain their original FP32 layout. Keep the signed projection
 // before narrowing, while the device query scratch is still available.
@@ -107,7 +151,12 @@ public:
                 double dot = 0;
                 for (std::size_t i = 0; i < key.size(); ++i)
                     dot += double(key[i]) * query[h * key.size() + i];
-                if (dot > 0) sum += dot * (heads ? (*heads)[h] : query[512 + h]);
+                if (dot > 0) {
+                    // Preserve the FP64 product rounding on hosts that
+                    // contract multiply-add by default.
+                    const volatile double term = dot * (heads ? (*heads)[h] : query[512 + h]);
+                    sum += term;
+                }
             }
             return sum / std::sqrt(512.);
         };
@@ -122,7 +171,8 @@ public:
         for (std::size_t t = 0; t < rows.size(); ++t) {
             const auto reference = score(t);
             if (!std::isfinite(scores[t]) || scores[t] != float(reference))
-                fail(" position=", t);
+                throw IndexScoreMismatch(layer, rows.size() - 1, t, float(reference),
+                                         scores[t], rows[t].scale, rows[t].codes);
             if (!exact_ids.empty()) exact.emplace_back(-reference, std::uint32_t(t));
         }
         const auto order = kestrel::select_dsa_positions(scores, scores.size() - 1);
