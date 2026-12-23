@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T02:32:17+00:00",
-    "checked_revision": 3034,
+    "checked_at": "2026-12-23T02:46:26+00:00",
+    "checked_revision": 3036,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -35503,6 +35503,26 @@
       "operation": "activity.update",
       "revision": 3034,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-23T02:45:56+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3035,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T02:46:25+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3036,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -46226,7 +46246,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3034,
+  "revision": 3036,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -46249,10 +46269,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "waiting",
-        "summary": "原 b422c14 已有 8K 六題，等 I 取消重播。雙排名候選 10f411a 由 #3882 收件待前批排空。",
-        "updated_at": "2026-12-23T02:32:14+00:00",
-        "updated_revision": 3032
+        "state": "running",
+        "summary": "T48-3828I 原六題已驗，重播在途，主機核查排名失敗位置、重複步進參數及最大容量取消後計分。",
+        "updated_at": "2026-12-23T02:45:56+00:00",
+        "updated_revision": 3035
       },
       {
         "actor": "T-47",
@@ -46261,10 +46281,10 @@
         "node_id": "TASK-028",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
-        "state": "waiting",
-        "summary": "10f411a 寫入與排空雙錯主機核過。#3864 短例併 #3881，待原管理員真生成及斷線回收。",
-        "updated_at": "2026-12-23T02:32:15+00:00",
-        "updated_revision": 3033
+        "state": "running",
+        "summary": "核對自訂寫入端回報無進度或超長合併排空失敗時的傳輸診斷與重試。",
+        "updated_at": "2026-12-23T02:46:25+00:00",
+        "updated_revision": 3036
       },
       {
         "actor": "T-47",
@@ -47021,6 +47041,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T02:32:16+00:00",
+  "updated_at": "2026-12-23T02:46:25+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
