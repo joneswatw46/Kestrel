@@ -129,7 +129,7 @@ def worker():
             'calls', 'calls-reset', 'duplicate-ack', 'followup', 'followup-reset-exit', 'followup-exit',
             'split-name', 'wrong-name', 'bad-json', 'second-byte-retry',
             'followup-hidden-call', 'followup-hidden-reset', 'followup-hidden-reset-exit',
-            'followup-mixed-call', 'followup-pair', 'followup-reassigned'):
+            'followup-mixed-call', 'followup-pair', 'followup-reassigned', 'followup-selected'):
         followup = case == 'followup' or case.startswith('followup-')
         split = case in ('split-name', 'split-disconnect', 'split-reset')
         history = TOOL_HISTORY if followup or split else TOOL_HISTORY[:76]
@@ -138,7 +138,13 @@ def worker():
             # "first". Keep all other prompt IDs, including delimiters.
             history = TOOL_HISTORY.copy()
             history[96], history[99] = 18070, 11441
-        if sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
+        if case == 'followup-selected':
+            # Every appended " a" is a single Tekken ID before [/INST].
+            history = history[:-1] + [1263] * (32766 - len(history)) + history[-1:]
+            if (sys.argv[2:] != ['2', os.environ['CHAT_ROOT'], '--stdin-prompt'] or
+                    sys.stdin.buffer.readline() != (' '.join(map(str, history)) + '\n').encode()):
+                raise ValueError('wrong 32K tool history')
+        elif sys.argv[2:] != [str(limit), os.environ['CHAT_ROOT'], *map(str, history)]:
             raise ValueError('wrong tool history')
         tokens = TOOL_HISTORY[76:95]
         if case.startswith('followup-hidden-'):
@@ -236,14 +242,18 @@ def worker():
         raise SystemExit(7)
 
 
-def check_selected_codec(codec, root):
+def selected_env():
     env = os.environ.copy()
     for key in ('KESTREL_FP8_KV', 'KESTREL_FP8_INDEX_KEYS',
                 'KESTREL_FP8_INDEX_CHECK', 'KESTREL_FP8_INDEX_RANK',
                 'KESTREL_FP8_SELECTED'):
         env[key] = '1'
     env.pop('KESTREL_FP8_PROJECTION_TRACE', None)
+    return env
 
+
+def check_selected_codec(codec, root):
+    env = selected_env()
     cases = ((32768, False, False), (32769, True, False), (32768, True, True))
     for limit, opted_in, should_succeed in cases:
         body = {
@@ -549,18 +559,25 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                 b'Content-Type: application/json\r\nContent-Length: ' +
                 str(len(body)).encode() + b'\r\n\r\n' + body)
 
-    def exchange(case, limit, stream, body=None, *, end_request=False):
+    def exchange(case, limit, stream, body=None, *, end_request=False, selected=False):
         client, server = socket.socketpair()
         with client, server:
             client.settimeout(5)
-            client.sendall(request(limit, stream, body))
+            payload = request(limit, stream, body)
+            if selected:
+                # Queue the long request before starting the launcher even
+                # on systems with an 8 KiB default socketpair buffer.
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, len(payload) * 2)
+            client.sendall(payload)
             if end_request:
                 client.shutdown(socket.SHUT_WR)
             fd = server.fileno()
-            result = subprocess.run([*command, '--http-fd', str(fd)], pass_fds=(fd,),
-                                    timeout=20, capture_output=True,
-                                    env=dict(os.environ, CHAT_FIXTURE=case, CHAT_ROOT=root,
-                                             CHAT_LIMIT=str(limit)))
+            args = [*command, '--http-fd', str(fd)]
+            if selected:
+                args.append('--selected-32k')
+            env = selected_env() if selected else os.environ
+            result = subprocess.run(args, pass_fds=(fd,), timeout=20, capture_output=True,
+                                    env=dict(env, CHAT_FIXTURE=case, CHAT_ROOT=root, CHAT_LIMIT=str(limit)))
             server.close()
             wire = bytearray()
             while chunk := client.recv(4096):
@@ -895,8 +912,8 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
     # Preserve the validated text-only wire across later tool exchanges.
     followup_sse = data
 
-    def retry_followup(body, limit, stream, *, end_request=False, case='followup'):
-        result, retry = exchange(case, limit, stream, body, end_request=end_request)
+    def retry_followup(body, limit, stream, *, end_request=False, case='followup', selected=False):
+        result, retry = exchange(case, limit, stream, body, end_request=end_request, selected=selected)
         result.check_returncode()
         if stream:
             if retry != followup_sse:
@@ -998,6 +1015,17 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         body = json.dumps(dict(turn, max_tokens=budget)).encode()
         retry_followup(body, budget, stream, end_request=True)
     print('PASS reverse-result context overflow at 2049 rejected (2), exact 2048 and early EOS accepted (2)')
+    # Keep both real tool results in reverse arrival order. Fill only the
+    # final user turn, then reserve exactly two positions for text and EOS.
+    for stream in (False, True):
+        turn = dict(json.loads(followup_body), stream=stream, max_tokens=2)
+        last = turn['messages'][-1]
+        last['content'] += ' a' * (32766 - len(TOOL_HISTORY))
+        exact = json.dumps(turn).encode()
+        last['content'] += ' a'
+        exchange('reject-history', 2, stream, json.dumps(turn).encode(), selected=True)
+        retry_followup(exact, 2, stream, end_request=True, case='followup-selected', selected=True)
+    print('PASS selected HTTP reverse results 32769 rejected, 32766+2 JSON and SSE retries (4)')
     # The role precedes generation. Cancel on the first attempted content
     # write and check that the retry delivers the entire text exactly once.
     for half_close in (False, True):
