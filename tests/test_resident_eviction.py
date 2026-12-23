@@ -517,6 +517,44 @@ class Eviction(unittest.TestCase):
             (root / 'done').write_bytes(b'0\n2\ndone\n')
             self.assertIn(b"done output line=2 expected=b'1' got=b'2'", audit(code='unknown').stderr)
 
+    def test_cli_preserves_first_step_capture_failure(self):
+        cli = Path(__file__).resolve().with_name('resident_eviction.py')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'out').write_bytes(b'0 1\n')
+            (root / 'done').write_bytes(b'0\n1\ndone\n')
+            single = ['--single-step', '0', 'done', 'done.log', '0', 'cancel', 'cancel.log']
+            reset = ['--reset', '0', 'retry', 'retry.log']
+            for rows, pages, storage, workspace, done, cancel, retry in (
+                (8191, 512, 42731520, 112486564, 268402688, 268337160, 536739848),
+                (32767, 2048, 170926080, 240779428, 4294836224, 4294574088, 8589410312),
+            ):
+                def audit(*options):
+                    return subprocess.run(
+                        [sys.executable, '-B', cli, str(rows), '0', 'out', 'log', *options],
+                        cwd=root, capture_output=True)
+
+                for name, count, scores in (('log', rows, done), ('done.log', rows, done),
+                                            ('cancel.log', rows - 1, cancel), ('retry.log', 2 * rows - 1, retry)):
+                    (root / name).write_bytes(self.capture(count, pages, storage, workspace,
+                                                          scores, capacity=rows))
+                (root / 'cancel').write_bytes(b'0\ndone\n')
+                (root / 'retry').write_bytes(b'0\ncancelled\n2\n1\ndone\n')
+                for options, reason in ((single + reset, b'cancel output line=2'),
+                                        (reset + single, b'reset output line=3')):
+                    failed = audit(*options)
+                    self.assertEqual(failed.returncode, 2)
+                    self.assertEqual(failed.stdout, b'')
+                    self.assertIn(reason, failed.stderr)
+                (root / 'cancel').write_bytes(b'0\ncancelled\n')
+                self.assertIn(b'reset output line=3', audit(*single, *reset).stderr)
+                (root / 'retry').write_bytes(b'0\ncancelled\n0\n1\ndone\n')
+                for options in (single + reset, reset + single):
+                    passed = audit(*options)
+                    self.assertEqual(passed.returncode, 0, passed.stderr)
+                    self.assertIn(b'PASS selected single-step', passed.stdout)
+                    self.assertIn(b'PASS selected reset', passed.stdout)
+
     def test_reset_score_width(self):
         R = 32767
         rows = 2 * R - 1
