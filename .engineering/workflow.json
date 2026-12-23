@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T02:15:13+00:00",
-    "checked_revision": 3016,
+    "checked_at": "2026-12-23T02:32:17+00:00",
+    "checked_revision": 3034,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5220,6 +5220,36 @@
       "summary": "T47-1000-r3cemw4i。原生緩衝 SSE 離線覆核，待 T-48 同版真生成及追問。",
       "title": "原生工具參數先於宣告的重試隔離",
       "updated_revision": 3013
+    },
+    {
+      "artifact": "bench/indexer_key.hpp",
+      "created_revision": 3020,
+      "id": "EVD-437",
+      "method": "10f411a 含 7eece7a、25b1003、6a96f56。Mac arm64 Apple Clang 21 O3 主機單次雙排名 ABBA 各 14 樣本，8K／32K／128K／256K 中位 1.3894→1.1025／4.9391→4.4078／18.5886→17.6440／36.7061→35.4961 ms，256K 區間重疊。作者外兩版各 337/337 筆全排序對照，退出優先級 48/48。兩版 CTest 各49/49。",
+      "status": "unknown",
+      "summary": "T47-1020-w8fp5_5j 與 T47-1020-b-hq5zd8dp。#3879 舊 b422c14 H/I 8K 首中尾六題通過，原取消重播在途，不轉算為新版驗收。新版 #3881 待同版實機與逐級實填。",
+      "title": "主機雙排名核證與步進退出首差",
+      "updated_revision": 3023
+    },
+    {
+      "artifact": "src/chat_delivery.hpp",
+      "created_revision": 3024,
+      "id": "EVD-438",
+      "method": "10f411a。JSON 與 SSE 在斷線和自訂寫入失敗時保留原始錯誤碼、訊息及巢狀例外。32 項主機對照 16/32→32/32，固定詞表與圖文 56 項，Release 與 ASan/UBSan 各 49/49。",
+      "status": "unknown",
+      "summary": "T47-1020-w8fp5_5j 及 T47-1020-c-f1q4h5hb。離線注入與 socketpair，工具真生成、追問和斷線重置待 #3881 同版實測。",
+      "title": "HTTP 寫入失敗與排空未確認同時保留",
+      "updated_revision": 3027
+    },
+    {
+      "artifact": "tests/weight_benchmark.py",
+      "created_revision": 3028,
+      "id": "EVD-439",
+      "method": "db56e12。冷暖 CSV 的 mode、stage、storage_read、ready_ms 欄內插入 CRLF 及偽成功列皆拒絕。輸出空白、錯誤單行且原檔不變，逆序重試與固定 CSV 相符。分樹與整合樹各 29/29。",
+      "status": "unknown",
+      "summary": "T47-1020-w8fp5_5j。原模型首答比對重試檔本身，退回改用獨立固定檔後通過。未觸發實機，不取代同版配方和冷暖成本驗收。",
+      "title": "載入報表跨行欄位拒絕後沿用原始收據重試",
+      "updated_revision": 3031
     }
   ],
   "findings": [],
@@ -35293,6 +35323,186 @@
       "operation": "evidence.update",
       "revision": 3016,
       "summary": "更新 EVD-435"
+    },
+    {
+      "at": "2026-12-23T02:24:20+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3017,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T02:25:01+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3018,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T02:30:59+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 3019,
+      "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-23T02:31:19+00:00",
+      "changed_ids": [
+        "EVD-437"
+      ],
+      "operation": "evidence.add",
+      "revision": 3020,
+      "summary": "新增 EVD-437 主機雙排名核證與步進退出首差"
+    },
+    {
+      "at": "2026-12-23T02:31:20+00:00",
+      "changed_ids": [
+        "EVD-437",
+        "LINK-1145",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3021,
+      "summary": "新增 produced_by：TASK-027 → EVD-437"
+    },
+    {
+      "at": "2026-12-23T02:31:21+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-437",
+        "LINK-1146"
+      ],
+      "operation": "link.add",
+      "revision": 3022,
+      "summary": "新增 validates：AC-035 → EVD-437"
+    },
+    {
+      "at": "2026-12-23T02:31:22+00:00",
+      "changed_ids": [
+        "EVD-437"
+      ],
+      "operation": "evidence.status",
+      "revision": 3023,
+      "summary": "EVD-437：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T02:31:23+00:00",
+      "changed_ids": [
+        "EVD-438"
+      ],
+      "operation": "evidence.add",
+      "revision": 3024,
+      "summary": "新增 EVD-438 HTTP 寫入失敗與排空未確認同時保留"
+    },
+    {
+      "at": "2026-12-23T02:31:24+00:00",
+      "changed_ids": [
+        "EVD-438",
+        "LINK-1147",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3025,
+      "summary": "新增 produced_by：TASK-028 → EVD-438"
+    },
+    {
+      "at": "2026-12-23T02:31:25+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-438",
+        "LINK-1148"
+      ],
+      "operation": "link.add",
+      "revision": 3026,
+      "summary": "新增 validates：AC-036 → EVD-438"
+    },
+    {
+      "at": "2026-12-23T02:31:26+00:00",
+      "changed_ids": [
+        "EVD-438"
+      ],
+      "operation": "evidence.status",
+      "revision": 3027,
+      "summary": "EVD-438：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T02:32:10+00:00",
+      "changed_ids": [
+        "EVD-439"
+      ],
+      "operation": "evidence.add",
+      "revision": 3028,
+      "summary": "新增 EVD-439 載入報表跨行欄位拒絕後沿用原始收據重試"
+    },
+    {
+      "at": "2026-12-23T02:32:11+00:00",
+      "changed_ids": [
+        "EVD-439",
+        "LINK-1149",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 3029,
+      "summary": "新增 produced_by：TASK-032 → EVD-439"
+    },
+    {
+      "at": "2026-12-23T02:32:12+00:00",
+      "changed_ids": [
+        "AC-041",
+        "EVD-439",
+        "LINK-1150"
+      ],
+      "operation": "link.add",
+      "revision": 3030,
+      "summary": "新增 validates：AC-041 → EVD-439"
+    },
+    {
+      "at": "2026-12-23T02:32:13+00:00",
+      "changed_ids": [
+        "EVD-439"
+      ],
+      "operation": "evidence.status",
+      "revision": 3031,
+      "summary": "EVD-439：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T02:32:14+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3032,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T02:32:15+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3033,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T02:32:16+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 3034,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -45591,6 +45801,60 @@
       "to": "EVD-436",
       "type": "validates",
       "updated_revision": 3012
+    },
+    {
+      "created_revision": 3021,
+      "from": "TASK-027",
+      "id": "LINK-1145",
+      "label": "",
+      "to": "EVD-437",
+      "type": "produced_by",
+      "updated_revision": 3021
+    },
+    {
+      "created_revision": 3022,
+      "from": "AC-035",
+      "id": "LINK-1146",
+      "label": "",
+      "to": "EVD-437",
+      "type": "validates",
+      "updated_revision": 3022
+    },
+    {
+      "created_revision": 3025,
+      "from": "TASK-028",
+      "id": "LINK-1147",
+      "label": "",
+      "to": "EVD-438",
+      "type": "produced_by",
+      "updated_revision": 3025
+    },
+    {
+      "created_revision": 3026,
+      "from": "AC-036",
+      "id": "LINK-1148",
+      "label": "",
+      "to": "EVD-438",
+      "type": "validates",
+      "updated_revision": 3026
+    },
+    {
+      "created_revision": 3029,
+      "from": "TASK-032",
+      "id": "LINK-1149",
+      "label": "",
+      "to": "EVD-439",
+      "type": "produced_by",
+      "updated_revision": 3029
+    },
+    {
+      "created_revision": 3030,
+      "from": "AC-041",
+      "id": "LINK-1150",
+      "label": "",
+      "to": "EVD-439",
+      "type": "validates",
+      "updated_revision": 3030
     }
   ],
   "phase": "implementation_validation",
@@ -45962,7 +46226,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3016,
+  "revision": 3034,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -45986,9 +46250,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "bb68df3 主機 FP8 整列解碼及六題首差已審測，待 I 同版重播及新版分級實填。",
-        "updated_at": "2026-12-23T02:09:04+00:00",
-        "updated_revision": 3014
+        "summary": "原 b422c14 已有 8K 六題，等 I 取消重播。雙排名候選 10f411a 由 #3882 收件待前批排空。",
+        "updated_at": "2026-12-23T02:32:14+00:00",
+        "updated_revision": 3032
       },
       {
         "actor": "T-47",
@@ -45998,9 +46262,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "bb68df3 原生工具參數時序已驗，待同版工具生成、串流與斷線重試。",
-        "updated_at": "2026-12-23T02:09:05+00:00",
-        "updated_revision": 3015
+        "summary": "10f411a 寫入與排空雙錯主機核過。#3864 短例併 #3881，待原管理員真生成及斷線回收。",
+        "updated_at": "2026-12-23T02:32:15+00:00",
+        "updated_revision": 3033
       },
       {
         "actor": "T-47",
@@ -46010,9 +46274,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "#3816、#3822 實測預載分項與顯存預檢通過，待同版冷暖、配方與實填容量，未驗六路。",
-        "updated_at": "2026-12-23T00:14:04+00:00",
-        "updated_revision": 2930
+        "summary": "冷暖報表跨行欄位拒絕及逆序恢復核過，待同版來源、數值與成本實測。",
+        "updated_at": "2026-12-23T02:32:16+00:00",
+        "updated_revision": 3034
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -46757,6 +47021,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T02:15:12+00:00",
+  "updated_at": "2026-12-23T02:32:16+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
