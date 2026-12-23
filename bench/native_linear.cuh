@@ -71,12 +71,13 @@ struct Interval {
     Interval& operator=(const Interval&) = delete;
     ~Interval() { cudaEventDestroy(end); cudaEventDestroy(start); }
     void begin() { device::check(cudaEventRecord(start)); }
-    float finish() {
-        device::check(cudaEventRecord(end));
+    void mark() { device::check(cudaEventRecord(end)); }
+    float elapsed() {
         device::check(cudaEventSynchronize(end));
         float ms = 0;
         device::check(cudaEventElapsedTime(&ms, start, end));
         return ms;
     }
+    float finish() { mark(); return elapsed(); }
 };
 } // namespace sm120_native

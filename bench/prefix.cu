@@ -1509,7 +1509,9 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool compare_dsa = mode == "--native-dsa";
-    const bool native_forward = mode == "--native-layers" || compare_dsa;
+    const bool fixed_samples = mode == "--native-bench";
+    const bool generate_native = mode == "--native" || fixed_samples;
+    const bool native_forward = mode == "--native-layers" || compare_dsa || generate_native;
     const bool native_core = mode == "--native-check" || mode == "--native-layout" || native_forward;
     const bool resident_greedy = mode == "--resident-greedy" || native_core;
     const bool resident_step = mode == "--resident-step";
@@ -2093,6 +2095,60 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                               pages.size()+sizeof(report)+verified_routes*(sizeof(Routing<double>)+width*sizeof(double)) << '\n';
                 return;
             }
+            if (!generate_native) throw std::logic_error("invalid Native mode");
+            s.short_kv->deferred = batch->output.status();
+            sm120_native::Interval prefill;
+            std::vector<int> previous;
+            // Fixed-length measurements share loaded weights only. New KV
+            // positions overwrite every visible row. No cross-prompt reuse.
+            for (int sample=0; sample < (fixed_samples ? 2 : 1); ++sample) {
+                if (sample) s.reset();
+                std::vector<int> generated;
+                generated.reserve(count);
+                auto& output = batch->output;
+                const auto bytes = output.bytes, copies = output.copies;
+                check(cudaDeviceSynchronize());
+                sm120_native::Sample metric;
+                metric.start = sm120_native::Sample::Clock::now();
+                prefill.begin();
+                int chunks = 0, last_row = 0;
+                for (size_t i=0; i<tokens.size(); i+=native_rows) {
+                    const auto n = std::min<size_t>(native_rows,tokens.size()-i);
+                    forward(std::span<const int>(tokens).subspan(i,n));
+                    last_row = int(n)-1;
+                    ++chunks;
+                }
+                prefill.mark();
+                for (int step=0; step<count; ++step) {
+                    if (step) {
+                        forward(std::span<const int>(&generated.back(),1));
+                        last_row = 0;
+                    }
+                    // Project only the final row, then publish one device
+                    // verdict with the greedy token instead of all logits.
+                    read_mix<double><<<1,128>>>(s.residual.data()+last_row*streams*width,
+                        readout->read,readout->norm,s.input.data(),s.eps);
+                    project<double><<<vocab,128>>>(readout->output,s.input.data(),width,readout->scores.data());
+                    check(cudaGetLastError());
+                    const int id = output.greedy(readout->scores.data());
+                    metric.token(sm120_native::Sample::Clock::now());
+                    generated.push_back(id);
+                    const bool done = step+1 == count || (!fixed_samples && id == bench::image_eos);
+                    std::cout << id << (done ? '\n' : ' ') << std::flush;
+                    if (!std::cout) throw std::runtime_error("Native output failed");
+                    if (done) break;
+                }
+                const double ms = prefill.elapsed();
+                if (!(ms > 0)) throw std::runtime_error("missing Native prefill interval");
+                if (sample && generated != previous)
+                    throw std::runtime_error("Native reset drift");
+                previous = generated;
+                std::cerr << "native_prefill sample=" << sample << " trunk_ms=" << ms
+                          << " trunk_tps=" << tokens.size()*1000.0/ms << '\n';
+                metric.write(std::cerr,sample,int(tokens.size()),chunks,native_rows,
+                             output.bytes-bytes,output.copies-copies);
+            }
+            return;
         }
     }
 #ifdef KESTREL_IMAGE_CHAT
@@ -2541,7 +2597,8 @@ int main(int argc, char** argv) try {
 #endif
     if (mode == "--native-dsa")
         run<double>(argc, argv, {}, {}, true, true, true, true, true, "full");
-    else if (mode == "--native-check" || mode == "--native-layout" || mode == "--native-layers")
+    else if (mode == "--native-check" || mode == "--native-layout" || mode == "--native-layers" ||
+             mode == "--native" || mode == "--native-bench")
         run<double>(argc, argv, {}, {}, true);
     else if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step") {
