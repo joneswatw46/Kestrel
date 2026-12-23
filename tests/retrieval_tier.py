@@ -140,10 +140,13 @@ if __name__ == '__main__':
                 step = (slot, variant, _cli_run(args.step[2:6]), _cli_run(args.step[6:]))
             check_tier(args.count, map(_cli_record, args.capture), reset=reset,
                        step=step, step_first=args.step_first)
-            if args.duplicate_group:
-                parser.error(f'supply --{args.duplicate_group} once with --capture only')
         except ValueError as exc:
-            parser.error(str(exc))
+            message = str(exc)
+            if args.duplicate_group:
+                message += f' (duplicate evidence for --{args.duplicate_group})'
+            parser.error(message)
+        if args.duplicate_group:
+            parser.error(f'supply --{args.duplicate_group} once with --capture only')
         print(f'PASS retrieval inputs and answers count={args.count} cases=6')
         if reset:
             print(f'PASS retrieval reset slot={reset[0]} variant={reset[1]}')
