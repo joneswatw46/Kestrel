@@ -95,17 +95,53 @@ static __global__ void pair_routes(const Picks* picks, int count, int* partner, 
     if (other != p) atomicAdd(pairs,1);
 }
 
-__device__ inline float expert_value(unsigned code, unsigned scale) {
-    // Normal UE8M0 exponents: E2M1 magnitudes 0, .5, 1, 1.5, 2, 3, 4, 6.
-    if (scale >= 2 && scale <= 252) {
-        const unsigned m = code & 7;
-        const unsigned exponent = m ? scale - 1 + (m >> 1) : 0;
-        const unsigned fraction = m > 1 ? (m & 1) << 22 : 0;
-        return __uint_as_float(((code & 8) << 28) | (exponent << 23) | fraction);
+// Logical lane 2*i and 2*i+1 share a packed byte. Reduce across stride
+// 64 locally, then across strides 32..2, and only then combine parity.
+__device__ inline double byte_dot(const double (&v)[4]) {
+    double even = v[0]+v[2], odd = v[1]+v[3];
+    #pragma unroll
+    for (int offset=16; offset; offset/=2) {
+        even += __shfl_down_sync(0xffffffffu,even,offset);
+        odd += __shfl_down_sync(0xffffffffu,odd,offset);
     }
-    const __half v = __nv_cvt_fp4_to_halfraw(code, __NV_E2M1);
-    return scale == 255 ? nanf("") : scale == 0 ?
-        ldexpf(__half2float(v),-127) : __half2float(v)*__uint_as_float(scale<<23);
+    return even+odd;
+}
+
+template<int Cols, bool Two>
+__device__ __forceinline__ void byte_project(ExpertView w, int channel,
+        const double* x, const double* second, double* y, double* other, Report* report) {
+    const int lane = threadIdx.x%32;
+    double a[4]{}, b[4]{};
+    #pragma unroll 2
+    for (int base=lane*2; base<Cols; base+=128) {
+        #pragma unroll
+        for (int j=0; j<2; ++j) {
+            const int c = base+64*j;
+            const int i = channel*Cols+c;
+            const unsigned packed = w.packed[i/2], s = w.scales[i/32];
+            const float scale = s == 255 ? nanf("") : __uint_as_float(s<<23);
+            #pragma unroll
+            for (int k=0; k<2; ++k) {
+                const __half h = __nv_cvt_fp4_to_halfraw((packed>>(4*k))&15,__NV_E2M1);
+                const float v = __half2float(h);
+                const double weight = s ? v*scale : ldexpf(v,-127);
+                a[2*j+k] += weight*x[c+k];
+                if constexpr (Two) b[2*j+k] += weight*second[c+k];
+            }
+        }
+    }
+    const double first = byte_dot(a);
+    if (!lane) {
+        if (!isfinite(first)) atomicCAS(&report->error,0,6);
+        *y = first;
+    }
+    if constexpr (Two) {
+        const double next = byte_dot(b);
+        if (!lane) {
+            if (!isfinite(next)) atomicCAS(&report->error,0,6);
+            *other = next;
+        }
+    }
 }
 
 // Each warp consumes consecutive low/high nibbles and a uniform UE8M0
@@ -123,10 +159,16 @@ __global__ void warp_expert(const Expert* table, const Picks* choices,
     const int other = paired ? partners[pair] : pair;
     if (other < 0) return;
     const double* second = x + (expand ? other/selected : other)*cols;
-    double acc2[4]{};
     const Expert& e = table[choices[row].ids[pair%selected]];
     const ExpertView w = expand ? e.expand : e.reduce;
     x += (expand ? row : pair)*cols;
+    if constexpr (reuse) {
+        if (other == pair)
+            byte_project<cols,false>(w,channel,x,nullptr,y+pair*channels+channel,nullptr,report);
+        else
+            byte_project<cols,true>(w,channel,x,second,y+pair*channels+channel,y+other*channels+channel,report);
+        return;
+    }
     double acc[4]{};
     #pragma unroll 2
     for (int base=lane; base<cols; base+=128) {
@@ -136,25 +178,13 @@ __global__ void warp_expert(const Expert* table, const Picks* choices,
             const int i = channel*cols + c;
             const unsigned code = (w.packed[i/2] >> (4*(i%2))) & 15;
             const unsigned scale = w.scales[i/32];
-            float a;
-            if constexpr (reuse) a = expert_value(code,scale);
-            else {
-                const __half v = __nv_cvt_fp4_to_halfraw(code, __NV_E2M1);
-                a = scale == 255 ? nanf("") : scale == 0 ?
-                    ldexpf(__half2float(v),-127) : __half2float(v)*__uint_as_float(scale<<23);
-            }
+            const __half v = __nv_cvt_fp4_to_halfraw(code, __NV_E2M1);
+            const float a = scale == 255 ? nanf("") : scale == 0 ?
+                ldexpf(__half2float(v),-127) : __half2float(v)*__uint_as_float(scale<<23);
             acc[bank] += double(a)*x[c];
-            if (paired && other != pair) acc2[bank] += double(a)*second[c];
         }
     }
     const double total = warp_dot(acc);
-    if (paired && other != pair) {
-        const double next = warp_dot(acc2);
-        if (!lane) {
-            if (!isfinite(next)) atomicCAS(&report->error,0,6);
-            y[other*channels+channel] = next;
-        }
-    }
     if (!lane) {
         if (!isfinite(total)) atomicCAS(&report->error,0,6);
         y[pair*channels+channel] = total;
