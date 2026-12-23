@@ -137,6 +137,18 @@ class Profiles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'run\[1\]'):
                 compare(self.runs, self.root)
 
+    def test_first_answer_before_broken_second(self):
+        out = self.root / self.runs[0]['stdout']
+        for suffix in (b'', b'ab\n', b'1046\nextra'):
+            out.write_bytes(b'1234 ' + suffix)
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(
+                    ValueError, r'run\[0\]: greedy output mismatch expected=6309 got=1234'):
+                compare([self.runs[0]], self.root)
+        for raw, error in ((b'1234', 'missing space'), (b'6309 ', 'index=1')):
+            out.write_bytes(raw)
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, error):
+                compare([self.runs[0]], self.root)
+
     def test_audit_and_clock_tampering(self):
         for index, before, after in (
                 (0, b'rows=8191', b'rows=8190'), (0, b'calls=65528', b'calls=65527'),

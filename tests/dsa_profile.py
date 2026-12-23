@@ -138,10 +138,14 @@ def read_run(run, root, used=None):
         raise ValueError('unexpected input, expected fixed retrieval variant 0')
     rows = PROMPTS[digest] + 1
     check_run(rows, run['exit'])
-    ids = greedy_pair(read_capture(root / run['stdout'], used, STDOUT_LIMIT))
     expected = ANSWERS[SLOTS[digest]]
-    if ids[0] != expected:
-        raise ValueError(f'greedy output mismatch expected={expected} got={ids[0]}')
+
+    def verify_first(first):
+        if first != expected:
+            raise ValueError(f'greedy output mismatch expected={expected} got={first}')
+
+    ids = greedy_pair(read_capture(root / run['stdout'], used, STDOUT_LIMIT),
+                      verify_first=verify_first)
     sample = timings(mode, rows, read_capture(root / run['stderr'], used, 65536), ids[0])
     for key in TELEMETRY:
         if key in run:
