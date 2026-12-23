@@ -283,6 +283,51 @@ class WeightPlan(unittest.TestCase):
                     self.assertEqual(result["margin_bytes"], 0)
         self.assertEqual(receipt.read_bytes(), before)
 
+    def test_budget_plan_changed_during_memory_read(self):
+        self.invoke("prepare")
+        receipt_path = self.cache / "validation.json"
+        receipt = receipt_path.read_bytes()
+        args = ("budget", "--context", "32768", "--slots", "1",
+                "--extra-bytes", "0", "--reserve-bytes", "0")
+        real = subprocess.check_output
+
+        def run(cmd, **kw):
+            if cmd[2] == "budget":
+                return w.encode(dict(
+                    weights=63283852200, pages=170917888, tables=8192,
+                    delta=63307776, per_slot=240779432,
+                    required=63524631632))
+            return real(cmd, **kw)
+
+        with patch.object(w, "hardware", return_value=GPU), \
+                patch.object(subprocess, "check_output", side_effect=run):
+            for name in ("execution.kplan", "model.kir", "model.lock"):
+                path = self.cache / name
+                original = path.read_bytes()
+                calls = []
+
+                def read(gpu):
+                    calls.append(gpu)
+                    path.write_bytes(b"{}")
+                    return (63524631632, 4 << 20)
+
+                try:
+                    with patch.object(w, "free_memory", side_effect=read):
+                        with self.assertRaises(ValueError):
+                            self.invoke(*args)
+                    self.assertEqual(len(calls), 1)
+                finally:
+                    path.write_bytes(original)
+                self.assertEqual(receipt_path.read_bytes(), receipt)
+
+            with patch.object(w, "free_memory",
+                              return_value=(63524631632, 4 << 20)):
+                result = self.invoke(*args)
+            margin = result["margin_bytes"] if isinstance(result, dict) \
+                else result.margin_bytes
+            self.assertEqual(margin, 0)
+            self.assertEqual(receipt_path.read_bytes(), receipt)
+
     def test_free_memory(self):
         for gpu, host in invalid_memory_readings():
             with self.subTest(gpu=gpu, host=host), patch.object(
