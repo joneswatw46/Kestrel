@@ -28,3 +28,24 @@ inline std::vector<std::pair<std::size_t, std::size_t>> rank_schedule(
 
     return schedule;
 }
+
+inline std::vector<unsigned> rank_pair_fixture(std::size_t rows, std::size_t earlier, std::size_t later)
+{
+    if (rows < 2 || rows > 262144 || earlier >= later || later >= rows)
+        throw std::invalid_argument("invalid rank pair fixture dimensions");
+
+    std::vector<unsigned> markers;
+    markers.reserve(rows);
+    for (std::size_t index = 0; index < rows; ++index)
+    {
+        if (index < earlier)
+            markers.push_back(2);
+        else if (index == earlier)
+            markers.push_back(0);
+        else if (index == later)
+            markers.push_back(1);
+        else
+            markers.push_back(3);
+    }
+    return markers;
+}
