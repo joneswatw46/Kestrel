@@ -470,6 +470,75 @@ void incremental_tools() {
     }
 }
 
+// A peer can stop reading without closing the socket. Force a short write
+// inside the argument event, then hit the caller's send deadline.
+void stalled_tool_reader() {
+    const ChatEndpoint endpoint{"Nano", 16, 3, 1024};
+    const auto wire = frame(R"({"model":"Nano","messages":[{"role":"user","content":"read"}],)"
+                            R"("tools":[{"type":"function","function":{"name":"read"}}],"stream":true})");
+    const std::string large = R"({"path":")" + std::string(256 * 1024, 'x') + R"("})";
+    auto response = [](const std::string& argument) {
+        ChatResponse ref("id", "Nano", 1, true);
+        std::string bytes = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n";
+        bytes += ref.start();
+        bytes += ref.tool("a", "read");
+        bytes += ref.arguments(0, argument);
+        return bytes + ref.finish();
+    };
+    const auto complete = response(large);
+    for (bool confirmed : {false, true}) {
+        std::istringstream replies(std::string("11\n12\n") + (confirmed ? "cancelled\n" : "done\n") +
+                                   "11\n12\n2\ndone\n");
+        std::ostringstream commands;
+        ResidentChatStep engine(replies, commands, 3);
+        auto serve = [&](Pair& pair, const std::string& argument) {
+            serve_chat_http(pair.fd[0], endpoint, "id", 1, engine,
+                [](const auto&) { return std::vector<int>{1}; },
+                [&](const auto&, auto count, ChatDelivery& events) {
+                    return engine.generate(count, [&](unsigned id) {
+                        if (id == 11) events.tool("a", "read");
+                        else if (id == 12) events.arguments(0, argument);
+                        else check(id == 2);
+                        return id == 2;
+                    });
+                });
+        };
+        Pair slow;
+        slow.send_request(wire);
+        const int space = 8192;
+        const timeval deadline{0, 20000};
+        check(::setsockopt(slow.fd[0], SOL_SOCKET, SO_SNDBUF, &space, sizeof(space)) == 0);
+        check(::setsockopt(slow.fd[1], SOL_SOCKET, SO_RCVBUF, &space, sizeof(space)) == 0);
+        check(::setsockopt(slow.fd[0], SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof(deadline)) == 0);
+        bool timed_out = false;
+        try { serve(slow, large); }
+        catch (const std::system_error& e) {
+            timed_out = e.code() == std::errc::resource_unavailable_try_again ||
+                        e.code() == std::errc::operation_would_block;
+            check(std::string_view(e.what()).ends_with("cancellation unconfirmed") == !confirmed);
+        }
+        check(timed_out && engine.slot.ready() == confirmed && !engine.slot.active());
+        check(commands.str() == "next\ncancel\n");
+        const auto partial = slow.read_until();
+        check(complete.starts_with(partial) && partial.ends_with("xxx"));
+
+        Pair retry;
+        retry.send_request(wire);
+        bool refused = false;
+        try { serve(retry, "{}"); }
+        catch (const std::logic_error& e) { refused = std::string_view(e.what()) == "chat slot unavailable"; }
+        check(refused != confirmed);
+        if (!confirmed) {
+            check(retry.read_until().empty() && commands.str() == "next\ncancel\n");
+            check(replies.peek() == '1');
+        } else {
+            check(retry.read_until() == response("{}"));
+            check(commands.str() == "next\ncancel\nnext\nnext\n" && engine.slot.ready());
+            check(replies.peek() == std::char_traits<char>::eof());
+        }
+    }
+}
+
 void check_disconnect(const std::system_error& error, bool confirmed) {
     check(error.code() == std::errc::broken_pipe || error.code() == std::errc::connection_reset);
     const std::string original = std::system_error(error.code(), "chat write").what();
@@ -1532,6 +1601,7 @@ int main(int argc, char** argv) {
     tool_roundtrip(false);
     incremental_text();
     incremental_tools();
+    stalled_tool_reader();
     resident(true);
     resident(false);
 }
