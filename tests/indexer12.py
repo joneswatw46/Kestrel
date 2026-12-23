@@ -529,9 +529,25 @@ def normalized_keys(block, wk, gain, bias):
     return layer_norm(block.astype(np.float64, copy=False) @ wk.T, gain, bias)
 
 
+def write_replay_heads(path, weights, queries_path):
+    """Export only the last projection, without rounding it through the Q file."""
+    require(weights.shape == (4,) and weights.dtype == np.float64, 'invalid replay heads')
+    require((np.abs(weights) <= np.finfo(np.float32).max).all(), 'replay heads out of range')
+    rounded = finite_fp32(weights, 'replay heads')
+    with queries_path.open('rb') as src:
+        src.seek(-16, os.SEEK_END)
+        require(src.read() == rounded.astype('<f4').tobytes(), 'replay heads disagree with Q')
+    raw = weights.astype('<f8').tobytes()
+    with path.open('xb') as out:
+        out.write(raw)
+    print(f'replay_heads bytes={len(raw)} sha256={hashlib.sha256(raw).hexdigest()}')
+
+
 def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None,
               device_order=None, device_scores=None, device_key_scales=None, device_keys=None,
-              device_queries=None, device_scales=None):
+              device_queries=None, device_scales=None, replay_heads=None):
+    if replay_heads is not None:
+        require(device_scales is not None, 'replay heads require verified X/K/Q/S')
     if device_scales is not None:
         require(history and x is not None and device_keys is not None and device_queries is not None,
                 'device scales require captured history, keys and queries')
@@ -621,6 +637,8 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
         if device_order:
             check_device_files(device_order, device_scores, device_key_scales,
                                values, order, scales, heads)
+        if replay_heads is not None:
+            write_replay_heads(replay_heads, weights[0], device_queries)
         return
     k = project_keys(x)
     changed = 0
@@ -843,6 +861,25 @@ def test_capture_files(root):
     with np.testing.assert_raises_regex(ValueError, 'unpaired indexer capture'):
         reader_difference(history_rows(history), actual)
     print('PASS synthetic capture_files rows=2 invalid=7 hardlinks=2')
+
+
+def test_replay_heads(root):
+    path, q = root/'heads', root/'heads_q'
+    limit = float(np.finfo(np.float32).max)
+    values = np.array([1. + 2**-25, -0., limit, -limit])
+    q.write_bytes(bytes(512 * 4) + values.astype('<f4').tobytes())
+    for pos, value in [(0, 2.), (1, 0.), (2, math.nextafter(limit, math.inf)),
+                       (3, math.nextafter(-limit, -math.inf)), (0, np.nan), (1, np.inf)]:
+        bad = values.copy()
+        bad[pos] = value
+        with np.testing.assert_raises(ValueError):
+            write_replay_heads(path, bad, q)
+        require(not path.exists(), 'bad heads published')
+    write_replay_heads(path, values, q)
+    with np.testing.assert_raises(FileExistsError):
+        write_replay_heads(path, values.astype('<f4').astype(float), q)
+    require(path.read_bytes() == values.astype('<f8').tobytes(), 'lost original weights')
+    print('PASS synthetic replay_heads FP64=4 rejected=7')
 
 
 def test_device_queries(root):
@@ -2697,7 +2734,11 @@ if __name__ == '__main__':
     parser.add_argument('--device-scales', type=Path,
                         help='with --history, --device-keys and --device-queries: little-endian '
                              'FP32 rows of 96 Q input scales, K power-of-two and K page scale')
+    parser.add_argument('--write-replay-heads', type=Path,
+                        help='new file for the last four FP64 mixing weights after X/K/Q/S checks')
     args = parser.parse_args()
+    if args.write_replay_heads and not args.device_scales:
+        parser.error('--write-replay-heads requires --device-scales')
     if args.history and not args.checkpoint:
         parser.error('--history requires --checkpoint')
     if args.device_keys and not args.history:
@@ -2727,6 +2768,7 @@ if __name__ == '__main__':
         with tempfile.TemporaryDirectory() as tmp:
             test_capture_files(Path(tmp))
             test_device_queries(Path(tmp))
+            test_replay_heads(Path(tmp))
             test_device_scales(Path(tmp))
             test_scale_boundaries(Path(tmp))
             test_device_keys(Path(tmp))
@@ -2757,7 +2799,7 @@ if __name__ == '__main__':
                       logits_baseline=args.logits_baseline, device_order=args.device_order,
                       device_scores=args.device_scores, device_key_scales=args.device_key_scales,
                       device_keys=args.device_keys, device_queries=args.device_queries,
-                      device_scales=args.device_scales)
+                      device_scales=args.device_scales, replay_heads=args.write_replay_heads)
         else:
             x = np.random.default_rng(12027).standard_normal((7, 3072)).astype(np.float32)
             x[0] = 0
