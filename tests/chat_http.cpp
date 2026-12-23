@@ -1238,23 +1238,32 @@ void pinned_tools(const bench::ChatCodec& codec) {
             const auto start = lost_ids.size() - calls.size();
             check(lost_ids[start + 7] == 1097 && lost_ids[start + 16] == 1098);
             std::swap(lost_ids[start + 7], lost_ids[start + 16]);
-            for (std::size_t limit : {207, 208}) {
-                const ChatEndpoint turn{"Nano", 2048, limit, 4096};
-                const auto ack = limit == generated.size() ? "done" : "cancelled";
-                const auto reply = transcript(lost_ids, ack);
-                const auto retry_reply = transcript(generated, ack);
+            // A retry may change max_tokens on the same endpoint. Crossing
+            // the EOS boundary must also change the worker reset protocol.
+            for (auto [limit, retry_limit] : {std::pair{207u, 207u}, {208u, 208u},
+                                             {207u, 208u}, {208u, 207u}}) {
+                const bool changed = limit != retry_limit;
+                const ChatEndpoint turn{"Nano", 2048, changed ? 208u : limit, 4096};
+                auto request = [&](bool sse, unsigned budget) {
+                    auto body = payload(original, sse);
+                    if (changed) body.insert(1, R"("max_tokens":)" + std::to_string(budget) + ",");
+                    return frame(body);
+                };
+                const auto reply = transcript(lost_ids, limit == 207 ? "done" : "cancelled");
+                const auto retry_reply = transcript(generated, retry_limit == 207 ? "done" : "cancelled");
                 std::istringstream replies(reply + retry_reply + transcript({11441, 2}, "cancelled"));
                 std::ostringstream sent;
                 ResidentChatStep engine(replies, sent);
-                auto command = [&](const std::vector<int>& ids, std::size_t count) {
-                    auto line = std::to_string(limit);
+                auto command = [&](const std::vector<int>& ids, std::size_t count, std::size_t budget) {
+                    auto line = std::to_string(budget);
                     for (int id : ids) line += " " + std::to_string(id);
-                    return line + "\n" + action_lines(count, limit);
+                    return line + "\n" + action_lines(count, budget);
                 };
-                const auto original_action = command(initial, generated.size());
+                const auto original_action = command(initial, generated.size(), limit);
+                const auto both = original_action + command(initial, generated.size(), retry_limit);
                 const auto prefix = response_head(stream) + expected_calls(false, false, 0, Attempt::lost);
                 Pair lost, retry, result;
-                lost.send_request(frame(body_in));
+                lost.send_request(request(stream, limit));
                 bool failed = false;
                 try {
                     bench::with_resident_codec(engine, codec, [&](auto encode, auto generate) {
@@ -1276,11 +1285,11 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 }
                 check(failed && lost.fd[1] == -1 && engine.slot.ready() && !engine.slot.active());
                 check(sent.str() == original_action && replies.tellg() == std::streamoff(reply.size()));
-                retry.send_request(frame(payload(original, !stream)));
+                retry.send_request(request(!stream, retry_limit));
                 bench::serve_resident_http(retry.fd[0], turn, "id", 1, engine, codec);
                 check(retry.read_until() == response_head(!stream) +
                       expected_calls(false, true, 0, Attempt::cross_format));
-                check(engine.slot.ready() && !engine.slot.active() && sent.str() == original_action + original_action &&
+                check(engine.slot.ready() && !engine.slot.active() && sent.str() == both &&
                       replies.tellg() == std::streamoff(reply.size() + retry_reply.size()));
                 result.send_request(frame(follow_body));
                 bench::serve_resident_http(result.fd[0], turn, "follow", 2, engine, codec);
@@ -1289,7 +1298,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 bytes += follow.text("first");
                 bytes += follow.finish();
                 check(result.read_until() == response_head(stream) + bytes && engine.slot.ready() && !engine.slot.active());
-                check(sent.str() == original_action + original_action + command(follow_ids, 2) &&
+                check(sent.str() == both + command(follow_ids, 2, turn.output_limit) &&
                       replies.peek() == std::char_traits<char>::eof());
             }
         }
