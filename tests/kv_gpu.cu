@@ -235,6 +235,39 @@ void exercise_signed_heads() {
         throw std::runtime_error("incorrect signed DSA head cancellation");
 }
 
+// Check the same non-associative row in the full FP32 path and in a
+// one-element FP64 tile starting at absolute position 1.
+template<KvReduction Reduction>
+void exercise_ordered_dot() {
+    Fixture<Reduction> f(2);
+    f.seed(0);
+    KvRow row;
+    f.write(0, 0, row);
+    constexpr float scale = 0x1.000002p0f;
+    row.dsa[0] = 448.f * scale;
+    row.dsa[1] = 0x1p-9f * scale;
+    row.dsa[2] = -row.dsa[0];
+    f.write(0, 1, row);
+    indexer_test::Query query{};
+    query[0] = query[2] = 448.f;
+    query[1] = 0x1p-9f;
+    const indexer_test::Heads weights{1., 0., 0., 0.};
+    const auto result = rank_pages(f.pool, 0, query, &weights);
+    const double expected = 0x1p-18 / std::sqrt(512.);
+    if (result.scores != std::vector<float>{0.f, float(expected)} ||
+        result.order != std::vector<std::uint32_t>{1, 0})
+        throw std::runtime_error("incorrect ordered FP32 DSA score");
+    device::Buffer q(512 * sizeof(float)), heads(sizeof(weights)), score(sizeof(double));
+    check(cudaMemcpy(q.ptr, query.data(), 512 * sizeof(float), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(heads.ptr, weights.data(), sizeof(weights), cudaMemcpyHostToDevice));
+    device::score_dsa<double, double>(f.pool.pages(), 0, 1, f.pool.table(),
+        {reinterpret_cast<const float*>(q.ptr), 512}, {reinterpret_cast<const double*>(heads.ptr), 4},
+        {reinterpret_cast<double*>(score.ptr), 1}, nullptr, 1);
+    double actual;
+    check(cudaMemcpy(&actual, score.ptr, sizeof(actual), cudaMemcpyDeviceToHost));
+    if (actual != expected) throw std::runtime_error("incorrect ordered FP64 DSA tile");
+}
+
 // Unlike the short capture, the first row on the 129th page must
 // displace an older row. Check a tie, a failed overwrite and a retry
 // on the same device allocation without uploading a host page image.
@@ -552,6 +585,8 @@ int main(int argc, char** argv) try {
     if (cutoff) {
         exercise_signed_heads<KvReduction::shared_tree>();
         exercise_signed_heads<KvReduction::warp>();
+        exercise_ordered_dot<KvReduction::shared_tree>();
+        exercise_ordered_dot<KvReduction::warp>();
         exercise_cutoff<KvReduction::shared_tree>();
         exercise_cutoff<KvReduction::warp>();
         return 0;
