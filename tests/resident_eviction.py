@@ -25,11 +25,6 @@ from resident_fp8 import LAYOUT, WORKSPACE
 STDOUT_LIMIT = 3 * 7 + len(b'cancelled\ndone\n') + 24
 
 
-def read_stdout(path):
-    with path.open('rb') as stream:
-        return stream.read(STDOUT_LIMIT)
-
-
 def check_prompt(rows, path, expected):
     if not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('expected a lowercase SHA-256 digest')
@@ -234,31 +229,33 @@ if __name__ == '__main__':
         if args.retrieval:
             verify_first = retrieval_verifier(args.rows, *args.retrieval, args.prompt_sha256)
 
-        # Greedy and done have identical counter geometry and can have
-        # identical bytes. Compare the open files used to read the evidence.
-        logs = {}
+        # Equal bytes are legal in separate captures. A rotating writer
+        # can also leave different bytes in the same file between reads.
+        sources = {}
 
-        def read_log(path, mode):
-            with path.open('rb') as stream:
+        def read_capture(path, mode, channel):
+            with Path(path).open('rb') as stream:
                 stat = os.fstat(stream.fileno())
                 source = stat.st_dev, stat.st_ino
-                if source in logs:
-                    raise ValueError(f'{mode} reused {logs[source]} stderr')
-                logs[source] = mode
-                return stream.read()
+                if source in sources:
+                    raise ValueError(f'{mode} reused {sources[source]}')
+                sources[source] = f'{mode} {channel}'
+                return stream.read(STDOUT_LIMIT if channel == 'stdout' else -1)
 
-        pair = check_capture_readers(args.rows, parse_exit(args.exit_code), lambda: read_stdout(args.stdout),
-                                     lambda: read_log(args.stderr, 'greedy'), verify_first=verify_first)
+        def readers(mode, output, log):
+            return (lambda: read_capture(output, mode, 'stdout'),
+                    lambda: read_capture(log, mode, 'stderr'))
+
+        pair = check_capture_readers(args.rows, parse_exit(args.exit_code),
+                                     *readers('greedy', args.stdout, args.stderr), verify_first=verify_first)
         for group in args.step_order:
             if group == 'reset':
                 code, output, log = args.reset
-                check_reset_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
-                                    Path(log).read_bytes, pair)
+                check_reset_readers(args.rows, parse_exit(code), *readers('reset', output, log), pair)
                 continue
             for mode, capture in (('done', args.single_step[:3]), ('cancel', args.single_step[3:])):
                 code, output, log = capture
-                check_step_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
-                                   lambda: read_log(Path(log), mode), pair, mode)
+                check_step_readers(args.rows, parse_exit(code), *readers(mode, output, log), pair, mode)
     except (ValueError, OSError) as exc:
         message = str(exc) or 'invalid greedy ID pair'
         if args.duplicate_step:
