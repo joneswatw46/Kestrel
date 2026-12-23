@@ -110,12 +110,9 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
     const double cutoff = base >= width ? winners[width - 1] : -DBL_MAX;
     bool advances = false;
     bool invalid = false;
-    for (unsigned i = block.lane; i < start + n; i += block.size) {
-        if (i < start && i < base) {
-            values[i] = winners[i];
-            ids[i] = out[i];
-        } else if (i >= start && i - start < count) {
-            const double value = tile[i - start];
+    for (unsigned i = block.lane; i < n; i += block.size) {
+        if (i < count) {
+            const double value = tile[i];
             advances |= value > cutoff;
             invalid |= !(value >= -DBL_MAX && value <= DBL_MAX);
             // Without the parallel FP32 audit, reject narrowing overflow
@@ -128,14 +125,14 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
                 invalid |= !(value > -0x1.ffffffp127 && value < 0x1.ffffffp127);
 #endif
             }
-            values[i] = value;
-            ids[i] = base + (i - start);
+            values[start + i] = value;
+            ids[start + i] = base + i;
         } else {
-            values[i] = -DBL_MAX;
-            ids[i] = ~std::uint32_t{0};
+            values[start + i] = -DBL_MAX;
+            ids[start + i] = ~std::uint32_t{0};
         }
     }
-    // All input and previous winners are now in shared storage.
+    // The entire candidate tile is now in shared storage.
     if (block.any(invalid)) {
         if (!block.lane) *accepted = 0;
         return;
@@ -143,6 +140,16 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
     // The vote is uniform and follows all range checks, even for losing
     // scores. A skipped tile leaves the previous success and winners intact.
     if (base >= width && !block.any(advances)) return;
+    // Stage retained entries only for tiles that need a merge. Sorting
+    // the disjoint candidate region synchronizes these writes before the
+    // split, except for a singleton, which has no sorting stages.
+    if (base) {
+        for (unsigned i = block.lane; i < width; i += block.size) {
+            values[i] = i < base ? winners[i] : -DBL_MAX;
+            ids[i] = i < base ? out[i] : ~std::uint32_t{0};
+        }
+        if (n == 1) block.wait();
+    }
     auto compare = [&](unsigned a, unsigned b, bool reverse) {
         const double x = values[a], y = values[b];
         const auto i = ids[a], j = ids[b];
