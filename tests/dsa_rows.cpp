@@ -1,4 +1,6 @@
 #include "dsa_rows.hpp"
+#include "kv_attention.cuh"
+#include <array>
 #include <iostream>
 #include <vector>
 #include <cstdint>
@@ -10,6 +12,19 @@ template<class F> bool rejects(F f) {
 int main() {
     bool ok = true;
     constexpr std::size_t n = kMaxTokens;
+    // Even a short sequence can reach the last bitmap word. Odd pools
+    // need a final half-word, where physical aliases must still fail.
+    using device::kv_detail::mapped_row_words;
+    static_assert(mapped_row_words(512) == 256 && mapped_row_words(2048) == 1024);
+    for (unsigned pages = 1; pages <= pageCount(n); ++pages) {
+        const auto last = pages * kPageTokens - 1;
+        ok &= mapped_row_words(pages) == last / 32 + 1;
+        ok &= mapped_row_words(pages) <= (n + 31) / 32;
+    }
+    const std::vector<std::uint32_t> high{128, 128};
+    auto last_row = dsa_rows(0, 16, std::array{15u}, high, 129);
+    ok &= last_row.size() == 1 && last_row.front().page == 128 && mapped_row_words(129) == 65;
+    ok &= rejects([&] { (void)dsa_rows(0, 32, std::array{15u, 31u}, high, 129); });
     std::vector<std::uint32_t> table(pageCount(n));
     for (std::size_t i = 0; i < table.size(); ++i)
         table[i] = static_cast<std::uint32_t>(table.size() - 1 - i);
