@@ -461,6 +461,18 @@ void repeated_tool_id(bool stream) {
     check(drains == 3 && cancels == 0);
 }
 
+template<class F>
+void expect_invalid_progress(bool confirmed, F write) {
+    try {
+        write();
+    } catch (const std::runtime_error& error) {
+        check(std::string_view(error.what()) == (confirmed ? "invalid write progress"
+            : "invalid write progress; cancellation unconfirmed"));
+        return;
+    }
+    throw std::runtime_error("expected invalid write progress");
+}
+
 void short_write_drain_failure(bool stream) {
     int drains = 0;
     int cancel_drains = 0;
@@ -493,7 +505,7 @@ void short_write_drain_failure(bool stream) {
     if (!stream) slot.argument_bytes(0, "{}");
 
     armed = true;
-    fails([&] {
+    expect_invalid_progress(false, [&] {
         if (stream) slot.arguments(0, "{}");
         else slot.finish();
     });
@@ -590,7 +602,7 @@ void invalid_progress(bool stream) {
         slot.start(sink, "id", "Nano", 1, stream);
         slot.tool("a", "read");
         slot.argument_bytes(0, "{\"old\":1}");
-        fails([&] { slot.finish(); });
+        expect_invalid_progress(confirmed, [&] { slot.finish(); });
         check(phase == 2);
         check(drains == 1 && cancels == 1);
         check(!slot.active());
