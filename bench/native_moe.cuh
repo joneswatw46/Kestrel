@@ -75,11 +75,44 @@ __global__ void grouped(const Expert* table, const Picks* choices,
     }
 }
 
+// Pair consecutive occurrences in stable (row, rank) order. The logits
+// buffer is dead after top(). A negative entry is owned by an earlier row.
+static __global__ void pair_routes(const Picks* picks, int count, int* partner, int* pairs) {
+    const int p = threadIdx.x;
+    if (p >= count) return;
+    constexpr int k = text::selected;
+    const int id = picks[p/k].ids[p%k];
+    int rank = 0;
+    for (int j=0; j<p; ++j) rank += picks[j/k].ids[j%k] == id;
+    if (rank & 1) {
+        partner[p] = -1;
+        return;
+    }
+    int other = p;
+    for (int j=p+1; j<count; ++j)
+        if (picks[j/k].ids[j%k] == id) { other = j; break; }
+    partner[p] = other;
+    if (other != p) atomicAdd(pairs,1);
+}
+
+__device__ inline float expert_value(unsigned code, unsigned scale) {
+    // Normal UE8M0 exponents: E2M1 magnitudes 0, .5, 1, 1.5, 2, 3, 4, 6.
+    if (scale >= 2 && scale <= 252) {
+        const unsigned m = code & 7;
+        const unsigned exponent = m ? scale - 1 + (m >> 1) : 0;
+        const unsigned fraction = m > 1 ? (m & 1) << 22 : 0;
+        return __uint_as_float(((code & 8) << 28) | (exponent << 23) | fraction);
+    }
+    const __half v = __nv_cvt_fp4_to_halfraw(code, __NV_E2M1);
+    return scale == 255 ? nanf("") : scale == 0 ?
+        ldexpf(__half2float(v),-127) : __half2float(v)*__uint_as_float(scale<<23);
+}
+
 // Each warp consumes consecutive low/high nibbles and a uniform UE8M0
 // scale per register bank. Keep the exceptional exponent encodings.
-template<bool expand>
+template<bool expand, bool reuse = false, bool paired = false>
 __global__ void warp_expert(const Expert* table, const Picks* choices,
-                            const double* x, double* y, Report* report) {
+                            const double* x, double* y, Report* report, const int* partners = nullptr) {
     using namespace text;
     constexpr int cols = expand ? latent : expert_hidden;
     constexpr int channels = expand ? expert_hidden : latent;
@@ -87,6 +120,10 @@ __global__ void warp_expert(const Expert* table, const Picks* choices,
     const int pair = blockIdx.y, row = pair/selected, lane = threadIdx.x%32;
     const int channel = blockIdx.x*4 + threadIdx.x/32;
     if (channel >= channels) return;
+    const int other = paired ? partners[pair] : pair;
+    if (other < 0) return;
+    const double* second = x + (expand ? other/selected : other)*cols;
+    double acc2[4]{};
     const Expert& e = table[choices[row].ids[pair%selected]];
     const ExpertView w = expand ? e.expand : e.reduce;
     x += (expand ? row : pair)*cols;
@@ -98,14 +135,26 @@ __global__ void warp_expert(const Expert* table, const Picks* choices,
             const int c = base + bank*32;
             const int i = channel*cols + c;
             const unsigned code = (w.packed[i/2] >> (4*(i%2))) & 15;
-            const __half v = __nv_cvt_fp4_to_halfraw(code, __NV_E2M1);
             const unsigned scale = w.scales[i/32];
-            const float a = scale == 255 ? nanf("") : scale == 0 ?
-                ldexpf(__half2float(v),-127) : __half2float(v)*__uint_as_float(scale<<23);
+            float a;
+            if constexpr (reuse) a = expert_value(code,scale);
+            else {
+                const __half v = __nv_cvt_fp4_to_halfraw(code, __NV_E2M1);
+                a = scale == 255 ? nanf("") : scale == 0 ?
+                    ldexpf(__half2float(v),-127) : __half2float(v)*__uint_as_float(scale<<23);
+            }
             acc[bank] += double(a)*x[c];
+            if (paired && other != pair) acc2[bank] += double(a)*second[c];
         }
     }
     const double total = warp_dot(acc);
+    if (paired && other != pair) {
+        const double next = warp_dot(acc2);
+        if (!lane) {
+            if (!isfinite(next)) atomicCAS(&report->error,0,6);
+            y[other*channels+channel] = next;
+        }
+    }
     if (!lane) {
         if (!isfinite(total)) atomicCAS(&report->error,0,6);
         y[pair*channels+channel] = total;
@@ -150,6 +199,8 @@ struct StageProfile {
 };
 
 struct Batch {
+    std::unique_ptr<device::Buffer> reuse_count;
+    unsigned grouped_tiles = 0, single_tiles = 0;
     StageProfile* profile = nullptr;
     Dispatch* tuned = nullptr;
     const std::size_t hidden_elements;
@@ -175,10 +226,21 @@ struct Batch {
                                              s.input.data(), s.eps);
         linear(router.gate, nullptr, s.input.data(), width, data(logits), experts, n, false, 0, tuned);
         top<<<n,experts>>>(data(logits), router.bias.data(), routes, output.status());
+        static_assert(kestrel::native::max_chunk*selected <= 128 && experts >= selected);
+        int* partners = reinterpret_cast<int*>(logits.ptr);
+        if (reuse_count && n > 1) {
+            pair_routes<<<1,128>>>(routes,n*selected,partners,reinterpret_cast<int*>(reuse_count->ptr));
+            ++grouped_tiles;
+        } else if (reuse_count) ++single_tiles;
         linear(moe.down, nullptr, s.input.data(), width, data(input), latent, n, false, 0, tuned);
         if (profile) profile->cut("route");
         if (tuned) {
-            warp_expert<true><<<dim3((expert_hidden+3)/4,n*selected),128>>>(
+            const dim3 grid((expert_hidden+3)/4,n*selected);
+            if (reuse_count && n>1) warp_expert<true,true,true><<<grid,128>>>(
+                table,routes,data(input),data(hidden),output.status(),partners);
+            else if (reuse_count) warp_expert<true,true><<<grid,128>>>(
+                table,routes,data(input),data(hidden),output.status());
+            else warp_expert<true><<<grid,128>>>(
                 table, routes, data(input), data(hidden), output.status());
             ++tuned->expert;
         } else grouped<true><<<dim3(expert_hidden,n*selected),128>>>(
@@ -187,7 +249,12 @@ struct Batch {
         expert_activation<<<n*selected*expert_hidden/128,128>>>(data(hidden));
         if (profile) profile->cut("activation");
         if (tuned) {
-            warp_expert<false><<<dim3((latent+3)/4,n*selected),128>>>(
+            const dim3 grid((latent+3)/4,n*selected);
+            if (reuse_count && n>1) warp_expert<false,true,true><<<grid,128>>>(
+                table,routes,data(hidden),data(rows),output.status(),partners);
+            else if (reuse_count) warp_expert<false,true><<<grid,128>>>(
+                table,routes,data(hidden),data(rows),output.status());
+            else warp_expert<false><<<grid,128>>>(
                 table, routes, data(hidden), data(rows), output.status());
             ++tuned->expert;
         } else grouped<false><<<dim3(latent,n*selected),128>>>(

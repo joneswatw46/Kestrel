@@ -1879,6 +1879,15 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             std::cerr << "matrix_ready count=" << pack.entries.size() << " bytes=" << pack.bytes << '\n';
         }
     }
+    if (native_forward) {
+        const char* option = std::getenv("KESTREL_SM120_GROUP");
+        if (option && std::string_view(option) != "0") {
+            if (!matrices || std::string_view(option) != "1")
+                throw std::invalid_argument("SM120 GROUP requires MATRIX");
+            batch->reuse_count = std::make_unique<device::Buffer>(sizeof(int));
+            check(cudaMemset(batch->reuse_count->ptr,0,sizeof(int)));
+        }
+    }
     if (resident) {
         check(cudaDeviceSynchronize());
         size_t free_bytes = 0, total_bytes = 0;
@@ -2088,6 +2097,14 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             if (matrices && !warp_qk) throw std::invalid_argument("matrix requires QK");
             dispatch.packed = matrices ? &*matrices : nullptr;
             auto report_tiles = [&] {
+                if (batch->reuse_count) {
+                    int pairs = 0;
+                    check(cudaMemcpy(&pairs,batch->reuse_count->ptr,sizeof(int),cudaMemcpyDeviceToHost));
+                    check(cudaMemset(batch->reuse_count->ptr,0,sizeof(int)));
+                    std::cerr << "sm120_group tiles=" << batch->grouped_tiles << " pairs=" << pairs
+                              << " single=" << batch->single_tiles << " audit_bytes=" << sizeof(int) << '\n';
+                    batch->grouped_tiles = batch->single_tiles = 0;
+                }
                 if (matrices)
                     std::cerr << "sm120_matrix hits=" << dispatch.hits << " full=" << dispatch.full << '\n';
                 if (warp_qk) {
