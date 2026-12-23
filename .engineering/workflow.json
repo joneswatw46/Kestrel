@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T03:45:28+00:00",
-    "checked_revision": 3094,
+    "checked_at": "2026-12-23T03:51:36+00:00",
+    "checked_revision": 3106,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5350,6 +5350,36 @@
       "summary": "T47-1120-gbcokt1m。僅測主機狀態與重試，原生同版來源、預載數值及實機成本仍待核。",
       "title": "預載子程序異常退出後禁止重用舊收據",
       "updated_revision": 3088
+    },
+    {
+      "artifact": "bench/indexer_key.hpp",
+      "created_revision": 3095,
+      "id": "EVD-450",
+      "method": "81cc8c1→0228756，Release 與 ASan/UBSan 各 49/49，逐版作者外單列解碼與排序對照 43,119 分和 45 組首差。B 的逐位、異常與交錯錯誤見 T47-1140-b-gzguhbix。",
+      "status": "unknown",
+      "summary": "T47-1140-34_z7cn8。#3910 已由 #3913 核收，只補未開工的排名。實機逐列配對及長文未完成。",
+      "title": "常駐排名逐特徵還原 FP8 鍵及原始首差",
+      "updated_revision": 3098
+    },
+    {
+      "artifact": "tests/retrieval_tier.py",
+      "created_revision": 3099,
+      "id": "EVD-451",
+      "method": "00b3dfc→c694341，D 的 4 組漏報已修，48/48 回歸，合成 32K 及 26 組重複順序通過。作者外 16 組驗首筆無效槽位及第一個重複群組、退出 2、stdout 空白。",
+      "status": "unknown",
+      "summary": "T47-1140-34_z7cn8。T48-3828J b422c14 在途。六題與同版取消重播須分別收據。",
+      "title": "六題重播與獨立步進的重複組別首差",
+      "updated_revision": 3102
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 3103,
+      "id": "EVD-452",
+      "method": "483d920→a71e793，42094ee→7f35bb7。固定詞表文字及圖片回歸退出 0。作者外 JSON/SSE 608 組。C 原生宣告順序 592 個和參數截斷 150 個誤放歸零，詳 T47-1140-c-uvt1elkm。",
+      "status": "unknown",
+      "summary": "T47-1140-34_z7cn8。#3916 待同版 207／208 步工具實驗，未驗服務端完整流程。",
+      "title": "原生工具順序及長度截斷時前序參數完整性",
+      "updated_revision": 3106
     }
   ],
   "findings": [],
@@ -36203,6 +36233,126 @@
       "operation": "activity.update",
       "revision": 3094,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-23T03:51:25+00:00",
+      "changed_ids": [
+        "EVD-450"
+      ],
+      "operation": "evidence.add",
+      "revision": 3095,
+      "summary": "新增 EVD-450 常駐排名逐特徵還原 FP8 鍵及原始首差"
+    },
+    {
+      "at": "2026-12-23T03:51:26+00:00",
+      "changed_ids": [
+        "EVD-450",
+        "LINK-1171",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3096,
+      "summary": "新增 produced_by：TASK-027 → EVD-450"
+    },
+    {
+      "at": "2026-12-23T03:51:27+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-450",
+        "LINK-1172"
+      ],
+      "operation": "link.add",
+      "revision": 3097,
+      "summary": "新增 validates：AC-035 → EVD-450"
+    },
+    {
+      "at": "2026-12-23T03:51:28+00:00",
+      "changed_ids": [
+        "EVD-450"
+      ],
+      "operation": "evidence.status",
+      "revision": 3098,
+      "summary": "EVD-450：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T03:51:29+00:00",
+      "changed_ids": [
+        "EVD-451"
+      ],
+      "operation": "evidence.add",
+      "revision": 3099,
+      "summary": "新增 EVD-451 六題重播與獨立步進的重複組別首差"
+    },
+    {
+      "at": "2026-12-23T03:51:30+00:00",
+      "changed_ids": [
+        "EVD-451",
+        "LINK-1173",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3100,
+      "summary": "新增 produced_by：TASK-027 → EVD-451"
+    },
+    {
+      "at": "2026-12-23T03:51:31+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-451",
+        "LINK-1174"
+      ],
+      "operation": "link.add",
+      "revision": 3101,
+      "summary": "新增 validates：AC-035 → EVD-451"
+    },
+    {
+      "at": "2026-12-23T03:51:32+00:00",
+      "changed_ids": [
+        "EVD-451"
+      ],
+      "operation": "evidence.status",
+      "revision": 3102,
+      "summary": "EVD-451：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T03:51:33+00:00",
+      "changed_ids": [
+        "EVD-452"
+      ],
+      "operation": "evidence.add",
+      "revision": 3103,
+      "summary": "新增 EVD-452 原生工具順序及長度截斷時前序參數完整性"
+    },
+    {
+      "at": "2026-12-23T03:51:34+00:00",
+      "changed_ids": [
+        "EVD-452",
+        "LINK-1175",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3104,
+      "summary": "新增 produced_by：TASK-028 → EVD-452"
+    },
+    {
+      "at": "2026-12-23T03:51:35+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-452",
+        "LINK-1176"
+      ],
+      "operation": "link.add",
+      "revision": 3105,
+      "summary": "新增 validates：AC-036 → EVD-452"
+    },
+    {
+      "at": "2026-12-23T03:51:36+00:00",
+      "changed_ids": [
+        "EVD-452"
+      ],
+      "operation": "evidence.status",
+      "revision": 3106,
+      "summary": "EVD-452：not_run → unknown"
     }
   ],
   "links": [
@@ -46735,6 +46885,60 @@
       "to": "EVD-449",
       "type": "validates",
       "updated_revision": 3087
+    },
+    {
+      "created_revision": 3096,
+      "from": "TASK-027",
+      "id": "LINK-1171",
+      "label": "",
+      "to": "EVD-450",
+      "type": "produced_by",
+      "updated_revision": 3096
+    },
+    {
+      "created_revision": 3097,
+      "from": "AC-035",
+      "id": "LINK-1172",
+      "label": "",
+      "to": "EVD-450",
+      "type": "validates",
+      "updated_revision": 3097
+    },
+    {
+      "created_revision": 3100,
+      "from": "TASK-027",
+      "id": "LINK-1173",
+      "label": "",
+      "to": "EVD-451",
+      "type": "produced_by",
+      "updated_revision": 3100
+    },
+    {
+      "created_revision": 3101,
+      "from": "AC-035",
+      "id": "LINK-1174",
+      "label": "",
+      "to": "EVD-451",
+      "type": "validates",
+      "updated_revision": 3101
+    },
+    {
+      "created_revision": 3104,
+      "from": "TASK-028",
+      "id": "LINK-1175",
+      "label": "",
+      "to": "EVD-452",
+      "type": "produced_by",
+      "updated_revision": 3104
+    },
+    {
+      "created_revision": 3105,
+      "from": "AC-036",
+      "id": "LINK-1176",
+      "label": "",
+      "to": "EVD-452",
+      "type": "validates",
+      "updated_revision": 3105
     }
   ],
   "phase": "implementation_validation",
@@ -47106,7 +47310,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3094,
+  "revision": 3106,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -47901,6 +48105,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T03:45:27+00:00",
+  "updated_at": "2026-12-23T03:51:36+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
