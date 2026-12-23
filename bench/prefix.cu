@@ -658,7 +658,13 @@ struct ShortKv {
         require_accepted("resident FP64 DSA selection rejected");
         std::vector<std::uint32_t> exact(keep);
         check(cudaMemcpy(exact.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
-        readback->check_rank(layer, query, rounded, order, &mixing, exact);
+        try {
+            readback->check_rank(layer, query, rounded, order, &mixing, exact);
+        } catch (const bench::IndexScoreMismatch& mismatch) {
+            throw std::runtime_error(mismatch.diagnostic(pool, [](void* dst, const void* src, size_t n) {
+                check(cudaMemcpy(dst, src, n, cudaMemcpyDeviceToHost));
+            }));
+        }
         // Only the independently verified FP64 set is consumed. Restore
         // causal accumulation order and free selected scratch for attention.
         std::sort(exact.begin(), exact.end());
