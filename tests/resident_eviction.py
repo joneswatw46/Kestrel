@@ -183,11 +183,18 @@ def check_step_readers(rows, status, read_stdout, read_stderr, ids, mode):
 class StoreOnce(argparse.Action):
     """A later option must never replace evidence from the first capture."""
     def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest) is not None:
+        if self.dest in ('reset', 'single_step'):
+            # Audit only the captures preceding the first repeated group.
+            # Keep the duplicate diagnostic alongside any earlier failure.
+            if namespace.duplicate_step:
+                return
+            if self.dest in namespace.step_order:
+                namespace.duplicate_step = f'argument {option_string}: duplicate evidence for a single capture'
+                return
+            namespace.step_order += (self.dest,)
+        elif getattr(namespace, self.dest) is not None:
             raise argparse.ArgumentError(self, 'duplicate evidence for a single capture')
         setattr(namespace, self.dest, values)
-        if self.dest in ('reset', 'single_step'):
-            namespace.step_order += (self.dest,)
 
 
 def parse_exit(value):
@@ -200,7 +207,7 @@ def parse_exit(value):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.set_defaults(step_order=())
+    parser.set_defaults(step_order=(), duplicate_step=None)
     parser.add_argument('rows', type=int)
     parser.add_argument('exit_code')
     parser.add_argument('stdout', type=Path)
@@ -253,7 +260,12 @@ if __name__ == '__main__':
                 check_step_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
                                    lambda: read_log(Path(log), mode), pair, mode)
     except (ValueError, OSError) as exc:
-        parser.error(str(exc) or 'invalid greedy ID pair')
+        message = str(exc) or 'invalid greedy ID pair'
+        if args.duplicate_step:
+            message += f' ({args.duplicate_step})'
+        parser.error(message)
+    if args.duplicate_step:
+        parser.error(args.duplicate_step)
     print(f'PASS selected capture rows={args.rows} ids={pair[0]},{pair[1]}')
     if args.prompt is not None:
         print(f'PASS prompt ids={args.rows - 1} sha256={args.prompt_sha256}')
