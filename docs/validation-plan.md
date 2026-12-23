@@ -80,6 +80,8 @@ T-48 在全載實例排空後獨立執行 `kestrel-vision-test CHECKPOINT`。用
 
 `chat_http` 與 `chat_delivery` 分別用已斷線的 socket 和自訂寫入回呼交叉檢查 JSON、SSE。寫入拋出 `std::system_error` 時，若取消已確認，原例外直接傳回。若排空也失敗，須保留錯誤碼與原訊息，附上一次 `cancellation unconfirmed`，並可由巢狀例外取得原始型別。每次失敗只排空一次。還有後續步數才送一次 `cancel`，末步只等 `done`。未確認排空的槽不得重用。
 
+另驗自訂寫入回呼在還有資料時回報零位元組，或回報的長度超過剩餘資料。兩種情況都要中止寫入並保留 `invalid write progress`。若排空回報失敗或拋出例外，須同時記下 `cancellation unconfirmed`，後續請求不得沿用該槽。
+
 用 `KESTREL_TEKKEN=ON` 和 `BUILD_TESTING=ON` 建置。`python3 -B tests/test_chat_resident.py "$BUILD/kestrel-chat-encode-test" "$CHECKPOINT"` 以固定詞表和模擬程序核對提示、長度、EOS、工具符號及排空。實機由 T-48 使用同版 `python3 -B bench/chat_resident.py "$BUILD/kestrel-chat-encode-test" "$BUILD/kestrel-prefix" "$CHECKPOINT"`，標準輸入一行 Nano 請求，明送 `max_tokens`。預設提示和輸出合計最多 2,048 個位置。兩程序確認重置並成功退出後才交付 JSON 或緩衝 SSE。隱藏段用盡預算僅記 length，不得當作可見答案。
 
 Unix 隔離測試可在上述啟動命令末尾加 `--http-fd FD`。由測試端以 `socketpair` 建立連線，透過 `pass_fds` 傳入一端，另一端並行送收一次 HTTP/1.1 請求。呼叫端負責期限和關閉，不監聽連接埠。啟動器按首行步數和提示 ID 啟動模型，轉送每一列與 next／cancel，核對唯一的 done／cancelled 和模型成功退出後才能確認結束。失敗時 SSE 可能已有片段，禁止送出完成事件或完整 JSON。以 `kestrel-chat-http-test "$CHECKPOINT"` 驗固定詞表和模擬回覆，再用同版模型驗實際生成。主機回歸以獨享檔案鎖讓模擬程序等到第一段文字送達且客戶端關閉才繼續，核對寫入錯誤、單次取消、排空與新連線的唯一終止事件。
@@ -502,6 +504,8 @@ T48-3828B 在 `slot=0 query=44 fp64_rank=25` 首次不符。保留 FP32 全量�
 
 主機核對兩份排名時，先逐一檢查所有可見位置的分數。每份名單都須恰有 K 個有效位置，按分數由高至低、同分按位置遞增嚴格排列。K 為可見列數與 2,048 的較小值。若有未入選列，掃過全部可見位置，確認恰有 K−1 列優於榜末。失敗時重建正確前 K 名，依原順序回報首差，已驗分數不增加。`dsa_replay` 另以 32,768 個同分位置漏掉第 0、1,023 或 2,047 名，分別核對兩份名單的拒絕和重試。
 
+當兩份名單都提供時，先核 FP32 的 `rank`，再核 FP64 的 `fp64_rank`。若某名次已有兩個不同的位置，保留 `slot`、`query` 和第一個相異名次，實機錯誤輸出另列 `expected_position` 與 `actual_position`。越界位置只能記錄，不得用來讀取分數。單純長度差異仍按原規則列出兩份長度。
+
 T48-3828E 在 `70c65c2` 通過原輸入短文、2,049 列與取消重置，重置後八層各 4,097 列，合計 33,587,208 筆分數。T48-3828F 同版在 8K 第一題（8,190 個提示 ID，slot 0、variant 0）尚未輸出就因 `slot=3 query=1762 position=908` 的 FP32 分數不符而退出。保留原失敗。後續各版須依序驗短文、2,049 列、重置及 8K、32K、128K、256K，含輸出預留、真實取回、逐層與詞表對照、取消及重用。診斷每列會讀回全部分數，不能據此推論一般服務吞吐。
 
 `b422c14` 依主機順序逐列累加 128 個 FP64 乘積，正內積與有號頭權重相乘後先捨入，再累加。排序尾塊只補到下一個二次方，FP64 首塊直接建立候選榜。以 `kestrel-kv-gpu-test --indexer-cutoff` 核對兩種頁歸約、相消及點積次序，再重播原輸入。主機 `kv_budget` 使用相同座標的合成反例，串列與樹狀歸約的分數位元分別為 `0x2fcee13d` 與 `0x2fcee117`。原實機差異仍須獨立查證。選列分數不符時保留預期與實際位元、邏輯頁和實體頁，讀回該列 128 個鍵位元組及 4 個尺度位元組。錯頁或讀取失敗仍須保留第一筆分數錯誤，禁止前進驗證計數。
@@ -521,6 +525,8 @@ T48-3828E 在 `70c65c2` 通過原輸入短文、2,049 列與取消重置，重�
 兩個獨立單次步進程序可在上述 greedy 核對指令追加 `--single-step "$done_code" "$done_out" "$done_err" "$cancel_code" "$cancel_out" "$cancel_err"`。先交完成，再交取消。兩者均配置 R 列，分別實寫 R、R−1 列，各自以 8×N×(N+1)/2 計算分數總數。三份 stderr 分開留存，另有同程序重試時仍須加驗 `--reset`。
 
 同時提供 `--reset` 和 `--single-step` 時，請按實際擷取順序排列這兩組參數。工具先核提示與 greedy，接著依給定的組別順序回報第一筆錯誤。`--single-step` 組內仍先核完成、再核取消。
+
+若其中一組重複，整次核對失敗。仍要依序核對首次重複前的擷取，在重複參數診斷前保留較早的退出碼或輸出首差。例如果 greedy 以 17 退出，後面附了兩組 `--reset`，應先見 `resident exit 17`，再見 `duplicate evidence`，標準輸出為空。
 
 #### 長文首中尾的固定答案
 
