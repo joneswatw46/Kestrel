@@ -75,14 +75,20 @@ void replay_missing_rank() {
         auto bad = order;
         bad.erase(bad.begin() + rank);
         bad.push_back(count - 1);
-        for (bool exact : {false, true}) {
-            try {
-                audit.check_rank(0, query, scores, exact ? order : bad, &heads, bad);
-                throw std::runtime_error("accepted missing tied winner");
-            } catch (const std::runtime_error& e) {
-                const auto expected = std::string("resident index mismatch slot=0 query=32767") +
-                                      (exact ? " fp64_rank=" : " rank=") + std::to_string(rank);
-                if (expected != e.what() || audit.verified_scores) throw;
+        // Check a displaced position, then an out-of-range ID at the same rank.
+        for (auto actual : {bad[rank], std::numeric_limits<std::uint32_t>::max()}) {
+            bad[rank] = actual;
+            for (bool exact : {false, true}) {
+                try {
+                    audit.check_rank(0, query, scores, exact ? order : bad, &heads, bad);
+                    throw std::runtime_error("accepted missing tied winner");
+                } catch (const bench::IndexRankMismatch& e) {
+                    const auto expected = std::string("resident index mismatch slot=0 query=32767") +
+                                          (exact ? " fp64_rank=" : " rank=") + std::to_string(rank);
+                    const auto detail = expected + " expected_position=" + std::to_string(rank) +
+                                        " actual_position=" + std::to_string(actual);
+                    if (expected != e.what() || detail != e.diagnostic() || audit.verified_scores) throw;
+                }
             }
         }
     }
