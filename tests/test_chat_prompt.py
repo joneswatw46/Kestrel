@@ -19,7 +19,7 @@ def split_command(line):
 
 def token_case():
     name, _, value = os.environ['TOKEN'].partition(':')
-    if name in ('json', 'nonstream', 'premature'):
+    if name in ('json', 'nonstream', 'premature', 'premature-final'):
         return 'eof-reset'
     return value if name in ('tail', 'exit', 'cr', 'empty', 'utf8', 'utf8-exit', 'misordered',
                              'sse', 'sse-exit', 'sse-both-exit', 'sse-done-exit',
@@ -236,10 +236,17 @@ def worker():
     if int(fields[0]) + len(fields) - 1 > 2048:
         if sys.argv[2:] != [fields[0], 'fixture', '--stdin-prompt']:
             raise ValueError('long prompt must not be passed in argv')
+        if os.environ['TOKEN'] == 'premature-final':
+            # A sole ID causes no next/cancel. Even a correct reset after
+            # draining the pending prompt must not salvage this early ID.
+            print(42, flush=True)
+            if sys.stdin.buffer.readline() == os.environ['PROMPT'].partition(' ')[2].encode():
+                print('done', flush=True)
+            return
         if os.environ['TOKEN'] == 'premature':
             print(42, flush=True)
-            # Do not drain the prompt first. The CLI codec will send
-            # next, while the HTTP launcher sees the premature ID itself.
+            # Do not drain the prompt first. Both launchers must close
+            # the worker pipe before waiting for this write to finish.
             try:
                 sys.stdout.buffer.write(b'1' * (1 << 20))
             except BrokenPipeError:
@@ -422,9 +429,11 @@ def check_selected_prompt():
             if (not result.returncode or result.stdout or data or b'worker started' in result.stderr or
                     b'--selected-32k requires' not in result.stderr):
                 raise AssertionError((http, flag, result, data))
-        result, data = launch(http, 'long:2:32766', 'premature', selected=True)
-        if not result.returncode or data or result.stdout or b'premature resident prompt reply' not in result.stderr:
-            raise AssertionError((http, result, data))
+        for prompt, token in (('long:2:32766', 'premature'), ('long:1:32767', 'premature-final')):
+            result, data = launch(http, prompt, token, selected=True)
+            if not result.returncode or data or result.stdout or b'premature resident prompt reply' not in result.stderr:
+                raise AssertionError((http, result, data))
+        check_prompt(http, 'long:1:32767', True, 'eof-reset', selected=True)
     print('PASS selected 32K CLI/HTTP stdin prompt, actions, early output and admission')
 
 

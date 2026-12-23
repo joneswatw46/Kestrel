@@ -89,6 +89,46 @@ def submit_payload(destination, replies, payload, mode):
         pending = pending[sent:]
 
 
+def relay_worker(api, args, count, payload, mode, transport):
+    # Read the worker directly during a large upload. A codec waiting
+    # for a one-step reset will never send next/cancel for an early ID.
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+        if payload:
+            submit_payload(worker.stdin, worker.stdout, payload, mode)
+        ack = b'done\n'
+        for step in range(int(count)):
+            token = worker.stdout.readline(len(b'262143\n'))
+            if not token.endswith(b'\n') or not nano_id(token[:-1]):
+                raise ValueError('missing resident token')
+            api.stdin.write(token)
+            api.stdin.flush()
+            if step + 1 == int(count):
+                break
+            # Reject an unterminated command at the longest legal line.
+            action = api.stdout.readline(len(b'cancel\n'))
+            if action not in (b'next\n', b'cancel\n'):
+                raise ValueError(f'incomplete resident {transport} exchange')
+            worker.stdin.write(action)
+            worker.stdin.flush()
+            if action == b'cancel\n':
+                ack = b'cancelled\n'
+                break
+        worker.stdin.close()
+        # Streaming deltas may already be visible. Withhold the reset
+        # until the worker has exited cleanly with exactly one ack.
+        ack_match = worker.stdout.read(len(ack)) == ack
+        # Drain unexpected output in bounded chunks before waiting.
+        # A full pipe must not prevent the worker from reporting its exit.
+        while worker.stdout.read(65536):
+            ack_match = False
+        worker_exit = worker.wait()
+        if not ack_match or worker_exit:
+            raise RuntimeError(f'unconfirmed resident {transport} reset '
+                               f'(ack_match={ack_match}, worker_exit={worker_exit})')
+    api.stdin.write(ack)
+    api.stdin.close()
+
+
 def serve_http(codec, prefix, checkpoint, fd, *, selected=False):
     """Serve one connected socket. The caller owns the socket and deadlines."""
     command = codec_command([codec, '--resident-http', checkpoint, str(fd)], selected)
@@ -102,41 +142,7 @@ def serve_http(codec, prefix, checkpoint, fd, *, selected=False):
             return
         count, fields, payload = launch_fields(prompt, api.stdout, 'invalid resident HTTP prompt', selected)
         args = [prefix, '--resident-step', count, checkpoint, *fields]
-        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
-            if payload:
-                submit_payload(worker.stdin, worker.stdout, payload, fields[0])
-            ack = b'done\n'
-            for step in range(int(count)):
-                token = worker.stdout.readline(len(b'262143\n'))
-                if not token.endswith(b'\n') or not nano_id(token[:-1]):
-                    raise ValueError('missing resident token')
-                api.stdin.write(token)
-                api.stdin.flush()
-                if step + 1 == int(count):
-                    break
-                # Reject an unterminated command at the longest legal line.
-                action = api.stdout.readline(len(b'cancel\n'))
-                if action not in (b'next\n', b'cancel\n'):
-                    raise ValueError('incomplete resident HTTP exchange')
-                worker.stdin.write(action)
-                worker.stdin.flush()
-                if action == b'cancel\n':
-                    ack = b'cancelled\n'
-                    break
-            worker.stdin.close()
-            # Streaming deltas may already be visible. Withhold the reset
-            # until the worker has exited cleanly with exactly one ack.
-            ack_match = worker.stdout.read(len(ack)) == ack
-            # Drain unexpected output in bounded chunks before waiting.
-            # A full pipe must not prevent the worker from reporting its exit.
-            while worker.stdout.read(65536):
-                ack_match = False
-            worker_exit = worker.wait()
-            if not ack_match or worker_exit:
-                raise RuntimeError('unconfirmed resident HTTP reset '
-                                   f'(ack_match={ack_match}, worker_exit={worker_exit})')
-        api.stdin.write(ack)
-        api.stdin.close()
+        relay_worker(api, args, count, payload, fields[0], 'HTTP')
         # The HTTP response goes to the socket. A single stdout byte is
         # already an error. Exit the context to close the pipe before wait.
         if api.stdout.read(1) or api.wait():
@@ -499,37 +505,38 @@ def generate(codec, prefix, checkpoint, body, *, selected=False):
         api.stdin.flush()
         line = read_prompt(api.stdout, selected)
         count, fields, payload = launch_fields(line, api.stdout, 'missing resident prompt', selected)
-        # The model writes IDs and reset acknowledgments directly to the
-        # codec. Drop the duplicate write end so a failed model produces EOF.
         args = [prefix, '--resident-step', count, checkpoint, *fields]
         marker = b'response\n'
-        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
-            api.stdin.close()
-            if payload:
-                # CLI tokens go directly to the codec. Its next/cancel
-                # response is the first observable sign of an early ID.
-                submit_payload(worker.stdin, api.stdout, payload, fields[0])
-            # The first ID needs no action. Each next consumes one more
-            # step, and cancel ends the exchange before the last step.
-            remaining = int(count) - 1
-            while remaining:
-                action = api.stdout.readline(len(marker))
-                if action == marker:
-                    break
-                if action not in (b'next\n', b'cancel\n'):
+        if payload:
+            relay_worker(api, args, count, payload, fields[0], 'CLI')
+            if api.stdout.readline(len(marker)) != marker:
+                raise ValueError('incomplete resident exchange')
+        else:
+            # Short prompts travel in argv. Keep the direct token pipe,
+            # dropping the duplicate write end so a failed model produces EOF.
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=api.stdin) as worker:
+                api.stdin.close()
+                # The first ID needs no action. Each next consumes one more
+                # step, and cancel ends the exchange before the last step.
+                remaining = int(count) - 1
+                while remaining:
+                    action = api.stdout.readline(len(marker))
+                    if action == marker:
+                        break
+                    if action not in (b'next\n', b'cancel\n'):
+                        raise ValueError('incomplete resident exchange')
+                    worker.stdin.write(action)
+                    worker.stdin.flush()
+                    remaining = 0 if action == b'cancel\n' else remaining - 1
+                # No further commands are legal. A worker may wait for EOF
+                # before its reset, and the codec waits for that reset.
+                worker.stdin.close()
+                if not remaining and api.stdout.readline(len(marker)) != marker:
                     raise ValueError('incomplete resident exchange')
-                worker.stdin.write(action)
-                worker.stdin.flush()
-                remaining = 0 if action == b'cancel\n' else remaining - 1
-            # No further commands are legal. A worker may wait for EOF
-            # before its reset, and the codec waits for that reset.
-            worker.stdin.close()
-            if not remaining and api.stdout.readline(len(marker)) != marker:
-                raise ValueError('incomplete resident exchange')
-            if worker.wait():
-                raise RuntimeError('resident worker failed')
-            if remaining:
-                raise ValueError('incomplete resident exchange')
+                if worker.wait():
+                    raise RuntimeError('resident worker failed')
+                if remaining:
+                    raise ValueError('incomplete resident exchange')
         response = api.stdout.read()
         # Ignore blank lines only for control detection. Return the original
         # bytes, including any leading JSON whitespace or blank SSE lines.
