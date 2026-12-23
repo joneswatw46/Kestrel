@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-22T23:56:49+00:00",
-    "checked_revision": 2916,
+    "checked_at": "2026-12-23T00:14:05+00:00",
+    "checked_revision": 2930,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5020,6 +5020,36 @@
       "summary": "無旗標 32768 與有旗標 32769 失敗且無 stdout，明示旗標 32768 正確回傳 32767 個十進位 ID、重複段及末 ID，單步以 length 結束。舊版無旗標支援會被新測試拒絕，常駐測試通過。未使用 GPU，待 #3815 同版逐級生成與 API 驗收。",
       "title": "固定詞表實跑選列 32K 界限與舊版反例",
       "updated_revision": 2916
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 2917,
+      "id": "EVD-417",
+      "method": "T48-3805D，e176b49182bd340d19597e7678de6acd4aa9dcbd，#2773 的 #3817、#3822。兩種頁歸約與 cutoff 後用原 X/K/Q/S 比分。",
+      "status": "failed",
+      "summary": "建置已修，排名與 2047/2047/2048 通過。三列中兩列分數不符，位置 1 得 4.462011814117432，原參考 4.462011337280273。擷取符合縮成 FP32 後的四頭輸入，原分數與 FP64 排名門檻維持。首敗保留。",
+      "title": "第 12 層三列回放原始分數失配",
+      "updated_revision": 2920
+    },
+    {
+      "artifact": "bench/indexer_key.hpp",
+      "created_revision": 2921,
+      "id": "EVD-418",
+      "method": "4d4088e 與 bbeaf08 均 Release、ASan/UBSan 各 49/49，tests/indexer12.py --self-test 80 組。T47-0800-hggkcf4s、T47-0810-d-nj3mneu8。",
+      "status": "unknown",
+      "summary": "拒絕越過 FP32 最大值的相鄰 double。Python 匯出及 C++ 讀回 32 B 一致，24 個反例通過。獨立全排序 84 正常、153 同分首差、140 異常及重試均符合。#3816 舊版同程序重播 4097 列、33587208 分數。新增單次步進判讀 24 測試通過。#3824、#3826 仍待 SM120 同版編譯、三列、短文、首淘汰及長文。",
+      "title": "FP64 頭權重回放與常駐選列首差",
+      "updated_revision": 2924
+    },
+    {
+      "artifact": "docs/validation-plan.md",
+      "created_revision": 2926,
+      "id": "EVD-419",
+      "method": "T48-3805C，9ac2af7，原 #3816、#3822，預載、配置前拒絕及六路顯存預檢。",
+      "status": "unknown",
+      "summary": "權重讀回 63283851710 B，9437184 個值一致，載入 6.145 秒。可用 76351012864 B，六路預估 72181364632 B，餘 4169648232 B。未驗六路實填，同版配方及冷暖首答不據此放行。",
+      "title": "SM120 預載精確比對與重用分項",
+      "updated_revision": 2929
     }
   ],
   "findings": [],
@@ -34094,6 +34124,146 @@
       "operation": "evidence.status",
       "revision": 2916,
       "summary": "EVD-416：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T00:13:37+00:00",
+      "changed_ids": [
+        "EVD-417"
+      ],
+      "operation": "evidence.add",
+      "revision": 2917,
+      "summary": "新增 EVD-417 第 12 層三列回放原始分數失配"
+    },
+    {
+      "at": "2026-12-23T00:13:38+00:00",
+      "changed_ids": [
+        "EVD-417",
+        "LINK-1105",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2918,
+      "summary": "新增 produced_by：TASK-027 → EVD-417"
+    },
+    {
+      "at": "2026-12-23T00:13:39+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-417",
+        "LINK-1106"
+      ],
+      "operation": "link.add",
+      "revision": 2919,
+      "summary": "新增 validates：AC-035 → EVD-417"
+    },
+    {
+      "at": "2026-12-23T00:13:40+00:00",
+      "changed_ids": [
+        "EVD-417"
+      ],
+      "operation": "evidence.status",
+      "revision": 2920,
+      "summary": "EVD-417：not_run → failed"
+    },
+    {
+      "at": "2026-12-23T00:13:40+00:00",
+      "changed_ids": [
+        "EVD-418"
+      ],
+      "operation": "evidence.add",
+      "revision": 2921,
+      "summary": "新增 EVD-418 FP64 頭權重回放與常駐選列首差"
+    },
+    {
+      "at": "2026-12-23T00:13:41+00:00",
+      "changed_ids": [
+        "EVD-418",
+        "LINK-1107",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2922,
+      "summary": "新增 produced_by：TASK-027 → EVD-418"
+    },
+    {
+      "at": "2026-12-23T00:13:42+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-418",
+        "LINK-1108"
+      ],
+      "operation": "link.add",
+      "revision": 2923,
+      "summary": "新增 validates：AC-035 → EVD-418"
+    },
+    {
+      "at": "2026-12-23T00:13:43+00:00",
+      "changed_ids": [
+        "EVD-418"
+      ],
+      "operation": "evidence.status",
+      "revision": 2924,
+      "summary": "EVD-418：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T00:14:00+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2925,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T00:14:01+00:00",
+      "changed_ids": [
+        "EVD-419"
+      ],
+      "operation": "evidence.add",
+      "revision": 2926,
+      "summary": "新增 EVD-419 SM120 預載精確比對與重用分項"
+    },
+    {
+      "at": "2026-12-23T00:14:01+00:00",
+      "changed_ids": [
+        "EVD-419",
+        "LINK-1109",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 2927,
+      "summary": "新增 produced_by：TASK-032 → EVD-419"
+    },
+    {
+      "at": "2026-12-23T00:14:02+00:00",
+      "changed_ids": [
+        "AC-040",
+        "EVD-419",
+        "LINK-1110"
+      ],
+      "operation": "link.add",
+      "revision": 2928,
+      "summary": "新增 validates：AC-040 → EVD-419"
+    },
+    {
+      "at": "2026-12-23T00:14:03+00:00",
+      "changed_ids": [
+        "EVD-419"
+      ],
+      "operation": "evidence.status",
+      "revision": 2929,
+      "summary": "EVD-419：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T00:14:04+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 2930,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -44032,6 +44202,60 @@
       "to": "EVD-416",
       "type": "validates",
       "updated_revision": 2915
+    },
+    {
+      "created_revision": 2918,
+      "from": "TASK-027",
+      "id": "LINK-1105",
+      "label": "",
+      "to": "EVD-417",
+      "type": "produced_by",
+      "updated_revision": 2918
+    },
+    {
+      "created_revision": 2919,
+      "from": "AC-035",
+      "id": "LINK-1106",
+      "label": "",
+      "to": "EVD-417",
+      "type": "validates",
+      "updated_revision": 2919
+    },
+    {
+      "created_revision": 2922,
+      "from": "TASK-027",
+      "id": "LINK-1107",
+      "label": "",
+      "to": "EVD-418",
+      "type": "produced_by",
+      "updated_revision": 2922
+    },
+    {
+      "created_revision": 2923,
+      "from": "AC-035",
+      "id": "LINK-1108",
+      "label": "",
+      "to": "EVD-418",
+      "type": "validates",
+      "updated_revision": 2923
+    },
+    {
+      "created_revision": 2927,
+      "from": "TASK-032",
+      "id": "LINK-1109",
+      "label": "",
+      "to": "EVD-419",
+      "type": "produced_by",
+      "updated_revision": 2927
+    },
+    {
+      "created_revision": 2928,
+      "from": "AC-040",
+      "id": "LINK-1110",
+      "label": "",
+      "to": "EVD-419",
+      "type": "validates",
+      "updated_revision": 2928
     }
   ],
   "phase": "implementation_validation",
@@ -44403,7 +44627,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2916,
+  "revision": 2930,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -44426,10 +44650,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "running",
-        "summary": "T-48 #3808 證實 9ac2af7 於 07:47:45 啟動 T48-3805A，先驗短文及首淘汰，尚無同版 256K 結果。",
-        "updated_at": "2026-12-22T23:50:43+00:00",
-        "updated_revision": 2907
+        "state": "waiting",
+        "summary": "#3817 首差已沿 #3824、#3826 交接，候選 bbeaf08 待原管理員按三列、常駐選列短文、首淘汰、8K 起逐級驗證。",
+        "updated_at": "2026-12-23T00:14:00+00:00",
+        "updated_revision": 2925
       },
       {
         "actor": "T-47",
@@ -44451,9 +44675,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
         "state": "waiting",
-        "summary": "等長及混合頁池上限對齊，舊 inspector 超限收據已拒絕。待同版實際預載、配置、容量與首答對帳。",
-        "updated_at": "2026-12-22T23:40:30+00:00",
-        "updated_revision": 2892
+        "summary": "#3816、#3822 實測預載分項與顯存預檢通過，待同版冷暖、配方與實填容量，未驗六路。",
+        "updated_at": "2026-12-23T00:14:04+00:00",
+        "updated_revision": 2930
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -45198,6 +45422,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-22T23:56:48+00:00",
+  "updated_at": "2026-12-23T00:14:04+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
