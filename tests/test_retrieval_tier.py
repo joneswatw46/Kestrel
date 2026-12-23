@@ -311,6 +311,48 @@ class TestRetrievalTier(unittest.TestCase):
             self.assertEqual(retrieval_manifest(count), tuple(expected))
             self.assertEqual(len(set(digests)), 6)
 
+    def test_128k_counter_wrap_retry(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cases = []
+            for slot in range(3):
+                for variant in range(2):
+                    prompt_bytes, answer_int = retrieval_prompt(131070, slot, variant)
+                    prompt_path = tmp_path / f"prompt_{slot}_{variant}.bin"
+                    out_path = tmp_path / f"stdout_{slot}_{variant}.bin"
+                    err_path = tmp_path / f"stderr_{slot}_{variant}.bin"
+                    prompt_path.write_bytes(prompt_bytes)
+                    out_path.write_bytes(f"{answer_int} 1\n".encode())
+                    err_bytes = fixtures.Eviction.capture(
+                        131071, 8192, 683704320, 753950884, 68718952448
+                    ).replace(
+                        b"token=0 ", f"token={answer_int} ".encode()
+                    )
+                    err_path.write_bytes(err_bytes)
+                    cases.append(
+                        (slot, variant, 0, prompt_path, out_path, err_path)
+                    )
+
+            self.assertIsNone(check_tier(131070, iter(cases)))
+
+            target_err_path = cases[2][5]
+            correct_err_bytes = target_err_path.read_bytes()
+            wrapped_score = str(68718952448 % 2**32).encode()
+            target_err_path.write_bytes(
+                correct_err_bytes.replace(b"68718952448", wrapped_score)
+            )
+
+            with self.assertRaises(ValueError) as raised:
+                check_tier(131070, iter(cases))
+            self.assertEqual(
+                str(raised.exception),
+                "record (1, 0): resident_index_ranked scores expected="
+                "68718952448 got=b'4294443008'",
+            )
+
+            target_err_path.write_bytes(correct_err_bytes)
+            self.assertIsNone(check_tier(131070, iter(cases)))
+
     def test_256k_late_answer_retry(self):
         count = 262142
         cases = []
