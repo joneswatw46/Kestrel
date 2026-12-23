@@ -205,6 +205,7 @@ class ToolBindings:
         self.standalone_payload = False
         self.admitted = request is not None and 'messages' in request
         self.needs_assistant = self.admitted
+        self.has_text = False
         self.expect_role = True if self.needs_assistant else None
         self.invalid_role = False
         self.request_model = request.get('model') if self.needs_assistant else None
@@ -342,6 +343,8 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             content.encode('utf-8')
             if field == 'delta' and id_by_index and content:
                 raise ValueError('unexpected text after tool calls')
+            if content:
+                tool_bindings.has_text = True
         # A native empty answer still carries message.content="" or
         # the initial assistant role delta before its finish event.
         if 'role' in part or content is not None:
@@ -353,6 +356,13 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
         calls = part['tool_calls']
         if not isinstance(calls, list) or (field == 'message' and not calls):
             raise ValueError('expected a list of tool calls')
+        # Tekken cannot switch from visible text to a tool marker. An SSE
+        # stream may identify itself as native only on a later frame.
+        if calls and tool_bindings.has_text:
+            if streaming:
+                tool_bindings.invalid_tool_order = True
+            elif tool_bindings.admitted and tool_bindings.native_completion:
+                raise ValueError('unexpected tool calls after text')
         # Preserve ID-only messages. If any function is present, the
         # complete array must be replayable, including its last call.
         whole = field == 'message' and reason == 'tool_calls' and any(

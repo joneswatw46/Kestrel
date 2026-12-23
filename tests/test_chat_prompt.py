@@ -571,7 +571,7 @@ def check_late_usage_role():
 
 
 def check_tool_restart():
-    from chat_resident import valid_stream
+    from chat_resident import valid_json_object, valid_stream
 
     request = dict(messages=[], tools=[dict(type='function', function=dict(name='read'))])
 
@@ -589,9 +589,23 @@ def check_tool_restart():
     prefix = event(dict(tool_calls=[dict(index=1, function=dict(arguments='{"path":"'))]))
     suffix = event(dict(tool_calls=[dict(index=1, function=dict(arguments='b"}'))]))
     for reason in ('tool_calls', 'length'):
+        # Keep the retry's role but splice in visible text from the cancelled
+        # response. Tekken cannot switch from text to a tool marker.
+        message = dict(role='assistant', content='stale', tool_calls=[
+            dict(id='a', type='function', function=dict(name='read', arguments='{}'))])
+        reply = dict(object='chat.completion', choices=[dict(message=message, finish_reason=reason)])
+        mixed = json.dumps(reply).encode()
+        if valid_json_object(mixed, request=request) or not valid_json_object(mixed):
+            raise AssertionError('wrong handling of text before native JSON tool calls')
+        message['content'] = None
+        if not valid_json_object(json.dumps(reply).encode(), request=request):
+            raise AssertionError('rejected clean JSON tool retry')
         for late in (False, True):
             role = event(start, native=not late)
             end = event({}, reason, native=late) + b'data: [DONE]\n\n'
+            mixed = role + event(dict(content='stale')) + intro + part + end
+            if valid_stream(mixed, True, request=request) or not valid_stream(mixed, True):
+                raise AssertionError('wrong handling of text before native SSE tool calls')
             stale = role + intro + part + intro + end
             if valid_stream(stale, True, request=request):
                 raise AssertionError('restarted a native tool with arguments from the cancelled turn')
