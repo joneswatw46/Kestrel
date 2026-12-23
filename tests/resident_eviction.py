@@ -192,14 +192,18 @@ class StoreOnce(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+def parse_decimal(value):
+    # int("0_1") silently treats a case label as slot 1. Exit codes share
+    # this decimal syntax and may be negative for subprocess signals.
+    if not re.fullmatch(r'[+-]?[0-9]+', value.strip()):
+        raise ValueError
+    return int(value)
+
+
 def parse_exit(value):
     # Validate the pinned input before reporting a missing process status.
     try:
-        # int("0_0") accepts a case label as zero. Process statuses are
-        # decimal, including negative signal codes from subprocess.
-        if not re.fullmatch(r'[+-]?[0-9]+', value.strip()):
-            raise ValueError
-        return int(value)
+        return parse_decimal(value)
     except ValueError:
         raise ValueError(f'resident exit {value[:24]!r}') from None
 
@@ -213,7 +217,7 @@ if __name__ == '__main__':
     parser.add_argument('stderr', type=Path)
     parser.add_argument('--prompt', action=StoreOnce, type=Path, help='original --stdin-ids bytes')
     parser.add_argument('--prompt-sha256', action=StoreOnce, help='independently pinned input digest')
-    parser.add_argument('--retrieval', action=StoreOnce, nargs=2, type=int, metavar=('SLOT', 'VARIANT'),
+    parser.add_argument('--retrieval', action=StoreOnce, nargs=2, type=parse_decimal, metavar=('SLOT', 'VARIANT'),
                         help='verify the fixed prompt and answer for record 0..2 and rotation 0..1')
     parser.add_argument('--reset', action=StoreOnce, nargs=3, metavar=('EXIT_CODE', 'STDOUT', 'STDERR'),
                         help='compare the stepped cancel and retry with the greedy capture')

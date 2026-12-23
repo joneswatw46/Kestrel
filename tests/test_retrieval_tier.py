@@ -245,6 +245,13 @@ class TestRetrievalTier(unittest.TestCase):
                     (minimal + captures + rotated, b'unexpected or repeated record (0, 1)'),
                     (minimal + captures + ['--reset', '0', '1', *reset[3:]],
                      b'unexpected reset record (0, 1)'),
+                    (minimal + first + last + ['--capture', '0_1', *middle[2:]] + reset,
+                     b"unexpected or repeated record ('0_1', 0)"),
+                    (minimal + captures + ['--reset', '0', '0_0', *reset[3:]],
+                     b"unexpected reset record (0, '0_0')"),
+                    (minimal + first[:3] + ['-9'] + first[4:] + middle + last
+                     + ['--reset', '0_0', *reset[2:]] + reset,
+                     b'record (0, 0): resident exit -9 (duplicate evidence for --reset)'),
                     (minimal + captures + reset[:3] + ['0_0'] + reset[4:],
                      b"reset record (0, 0): resident exit '0_0'"),
                     (minimal + first[:3] + ['-9'] + first[4:] + middle + last
