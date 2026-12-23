@@ -395,6 +395,19 @@ Q 每列含四個 128 維查詢及四個 FP32 權重。主機先驗整份擷取�
 
 主機合成資料以 13 種長度核對輸出及拒絕案例。頁內評分與排序仍待 SM120 實測。此路徑維持 2,048 列上限，尚未覆蓋超出 top-k 的淘汰或常駐生成。
 
+#### T48-3805D 原頭權重補驗
+
+保留 `e176b49` 原三列回放失敗。位置 1 得到 4.462011814117432，參考為 4.462011337280273。Q 末四欄已縮為 FP32，無法從該檔還原原投影。使用同一批 X、K、Q、S 與完整權重，先獨立重算末列的四個 FP64 頭權重。沿用原分數與排名判據，不把舊結果改判為成功。
+
+```sh
+python3 -B tests/indexer12.py --checkpoint "$CHECKPOINT" --history "$X" \
+  --device-keys "$K" --device-queries "$Q" --device-scales "$S" \
+  --logits-trace "$ON" --logits-baseline "$OFF" --write-replay-heads "$HEADS"
+kestrel-kv-gpu-test --indexer12 3 "$K" "$S" "$Q" "$NEW_DIR" "$HEADS"
+```
+
+每步退出 0 才能繼續。HEADS 與 NEW_DIR 都須為新路徑。保留 HEADS 的 SHA-256，核對 32 B、小端、有限及縮回 Q 末四欄逐位相同。裝置只替換這四個輸入，頁面仍由 K 和 S 驗證。再用上節原 `--device-order page` 和 `--device-scores` 指令核對新目錄。兩種歸約都須通過。此回放不證明常駐選列或長文取回已通過。
+
 ### 12 月 22 日 18:18 跨頁淘汰與拒寫重試
 
 候選 `e11affe` 保留原三列真實擷取及上述指令。在同一個 SM120 建置另跑 `kestrel-kv-gpu-test --indexer-cutoff`，不需載入模型。這是合成重播，僅驗索引鍵。第 129 頁第一列與前一頁末列同分，先驗較舊的位置入選，再以尾端 NaN 拒寫，最後用 1.05 覆寫原值 1。兩種歸約都要核對三次全部 2,049 筆分數及 2,048 個絕對位置、頁表與拒寫後的原值。兩行 `PASS indexer12 synthetic cutoff` 要分別對應 shared_tree 和 warp，最後入選位置均為 2047、2047、2048，程序退出 0。主機 `dsa_scale` 另驗錯位、缺列及錯分。實際生成上限仍為 2,048。
@@ -492,6 +505,8 @@ python3 -B tests/resident_fp8.py build/gpu/kestrel-prefix "$CHECKPOINT" --index-
 在上方離線核對指令追加 `--reset "$step_code" "$step_stdout" "$step_stderr"`。以單序列的寫入列數 R 為準，兩段分別寫 R−1、R 列，八層分數合計 8R²。首淘汰點應有 4,097 列、32,776 次選列與 33,587,208 個分數。固定測資由 [replay_prompt](../tests/eviction_counter_fixture.py) 產生，提示長度為 2,048、8,190、32,766、131,070、262,142，逐級使用 [已固定摘要](../tests/test_resident_eviction.py)。每對測試另核同版權重、執行檔及相同提示。這些輸入只驗重播，不能代替長文內容取回。
 
 若使用 `--stdin-ids`，在離線核對指令末尾加上 `--prompt "$PROMPT" --prompt-sha256 "$EXPECTED"`。摘要須從執行前固定的測資取得。首個淘汰位置的 2,048 個 ID 皆為 1，含單空格與末尾 LF 共 4,096 B，SHA-256 為 `ad9477888739118ae3f46f313fcc743a5fab39ac0787c1ce22a5714800a378b4`。工具會檢查每個 ID、提示長度與原始位元組摘要。未提供這組參數時沿用舊擷取核對，只有另列 `PASS prompt` 才表示輸入檔也已核對。仍須由原執行收據確認實際使用的檔案。TP1 測試 `resident-eviction-report` 涵蓋此項。
+
+兩個獨立單次步進程序可在上述 greedy 核對指令追加 `--single-step "$done_code" "$done_out" "$done_err" "$cancel_code" "$cancel_out" "$cancel_err"`。先交完成，再交取消。兩者均配置 R 列，分別實寫 R、R−1 列，各自以 8×N×(N+1)/2 計算分數總數。三份 stderr 分開留存，另有同程序重試時仍須加驗 `--reset`。
 
 #### 長文首中尾的固定答案
 
