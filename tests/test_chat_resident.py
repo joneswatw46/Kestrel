@@ -634,7 +634,7 @@ def check_http_head(head, stream):
     framing = []
     for field in fields:
         name, sep, value = field.lower().partition(b':')
-        if not sep or not name or name.strip() != name:
+        if not sep or not name or name.strip() != name or b'\r' in field or b'\n' in field:
             raise AssertionError(head)
         if name in (b'connection', b'content-type', b'content-length', b'transfer-encoding'):
             framing.append((name, value.strip(b' \t')))
