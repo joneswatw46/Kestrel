@@ -782,6 +782,7 @@ struct Session {
     Values<T> gates{out}, ab{heads * (1 + steps)}, mixed{out};
     std::vector<std::unique_ptr<KV>> attention_cache;
     std::unique_ptr<ShortKv> short_kv;
+    sm120_native::Dispatch* tuned = nullptr;
 
     bool wide;
     const double eps;
@@ -828,6 +829,9 @@ struct Session {
 
     // Avoid magnifying upstream reduction error at an E4M3 midpoint in the shared oracle.
     void linear(int rows, Weight w, const T* x, int cols, T* y) {
+        if constexpr (std::is_same_v<T,double>) {
+            if (tuned) return sm120_native::linear(w,nullptr,x,cols,y,rows,1,false,0,tuned);
+        }
         if (wide) project<double><<<rows, 128>>>(w, x, cols, y);
         else project<T><<<rows, 128>>>(w, x, cols, y);
     }
@@ -917,12 +921,12 @@ struct Session {
         // output lives separately until finish. No concurrent use is permitted.
         auto* result = Tile::run(rows, batch.data(batch.hidden), batch.hidden_elements, w,
             [&](Weight weight, double* dst, int size, int pitch) {
-                sm120_native::linear(weight, nullptr, input.data(), width, dst, size, rows, false, pitch);
+                sm120_native::linear(weight, nullptr, input.data(), width, dst, size, rows, false, pitch, tuned);
             },
             [&](double* qkv, double* gate, double* terms, double* dst) {
                 recur(w, slot, cache.data() + slot * state_size, qkv, gate, terms, dst);
             });
-        sm120_native::linear(w.wo, nullptr, result, out, update.data(), width, rows);
+        sm120_native::linear(w.wo, nullptr, result, out, update.data(), width, rows, false, 0, tuned);
     }
 
     void attention(const Layer& w, T* x, T* y) {
@@ -985,7 +989,7 @@ struct Session {
     void dense_projection(Weight w, const float* scales, T* x, int cols, T* y, int channels, int rows) {
         if constexpr (std::is_same_v<T,double>) {
             if (short_kv && short_kv->deferred)
-                return sm120_native::linear(w, scales, x, cols, y, channels, rows, true);
+                return sm120_native::linear(w, scales, x, cols, y, channels, rows, true, 0, tuned);
         }
         scaled_project<double><<<dim3(channels, rows), 128>>>(w, scales, x, cols, y);
     }
@@ -2010,7 +2014,18 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             if (tiled && (s.mixer_trace.is_open() || s.conv_probe))
                 throw std::invalid_argument("batched GDP cannot produce serial mixer traces");
             size_t gdp_tiles = 0;
+            sm120_native::Dispatch dispatch{};
+            if (const char* value = std::getenv("KESTREL_SM120_WARP")) {
+                if (std::string_view(value) == "1") batch->tuned = &dispatch;
+                else if (std::string_view(value) != "0")
+                    throw std::invalid_argument("KESTREL_SM120_WARP requires 0 or 1");
+            }
             auto report_tiles = [&] {
+                if (batch->tuned) {
+                    std::cerr << "sm120_warp single=" << dispatch.single << " multi=" << dispatch.multi
+                              << " expert=" << dispatch.expert << '\n';
+                    dispatch = {};
+                }
                 if (!tiled) return;
                 std::cerr << "native_batch_gdp tiles=" << gdp_tiles << " chunk=" << native_rows << '\n';
                 gdp_tiles = 0;
@@ -2028,6 +2043,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
             auto forward = [&](std::span<const int> ids, bool decoding=false) {
                 const int n = int(ids.size());
                 if (!n || n > native_rows) throw std::logic_error("bad native chunk");
+                // Install only in the Native pass, after serial oracle capture.
+                s.tuned = batch->tuned;
                 if (stages) stages->begin();
                 for (int i=0; i<n; ++i)
                     embed<<<streams*width/128,128>>>(table, ids[i], s.residual.data()+i*streams*width);
@@ -2067,6 +2084,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 for (auto& stage : tail)
                     block(stage.layer,stage.router.get(),stage.moe.get(),stage.shared.get());
                 if (slot != kestrel::native::routed_layers) throw std::runtime_error("Native MoE count");
+                s.tuned = nullptr;
                 if (stages) stages->collect(decoding);
             };
             if (mode == "--native-layers" || compare_dsa) {
@@ -2181,7 +2199,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     if (stages) stages->begin();
                     read_mix<double><<<1,128>>>(s.residual.data()+last_row*streams*width,
                         readout->read,readout->norm,s.input.data(),s.eps);
-                    project<double><<<vocab,128>>>(readout->output,s.input.data(),width,readout->scores.data());
+                    if (batch->tuned)
+                        sm120_native::linear(readout->output,nullptr,s.input.data(),width,
+                                             readout->scores.data(),vocab,1,false,0,batch->tuned);
+                    else project<double><<<vocab,128>>>(readout->output,s.input.data(),width,readout->scores.data());
                     if (stages) stages->cut("head");
                     check(cudaGetLastError());
                     const int id = output.greedy(readout->scores.data());

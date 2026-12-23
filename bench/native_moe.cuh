@@ -75,6 +75,43 @@ __global__ void grouped(const Expert* table, const Picks* choices,
     }
 }
 
+// Each warp consumes consecutive low/high nibbles and a uniform UE8M0
+// scale per register bank. Keep the exceptional exponent encodings.
+template<bool expand>
+__global__ void warp_expert(const Expert* table, const Picks* choices,
+                            const double* x, double* y, Report* report) {
+    using namespace text;
+    constexpr int cols = expand ? latent : expert_hidden;
+    constexpr int channels = expand ? expert_hidden : latent;
+    static_assert(cols%128 == 0);
+    const int pair = blockIdx.y, row = pair/selected, lane = threadIdx.x%32;
+    const int channel = blockIdx.x*4 + threadIdx.x/32;
+    if (channel >= channels) return;
+    const Expert& e = table[choices[row].ids[pair%selected]];
+    const ExpertView w = expand ? e.expand : e.reduce;
+    x += (expand ? row : pair)*cols;
+    double acc[4]{};
+    #pragma unroll 2
+    for (int base=lane; base<cols; base+=128) {
+        #pragma unroll
+        for (int bank=0; bank<4; ++bank) {
+            const int c = base + bank*32;
+            const int i = channel*cols + c;
+            const unsigned code = (w.packed[i/2] >> (4*(i%2))) & 15;
+            const __half v = __nv_cvt_fp4_to_halfraw(code, __NV_E2M1);
+            const unsigned scale = w.scales[i/32];
+            const float a = scale == 255 ? nanf("") : scale == 0 ?
+                ldexpf(__half2float(v),-127) : __half2float(v)*__uint_as_float(scale<<23);
+            acc[bank] += double(a)*x[c];
+        }
+    }
+    const double total = warp_dot(acc);
+    if (!lane) {
+        if (!isfinite(total)) atomicCAS(&report->error,0,6);
+        y[pair*channels+channel] = total;
+    }
+}
+
 // Diagnostic only. Record boundaries in default-stream order and read the
 // timestamps after a whole tile, never synchronize between layers.
 struct StageProfile {
@@ -114,6 +151,7 @@ struct StageProfile {
 
 struct Batch {
     StageProfile* profile = nullptr;
+    Dispatch* tuned = nullptr;
     const std::size_t hidden_elements;
     device::Buffer logits, picks, input, hidden, rows, merged, normalized, routed;
     Output output;
@@ -135,22 +173,30 @@ struct Batch {
         auto* routes = reinterpret_cast<Picks*>(picks.ptr);
         read_mix<double><<<dim3(1,n),128>>>(s.residual.data(), router.reader, router.norm,
                                              s.input.data(), s.eps);
-        linear(router.gate, nullptr, s.input.data(), width, data(logits), experts, n);
+        linear(router.gate, nullptr, s.input.data(), width, data(logits), experts, n, false, 0, tuned);
         top<<<n,experts>>>(data(logits), router.bias.data(), routes, output.status());
-        linear(moe.down, nullptr, s.input.data(), width, data(input), latent, n);
+        linear(moe.down, nullptr, s.input.data(), width, data(input), latent, n, false, 0, tuned);
         if (profile) profile->cut("route");
-        grouped<true><<<dim3(expert_hidden,n*selected),128>>>(
+        if (tuned) {
+            warp_expert<true><<<dim3((expert_hidden+3)/4,n*selected),128>>>(
+                table, routes, data(input), data(hidden), output.status());
+            ++tuned->expert;
+        } else grouped<true><<<dim3(expert_hidden,n*selected),128>>>(
             table, routes, data(input), data(hidden), output.status());
         if (profile) profile->cut("expand");
         expert_activation<<<n*selected*expert_hidden/128,128>>>(data(hidden));
         if (profile) profile->cut("activation");
-        grouped<false><<<dim3(latent,n*selected),128>>>(
+        if (tuned) {
+            warp_expert<false><<<dim3((latent+3)/4,n*selected),128>>>(
+                table, routes, data(hidden), data(rows), output.status());
+            ++tuned->expert;
+        } else grouped<false><<<dim3(latent,n*selected),128>>>(
             table, routes, data(hidden), data(rows), output.status());
         if (profile) profile->cut("reduce");
         for (int i=0; i<n; ++i)
             expert_combine<double><<<1,128>>>(data(rows)+i*selected*latent, routes+i, moe.norm,
                 data(merged)+i*latent, data(normalized)+i*latent, s.eps);
-        linear(moe.up, nullptr, data(normalized), latent, data(routed), width, n);
+        linear(moe.up, nullptr, data(normalized), latent, data(routed), width, n, false, 0, tuned);
         if (profile) profile->cut("combine");
     }
 
@@ -158,9 +204,9 @@ struct Batch {
     void finish(Session& s, Shared& f, int n) {
         using namespace text;
         read_mix<double><<<dim3(1,n),128>>>(s.residual.data(), f.read, f.norm, s.input.data(), s.eps);
-        quantized(f.up, f.up_scale.data(), s.input.data(), width, s.scratch.data(), expert_hidden, n);
+        quantized(f.up, f.up_scale.data(), s.input.data(), width, s.scratch.data(), expert_hidden, n, tuned);
         expert_activation<<<n*expert_hidden/128,128>>>(s.scratch.data());
-        quantized(f.down, f.down_scale.data(), s.scratch.data(), expert_hidden, s.update.data(), width, n);
+        quantized(f.down, f.down_scale.data(), s.scratch.data(), expert_hidden, s.update.data(), width, n, tuned);
         add_routed<<<n*width/128,128>>>(s.update.data(), data(routed));
         write_mix<double><<<dim3(streams*width/128,n),128>>>(s.residual.data(), f.retain, f.write, s.update.data());
         device::check(cudaGetLastError());
