@@ -446,36 +446,36 @@
       "id": "AC-050",
       "oracle": "路由、TopK、專家分組與合併對照 Reference，驗分組邊界、計時及無逐專家回讀。",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "GPU 常駐 MoE",
-      "updated_revision": 3278
+      "updated_revision": 3416
     },
     {
       "created_revision": 3283,
       "id": "AC-051",
       "oracle": "逐層對照頁界、選列、因果遮罩與遞迴更新，記精度、耗時及傳輸。",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "KV、Attention、DSA 及 DeltaProduct",
-      "updated_revision": 3285
+      "updated_revision": 3418
     },
     {
       "created_revision": 3291,
       "id": "AC-052",
       "oracle": "多列前向、尾塊、停止、重置與連續生成對照，禁止整詞表回讀及靜默降級。",
       "required": true,
-      "status": "ready",
+      "status": "passed",
       "title": "分塊 Prefill、單路 Decode 與 GPU Sampling",
-      "updated_revision": 3293
+      "updated_revision": 3431
     },
     {
       "created_revision": 3298,
       "id": "AC-053",
       "oracle": "固定權重、精度、輸入輸出與冷暖邊界，驗 Reference 正確性及 Basalt 同條件 TTFT、Prefill、持續 Decode、回讀量與差異。缺項不通過。",
       "required": true,
-      "status": "ready",
+      "status": "unknown",
       "title": "Native 整模核心驗收",
-      "updated_revision": 3300
+      "updated_revision": 3440
     }
   ],
   "completion": {
@@ -563,21 +563,6 @@
       {
         "code": "task",
         "id": "TASK-033",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
-        "id": "TASK-038",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
-        "id": "TASK-039",
-        "message": "Task 尚未 verified"
-      },
-      {
-        "code": "task",
-        "id": "TASK-040",
         "message": "Task 尚未 verified"
       },
       {
@@ -692,17 +677,12 @@
       },
       {
         "code": "acceptance",
-        "id": "AC-052",
-        "message": "最新 Evidence 為 not_run"
-      },
-      {
-        "code": "acceptance",
         "id": "AC-053",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 unknown"
       }
     ],
-    "checked_at": "2026-12-23T12:52:54+00:00",
-    "checked_revision": 3407,
+    "checked_at": "2026-12-23T13:02:33+00:00",
+    "checked_revision": 3446,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5835,6 +5815,46 @@
       "summary": "156672 殘差值相同，63307776 B 狀態與166912 B KV 逐位一致。GPU 509.807 ms，Native 診斷回讀64728072 B。另需 TopK、DSA 詳核，無生成吞吐量。",
       "title": "17 列、雙頁、尾塊全主幹逐值對照",
       "updated_revision": 3401
+    },
+    {
+      "artifact": "~/Library/Logs/task-closeout/T48-4178-evidence/evidence/artifacts/answer",
+      "created_revision": 3410,
+      "id": "EVD-487",
+      "method": "52c711d --native-dsa 1 NANO 1..8。合併 EVD-486 17 列跨頁、各層狀態及批次邊界。",
+      "status": "passed",
+      "summary": "64 列層組合 DSA 排名核對、8 列第一組路由與專家和、73728 殘差值、全層狀態及頁一致。含診斷 227.798ms、64178632 B。常駐路徑未逐專家回讀。只限可見列≤2048 的取全邏輯，長文部分仍待 TASK-027。",
+      "title": "Native 短文 TopK 專家與精確 DSA 交叉驗證",
+      "updated_revision": 3415
+    },
+    {
+      "artifact": "~/Library/Logs/task-closeout/T48-4182-evidence/evidence/artifacts/answer",
+      "created_revision": 3427,
+      "id": "EVD-488",
+      "method": "T48-4182 b9a508e Release RTX PRO 5000 SM120，七檔 8b1fcd46，tests/native_pair.py，合併 EVD-486 的尾塊核對。",
+      "status": "passed",
+      "summary": "6 入固定 32 出，兩組皆與獨立 Reference 程序逐 ID 相等。31 間隔 16.9891、16.9917 tok/s，顯式回讀每組 256 B／32 次。只驗定長停止，未驗一般對話 EOS。",
+      "title": "短文原生連續解碼與重置對照",
+      "updated_revision": 3430
+    },
+    {
+      "artifact": "~/Library/Logs/task-closeout/T48-4182-evidence/evidence/artifacts/report；~/Library/Logs/task-closeout/T48-4186-evidence/basalt-readonly.txt",
+      "created_revision": 3436,
+      "id": "EVD-489",
+      "method": "T48-4182 b9a508e、T48-4186 Basalt ee35635b，RTX PRO 5000 72GB，官方 8b1fcd46，原生 FP8 KV、greedy 6 入固定 32 出。",
+      "status": "unknown",
+      "summary": "新程序／常駐重置 TTFT 182.633／182.092 ms，主幹33.5412／33.6395 tok/s，31間隔 Decode 16.9891／16.9917 tok/s，顯式 D2H 256 B／32 次。兩封裝來源不同，原機 Basalt model.cpp:192,320,343 強制 MXFP8，無同精度速度差。",
+      "title": "整模 Native 計時已量，Basalt 缺同條件路徑",
+      "updated_revision": 3439
+    },
+    {
+      "artifact": "~/Library/Logs/task-closeout/T48-4190-evidence/evidence/artifacts/answer；T48-4186-evidence/evidence/artifacts/answer；T48-4182-evidence/evidence/artifacts/answer",
+      "created_revision": 3443,
+      "id": "EVD-490",
+      "method": "同 b9a508e 不改推論，SM120 Nano 8b1fcd46 七檔，依 EVD-488 兩次 32/32 重置對照及獨立 --native 兩種停止路徑。",
+      "status": "passed",
+      "summary": "8 入 64 出逐 ID 與 Reference 一致，63 間隔 16.909 tok/s、512 B；17 入 8+8+1，第一個輸出即 2 且停止，與 Reference 相同，TTFT 514.077 ms、8 B。沒有 Decode 間隔。",
+      "title": "一般入口長度與自然 EOS 停止、分塊尾列同版回歸",
+      "updated_revision": 3446
     }
   ],
   "findings": [],
@@ -39802,6 +39822,385 @@
       "operation": "activity.start",
       "revision": 3407,
       "summary": "啟動 ACT-035：TASK-039 validation"
+    },
+    {
+      "at": "2026-12-23T12:53:34+00:00",
+      "changed_ids": [
+        "ACT-034",
+        "TASK-038"
+      ],
+      "operation": "activity.stop",
+      "revision": 3408,
+      "summary": "停止 ACT-034（completed）：L2 短文跨頁與首個 TopK 逐值通過"
+    },
+    {
+      "at": "2026-12-23T12:53:35+00:00",
+      "changed_ids": [
+        "ACT-035",
+        "TASK-039"
+      ],
+      "operation": "activity.stop",
+      "revision": 3409,
+      "summary": "停止 ACT-035（completed）：L2 全可見 DSA、因果狀態與頁界核對通過"
+    },
+    {
+      "at": "2026-12-23T12:53:37+00:00",
+      "changed_ids": [
+        "EVD-487"
+      ],
+      "operation": "evidence.add",
+      "revision": 3410,
+      "summary": "新增 EVD-487 Native 短文 TopK 專家與精確 DSA 交叉驗證"
+    },
+    {
+      "at": "2026-12-23T12:53:39+00:00",
+      "changed_ids": [
+        "EVD-487",
+        "LINK-1293",
+        "TASK-038"
+      ],
+      "operation": "link.add",
+      "revision": 3411,
+      "summary": "新增 produced_by：TASK-038 → EVD-487"
+    },
+    {
+      "at": "2026-12-23T12:53:40+00:00",
+      "changed_ids": [
+        "AC-050",
+        "EVD-487",
+        "LINK-1294"
+      ],
+      "operation": "link.add",
+      "revision": 3412,
+      "summary": "新增 validates：AC-050 → EVD-487"
+    },
+    {
+      "at": "2026-12-23T12:53:42+00:00",
+      "changed_ids": [
+        "EVD-487",
+        "LINK-1295",
+        "TASK-039"
+      ],
+      "operation": "link.add",
+      "revision": 3413,
+      "summary": "新增 produced_by：TASK-039 → EVD-487"
+    },
+    {
+      "at": "2026-12-23T12:53:44+00:00",
+      "changed_ids": [
+        "AC-051",
+        "EVD-487",
+        "LINK-1296"
+      ],
+      "operation": "link.add",
+      "revision": 3414,
+      "summary": "新增 validates：AC-051 → EVD-487"
+    },
+    {
+      "at": "2026-12-23T12:53:45+00:00",
+      "changed_ids": [
+        "EVD-487"
+      ],
+      "operation": "evidence.status",
+      "revision": 3415,
+      "summary": "EVD-487：not_run → passed"
+    },
+    {
+      "at": "2026-12-23T12:53:47+00:00",
+      "changed_ids": [
+        "AC-050"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3416,
+      "summary": "AC-050：ready → passed"
+    },
+    {
+      "at": "2026-12-23T12:53:49+00:00",
+      "changed_ids": [
+        "TASK-038"
+      ],
+      "operation": "task.status",
+      "revision": 3417,
+      "summary": "TASK-038：implemented → verified"
+    },
+    {
+      "at": "2026-12-23T12:53:51+00:00",
+      "changed_ids": [
+        "AC-051"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3418,
+      "summary": "AC-051：ready → passed"
+    },
+    {
+      "at": "2026-12-23T12:53:53+00:00",
+      "changed_ids": [
+        "TASK-039"
+      ],
+      "operation": "task.status",
+      "revision": 3419,
+      "summary": "TASK-039：implemented → verified"
+    },
+    {
+      "at": "2026-12-23T12:53:56+00:00",
+      "changed_ids": [
+        "TASK-040"
+      ],
+      "operation": "task.status",
+      "revision": 3420,
+      "summary": "TASK-040：planned → ready"
+    },
+    {
+      "at": "2026-12-23T12:53:58+00:00",
+      "changed_ids": [
+        "TASK-040"
+      ],
+      "operation": "task.status",
+      "revision": 3421,
+      "summary": "TASK-040：ready → in_progress"
+    },
+    {
+      "at": "2026-12-23T12:54:00+00:00",
+      "changed_ids": [
+        "ACT-036",
+        "TASK-040"
+      ],
+      "operation": "activity.start",
+      "revision": 3422,
+      "summary": "啟動 ACT-036：TASK-040 implementation"
+    },
+    {
+      "at": "2026-12-23T12:55:10+00:00",
+      "changed_ids": [
+        "ACT-036",
+        "TASK-040"
+      ],
+      "operation": "activity.stop",
+      "revision": 3423,
+      "summary": "停止 ACT-036（completed）：短文生成與對照腳本 b9a508e 已提交"
+    },
+    {
+      "at": "2026-12-23T12:55:13+00:00",
+      "changed_ids": [
+        "TASK-040"
+      ],
+      "operation": "task.status",
+      "revision": 3424,
+      "summary": "TASK-040：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-23T12:55:15+00:00",
+      "changed_ids": [
+        "ACT-037",
+        "TASK-040"
+      ],
+      "operation": "activity.start",
+      "revision": 3425,
+      "summary": "啟動 ACT-037：TASK-040 validation"
+    },
+    {
+      "at": "2026-12-23T12:57:33+00:00",
+      "changed_ids": [
+        "ACT-037",
+        "TASK-040"
+      ],
+      "operation": "activity.stop",
+      "revision": 3426,
+      "summary": "停止 ACT-037（completed）：同版配對 32/32，重置後 32/32。固定長度停止，不推定 EOS。"
+    },
+    {
+      "at": "2026-12-23T12:57:36+00:00",
+      "changed_ids": [
+        "EVD-488"
+      ],
+      "operation": "evidence.add",
+      "revision": 3427,
+      "summary": "新增 EVD-488 短文原生連續解碼與重置對照"
+    },
+    {
+      "at": "2026-12-23T12:57:38+00:00",
+      "changed_ids": [
+        "EVD-488",
+        "LINK-1297",
+        "TASK-040"
+      ],
+      "operation": "link.add",
+      "revision": 3428,
+      "summary": "新增 produced_by：TASK-040 → EVD-488"
+    },
+    {
+      "at": "2026-12-23T12:57:40+00:00",
+      "changed_ids": [
+        "AC-052",
+        "EVD-488",
+        "LINK-1298"
+      ],
+      "operation": "link.add",
+      "revision": 3429,
+      "summary": "新增 validates：AC-052 → EVD-488"
+    },
+    {
+      "at": "2026-12-23T12:57:42+00:00",
+      "changed_ids": [
+        "EVD-488"
+      ],
+      "operation": "evidence.status",
+      "revision": 3430,
+      "summary": "EVD-488：not_run → passed"
+    },
+    {
+      "at": "2026-12-23T12:57:44+00:00",
+      "changed_ids": [
+        "AC-052"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3431,
+      "summary": "AC-052：ready → passed"
+    },
+    {
+      "at": "2026-12-23T12:57:47+00:00",
+      "changed_ids": [
+        "TASK-040"
+      ],
+      "operation": "task.status",
+      "revision": 3432,
+      "summary": "TASK-040：implemented → verified"
+    },
+    {
+      "at": "2026-12-23T12:57:50+00:00",
+      "changed_ids": [
+        "TASK-041"
+      ],
+      "operation": "task.status",
+      "revision": 3433,
+      "summary": "TASK-041：planned → ready"
+    },
+    {
+      "at": "2026-12-23T12:57:53+00:00",
+      "changed_ids": [
+        "TASK-041"
+      ],
+      "operation": "task.status",
+      "revision": 3434,
+      "summary": "TASK-041：ready → in_progress"
+    },
+    {
+      "at": "2026-12-23T12:57:55+00:00",
+      "changed_ids": [
+        "ACT-038",
+        "TASK-041"
+      ],
+      "operation": "activity.start",
+      "revision": 3435,
+      "summary": "啟動 ACT-038：TASK-041 implementation"
+    },
+    {
+      "at": "2026-12-23T12:59:06+00:00",
+      "changed_ids": [
+        "EVD-489"
+      ],
+      "operation": "evidence.add",
+      "revision": 3436,
+      "summary": "新增 EVD-489 整模 Native 計時已量，Basalt 缺同條件路徑"
+    },
+    {
+      "at": "2026-12-23T12:59:08+00:00",
+      "changed_ids": [
+        "EVD-489",
+        "LINK-1299",
+        "TASK-041"
+      ],
+      "operation": "link.add",
+      "revision": 3437,
+      "summary": "新增 produced_by：TASK-041 → EVD-489"
+    },
+    {
+      "at": "2026-12-23T12:59:11+00:00",
+      "changed_ids": [
+        "AC-053",
+        "EVD-489",
+        "LINK-1300"
+      ],
+      "operation": "link.add",
+      "revision": 3438,
+      "summary": "新增 validates：AC-053 → EVD-489"
+    },
+    {
+      "at": "2026-12-23T12:59:14+00:00",
+      "changed_ids": [
+        "EVD-489"
+      ],
+      "operation": "evidence.status",
+      "revision": 3439,
+      "summary": "EVD-489：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T12:59:16+00:00",
+      "changed_ids": [
+        "AC-053"
+      ],
+      "operation": "acceptance.status",
+      "revision": 3440,
+      "summary": "AC-053：ready → unknown"
+    },
+    {
+      "at": "2026-12-23T12:59:19+00:00",
+      "changed_ids": [
+        "ACT-038",
+        "TASK-041"
+      ],
+      "operation": "activity.update",
+      "revision": 3441,
+      "summary": "更新 ACT-038"
+    },
+    {
+      "at": "2026-12-23T12:59:21+00:00",
+      "changed_ids": [
+        "TASK-041"
+      ],
+      "operation": "task.status",
+      "revision": 3442,
+      "summary": "TASK-041：in_progress → blocked"
+    },
+    {
+      "at": "2026-12-23T13:02:23+00:00",
+      "changed_ids": [
+        "EVD-490"
+      ],
+      "operation": "evidence.add",
+      "revision": 3443,
+      "summary": "新增 EVD-490 一般入口長度與自然 EOS 停止、分塊尾列同版回歸"
+    },
+    {
+      "at": "2026-12-23T13:02:26+00:00",
+      "changed_ids": [
+        "EVD-490",
+        "LINK-1301",
+        "TASK-040"
+      ],
+      "operation": "link.add",
+      "revision": 3444,
+      "summary": "新增 produced_by：TASK-040 → EVD-490"
+    },
+    {
+      "at": "2026-12-23T13:02:28+00:00",
+      "changed_ids": [
+        "AC-052",
+        "EVD-490",
+        "LINK-1302"
+      ],
+      "operation": "link.add",
+      "revision": 3445,
+      "summary": "新增 validates：AC-052 → EVD-490"
+    },
+    {
+      "at": "2026-12-23T13:02:30+00:00",
+      "changed_ids": [
+        "EVD-490"
+      ],
+      "operation": "evidence.status",
+      "revision": 3446,
+      "summary": "EVD-490：not_run → passed"
     }
   ],
   "links": [
@@ -51432,6 +51831,96 @@
       "to": "EVD-486",
       "type": "validates",
       "updated_revision": 3400
+    },
+    {
+      "created_revision": 3411,
+      "from": "TASK-038",
+      "id": "LINK-1293",
+      "label": "",
+      "to": "EVD-487",
+      "type": "produced_by",
+      "updated_revision": 3411
+    },
+    {
+      "created_revision": 3412,
+      "from": "AC-050",
+      "id": "LINK-1294",
+      "label": "",
+      "to": "EVD-487",
+      "type": "validates",
+      "updated_revision": 3412
+    },
+    {
+      "created_revision": 3413,
+      "from": "TASK-039",
+      "id": "LINK-1295",
+      "label": "",
+      "to": "EVD-487",
+      "type": "produced_by",
+      "updated_revision": 3413
+    },
+    {
+      "created_revision": 3414,
+      "from": "AC-051",
+      "id": "LINK-1296",
+      "label": "",
+      "to": "EVD-487",
+      "type": "validates",
+      "updated_revision": 3414
+    },
+    {
+      "created_revision": 3428,
+      "from": "TASK-040",
+      "id": "LINK-1297",
+      "label": "",
+      "to": "EVD-488",
+      "type": "produced_by",
+      "updated_revision": 3428
+    },
+    {
+      "created_revision": 3429,
+      "from": "AC-052",
+      "id": "LINK-1298",
+      "label": "",
+      "to": "EVD-488",
+      "type": "validates",
+      "updated_revision": 3429
+    },
+    {
+      "created_revision": 3437,
+      "from": "TASK-041",
+      "id": "LINK-1299",
+      "label": "",
+      "to": "EVD-489",
+      "type": "produced_by",
+      "updated_revision": 3437
+    },
+    {
+      "created_revision": 3438,
+      "from": "AC-053",
+      "id": "LINK-1300",
+      "label": "",
+      "to": "EVD-489",
+      "type": "validates",
+      "updated_revision": 3438
+    },
+    {
+      "created_revision": 3444,
+      "from": "TASK-040",
+      "id": "LINK-1301",
+      "label": "",
+      "to": "EVD-490",
+      "type": "produced_by",
+      "updated_revision": 3444
+    },
+    {
+      "created_revision": 3445,
+      "from": "AC-052",
+      "id": "LINK-1302",
+      "label": "",
+      "to": "EVD-490",
+      "type": "validates",
+      "updated_revision": 3445
     }
   ],
   "phase": "implementation_validation",
@@ -51822,36 +52311,24 @@
       "updated_revision": 3320
     }
   ],
-  "revision": 3407,
+  "revision": 3446,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
       {
         "actor": "",
-        "created_revision": 3404,
-        "id": "ACT-034",
-        "node_id": "TASK-038",
-        "stage": "validation",
-        "started_at": "2026-12-23T12:52:47+00:00",
-        "state": "running",
-        "summary": "17 列雙頁對照一致，T48-4178 補首層路由、精確 DSA 與全前綴對照。",
-        "updated_at": "2026-12-23T12:52:47+00:00",
-        "updated_revision": 3404
-      },
-      {
-        "actor": "",
-        "created_revision": 3407,
-        "id": "ACT-035",
-        "node_id": "TASK-039",
-        "stage": "validation",
-        "started_at": "2026-12-23T12:52:52+00:00",
-        "state": "running",
-        "summary": "17 列雙頁對照一致，T48-4178 補首層路由、精確 DSA 與全前綴對照。",
-        "updated_at": "2026-12-23T12:52:52+00:00",
-        "updated_revision": 3407
+        "created_revision": 3435,
+        "id": "ACT-038",
+        "node_id": "TASK-041",
+        "stage": "implementation",
+        "started_at": "2026-12-23T12:57:55+00:00",
+        "state": "blocked",
+        "summary": "待保留官方 8b1fcd46 BF16 及尺度的 Basalt 對照入口；兩舊封裝及強制 MXFP8 路徑均不等價，不啟動外圍功能。",
+        "updated_at": "2026-12-23T12:59:19+00:00",
+        "updated_revision": 3441
       }
     ],
-    "primary_activity_id": "ACT-035"
+    "primary_activity_id": "ACT-038"
   },
   "schema_version": 1,
   "specs": [
@@ -52677,9 +53154,9 @@
         "SM120 TP1 Nano 95B Native",
         "docs/validation-plan.md"
       ],
-      "status": "implemented",
+      "status": "verified",
       "title": "GPU 常駐 MoE",
-      "updated_revision": 3403,
+      "updated_revision": 3417,
       "validation_intent": [
         "路由、TopK、專家分組與合併對照 Reference，驗分組邊界、計時及無逐專家回讀。"
       ]
@@ -52692,9 +53169,9 @@
         "SM120 TP1 Nano 95B Native",
         "docs/validation-plan.md"
       ],
-      "status": "implemented",
+      "status": "verified",
       "title": "KV、Attention、DSA 及 DeltaProduct",
-      "updated_revision": 3406,
+      "updated_revision": 3419,
       "validation_intent": [
         "逐層對照頁界、選列、因果遮罩與遞迴更新，記精度、耗時及傳輸。"
       ]
@@ -52707,9 +53184,9 @@
         "SM120 TP1 Nano 95B Native",
         "docs/validation-plan.md"
       ],
-      "status": "planned",
+      "status": "verified",
       "title": "分塊 Prefill、單路 Decode 與 GPU Sampling",
-      "updated_revision": 3294,
+      "updated_revision": 3432,
       "validation_intent": [
         "多列前向、尾塊、停止、重置與連續生成對照，禁止整詞表回讀及靜默降級。"
       ]
@@ -52722,14 +53199,14 @@
         "SM120 TP1 Nano 95B Native",
         "docs/validation-plan.md"
       ],
-      "status": "planned",
+      "status": "blocked",
       "title": "Native 整模核心驗收",
-      "updated_revision": 3301,
+      "updated_revision": 3442,
       "validation_intent": [
         "固定權重、精度、輸入輸出與冷暖邊界，驗 Reference 正確性及 Basalt 同條件 TTFT、Prefill、持續 Decode、回讀量與差異。缺項不通過。"
       ]
     }
   ],
-  "updated_at": "2026-12-23T12:52:52+00:00",
+  "updated_at": "2026-12-23T13:02:30+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
