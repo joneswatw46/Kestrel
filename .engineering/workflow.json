@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T05:21:36+00:00",
-    "checked_revision": 3178,
+    "checked_at": "2026-12-23T05:40:12+00:00",
+    "checked_revision": 3193,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5530,6 +5530,36 @@
       "summary": "T47-231310-c-vg_v0626 26/26 漏判改拒，T47-231310-mrgf0vzx 獨立 56 拒絕及 8 正常，固定詞表模擬 51/51。207/208 原生追問待 T-48。",
       "title": "工具重試前核對完整文字回應",
       "updated_revision": 3176
+    },
+    {
+      "artifact": "bench/prefix.cu",
+      "created_revision": 3180,
+      "id": "EVD-468",
+      "method": "1948db6、efd5b7a。檢查 512 個 FP32 及 4 個 FP64 位元、1 至 2048 筆排名、失敗判決、初始化及分塊傳遞。",
+      "status": "unknown",
+      "summary": "T47-231330-d-xs4ucqvz 雙建置各 2058 例及 4 個故障注入符合預期。暫存 24644 B 不變，配置時清零 8192 B。T47-231330-30ew6vi_ 的 sanitizer 建置六個 C++ 套件及兩個 Python 測試通過。CUDA、端到端收益及同版長文待驗。",
+      "title": "合併查詢上傳與 FP64 排名回傳",
+      "updated_revision": 3183
+    },
+    {
+      "artifact": "tests/dsa_run.py",
+      "created_revision": 3184,
+      "id": "EVD-469",
+      "method": "9aa7442、60d1591。以 8K 首槽模擬插入前置環及重複任務，確認不啟動擷取。",
+      "status": "unknown",
+      "summary": "T47-231330-30ew6vi_，F 測例舊版兩次未拒、修正後 7/7。B 獨立 262/262，原 106 個誤放全擋，保留 76 個正例。多路仍未接入，實機待驗。",
+      "title": "擷取前檢查所選題目的相依閉包",
+      "updated_revision": 3187
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 3188,
+      "id": "EVD-470",
+      "method": "9bfe5af、c0804a2、2d2929c。核對 JSON 和 SSE 標頭，拒絕衝突長度、分塊及單獨 CR/LF。",
+      "status": "unknown",
+      "summary": "T47-231330-c-r1-on_xt26l、T47-231330-30ew6vi_。B 首驗 6 個裸換行漏判，原線修正後 24 正 68 反均符合，F 2 正 8 反及固定詞表 51 組通過。原生 207/208 與追問待驗。",
+      "title": "斷線與重試按關閉連線分隔 HTTP 正文",
+      "updated_revision": 3191
     }
   ],
   "findings": [],
@@ -37223,6 +37253,156 @@
       "operation": "activity.update",
       "revision": 3178,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T05:34:38+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3179,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T05:39:59+00:00",
+      "changed_ids": [
+        "EVD-468"
+      ],
+      "operation": "evidence.add",
+      "revision": 3180,
+      "summary": "新增 EVD-468 合併查詢上傳與 FP64 排名回傳"
+    },
+    {
+      "at": "2026-12-23T05:40:00+00:00",
+      "changed_ids": [
+        "EVD-468",
+        "LINK-1207",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3181,
+      "summary": "新增 produced_by：TASK-027 → EVD-468"
+    },
+    {
+      "at": "2026-12-23T05:40:01+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-468",
+        "LINK-1208"
+      ],
+      "operation": "link.add",
+      "revision": 3182,
+      "summary": "新增 validates：AC-035 → EVD-468"
+    },
+    {
+      "at": "2026-12-23T05:40:02+00:00",
+      "changed_ids": [
+        "EVD-468"
+      ],
+      "operation": "evidence.status",
+      "revision": 3183,
+      "summary": "EVD-468：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:40:02+00:00",
+      "changed_ids": [
+        "EVD-469"
+      ],
+      "operation": "evidence.add",
+      "revision": 3184,
+      "summary": "新增 EVD-469 擷取前檢查所選題目的相依閉包"
+    },
+    {
+      "at": "2026-12-23T05:40:03+00:00",
+      "changed_ids": [
+        "EVD-469",
+        "LINK-1209",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3185,
+      "summary": "新增 produced_by：TASK-027 → EVD-469"
+    },
+    {
+      "at": "2026-12-23T05:40:04+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-469",
+        "LINK-1210"
+      ],
+      "operation": "link.add",
+      "revision": 3186,
+      "summary": "新增 validates：AC-035 → EVD-469"
+    },
+    {
+      "at": "2026-12-23T05:40:05+00:00",
+      "changed_ids": [
+        "EVD-469"
+      ],
+      "operation": "evidence.status",
+      "revision": 3187,
+      "summary": "EVD-469：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:40:06+00:00",
+      "changed_ids": [
+        "EVD-470"
+      ],
+      "operation": "evidence.add",
+      "revision": 3188,
+      "summary": "新增 EVD-470 斷線與重試按關閉連線分隔 HTTP 正文"
+    },
+    {
+      "at": "2026-12-23T05:40:07+00:00",
+      "changed_ids": [
+        "EVD-470",
+        "LINK-1211",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3189,
+      "summary": "新增 produced_by：TASK-028 → EVD-470"
+    },
+    {
+      "at": "2026-12-23T05:40:08+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-470",
+        "LINK-1212"
+      ],
+      "operation": "link.add",
+      "revision": 3190,
+      "summary": "新增 validates：AC-036 → EVD-470"
+    },
+    {
+      "at": "2026-12-23T05:40:09+00:00",
+      "changed_ids": [
+        "EVD-470"
+      ],
+      "operation": "evidence.status",
+      "revision": 3191,
+      "summary": "EVD-470：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:40:10+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3192,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T05:40:11+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3193,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -48079,6 +48259,60 @@
       "to": "EVD-467",
       "type": "validates",
       "updated_revision": 3175
+    },
+    {
+      "created_revision": 3181,
+      "from": "TASK-027",
+      "id": "LINK-1207",
+      "label": "",
+      "to": "EVD-468",
+      "type": "produced_by",
+      "updated_revision": 3181
+    },
+    {
+      "created_revision": 3182,
+      "from": "AC-035",
+      "id": "LINK-1208",
+      "label": "",
+      "to": "EVD-468",
+      "type": "validates",
+      "updated_revision": 3182
+    },
+    {
+      "created_revision": 3185,
+      "from": "TASK-027",
+      "id": "LINK-1209",
+      "label": "",
+      "to": "EVD-469",
+      "type": "produced_by",
+      "updated_revision": 3185
+    },
+    {
+      "created_revision": 3186,
+      "from": "AC-035",
+      "id": "LINK-1210",
+      "label": "",
+      "to": "EVD-469",
+      "type": "validates",
+      "updated_revision": 3186
+    },
+    {
+      "created_revision": 3189,
+      "from": "TASK-028",
+      "id": "LINK-1211",
+      "label": "",
+      "to": "EVD-470",
+      "type": "produced_by",
+      "updated_revision": 3189
+    },
+    {
+      "created_revision": 3190,
+      "from": "AC-036",
+      "id": "LINK-1212",
+      "label": "",
+      "to": "EVD-470",
+      "type": "validates",
+      "updated_revision": 3190
     }
   ],
   "phase": "implementation_validation",
@@ -48450,7 +48684,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3178,
+  "revision": 3193,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -48474,9 +48708,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "J-cont #3960 持鎖。FP64 入選位置主機排序與監測精度已離線驗證，仍待同版裝置 quick、8K/32K 校準與正式實填。",
-        "updated_at": "2026-12-23T05:21:34+00:00",
-        "updated_revision": 3177
+        "summary": "選題相依與兩向傳輸已離線驗證。J-cont 仍在途，待原管理員同版建置、8K 與 32K 取樣及正式實填。",
+        "updated_at": "2026-12-23T05:40:10+00:00",
+        "updated_revision": 3192
       },
       {
         "actor": "T-47",
@@ -48486,9 +48720,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "文字重試基準檢核及固定詞表 51 組模擬通過，待 T-48 原生 JSON、SSE 與 207/208 追問。",
-        "updated_at": "2026-12-23T05:21:35+00:00",
-        "updated_revision": 3178
+        "summary": "斷線與重試的 HTTP 分隔檢查已修正，固定詞表回歸通過，原生 207/208、JSON、SSE 及追問待驗。",
+        "updated_at": "2026-12-23T05:40:11+00:00",
+        "updated_revision": 3193
       },
       {
         "actor": "T-47",
@@ -49245,6 +49479,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T05:21:35+00:00",
+  "updated_at": "2026-12-23T05:40:11+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
