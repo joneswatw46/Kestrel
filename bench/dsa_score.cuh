@@ -1,9 +1,11 @@
 #pragma once
 
-#include "device.hpp"
 #include "kv_page.hpp"
+#if defined(__CUDACC__) || defined(__CUDA__)
+#include "device.hpp"
 #include <cuda_fp8.h>
 #include <math_constants.h>
+#endif
 #include <cmath>
 #include <span>
 #include <type_traits>
@@ -11,6 +13,21 @@
 namespace device {
 namespace kv_detail {
 
+// Cancellation between signed heads makes a fused multiply-add observable
+// even after narrowing the final score to FP32. Round the product first.
+#if defined(__CUDACC__) || defined(__CUDA__)
+__device__
+#endif
+inline double add_head(double total, double weight, double dot) {
+#ifdef __CUDA_ARCH__
+    return __dadd_rn(total, __dmul_rn(weight, dot));
+#else
+    volatile double product = weight * dot;
+    return total + product;
+#endif
+}
+
+#if defined(__CUDACC__) || defined(__CUDA__)
 // One warp per logical row. Reuse the dequantized key across the four
 // heads; never materialize a dense key history or a query-by-token matrix.
 template<class Head, class Score>
@@ -52,14 +69,16 @@ static __global__ void dsa_scores(const std::uint8_t* codes, const std::uint8_t*
         double total = 0;
         for (unsigned h = 0; h < 4; ++h) {
             failed |= !isfinite(weights[h]);
-            if (dots[h] > 0) total += double(weights[h]) * dots[h];
+            if (dots[h] > 0) total = add_head(total, weights[h], dots[h]);
         }
         const Score score = Score(total / sqrt(512.0));
         scores[index] = failed || !isfinite(score) ? CUDART_INF_F : score;
     }
 }
+#endif
 } // namespace kv_detail
 
+#if defined(__CUDACC__) || defined(__CUDA__)
 // Device buffers are disjoint and pinned until the stream completes. As
 // for selected attention, the slot owns a unique logical-to-physical map.
 // Only the visible prefix is read. q is already quantized and restored by
@@ -95,4 +114,5 @@ inline void score_dsa(std::span<const std::uint8_t> pages, std::size_t layer,
         scores.data(), unsigned(first), unsigned(scores.size()));
     check(cudaGetLastError());
 }
+#endif
 } // namespace device

@@ -1,6 +1,7 @@
 // Synthetic cutoff counterexample from indexer12.py. This does not decide
 // which scale the model requires. Only the stored index key changes.
 #include "dsa_select.hpp"
+#include "dsa_score.cuh"
 #include "kv_page_codec.hpp"
 #include "indexer_page.hpp"
 
@@ -138,6 +139,15 @@ void head_capture_test() {
     }
 }
 
+void signed_heads() {
+    using device::kv_detail::add_head;
+    for (double weight : {1. / 3., 1. + 0x1p-52}) {
+        const double first = weight < 1. ? add_head(0., 1., 1.) : add_head(0., weight, 3.);
+        check(add_head(first, -weight, 3.) == 0.);
+        check(float(std::fma(-weight, 3., first) / std::sqrt(512.)) != 0.f);
+    }
+}
+
 void query_overflow_retry() {
     for (std::size_t last = 127; last < 512; last += 128) {
         bench::IndexQuery q{};
@@ -162,6 +172,7 @@ void query_overflow_retry() {
 int main() {
     capture_test();
     head_capture_test();
+    signed_heads();
     query_overflow_retry();
     std::vector<std::uint8_t> storage(totalPageBytes(length));
     auto page = [&](std::size_t i) {
