@@ -90,7 +90,35 @@ void exact_network() {
         check(std::equal(expected.begin(), expected.end(), out.begin()));
         if (size < width) check(out[size] == UINT32_MAX);
     }
-    std::vector<double> equal(2 * chunk + 1, 1.);
+    // Full K, followed by a losing tile, then a partial tile which wins
+    // only on the final bit of the FP64 score. No ties may displace IDs.
+    std::vector<double> equal(width, 1.);
+    run(equal);
+    std::array<double, chunk> tail;
+    auto append = [&](unsigned base, unsigned n) {
+        unsigned waits = 0;
+        rank_exact(SerialBlock{waits}, values.data(), ids.data(), tail.data(), base, n,
+                   winners.data(), out.data(), &accepted, true);
+        return waits;
+    };
+    tail.fill(1.);
+    tail[0] = -2.;
+    check(append(width, chunk) == 0 && accepted == 1);
+    for (unsigned i = 0; i < width; ++i) check(out[i] == i && winners[i] == 1.);
+    tail[16] = std::nextafter(1., 2.);
+    append(width + chunk, 17);
+    check(accepted == 1 && out[0] == width + chunk + 16 && winners[0] == tail[16]);
+    for (unsigned i = 1; i < width; ++i) check(out[i] == i - 1 && winners[i] == 1.);
+    // Reject a losing overflow and keep the failure through a later tile.
+    run(equal);
+    tail[16] = -0x1.ffffffp127;
+    append(width, chunk);
+    check(accepted == 0);
+    tail[16] = 2.;
+    append(width + chunk, 17);
+    check(accepted == 0);
+
+    equal.push_back(1.);
     for (unsigned pos : {0u, chunk + 1, 2 * chunk}) {
         // Halfway between FLT_MAX and 2^128 rounds to infinity, even
         // when the score is negative and would drop out of the top K.

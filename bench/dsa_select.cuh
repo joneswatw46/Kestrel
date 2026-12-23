@@ -105,6 +105,10 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
     if (base && *accepted != 1) return;
     const unsigned n = count == chunk ? chunk : padded(count);
     const unsigned start = base ? width : 0;
+    // A later position loses an exact tie. Never read the cutoff while
+    // the retained list is still shorter than K.
+    const double cutoff = base >= width ? winners[width - 1] : -DBL_MAX;
+    bool advances = false;
     bool invalid = false;
     for (unsigned i = block.lane; i < start + n; i += block.size) {
         if (i < start && i < base) {
@@ -112,6 +116,7 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
             ids[i] = out[i];
         } else if (i >= start && i - start < count) {
             const double value = tile[i - start];
+            advances |= value > cutoff;
             invalid |= !(value >= -DBL_MAX && value <= DBL_MAX);
             // Without the parallel FP32 audit, reject narrowing overflow
             // during the same tile load. Keep the original FP64 sort key.
@@ -135,6 +140,9 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
         if (!block.lane) *accepted = 0;
         return;
     }
+    // The vote is uniform and follows all range checks, even for losing
+    // scores. A skipped tile leaves the previous success and winners intact.
+    if (base >= width && !block.any(advances)) return;
     auto compare = [&](unsigned a, unsigned b, bool reverse) {
         const double x = values[a], y = values[b];
         const auto i = ids[a], j = ids[b];
@@ -172,8 +180,9 @@ inline void rank_exact(Block block, double* values, std::uint32_t* ids,
         winners[i] = values[i];
         out[i] = ids[i];
     }
-    block.wait();
-    if (!block.lane) *accepted = 1;
+    // Only the next kernel on this stream (or a completed readback)
+    // consumes these writes. Later valid tiles inherit the first success.
+    if (!base && !block.lane) *accepted = 1;
 }
 } // namespace device::dsa_detail
 
