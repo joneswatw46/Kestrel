@@ -113,7 +113,7 @@ endif()
 if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
   foreach(suite IN ITEMS tp1 sm120_gate full_index service_budget context_plan kv_capacity fp8_kv kv_page kv_page_codec
-                         kv_prefill kv_slot kv_prefill_replay kv_budget kv_storage dsa_select dsa_rows dsa_replay dsa_scale
+                         kv_prefill kv_slot kv_prefill_replay kv_budget kv_storage dsa_select dsa_rows dsa_replay dsa_scale dsa_audit
                          chat_response chat_request chat_utf8 chat_delivery chat_endpoint)
     add_executable(kestrel-${suite}-test tests/${suite}.cpp)
     target_include_directories(kestrel-${suite}-test PRIVATE bench src)
@@ -188,6 +188,11 @@ if(BUILD_TESTING)
   add_test(NAME retrieval-tier COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_retrieval_tier.py)
   set_tests_properties(retrieval-tier PROPERTIES LABELS tp1)
+  foreach(suite IN ITEMS dsa_profile dsa_run)
+    add_test(NAME ${suite} COMMAND Python3::Interpreter -B
+             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${suite}.py)
+    set_tests_properties(${suite} PROPERTIES LABELS tp1)
+  endforeach()
   add_executable(kestrel-speculative-test tests/speculative.cpp)
   target_include_directories(kestrel-speculative-test PRIVATE bench)
   target_link_libraries(kestrel-speculative-test PRIVATE kestrel)
