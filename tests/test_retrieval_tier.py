@@ -237,12 +237,15 @@ class TestRetrievalTier(unittest.TestCase):
             for args, reason in (
                     (cli + step * 2, b'supply --step once'),
                     (cli + step * 2 + reset, b'supply --step once'),
-                    (cli + reset + step * 2, b'reset record (0, 0): resident exit 137'),
+                    (cli + reset + step * 2,
+                     b'reset record (0, 0): resident exit 137 (duplicate evidence for --step)'),
+                    (cli + reset * 2 + step * 2,
+                     b'reset record (0, 0): resident exit 137 (duplicate evidence for --reset)'),
                     (cli + wrong_pair + reset * 2, b"done output line=2 expected=b'1047'"),
                     (cli[:4] + ['--manifest'] + step, b'supply --step once'),
                     (cli + step[:6] + [link] + step[7:], b'capture file reused'),
                     (cli + step[:3] + ['137', root / 'missing'] + step[5:] + reset * 2,
-                     b'done record (0, 0): resident exit 137'),
+                     b'done record (0, 0): resident exit 137 (duplicate evidence for --reset)'),
                     (cli + step[:7] + ['unknown', rotated] + step[9:] + reset,
                      b"cancel record (0, 0): resident exit 'unknown'"),
                     (cli + step[:8] + [rotated] + step[9:], b'cancel record (0, 0): prompt digest mismatch'),
@@ -263,7 +266,8 @@ class TestRetrievalTier(unittest.TestCase):
             result = subprocess.run(cli + reset * 2, capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout, b'')
-            self.assertIn(b'record (0, 0): expected=6309 got=18677', result.stderr)
+            self.assertIn(b'record (0, 0): expected=6309 got=18677 (duplicate evidence for --reset)',
+                          result.stderr)
 
     def test_cli_bad_exit_keeps_first_difference(self):
         import subprocess
