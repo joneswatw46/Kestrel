@@ -57,7 +57,7 @@ void exact_network() {
             if (n <= 4) check(waits <= 3 + (base ? 12 : 0) + 1);
         }
     };
-    for (unsigned size : {1u, 2u, 7u, 1023u, 1024u, 1025u, 2047u, 2048u, 2049u,
+    for (unsigned size : {1u, 2u, 7u, 63u, 64u, 65u, 1023u, 1024u, 1025u, 2047u, 2048u, 2049u,
                           3071u, 3072u, 3073u, 8192u, 8195u, 32768u, 32771u, 131072u, 262144u}) {
         std::vector<double> scores(size);
         for (unsigned i = 0; i < size; ++i) {
@@ -83,6 +83,11 @@ void exact_network() {
             check(std::bit_cast<std::uint64_t>(winners[i]) ==
                   std::bit_cast<std::uint64_t>(scores[expected[i]]));
         }
+        // Attention consumes the FP64 winners in absolute position order.
+        // Keep the independent stable-sort oracle, including its tie choices.
+        std::sort(expected.begin(), expected.end());
+        kestrel::order_dsa_positions(std::span(out).first(expected.size()), size);
+        check(std::equal(expected.begin(), expected.end(), out.begin()));
         if (size < width) check(out[size] == UINT32_MAX);
     }
     std::vector<double> equal(2 * chunk + 1, 1.);
@@ -119,6 +124,43 @@ void rejects(F run) {
         return;
     }
     throw std::runtime_error("accepted invalid DSA input");
+}
+
+void position_order_failures() {
+    using kestrel::order_dsa_positions;
+    auto invalid = [](std::vector<std::uint32_t> ids, std::size_t visible) {
+        const auto original = ids;
+        rejects<std::exception>([&] { order_dsa_positions(ids, visible); });
+        check(ids == original);
+    };
+    invalid({}, 0);
+    invalid({1, 0}, 3);
+    invalid({2, 1, 0}, 2);
+    invalid({2, 1, 2}, 3);
+    invalid({2, 1, 3}, 3);
+    std::vector<std::uint32_t> ids(kestrel::kDsaTopK);
+    std::iota(ids.rbegin(), ids.rend(), 0u);
+    invalid(ids, kestrel::kMaxTokens + 1);
+    ids.push_back(2048);
+    invalid(ids, kestrel::kMaxTokens);
+    ids.resize(kestrel::kDsaTopK - 1);
+    invalid(ids, kestrel::kMaxTokens);
+    ids.push_back(0);
+    // A late error cannot partially reorder this answer or leave positions
+    // set for the next, shorter one. Exercise both sides of a word boundary.
+    for (auto bad : {63u, 64u, 262144u, UINT32_MAX}) {
+        ids.back() = bad;
+        invalid(ids, kestrel::kMaxTokens);
+        std::array<std::uint32_t, 65> next;
+        std::iota(next.rbegin(), next.rend(), 0u);
+        order_dsa_positions(next, next.size());
+        for (unsigned i = 0; i < next.size(); ++i) check(next[i] == i);
+    }
+    ids.back() = 262143;
+    auto expected = ids;
+    std::sort(expected.begin(), expected.end());
+    order_dsa_positions(ids, kestrel::kMaxTokens);
+    check(ids == expected);
 }
 
 void boundaries() {
@@ -188,6 +230,7 @@ void compare_history(std::uint32_t length) {
 int main() {
     boundaries();
     exact_network();
+    position_order_failures();
     std::vector<std::uint32_t> table(kestrel::pageCount(2049));
     std::iota(table.begin(), table.end(), 0u);
     std::swap(table.front(), table.back());
