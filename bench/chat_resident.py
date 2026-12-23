@@ -213,6 +213,7 @@ class ToolBindings:
         self.arguments = {}
         self.names = {}
         self.declared = set()
+        self.repeated_declaration = False
 
     def check_completion(self, frame, *, streaming):
         # ChatResponse reuses one header for every delta. Bind each
@@ -361,6 +362,8 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             if 'type' in call:
                 if call['type'] != 'function':
                     raise ValueError('unsupported tool type')
+                if owner in tool_bindings.declared:
+                    tool_bindings.repeated_declaration = True
                 tool_bindings.declared.add(owner)
             if whole and 'function' not in call:
                 raise ValueError('missing tool function')
@@ -505,6 +508,11 @@ def valid_stream(response, require_done, *, request=None):
         if finished is not None and tool_bindings.standalone_payload:
             return False
         seen = True
+    # ChatResponse::tool introduces each index once. A second declaration
+    # can reuse arguments from a cancelled call. The native object header
+    # may arrive after both introductions, even on the usage record.
+    if tool_bindings.admitted and tool_bindings.native_completion and tool_bindings.repeated_declaration:
+        return False
     return seen and valid_choice_end(finished, request) and not fields and (done or not require_done)
 
 
