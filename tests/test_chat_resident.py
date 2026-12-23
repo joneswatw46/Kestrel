@@ -1256,6 +1256,19 @@ def check_request_tools(buffered, streamed, request, history):
             if (valid(role + text + reply, body) or valid(role + text + role + native_end, body)
                     or not valid(reply, body) or not valid(role + text + reply, dict(stream=True))):
                 raise AssertionError('joined two assistant turns across a retry')
+            # A delayed second introduction can precede the retry's first
+            # one. Both calls still have valid IDs and complete arguments.
+            frames = reply.split(b'\n\n')
+            events = tool_events(frames)
+            first, second = [i for i, event in enumerate(events)
+                             if any('type' in call for call in event['delta'].get('tool_calls', []))]
+            # Leave all arguments after both introductions.
+            frames.insert(first, frames.pop(second))
+            swapped = b'\n\n'.join(frames)
+            truncated = swapped.replace(b'"finish_reason":"tool_calls"', b'"finish_reason":"length"')
+            for wire in (swapped, truncated):
+                if valid(wire, body) or not valid(wire, dict(stream=True)):
+                    raise AssertionError('wrong tool declaration order on native SSE retry')
             partial = b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]}}]}\n\n'
             for call in (dict(index=0), dict(index=0, function={}),
                          dict(index=0, type='function', function=dict(arguments=''))):

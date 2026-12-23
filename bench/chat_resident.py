@@ -362,7 +362,9 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             if 'type' in call:
                 if call['type'] != 'function':
                     raise ValueError('unsupported tool type')
-                if owner in tool_bindings.declared:
+                # Native ChatResponse::tool appends in index order. A
+                # complete set at finish cannot detect swapped introductions.
+                if owner != len(tool_bindings.declared):
                     tool_bindings.invalid_tool_order = True
                 tool_bindings.declared.add(owner)
             if whole and 'function' not in call:
