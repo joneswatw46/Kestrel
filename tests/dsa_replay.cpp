@@ -12,11 +12,53 @@
 #include <unordered_map>
 #include <vector>
 #include "dsa_select.hpp"
+#include "dsa_select.cuh"
 #include "dsa_rows.hpp"
+#include "indexer_key.hpp"
 #include "kv_page_codec.hpp"
 #include "kv_slot.hpp"
+#include "rank_replay_fixture.hpp"
 
 namespace {
+// Exercise the device sorting network and the independent readback together.
+// Reproduce the *location* of T48-3828B's first inversion with synthetic keys.
+void replay_precision_pair(unsigned count, unsigned rank) {
+    using namespace device::dsa_detail;
+    struct Serial {
+        unsigned lane = 0, size = 1;
+        void wait() const {}
+        bool any(bool value) const { return value; }
+    };
+    bench::IndexReadback audit;
+    bench::IndexQuery query{};
+    query[0] = query[129] = query[512] = query[513] = 1.f;
+    const bench::IndexHeads heads{1., 1. + 0x1p-26, 0., 0.};
+    std::vector<double> exact;
+    for (auto mark : rank_pair_fixture(count, rank, count - 1)) {
+        std::array<float, 128> key{};
+        key[127] = 448.f; // exact scale of one, outside the active components
+        key[0] = mark == 2 ? 2.f : mark == 0 ? 1.f : 0.f;
+        key[1] = mark == 1 ? 1.f : 0.f;
+        audit.append(0, exact.size(), key);
+        exact.push_back((key[0] + key[1] * heads[1]) / std::sqrt(512.));
+    }
+    std::vector<float> scores(exact.begin(), exact.end());
+    auto rounded = kestrel::select_dsa_positions(scores, count - 1);
+    std::array<double, width + chunk> scratch;
+    std::array<std::uint32_t, width + chunk> ids;
+    std::array<double, width> winners;
+    std::array<std::uint32_t, width> out;
+    int accepted = 0;
+    for (unsigned base = 0; base < count; base += chunk)
+        rank_exact(Serial{}, scratch.data(), ids.data(), exact.data() + base, base,
+                   std::min(chunk, count - base), winners.data(), out.data(), &accepted);
+    if (accepted != 1 || rounded[rank] != rank || out[rank] != count - 1)
+        throw std::runtime_error("lost distinct FP32 and FP64 winners");
+    audit.check_rank(0, query, scores, rounded, &heads, {out.data(), rounded.size()});
+    if (audit.verified_scores != count)
+        throw std::runtime_error("incomplete dual rank replay");
+}
+
 kestrel::KvRow marker(std::size_t token) {
     kestrel::KvRow row;
     const float peak = 448.f * float(token + 1);
@@ -1324,6 +1366,9 @@ int main() {
     auto fail = [&](const char* msg) { cout << "FAIL: " << msg << '\n'; ok = false; };
 
     replay_shared_page();
+    replay_precision_pair(45, 25);
+    replay_precision_pair(1025, 1023);
+    replay_precision_pair(3073, 2047);
     replay_wide_positions();
     for (size_t retained : {0u, 1u, 7u, 14u}) {
         replay_relocated_retry(retained);
