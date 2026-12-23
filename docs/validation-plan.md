@@ -88,7 +88,7 @@ Unix 隔離測試可在上述啟動命令末尾加 `--http-fd FD`。由測試端
 
 工具子集接受單一 user 與具有 name、description、parameters 的 function 宣告。可接一組 assistant 呼叫、依 tool_call_id 配對的所有文字結果及下一輪 user。固定版編碼按呼叫次序整理反序結果，單輪、帶工具首輪及追問分別以 17、76、108 個 ID 對照。回填只接受既有的 role、content、tool_call_id。模型端的呼叫名稱須已宣告，參數按索引重組，客戶端提供結果。
 
-對已受理且含 `messages` 的原生緩衝 SSE 回覆，每個工具索引只能宣告一次 `type=function`。重複宣告即使沿用相同 ID 與函式名稱也要拒絕，以免把取消前的參數當成重試內容。即使最後一筆才出現 `object=chat.completion.chunk`，也須回查先前宣告。僅重述名稱的參數片段和不同索引的同名工具仍可交錯出現。用 `python3 -B tests/test_chat_prompt.py` 核對原生、簡寫與獨立重播。
+對已受理且含 `messages` 的原生緩衝 SSE 回覆，每個工具索引只能宣告一次 `type=function`，該索引的第一段非空參數必須在宣告當下或之後才出現。重複宣告即使沿用相同 ID 與函式名稱也要拒絕，以免把取消前的參數當成重試內容。即使最後一筆才出現 `object=chat.completion.chunk`，也須回查先前宣告。僅重述名稱的參數片段和不同索引的同名工具仍可交錯出現。用 `python3 -B tests/test_chat_prompt.py` 核對原生、簡寫與獨立重播。
 
 T-48 #3343 在 `85e7b7b` 以 Nano 95B `8b1fcd46`、FP8 KV、每次最多 512 個輸出位置，取得 read(a)、read(b) 兩個不同 ID。固定結果 first、second 反序回填後追問 a，答案含 first。兩輪各核對 JSON 與緩衝 SSE。
 
@@ -529,6 +529,8 @@ T48-3828E 在 `70c65c2` 通過原輸入短文、2,049 列與取消重置，重�
 收齊取消與重播紀錄後，在同一條六題指令追加一次 `--reset SLOT VARIANT EXIT PROMPT STDOUT STDERR`。指定重播題目的原始提示、重播退出碼及獨立的重播輸出和日誌。先驗完六題，再以該題的提示摘要及已讀取的兩個預測 ID 核對重播。即使另一題的首答相同，也不能借用它的次答。重播失敗時整次檢查不得印出 PASS。
 
 若另有同版 `--stdin-prompt` 的兩份獨立紀錄，可在六題指令追加一次 `--step SLOT VARIANT DONE_EXIT DONE_PROMPT DONE_STDOUT DONE_STDERR CANCEL_EXIT CANCEL_PROMPT CANCEL_STDOUT CANCEL_STDERR`。兩份提示均須符合指定題目的摘要。完成時核對原本的兩個 ID 和 `done`，取消時核對首個 ID 和 `cancelled`。不得共用輸出或日誌檔。與 `--reset` 並用時，按擷取順序列出兩組選項，組內先驗完成再驗取消。只在全部通過後列印 `PASS retrieval step`。只有重播紀錄的批次保留原有驗收範圍。
+
+六題與各組參數完整時，先核對六題，再依序檢查重播與步進。重複的 `--reset` 或 `--step` 仍須拒絕，保留較早的錯答、非零退出或輸出首差。單獨完成與取消時，先核退出碼，再核首答，首答錯誤時不讀後續日誌。
 
 8K 首題以 H 批 `b422c14` 的 0-0 為例，首答 6309、次答 1046。重播應依序收到 6309、`cancelled`、6309、1046、`done`，各以 LF 結尾。兩段共寫入 16,381 列，分別核對因果前綴，共計 536,739,848 筆分數。沿用原始收據離線重驗時分列產生與檢查紀錄的版本，缺任一原檔保留待驗。
 
