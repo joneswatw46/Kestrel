@@ -1,7 +1,7 @@
 """Byte-level fields for the single-sequence resident eviction probe."""
 
 
-def greedy_pair(raw, *, verify_first=None):
+def greedy_pair(raw, *, verify_first=None, verify_pair=None):
     if type(raw) is not bytes:
         raise ValueError("invalid greedy ID pair: expected bytes")
 
@@ -23,6 +23,8 @@ def greedy_pair(raw, *, verify_first=None):
     if verify_first is not None:
         verify_first(first)
     second, end = read_id(start, b"\n", 1)
+    if verify_pair is not None:
+        verify_pair((first, second))
     if end != len(raw):
         raise ValueError("invalid greedy ID pair: extra bytes after LF")
     return first, second

@@ -174,11 +174,13 @@ def read_run(run, root, used=None, *, prior_answers=None):
         err = read_capture(root / run['stderr'], used, 65536)
         tail = check_header(rows, err, first)
 
+    def verify_pair(pair):
+        # Compare a complete second ID before diagnosing any trailing bytes.
+        if prior_answers is not None and digest in prior_answers and prior_answers[digest] != pair:
+            raise ValueError(f'greedy output mismatch {pair} expected={prior_answers[digest]}')
+
     ids = greedy_pair(read_capture(root / run['stdout'], used, STDOUT_LIMIT),
-                      verify_first=verify_first)
-    # The second ID is emitted before the audit counters and timing record.
-    if prior_answers is not None and digest in prior_answers and prior_answers[digest] != ids:
-        raise ValueError(f'greedy output mismatch {ids} expected={prior_answers[digest]}')
+                      verify_first=verify_first, verify_pair=verify_pair)
     sample = _profile_timings(mode, rows, err, tail)
     for key in TELEMETRY:
         if key in run:
