@@ -2,6 +2,7 @@
 #include "device.hpp"
 #include "fp8_scales.hpp"
 #include "sm120.hpp"
+#include "native.hpp"
 #include "text.cuh"
 #include "moe.cuh"
 #include "plan.hpp"
@@ -1488,7 +1489,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          bool check_index = false, bool rank_index = false, bool selected_index = false,
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    const bool resident_greedy = mode == "--resident-greedy";
+    const bool native_core = mode == "--native";
+    const bool resident_greedy = mode == "--resident-greedy" || native_core;
     const bool resident_step = mode == "--resident-step";
     const bool resident = resident_greedy || resident_step;
     if (fp8_kv && (!resident || !std::is_same_v<T, double>))
@@ -1626,6 +1628,10 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     if (length) kv_capacity.include(length, count);
     const int capacity = kv_capacity.rows();
+    if (native_core)
+        kestrel::native::require_request(tokens, count, !fp8_kv || index_keys || stepped ||
+            !prompts.empty() || std::getenv("KESTREL_CONV_TRACE") ||
+            std::getenv("KESTREL_MIXER_TRACE") || std::getenv("KESTREL_STEP_TRACE"));
     const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (projection_path) {
         if (capacity > top_k) throw std::invalid_argument("projection capture requires a short prefix");
@@ -1662,6 +1668,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     bool resident_first_reported = false;
     kestrel::DeviceBudget budget{};
     std::optional<kestrel::DeviceBudget> pending_kv;
+    int native_rows = 0;
     if (resident) {
         if (prop.integrated) throw std::runtime_error("resident mode requires discrete device");
         [[maybe_unused]] const kestrel::Tp1 tp1{};
@@ -1678,6 +1685,17 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
+        if (native_core) {
+            // Session residual, input, update and dense scratch, plus
+            // batched routed and shared projections. Reuse across layers.
+            constexpr auto per_row = sizeof(double) * (streams * width + 2 * width + hidden +
+                experts + latent * (3 + selected) + selected * expert_hidden + width) +
+                sizeof(Routing<double>);
+            auto cfg = kestrel::native::configure(prop.major, prop.minor, prop.integrated,
+                pattern, tokens.size(), budget, free_bytes, 4096, per_row);
+            budget = cfg.budget;
+            native_rows = cfg.chunk;
+        }
         budget.check_resident_capacity(free_bytes);
         resident_device.emplace(cp, *layout);
     }
@@ -1685,8 +1703,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     resident_device ? &*resident_device : nullptr};
     // Keep the original serial diagnostic outside the validated live depth range.
     const int cap = live && std::string_view(argv[4]) != "off" ? parse(argv[5]) : 0;
-    const int max_rows = cap >= 2 && cap <= 3 && count > 3 ? cap : 1;
-    auto readout = text_output ? std::make_unique<Readout<T>>(weights, max_rows) : nullptr;
+    const int max_rows = native_core ? native_rows : (cap >= 2 && cap <= 3 && count > 3 ? cap : 1);
+    auto readout = text_output ? std::make_unique<Readout<T>>(weights, native_core ? 1 : max_rows) : nullptr;
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;

@@ -1,6 +1,7 @@
 #pragma once
 #include "checkpoint.hpp"
 #include "tp1.hpp"
+#include "sm120.hpp"
 
 #include <string_view>
 
@@ -29,6 +30,42 @@ struct ExpertView {
 struct Expert {
     ExpertView expand, reduce;
 };
+
+constexpr int max_chunk = 8;
+constexpr unsigned routed_layers = 28, expert_count = 512;
+constexpr unsigned selected_count = 10;
+constexpr unsigned long long table_bytes = routed_layers * expert_count * sizeof(Expert);
+
+struct Config {
+    int chunk;
+    DeviceBudget budget;
+};
+
+// Inputs come from the validated params/index pair, ResidentLayout and the
+// current device. Avoid an allocation probe that can consume the reservation.
+inline Config configure(int major, int minor, bool integrated, std::string_view pattern,
+                        size_t prompt, DeviceBudget base, std::uint64_t free,
+                        std::uint64_t fixed, std::uint64_t per_row) {
+    device::require_sm120(major, minor);
+    if (integrated || pattern.size() != 72 || !prompt || prompt > 2048 ||
+        !base.weights || !base.reserve || !per_row ||
+        std::count(pattern.begin(),pattern.end(),'M') != 32 ||
+        std::count(pattern.begin(),pattern.end(),'*') != 8 ||
+        std::count(pattern.begin(),pattern.end(),'E') != routed_layers ||
+        std::count(pattern.begin(),pattern.end(),'-') != 4)
+        throw std::invalid_argument("unsupported Native model or device");
+    for (size_t i = 0; i < pattern.size(); ++i)
+        if ((pattern[i] == 'E' || pattern[i] == '-') &&
+            (!i || (pattern[i-1] != 'M' && pattern[i-1] != '*')))
+            throw std::invalid_argument("unpaired Nano stage");
+    base.workspace = sum_device_bytes({base.workspace, table_bytes, fixed});
+    base.check_resident_capacity(free);
+    const auto fit = std::min<std::uint64_t>((free - base.required()) / per_row, prompt);
+    if (!fit) throw std::runtime_error("Native row exceeds VRAM");
+    const auto rows = std::min<std::uint64_t>(max_chunk, fit);
+    base.workspace += rows * per_row;
+    return {static_cast<int>(rows), base};
+}
 
 inline void matrix(const Tensor& t, std::string_view dtype, unsigned rows, unsigned cols) {
     if (!rows || !cols || t.dtype != dtype || (dtype != "BF16" && dtype != "U8") ||

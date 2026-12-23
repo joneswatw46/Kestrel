@@ -12,6 +12,24 @@ static void reject(auto op) {
     throw std::runtime_error("unsafe contract accepted");
 }
 int main() {
+    std::string pattern(8, '*');
+    for (int i = 0; i < 32; ++i) pattern += i < 4 ? "M-" : "ME";
+    const DeviceBudget budget{100,0,40,10};
+    auto config = [&](int minor, bool shared, std::uint64_t bytes) {
+        return configure(12, minor, shared, pattern, 12, budget, bytes, 10, 20);
+    };
+    const auto base = table_bytes + 160;
+    check(config(0,false,base+20).chunk == 1);
+    check(config(0,false,base+159).chunk == 7);
+    check(config(0,false,base+160).budget.required() == base+160);
+    check(config(0,false,base+999).chunk == max_chunk);
+    try { config(0,false,base+19); return 1; } catch (const std::runtime_error&) {}
+    try { config(1,false,base+160); return 1; } catch (const std::runtime_error&) {}
+    reject([&]{ config(0,true,base+160); });
+    std::swap(pattern[0],pattern[9]);
+    reject([&]{ config(0,false,base+160); });
+    pattern.clear();
+    reject([&]{ config(0,false,base+160); });
     const int ids[]{0,262143};
     require_request(ids, 2047, false);
     reject([&]{ require_request(ids, 2048, false); });
