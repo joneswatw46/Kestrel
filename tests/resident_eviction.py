@@ -18,6 +18,17 @@ from resident import check_resident_header
 from resident_fp8 import LAYOUT, WORKSPACE
 
 
+# The longest stdout is cancel + retry (three six-digit IDs with LF,
+# "cancelled\n" and "done\n"). Keep enough extra bytes to diagnose the
+# first bad field, even if a failed run redirected a huge trace to stdout.
+STDOUT_LIMIT = 3 * 7 + len(b'cancelled\ndone\n') + 24
+
+
+def read_stdout(path):
+    with path.open('rb') as stream:
+        return stream.read(STDOUT_LIMIT)
+
+
 def check_prompt(rows, path, expected):
     if not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('expected a lowercase SHA-256 digest')
@@ -225,15 +236,16 @@ if __name__ == '__main__':
                 logs[source] = mode
                 return stream.read()
 
-        pair = check_capture_readers(args.rows, parse_exit(args.exit_code), args.stdout.read_bytes,
+        pair = check_capture_readers(args.rows, parse_exit(args.exit_code), lambda: read_stdout(args.stdout),
                                      lambda: read_log(args.stderr, 'greedy'), verify_first=verify_first)
         if args.reset:
             code, output, log = args.reset
-            check_reset_readers(args.rows, parse_exit(code), Path(output).read_bytes, Path(log).read_bytes, pair)
+            check_reset_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
+                                Path(log).read_bytes, pair)
         if args.single_step:
             for mode, capture in (('done', args.single_step[:3]), ('cancel', args.single_step[3:])):
                 code, output, log = capture
-                check_step_readers(args.rows, parse_exit(code), Path(output).read_bytes,
+                check_step_readers(args.rows, parse_exit(code), lambda: read_stdout(Path(output)),
                                    lambda: read_log(Path(log), mode), pair, mode)
     except (ValueError, OSError) as exc:
         parser.error(str(exc) or 'invalid greedy ID pair')
