@@ -2101,6 +2101,21 @@ def self_test():
     switch_test()
 
 
+def gpu_reference(root, mode, **arrays):
+    from text_recovery import drain
+    from time import monotonic
+
+    drain()
+    start = monotonic()
+    with tempfile.TemporaryDirectory(prefix='l4-') as tmp:
+        for key, data in arrays.items():
+            np.save(Path(tmp) / key, data, allow_pickle=False)
+        subprocess.run([os.environ['KESTREL_L4_PYTHON'], '-B', '-s',
+                        Path(__file__).with_name('l4_mtp.py'), mode, root, tmp], check=True)
+    drain()
+    print('PASS GPU reference including staging', mode, monotonic() - start, flush=True)
+
+
 def draft_scores(exe, root, seq, ids, trace):
     from mtp_input import reader
     from mtp_moe import verify_long_draft
@@ -2120,10 +2135,17 @@ def draft_scores(exe, root, seq, ids, trace):
 
     # EVD-087 predates the wider draft expert path in 021b8bd. Validate
     # every score independently before checking the exact 33eb81f trace.
-    fresh = verify_long_draft(
-        root, reader(root), tokens, states, payload, run,
-        expected_digest='5d574323d1c44d50a1cc133f6b7c284a10bcc41a16a86e3b3bee719f527e5cc6',
-    )
+    pin = '5d574323d1c44d50a1cc133f6b7c284a10bcc41a16a86e3b3bee719f527e5cc6'
+    if 'KESTREL_L4_PYTHON' in os.environ:
+        from vision_project import digest
+        reader(root)  # retain the independent MTP metadata and layout checks
+        check_long_inputs(payload, tokens, states)
+        fresh = run(payload, len(tokens))
+        check_draft_switch(run(payload * 2, len(tokens) * 2), fresh)
+        assert digest(fresh['output']) == pin
+    else:
+        fresh = verify_long_draft(root, reader(root), tokens, states, payload, run,
+                                  expected_digest=pin)
     single = fresh['output']
     # At 388 the target already predicts EOS, so the policy loop never
     # asks for a draft there. Rebuild both earlier windows recursively.
@@ -2136,7 +2158,11 @@ def draft_scores(exe, root, seq, ids, trace):
         drain()
         windows.append(recursive_window(recursive_rows(exe, root, payload, p+3), fresh, p))
     drain()
-    check_reference(root, tokens, states, np.stack(windows), anchors)
+    if 'KESTREL_L4_PYTHON' in os.environ:
+        gpu_reference(root, 'draft', tokens=tokens, states=states, fresh=fresh,
+                      windows=np.stack(windows))
+    else:
+        check_reference(root, tokens, states, np.stack(windows), anchors)
     scores, terminal = (w['output'] for w in windows)
     # LiveDraft stops proposing at the first EOS, even on a rejected path.
     proposed = scores.argmax(1).tolist()
@@ -2162,9 +2188,14 @@ def audit(exe, pixels, root, tmp):
     assert len(seq) == 390 and len(ids) == 372 and ids[-4:] == [1724, 4360, 1063, 2]
     assert digest(trace) == 'cc08f3cc5b9a5d10f7e85a8d36cc7e002406ac49aafbd75972e627667c999356'
     np.testing.assert_array_equal(trace[18:, -262144:].argmax(1), ids)
-    terminal, recursive, earlier = draft_scores(exe, root, seq, ids, trace)
-    vectors = projections(pixels, root)
-    verify(root, vectors, [(clean, 'A')])
+    if 'KESTREL_L4_PYTHON' in os.environ:
+        vectors = projections(pixels, root)
+        gpu_reference(root, 'target', tokens=seq, ids=ids, trace=trace, image=vectors['A'])
+        terminal, recursive, earlier = draft_scores(exe, root, seq, ids, trace)
+    else:
+        terminal, recursive, earlier = draft_scores(exe, root, seq, ids, trace)
+        vectors = projections(pixels, root)
+        verify(root, vectors, [(clean, 'A')])
 
     # Controlled proposals contain ordinary v15 IDs only. Never inject a
     # control token through the recorded-proposal CLI. The accepted EOS must
@@ -2211,7 +2242,11 @@ def audit(exe, pixels, root, tmp):
             if common < len(draft):
                 branch = np.vstack([trace[:start], staged])
                 best = int(branch[-1, -262144:].argmax())
-                verify(root, vectors, [((seq[:start]+draft, [best], branch), 'A')])
+                if 'KESTREL_L4_PYTHON' in os.environ:
+                    gpu_reference(root, 'target', tokens=seq[:start]+draft, ids=[best],
+                                  trace=branch, image=vectors['A'])
+                else:
+                    verify(root, vectors, [((seq[:start]+draft, [best], branch), 'A')])
                 del branch
             if scores is not None:
                 # Use the verified branch, not the new retry, as the oracle.
