@@ -102,6 +102,21 @@ class IndexReadback {
     bool require_all_ranks;
     std::array<std::size_t, kestrel::kLayers> ranked{};
 
+    // Interleave independent rows to reuse each query feature. Keep each
+    // dot in feature order, including cancellation at late positions.
+    template<std::size_t N>
+    static std::array<IndexHeads, N> key_dots(const Entry* rows, const IndexQuery& query) {
+        std::array<std::array<float, 128>, N> keys;
+        for (std::size_t r = 0; r < N; ++r)
+            kestrel::decode_fp8_kv(rows[r].codes, rows[r].scale, keys[r]);
+        std::array<IndexHeads, N> dots{};
+        for (std::size_t i = 0; i < keys[0].size(); ++i)
+            for (std::size_t r = 0; r < N; ++r)
+                for (std::size_t h = 0; h < dots[r].size(); ++h)
+                    dots[r][h] += double(keys[r][i]) * query[h * keys[r].size() + i];
+        return dots;
+    }
+
     // Scores are finite and the history is nonempty. A strict order gives
     // K distinct positions. If exactly K-1 visible positions beat the last
     // one, none of them can be missing, including ties across the cutoff.
@@ -193,15 +208,7 @@ public:
                     fail(" word=", 512 + h);
             }
         }
-        auto score = [&](std::size_t t) {
-            std::array<float, 128> key;
-            kestrel::decode_fp8_kv(rows[t].codes, rows[t].scale, key);
-            // Interleave the independent heads. Each dot still accumulates
-            // in feature order, including cancellation at late positions.
-            IndexHeads dots{};
-            for (std::size_t i = 0; i < key.size(); ++i)
-                for (std::size_t h = 0; h < dots.size(); ++h)
-                    dots[h] += double(key[i]) * query[h * key.size() + i];
+        auto mix = [&](const IndexHeads& dots) {
             double sum = 0;
             for (std::size_t h = 0; h < dots.size(); ++h) {
                 if (dots[h] > 0) {
@@ -213,6 +220,7 @@ public:
             }
             return sum / std::sqrt(512.);
         };
+        auto score = [&](std::size_t t) { return mix(key_dots<1>(&rows[t], query).front()); };
         // Keep the unrounded host score for every candidate, including
         // rows outside the device's FP32 top-k.
         std::vector<double> exact;
@@ -220,13 +228,27 @@ public:
             if (!heads) throw std::runtime_error("missing FP64 resident index heads");
             exact.reserve(rows.size());
         }
-        for (std::size_t t = 0; t < rows.size(); ++t) {
-            const auto reference = score(t);
+        auto check = [&](std::size_t t, double reference) {
             if (!std::isfinite(scores[t]) || scores[t] != float(reference))
                 throw IndexScoreMismatch(layer, rows.size() - 1, t, float(reference),
                                          scores[t], rows[t].scale, rows[t].codes);
             if (!exact_ids.empty()) exact.push_back(reference);
+        };
+        constexpr std::size_t batch = 4;
+        std::size_t pos = 0;
+        for (; pos + batch <= rows.size(); pos += batch) {
+            std::array<IndexHeads, batch> dots;
+            try {
+                dots = key_dots<batch>(&rows[pos], query);
+            } catch (const std::invalid_argument&) {
+                // Replay this batch one row at a time so a later decode
+                // error cannot hide an earlier score mismatch.
+                break;
+            }
+            for (std::size_t r = 0; r < batch; ++r)
+                check(pos + r, mix(dots[r]));
         }
+        for (; pos < rows.size(); ++pos) check(pos, score(pos));
         check_ranks(layer, " rank=", scores, ids);
         if (!exact_ids.empty()) {
             check_ranks(layer, " fp64_rank=", exact, exact_ids);

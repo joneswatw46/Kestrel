@@ -138,6 +138,35 @@ int main() {
     }
 
     {
+        // One full group and a three-row tail. Each row has the same
+        // encoded key but a different scale. Repair failures in order.
+        bench::IndexReadback audit;
+        bench::IndexQuery query{};
+        query[127] = query[512] = 1;
+        const bench::IndexHeads heads{1};
+        std::array<float, 7> scores{};
+        std::array<std::uint32_t, 7> ids{6, 5, 4, 3, 2, 1, 0};
+        for (std::size_t i = 0; i < scores.size(); ++i) {
+            std::array<float, 128> key{};
+            key.back() = 448.f * (i + 1);
+            audit.append(0, i, key);
+        }
+        for (std::size_t i = 0; i < scores.size(); ++i) {
+            const auto expected = float(448. * (i + 1) / std::sqrt(512.));
+            try {
+                audit.check_rank(0, query, scores, ids, &heads, ids);
+                check(false, "accepted wrong score in grouped replay");
+            } catch (const bench::IndexScoreMismatch& e) {
+                check(e.position == i && e.expected == expected && e.scale == i + 1,
+                      "wrong first row or scale in grouped replay");
+            }
+            scores[i] = expected;
+        }
+        audit.check_rank(0, query, scores, ids, &heads, ids);
+        check(audit.verified_scores == scores.size(), "grouped retry advanced scores twice");
+    }
+
+    {
         // A new high-precision head wins in the final row, either inside
         // the ranking or just outside the first 2048 retained positions.
         for (std::size_t count : {3u, 2049u}) {
