@@ -105,17 +105,27 @@ def capture(plan, binary, checkpoint, output, sha, phase):
     return dict(plan=plan, ids=ids, sample=sample, acceptance=False)
 
 
+class ConsistentOption(argparse.Action):
+    """Do not let an appended argument change a previously selected probe."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        previous = getattr(namespace, self.dest)
+        if previous is not None and previous != values:
+            raise argparse.ArgumentError(self, "conflicting values for one probe")
+        setattr(namespace, self.dest, values)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("tier", choices=(*TIERS, "six-text", "six-mixed"))
-    parser.add_argument("--slot", choices=(0, 1, 2), type=parse_decimal, default=0)
-    parser.add_argument("--mode", choices=("quick", "full", "native"), default="quick")
-    parser.add_argument("--capture", nargs=3, metavar=("PREFIX", "CHECKPOINT", "NEW_DIR"))
-    parser.add_argument("--sha")
-    parser.add_argument("--phase", choices=("cold", "warm"))
+    parser.add_argument("--slot", choices=(0, 1, 2), type=parse_decimal, action=ConsistentOption)
+    parser.add_argument("--mode", choices=("quick", "full", "native"), action=ConsistentOption)
+    parser.add_argument("--capture", nargs=3, metavar=("PREFIX", "CHECKPOINT", "NEW_DIR"),
+                        action=ConsistentOption)
+    parser.add_argument("--sha", action=ConsistentOption)
+    parser.add_argument("--phase", choices=("cold", "warm"), action=ConsistentOption)
     args = parser.parse_args()
     try:
-        plan = select(json.loads(WORKFLOW.read_bytes()), args.tier, args.slot, args.mode)
+        plan = select(json.loads(WORKFLOW.read_bytes()), args.tier, args.slot or 0, args.mode or "quick")
         if args.capture:
             binary, root, output = args.capture
             plan = capture(plan, binary, root, Path(output), args.sha, args.phase)
