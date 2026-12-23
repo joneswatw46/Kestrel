@@ -5,21 +5,12 @@
 #include <climits>
 #include "text.cuh"
 #include "round.cuh"
+#include "native_warp.cuh"
 
 namespace sm120_native {
 struct Dispatch {
     unsigned long long single = 0, multi = 0, expert = 0;
 };
-
-// A warp owns 128 logical lanes in four register banks. First join
-// (0,64) and (32,96), then stride 32, exactly as in text::sum.
-__device__ inline double warp_dot(const double (&v)[4]) {
-    double x = (v[0] + v[2]) + (v[1] + v[3]);
-    #pragma unroll
-    for (int offset=16; offset; offset/=2)
-        x += __shfl_down_sync(0xffffffffu, x, offset);
-    return x;
-}
 
 // Four independent output channels per SM120 block, no shared memory or
 // inter-warp barriers. Specialize the live row count for single-token decode.

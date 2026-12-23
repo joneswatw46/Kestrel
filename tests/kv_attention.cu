@@ -116,11 +116,12 @@ struct Fixture {
         throw std::runtime_error("accepted invalid short KV write");
     }
 
-    void launch(std::size_t count, std::size_t bytes, std::size_t slot) {
+    void launch(std::size_t count, std::size_t bytes, std::size_t slot, bool warp_qk = false) {
         device::attend_short_kv({pool.ptr, bytes}, slot, count,
             {reinterpret_cast<double*>(query.ptr), q.size()},
             {reinterpret_cast<double*>(result.ptr), q.size()},
-            reinterpret_cast<device::ShortKvScratch*>(tmp.ptr), reinterpret_cast<int*>(accepted.ptr));
+            reinterpret_cast<device::ShortKvScratch*>(tmp.ptr), reinterpret_cast<int*>(accepted.ptr),
+            nullptr, warp_qk);
     }
 
     void reject(std::size_t count, std::size_t bytes, std::size_t slot = layer) {
@@ -158,6 +159,7 @@ struct Fixture {
 
     void test(int count, bool valid = true) {
         compare(count, valid, [&] { launch(count, totalPageBytes(count), layer); });
+        compare(count, valid, [&] { launch(count, totalPageBytes(count), layer, true); });
     }
 
     void committed_cases() {
@@ -376,7 +378,7 @@ int main() try {
     f.test(17);
     f.write(16, -2.75);
     f.write(2047, 3.25);
-    for (int count : {1, 15, 16, 17, 31, 32, 33, 2047, 2048}) f.test(count);
+    for (int count : {1, 2, 3, 4, 5, 15, 16, 17, 31, 32, 33, 127, 128, 129, 2047, 2048}) f.test(count);
 
     // A corrupt suffix must be invisible before the inclusive cursor reaches it.
     const auto offsets = locate(layer, 16, 17).offsets;

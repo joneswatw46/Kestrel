@@ -4,6 +4,7 @@
 #if defined(__CUDACC__) || defined(__CUDA__)
 #include "device.hpp"
 #include "kv_scratch.hpp"
+#include "native_warp.cuh"
 #include "text.cuh"
 #include <cuda_fp8.h>
 #include <cmath>
@@ -80,7 +81,7 @@ struct PagedVector {
 
 // Same accumulation order and output rounding as text::attend<double>.
 // The dense specialization needs no indexer or position table.
-template<bool Indexed>
+template<bool Indexed, bool WarpQK = false>
 static __global__ void short_context(PagedVector keys, PagedVector values,
                                      const double* query, int count, ShortKvScratch* tmp,
                                      const SelectedKvScratch* selected) {
@@ -95,19 +96,53 @@ static __global__ void short_context(PagedVector keys, PagedVector values,
     const int o = h * text::head_dim + i;
     bool failed = false;
     double maximum = -CUDART_INF_F;
-    for (int t = 0; t < count; ++t) {
-        double a, b;
-        keys.pair(Indexed ? selected->rows[t] : t, i, a, b, failed);
-        double score = text::sum(query[o] * a + query[o + 128] * b)
-                       * rsqrtf(float(text::head_dim));
-        failed |= !isfinite(score);
-        if (i == 0) scores[t] = score;
-        maximum = maximum > score ? maximum : score;
+    if constexpr (WarpQK) {
+        static_assert(!Indexed);
+        // Four independent key rows per CTA. No block barrier inside a
+        // variable-length loop. Empty warps contribute minus infinity.
+        __shared__ double maxima[4];
+        const int warp = i / 32, lane = i % 32;
+        for (int t = warp; t < count; t += 4) {
+            double terms[4];
+            #pragma unroll
+            for (int bank = 0; bank < 4; ++bank) {
+                const int j = lane + 32 * bank, q = h * text::head_dim + j;
+                double a, b;
+                keys.pair(t, j, a, b, failed);
+                terms[bank] = query[q] * a + query[q + 128] * b;
+            }
+            const double score = sm120_native::warp_dot(terms) * rsqrtf(float(text::head_dim));
+            if (!lane) {
+                failed |= !isfinite(score);
+                scores[t] = score;
+                maximum = maximum > score ? maximum : score;
+            }
+        }
+        if (!lane) maxima[warp] = maximum;
+        __syncthreads();
+        maximum = maxima[0];
+        #pragma unroll
+        for (int j = 1; j < 4; ++j)
+            maximum = maximum > maxima[j] ? maximum : maxima[j];
+        // Evaluate exp once per score. Keep the serial value and denominator
+        // additions below in their original causal order.
+        for (int t = i; t < count; t += 128)
+            scores[t] = exp(scores[t] - maximum);
+    } else {
+        for (int t = 0; t < count; ++t) {
+            double a, b;
+            keys.pair(Indexed ? selected->rows[t] : t, i, a, b, failed);
+            double score = text::sum(query[o] * a + query[o + 128] * b)
+                           * rsqrtf(float(text::head_dim));
+            failed |= !isfinite(score);
+            if (i == 0) scores[t] = score;
+            maximum = maximum > score ? maximum : score;
+        }
     }
     __syncthreads();
     double lo = 0, hi = 0, total = 0;
     for (int t = 0; t < count; ++t) {
-        const double weight = exp(scores[t] - maximum);
+        const double weight = WarpQK ? scores[t] : exp(scores[t] - maximum);
         double a, b;
         values.pair(Indexed ? selected->rows[t] : t, i, a, b, failed);
         lo += weight * a;
@@ -137,7 +172,7 @@ static __global__ void publish_context(const ShortKvScratch* tmp, double* out, i
 inline void attend_short_kv(std::span<const std::uint8_t> pages, std::size_t layer,
                             std::size_t count, std::span<const double> query,
                             std::span<double> out, ShortKvScratch* tmp, int* accepted,
-                            cudaStream_t stream = nullptr) {
+                            cudaStream_t stream = nullptr, bool warp_qk = false) {
     static_assert(text::head_dim == 256 && kestrel::kVecBytes[0] == text::head_dim &&
                   kestrel::kVecBytes[1] == text::head_dim);
     if (!count || count > text::top_k || layer >= kestrel::kLayers)
@@ -152,8 +187,12 @@ inline void attend_short_kv(std::span<const std::uint8_t> pages, std::size_t lay
         return kv_detail::PagedVector{pages.data() + loc.offsets[p],
                                       pages.data() + loc.offsets[p + 3]};
     };
-    kv_detail::short_context<false><<<text::query_heads, 128, 0, stream>>>(
-        plane(0), plane(1), query.data(), int(count), tmp, nullptr);
+    if (warp_qk)
+        kv_detail::short_context<false,true><<<text::query_heads, 128, 0, stream>>>(
+            plane(0), plane(1), query.data(), int(count), tmp, nullptr);
+    else
+        kv_detail::short_context<false><<<text::query_heads, 128, 0, stream>>>(
+            plane(0), plane(1), query.data(), int(count), tmp, nullptr);
     check(cudaGetLastError());
     kv_detail::publish_context<<<1, 256, 0, stream>>>(tmp, out.data(), accepted);
     check(cudaGetLastError());

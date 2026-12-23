@@ -586,6 +586,8 @@ struct ShortKv {
     std::optional<Values<device::SelectedKvScratch>> selected;
     std::optional<Values<float>> long_scores;
     size_t selected_calls = 0;
+    bool warp_qk = false;
+    size_t warp_qk_calls = 0;
     using FinalRanks = std::array<bench::CurveRank,kestrel::kLayers>;
     std::unique_ptr<FinalRanks> curve_ranks;
     DsaProfile profile;
@@ -770,7 +772,8 @@ struct ShortKv {
         } else {
             device::attend_short_kv(pool.pages(), layer, token + 1,
                                     {q, query_width}, {context, query_width},
-                                    scratch.data(), accepted.data());
+                                    scratch.data(), accepted.data(), nullptr, warp_qk);
+            if (warp_qk) ++warp_qk_calls;
         }
         require_accepted("FP8 KV attention rejected", 2);
         if (selected && !dense_prefix) ++selected_calls;
@@ -2047,7 +2050,19 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 else if (std::string_view(value) != "0")
                     throw std::invalid_argument("KESTREL_SM120_WARP requires 0 or 1");
             }
+            bool warp_qk = false;
+            if (const char* value = std::getenv("KESTREL_SM120_QK")) {
+                warp_qk = std::string_view(value) == "1";
+                if (!warp_qk && std::string_view(value) != "0")
+                    throw std::invalid_argument("KESTREL_SM120_QK requires 0 or 1");
+                if (warp_qk && (!batch->tuned || !tiled || curve))
+                    throw std::invalid_argument("SM120 QK requires GDP + WARP outside the frozen curve");
+            }
             auto report_tiles = [&] {
+                if (warp_qk) {
+                    std::cerr << "sm120_qk calls=" << s.short_kv->warp_qk_calls << '\n';
+                    s.short_kv->warp_qk_calls = 0;
+                }
                 if (batch->tuned) {
                     std::cerr << "sm120_warp single=" << dispatch.single << " multi=" << dispatch.multi
                               << " expert=" << dispatch.expert << '\n';
@@ -2072,6 +2087,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                 if (!n || n > native_rows) throw std::logic_error("bad native chunk");
                 // Install only in the Native pass, after serial oracle capture.
                 s.tuned = batch->tuned;
+                s.short_kv->warp_qk = warp_qk;
                 if (stages) stages->begin();
                 for (int i=0; i<n; ++i)
                     embed<<<streams*width/128,128>>>(table, ids[i], s.residual.data()+i*streams*width);
@@ -2112,6 +2128,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     block(stage.layer,stage.router.get(),stage.moe.get(),stage.shared.get());
                 if (slot != kestrel::native::routed_layers) throw std::runtime_error("Native MoE count");
                 s.tuned = nullptr;
+                s.short_kv->warp_qk = false;
                 if (stages) stages->collect(decoding);
             };
             if (mode == "--native-layers" || compare_dsa) {
