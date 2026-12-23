@@ -6,6 +6,8 @@
 #include "round.cuh"
 
 namespace sm120_native {
+// cuBLAS is not a drop-in for these group-32 scales and the reference's
+// FP32 narrowing points. Check its replacement against this tile per shape.
 // One CTA owns one output channel across a short tile. Reuse each BF16
 // or scaled E4M3 weight across rows without changing the 128-lane sum tree.
 template<bool scaled, bool narrow>
@@ -44,4 +46,37 @@ inline void linear(text::Weight w, const float* scales, const double* x,
         tile<true,false><<<channels,128>>>(w, scales, x, cols, y, rows);
     device::check(cudaGetLastError());
 }
+
+inline void quantized(text::Weight weight, const float* scales, double* input,
+                      int cols, double* output, int channels, int rows) {
+    if (!weight || !scales || !input || !output || cols <= 0 || cols % 32 ||
+        rows <= 0 || rows > kestrel::native::max_chunk || cols > INT_MAX / rows)
+        throw std::invalid_argument("invalid Native FP8 projection");
+    const int groups = cols * rows / 32;
+    dynamic_round<<<(groups+127)/128,128>>>(input, nullptr, input, groups);
+    linear(weight, scales, input, cols, output, channels, rows);
+}
+
+struct Interval {
+    cudaEvent_t start{}, end{};
+    Interval() {
+        device::check(cudaEventCreate(&start));
+        const auto status = cudaEventCreate(&end);
+        if (status != cudaSuccess) {
+            cudaEventDestroy(start);
+            device::check(status);
+        }
+    }
+    Interval(const Interval&) = delete;
+    Interval& operator=(const Interval&) = delete;
+    ~Interval() { cudaEventDestroy(end); cudaEventDestroy(start); }
+    void begin() { device::check(cudaEventRecord(start)); }
+    float finish() {
+        device::check(cudaEventRecord(end));
+        device::check(cudaEventSynchronize(end));
+        float ms = 0;
+        device::check(cudaEventElapsedTime(&ms, start, end));
+        return ms;
+    }
+};
 } // namespace sm120_native
