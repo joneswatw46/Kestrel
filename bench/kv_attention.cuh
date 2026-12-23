@@ -1,13 +1,27 @@
 #pragma once
 
-#include "device.hpp"
 #include "kv_page.hpp"
+#if defined(__CUDACC__) || defined(__CUDA__)
+#include "device.hpp"
 #include "kv_scratch.hpp"
 #include "text.cuh"
 #include <cuda_fp8.h>
 #include <cmath>
 #include <span>
+#endif
 
+namespace device::kv_detail {
+// The first logical page can map to the last physical page. Clear every
+// addressable bit, even for a short prefix or an odd number of pages.
+#if defined(__CUDACC__) || defined(__CUDA__)
+__host__ __device__
+#endif
+constexpr unsigned mapped_row_words(unsigned physical_pages) {
+    return (physical_pages * kestrel::kPageTokens + 31) / 32;
+}
+} // namespace device::kv_detail
+
+#if defined(__CUDACC__) || defined(__CUDA__)
 namespace device {
 
 static_assert(std::extent_v<decltype(ShortKvScratch::context)> == text::query_width);
@@ -20,8 +34,9 @@ namespace kv_detail {
 static __global__ void map_selected(const std::uint32_t* selected, unsigned count,
                                     const std::uint32_t* table, unsigned physical_pages,
                                     unsigned position, SelectedKvScratch* tmp) {
-    constexpr unsigned words = (kestrel::kMaxTokens + 31) / 32;
-    __shared__ unsigned seen[words];
+    static_assert(kestrel::kMaxTokens % kestrel::kPageTokens == 0);
+    __shared__ unsigned seen[(kestrel::kMaxTokens + 31) / 32];
+    const unsigned words = mapped_row_words(physical_pages);
     for (unsigned j = threadIdx.x; j < words; j += blockDim.x) seen[j] = 0;
     __syncthreads();
     bool failed = false;
@@ -181,3 +196,4 @@ inline void attend_selected_kv(std::span<const std::uint8_t> pages, std::size_t 
     check(cudaGetLastError());
 }
 } // namespace device
+#endif
