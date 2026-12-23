@@ -297,6 +297,30 @@ class Profiles(unittest.TestCase):
             self.assertFalse(failed.stdout)
             self.assertIn(error, failed.stderr)
 
+    def test_cli_telemetry_limits(self):
+        manifest = self.root / 'runs.json'
+        cmd = [sys.executable, '-B', Path(__file__).with_name('dsa_profile.py'), manifest]
+        base = json.dumps(self.runs[0])[:-1]
+        cases = [
+            ('gpu_util_pct', '"gpu_util_pct":100.000000000000001'),
+            ('bandwidth_gb_s', '"bandwidth_gb_s":-1e-400'),
+            ('bandwidth_gb_s', '"bandwidth_gb_s":1e-400'),
+        ]
+        for field, suffix in cases:
+            manifest.write_text('[' + base + ',' + suffix + '}]')
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '')
+            self.assertIn('invalid ' + field, result.stderr)
+
+        manifest.write_text(json.dumps([dict(self.runs[0], gpu_util_pct=100.0, bandwidth_gb_s=0.0)]))
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        output = json.loads(result.stdout)
+        median = output['groups'][0]['modes']['quick']['median']
+        self.assertEqual(median['gpu_util_pct'], 100.0)
+        self.assertEqual(median['bandwidth_gb_s'], 0.0)
+
     def test_cli(self):
         manifest = self.root / 'runs.json'
         manifest.write_text(json.dumps(self.runs))
