@@ -213,7 +213,7 @@ class ToolBindings:
         self.arguments = {}
         self.names = {}
         self.declared = set()
-        self.repeated_declaration = False
+        self.invalid_tool_order = False
 
     def check_completion(self, frame, *, streaming):
         # ChatResponse reuses one header for every delta. Bind each
@@ -363,7 +363,7 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
                 if call['type'] != 'function':
                     raise ValueError('unsupported tool type')
                 if owner in tool_bindings.declared:
-                    tool_bindings.repeated_declaration = True
+                    tool_bindings.invalid_tool_order = True
                 tool_bindings.declared.add(owner)
             if whole and 'function' not in call:
                 raise ValueError('missing tool function')
@@ -389,7 +389,10 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
                         raise ValueError('conflicting tool name')
                 parts = tool_bindings.arguments.setdefault(owner, [])
                 if 'arguments' in function:
-                    parts.append(tool_text(function['arguments'], allow_empty=True))
+                    fragment = tool_text(function['arguments'], allow_empty=True)
+                    if fragment and owner not in tool_bindings.declared:
+                        tool_bindings.invalid_tool_order = True
+                    parts.append(fragment)
                 # A length stop may cut a tool short. An index or type
                 # alone identifies a slot, not a generated fragment.
                 if 'name' in function or function.get('arguments'):
@@ -508,10 +511,10 @@ def valid_stream(response, require_done, *, request=None):
         if finished is not None and tool_bindings.standalone_payload:
             return False
         seen = True
-    # ChatResponse::tool introduces each index once. A second declaration
-    # can reuse arguments from a cancelled call. The native object header
-    # may arrive after both introductions, even on the usage record.
-    if tool_bindings.admitted and tool_bindings.native_completion and tool_bindings.repeated_declaration:
+    # ChatResponse introduces each index once, before its arguments.
+    # Otherwise stale fragments can survive a retry. The native object
+    # header may arrive after the fragments, even on the usage record.
+    if tool_bindings.admitted and tool_bindings.native_completion and tool_bindings.invalid_tool_order:
         return False
     return seen and valid_choice_end(finished, request) and not fields and (done or not require_done)
 
