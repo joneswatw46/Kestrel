@@ -695,6 +695,29 @@ class Eviction(unittest.TestCase):
             reset_log, ids
         )
 
+    def test_reset_separates_maximum_histories(self):
+        R = 262143
+        total = 2 * R - 1
+        good_score = 8 * R ** 2
+        continuous_score = 8 * total * (total + 1) // 2
+        two_full_score = 8 * R * (R + 1)
+
+        def audit(scores):
+            check_reset(
+                R,
+                0,
+                b'0\ncancelled\n0\n1046\ndone\n',
+                self.capture(total, 16384, 1367408640, 1438179492, scores, capacity=R),
+                (0, 1046),
+            )
+
+        audit(good_score)
+        with self.assertRaisesRegex(ValueError, 'resident_index_ranked.*scores'):
+            audit(continuous_score)
+        with self.assertRaisesRegex(ValueError, 'resident_index_ranked.*scores'):
+            audit(two_full_score)
+        audit(good_score)
+
     def test_reset_score_width(self):
         R = 32767
         rows = 2 * R - 1
