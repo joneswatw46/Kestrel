@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T01:49:45+00:00",
-    "checked_revision": 3003,
+    "checked_at": "2026-12-23T02:09:06+00:00",
+    "checked_revision": 3015,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5200,6 +5200,26 @@
       "summary": "緩衝原生請求離線驗證。仍待 T-48 同版真生成、工具追問、斷線重試與長文。",
       "title": "防止原生 SSE 同索引重宣告沿用前一組參數",
       "updated_revision": 3001
+    },
+    {
+      "artifact": "src/fp8_kv.hpp",
+      "created_revision": 3006,
+      "id": "EVD-435",
+      "method": "bb68df3 含 15872a8、941bc5d、a5dc5da。128/256 向量相鄰 NaN 與溢位 764 組。Mac arm64 clang 21 O3 隨機鍵 8191/32767/131071/262143 列單次排名中位 1.308/4.743/18.601/37.064 ms。重播及獨立步進 14+28 測例過，首錯優先序交錯 322 組另核。",
+      "status": "unknown",
+      "summary": "T47-1000-r3cemw4i 與 T47-1000-b-k1t3_2ka。僅主機與離線驗證。原 I 仍在途，待 T-48 新版分級取回與實填重播。",
+      "title": "主機整列 FP8 解碼及長文重播首差",
+      "updated_revision": 3009
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 3010,
+      "id": "EVD-436",
+      "method": "bb68df3 含 0c179ea。舊版 156/156 誤收，修後 156/156 拒絕、156/156 重試和 312/312 相容例過。三工具異序獨立反例 90/90、相容例 342/342。test_chat_prompt.py 退出 0，68 行 PASS。",
+      "status": "unknown",
+      "summary": "T47-1000-r3cemw4i。原生緩衝 SSE 離線覆核，待 T-48 同版真生成及追問。",
+      "title": "原生工具參數先於宣告的重試隔離",
+      "updated_revision": 3013
     }
   ],
   "findings": [],
@@ -35144,6 +35164,126 @@
       "operation": "activity.update",
       "revision": 3003,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T02:06:50+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3004,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T02:06:51+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3005,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T02:08:57+00:00",
+      "changed_ids": [
+        "EVD-435"
+      ],
+      "operation": "evidence.add",
+      "revision": 3006,
+      "summary": "新增 EVD-435 主機整列 FP8 解碼及長文重播首差"
+    },
+    {
+      "at": "2026-12-23T02:08:58+00:00",
+      "changed_ids": [
+        "EVD-435",
+        "LINK-1141",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3007,
+      "summary": "新增 produced_by：TASK-027 → EVD-435"
+    },
+    {
+      "at": "2026-12-23T02:08:59+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-435",
+        "LINK-1142"
+      ],
+      "operation": "link.add",
+      "revision": 3008,
+      "summary": "新增 validates：AC-035 → EVD-435"
+    },
+    {
+      "at": "2026-12-23T02:09:00+00:00",
+      "changed_ids": [
+        "EVD-435"
+      ],
+      "operation": "evidence.status",
+      "revision": 3009,
+      "summary": "EVD-435：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T02:09:01+00:00",
+      "changed_ids": [
+        "EVD-436"
+      ],
+      "operation": "evidence.add",
+      "revision": 3010,
+      "summary": "新增 EVD-436 原生工具參數先於宣告的重試隔離"
+    },
+    {
+      "at": "2026-12-23T02:09:02+00:00",
+      "changed_ids": [
+        "EVD-436",
+        "LINK-1143",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3011,
+      "summary": "新增 produced_by：TASK-028 → EVD-436"
+    },
+    {
+      "at": "2026-12-23T02:09:02+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-436",
+        "LINK-1144"
+      ],
+      "operation": "link.add",
+      "revision": 3012,
+      "summary": "新增 validates：AC-036 → EVD-436"
+    },
+    {
+      "at": "2026-12-23T02:09:03+00:00",
+      "changed_ids": [
+        "EVD-436"
+      ],
+      "operation": "evidence.status",
+      "revision": 3013,
+      "summary": "EVD-436：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T02:09:04+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3014,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T02:09:05+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3015,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -45406,6 +45546,42 @@
       "to": "EVD-434",
       "type": "validates",
       "updated_revision": 3000
+    },
+    {
+      "created_revision": 3007,
+      "from": "TASK-027",
+      "id": "LINK-1141",
+      "label": "",
+      "to": "EVD-435",
+      "type": "produced_by",
+      "updated_revision": 3007
+    },
+    {
+      "created_revision": 3008,
+      "from": "AC-035",
+      "id": "LINK-1142",
+      "label": "",
+      "to": "EVD-435",
+      "type": "validates",
+      "updated_revision": 3008
+    },
+    {
+      "created_revision": 3011,
+      "from": "TASK-028",
+      "id": "LINK-1143",
+      "label": "",
+      "to": "EVD-436",
+      "type": "produced_by",
+      "updated_revision": 3011
+    },
+    {
+      "created_revision": 3012,
+      "from": "AC-036",
+      "id": "LINK-1144",
+      "label": "",
+      "to": "EVD-436",
+      "type": "validates",
+      "updated_revision": 3012
     }
   ],
   "phase": "implementation_validation",
@@ -45777,7 +45953,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3003,
+  "revision": 3015,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -45801,9 +45977,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "f872bf2 主機 E4M3 查表與獨立步進已審測，待原 I 及新版同版長文、實填與取消證據。",
-        "updated_at": "2026-12-23T01:49:44+00:00",
-        "updated_revision": 3002
+        "summary": "bb68df3 主機 FP8 整列解碼及六題首差已審測，待 I 同版重播及新版分級實填。",
+        "updated_at": "2026-12-23T02:09:04+00:00",
+        "updated_revision": 3014
       },
       {
         "actor": "T-47",
@@ -45813,9 +45989,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "f872bf2 原生 SSE 工具重宣告已修正，待同版 CLI、HTTP 真生成及追問。",
-        "updated_at": "2026-12-23T01:49:45+00:00",
-        "updated_revision": 3003
+        "summary": "bb68df3 原生工具參數時序已驗，待同版工具生成、串流與斷線重試。",
+        "updated_at": "2026-12-23T02:09:05+00:00",
+        "updated_revision": 3015
       },
       {
         "actor": "T-47",
@@ -46572,6 +46748,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T01:49:45+00:00",
+  "updated_at": "2026-12-23T02:09:05+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
