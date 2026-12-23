@@ -341,14 +341,14 @@ def replay(codec, root):
                 if (frames[-2:] != [b'data: [DONE]', b''] or
                         not all(frame.startswith(b'data: ') for frame in frames[:-2])):
                     raise ValueError('missing or duplicate SSE termination')
-                choices = [json.loads(frame.removeprefix(b'data: '))['choices'] for frame in frames[:-2]]
+                choices = [tool_choices(frame.removeprefix(b'data: ')) for frame in frames[:-2]]
                 events = [({'role': 'assistant'}, None)]
                 if content:
                     events.append(({'content': content}, None))
                 events.append(({}, reason))
                 expected = [[dict(index=0, delta=delta, finish_reason=stop)] for delta, stop in events]
             else:
-                choices = json.loads(result.stdout)['choices']
+                choices = tool_choices(result.stdout)
                 expected = [dict(index=0, message=dict(role='assistant', content=content), finish_reason=reason)]
             if choices != expected:
                 raise ValueError((limit, stream, choices))
@@ -393,10 +393,10 @@ def replay(codec, root):
                 if len(frames) != len(events) + 2:
                     raise ValueError('unexpected byte-token frame count')
                 for frame, (delta, stop) in zip(frames, events):
-                    if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
+                    if not frame.startswith(b'data: ') or tool_choices(frame[6:]) != [
                             dict(index=0, delta=delta, finish_reason=stop)]:
                         raise ValueError('invalid byte-token frame')
-            elif json.loads(result.stdout)['choices'] != [
+            elif tool_choices(result.stdout) != [
                     dict(index=0, message=dict(role='assistant', content=''.join(parts)), finish_reason=reason)]:
                 raise ValueError('invalid byte-token message')
     print('PASS resident-step complete UTF-8, NUL and EOS (8), incomplete byte rejection (4)')
@@ -686,10 +686,10 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
                     raise AssertionError(data)
                 for frame, delta, stop in zip(frames, [{'role': 'assistant'}, {'content': 'a'}, {}],
                                               [None, None, reason]):
-                    if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
+                    if not frame.startswith(b'data: ') or tool_choices(frame[6:]) != [
                             dict(index=0, delta=delta, finish_reason=stop)]:
                         raise AssertionError(frame)
-            elif json.loads(data)['choices'] != [
+            elif tool_choices(data) != [
                     dict(index=0, message=dict(role='assistant', content='a'), finish_reason=reason)]:
                 raise AssertionError(data)
             prefix = b'\n\n'.join(frames[:2]) + b'\n\n' if stream else b''
@@ -792,7 +792,7 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         raise AssertionError((prefix, data))
     for frame, delta, reason in zip(frames, [{'role': 'assistant'}, {'content': 'a'},
                                             {'content': 'b'}, {}], [None, None, None, 'stop']):
-        if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
+        if not frame.startswith(b'data: ') or tool_choices(frame[6:]) != [
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated SSE text disconnect, confirmed cancellation and clean retry')
@@ -980,12 +980,13 @@ def http_replay(command, root, tool_body, tool_sse, followup_body):
         raise AssertionError((prefix, data))
     for frame, delta, reason in zip(frames, [{'role': 'assistant'}, {'content': 'a'}, {}],
                                     [None, None, 'stop']):
-        if not frame.startswith(b'data: ') or json.loads(frame[6:])['choices'] != [
+        if not frame.startswith(b'data: ') or tool_choices(frame[6:]) != [
                 dict(index=0, delta=delta, finish_reason=reason)]:
             raise AssertionError(frame)
     print('PASS isolated reverse-result follow-up disconnect before EOS and text-only retry')
 
-    # Preserve the validated text-only wire across later tool exchanges.
+    # Later retries use this wire as the oracle. Validate the full envelope
+    # first so a stale tool response cannot become the text-only baseline.
     followup_sse = data
 
     def retry_followup(body, limit, stream, *, end_request=False, case='followup', selected=False):
