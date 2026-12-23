@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T03:12:08+00:00",
-    "checked_revision": 3069,
+    "checked_at": "2026-12-23T03:24:08+00:00",
+    "checked_revision": 3071,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -35913,6 +35913,26 @@
       "operation": "activity.update",
       "revision": 3069,
       "summary": "更新 ACT-027"
+    },
+    {
+      "at": "2026-12-23T03:24:07+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3070,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T03:24:07+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3071,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -46744,7 +46764,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3069,
+  "revision": 3071,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -46767,10 +46787,10 @@
         "node_id": "TASK-027",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
-        "state": "waiting",
-        "summary": "原 J 批 b422c14 32K 首題待原管理員收據，d6201d0 已沿 #3897 交接，#3898 待確認接手。",
-        "updated_at": "2026-12-23T03:10:45+00:00",
-        "updated_revision": 3063
+        "state": "running",
+        "summary": "32K 六題固定摘要、單步收據及 DSA 排名核對，保留 T48-3828J 在途。",
+        "updated_at": "2026-12-23T03:24:07+00:00",
+        "updated_revision": 3070
       },
       {
         "actor": "T-47",
@@ -46779,10 +46799,10 @@
         "node_id": "TASK-028",
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
-        "state": "waiting",
-        "summary": "停讀與取消後隔離離線通過，保留原 #3864 工具真生成及 207/208 步重試，併 #3897 待 T-48。",
-        "updated_at": "2026-12-23T03:10:46+00:00",
-        "updated_revision": 3064
+        "state": "running",
+        "summary": "核 HTTP 斷線、工具回填重試與取消契約。",
+        "updated_at": "2026-12-23T03:24:07+00:00",
+        "updated_revision": 3071
       },
       {
         "actor": "T-47",
@@ -47539,6 +47559,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T03:12:07+00:00",
+  "updated_at": "2026-12-23T03:24:07+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
