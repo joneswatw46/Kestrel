@@ -153,6 +153,37 @@ class WeightPlan(unittest.TestCase):
                     result = self.invoke(*args)
                     self.assertEqual(result["margin_bytes"], 0)
 
+    def test_budget_table_growth_after_32k(self):
+        self.invoke("prepare")
+        receipt = (self.cache / "validation.json").read_bytes()
+        report = {
+            "weights": 63283852200,
+            "pages": 171001344,
+            "tables": 8192,
+            "delta": 63307776,
+            "per_slot": 240862892,
+            "required": 63524715092,
+        }
+        real = subprocess.check_output
+
+        def run(cmd, **kwargs):
+            if cmd[2] == "budget":
+                return w.encode(report)
+            return real(cmd, **kwargs)
+
+        with patch.object(w, "hardware", return_value=GPU):
+            with patch.object(subprocess, "check_output", side_effect=run):
+                with patch.object(w, "free_memory", return_value=(63524715348, 4 << 20)) as free:
+                    with self.assertRaisesRegex(ValueError, "invalid budget report"):
+                        self.invoke("budget", "--context", "32769", "--slots", "1", "--extra-bytes", "0", "--reserve-bytes", "0")
+                    free.assert_not_called()
+                    self.assertEqual((self.cache / "validation.json").read_bytes(), receipt)
+                    report.update(tables=8448, per_slot=240863148, required=63524715348)
+                    result = self.invoke("budget", "--context", "32769", "--slots", "1", "--extra-bytes", "0", "--reserve-bytes", "0")
+                    self.assertEqual(result["margin_bytes"], 0)
+                    free.assert_called_once()
+                    self.assertEqual((self.cache / "validation.json").read_bytes(), receipt)
+
     def test_budget_physical_rows(self):
         self.invoke("prepare")
         receipt = self.cache / "validation.json"
