@@ -570,7 +570,13 @@ def gpu(exe, root, index_keys=False, index_rank=False, projections=None, *, sele
                           lengths=(len(prompt), CAPACITY) if flag == '1' else None, ranked=index_rank)
             if projections:
                 from resident_projections import verify_projections
-                verify_projections(root, raw, len(prompt) + CAPACITY)
+                if 'KESTREL_L4_PYTHON' in os.environ:
+                    subprocess.run([os.environ['KESTREL_L4_PYTHON'], '-B', '-s',
+                                    Path(__file__).with_name('l4_gpu.py'), 'projection',
+                                    root, projections], check=True)
+                    verify_projections(root, raw[:3 * 8 * 3716 * 4], 3)
+                else:
+                    verify_projections(root, raw, len(prompt) + CAPACITY)
         result = run('--resident-greedy', dict(settings, KESTREL_FP8_INDEX_KEYS='1',
                                                 KESTREL_FP8_INDEX_CHECK='1',
                                                 KESTREL_FP8_SELECTED='1' if selected else '0',
