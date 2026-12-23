@@ -122,6 +122,7 @@ void exact_network() {
     check(accepted == 1 && out[0] == width && winners[0] == 2. && out.back() == width - 2);
     // Reject a losing overflow and keep the failure through a later tile.
     run(equal);
+    tail[0] = -2.;
     tail[16] = -0x1.ffffffp127;
     append(width, chunk);
     check(accepted == 0);
