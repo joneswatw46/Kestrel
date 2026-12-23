@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T03:10:47+00:00",
-    "checked_revision": 3064,
+    "checked_at": "2026-12-23T03:12:08+00:00",
+    "checked_revision": 3069,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5300,6 +5300,16 @@
       "summary": "T47-1100-q4lw8ce8、T47-1100-c-ta63xadl。受控程序與隔離 socket，原 #3864 真生成及工具重試沿 #3897，仍待管理員實測。",
       "title": "工具參數部分傳送後停讀的取消與跨連線隔離",
       "updated_revision": 3062
+    },
+    {
+      "artifact": "tests/weight_plan.py",
+      "created_revision": 3065,
+      "id": "EVD-445",
+      "method": "3ba901b→a576b08。獨立核對 2048 頁資料 170917888 B、頁表 8192 B、單槽額外 0 B、保留 268435456 B。32767 列預算 63793067084 B 不能用於 32768，須先拒絕再查硬體可用量。補足 4 B 後重驗零餘量。Release 與 ASan/UBSan 的 inspector 離線測試各 34/34。",
+      "status": "unknown",
+      "summary": "T47-1100-q4lw8ce8。僅核實離線預算，實機部署及六路容量未驗。",
+      "title": "完整 32K 預算與單題實填的末列差額",
+      "updated_revision": 3068
     }
   ],
   "findings": [],
@@ -35853,6 +35863,56 @@
       "operation": "activity.update",
       "revision": 3064,
       "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T03:12:04+00:00",
+      "changed_ids": [
+        "EVD-445"
+      ],
+      "operation": "evidence.add",
+      "revision": 3065,
+      "summary": "新增 EVD-445 完整 32K 預算與單題實填的末列差額"
+    },
+    {
+      "at": "2026-12-23T03:12:05+00:00",
+      "changed_ids": [
+        "EVD-445",
+        "LINK-1161",
+        "TASK-032"
+      ],
+      "operation": "link.add",
+      "revision": 3066,
+      "summary": "新增 produced_by：TASK-032 → EVD-445"
+    },
+    {
+      "at": "2026-12-23T03:12:06+00:00",
+      "changed_ids": [
+        "AC-043",
+        "EVD-445",
+        "LINK-1162"
+      ],
+      "operation": "link.add",
+      "revision": 3067,
+      "summary": "新增 validates：AC-043 → EVD-445"
+    },
+    {
+      "at": "2026-12-23T03:12:06+00:00",
+      "changed_ids": [
+        "EVD-445"
+      ],
+      "operation": "evidence.status",
+      "revision": 3068,
+      "summary": "EVD-445：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T03:12:07+00:00",
+      "changed_ids": [
+        "ACT-027",
+        "TASK-032"
+      ],
+      "operation": "activity.update",
+      "revision": 3069,
+      "summary": "更新 ACT-027"
     }
   ],
   "links": [
@@ -46295,6 +46355,24 @@
       "to": "EVD-444",
       "type": "validates",
       "updated_revision": 3061
+    },
+    {
+      "created_revision": 3066,
+      "from": "TASK-032",
+      "id": "LINK-1161",
+      "label": "",
+      "to": "EVD-445",
+      "type": "produced_by",
+      "updated_revision": 3066
+    },
+    {
+      "created_revision": 3067,
+      "from": "AC-043",
+      "id": "LINK-1162",
+      "label": "",
+      "to": "EVD-445",
+      "type": "validates",
+      "updated_revision": 3067
     }
   ],
   "phase": "implementation_validation",
@@ -46666,7 +46744,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3064,
+  "revision": 3069,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -46713,10 +46791,10 @@
         "node_id": "TASK-032",
         "stage": "implementation",
         "started_at": "2026-12-22T15:01:28+00:00",
-        "state": "running",
-        "summary": "以單槽實填 32767 列和 32768 容量的四位元組差額核對預算報表。",
-        "updated_at": "2026-12-23T03:10:37+00:00",
-        "updated_revision": 3054
+        "state": "waiting",
+        "summary": "32K 預算差四位元組的拒絕及重驗通過，待原同版來源、成本與硬體配置後重查。",
+        "updated_at": "2026-12-23T03:12:07+00:00",
+        "updated_revision": 3069
       }
     ],
     "primary_activity_id": "ACT-025"
@@ -47461,6 +47539,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T03:10:46+00:00",
+  "updated_at": "2026-12-23T03:12:07+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
