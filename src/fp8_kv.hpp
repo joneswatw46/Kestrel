@@ -31,12 +31,20 @@ inline std::uint8_t encode(float value) {
 }
 
 inline float decode(std::uint8_t code) {
-    const int mag = code & 127;
-    if (mag == 127) throw std::invalid_argument("NaN in FP8 KV vector");
-    const int exponent = mag >> 3;
-    const float value = exponent == 0 ? std::ldexp(float(mag), -9)
-                                      : std::ldexp(float(8 + (mag & 7)), exponent - 10);
-    return (code & 128) ? -value : value;
+    if ((code & 127) == 127) throw std::invalid_argument("NaN in FP8 KV vector");
+    // A causal rank audit decodes every visible key on each query.
+    // Tabulate exact multiples of 2^-9, leaving each row's scale separate.
+    static constexpr auto levels = [] {
+        std::array<float, 256> table{};
+        for (int mag = 0; mag < 127; ++mag) {
+            const int exponent = mag >> 3;
+            const int units = exponent == 0 ? mag : (8 + (mag & 7)) << (exponent - 1);
+            table[mag] = float(units) * 0x1p-9f;
+            table[mag + 128] = -table[mag];
+        }
+        return table;
+    }();
+    return levels[code];
 }
 } // namespace fp8_kv_detail
 
