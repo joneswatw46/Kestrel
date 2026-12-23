@@ -40,6 +40,21 @@ class RunTests(unittest.TestCase):
                         run.select(self.graph, "32k", 0, "quick")
                 task["status"] = original
 
+    def test_select_rejects_upstream_cycle_and_blocked_shadow_task(self):
+        import copy
+        with self.subTest("cycle upstream"):
+            graph = copy.deepcopy(self.graph)
+            graph["links"].append({"type": "depends_on", "from": "TASK-019", "to": "TASK-009"})
+            with self.assertRaises(ValueError):
+                run.select(graph, "8k", 0, "quick")
+        with self.subTest("blocked duplicate TASK-019"):
+            graph = copy.deepcopy(self.graph)
+            task = next(t for t in graph["tasks"] if t["id"] == "TASK-019")
+            graph["tasks"].insert(0, dict(task, status="blocked"))
+            with self.assertRaises(ValueError):
+                run.select(graph, "8k", 0, "quick")
+        self.assertEqual(run.select(self.graph, "8k", 0, "quick")["task"], "TASK-027")
+
     def test_same_slot_wrong_tier(self):
         plan = run.select(self.graph, "32k", 0, "quick")
         other = run.select(self.graph, "8k", 0, "quick")
