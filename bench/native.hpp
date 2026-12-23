@@ -1,7 +1,7 @@
 #pragma once
 #include "checkpoint.hpp"
 #include "tp1.hpp"
-#include "sm120.hpp"
+#include "sm120.hpp" // same directory for both CUDA entry points
 
 #include <string_view>
 
