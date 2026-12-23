@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T00:15:51+00:00",
-    "checked_revision": 2936,
+    "checked_at": "2026-12-23T00:18:20+00:00",
+    "checked_revision": 2945,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5060,6 +5060,26 @@
       "summary": "E 批無緩衝 1 MiB 替身短寫缺讀端關閉證據，F 批 e176b49 預設緩衝圖文、取消與重試通過。主機保留全部斷言，7 bytes 短讀寫攔下舊版，真詞表 JSON/SSE 32767+2 超限均拒、32766+2 逆序工具回填重試均過。未驗同版 32K 實際回答及完整斷線重用。",
       "title": "工具逆序回填的原生 32K 邊界與圖文短讀寫",
       "updated_revision": 2934
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 2937,
+      "id": "EVD-421",
+      "method": "#3831、#3832，bbeaf08，T48-3828A-evidence/run.json，build_exit 0、test_exit 1。",
+      "status": "failed",
+      "summary": "08:14:46 開跑，兩檔各 12 B，排序 0 1 2。列印雙格式摘要時覆寫 order，原完整路徑 invalid rank length。保留失敗與原檔，拒絕據此放行。",
+      "title": "T48-3828A 三列結果於主機判讀中斷",
+      "updated_revision": 2940
+    },
+    {
+      "artifact": "tests/indexer12.py",
+      "created_revision": 2941,
+      "id": "EVD-422",
+      "method": "f7cd649，T47-0800-hggkcf4s 的 rank-old.log、index-fixed.log。原程式同型重現，修版 tests/indexer12.py --self-test 81 組。",
+      "status": "unknown",
+      "summary": "三列 pow2 與 page 排名不同，兩者均經摘要、原分數及排名判讀，正例 2、逆序拒絕 2。僅更動主機，待管理員核對同一份實機檔及常駐長文。",
+      "title": "雙格式歷史摘要保留兩組獨立排名",
+      "updated_revision": 2944
     }
   ],
   "findings": [],
@@ -34334,6 +34354,96 @@
       "operation": "activity.update",
       "revision": 2936,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T00:18:13+00:00",
+      "changed_ids": [
+        "EVD-421"
+      ],
+      "operation": "evidence.add",
+      "revision": 2937,
+      "summary": "新增 EVD-421 T48-3828A 三列結果於主機判讀中斷"
+    },
+    {
+      "at": "2026-12-23T00:18:13+00:00",
+      "changed_ids": [
+        "EVD-421",
+        "LINK-1113",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2938,
+      "summary": "新增 produced_by：TASK-027 → EVD-421"
+    },
+    {
+      "at": "2026-12-23T00:18:14+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-421",
+        "LINK-1114"
+      ],
+      "operation": "link.add",
+      "revision": 2939,
+      "summary": "新增 validates：AC-035 → EVD-421"
+    },
+    {
+      "at": "2026-12-23T00:18:15+00:00",
+      "changed_ids": [
+        "EVD-421"
+      ],
+      "operation": "evidence.status",
+      "revision": 2940,
+      "summary": "EVD-421：not_run → failed"
+    },
+    {
+      "at": "2026-12-23T00:18:16+00:00",
+      "changed_ids": [
+        "EVD-422"
+      ],
+      "operation": "evidence.add",
+      "revision": 2941,
+      "summary": "新增 EVD-422 雙格式歷史摘要保留兩組獨立排名"
+    },
+    {
+      "at": "2026-12-23T00:18:17+00:00",
+      "changed_ids": [
+        "EVD-422",
+        "LINK-1115",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 2942,
+      "summary": "新增 produced_by：TASK-027 → EVD-422"
+    },
+    {
+      "at": "2026-12-23T00:18:18+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-422",
+        "LINK-1116"
+      ],
+      "operation": "link.add",
+      "revision": 2943,
+      "summary": "新增 validates：AC-035 → EVD-422"
+    },
+    {
+      "at": "2026-12-23T00:18:19+00:00",
+      "changed_ids": [
+        "EVD-422"
+      ],
+      "operation": "evidence.status",
+      "revision": 2944,
+      "summary": "EVD-422：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T00:18:19+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 2945,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -44344,6 +44454,42 @@
       "to": "EVD-420",
       "type": "validates",
       "updated_revision": 2933
+    },
+    {
+      "created_revision": 2938,
+      "from": "TASK-027",
+      "id": "LINK-1113",
+      "label": "",
+      "to": "EVD-421",
+      "type": "produced_by",
+      "updated_revision": 2938
+    },
+    {
+      "created_revision": 2939,
+      "from": "AC-035",
+      "id": "LINK-1114",
+      "label": "",
+      "to": "EVD-421",
+      "type": "validates",
+      "updated_revision": 2939
+    },
+    {
+      "created_revision": 2942,
+      "from": "TASK-027",
+      "id": "LINK-1115",
+      "label": "",
+      "to": "EVD-422",
+      "type": "produced_by",
+      "updated_revision": 2942
+    },
+    {
+      "created_revision": 2943,
+      "from": "AC-035",
+      "id": "LINK-1116",
+      "label": "",
+      "to": "EVD-422",
+      "type": "validates",
+      "updated_revision": 2943
     }
   ],
   "phase": "implementation_validation",
@@ -44715,7 +44861,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 2936,
+  "revision": 2945,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -44739,9 +44885,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "T48-3828A 已於 08:14:46 取鎖執行 bbeaf08，#3831 涵蓋 #3824、#3826。待三列與常駐同版首淘汰及各級取回。",
-        "updated_at": "2026-12-23T00:15:51+00:00",
-        "updated_revision": 2936
+        "summary": "T48-3828A #3832 三列主機判讀退件。修正摘要變數，保留原分數及排名門檻。沿原管理員補核，常駐實填另驗。",
+        "updated_at": "2026-12-23T00:18:19+00:00",
+        "updated_revision": 2945
       },
       {
         "actor": "T-47",
@@ -45510,6 +45656,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T00:15:51+00:00",
+  "updated_at": "2026-12-23T00:18:19+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
