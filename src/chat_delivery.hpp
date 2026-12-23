@@ -144,11 +144,11 @@ private:
             std::string_view rest(bytes);
             while (!rest.empty()) {
                 const auto written = sink_(rest);
-                if (!written || written > rest.size())
-                    throw std::runtime_error("invalid write progress");
+                if (!written || written > rest.size()) break;
                 rest.remove_prefix(written);
             }
             writing_ = false;
+            if (rest.empty()) return;
         } catch (const std::invalid_argument& cause) {
             // Decode errors here close the slot before ChatEndpoint can
             // report a failed cancellation. Keep the typed cause as well.
@@ -166,6 +166,10 @@ private:
             close(true);
             throw;
         }
+        // A bad count has no sink exception to rethrow. Drain once, outside
+        // the handlers above, so the diagnostic also reflects slot reuse.
+        throw std::runtime_error(close(true) ? "invalid write progress"
+            : "invalid write progress; cancellation unconfirmed");
     }
 };
 
