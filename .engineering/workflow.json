@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T04:04:14+00:00",
-    "checked_revision": 3122,
+    "checked_at": "2026-12-23T04:19:49+00:00",
+    "checked_revision": 3136,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5410,6 +5410,36 @@
       "summary": "T47-1140-34_z7cn8。3918-review 4+7+16 測試通過，D 獨驗 2f8928c 同槽換級 36/36 首驗誤放，cbdbaf6 正常 36/36、換級拒絕 36/36、相依阻擋 39/39。J 批保護在途，未測不得計通過。",
       "title": "精簡長文覆蓋及各模式的配對收據",
       "updated_revision": 3121
+    },
+    {
+      "artifact": "tests/retrieval_tier.py",
+      "created_revision": 3123,
+      "id": "EVD-456",
+      "method": "2801271，兩個退出碼入口與 DSA 計時收據，僅 Mac 離線。",
+      "status": "unknown",
+      "summary": "T47-1210-50qf0agr。0_0 被誤當退出成功的兩處已修正，跨目錄 32K 合成 2 正 7 反，A 另驗 30 項。B 複驗首答、回顯、次答先後 24/34 → 33/34 → 34/34。保留原 J 退出及同版重播待測。",
+      "title": "跨批次重播退出狀態與首差定序",
+      "updated_revision": 3126
+    },
+    {
+      "artifact": "bench/chat_resident.py",
+      "created_revision": 3127,
+      "id": "EVD-457",
+      "method": "aa6bd13，工具回填與 JSON/SSE 完成、截斷、延後宣告交叉檢查。",
+      "status": "unknown",
+      "summary": "T47-1210-50qf0agr。原非空文字污染 4/4 誤放。完整工具訊息須省略或 null，保留 SSE 空片段及離線簡寫。真 Tekken 四例與作者外 96 例通過。實機 207/208 尚缺。",
+      "title": "原生工具重試前的殘留文字及空內容",
+      "updated_revision": 3130
+    },
+    {
+      "artifact": "tests/test_dsa_profile.py",
+      "created_revision": 3132,
+      "id": "EVD-458",
+      "method": "aefaccd，合成相同提示與版本的 quick 及 native 冷暖配對，刻意改壞兩筆暖樣次答。",
+      "status": "unknown",
+      "summary": "T47-1210-50qf0agr。F 原模型回修四次，B 獨立實測兩個弱化對照均遭攔截，整合 9 項回歸通過。只驗收據完整性，無真實冷暖效能結論。",
+      "title": "跨冷暖批次比對兩個輸出 ID",
+      "updated_revision": 3135
     }
   ],
   "findings": [],
@@ -36543,6 +36573,146 @@
       "operation": "activity.update",
       "revision": 3122,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T04:18:20+00:00",
+      "changed_ids": [
+        "EVD-456"
+      ],
+      "operation": "evidence.add",
+      "revision": 3123,
+      "summary": "新增 EVD-456 跨批次重播退出狀態與首差定序"
+    },
+    {
+      "at": "2026-12-23T04:18:21+00:00",
+      "changed_ids": [
+        "EVD-456",
+        "LINK-1183",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3124,
+      "summary": "新增 produced_by：TASK-027 → EVD-456"
+    },
+    {
+      "at": "2026-12-23T04:18:22+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-456",
+        "LINK-1184"
+      ],
+      "operation": "link.add",
+      "revision": 3125,
+      "summary": "新增 validates：AC-035 → EVD-456"
+    },
+    {
+      "at": "2026-12-23T04:18:23+00:00",
+      "changed_ids": [
+        "EVD-456"
+      ],
+      "operation": "evidence.status",
+      "revision": 3126,
+      "summary": "EVD-456：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:18:24+00:00",
+      "changed_ids": [
+        "EVD-457"
+      ],
+      "operation": "evidence.add",
+      "revision": 3127,
+      "summary": "新增 EVD-457 原生工具重試前的殘留文字及空內容"
+    },
+    {
+      "at": "2026-12-23T04:18:25+00:00",
+      "changed_ids": [
+        "EVD-457",
+        "LINK-1185",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3128,
+      "summary": "新增 produced_by：TASK-028 → EVD-457"
+    },
+    {
+      "at": "2026-12-23T04:18:26+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-457",
+        "LINK-1186"
+      ],
+      "operation": "link.add",
+      "revision": 3129,
+      "summary": "新增 validates：AC-036 → EVD-457"
+    },
+    {
+      "at": "2026-12-23T04:18:26+00:00",
+      "changed_ids": [
+        "EVD-457"
+      ],
+      "operation": "evidence.status",
+      "revision": 3130,
+      "summary": "EVD-457：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:18:27+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3131,
+      "summary": "更新 ACT-026"
+    },
+    {
+      "at": "2026-12-23T04:19:45+00:00",
+      "changed_ids": [
+        "EVD-458"
+      ],
+      "operation": "evidence.add",
+      "revision": 3132,
+      "summary": "新增 EVD-458 跨冷暖批次比對兩個輸出 ID"
+    },
+    {
+      "at": "2026-12-23T04:19:46+00:00",
+      "changed_ids": [
+        "EVD-458",
+        "LINK-1187",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3133,
+      "summary": "新增 produced_by：TASK-027 → EVD-458"
+    },
+    {
+      "at": "2026-12-23T04:19:47+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-458",
+        "LINK-1188"
+      ],
+      "operation": "link.add",
+      "revision": 3134,
+      "summary": "新增 validates：AC-035 → EVD-458"
+    },
+    {
+      "at": "2026-12-23T04:19:48+00:00",
+      "changed_ids": [
+        "EVD-458"
+      ],
+      "operation": "evidence.status",
+      "revision": 3135,
+      "summary": "EVD-458：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T04:19:49+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3136,
+      "summary": "更新 ACT-025"
     }
   ],
   "links": [
@@ -47183,6 +47353,60 @@
       "to": "EVD-455",
       "type": "validates",
       "updated_revision": 3120
+    },
+    {
+      "created_revision": 3124,
+      "from": "TASK-027",
+      "id": "LINK-1183",
+      "label": "",
+      "to": "EVD-456",
+      "type": "produced_by",
+      "updated_revision": 3124
+    },
+    {
+      "created_revision": 3125,
+      "from": "AC-035",
+      "id": "LINK-1184",
+      "label": "",
+      "to": "EVD-456",
+      "type": "validates",
+      "updated_revision": 3125
+    },
+    {
+      "created_revision": 3128,
+      "from": "TASK-028",
+      "id": "LINK-1185",
+      "label": "",
+      "to": "EVD-457",
+      "type": "produced_by",
+      "updated_revision": 3128
+    },
+    {
+      "created_revision": 3129,
+      "from": "AC-036",
+      "id": "LINK-1186",
+      "label": "",
+      "to": "EVD-457",
+      "type": "validates",
+      "updated_revision": 3129
+    },
+    {
+      "created_revision": 3133,
+      "from": "TASK-027",
+      "id": "LINK-1187",
+      "label": "",
+      "to": "EVD-458",
+      "type": "produced_by",
+      "updated_revision": 3133
+    },
+    {
+      "created_revision": 3134,
+      "from": "AC-035",
+      "id": "LINK-1188",
+      "label": "",
+      "to": "EVD-458",
+      "type": "validates",
+      "updated_revision": 3134
     }
   ],
   "phase": "implementation_validation",
@@ -47554,7 +47778,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3122,
+  "revision": 3136,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -47578,9 +47802,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "選列抽樣、原生計時及最小選題完成離線覆核，待 T-48 核 J 批首中尾、同版取消重播及 #3918 必要配對，保留完整驗收。",
-        "updated_at": "2026-12-23T04:04:13+00:00",
-        "updated_revision": 3122
+        "summary": "已核 T-48 #3948 接件，離線修正退出碼、首差和冷暖配對回歸。待 J 0-0 實際退出、1-0、2-0、同版取消重播，8K/32K 僅必要同條件實測。",
+        "updated_at": "2026-12-23T04:19:49+00:00",
+        "updated_revision": 3136
       },
       {
         "actor": "T-47",
@@ -47590,9 +47814,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "工具宣告、截斷邊界及固定詞表回歸通過，#3922 已核四份舊輸出，207/208 待驗。",
-        "updated_at": "2026-12-23T03:55:58+00:00",
-        "updated_revision": 3112
+        "summary": "原生工具回覆與回填契約已離線對核，待原 T-48 207/208 同版 JSON 與串流收據，保留四份舊紀錄。",
+        "updated_at": "2026-12-23T04:18:27+00:00",
+        "updated_revision": 3131
       },
       {
         "actor": "T-47",
@@ -48349,6 +48573,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T04:04:13+00:00",
+  "updated_at": "2026-12-23T04:19:49+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
