@@ -3,6 +3,7 @@
 
 #include <cuda_fp4.h>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <vector>
@@ -29,6 +30,20 @@ __global__ void decode(const uint8_t* packed, const uint8_t* tiled, float2* out,
     out[byte] = make_float2(unpack(pair & 15, exponent), unpack(pair >> 4, exponent));
 }
 
+// L4 reference uses a separate copy of the original linear inputs. Do
+// not reuse the device scale permutation or the candidate FP4 intrinsic.
+__global__ void verify_linear(const uint8_t* raw, const uint8_t* scales,
+                              const float* got, unsigned n, unsigned* first) {
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    constexpr float levels[] = {0, .5f, 1, 1.5f, 2, 3, 4, 6};
+    unsigned c = (raw[i / 2] >> (4 * (i % 2))) & 15;
+    float v = levels[c & 7];
+    float expected = ldexpf(c & 8 ? -v : v, int(scales[i / 32]) - 127);
+    if (scales[i / 32] == 255 || !isfinite(expected) ||
+        __float_as_uint(expected) != __float_as_uint(got[i])) atomicMin(first, i);
+}
+
 void verify(const uint8_t* packed, const uint8_t* tiled, const uint8_t* host,
             const uint8_t* linear, unsigned rows, unsigned groups) {
     const auto launch = mxfp4_launch(rows, groups);
@@ -38,6 +53,23 @@ void verify(const uint8_t* packed, const uint8_t* tiled, const uint8_t* host,
         packed, tiled, reinterpret_cast<float2*>(output.ptr), groups);
     check(cudaGetLastError());
     check(cudaDeviceSynchronize());
+    if (auto* mode = std::getenv("KESTREL_L4_WEIGHTS")) {
+        if (std::strcmp(mode, "1")) throw std::invalid_argument("expected KESTREL_L4_WEIGHTS=1");
+        Buffer raw(count / 2), scales(count / 32), first(sizeof(unsigned));
+        check(cudaMemcpy(raw.ptr, host, count / 2, cudaMemcpyHostToDevice));
+        check(cudaMemcpy(scales.ptr, linear, count / 32, cudaMemcpyHostToDevice));
+        check(cudaMemcpy(first.ptr, &count, sizeof(count), cudaMemcpyHostToDevice));
+        verify_linear<<<(count - 1) / 256 + 1, 256>>>(
+            raw.ptr, scales.ptr, reinterpret_cast<const float*>(output.ptr), count,
+            reinterpret_cast<unsigned*>(first.ptr));
+        check(cudaGetLastError());
+        unsigned bad;
+        check(cudaMemcpy(&bad, first.ptr, sizeof(bad), cudaMemcpyDeviceToHost));
+        if (bad != count)
+            throw std::runtime_error("FP4 mismatch or nonfinite at " + std::to_string(bad));
+        // Keep the small self-test as a full CPU cross-check.
+        if (count > 16384) return;
+    }
     std::vector<float> actual(count);
     check(cudaMemcpy(actual.data(), output.ptr, count * sizeof(float), cudaMemcpyDeviceToHost));
     constexpr float table[] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6};
@@ -68,6 +100,16 @@ void self_test() {
     check(cudaMemcpy(w.ptr, packed.data(), packed.size(), cudaMemcpyHostToDevice));
     check(cudaMemcpy(s.ptr, tiled.data(), tiled.size(), cudaMemcpyHostToDevice));
     verify(w.ptr, s.ptr, packed.data(), scales.data(), rows, groups);
+    if (std::getenv("KESTREL_L4_WEIGHTS")) {
+        packed.back() ^= 0x10;
+        bool caught = false;
+        try {
+            verify(w.ptr, s.ptr, packed.data(), scales.data(), rows, groups);
+        } catch (const std::runtime_error& e) {
+            caught = std::string(e.what()) == "FP4 mismatch or nonfinite at 16383";
+        }
+        if (!caught) throw std::runtime_error("missed last FP4 mismatch");
+    }
     check(cudaMemset(s.ptr, 255, 1));
     float2 result;
     Buffer one(sizeof(result));
