@@ -214,6 +214,7 @@ class ToolBindings:
         self.names = {}
         self.declared = set()
         self.invalid_tool_order = False
+        self.truncated_calls = False
 
     def check_completion(self, frame, *, streaming):
         # ChatResponse reuses one header for every delta. Bind each
@@ -241,8 +242,7 @@ class ToolBindings:
                 raise ValueError('conflicting completion metadata')
 
 
-def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=None):
-    """Return None for a frame without a choice, or the single choice's end state."""
+def checked_json(text):
     def invalid_number(value):
         raise ValueError(value)
 
@@ -252,8 +252,12 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
             raise ValueError('duplicate chat field')
         return obj
 
-    obj = json.loads(payload.decode('utf-8'), parse_constant=invalid_number,
-                     object_pairs_hook=unique_fields)
+    return json.loads(text, parse_constant=invalid_number, object_pairs_hook=unique_fields)
+
+
+def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=None):
+    """Return None for a frame without a choice, or the single choice's end state."""
+    obj = checked_json(payload.decode('utf-8'))
     if not isinstance(obj, dict):
         raise ValueError('expected a JSON object')
     # An error document is never a successful response or SSE metadata,
@@ -421,39 +425,49 @@ def choice_finished(payload, *, allow_usage=False, tool_bindings=None, request=N
         raise ValueError('invalid finish reason')
     if reason is not None and tool_bindings.needs_assistant:
         raise ValueError('missing assistant response')
+    if reason == 'tool_calls':
+        check_tool_calls(tool_bindings)
+    elif id_by_index and reason is not None:
+        if reason != 'length':
+            raise ValueError('unexpected tool finish reason')
+        # For SSE a trailing usage record may identify the native codec.
+        tool_bindings.truncated_calls = True
+        if not streaming and tool_bindings.admitted and tool_bindings.native_completion:
+            check_tool_calls(tool_bindings)
+    return reason is not None
+
+
+def check_tool_calls(tool_bindings):
     # Completed deltas must reconstruct a nonempty message.tool_calls
     # array without holes. Check only at finish: calls may interleave.
-    if reason == 'tool_calls':
-        if not id_by_index or max(id_by_index) != len(id_by_index) - 1:
-            raise ValueError('missing completed tool call')
-        # ChatResponse introduces each call as a function. If every
-        # introduction was lost, argument-only shorthand must not mask it.
-        if ((tool_bindings.native_completion or tool_bindings.allowed is not None) and
-                tool_bindings.declared != id_by_index.keys()):
-            raise ValueError('missing native tool declaration')
-        # Preserve argument-only streams. Once IDs are used, every
-        # completed call needs one for the next turn's result lookup.
-        if (index_by_id or tool_bindings.declared) and None in id_by_index.values():
-            raise ValueError('missing tool call ID')
-        # A typed SSE introduction can arrive separately from the name.
-        if not tool_bindings.declared.issubset(tool_bindings.names):
-            raise ValueError('missing tool name')
-        # As in a complete message, an ID-only call cannot accompany
-        # another call with a function. Deltas may supply it up to finish.
-        if tool_bindings.arguments and tool_bindings.arguments.keys() != id_by_index.keys():
-            raise ValueError('missing tool function')
-        # Match ChatResponse::finish and the next request's parser.
-        # Only complete calls need a JSON object, not length truncations.
-        for parts in tool_bindings.arguments.values():
-            args = json.loads(''.join(parts), parse_constant=invalid_number,
-                              object_pairs_hook=unique_fields)
-            if not isinstance(args, dict):
-                raise ValueError('expected a tool argument object')
-            check_argument_values(args)
-    elif id_by_index and reason is not None and reason != 'length':
-        # ChatResponse::finish only permits length to end incomplete calls.
-        raise ValueError('unexpected tool finish reason')
-    return reason is not None
+    index_by_id, id_by_index = tool_bindings.index_by_id, tool_bindings.id_by_index
+    if not id_by_index or max(id_by_index) != len(id_by_index) - 1:
+        raise ValueError('missing completed tool call')
+    # ChatResponse introduces each call as a function. If every
+    # introduction was lost, argument-only shorthand must not mask it.
+    if ((tool_bindings.native_completion or tool_bindings.allowed is not None) and
+            tool_bindings.declared != id_by_index.keys()):
+        raise ValueError('missing native tool declaration')
+    # Preserve argument-only streams. Once IDs are used, every
+    # completed call needs one for the next turn's result lookup.
+    if (index_by_id or tool_bindings.declared) and None in id_by_index.values():
+        raise ValueError('missing tool call ID')
+    # A typed SSE introduction can arrive separately from the name.
+    if not tool_bindings.declared.issubset(tool_bindings.names):
+        raise ValueError('missing tool name')
+    # As in a complete message, an ID-only call cannot accompany
+    # another call with a function. Deltas may supply it up to finish.
+    if tool_bindings.arguments and tool_bindings.arguments.keys() != id_by_index.keys():
+        raise ValueError('missing tool function')
+    # Tekken checks the previous argument object before introducing a new
+    # tool. A length stop may leave only the final object incomplete.
+    for owner, parts in tool_bindings.arguments.items():
+        if tool_bindings.truncated_calls and owner == len(id_by_index) - 1:
+            continue
+        args = checked_json(''.join(parts))
+        if not isinstance(args, dict):
+            raise ValueError('expected a tool argument object')
+        check_argument_values(args)
 
 
 def valid_choice_end(finished, request):
@@ -516,8 +530,14 @@ def valid_stream(response, require_done, *, request=None):
     # ChatResponse introduces each index once, before its arguments.
     # Otherwise stale fragments can survive a retry. The native object
     # header may arrive after the fragments, even on the usage record.
-    if tool_bindings.admitted and tool_bindings.native_completion and tool_bindings.invalid_tool_order:
-        return False
+    if tool_bindings.admitted and tool_bindings.native_completion:
+        if tool_bindings.invalid_tool_order:
+            return False
+        if tool_bindings.truncated_calls:
+            try:
+                check_tool_calls(tool_bindings)
+            except (ValueError, RecursionError):
+                return False
     return seen and valid_choice_end(finished, request) and not fields and (done or not require_done)
 
 
