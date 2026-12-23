@@ -4,6 +4,7 @@
 #include "sm120.hpp"
 #include "native.hpp"
 #include "native_linear.cuh"
+#include "native_reduce.cuh"
 #include "text.cuh"
 #include "moe.cuh"
 #include "plan.hpp"
@@ -573,8 +574,8 @@ struct DsaProfile {
 };
 
 // Selected attention scores the full history but attends at most kDsaTopK rows.
-// A single reusable context scratch is safe because each operation waits
-// for a device verdict before advancing the layer's history cursor.
+// Reference checks each verdict immediately. Native keeps the verdicts
+// ordered on one stream and discards the whole request on any error.
 struct ShortKv {
     static constexpr size_t scratch_bytes = sizeof(device::ShortKvScratch) + sizeof(int);
     Values<device::ShortKvScratch> scratch{1};
@@ -583,6 +584,7 @@ struct ShortKv {
     size_t selected_calls = 0;
     DsaProfile profile;
     Values<int> accepted{1};
+    sm120_native::Report* deferred = nullptr;
     device::KvStorage pool;
     const int capacity;
     std::vector<IndexKey> index_keys;
@@ -606,7 +608,12 @@ struct ShortKv {
         if (size > int(kestrel::kDsaTopK)) long_scores.emplace(size);
     }
 
-    void require_accepted(const char* error) {
+    void require_accepted(const char* error, int code) {
+        if (deferred) {
+            sm120_native::latch<<<1,1>>>(accepted.data(), deferred, code);
+            check(cudaGetLastError());
+            return;
+        }
         int status = 0;
         check(cudaMemcpy(&status, accepted.ptr, sizeof(status), cudaMemcpyDeviceToHost));
         if (status != 1) throw std::runtime_error(error);
@@ -668,7 +675,7 @@ struct ShortKv {
                                           {weights, 4}, {scores, count});
             }
             device::select_dsa({scores, count}, token, {ranked, keep}, accepted.data());
-            require_accepted("resident DSA selection rejected");
+            require_accepted("resident DSA selection rejected", 4);
             order.resize(keep);
             check(cudaMemcpy(order.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
             rounded = trace_values(scores, count);
@@ -731,7 +738,7 @@ struct ShortKv {
         else
             device::store_projected_kv(pool.page(page), page, layer, token, token + 1,
                                        k, v, context, accepted.data());
-        require_accepted("FP8 KV encoding rejected");
+        require_accepted("FP8 KV encoding rejected", 1);
         // The projected key still occupies context until attention starts.
         if (readback) {
             const auto start = profile.start();
@@ -751,7 +758,7 @@ struct ShortKv {
                                     {q, query_width}, {context, query_width},
                                     scratch.data(), accepted.data());
         }
-        require_accepted("FP8 KV attention rejected");
+        require_accepted("FP8 KV attention rejected", 2);
         if (selected) ++selected_calls;
         if (!index_keys.empty()) ++indexed_rows.at(layer);
     }
@@ -950,6 +957,14 @@ struct Session {
         }
     }
 
+    void dense_projection(Weight w, const float* scales, T* x, int cols, T* y, int channels, int rows) {
+        if constexpr (std::is_same_v<T,double>) {
+            if (short_kv && short_kv->deferred)
+                return sm120_native::linear(w, scales, x, cols, y, channels, rows, true);
+        }
+        scaled_project<double><<<dim3(channels, rows), 128>>>(w, scales, x, cols, y);
+    }
+
     void step(const Layer& w, int rows = 1) {
         if (rows < 1 || rows > max_rows || (rows > 1 && !wide))
             throw std::logic_error("invalid target batch");
@@ -960,12 +975,12 @@ struct Session {
                 throw std::logic_error("missing batch projection scales");
             if (w.qscale) {
                 dynamic_round<<<(rows * width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), rows * width / 32);
-                scaled_project<double><<<dim3(hidden, rows), 128>>>(w.up, w.qscale.data(), input.data(), width, scratch.data());
+                dense_projection(w.up, w.qscale.data(), input.data(), width, scratch.data(), hidden, rows);
             } else linear(hidden, w.up, input.data(), width, scratch.data());
             activation<<<dim3(hidden / 128, rows), 128>>>(scratch.data());
             if (w.oscale) {
                 dynamic_round<<<(rows * hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), rows * hidden / 32);
-                scaled_project<double><<<dim3(width, rows), 128>>>(w.down, w.oscale.data(), scratch.data(), hidden, update.data());
+                dense_projection(w.down, w.oscale.data(), scratch.data(), hidden, update.data(), width, rows);
             } else linear(width, w.down, scratch.data(), hidden, update.data());
         } else {
             // A layer owns one causal history. Advance its rows in order before
