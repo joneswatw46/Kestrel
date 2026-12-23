@@ -175,19 +175,30 @@ struct Ranking {
 
 // Rank the last captured query directly against the newly written pages.
 // Do not feed host-decoded keys or host scores back into the device.
-Ranking rank_pages(device::KvStorage& pool, std::size_t layer, const indexer_test::Query& query) {
+Ranking rank_pages(device::KvStorage& pool, std::size_t layer, const indexer_test::Query& query,
+                   const indexer_test::Heads* weights = nullptr) {
     const auto n = pool.capacity(); // every row in this fixture has been written
     const auto selected = std::min(n, kDsaTopK);
-    device::Buffer q(query.size() * sizeof(float)), scores(n * sizeof(float)),
+    constexpr std::size_t offset = 512 * sizeof(float);
+    static_assert(offset % alignof(double) == 0);
+    device::Buffer q(offset + 4 * (weights ? sizeof(double) : sizeof(float))), scores(n * sizeof(float)),
                    ids(selected * sizeof(std::uint32_t)), status(sizeof(int));
-    check(cudaMemcpy(q.ptr, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(q.ptr, query.data(), weights ? offset : query.size() * sizeof(float),
+                     cudaMemcpyHostToDevice));
     check(cudaMemset(scores.ptr, 0xff, n * sizeof(float)));
     check(cudaMemset(ids.ptr, 0xff, selected * sizeof(std::uint32_t)));
     check(cudaMemset(status.ptr, 0, sizeof(int)));
     auto* heads = reinterpret_cast<const float*>(q.ptr);
     std::span<float> values{reinterpret_cast<float*>(scores.ptr), n};
-    device::score_dsa(pool.pages(), layer, n - 1, pool.table(),
-                      {heads, 512}, {heads + 512, 4}, values);
+    if (weights) {
+        check(cudaMemcpy(q.ptr + offset, weights->data(), weights->size() * sizeof(double),
+                         cudaMemcpyHostToDevice));
+        device::score_dsa<double>(pool.pages(), layer, n - 1, pool.table(), {heads, 512},
+                                  {reinterpret_cast<const double*>(q.ptr + offset), 4}, values);
+    } else {
+        device::score_dsa(pool.pages(), layer, n - 1, pool.table(),
+                          {heads, 512}, {heads + 512, 4}, values);
+    }
     device::select_dsa(values, n - 1, {reinterpret_cast<std::uint32_t*>(ids.ptr), selected},
                        reinterpret_cast<int*>(status.ptr));
     int accepted = 0;
@@ -262,7 +273,8 @@ void publish_ranking(const char* output, const Ranking& tree, const Ranking& war
 // Layer 12 is the second attention layer. Replay its actual normalized
 // index keys, with zero dense K/V, independently of the resident model.
 template<KvReduction Reduction>
-Ranking replay_indexer(const std::vector<KvRow>& rows, const indexer_test::Query* query) {
+Ranking replay_indexer(const std::vector<KvRow>& rows, const indexer_test::Query* query,
+                       const indexer_test::Heads* weights) {
     constexpr std::size_t layer = 1;
     Fixture<Reduction> f(rows.size());
     for (std::size_t t = 0; t < rows.size(); ++t) {
@@ -285,7 +297,7 @@ Ranking replay_indexer(const std::vector<KvRow>& rows, const indexer_test::Query
     f.verify_table();
     Ranking result;
     if (query) {
-        result = rank_pages(f.pool, layer, *query);
+        result = rank_pages(f.pool, layer, *query, weights);
         f.verify_table();
     }
     std::cout << "PASS indexer12 page rows=" << rows.size() << " reduction="
@@ -509,10 +521,10 @@ void benchmark() {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool replay = (argc == 5 || argc == 7) && std::string_view(argv[1]) == "--indexer12";
+    const bool replay = (argc == 5 || argc == 7 || argc == 8) && std::string_view(argv[1]) == "--indexer12";
     const bool cutoff = argc == 2 && std::string_view(argv[1]) == "--indexer-cutoff";
     if (!replay && !cutoff && (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--benchmark")))
-        throw std::invalid_argument("usage: kestrel-kv-gpu-test [--benchmark | --indexer-cutoff | --indexer12 ROWS K S [Q NEW_DIR]]");
+        throw std::invalid_argument("usage: kestrel-kv-gpu-test [--benchmark | --indexer-cutoff | --indexer12 ROWS K S [Q NEW_DIR [HEADS]]]");
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0));
     device::require_sm120(prop.major, prop.minor);
@@ -525,13 +537,19 @@ int main(int argc, char** argv) try {
         std::ifstream keys(argv[3], std::ios::binary), scales(argv[4], std::ios::binary);
         const auto rows = indexer_test::read_keys(keys, scales, argv[2]);
         indexer_test::Query query{};
-        if (argc == 7) {
+        if (argc >= 7) {
             std::ifstream queries(argv[5], std::ios::binary);
             query = indexer_test::read_last_query(queries, rows.size());
         }
-        const auto* last = argc == 7 ? &query : nullptr;
-        const auto tree = replay_indexer<KvReduction::shared_tree>(rows, last);
-        const auto warp = replay_indexer<KvReduction::warp>(rows, last);
+        indexer_test::Heads heads{};
+        if (argc == 8) {
+            std::ifstream input(argv[7], std::ios::binary);
+            heads = indexer_test::read_heads(input, query);
+        }
+        const auto* last = argc >= 7 ? &query : nullptr;
+        const auto* weights = argc == 8 ? &heads : nullptr;
+        const auto tree = replay_indexer<KvReduction::shared_tree>(rows, last, weights);
+        const auto warp = replay_indexer<KvReduction::warp>(rows, last, weights);
         if (last) publish_ranking(argv[6], tree, warp);
         return 0;
     }

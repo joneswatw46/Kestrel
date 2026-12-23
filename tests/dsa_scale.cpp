@@ -103,6 +103,41 @@ void capture_test() {
     reject(keys, scales.substr(0, scales.size() / 2) + bytes(scale), "2");
 }
 
+void head_capture_test() {
+    // One active component reproduces the one-ULP score gap in the
+    // three-row replay. This is a synthetic weight, not a captured tensor.
+    const indexer_test::Heads source{0x1.93daed7c6c914p+6, -0., -1., 1. + 0x1p-25};
+    indexer_test::Query q{};
+    for (std::size_t h = 0; h < source.size(); ++h) q[512 + h] = float(source[h]);
+    auto bytes = [](const indexer_test::Heads& weights) {
+        return std::string(reinterpret_cast<const char*>(weights.data()), 4 * sizeof(double));
+    };
+    std::istringstream input(bytes(source));
+    const auto heads = indexer_test::read_heads(input, q);
+    check(heads == source && std::signbit(heads[1]));
+    check(float(heads[0] / std::sqrt(512.)) == 4.462011337280273f);
+    check(float(q[512] / std::sqrt(512.)) == 4.462011814117432f);
+    auto reject = [&](std::string raw) {
+        std::istringstream bad(raw);
+        try { indexer_test::read_heads(bad, q); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("accepted invalid FP64 weights");
+    };
+    reject(bytes(source).substr(0, 31));
+    reject(bytes(source) + 'x');
+    auto changed = source;
+    changed[1] = 0.;
+    reject(bytes(changed));
+    for (std::size_t h = 0; h < source.size(); ++h) {
+        for (double value : {2., double(NAN), double(INFINITY), -double(INFINITY),
+                             0x1p128, -0x1p128}) {
+            changed = source;
+            changed[h] = value;
+            reject(bytes(changed));
+        }
+    }
+}
+
 void query_overflow_retry() {
     for (std::size_t last = 127; last < 512; last += 128) {
         bench::IndexQuery q{};
@@ -126,6 +161,7 @@ void query_overflow_retry() {
 
 int main() {
     capture_test();
+    head_capture_test();
     query_overflow_retry();
     std::vector<std::uint8_t> storage(totalPageBytes(length));
     auto page = [&](std::size_t i) {

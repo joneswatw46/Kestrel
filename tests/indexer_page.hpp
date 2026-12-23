@@ -4,16 +4,20 @@
 #include "indexer_query.hpp"
 #include "kv_page_codec.hpp"
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <istream>
+#include <limits>
 #include <string>
 #include <string_view>
 
 namespace indexer_test {
 // Q is captured before the final per-head dynamic round. Only the last
-// query competes against the full prefix. Its four mixing weights stay FP32.
+// query competes against the full prefix. The capture always stays FP32.
 using Query = bench::IndexQuery;
+using Heads = std::array<double, 4>;
 
 // The last two positions straddle a page and compete for the last
 // selected ID. A power-of-two scale rounds 1.05 and 1 to the same key.
@@ -54,6 +58,24 @@ inline Query read_last_query(std::istream& input, std::size_t count) {
         throw std::runtime_error("invalid query tail");
     bench::round_index_query(q);
     return q;
+}
+
+// Bind the optional last-row FP64 projection to the original Q capture,
+// including the sign of zero. Never round the weights used for scoring.
+inline Heads read_heads(std::istream& input, const Query& q) {
+    static_assert(std::endian::native == std::endian::little && sizeof(double) == 8 &&
+                  std::numeric_limits<double>::is_iec559);
+    Heads weights;
+    if (!input.read(reinterpret_cast<char*>(weights.data()), weights.size() * sizeof(double)) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad())
+        throw std::runtime_error("expected four FP64 indexer weights");
+    for (std::size_t h = 0; h < weights.size(); ++h) {
+        const double w = weights[h];
+        if (!std::isfinite(w) || std::abs(w) > std::numeric_limits<float>::max() ||
+            std::bit_cast<std::uint32_t>(float(w)) != std::bit_cast<std::uint32_t>(q[512 + h]))
+            throw std::runtime_error("invalid indexer weight at head " + std::to_string(h));
+    }
+    return weights;
 }
 
 // Raw K and S files contain no length field. Bind both to the original
