@@ -599,8 +599,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T04:41:30+00:00",
-    "checked_revision": 3150,
+    "checked_at": "2026-12-23T05:00:30+00:00",
+    "checked_revision": 3164,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -5470,6 +5470,36 @@
       "summary": "T47-1230-105y8an0。B 獨立核次答優先 2/2。F 原模型修正漏建暖樣，異常缺值、零值及計數錯置皆攔截 6/6。選題與報表合計 16 項通過。尚無同版 8K 與 32K 原生配對或長文實測，未外推工期。",
       "title": "同版次答首差與分模式冷暖監控缺值",
       "updated_revision": 3149
+    },
+    {
+      "artifact": "bench/dsa_select.cuh",
+      "created_revision": 3151,
+      "id": "EVD-462",
+      "method": "36f45d9 在未抽驗的分塊合併 check_score_range 與 rank_exact。逐列保留 FP64、同分位置順序、非有限拒絕與跨分塊錯誤。主機 ASan/UBSan DSA 7/7。",
+      "status": "unknown",
+      "summary": "T47-231250-ax2so9sm。B 會話 01a2a13f-8b59-7ed2-833d-8cc1b4638e52，四塊逐位對照及恢復 140/140，計數 12/12。32K quick 槽 1 提示 9320b2d2，首答預期 16080。未在 Mac 編譯 CUDA，待 T-48，未推估速度。",
+      "title": "FP64 分塊載入同步核對縮窄溢位",
+      "updated_revision": 3154
+    },
+    {
+      "artifact": "tests/dsa_profile.py",
+      "created_revision": 3155,
+      "id": "EVD-463",
+      "method": "6b6e4c0、c4bc33e、51a7f09、fdbf237。隔離十個追蹤開關，保留親程序。日誌讀取上限 65537 B，先報計數首差。十進位核對 CPU 與驗證時鐘。",
+      "status": "unknown",
+      "summary": "T47-231250-ax2so9sm。整合離線 68/68。B 複驗 54 組計時、10 異常、12 組長小數、8 組配對，F 三個時間反例舊版重現。T47-231250-d-x6v1fsmd 合成 32K 7/7。#3958 仍缺 1-0、2-0 與 0-0 取消重播，8K/32K 原生配對未測。",
+      "title": "精簡擷取環境與計時原值、長日誌首差",
+      "updated_revision": 3158
+    },
+    {
+      "artifact": "tests/test_chat_resident.py",
+      "created_revision": 3159,
+      "id": "EVD-464",
+      "method": "7e23eb1。混合訊框、無效工具型別及舊資料須拒絕。固定詞表離線重播，原生擷取待驗。",
+      "status": "unknown",
+      "summary": "T47-231250-c-ceiisgcd 結構 41/41，T47-231250-ax2so9sm 獨立 14 拒絕及 2 正常，固定詞表 51 組通過。保留原 207/208 步及追問實測缺口。",
+      "title": "工具重試區別 JSON 與 SSE 欄位",
+      "updated_revision": 3162
     }
   ],
   "findings": [],
@@ -36883,6 +36913,146 @@
       "operation": "activity.update",
       "revision": 3150,
       "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T05:00:18+00:00",
+      "changed_ids": [
+        "EVD-462"
+      ],
+      "operation": "evidence.add",
+      "revision": 3151,
+      "summary": "新增 EVD-462 FP64 分塊載入同步核對縮窄溢位"
+    },
+    {
+      "at": "2026-12-23T05:00:18+00:00",
+      "changed_ids": [
+        "EVD-462",
+        "LINK-1195",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3152,
+      "summary": "新增 produced_by：TASK-027 → EVD-462"
+    },
+    {
+      "at": "2026-12-23T05:00:20+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-462",
+        "LINK-1196"
+      ],
+      "operation": "link.add",
+      "revision": 3153,
+      "summary": "新增 validates：AC-035 → EVD-462"
+    },
+    {
+      "at": "2026-12-23T05:00:21+00:00",
+      "changed_ids": [
+        "EVD-462"
+      ],
+      "operation": "evidence.status",
+      "revision": 3154,
+      "summary": "EVD-462：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:00:21+00:00",
+      "changed_ids": [
+        "EVD-463"
+      ],
+      "operation": "evidence.add",
+      "revision": 3155,
+      "summary": "新增 EVD-463 精簡擷取環境與計時原值、長日誌首差"
+    },
+    {
+      "at": "2026-12-23T05:00:22+00:00",
+      "changed_ids": [
+        "EVD-463",
+        "LINK-1197",
+        "TASK-027"
+      ],
+      "operation": "link.add",
+      "revision": 3156,
+      "summary": "新增 produced_by：TASK-027 → EVD-463"
+    },
+    {
+      "at": "2026-12-23T05:00:23+00:00",
+      "changed_ids": [
+        "AC-035",
+        "EVD-463",
+        "LINK-1198"
+      ],
+      "operation": "link.add",
+      "revision": 3157,
+      "summary": "新增 validates：AC-035 → EVD-463"
+    },
+    {
+      "at": "2026-12-23T05:00:24+00:00",
+      "changed_ids": [
+        "EVD-463"
+      ],
+      "operation": "evidence.status",
+      "revision": 3158,
+      "summary": "EVD-463：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:00:25+00:00",
+      "changed_ids": [
+        "EVD-464"
+      ],
+      "operation": "evidence.add",
+      "revision": 3159,
+      "summary": "新增 EVD-464 工具重試區別 JSON 與 SSE 欄位"
+    },
+    {
+      "at": "2026-12-23T05:00:26+00:00",
+      "changed_ids": [
+        "EVD-464",
+        "LINK-1199",
+        "TASK-028"
+      ],
+      "operation": "link.add",
+      "revision": 3160,
+      "summary": "新增 produced_by：TASK-028 → EVD-464"
+    },
+    {
+      "at": "2026-12-23T05:00:27+00:00",
+      "changed_ids": [
+        "AC-036",
+        "EVD-464",
+        "LINK-1200"
+      ],
+      "operation": "link.add",
+      "revision": 3161,
+      "summary": "新增 validates：AC-036 → EVD-464"
+    },
+    {
+      "at": "2026-12-23T05:00:28+00:00",
+      "changed_ids": [
+        "EVD-464"
+      ],
+      "operation": "evidence.status",
+      "revision": 3162,
+      "summary": "EVD-464：not_run → unknown"
+    },
+    {
+      "at": "2026-12-23T05:00:29+00:00",
+      "changed_ids": [
+        "ACT-025",
+        "TASK-027"
+      ],
+      "operation": "activity.update",
+      "revision": 3163,
+      "summary": "更新 ACT-025"
+    },
+    {
+      "at": "2026-12-23T05:00:30+00:00",
+      "changed_ids": [
+        "ACT-026",
+        "TASK-028"
+      ],
+      "operation": "activity.update",
+      "revision": 3164,
+      "summary": "更新 ACT-026"
     }
   ],
   "links": [
@@ -47631,6 +47801,60 @@
       "to": "EVD-461",
       "type": "validates",
       "updated_revision": 3148
+    },
+    {
+      "created_revision": 3152,
+      "from": "TASK-027",
+      "id": "LINK-1195",
+      "label": "",
+      "to": "EVD-462",
+      "type": "produced_by",
+      "updated_revision": 3152
+    },
+    {
+      "created_revision": 3153,
+      "from": "AC-035",
+      "id": "LINK-1196",
+      "label": "",
+      "to": "EVD-462",
+      "type": "validates",
+      "updated_revision": 3153
+    },
+    {
+      "created_revision": 3156,
+      "from": "TASK-027",
+      "id": "LINK-1197",
+      "label": "",
+      "to": "EVD-463",
+      "type": "produced_by",
+      "updated_revision": 3156
+    },
+    {
+      "created_revision": 3157,
+      "from": "AC-035",
+      "id": "LINK-1198",
+      "label": "",
+      "to": "EVD-463",
+      "type": "validates",
+      "updated_revision": 3157
+    },
+    {
+      "created_revision": 3160,
+      "from": "TASK-028",
+      "id": "LINK-1199",
+      "label": "",
+      "to": "EVD-464",
+      "type": "produced_by",
+      "updated_revision": 3160
+    },
+    {
+      "created_revision": 3161,
+      "from": "AC-036",
+      "id": "LINK-1200",
+      "label": "",
+      "to": "EVD-464",
+      "type": "validates",
+      "updated_revision": 3161
     }
   ],
   "phase": "implementation_validation",
@@ -48002,7 +48226,7 @@
       "updated_revision": 2315
     }
   ],
-  "revision": 3150,
+  "revision": 3164,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -48026,9 +48250,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:16+00:00",
         "state": "waiting",
-        "summary": "J 首題 0-0 退出 0，原迴圈題界受控退出 1。#3954 由 T48-3905J-cont 續補 1-0、2-0 和一次同版取消重播。離線已修槽位及次答首差，等待完整原始收據與必要冷暖配對。",
-        "updated_at": "2026-12-23T04:41:29+00:00",
-        "updated_revision": 3150
+        "summary": "J-cont #3958 在途。非抽樣 FP64 排名合併溢位檢查，離線邊界與計時反例通過。待原管理員同版 CUDA、quick、配對與實填。",
+        "updated_at": "2026-12-23T05:00:29+00:00",
+        "updated_revision": 3163
       },
       {
         "actor": "T-47",
@@ -48038,9 +48262,9 @@
         "stage": "implementation",
         "started_at": "2026-12-22T03:48:18+00:00",
         "state": "waiting",
-        "summary": "離線 HTTP 重試已拒絕頂層舊工具資料和無效回覆。沿 T-48 等待 207/208 JSON 與 SSE 實機擷取。",
-        "updated_at": "2026-12-23T04:38:54+00:00",
-        "updated_revision": 3145
+        "summary": "離線固定詞表 51 組通過，混合訊框、殘留工具資料及錯誤型別已拒絕。待 T-48 原生 JSON、SSE 與 207/208 重試。",
+        "updated_at": "2026-12-23T05:00:30+00:00",
+        "updated_revision": 3164
       },
       {
         "actor": "T-47",
@@ -48797,6 +49021,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T04:41:29+00:00",
+  "updated_at": "2026-12-23T05:00:30+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
