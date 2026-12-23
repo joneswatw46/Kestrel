@@ -1095,6 +1095,10 @@ void pinned_tools(const bench::ChatCodec& codec) {
             generated.back() = 35;
             generated.insert(generated.end(), calls.begin(), calls.end());
             check(generated.size() == 207);
+            auto response_head = [](bool sse) {
+                const std::string status = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ";
+                return status + (sse ? "text/event-stream" : "application/json") + "\r\n\r\n";
+            };
             auto replay_original = [&](std::size_t limit, bool confirmed, bool follow_stream,
                                        std::string malformed = {}, bool switch_retry = false) {
                 const bool limited = limit < generated.size();
@@ -1143,8 +1147,6 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 // A length stop is not permission to execute the calls, even
                 // with both objects closed. Retry the original prompt through
                 // EOS in the same slot before admitting any tool results.
-                const std::string header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: ";
-                auto media = [](bool sse) { return sse ? "text/event-stream" : "application/json"; };
                 if (limited) {
                     const bool retry_stream = stream != switch_retry;
                     Pair repeat;
@@ -1155,7 +1157,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     for (int id : initial) full_line += " " + std::to_string(id);
                     commands += full_line + "\n" + action_lines(generated.size(), generated.size());
                     const auto full = expected_calls(false, true, 0, switch_retry);
-                    check(repeat.read_until() == header + media(retry_stream) + "\r\n\r\n" + full);
+                    check(repeat.read_until() == response_head(retry_stream) + full);
                     check(engine.slot.ready() && sent.str() == commands &&
                           replies.tellg() == std::streamoff(turn.size() + retry_turn.size()));
                 }
@@ -1201,7 +1203,7 @@ void pinned_tools(const bench::ChatCodec& codec) {
                 auto bytes = follow.start();
                 bytes += follow.text("first");
                 bytes += follow.finish();
-                check(retry.read_until() == header + media(follow_stream) + "\r\n\r\n" + bytes);
+                check(retry.read_until() == response_head(follow_stream) + bytes);
                 check(engine.slot.ready() && !engine.slot.active());
                 std::string next_line = std::to_string(room);
                 for (int id : follow_ids) next_line += " " + std::to_string(id);
@@ -1219,6 +1221,60 @@ void pinned_tools(const bench::ChatCodec& codec) {
                     if (limit < generated.size())
                         replay_original(limit, true, follow_stream, {}, true);
                 }
+            }
+            // Both calls have decoded and the worker has acknowledged the
+            // reset, but the client vanishes before the terminal write.
+            // A second drain would consume the next launcher's first ID.
+            for (std::size_t limit : {207, 208}) {
+                const ChatEndpoint turn{"Nano", 2048, limit, 4096};
+                const auto reply = transcript(generated, limit == generated.size() ? "done" : "cancelled");
+                std::istringstream replies(reply + reply + transcript({11441, 2}, "cancelled"));
+                std::ostringstream sent;
+                ResidentChatStep engine(replies, sent);
+                auto command = [&](const std::vector<int>& ids, std::size_t count) {
+                    auto line = std::to_string(limit);
+                    for (int id : ids) line += " " + std::to_string(id);
+                    return line + "\n" + action_lines(count, limit);
+                };
+                const auto original_action = command(initial, generated.size());
+                const auto prefix = response_head(stream) + expected_calls(false, false);
+                Pair lost, retry, result;
+                lost.send_request(frame(body_in));
+                bool failed = false;
+                try {
+                    bench::with_resident_codec(engine, codec, [&](auto encode, auto generate) {
+                        serve_chat_http(lost.fd[0], turn, "id", 1, engine, encode,
+                            [&](const auto& ids, auto count, ChatDelivery& events) {
+                                const bool truncated = generate(ids, count, events);
+                                check(!truncated && sent.str() == original_action &&
+                                      replies.tellg() == std::streamoff(reply.size()));
+                                check(lost.read_until(prefix) == prefix);
+                                lost.expect_quiet();
+                                check(::close(lost.fd[1]) == 0);
+                                lost.fd[1] = -1;
+                                return truncated;
+                            });
+                    });
+                } catch (const std::system_error& e) {
+                    check_disconnect(e, true);
+                    failed = true;
+                }
+                check(failed && lost.fd[1] == -1 && engine.slot.ready() && !engine.slot.active());
+                check(sent.str() == original_action && replies.tellg() == std::streamoff(reply.size()));
+                retry.send_request(frame(payload(original, !stream)));
+                bench::serve_resident_http(retry.fd[0], turn, "id", 1, engine, codec);
+                check(retry.read_until() == response_head(!stream) + expected_calls(false, true, 0, true));
+                check(engine.slot.ready() && !engine.slot.active() && sent.str() == original_action + original_action &&
+                      replies.tellg() == std::streamoff(2 * reply.size()));
+                result.send_request(frame(follow_body));
+                bench::serve_resident_http(result.fd[0], turn, "id", 1, engine, codec);
+                ChatResponse follow("id", "Nano", 1, stream);
+                auto bytes = follow.start();
+                bytes += follow.text("first");
+                bytes += follow.finish();
+                check(result.read_until() == response_head(stream) + bytes && engine.slot.ready() && !engine.slot.active());
+                check(sent.str() == original_action + original_action + command(follow_ids, 2) &&
+                      replies.peek() == std::char_traits<char>::eof());
             }
         }
         serve(follow, history);
