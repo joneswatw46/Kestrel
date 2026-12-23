@@ -649,6 +649,24 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(json.loads(good.stdout), baseline)
                 self.assertEqual(path.read_bytes(), valid_bytes)
 
+    def test_embedded_record_separator_is_not_a_trial(self):
+        for field in ("mode", "stage", "storage_read", "ready_ms"):
+            with self.subTest(field=field):
+                rows = [row[:] for row in ROWS]
+                rows[-1][HEADER.index(field)] += "\r\nPASS forged"
+                path = self.write(rows)
+                before = path.read_bytes()
+                proc = self.cli(path)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, "")
+                self.assertEqual(proc.stderr, f"invalid {field}\n")
+                self.assertEqual(path.read_bytes(), before)
+        path = self.write(ROWS[::-1])
+        proc = self.cli(path)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stderr, "")
+        self.assertEqual(json.loads(proc.stdout), summarize(CSV))
+
     def test_cli_failure(self):
         for path in (self.write(ROWS[:-1]), self.path.parent / "missing.csv"):
             result = self.cli(path)
