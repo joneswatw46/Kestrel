@@ -13,17 +13,18 @@ namespace kv_detail {
 
 // One warp per logical row. Reuse the dequantized key across the four
 // heads; never materialize a dense key history or a query-by-token matrix.
-template<class Head>
+template<class Head, class Score>
 static __global__ void dsa_scores(const std::uint8_t* codes, const std::uint8_t* scales,
                                   const std::uint32_t* table, unsigned physical_pages,
-                                  const float* q, const Head* weights, float* scores,
-                                  unsigned count) {
-    const unsigned token = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+                                  const float* q, const Head* weights, Score* scores,
+                                  unsigned first, unsigned count) {
+    const unsigned index = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
     const unsigned lane = threadIdx.x % 32;
-    if (token >= count) return;
+    if (index >= count) return;
+    const unsigned token = first + index;
     const auto physical = table[token / kestrel::kPageTokens];
     if (physical >= physical_pages) {
-        if (lane == 0) scores[token] = CUDART_INF_F;
+        if (lane == 0) scores[index] = CUDART_INF_F;
         return;
     }
     const auto page = physical * kestrel::kPageBytes;
@@ -53,8 +54,8 @@ static __global__ void dsa_scores(const std::uint8_t* codes, const std::uint8_t*
             failed |= !isfinite(weights[h]);
             if (dots[h] > 0) total += double(weights[h]) * dots[h];
         }
-        const float score = float(total / sqrt(512.0));
-        scores[token] = failed || !isfinite(score) ? CUDART_INF_F : score;
+        const Score score = Score(total / sqrt(512.0));
+        scores[index] = failed || !isfinite(score) ? CUDART_INF_F : score;
     }
 }
 } // namespace kv_detail
@@ -65,14 +66,18 @@ static __global__ void dsa_scores(const std::uint8_t* codes, const std::uint8_t*
 // the caller. Reject nonfinite scores before publishing any selection.
 // Existing callers supply FP32 heads. Replay can preserve the original
 // projected weights without changing query, page or score precision.
-template<class Head = float>
+// Only the FP64 selection pass operates on a tile [first, position].
+template<class Head = float, class Score = float>
 inline void score_dsa(std::span<const std::uint8_t> pages, std::size_t layer,
                       std::size_t position, std::span<const std::uint32_t> table,
                       std::span<const float> q, std::span<const std::type_identity_t<Head>> weights,
-                      std::span<float> scores, cudaStream_t stream = nullptr) {
+                      std::span<std::type_identity_t<Score>> scores, cudaStream_t stream = nullptr,
+                      std::size_t first = 0) {
     static_assert(std::is_same_v<Head, float> || std::is_same_v<Head, double>);
+    static_assert(std::is_same_v<Score, float> || std::is_same_v<Score, double>);
     static_assert(kestrel::kVecBytes[2] == 128 && kestrel::kVecBytes[5] == sizeof(float));
-    if (layer >= kestrel::kLayers || position >= kestrel::kMaxTokens)
+    if (layer >= kestrel::kLayers || position >= kestrel::kMaxTokens || first > position ||
+        (first && std::is_same_v<Score, float>))
         throw std::out_of_range("invalid DSA score range");
     const auto count = position + 1;
     if (!pages.data() || reinterpret_cast<std::uintptr_t>(pages.data()) % kestrel::kAlign ||
@@ -80,14 +85,14 @@ inline void score_dsa(std::span<const std::uint8_t> pages, std::size_t layer,
         pages.size() > kestrel::totalPageBytes(kestrel::kMaxTokens) ||
         !table.data() || table.size() < kestrel::pageCount(count) ||
         !q.data() || q.size() != 4 * 128 || !weights.data() || weights.size() != 4 ||
-        !scores.data() || scores.size() != count)
+        !scores.data() || scores.size() != count - first)
         throw std::invalid_argument("invalid DSA score storage");
     const auto loc = kestrel::locate(layer, 0, count);
     constexpr unsigned warps = 4;
-    kv_detail::dsa_scores<Head><<<(count + warps - 1) / warps, warps * 32, 0, stream>>>(
+    kv_detail::dsa_scores<Head, Score><<<(scores.size() + warps - 1) / warps, warps * 32, 0, stream>>>(
         pages.data() + loc.offsets[2], pages.data() + loc.offsets[5], table.data(),
         unsigned(pages.size() / kestrel::kPageBytes), q.data(), weights.data(),
-        scores.data(), unsigned(count));
+        scores.data(), unsigned(first), unsigned(scores.size()));
     check(cudaGetLastError());
 }
 } // namespace device

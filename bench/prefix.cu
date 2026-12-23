@@ -601,9 +601,8 @@ struct ShortKv {
     }
 
     std::span<const std::uint32_t> check_rank(size_t layer, size_t token) {
-        // Short attention hasn't started yet. Split its staging area into
-        // scores and input. Selection reuses the input only after scoring
-        // on the same stream. Both results drain before attention starts.
+        // Attention has not started. Keep the query in the second half of
+        // short scratch until both device selections finish on this stream.
         constexpr size_t limit = kestrel::kDsaTopK;
         static_assert(sizeof(device::ShortKvScratch::context) >=
                       limit * (sizeof(float) + sizeof(std::uint32_t)));
@@ -629,16 +628,41 @@ struct ShortKv {
                               {input + 512, 4}, {scores, count});
         }
         auto* ids = reinterpret_cast<std::uint32_t*>(input);
-        device::select_dsa({scores, count}, token, {ids, keep}, accepted.data());
+        auto* ranked = selected ? selected->data()->rows : ids;
+        device::select_dsa({scores, count}, token, {ranked, keep}, accepted.data());
         require_accepted("resident DSA selection rejected");
         std::vector<std::uint32_t> order(keep);
-        check(cudaMemcpy(order.data(), ids, keep * sizeof(*ids), cudaMemcpyDeviceToHost));
-        readback->check_rank(layer, query, trace_values(scores, count), order, selected ? &mixing : nullptr);
-        if (selected) {
-            // Preserve the verified set and the causal accumulation order.
-            std::sort(order.begin(), order.end());
-            check(cudaMemcpy(ids, order.data(), keep * sizeof(*ids), cudaMemcpyHostToDevice));
+        check(cudaMemcpy(order.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
+        auto rounded = trace_values(scores, count);
+        if (!selected) {
+            readback->check_rank(layer, query, rounded, order);
+            return {ids, keep};
         }
+
+        // The first half of short scratch can now hold a tile of doubles.
+        // Reuse the selected attention context and rows for the running top K.
+        constexpr size_t chunk = device::dsa_detail::chunk;
+        static_assert(chunk * sizeof(double) <= limit * sizeof(float));
+        static_assert(sizeof(device::ShortKvScratch::context) >= limit * sizeof(double));
+        static_assert(offsetof(device::ShortKvScratch, context) == 0 &&
+                      offsetof(device::SelectedKvScratch, attention) == 0);
+        auto* tile = reinterpret_cast<double*>(scratch.data()->context);
+        auto* winners = reinterpret_cast<double*>(selected->data()->attention.context);
+        auto* weights = reinterpret_cast<const double*>(input + 512);
+        for (size_t base = 0; base < count; base += chunk) {
+            const auto n = std::min(chunk, count - base);
+            device::score_dsa<double, double>(pool.pages(), layer, base + n - 1, pool.table(),
+                {input, 512}, {weights, 4}, {tile, n}, nullptr, base);
+            device::select_dsa_exact({tile, n}, base, {winners, limit}, {ranked, limit}, accepted.data());
+        }
+        require_accepted("resident FP64 DSA selection rejected");
+        std::vector<std::uint32_t> exact(keep);
+        check(cudaMemcpy(exact.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
+        readback->check_rank(layer, query, rounded, order, &mixing, exact);
+        // Only the independently verified FP64 set is consumed. Restore
+        // causal accumulation order and free selected scratch for attention.
+        std::sort(exact.begin(), exact.end());
+        check(cudaMemcpy(ids, exact.data(), keep * sizeof(*ids), cudaMemcpyHostToDevice));
         return {ids, keep};
     }
 

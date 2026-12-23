@@ -33,6 +33,62 @@ void compare_network(std::span<const float> scores, unsigned visible,
     check(out == (expected.empty() ? initial : expected));
 }
 
+void exact_network() {
+    using namespace device::dsa_detail;
+    std::array<double, width + chunk> values;
+    std::array<std::uint32_t, width + chunk> ids;
+    std::array<double, width> winners;
+    std::array<std::uint32_t, width> out;
+    int accepted = -1;
+    auto run = [&](const std::vector<double>& scores) {
+        for (unsigned base = 0; base < scores.size(); base += chunk) {
+            const auto n = std::min(chunk, unsigned(scores.size()) - base);
+            rank_exact(SerialBlock{}, values.data(), ids.data(), scores.data() + base, base, n,
+                       winners.data(), out.data(), &accepted);
+        }
+    };
+    for (unsigned size : {1u, 2u, 7u, 1023u, 1024u, 1025u, 2047u, 2048u, 2049u,
+                          3071u, 3072u, 3073u, 8192u, 32768u, 131072u, 262144u}) {
+        std::vector<double> scores(size);
+        for (unsigned i = 0; i < size; ++i) {
+            const double base = double((i * 73) % 17) - 8.;
+            scores[i] = i % 3 ? base : std::nextafter(base, 9.);
+        }
+        if (size >= 7) {
+            scores[0] = -DBL_MAX;
+            scores[1] = -0.;
+            scores[2] = 0.;
+            scores[3] = scores.back() = DBL_MAX;
+        }
+        std::vector<std::uint32_t> expected(size);
+        std::iota(expected.begin(), expected.end(), 0u);
+        std::stable_sort(expected.begin(), expected.end(),
+                         [&](auto a, auto b) { return scores[a] > scores[b]; });
+        expected.resize(std::min(size, width));
+        out.fill(UINT32_MAX);
+        run(scores);
+        check(accepted == 1);
+        for (unsigned i = 0; i < expected.size(); ++i) {
+            check(out[i] == expected[i]);
+            check(std::bit_cast<std::uint64_t>(winners[i]) ==
+                  std::bit_cast<std::uint64_t>(scores[expected[i]]));
+        }
+        if (size < width) check(out[size] == UINT32_MAX);
+    }
+    std::vector<double> equal(2 * chunk + 1, 1.);
+    for (unsigned pos : {0u, chunk + 1, 2 * chunk}) {
+        for (double bad : {double(NAN), double(INFINITY), -double(INFINITY)}) {
+            equal[pos] = bad;
+            run(equal);
+            check(accepted == 0);
+            equal[pos] = 1.;
+            run(equal);
+            check(accepted == 1);
+            for (unsigned i = 0; i < width; ++i) check(out[i] == i);
+        }
+    }
+}
+
 template<class Error, class F>
 void rejects(F run) {
     try {
@@ -109,6 +165,7 @@ void compare_history(std::uint32_t length) {
 
 int main() {
     boundaries();
+    exact_network();
     std::vector<std::uint32_t> table(kestrel::pageCount(2049));
     std::iota(table.begin(), table.end(), 0u);
     std::swap(table.front(), table.back());

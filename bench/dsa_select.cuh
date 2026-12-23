@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsa_select.hpp"
+#include <cfloat>
 
 #if defined(__CUDACC__) || defined(__CUDA__)
 #include "device.hpp"
@@ -74,6 +75,78 @@ inline void rank(Block block, std::uint64_t* keys, const float* scores,
     block.wait();
     if (!block.lane) *accepted = 1;
 }
+
+// The FP64 score and its absolute position cannot share one 64-bit key.
+// Keep K winners and half a tile of new scores in 36 KiB of block storage.
+inline constexpr unsigned chunk = width / 2;
+template<class Block>
+#if defined(__CUDACC__) || defined(__CUDA__)
+__device__
+#endif
+inline void rank_exact(Block block, double* values, std::uint32_t* ids,
+                       const double* tile, unsigned base, unsigned count,
+                       double* winners, std::uint32_t* out, int* accepted) {
+    // Tiles are issued in order on one stream. A rejected tile poisons
+    // this query, including its last tile. Base zero starts a fresh query.
+    if (base && *accepted != 1) return;
+    bool invalid = false;
+    for (unsigned i = block.lane; i < width + chunk; i += block.size) {
+        if (i < width && i < base) {
+            values[i] = winners[i];
+            ids[i] = out[i];
+        } else if (i >= width && i - width < count) {
+            const double value = tile[i - width];
+            invalid |= !(value >= -DBL_MAX && value <= DBL_MAX);
+            values[i] = value;
+            ids[i] = base + (i - width);
+        } else {
+            values[i] = -DBL_MAX;
+            ids[i] = ~std::uint32_t{0};
+        }
+    }
+    // All input and previous winners are now in shared storage.
+    if (block.any(invalid)) {
+        if (!block.lane) *accepted = 0;
+        return;
+    }
+    auto compare = [&](unsigned a, unsigned b, bool reverse) {
+        const double x = values[a], y = values[b];
+        const auto i = ids[a], j = ids[b];
+        const bool better = x == y ? i < j : x > y;
+        if (better == reverse) {
+            values[a] = y; values[b] = x;
+            ids[a] = j; ids[b] = i;
+        }
+    };
+    // Retained scores are best first. Sort the new ones worst first.
+    for (unsigned span = 2; span <= chunk; span *= 2) {
+        for (unsigned stride = span / 2; stride; stride /= 2) {
+            for (unsigned p = block.lane; p < chunk / 2; p += block.size) {
+                const unsigned left = 2 * p - (p & (stride - 1));
+                compare(width + left, width + left + stride, !(left & span));
+            }
+            block.wait();
+        }
+    }
+    // The new half of this bitonic merge has K/2 implicit leading
+    // sentinels. Their partners in the top half win without a comparison.
+    for (unsigned i = block.lane; i < chunk; i += block.size)
+        compare(width - chunk + i, width + i, false);
+    block.wait();
+    for (unsigned stride = width / 2; stride; stride /= 2) {
+        for (unsigned p = block.lane; p < width / 2; p += block.size) {
+            const unsigned left = 2 * p - (p & (stride - 1));
+            compare(left, left + stride, false);
+        }
+        block.wait();
+    }
+    for (unsigned i = block.lane; i < width && i < base + count; i += block.size) {
+        winners[i] = values[i];
+        out[i] = ids[i];
+    }
+    block.wait();
+    if (!block.lane) *accepted = 1;
+}
 } // namespace device::dsa_detail
 
 #if defined(__CUDACC__) || defined(__CUDA__)
@@ -91,7 +164,30 @@ static __global__ void select(const float* scores, unsigned visible,
     __shared__ std::uint64_t keys[2 * width];
     rank(CudaBlock{threadIdx.x, blockDim.x}, keys, scores, visible, out, accepted);
 }
+
+static __global__ void select_exact(const double* tile, unsigned base, unsigned count,
+                                    double* winners, std::uint32_t* out, int* accepted) {
+    __shared__ double values[width + chunk];
+    __shared__ std::uint32_t ids[width + chunk];
+    rank_exact(CudaBlock{threadIdx.x, blockDim.x}, values, ids, tile, base, count,
+               winners, out, accepted);
+}
 } // namespace dsa_detail
+
+// Process consecutive full tiles and a possibly shorter tail. The caller
+// must wait for a successful final verdict before using the retained IDs.
+inline void select_dsa_exact(std::span<const double> tile, std::size_t base,
+                             std::span<double> winners, std::span<std::uint32_t> out,
+                             int* accepted, cudaStream_t stream = nullptr) {
+    if (tile.empty() || tile.size() > dsa_detail::chunk || base % dsa_detail::chunk ||
+        base > kestrel::kMaxTokens - tile.size() || !tile.data() || !accepted ||
+        winners.size() != kestrel::kDsaTopK || out.size() != kestrel::kDsaTopK ||
+        !winners.data() || !out.data())
+        throw std::invalid_argument("invalid exact DSA tile");
+    dsa_detail::select_exact<<<1, 256, 0, stream>>>(
+        tile.data(), unsigned(base), unsigned(tile.size()), winners.data(), out.data(), accepted);
+    check(cudaGetLastError());
+}
 
 // All buffers are disjoint device arrays. Consume out after stream completion
 // only if accepted=1. A nonfinite visible score leaves out untouched.
