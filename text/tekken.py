@@ -89,7 +89,9 @@ def _is_lower_class(ch: str) -> bool:
 
 
 def _is_space(ch: str) -> bool:
-    return ch.isspace()
+    # Match the `regex` module's Unicode `\s`. Python `str.isspace()` also
+    # treats U+001C..U+001F as whitespace, which the official pattern does not.
+    return ch.isspace() and ch not in "\x1c\x1d\x1e\x1f"
 
 
 def _can_word_prefix(text: str, i: int) -> bool:

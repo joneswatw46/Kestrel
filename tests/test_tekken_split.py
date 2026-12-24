@@ -35,6 +35,11 @@ SAMPLES = [
     "we're",
     "[INST]",
     "a\t \u00a0b",
+    "a\x1cb",
+    "a\x1c\x1db",
+    "\x1c ",
+    "!\x1c",
+    "\x1c!",
 ]
 
 
@@ -77,6 +82,10 @@ def main() -> None:
     for text in SAMPLES:
         got = pieces(compiled, text)
         assert "".join(got) == text, (repr(text), got)
+    assert pieces(compiled, "a\x1c\x1db") == ["a", "\x1c\x1d", "b"]
+    assert pieces(compiled, "\x1c ") == ["\x1c", " "]
+    assert pieces(compiled, "!\x1c") == ["!\x1c"]
+    assert pieces(compiled, "\x1c!") == ["\x1c!"]
 
     fixture = compile_tekken_pattern(r"(?s).+")
     assert pieces(fixture, "abc") == ["abc"]
