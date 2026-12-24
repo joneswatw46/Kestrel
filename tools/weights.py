@@ -16,6 +16,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import layout as layout_id
+
 REPO = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
 REV = "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07"
 MANIFEST = Path(__file__).resolve().parents[1] / "tests/sm120.sha256"
@@ -128,9 +131,11 @@ def deep(root, inspect, files, tensors):
                 and all(blocks[i::17] == packed[i::16] for i in range(16)),
                 f"block roundtrip mismatch: {name}")
         # Compare independent nibble LUT against sign/exponent/mantissa arithmetic.
+        pairing = tensors[name].get("nibble_pairing", "low-nibble-even")
+        even_shift = 0 if pairing == "low-nibble-even" else 4
         for group in {0, len(scales) // 2, len(scales) - 1}:
             for i in range(32):
-                shift = (i % 2) * 4
+                shift = even_shift if i % 2 == 0 else 4 - even_shift
                 code = (packed[group * 16 + i // 2] >> shift) & 15
                 ref = (0., .5, 1., 1.5, 2., 3., 4., 6.)[code & 7]
                 ref = math.ldexp(-ref if code & 8 else ref, scales[group] - 127)
@@ -156,7 +161,14 @@ def publish(path, data):
             raise
 
 
-def plan(lock, mode):
+def mapping_name(layout):
+    try:
+        return layout_id.select_mapping(layout)["name"]
+    except layout_id.LayoutError:
+        return "measured-partial"
+
+
+def plan(lock, mode, layout):
     return dict(schema=1, lock_sha256=digest(encode(lock)), sm=120, tp=1, rank=0,
                 revision=REV, kernel="kestrel-basalt/mistral5/bf16-mxfp4",
                 kernels=dict(experts="basalt.mistral5.mxfp4",
@@ -165,7 +177,9 @@ def plan(lock, mode):
                              output="basalt.mistral5.bf16",
                              restore="official.qscale_weight"),
                 mode=mode, index_cache=mode != "A",
-                values="native", mx_scales="CuTe-128x4", page_cache=mode == "C")
+                values="native", mx_scales="CuTe-128x4", page_cache=mode == "C",
+                layout=layout, layout_id=layout_id.layout_id(layout),
+                mapping=mapping_name(layout))
 
 
 def refuse_converted(root):
@@ -182,9 +196,14 @@ def check_content(files, source):
     return elapsed(start)
 
 
-def model_ir(source, tensors):
+def model_ir(source, tensors, layout):
+    pairing = layout["mxfp4"]["nibble_pairing"]
+    nibble_order = "low-first" if pairing == "low-nibble-even" else "high-first"
     return encode(dict(schema=1, content_id=digest(encode(source["sha256"])),
-                       group_values=32, nibble_order="low-first", tensors=tensors))
+                       group_values=layout["group_values"], nibble_order=nibble_order,
+                       layout=layout, layout_id=layout_id.layout_id(layout),
+                       load_order=layout["load_order"], source_order=layout["source_order"],
+                       tensors=tensors))
 
 
 def check_tools(inspector, source):
@@ -196,18 +215,23 @@ def prepare(root, inspect, files, source, cache, mode):
     hash_ms = check_content(files, source)
     start = time.monotonic()
     tensors = scan(root, inspect)
+    layout = layout_id.measure_layout(root, tensors)
+    pairing = layout["mxfp4"]["nibble_pairing"]
+    for row in tensors.values():
+        if row["encoding"] == "MXFP4-E2M1":
+            row["nibble_pairing"] = pairing
     scan_ms = elapsed(start)
     start = time.monotonic()
     samples = deep(root, inspect, files, tensors)
     deep_ms = elapsed(start)
     start = time.monotonic()
-    ir = model_ir(source, tensors)
+    ir = model_ir(source, tensors, layout)
     lock = dict(source, ir_sha256=digest(ir), checked_shapes=samples)
     require(source["location"] == snapshot(root, files), "changed during preparation")
     check_tools(inspect, source)
     publish(cache / "model.kir", ir)
     publish(cache / "model.lock", encode(lock))
-    publish(cache / "execution.kplan", encode(plan(lock, mode)))
+    publish(cache / "execution.kplan", encode(plan(lock, mode, layout)))
     return dict(tensors=COUNT, scope="host-deep", samples=samples, hash_ms=hash_ms,
                 scan_ms=scan_ms, numeric_ms=deep_ms, publish_ms=elapsed(start))
 
@@ -216,9 +240,14 @@ def consume(cache, source, mode):
     lock = json.loads((cache / "model.lock").read_bytes(), object_pairs_hook=unique_fields)
     require(isinstance(lock, dict) and all(lock.get(k) == v for k, v in source.items()),
             "stale model.lock, prepare again")
-    require(digest((cache / "model.kir").read_bytes()) == lock.get("ir_sha256"), "corrupt IR")
+    kir_raw = (cache / "model.kir").read_bytes()
+    require(digest(kir_raw) == lock.get("ir_sha256"), "corrupt IR")
+    kir = json.loads(kir_raw, object_pairs_hook=unique_fields)
+    layout = kir.get("layout")
+    require(isinstance(layout, dict) and kir.get("layout_id") == layout_id.layout_id(layout),
+            "KIR layout identity is missing, prepare again")
     raw = (cache / "execution.kplan").read_bytes()
-    require(raw == encode(plan(lock, mode)), "invalid execution plan, prepare again")
+    require(raw == encode(plan(lock, mode, layout)), "invalid execution plan, prepare again")
     return json.loads(raw)
 
 
@@ -255,7 +284,16 @@ def budget(args, files, source, inspector):
     # a validation receipt or reuse an old memory reading for admission.
     p = consume(args.cache, source, "A")
     hash_ms = check_content(files, source)
-    ir = model_ir(source, scan(args.root, inspector))
+    tensors = scan(args.root, inspector)
+    try:
+        layout = layout_id.measure_layout(args.root, tensors)
+    except layout_id.LayoutError as exc:
+        raise ValueError("KIR does not match source") from exc
+    pairing = layout["mxfp4"]["nibble_pairing"]
+    for row in tensors.values():
+        if row["encoding"] == "MXFP4-E2M1":
+            row["nibble_pairing"] = pairing
+    ir = model_ir(source, tensors, layout)
     require(ir == (args.cache / "model.kir").read_bytes(), "KIR does not match source")
     gpu = hardware()
     raw = subprocess.check_output([inspector, args.root, "budget", str(args.context),

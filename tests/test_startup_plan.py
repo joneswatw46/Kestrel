@@ -162,6 +162,154 @@ def main() -> None:
         if marker.read_text() != str(cache.resolve()):
             raise SystemExit(f"engine did not receive KESTREL_CACHE: {marker.read_text()!r}")
 
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["layout"]["mxfp4"]["nibble_pairing"] = "high-nibble-even"
+        kir["layout_id"] = digest(encode(kir["layout"]))
+        kir["nibble_order"] = "high-first"
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["layout"] = kir["layout"]
+        plan["layout_id"] = kir["layout_id"]
+        plan["mapping"] = "remap-mxfp4-high-nibble"
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        remap_ok = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if remap_ok.returncode != 0:
+            raise SystemExit(f"recorded high-nibble pairing should select the remap mapping: {remap_ok}")
+
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["layout"]["mxfp4"]["nibble_pairing"] = "split-low"
+        kir["layout_id"] = digest(encode(kir["layout"]))
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["layout"] = kir["layout"]
+        plan["layout_id"] = kir["layout_id"]
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        bad_nibble = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_nibble, "layout identity", "same MXFP4 name with unknown nibble pairing must fail")
+
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["layout"]["mxfp4"]["scale_placement"] = "interleaved"
+        kir["layout_id"] = digest(encode(kir["layout"]))
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["layout"] = kir["layout"]
+        plan["layout_id"] = kir["layout_id"]
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        bad_scale = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_scale, "layout identity", "same MXFP4 name with different scale placement must fail")
+
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["layout"]["restore"]["math"] = "mxfp8-rewrite"
+        kir["layout_id"] = digest(encode(kir["layout"]))
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["layout"] = kir["layout"]
+        plan["layout_id"] = kir["layout_id"]
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        bad_restore = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_restore, "layout identity", "same restore name with different math must fail")
+
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["layout"]["source_order"] = list(reversed(kir["layout"]["source_order"] or ["b", "a"]))
+        if kir["layout"]["source_order"] == ["fixture.weight"]:
+            kir["layout"]["source_order"] = ["other.weight"]
+        kir["layout_id"] = digest(encode(kir["layout"]))
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        # Leave kplan layout unchanged so order disagreement is visible.
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        bad_order = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_order, "layout identity", "tensor order disagreement must fail")
+
+        write_fixture_plan(official)
+        missing_layout = json.loads((official / "model.kir").read_text())
+        missing_layout.pop("layout")
+        missing_layout.pop("layout_id")
+        kir_raw = encode(missing_layout)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        no_layout = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(no_layout, "layout identity", "plan without layout identity must fail")
+
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["nibble_order"] = "high-first"
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        leftover_nibble = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(leftover_nibble, "layout identity",
+                    "leftover nibble_order disagreement must fail the C++ gate")
+        try:
+            verify_startup_plan(official, pin_official=False)
+        except PlanError:
+            pass
+        else:
+            raise SystemExit("Python gate must also reject leftover nibble_order disagreement")
+
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["group_values"] = 16
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        leftover_group = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(leftover_group, "layout identity",
+                    "leftover group_values disagreement must fail the C++ gate")
+
         if REV != "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07":
             raise SystemExit("official revision pin drifted")
     print("PASS startup plan")

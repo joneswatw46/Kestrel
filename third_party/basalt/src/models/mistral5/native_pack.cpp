@@ -2,6 +2,7 @@
 // restore follows Kestrel scaled() (divide, E4M3 round, multiply) and then stores BF16 for the BF16 GEMM.
 #include "models/mistral5/native_pack.hpp"
 #include "models/mistral5/native_plan.hpp"
+#include "plan.hpp"
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <thread>
@@ -368,14 +370,15 @@ bool need_src(const Pack& p, const std::string& name, std::string& err) {
     return false;
 }
 
-bool restore_matrix(const NativeTensor& w, const NativeTensor& s, int64_t rows, int64_t cols, std::vector<uint8_t>& out,
-                    std::string& err) {
-    if (w.dtype != "BF16" || s.dtype != "F32" || cols % 32) {
+bool restore_matrix(const NativeTensor& w, const NativeTensor& s, int64_t rows, int64_t cols, int64_t group,
+                    std::vector<uint8_t>& out, std::string& err) {
+    if (group <= 0) group = 32;
+    if (w.dtype != "BF16" || s.dtype != "F32" || cols % group) {
         err = "restore expects BF16 weight and F32 qscale";
         return false;
     }
     std::vector<uint16_t> wb((size_t) rows * (size_t) cols);
-    std::vector<float> sb((size_t) rows * (size_t) (cols / 32));
+    std::vector<float> sb((size_t) rows * (size_t) (cols / group));
     if (!pread_all(w.shard, w.offset, wb.data(), w.bytes, err)) return false;
     if (!pread_all(s.shard, s.offset, sb.data(), s.bytes, err)) return false;
     out.resize((size_t) rows * (size_t) cols * 2);
@@ -383,15 +386,15 @@ bool restore_matrix(const NativeTensor& w, const NativeTensor& s, int64_t rows, 
     std::atomic<bool> bad{false};
     const auto restore_rows = [&](int64_t r0, int64_t r1) {
         for (int64_t r = r0; r < r1 && !bad.load(std::memory_order_relaxed); ++r) {
-            for (int64_t c0 = 0; c0 < cols; c0 += 32) {
-                const float scale = sb[(size_t) r * (size_t) (cols / 32) + (size_t) (c0 / 32)];
+            for (int64_t c0 = 0; c0 < cols; c0 += group) {
+                const float scale = sb[(size_t) r * (size_t) (cols / group) + (size_t) (c0 / group)];
                 int exp = 0;
                 const float frac = std::frexp(scale, &exp);
                 if (!(scale > 0) || !std::isfinite(scale) || frac != 0.5f) {
                     bad.store(true, std::memory_order_relaxed);
                     return;
                 }
-                for (int i = 0; i < 32; ++i) {
+                for (int i = 0; i < group; ++i) {
                     const float v = bf16_to_f32(wb[(size_t) r * (size_t) cols + (size_t) (c0 + i)]);
                     dst[(size_t) r * (size_t) cols + (size_t) (c0 + i)] = f32_to_bf16(round_e4m3(v / scale) * scale);
                 }
@@ -422,7 +425,8 @@ bool restore_matrix(const NativeTensor& w, const NativeTensor& s, int64_t rows, 
     return true;
 }
 
-void mxfp4_rows_ggml(const uint8_t* codes, const uint8_t* scales, int rows, int cols, uint8_t* out) {
+void mxfp4_rows_ggml(const uint8_t* codes, const uint8_t* scales, int rows, int cols, uint8_t* out,
+                     bool remap_nibbles) {
     const int half = cols / 2, nb = cols / 32;
     for (int r = 0; r < rows; ++r) {
         const uint8_t* rc = codes + (size_t) r * half;
@@ -431,7 +435,13 @@ void mxfp4_rows_ggml(const uint8_t* codes, const uint8_t* scales, int rows, int 
         for (int b = 0; b < nb; ++b) {
             uint8_t* blk = ro + b * 17;
             blk[0] = rs[b];
+            uint8_t remapped[16];
             const uint8_t* c = rc + b * 16;
+            if (remap_nibbles) {
+                for (int i = 0; i < 16; ++i)
+                    remapped[i] = (uint8_t) (((c[i] & 0x0F) << 4) | (c[i] >> 4));
+                c = remapped;
+            }
             uint64_t lo = 0, hi = 0;
             std::memcpy(&lo, c, 8);
             std::memcpy(&hi, c + 8, 8);
@@ -466,6 +476,18 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     if (!verify_native_plan(path, err)) return false;
+    kestrel::LayoutMapping mapping;
+    std::filesystem::path cache;
+    if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) cache = env;
+    if (!kestrel::load_layout_mapping(path, cache, mapping, err)) return false;
+    p.native.mapping = mapping.name;
+    p.native.nibble_pairing = mapping.nibble_pairing;
+    p.native.remap_nibbles = mapping.remap_nibbles;
+    p.native.group_values = mapping.group_values;
+    p.native.load_order = mapping.load_order;
+    p.native.source_order = mapping.source_order;
+    p.native.expert_roles = mapping.expert_roles;
+    p.native.concat_sources = mapping.concat_sources;
     for (const auto& entry : fs::directory_iterator(path)) {
         if (entry.path().extension() == ".basalt") {
             err = "refusing .basalt pack";
@@ -532,9 +554,26 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         add_sdsa(p, "mtp.", "mtp_layers.0.", g);
         add_moe(p, "mtp.", "mtp_layers.0.", g, false);
     }
+    auto in_order = [](const std::vector<std::string>& order, const std::string& name) {
+        return std::find(order.begin(), order.end(), name) != order.end();
+    };
     for (const auto& [name, rec] : p.native.recipes) {
-        for (const std::string& src : rec.srcs)
+        for (const std::string& src : rec.srcs) {
             if (!need_src(p, src, err)) return false;
+            if (!p.native.source_order.empty() && !in_order(p.native.source_order, src)) {
+                err = "layout identity mismatch: source order missing " + src;
+                return false;
+            }
+        }
+        if (rec.srcs.size() > 1 && !p.native.concat_sources.empty()) {
+            bool matched = false;
+            for (const auto& sources : p.native.concat_sources)
+                if (sources == rec.srcs) matched = true;
+            if (!matched) {
+                err = "layout identity mismatch: concat order for " + name;
+                return false;
+            }
+        }
         if (rec.kind == NativeRecipe::Kind::Restore) {
             for (const std::string& src : rec.srcs) {
                 const std::string scale = src.substr(0, src.size() - 6) + "qscale_weight";
@@ -544,6 +583,15 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
                 }
             }
         }
+    }
+    if (p.native.expert_roles != std::vector<std::string>{"w1", "w2"}) {
+        err = "layout identity mismatch: expert blob roles";
+        return false;
+    }
+    if (p.native.mapping != "official-nano-mxfp4-low-nibble" &&
+        p.native.mapping != "remap-mxfp4-high-nibble") {
+        err = "layout identity mismatch: no native mapping";
+        return false;
     }
     const uint64_t up_row = (uint64_t) g.n_latent / 32 * 17;
     const uint64_t d_row = (uint64_t) g.n_ff_exp / 32 * 17;
@@ -657,7 +705,7 @@ bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>
                 return false;
             }
             std::vector<uint8_t> part;
-            if (!restore_matrix(*w, *s, rec.rows[i], rec.cols, part, err)) return false;
+            if (!restore_matrix(*w, *s, rec.rows[i], rec.cols, p.native.group_values, part, err)) return false;
             out.insert(out.end(), part.begin(), part.end());
         }
         return true;
@@ -741,12 +789,29 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     return true;
 }
 
+std::string expert_cache_identity(const Pack& p) {
+    std::string roles;
+    for (size_t i = 0; i < p.native.expert_roles.size(); ++i) {
+        if (i) roles += ',';
+        roles += p.native.expert_roles[i];
+    }
+    return p.native.mapping + "\n" + p.native.nibble_pairing + "\n" +
+           (p.native.remap_nibbles ? "remap" : "keep") + "\n" +
+           std::to_string(p.native.group_values) + "\n" + roles + "\n";
+}
+
 bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {
     const Geometry& g = p.geo;
     const int layers = (int) p.experts.size();
     const uint64_t expect = p.experts.empty() ? 0 : p.experts.back().offset + p.experts.back().blob_bytes * (uint64_t) g.n_expert;
+    const std::string identity = expert_cache_identity(p);
+    const std::string stamp_path = dest + ".mapping";
     struct stat st {};
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0) return true;
+    std::ifstream stamp(stamp_path);
+    std::string recorded;
+    if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
+    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity)
+        return true;
     const int fd = ::open(dest.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd < 0) {
         err = "cannot write native expert cache";
@@ -767,10 +832,11 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
         const std::string pref = moe_layers[(size_t) li] < 0 ? "mtp_layers.0." : "layers." + std::to_string(moe_layers[(size_t) li]) + ".";
         for (int e = 0; e < g.n_expert; ++e) {
             size_t at = 0;
-            for (auto role : {std::pair<const char*, std::pair<int, int>>{"w1", {up_rows, up_cols}},
-                              {"w2", {dn_rows, dn_cols}}}) {
-                const std::string wn = pref + "experts." + std::to_string(e) + "." + role.first + ".weight";
-                const std::string sn = pref + "experts." + std::to_string(e) + "." + role.first + ".weight_scale";
+            for (const std::string& role_name : p.native.expert_roles) {
+                const bool up = role_name == "w1";
+                const int rows = up ? up_rows : dn_rows, cols = up ? up_cols : dn_cols;
+                const std::string wn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight";
+                const std::string sn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight_scale";
                 auto w = p.native.src.find(wn), s = p.native.src.find(sn);
                 if (w == p.native.src.end() || s == p.native.src.end()) {
                     ::close(fd);
@@ -784,9 +850,9 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
                     ::close(fd);
                     return false;
                 }
-                const int rows = role.second.first, cols = role.second.second;
-                mxfp4_rows_ggml(codes.data(), scales.data(), rows, cols, blob.data() + at);
-                at += (size_t) rows * (size_t) (cols / 32) * 17;
+                mxfp4_rows_ggml(codes.data(), scales.data(), rows, cols, blob.data() + at,
+                                p.native.remap_nibbles);
+                at += (size_t) rows * (size_t) (cols / p.native.group_values) * 17;
             }
             const uint64_t off = p.experts[(size_t) li].offset + (uint64_t) e * p.experts[(size_t) li].blob_bytes;
             if (::pwrite(fd, blob.data(), blob.size(), (off_t) off) != (ssize_t) blob.size()) {
@@ -797,6 +863,16 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
         }
     }
     ::close(fd);
+    std::ofstream stamp_out(stamp_path, std::ios::binary | std::ios::trunc);
+    if (!stamp_out) {
+        err = "cannot write native expert cache mapping";
+        return false;
+    }
+    stamp_out << identity;
+    if (!stamp_out) {
+        err = "cannot write native expert cache mapping";
+        return false;
+    }
     return true;
 }
 

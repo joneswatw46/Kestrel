@@ -498,6 +498,170 @@ fs::path find_plan_dir(const fs::path& model_dir, const fs::path& cache_dir, std
     return {};
 }
 
+void dump_json(const Json& v, std::string& out) {
+    switch (v.type) {
+        case Json::NUL: out += "null"; return;
+        case Json::BOOL: out += v.b ? "true" : "false"; return;
+        case Json::NUM: out += v.s; return;
+        case Json::STR: {
+            out += '"';
+            for (unsigned char c : v.s) {
+                if (c == '"' || c == '\\') {
+                    out += '\\';
+                    out += (char)c;
+                } else if (c < 0x20) {
+                    static constexpr char hex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 15];
+                } else {
+                    out += (char)c;
+                }
+            }
+            out += '"';
+            return;
+        }
+        case Json::ARR: {
+            out += '[';
+            for (size_t i = 0; i < v.a.size(); ++i) {
+                if (i) out += ',';
+                dump_json(v.a[i], out);
+            }
+            out += ']';
+            return;
+        }
+        case Json::OBJ: {
+            out += '{';
+            bool first = true;
+            for (const auto& [key, child] : v.o) {
+                if (!first) out += ',';
+                first = false;
+                Json key_json;
+                key_json.type = Json::STR;
+                key_json.s = key;
+                dump_json(key_json, out);
+                out += ':';
+                dump_json(child, out);
+            }
+            out += '}';
+            return;
+        }
+    }
+}
+
+bool as_string_array(const Json* v, std::vector<std::string>& out) {
+    if (!v || v->type != Json::ARR || v->a.empty()) return false;
+    out.clear();
+    for (const Json& item : v->a) {
+        std::string s;
+        if (!as_string(&item, s) || s.empty()) return false;
+        out.push_back(s);
+    }
+    return true;
+}
+
+bool select_layout_mapping(const Json& kir, const Json& plan, LayoutMapping& mapping, std::string& err) {
+    const Json* layout = field(kir, "layout");
+    const Json* plan_layout = field(plan, "layout");
+    if (!layout || layout->type != Json::OBJ) return fail(err, "model.kir missing layout identity");
+    if (!plan_layout || plan_layout->type != Json::OBJ)
+        return fail(err, "execution.kplan missing layout identity");
+    std::string kir_dump, plan_dump;
+    dump_json(*layout, kir_dump);
+    dump_json(*plan_layout, plan_dump);
+    if (kir_dump != plan_dump)
+        return fail(err, "execution.kplan layout identity does not match model.kir");
+    std::string kir_id, plan_id;
+    if (!as_string(field(kir, "layout_id"), kir_id) || !as_string(field(plan, "layout_id"), plan_id))
+        return fail(err, "layout identity mismatch: missing layout_id");
+    const std::string expect = sha256_bytes(kir_dump);
+    if (kir_id != expect || plan_id != expect)
+        return fail(err, "layout identity mismatch: layout_id");
+
+    const Json* mx = field(*layout, "mxfp4");
+    const Json* restore = field(*layout, "restore");
+    const Json* blob = field(*layout, "expert_blob");
+    std::string rewrite, encoding, nibble_layout, pairing, scale_place, scale_dtype;
+    std::string contract, math, output, restore_place, blob_place, blob_nibble;
+    long long group = 0, axis = 0, restore_group = 0, block_bytes = 0;
+    if (!as_string(field(*layout, "rewrite"), rewrite) || rewrite != "none")
+        return fail(err, "layout identity mismatch: rewrite is not native");
+    if (!mx || mx->type != Json::OBJ ||
+        !as_string(field(*mx, "encoding"), encoding) || encoding != "MXFP4-E2M1" ||
+        !as_string(field(*mx, "nibble_layout"), nibble_layout) || nibble_layout != "adjacent" ||
+        !as_string(field(*mx, "nibble_pairing"), pairing) ||
+        !as_string(field(*mx, "scale_placement"), scale_place) || scale_place != "sidecar" ||
+        !as_string(field(*mx, "scale_dtype"), scale_dtype) || scale_dtype != "UE8M0")
+        return fail(err, "layout identity mismatch: MXFP4 packing");
+    if (!as_int(field(*layout, "group_values"), group) || group != 32 ||
+        !as_int(field(*layout, "group_axis"), axis) || axis != 1)
+        return fail(err, "layout identity mismatch: group geometry");
+    if (!restore || restore->type != Json::OBJ ||
+        !as_string(field(*restore, "contract"), contract) || contract != "official.qscale_weight" ||
+        !as_string(field(*restore, "math"), math) || math != "div-e4m3-mul" ||
+        !as_string(field(*restore, "output"), output) || output != "BF16" ||
+        !as_string(field(*restore, "scale_placement"), restore_place) || restore_place != "sidecar" ||
+        !as_int(field(*restore, "group_values"), restore_group) || restore_group != 32)
+        return fail(err, "layout identity mismatch: restore contract");
+    if (!blob || blob->type != Json::OBJ ||
+        !as_string(field(*blob, "scale_placement"), blob_place) || blob_place != "block-start" ||
+        !as_string(field(*blob, "nibble_layout"), blob_nibble) || blob_nibble != "ggml-split" ||
+        !as_int(field(*blob, "block_bytes"), block_bytes) || block_bytes != 17)
+        return fail(err, "layout identity mismatch: expert blob packing");
+    const Json* roles = field(*blob, "roles");
+    std::vector<std::string> expert_roles;
+    if (!as_string_array(roles, expert_roles) || expert_roles != std::vector<std::string>{"w1", "w2"})
+        return fail(err, "layout identity mismatch: expert blob roles");
+    const Json* concat = field(*layout, "concat_order");
+    if (!concat || concat->type != Json::ARR || concat->a.empty())
+        return fail(err, "layout identity mismatch: concat order");
+    mapping.concat_sources.clear();
+    for (const Json& recipe : concat->a) {
+        if (recipe.type != Json::OBJ) return fail(err, "layout identity mismatch: concat order");
+        std::vector<std::string> sources;
+        if (!as_string_array(field(recipe, "sources"), sources))
+            return fail(err, "layout identity mismatch: concat order");
+        mapping.concat_sources.push_back(std::move(sources));
+    }
+    if (!as_string_array(field(*layout, "source_order"), mapping.source_order) ||
+        !as_string_array(field(*layout, "load_order"), mapping.load_order))
+        return fail(err, "layout identity mismatch: tensor/load order");
+
+    mapping.nibble_pairing = pairing;
+    mapping.restore = contract;
+    mapping.rewrite = rewrite;
+    mapping.group_values = (int)group;
+    mapping.expert_roles = expert_roles;
+    if (pairing == "low-nibble-even") {
+        mapping.name = "official-nano-mxfp4-low-nibble";
+        mapping.remap_nibbles = false;
+    } else if (pairing == "high-nibble-even") {
+        mapping.name = "remap-mxfp4-high-nibble";
+        mapping.remap_nibbles = true;
+    } else {
+        return fail(err, "layout identity mismatch: no engine mapping for nibble pairing");
+    }
+    std::string recorded_mapping;
+    if (const Json* mapped = field(plan, "mapping");
+        mapped && (!as_string(mapped, recorded_mapping) || recorded_mapping != mapping.name))
+        return fail(err, "layout identity mismatch: execution.kplan mapping");
+    if (const Json* nibble = field(kir, "nibble_order")) {
+        std::string stamped;
+        if (!as_string(nibble, stamped))
+            return fail(err, "layout identity mismatch: model.kir nibble_order disagrees with measured layout");
+        if (stamped == "low-first") stamped = "low-nibble-even";
+        else if (stamped == "high-first") stamped = "high-nibble-even";
+        if (stamped != pairing)
+            return fail(err, "layout identity mismatch: model.kir nibble_order disagrees with measured layout");
+    }
+    if (const Json* stamped_group = field(kir, "group_values")) {
+        long long value = 0;
+        if (!as_int(stamped_group, value) || value != group)
+            return fail(err, "layout identity mismatch: model.kir group_values disagrees with measured layout");
+    }
+    return true;
+}
+
 }  // namespace
 
 fs::path default_plan_cache() {
@@ -597,7 +761,24 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     std::string values;
     if (const Json* values_v = field(plan, "values"); values_v && (!as_string(values_v, values) || values != "native"))
         return fail(err, "execution.kplan values must stay native");
+    LayoutMapping mapping;
+    if (!select_layout_mapping(kir, plan, mapping, err)) return false;
     return true;
+}
+
+bool load_layout_mapping(const fs::path& model_dir, const fs::path& cache_dir,
+                         LayoutMapping& mapping, std::string& err) {
+    err.clear();
+    const fs::path cache = cache_dir.empty() ? default_plan_cache() : cache_dir;
+    const fs::path plan_dir = find_plan_dir(model_dir, cache, err);
+    if (plan_dir.empty()) return false;
+    std::string kir_raw, plan_raw;
+    if (!read_file(plan_dir / "model.kir", kir_raw, err)) return false;
+    if (!read_file(plan_dir / "execution.kplan", plan_raw, err)) return false;
+    Json kir, plan;
+    if (!parse_json(kir_raw, kir, err)) return fail(err, "model.kir: " + err);
+    if (!parse_json(plan_raw, plan, err)) return fail(err, "execution.kplan: " + err);
+    return select_layout_mapping(kir, plan, mapping, err);
 }
 
 }  // namespace kestrel

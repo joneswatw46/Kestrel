@@ -98,6 +98,18 @@ class WeightPlan(unittest.TestCase):
             self.assertEqual(plan["kernels"]["projections"], "basalt.mistral5.bf16")
             self.assertEqual(plan["kernels"]["restore"], "official.qscale_weight")
             self.assertNotIn("mxfp8", plan["kernel"])
+            kir = json.loads((self.cache / "model.kir").read_bytes())
+            layout = kir["layout"]
+            self.assertEqual(layout["group_values"], 32)
+            self.assertEqual(layout["mxfp4"]["nibble_pairing"], "low-nibble-even")
+            self.assertEqual(layout["mxfp4"]["scale_placement"], "sidecar")
+            self.assertEqual(layout["restore"]["math"], "div-e4m3-mul")
+            self.assertEqual(layout["restore"]["output"], "BF16")
+            self.assertEqual(layout["rewrite"], "none")
+            self.assertEqual(kir["source_order"][0], fixture.W)
+            self.assertNotEqual(kir["source_order"], sorted(kir["source_order"]))
+            self.assertEqual(plan["layout"], layout)
+            self.assertEqual(plan["layout_id"], kir["layout_id"])
         self.assertEqual(self.hashes, self.hashes_now())
 
     def test_budget(self):
