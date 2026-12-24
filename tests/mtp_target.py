@@ -8,6 +8,7 @@ import tempfile
 import numpy as np
 from PIL import Image
 
+from recursive_paths import GREEDY
 from text_recovery import drain
 from vision_answer import rewind, run, verify
 from vision_history import COLORS, audit as histories
@@ -16,7 +17,6 @@ from vision_turns import commands
 
 
 # Sealed first-answer panel from basalt-28qcqm30. Zero-based target predictions.
-GREEDY = [34, 1073, 2731, 14852, 1376, 3236, 6040, 3515, 1418, 1097, 1419, 4784]
 PROPOSALS = [1073, 2731, 14852, 1376, 3236, 1418, 1063, 1418, 1097, 1419, 4784]
 
 

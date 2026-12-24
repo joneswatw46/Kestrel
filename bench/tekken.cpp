@@ -1,4 +1,5 @@
 #include "tekken.hpp"
+#include "chat_encode.hpp"
 #include "image_prompt.hpp"
 #include "plan.hpp"
 
@@ -11,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <queue>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -113,6 +115,8 @@ public:
         }
     }
 
+    string_view piece(unsigned rank) const { return pieces.at(rank); }
+
     void append(string_view text, std::vector<int>& ids) const {
         std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)> match(
             pcre2_match_data_create_from_pattern(pattern.get(), nullptr), pcre2_match_data_free);
@@ -141,6 +145,97 @@ std::vector<int> prefix_tokens(const Tekken& encoder, bool chat) {
     return prefix;
 }
 
+// Match the pinned tool template's JSON separators without touching literal
+// colons, commas, spaces or escaped quotes in strings.
+string tool_json(simdjson::dom::element value) {
+    const auto compact = simdjson::minify(value);
+    string text;
+    bool quoted = false;
+    for (size_t i = 0; i < compact.size(); ++i) {
+        const char c = compact[i];
+        text += c;
+        if (quoted && c == '\\') text += compact.at(++i);
+        else if (c == '"') quoted = !quoted;
+        else if (!quoted && (c == ':' || c == ',')) text += ' ';
+    }
+    return text;
+}
+
+// One user turn with declarations, optionally followed by one group of
+// calls, its complete results and the next user turn. Tool IDs determine
+// result order but do not appear in the pinned v15 prompt.
+std::vector<int> tool_prompt(const Tekken& encoder, const std::vector<int>& prefix,
+                             const kestrel::ChatRequest& request) try {
+    namespace input = kestrel::chat_input;
+    const auto& messages = request.messages;
+    if (messages.empty()) throw std::invalid_argument("empty tool prompt");
+    simdjson::dom::parser parser;
+    std::set<string> names;
+    string definitions = "[";
+    for (const auto& raw : request.tools) {
+        const auto tool = parser.parse(raw).value();
+        input::fields(tool, {"type", "function"});
+        const auto fn = input::function(tool);
+        input::fields(fn, {"name", "description", "parameters"});
+        if (!names.insert(input::identifier(fn["name"].value())).second)
+            throw std::invalid_argument("duplicate tool declaration");
+        const auto description = fn["description"].value();
+        const auto parameters = fn["parameters"].value();
+        if (!description.is_string() || !parameters.is_object())
+            throw std::invalid_argument("expected described function with a parameter schema");
+        input::fields(parameters);
+        if (names.size() > 1) definitions += ", ";
+        definitions += R"({"type": "function", "function": {"name": )" + tool_json(fn["name"].value()) +
+                       R"(, "description": )" + tool_json(description) +
+                       R"(, "parameters": )" + tool_json(parameters) + "}}";
+    }
+    definitions += ']';
+    std::vector<int> ids{1, 5};
+    encoder.append(definitions, ids);
+    ids.push_back(6);
+    ids.insert(ids.end(), prefix.begin() + 1, prefix.end()); // settings and first [INST]
+    encoder.append(user_text(messages.front()), ids);
+    ids.push_back(4);
+    if (messages.size() == 1) return ids;
+
+    const auto& reply = messages[1];
+    if (reply.role != "assistant" || reply.content || !reply.tool_call_id.empty() ||
+        reply.tool_calls.empty() || messages.size() != reply.tool_calls.size() + 3)
+        throw std::invalid_argument("unsupported tool history");
+    std::unordered_map<string_view, string_view> results;
+    for (size_t i = 2; i + 1 < messages.size(); ++i) {
+        const auto& result = messages[i];
+        if (result.role != "tool" || !result.content || !result.tool_calls.empty() ||
+            result.tool_call_id.empty() || !results.emplace(result.tool_call_id, *result.content).second)
+            throw std::invalid_argument("invalid tool result");
+    }
+    for (const auto& call : reply.tool_calls) {
+        if (!names.contains(call.name)) throw std::invalid_argument("undeclared tool");
+        const auto args = parser.parse(call.arguments).value();
+        if (!args.is_object()) throw std::invalid_argument("expected object arguments");
+        input::fields(args);
+        ids.push_back(9);
+        encoder.append(call.name, ids);
+        ids.push_back(32);
+        encoder.append(tool_json(args), ids);
+    }
+    ids.push_back(image_eos);
+    for (const auto& call : reply.tool_calls) {
+        const auto result = results.find(call.id);
+        if (result == results.end()) throw std::invalid_argument("missing tool result");
+        ids.push_back(7);
+        encoder.append(result->second, ids);
+        ids.push_back(8);
+        results.erase(result);
+    }
+    ids.push_back(3);
+    encoder.append(user_text(messages.back()), ids);
+    ids.push_back(4);
+    return ids;
+} catch (const simdjson::simdjson_error&) {
+    throw std::invalid_argument("invalid tool definition or arguments");
+}
+
 kestrel::ImageLayout checked_layout(const DecodedImage& image) {
     const auto [w, h, channels, bytes] = image;
     if (w <= 0 || h <= 0 || (channels != 3 && channels != 4) ||
@@ -149,6 +244,82 @@ kestrel::ImageLayout checked_layout(const DecodedImage& image) {
     return kestrel::nano_image_layout(w, h);
 }
 } // namespace
+
+std::function<bool(unsigned)> ChatCodec::decoder(kestrel::ChatDelivery& slot,
+                                                  const kestrel::ChatRequest* request) const {
+    std::set<string> allowed, used;
+    if (request) {
+        simdjson::dom::parser parser;
+        for (const auto& raw : request->tools) {
+            const auto fn = kestrel::chat_input::function(parser.parse(raw).value());
+            allowed.insert(kestrel::chat_input::identifier(fn["name"].value()));
+        }
+        for (const auto& message : request->messages)
+            for (const auto& call : message.tool_calls) used.insert(call.id);
+    }
+    // Tekken v15 can start a reply with [THINK] ... [/THINK]. As in
+    // tests/vision_answer.py, only the visible body belongs to the user.
+    enum class Phase { start, thinking, body, text, name, arguments, done };
+    return [&slot, lookup = piece, phase = Phase::start, names = std::move(allowed),
+            ids = std::move(used), serial = 0u, count = size_t{0}, name = string{}](unsigned id) mutable {
+        if (phase == Phase::done) throw std::logic_error("token after EOS");
+        if (id == 34 && phase == Phase::start) {
+            phase = Phase::thinking;
+        } else if (id == 35 && phase == Phase::thinking) {
+            phase = Phase::body;
+        } else if (id == 9 && !names.empty() &&
+                   (phase == Phase::start || phase == Phase::body || phase == Phase::arguments)) {
+            // A second marker makes the previous arguments final. Do not
+            // publish another tool or let a later length stop mask them.
+            if (phase == Phase::arguments) slot.check_arguments(count - 1);
+            name.clear();
+            phase = Phase::name;
+        } else if (id == 32 && phase == Phase::name) {
+            if (!names.contains(name)) throw std::invalid_argument("undeclared generated tool");
+            // The pinned template omits external IDs. Generate a stable,
+            // unique nine-character ID, skipping previous calls in this chat.
+            string call;
+            do {
+                call = std::to_string(++serial);
+                call.insert(0, 9 - call.size(), '0');
+            } while (!ids.insert(call).second);
+            slot.tool(std::move(call), name);
+            ++count;
+            phase = Phase::arguments;
+        } else if (id == image_eos && (phase == Phase::text || phase == Phase::arguments)) {
+            phase = Phase::done;
+            return true;
+        } else if (id < first_id || id >= vocabulary) {
+            throw std::invalid_argument("unexpected Tekken chat token");
+        } else if (phase == Phase::name) {
+            name += lookup(id - first_id);
+        } else if (phase == Phase::arguments) {
+            slot.argument_bytes(count - 1, lookup(id - first_id));
+        } else if (phase != Phase::thinking) {
+            slot.token_bytes(lookup(id - first_id));
+            phase = Phase::text;
+        }
+        return false;
+    };
+}
+
+ChatCodec make_chat_codec(const fs::path& root) {
+    auto encoder = std::make_shared<const Tekken>(root / "tekken.json");
+    auto encode = [encoder, prefix = prefix_tokens(*encoder, true)](const kestrel::ChatRequest& request) {
+        if (!request.tools.empty()) return tool_prompt(*encoder, prefix, request);
+        const auto text = single_user_content(request);
+        auto ids = prefix;
+        encoder->append(text, ids);  // JSON strings may contain embedded NULs.
+        ids.push_back(4);
+        return ids;
+    };
+    return {std::move(encode), [encoder](unsigned rank) { return encoder->piece(rank); }};
+}
+
+std::function<std::vector<int>(const kestrel::ChatRequest&)>
+make_chat_encoder(const fs::path& root) {
+    return make_chat_codec(root).encode;
+}
 
 std::vector<std::vector<int>> encode_prompts(const fs::path& root, std::span<char*> prompts, bool chat) {
     Tekken encoder(root / "tekken.json");

@@ -1,4 +1,5 @@
 #include "startup.hpp"
+#include "tp1.hpp"
 #include "device.hpp"
 #include "plan.hpp"
 
@@ -154,11 +155,12 @@ Upload configure(const Options& options, const fs::path& root,
     }
     const uint64_t lora = adapter ? adapter->device_bytes() : 0;
     const uint64_t reserve = options.reserve_mib * mib;
+    const kestrel::DeviceBudget budget{weights, lora, work_bytes, reserve};
     cerr << "scope=prefix gpu=" << gpu.name << " sm=" << gpu.major << gpu.minor
          << " driver_api=" << driver << " host_available=" << ram << " total=" << total
          << " free=" << free << " weights=" << weights << " lora=" << lora
          << " workspace=" << work_bytes << " reserve=" << reserve << '\n';
-    check_budget(free, weights + lora + work_bytes + reserve, "VRAM");
+    check_budget(free, budget.required(), "VRAM");
     unsigned chunk = options.chunk_mib;
     string mode = chunk ? "manual" : "default";
     if (!chunk && !options.cache.empty()) {
@@ -186,7 +188,7 @@ Upload configure(const Options& options, const fs::path& root,
     if (!chunk) chunk = chunks.front();
     check_budget(ram, chunk * mib, "host RAM");
     check(cudaMemGetInfo(&free, &total));
-    check_budget(free, weights + lora + work_bytes + reserve, "VRAM");
+    check_budget(free, budget.required(), "VRAM");
     cerr << "profile=" << mode << " chunk_mib=" << chunk << '\n';
     return {root, kestrel::Bytes(chunk * mib)};
 }

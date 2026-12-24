@@ -139,6 +139,8 @@ def verify_block(root, read, base, expected):
 
 
 def check_proposals(run, payload, fresh):
+    from mtp_eos import check_overwrite
+
     # At position p the input already contains the target's greedy token at p.
     # Only the next target prediction can grade this proposal. No reference
     # exists after the last row, even if another prompt follows in the stream.
@@ -159,16 +161,61 @@ def check_proposals(run, payload, fresh):
                        + payload[start+8:start+size] + payload[start:])
     rows = run(b''.join(records), 4 * 24).reshape(4, 24)
     for pos, trial in enumerate(rows, start=19):
-        assert trial[:pos].tobytes() == fresh[:pos].tobytes()
-        assert changed(trial['output'][pos:pos+1], fresh['output'][pos:pos+1]).all()
-        assert trial[pos+1:].tobytes() == fresh[pos:].tobytes()
+        check_overwrite(trial, fresh, {pos: pos}, expected_rows=23)
     print('PASS one-step proposals', proposed, 'targets', tokens[1:], 'accepted', accepted,
           'shifted', shifted, 'natural_rejections', accepted.count(False),
           'injected', accepted.count(True), 'repaired=bitwise', 10)
 
 
-def check_natural(exe, root, tmp, read, run):
+def verify_long_draft(root, read, tokens, hidden, payload, run, *, expected_digest=None,
+                      following=None):
+    """Rebuild the full teacher-forced history independently of native draft state."""
+    from mtp_eos import check_draft_scores, check_draft_switch, check_long_inputs, check_switch_inputs
+
+    count = len(tokens)
+    check_long_inputs(payload, tokens, hidden)
+    if following is not None:
+        other, baseline = following
+        assert count == 390 and len(baseline) == 23
+        check_switch_inputs(payload, other)
+    fresh = run(payload, count)
+    if following is None:
+        reset = run(payload * 2, 2 * count)
+        check_draft_switch(reset, fresh)
+        del reset
+    else:
+        reset = run(payload * 2 + other * 2, 2 * (count + len(baseline)))
+        check_draft_switch(reset, fresh, baseline)
+        print('PASS draft A/A/B/B rows', len(reset), 'route and output bitwise', flush=True)
+        del reset
+
+    # Dense causal reference with no reuse of native KV, routing or hidden outputs.
+    weights = output_weights(root)
+    embed = unpack(weights['tok_embeddings.weight'][tokens])
+    x = np.hstack([rms(embed, 1e-5) * read('mtp_norm_e.weight'),
+                   rms(hidden.astype(np.float64), 1e-5) * read('mtp_norm_h.weight')])
+    proj = scaled(read('mtp_linear.weight'), read('mtp_linear.qscale_weight'))
+    fused = (activation(x) @ proj.astype(np.float64).T).astype('<f4')
+    expected = reference(read, list(zip(tokens, hidden, fused)), count)
+    parts = np.split(fresh['block']['attention'], np.cumsum(WIDTHS)[:-1], axis=1)
+    for name, actual, ref in zip(NAMES, parts, expected):
+        np.testing.assert_allclose(actual, ref, atol=2e-4, rtol=2e-4, equal_nan=False,
+                                   err_msg=name)
+    state = verify_block(root, read, fresh['block'], expected)
+    logits = fresh['output']
+    best, maximum = check_draft_scores(logits, lambda block: state @ unpack(weights['output.weight'][block]).T)
+    actual = digest(logits)
+    if expected_digest is not None:
+        assert actual == expected_digest, (actual, expected_digest)
+    print('PASS long draft rows', count, 'values', logits.size, 'max_abs', maximum,
+          'top1', len(best), 'reset=bitwise', actual, flush=True)
+    return fresh
+
+
+def check_natural(exe, root, tmp, read, run, following=None):
     """Score adjacent predictions on the complete, previously verified first answer."""
+    from mtp_eos import check_overwrite
+
     path = tmp / 'first.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(path)
     prompt = histories(root)['A', None][:19]
@@ -185,44 +232,13 @@ def check_natural(exe, root, tmp, read, run):
     hidden = trace[:, 247*3072:248*3072]
     rows = [struct.pack('<II', p, token) + h.tobytes()
             for p, (token, h) in enumerate(zip(tokens, hidden))]
-    payload = b''.join(rows)
-    fresh = run(payload, len(rows))
-    reset = run(payload * 2, 2 * len(rows))
-    for replay in np.split(reset, 2):
-        np.testing.assert_array_equal(replay.view('u4'), fresh.view('u4'))
-    del reset, replay
-
-    # Dense causal reference with no reuse of native KV, routing or hidden outputs.
-    weights = output_weights(root)
-    embed = unpack(weights['tok_embeddings.weight'][tokens])
-    x = np.hstack([rms(embed, 1e-5) * read('mtp_norm_e.weight'),
-                   rms(hidden.astype(np.float64), 1e-5) * read('mtp_norm_h.weight')])
-    proj = scaled(read('mtp_linear.weight'), read('mtp_linear.qscale_weight'))
-    fused = (activation(x) @ proj.astype(np.float64).T).astype('<f4')
-    expected = reference(read, list(zip(tokens, hidden, fused)), len(rows))
-    parts = np.split(fresh['block']['attention'], np.cumsum(WIDTHS)[:-1], axis=1)
-    for name, actual, ref in zip(NAMES, parts, expected):
-        np.testing.assert_allclose(actual, ref, atol=2e-4, rtol=2e-4, equal_nan=False,
-                                   err_msg=name)
-    state = verify_block(root, read, fresh['block'], expected)
-    logits = fresh['output']
-    cpu = np.empty_like(logits)
-    maximum = 0.
-    for start in range(0, logits.shape[1], 4096):
-        block = slice(start, start + 4096)
-        ref = state @ unpack(weights['output.weight'][block]).T
-        bad = changed(logits[:, block], ref)
-        assert not bad.any(), (start, np.flatnonzero(bad))
-        maximum = max(maximum, np.abs(logits[:, block] - ref).max())
-        cpu[:, block] = ref
-    best = logits.argmax(axis=1)
-    np.testing.assert_array_equal(best, cpu.argmax(axis=1))
-    print('PASS long draft rows', len(rows), 'values', logits.size, 'max_abs', maximum,
-          'top1', len(best), 'reset=bitwise', digest(logits), flush=True)
-
+    fresh = verify_long_draft(root, read, tokens, hidden, b''.join(rows), run,
+                              following=following)
     # Row p consumes target prediction p. Its proposal is for p+1. Never
     # compare beyond EOS or use the next prompt as a successor.
-    proposed = best[first:-1].tolist()
+    # Rows are interleaved with draft blocks. A whole-array argmax
+    # may copy the entire 390-row vocabulary to contiguous storage.
+    proposed = [int(row.argmax()) for row in fresh['output'][first:-1]]
     assert len(proposed) == 371 and proposed[:4] == [1073, 2731, 14852, 1376]
     misses = {p: candidate for p, candidate in enumerate(proposed, first + 1)
               if candidate != tokens[p]}
@@ -243,75 +259,72 @@ def check_natural(exe, root, tmp, read, run):
             trial.append(struct.pack('<II', p, misses[p]) + row[8:])
         trial.append(row)
     replay = run(b''.join(trial), len(trial))
-    pos = 0
-    for i, row in enumerate(replay):
-        if i in wrong:
-            assert pos == wrong[i]
-            assert changed(replay['output'][i:i+1], logits[pos:pos+1]).all(), pos
-        else:
-            assert row.tobytes() == fresh[pos].tobytes(), pos
-            pos += 1
-    assert pos == len(rows)
-    print('PASS natural overwrite', len(wrong), 'committed=bitwise', pos,
-          'suffix', pos - min(misses), flush=True)
+    check_overwrite(replay, fresh, wrong, expected_rows=390)
+    print('PASS natural overwrite', len(wrong), 'committed=bitwise', len(rows),
+          'suffix', len(rows) - min(misses), flush=True)
 
 
 def check_head(exe, binary, root, tmp, *, natural=False):
+    from mtp_eos import (capture_draft_rows, check_draft_scores, check_image_repair,
+                         check_short_reference, check_short_switch)
+
     base, a, b, hidden, read = audit(exe, binary, root, tmp)
     record = np.dtype([('block', ROW), ('output', '<f4', 262144)])
 
-    def run(payload, count):
-        raw = subprocess.check_output([exe, '--mtp-logits', root], input=payload, timeout=180)
-        rows = np.frombuffer(raw, record)
-        assert len(rows) == count and np.isfinite(rows['output']).all()
-        return rows
+    def capture(payload, count):
+        return capture_draft_rows(exe, root, payload, count, record)
 
-    left, right = run(a, 23), run(b, 23)
+    left = capture(a, 23)
+    check_short_reference(left, base[:23], 'initial')
+    right = capture(b, 23)
+    check_short_reference(right, base[23:], 'new')
     full = np.concatenate([left, right])
-    assert full['block'].tobytes() == base.tobytes()
-    assert run(a + b + a, 69).tobytes() == full.tobytes() + left.tobytes()
+    # Both independent references already passed the finite score check.
+    check_short_switch(capture(a + b + a, 69), left, right)
     weights = output_weights(root)
-    expected = np.empty((46, 262144), dtype=np.float64)
-    for start in range(0, 262144, 4096):
-        block = slice(start, start + 4096)
-        expected[:, block] = hidden @ unpack(weights['output.weight'][block]).T
-    assert not changed(full['output'], expected).any()
-    best = np.argmax(expected.astype('<f4'), axis=1)
-    np.testing.assert_array_equal(full['output'].argmax(axis=1), best)
+    # The tied-embedding control needs only the first 128 FP64 scores.
+    # Keep the original 4096-column GEMM for those scores as well.
+    untied = np.empty((len(full), 128), dtype=np.float64)
+
+    def output_tile(block):
+        scores = hidden @ unpack(weights['output.weight'][block]).T
+        if block.start == 0:
+            untied[:] = scores[:, :128]
+        return scores
+
+    best, maximum = check_draft_scores(full['output'], output_tile)
     tied = hidden @ unpack(weights['tok_embeddings.weight'][:128]).T
-    assert changed(tied, expected[:, :128]).all()
-    print('PASS draft vocabulary rows', len(full), 'values', expected.size,
-          'max_abs', np.abs(full['output'] - expected).max(), 'top1', len(best),
+    assert changed(tied, untied).all()
+    print('PASS draft vocabulary rows', len(full), 'values', full['output'].size,
+          'max_abs', maximum, 'top1', len(best),
           'last five per image', best.reshape(2, 23)[:, -5:].tolist(),
           'reset=bitwise', digest(full['output']))
 
     # Keep one stale image row, then repair the prefix in the same process.
     size = 4 * (3072 + 2)
-    for first, second, target in [(a, b, right), (b, a, left)]:
-        rows = run(first + second[15*size:] + second[14*size:], 23 + 8 + 9)
-        stale, want = rows[23:31], target[15:]
-        assert rows[31:].tobytes() == target[14:].tobytes()
-        for name in ('logits', 'ids', 'weights', 'routed'):
-            assert stale['block'][name].tobytes() == want['block'][name].tobytes(), name
-        for name in ('shared', 'hidden'):
-            assert changed(stale['block'][name], want['block'][name]).all(), name
-        delta = changed(stale['output'], want['output'])
-        assert delta.all()
-        same = stale['output'].argmax(axis=1) == want['output'].argmax(axis=1)
-        print('stale draft output changed', delta.sum(), 'top1 unchanged', same.sum(),
-              'max_abs', np.max(np.abs(stale['output'] - want['output'])), 'repaired=bitwise', 9)
-    check_proposals(run, a, left)
-    check_proposals(run, b, right)
+    for first, second, source, target in [(a, b, left, right), (b, a, right, left)]:
+        rows = capture(first + second[15*size:] + second[14*size:], 23 + 8 + 9)
+        stale, want = check_image_repair(rows, source, target, local_width=sum(WIDTHS[:4]))
+        same = stale.argmax(axis=1) == want.argmax(axis=1)
+        print('stale draft output changed', len(stale), 'top1 unchanged', same.sum(),
+              'max_abs', np.max(np.abs(stale - want)), 'repaired=bitwise', 9)
+    check_proposals(capture, a, left)
+    check_proposals(capture, b, right)
     if natural:
-        check_natural(exe, root, tmp, read, run)
+        # check_draft_switch validates the complete fresh and reset rows.
+        # A late nonfinite score must not hide an earlier route mismatch.
+        check_natural(exe, root, tmp, read, capture, (b, right))
 
 
 if __name__ == '__main__':
+    from mtp_eos import clear_replay_traces
+
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix')
     parser.add_argument('fp8')
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--natural', action='store_true')
     args = parser.parse_args()
+    clear_replay_traces()
     with tempfile.TemporaryDirectory() as tmp:
         check_head(args.prefix, args.fp8, args.checkpoint, Path(tmp), natural=args.natural)

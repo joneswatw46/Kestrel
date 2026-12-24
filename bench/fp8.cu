@@ -1,4 +1,5 @@
 #include "device.hpp"
+#include "sm120.hpp"
 #include "round.cuh"
 #include "text.cuh"
 #include <charconv>
@@ -60,7 +61,7 @@ int main(int argc, char** argv) try {
     }
     cudaDeviceProp prop{};
     device::check(cudaGetDeviceProperties(&prop, 0));
-    if (prop.major != 12 || prop.minor != 0) throw std::runtime_error("requires SM120");
+    device::require_sm120(prop.major, prop.minor);
     device::Buffer dx(n * 4), ds(scale.size() * 4), dy(n * 4);
     device::check(cudaMemcpy(dx.ptr, x.data(), n * 4, cudaMemcpyHostToDevice));
     if (dynamic) {
