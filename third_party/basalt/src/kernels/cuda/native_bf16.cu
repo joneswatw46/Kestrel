@@ -481,15 +481,16 @@ int sm_count() {
     return sms[dev];
 }
 
-// bf16_f32_mmvf_xs_kernel for n_in 384, 768 or 3072 and a window of up to 32 tokens (false: another shape, or x/w not
-// aligned for its pair loads). Tile width NT and rows a block R: one token a row a block; few rows (<= sm_count):
+// bf16_f32_mmvf_xs_kernel for n_in 384, 768, 3072 or 4096 and a window of up to 32 tokens (false: another shape, or x/w not
+// aligned for its pair loads). 4096 is Nano attn_out (n_head*head_dim) and shared-expert down. Tile width NT and rows a
+// block R: one token a row a block; few rows (<= sm_count):
 // two-token tiles of four rows, more blocks for the same x; then wider tiles as the rows grow, and nine tokens as one
 // tile where a second tile would read the weights again.
 bool mmvf_xs(const float* x, int64_t ldx, const uint16_t* w0, float* y0, int64_t ldy0, int n0, const uint16_t* w1,
              float* y1, int64_t ldy1, int n1, int64_t n_in, int n_tok, cudaStream_t st) {
-    if ((n_in != 384 && n_in != 768 && n_in != 3072) || n_tok < 1 || n_tok > 32 || (ldx & 1) != 0 || !x || !w0 || !y0 ||
-        !w1 || !y1 || (reinterpret_cast<uintptr_t>(x) & 7u) != 0 || (reinterpret_cast<uintptr_t>(w0) & 3u) != 0 ||
-        (reinterpret_cast<uintptr_t>(w1) & 3u) != 0)
+    if ((n_in != 384 && n_in != 768 && n_in != 3072 && n_in != 4096) || n_tok < 1 || n_tok > 32 || (ldx & 1) != 0 || !x ||
+        !w0 || !y0 || !w1 || !y1 || (reinterpret_cast<uintptr_t>(x) & 7u) != 0 ||
+        (reinterpret_cast<uintptr_t>(w0) & 3u) != 0 || (reinterpret_cast<uintptr_t>(w1) & 3u) != 0)
         return false;
     using Fn = void (*)(const float*, int64_t, const uint16_t*, float*, int64_t, int, const uint16_t*, float*, int64_t,
                         int, int, int);
@@ -509,21 +510,39 @@ bool mmvf_xs(const float* x, int64_t ldx, const uint16_t* w0, float* y0, int64_t
         else if (n_tok == 9) XS(192, 2, 9, 3);
         else XS(192, 2, 8, 4);
     } else {
+        const int ppt = n_in == 4096 ? 8 : 6;
         const int n_out = n0 + n1, sms = sm_count();
-        if (n_tok == 1) XS(256, 6, 1, 1);
-        else if (n_tok == 2) XS(256, 6, 2, 2);
-        else if (n_out <= sms) XS(256, 6, 2, 4);
-        else if (n_out <= 4 * sms) {
-            if (n_tok <= 4) XS(256, 6, 4, 4);
-            else if (n_tok <= 8) XS(256, 6, 4, 8);
+        if (n_tok == 1) {
+            if (ppt == 8) XS(256, 8, 1, 1);
+            else XS(256, 6, 1, 1);
+        } else if (n_tok == 2) {
+            if (ppt == 8) XS(256, 8, 2, 2);
+            else XS(256, 6, 2, 2);
+        } else if (n_out <= sms) {
+            if (ppt == 8) XS(256, 8, 2, 4);
+            else XS(256, 6, 2, 4);
+        } else if (n_out <= 4 * sms) {
+            if (n_tok <= 4) {
+                if (ppt == 8) XS(256, 8, 4, 4);
+                else XS(256, 6, 4, 4);
+            } else if (n_tok <= 8) {
+                if (ppt == 8) XS(256, 8, 4, 8);
+                else XS(256, 6, 4, 8);
+            } else if (ppt == 8) XS(256, 8, 5, 6);
             else XS(256, 6, 5, 6);
-        } else if (n_tok <= 4) XS(256, 6, 4, 2);
-        else if (n_tok == 9) XS(256, 6, 9, 3);
+        } else if (n_tok <= 4) {
+            if (ppt == 8) XS(256, 8, 4, 2);
+            else XS(256, 6, 4, 2);
+        } else if (n_tok == 9) {
+            if (ppt == 8) XS(256, 8, 9, 3);
+            else XS(256, 6, 9, 3);
+        } else if (ppt == 8) XS(256, 8, 8, 2);
         else XS(256, 6, 8, 2);
     }
 #undef XS
     const int b0 = (n0 + r - 1) / r, b1 = (n1 + r - 1) / r;
-    launch_pdl(fn, dim3((unsigned) (b0 + b1), (unsigned) ((n_tok + nt - 1) / nt)), dim3(n_in == 3072 ? 256 : 192), 0, st,
+    launch_pdl(fn, dim3((unsigned) (b0 + b1), (unsigned) ((n_tok + nt - 1) / nt)),
+               dim3((n_in == 3072 || n_in == 4096) ? 256 : 192), 0, st,
                x, ldx, w0, y0, ldy0, n0, n1 > 0 ? w1 : w0, n1 > 0 ? y1 : y0, n1 > 0 ? ldy1 : ldy0, n1, b0, n_tok);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf xs launch: ") + cudaGetErrorString(e));

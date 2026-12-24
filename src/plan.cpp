@@ -425,6 +425,13 @@ bool as_int(const Json* v, long long& out) {
     return end && *end == 0;
 }
 
+bool as_u64(const Json* v, std::uint64_t& out) {
+    long long n = 0;
+    if (!as_int(v, n) || n < 0) return false;
+    out = (std::uint64_t)n;
+    return true;
+}
+
 std::string canonical_sha_map(const std::map<std::string, std::string>& hashes) {
     std::string out = "{";
     bool first = true;
@@ -1190,6 +1197,55 @@ bool load_layout_mapping(const fs::path& model_dir, const fs::path& cache_dir,
     if (!require_tensor_formats(kir, plan, mapping, err)) return false;
     PlanDefaults defaults;
     return read_kplan_defaults(plan, defaults, err);
+}
+
+bool load_kir_tensors(const fs::path& model_dir, const fs::path& cache_dir,
+                      std::map<std::string, KirTensor>& tensors, std::string& err) {
+    err.clear();
+    tensors.clear();
+    const fs::path cache = cache_dir.empty() ? default_plan_cache() : cache_dir;
+    const fs::path plan_dir = find_plan_dir(model_dir, cache, err);
+    if (plan_dir.empty()) return false;
+    std::string kir_raw;
+    if (!read_file(plan_dir / "model.kir", kir_raw, err)) return false;
+    Json kir;
+    if (!parse_json(kir_raw, kir, err)) return fail(err, "model.kir: " + err);
+    const Json* rows = field(kir, "tensors");
+    if (!rows || rows->type != Json::OBJ || rows->o.empty())
+        return fail(err, "model.kir missing per-tensor records");
+    for (const auto& [name, row] : rows->o) {
+        if (row.type != Json::OBJ)
+            return fail(err, "KIR tensor " + name + " is not an object");
+        KirTensor rec;
+        if (!as_string(field(row, "shard"), rec.shard) || rec.shard.empty())
+            return fail(err, "KIR tensor " + name + " is missing a shard");
+        if (rec.shard.find('/') != std::string::npos || rec.shard.find('\\') != std::string::npos)
+            return fail(err, "KIR tensor " + name + " shard is not a file name");
+        if (!as_string(field(row, "dtype"), rec.dtype) || rec.dtype.empty())
+            return fail(err, "KIR tensor " + name + " is missing a dtype");
+        const Json* shape = field(row, "shape");
+        if (!shape || shape->type != Json::ARR || shape->a.empty())
+            return fail(err, "KIR tensor " + name + " is missing a shape");
+        for (const Json& dim : shape->a) {
+            std::uint64_t value = 0;
+            if (!as_u64(&dim, value) || value == 0)
+                return fail(err, "KIR tensor " + name + " has an invalid shape");
+            rec.shape.push_back(value);
+        }
+        if (!as_u64(field(row, "offset"), rec.offset))
+            return fail(err, "KIR tensor " + name + " is missing an offset");
+        if (!as_u64(field(row, "size"), rec.size) || rec.size == 0)
+            return fail(err, "KIR tensor " + name + " is missing a size");
+        as_string(field(row, "encoding"), rec.encoding);
+        as_string(field(row, "format"), rec.format);
+        const std::string& fmt = !rec.format.empty() ? rec.format : rec.encoding;
+        if (fmt.empty() || !implemented_format(fmt))
+            return fail(err, "unknown format on KIR tensor " + name);
+        if (!rec.encoding.empty() && rec.encoding != fmt)
+            return fail(err, "KIR tensor " + name + " encoding does not match format");
+        tensors.emplace(name, std::move(rec));
+    }
+    return true;
 }
 
 bool load_kplan_defaults(const fs::path& model_dir, const fs::path& cache_dir,

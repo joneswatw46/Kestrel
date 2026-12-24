@@ -235,6 +235,44 @@ bool index_shards(const fs::path& root, NativeIndex& ix, std::string& err) {
     return true;
 }
 
+bool map_kir_tensors(const fs::path& root, NativeIndex& ix, const std::map<std::string, kestrel::KirTensor>& kir,
+                     std::string& err) {
+    if (kir.size() != ix.src.size()) {
+        err = "KIR tensor inventory does not match the official shards";
+        return false;
+    }
+    std::map<std::string, NativeTensor> mapped;
+    for (const auto& [name, rec] : kir) {
+        const auto live = ix.src.find(name);
+        if (live == ix.src.end()) {
+            err = "KIR tensor missing from official shards: " + name;
+            return false;
+        }
+        const NativeTensor& got = live->second;
+        const std::string shard = fs::path(got.shard).filename().string();
+        if (shard != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape || got.offset != rec.offset ||
+            got.bytes != rec.size) {
+            err = "KIR tensor mismatch: " + name;
+            return false;
+        }
+        NativeTensor mapped_rec;
+        mapped_rec.shard = (root / rec.shard).string();
+        mapped_rec.dtype = rec.dtype;
+        mapped_rec.shape = rec.shape;
+        mapped_rec.offset = rec.offset;
+        mapped_rec.bytes = rec.size;
+        mapped.emplace(name, std::move(mapped_rec));
+    }
+    for (const auto& [name, _] : ix.src) {
+        if (!kir.count(name)) {
+            err = "official tensor missing from model.kir: " + name;
+            return false;
+        }
+    }
+    ix.src = std::move(mapped);
+    return true;
+}
+
 void add_recipe(Pack& p, const std::string& name, NativeRecipe rec, uint64_t bytes, std::vector<uint64_t> shape) {
     p.native.recipes[name] = rec;
     TensorRef r;
@@ -511,6 +549,9 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     p.native.root = path;
     p.native_mode = true;
     if (!index_shards(path, p.native, err)) return false;
+    std::map<std::string, kestrel::KirTensor> kir_tensors;
+    if (!kestrel::load_kir_tensors(path, cache, kir_tensors, err)) return false;
+    if (!map_kir_tensors(path, p.native, kir_tensors, err)) return false;
 
     const Geometry& g = p.geo;
     const int64_t H = g.n_embd;

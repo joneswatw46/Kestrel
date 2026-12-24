@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,17 @@ struct PlanDefaults {
     int sm = 0;
     int tp = 0;
     int rank = 0;
+};
+
+// One model.kir tensor record. Runtime load maps live shards from these fields.
+struct KirTensor {
+    std::string shard;
+    std::string dtype;
+    std::vector<std::uint64_t> shape;
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+    std::string encoding;
+    std::string format;
 };
 
 // Mapping selected from model.kir / execution.kplan layout identity.
@@ -57,6 +70,13 @@ bool load_layout_mapping(const std::filesystem::path& model_dir,
                          const std::filesystem::path& cache_dir,
                          LayoutMapping& mapping,
                          std::string& err);
+
+// Read per-tensor KIR records used to map official native bytes. Unknown
+// formats, missing shard/offset/size, or an empty inventory fail here.
+bool load_kir_tensors(const std::filesystem::path& model_dir,
+                      const std::filesystem::path& cache_dir,
+                      std::map<std::string, KirTensor>& tensors,
+                      std::string& err);
 
 // After identity/layout verify, read kernel/layout/context defaults from
 // execution.kplan. There is no full autotuner.
