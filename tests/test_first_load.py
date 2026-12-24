@@ -469,8 +469,10 @@ def main() -> None:
         ready = held / "ready"
         release = held / "release"
         entered = held / "entered"
+        third_entered = held / "third-entered"
         holder_py = held / "holder.py"
         waiter_py = held / "waiter.py"
+        third_py = held / "third.py"
         holder_py.write_text(
             "import sys, time\n"
             "from pathlib import Path\n"
@@ -494,7 +496,17 @@ def main() -> None:
             "except KeyboardInterrupt:\n"
             "    raise SystemExit(130)\n"
         )
+        third_py.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from text.plan import _plan_lock\n"
+            f"dest = Path({str(held)!r})\n"
+            "with _plan_lock(dest):\n"
+            f"    Path({str(third_entered)!r}).write_text('entered\\n')\n"
+        )
         holder = subprocess.Popen([sys.executable, "-B", str(holder_py)])
+        third = None
         try:
             for _ in range(100):
                 if ready.exists():
@@ -522,9 +534,29 @@ def main() -> None:
                     raise SystemExit("interrupted lock waiter must leave the holder lock exclusive")
             finally:
                 os.close(probe)
+            third = subprocess.Popen([sys.executable, "-B", str(third_py)])
+            time.sleep(0.3)
+            if third_entered.exists() or third.poll() is not None:
+                raise SystemExit(
+                    "third process must not enter the dest lock until the holder leaves")
+            if not lock_path.exists():
+                raise SystemExit("holder lock must remain until the holder leaves")
+            release.write_text("go\n")
+            holder.wait(timeout=5)
+            for _ in range(100):
+                if third_entered.exists():
+                    break
+                time.sleep(0.05)
+            else:
+                raise SystemExit("third process must enter after the holder leaves")
+            if third.wait(timeout=5) != 0:
+                raise SystemExit("third process must leave the dest lock cleanly")
         finally:
             release.write_text("go\n")
             holder.wait(timeout=5)
+            if third is not None and third.poll() is None:
+                third.kill()
+                third.wait(timeout=5)
         if holder.returncode != 0:
             raise SystemExit(f"lock holder must exit cleanly: {holder.returncode}")
         if (held / ".kestrel-first-load.lock").exists():
