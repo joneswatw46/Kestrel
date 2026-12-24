@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""CPU checks for later-load hash receipt reuse. No GPU or official weights."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import text.plan as plan_mod  # noqa: E402
+from text.official import OFFICIAL  # noqa: E402
+from text.plan import (  # noqa: E402
+    HASH_RECEIPT, PlanError, verify_startup_plan, write_fixture_plan,
+)
+
+BIN = Path(sys.argv[1])
+
+
+def write_official(root: Path) -> None:
+    root.mkdir()
+    for name in OFFICIAL:
+        (root / name).write_bytes(b"fixture-" + name.encode())
+
+
+def run_launch(args):
+    return subprocess.run([BIN, *args], text=True, capture_output=True)
+
+
+def expect_fail(result, needle, label):
+    text = result.stderr + result.stdout
+    if result.returncode == 0 or needle not in text:
+        raise SystemExit(f"{label}: {result}")
+
+
+def restore_modes(root: Path) -> None:
+    for name in OFFICIAL:
+        path = root / name
+        if path.exists():
+            path.chmod(0o644)
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        official = base / "official"
+        write_official(official)
+        write_fixture_plan(official)
+
+        hashes = {"n": 0}
+        real_hash = plan_mod.hash_file
+
+        def counting_hash(path):
+            hashes["n"] += 1
+            return real_hash(path)
+
+        plan_mod.hash_file = counting_hash
+        try:
+            verify_startup_plan(official, pin_official=False)
+            first_hashes = hashes["n"]
+            if first_hashes != len(OFFICIAL):
+                raise SystemExit(f"missing receipt must hash the seven files: {first_hashes}")
+            if not (official / HASH_RECEIPT).is_file():
+                raise SystemExit("successful verify must write a hash receipt")
+
+            hashes["n"] = 0
+            verify_startup_plan(official, pin_official=False)
+            if hashes["n"] != 0:
+                raise SystemExit(f"unchanged snapshot must reuse the receipt: {hashes['n']}")
+        finally:
+            plan_mod.hash_file = real_hash
+
+        accepted = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if accepted.returncode != 0:
+            raise SystemExit(f"C++ later load must accept a verified fixture: {accepted}")
+        if not (official / HASH_RECEIPT).is_file():
+            raise SystemExit("C++ verify must keep a hash receipt")
+
+        receipt = json.loads((official / HASH_RECEIPT).read_text())
+        receipt["files"][OFFICIAL[0]]["sha256"] = "0" * 64
+        (official / HASH_RECEIPT).write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+        reused = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(reused, "hash mismatch",
+                    "unchanged snapshot must use the receipt instead of rehashing")
+
+        (official / HASH_RECEIPT).unlink()
+        missing = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if missing.returncode != 0:
+            raise SystemExit(f"missing receipt must fall back to a real verify: {missing}")
+        if not (official / HASH_RECEIPT).is_file():
+            raise SystemExit("fallback verify must rewrite the hash receipt")
+
+        (official / HASH_RECEIPT).unlink()
+        for name in OFFICIAL:
+            (official / name).chmod(0)
+        unread = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        restore_modes(official)
+        expect_fail(unread, "cannot read", "missing receipt must hash file bytes")
+
+        (official / "params.json").write_bytes(b"changed-size")
+        size_fail = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(size_fail, "hash mismatch", "changed size must fail before GPU")
+        try:
+            verify_startup_plan(official, pin_official=False)
+        except PlanError as exc:
+            if "hash mismatch" not in str(exc):
+                raise SystemExit(f"changed size Python gate must fail: {exc}")
+        else:
+            raise SystemExit("changed size must fail Python verify")
+
+        write_official(base / "mtime")
+        mtime_dir = base / "mtime"
+        write_fixture_plan(mtime_dir)
+        verify_startup_plan(mtime_dir, pin_official=False)
+        target = mtime_dir / "tekken.json"
+        original = target.read_bytes()
+        target.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        os.utime(target, ns=(target.stat().st_atime_ns, target.stat().st_mtime_ns + 1_000_000))
+        mtime_fail = run_launch(["--model-dir", str(mtime_dir), "--mock-engine", "--check"])
+        expect_fail(mtime_fail, "hash mismatch", "changed mtime/content must fail before GPU")
+
+        write_official(base / "content")
+        content_dir = base / "content"
+        write_fixture_plan(content_dir)
+        verify_startup_plan(content_dir, pin_official=False)
+        victim = content_dir / "params.json"
+        data = bytearray(victim.read_bytes())
+        data[0] ^= 1
+        victim.write_bytes(data)
+        content_fail = run_launch(["--model-dir", str(content_dir), "--mock-engine", "--check"])
+        expect_fail(content_fail, "hash mismatch", "changed content must fail before GPU")
+
+        write_fixture_plan(official)
+        (official / "extra.basalt").write_bytes(b"pack")
+        pack = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(pack, ".basalt", ".basalt must still fail before GPU")
+
+        if not stat.S_ISREG((mtime_dir / "tekken.json").stat().st_mode):
+            raise SystemExit("fixture files must stay regular")
+    print("PASS hash receipt")
+
+
+if __name__ == "__main__":
+    main()

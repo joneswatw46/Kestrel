@@ -31,10 +31,12 @@ def mock_reply_ids(tokenizer, script: str) -> list[int]:
 class MockEngine:
     """Scripted token engine. After cancel, reset() must run before reuse."""
 
-    def __init__(self, tokenizer, scripts: list[str] | None = None, delay_s: float = 0.0):
+    def __init__(self, tokenizer, scripts: list[str] | None = None, delay_s: float = 0.0,
+                 max_context: int = 8192):
         self.tok = tokenizer
         self.scripts = scripts or ["hello"]
         self.delay = delay_s
+        self.max_context = max_context
         self.turns = 0
         self.dirty = False
         self.cancelled_tail: list[int] = []
@@ -48,6 +50,8 @@ class MockEngine:
         self.last_finish = "stop"
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event):
+        if len(ids) > self.max_context:
+            raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         if self.dirty:
             # A cancelled reply leaked into the next request.
             for token in self.cancelled_tail:
@@ -97,12 +101,15 @@ class ProcessEngine:
     """One resident `basalt --model DIR --serve --spec 0` process."""
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
-                 cache_dir: str | None = None):
+                 cache_dir: str | None = None, max_context: int = 8192):
         if spec != 0:
             raise EngineError("Phase 4 text service requires --spec 0")
+        if max_context < 1024 or max_context > 1048576:
+            raise EngineError("--max-context is outside 1,024 .. 1,048,576")
         self.engine_bin = engine_bin
         self.model_dir = model_dir
         self.cache_dir = cache_dir
+        self.max_context = max_context
         self.ready_timeout = ready_timeout
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
@@ -148,7 +155,8 @@ class ProcessEngine:
         return line
 
     def _start(self) -> None:
-        cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0"]
+        cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0",
+               "--max-context", str(self.max_context)]
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
@@ -188,6 +196,8 @@ class ProcessEngine:
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event):
         if self.proc is None or self.proc.stdin is None or self.proc.stdout is None:
             raise EngineError("engine is not running")
+        if len(ids) > self.max_context:
+            raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         payload = f"GEN {int(max_new)} " + ",".join(str(int(t)) for t in ids) + "\n"
         with self.lock:
             try:
