@@ -13,6 +13,17 @@ import dsa_run as run
 class RunTests(unittest.TestCase):
     def setUp(self):
         self.graph = json.loads(run.WORKFLOW.read_bytes())
+        # Use the real dependency edges, but exercise the eligible case even
+        # while the operator has paused the Native core and long-context work.
+        self.assertIn(("TASK-041", "TASK-027"), {
+            (link["from"], link["to"]) for link in self.graph["links"]
+            if link["type"] == "depends_on"
+        })
+        for task in self.graph["tasks"]:
+            if task["id"] == "TASK-027":
+                task["status"] = "planned"
+            elif task["id"] == "TASK-041":
+                task["status"] = "verified"
 
     def test_dependencies(self):
         for tier in ("six-text", "six-mixed"):
@@ -32,7 +43,7 @@ class RunTests(unittest.TestCase):
 
     def test_blocked_target_and_ancestors(self):
         for task in self.graph["tasks"]:
-            if task["id"] in ("TASK-027", "TASK-009", "TASK-016"):
+            if task["id"] in ("TASK-027", "TASK-009", "TASK-016", "TASK-041"):
                 original = task["status"]
                 for status in ("blocked", "cancelled", "needs_rework"):
                     task["status"] = status
@@ -183,7 +194,9 @@ class RunTests(unittest.TestCase):
                     capture.assert_not_called()
 
         argv = ["dsa_run.py", "8k", "--mode", "quick", "--mode=quick", "--slot", "01", "--slot", "1"]
-        with patch.object(sys, "argv", argv), patch.object(run, "capture") as capture:
+        with patch.object(sys, "argv", argv), patch.object(run, "capture") as capture, \
+                patch.object(run, "WORKFLOW") as workflow:
+            workflow.read_bytes.return_value = json.dumps(self.graph).encode()
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 run.main()
             data = json.loads(out.getvalue())

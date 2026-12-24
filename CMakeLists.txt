@@ -171,6 +171,10 @@ if(BUILD_TESTING)
   add_test(NAME release-progress COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_progress.py)
   set_tests_properties(release-progress PROPERTIES LABELS "tp1")
+  add_test(NAME live-coverage COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_live_coverage.py)
+  set_tests_properties(live-coverage PROPERTIES LABELS "tp1"
+                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/tools")
   add_test(NAME weight-benchmark COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/weight_benchmark.py)
   set_tests_properties(weight-benchmark PROPERTIES LABELS "tp1")
@@ -188,7 +192,7 @@ if(BUILD_TESTING)
   add_test(NAME retrieval-tier COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_retrieval_tier.py)
   set_tests_properties(retrieval-tier PROPERTIES LABELS tp1)
-  foreach(suite IN ITEMS dsa_profile dsa_run)
+  foreach(suite IN ITEMS dsa_profile dsa_run dsa_local)
     add_test(NAME ${suite} COMMAND Python3::Interpreter -B
              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${suite}.py)
     set_tests_properties(${suite} PROPERTIES LABELS tp1)
