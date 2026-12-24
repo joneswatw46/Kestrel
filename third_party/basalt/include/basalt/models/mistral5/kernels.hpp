@@ -251,13 +251,17 @@ void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w
 // ---- the sparse MQA ---------------------------------------------------------------------------------------------------
 
 /// A cache row's format: the release's FP8 (E4M3 codes, a power-of-two scale per 128 values), int8 (an absmax/127 scale per
-/// 128 values), or BF16 (the MTP block's, and the native official SDSA cache).
-enum class KvFmt : int { Fp8 = 0, Int8 = 1, Bf16 = 2 };
-/// Bytes of one cached position: key then value, 256 values each, then 4 fp32 scales (key's two, value's two) unless BF16.
+/// 128 values), BF16 (the MTP block's), or FP32 (the native official SDSA cache, matching official Attention12 K/V lists).
+enum class KvFmt : int { Fp8 = 0, Int8 = 1, Bf16 = 2, Fp32 = 3 };
+/// Bytes of one cached position: key then value, 256 values each. FP32 and BF16 have no scales; FP8/int8 append 4 fp32 scales.
 #ifdef __CUDACC__
 __host__ __device__
 #endif
-constexpr size_t kv_row_bytes(KvFmt f) { return f == KvFmt::Bf16 ? 4 * (size_t) kSdsaHeadDim : 2 * (size_t) kSdsaHeadDim + 16; }
+constexpr size_t kv_row_bytes(KvFmt f) {
+    return f == KvFmt::Fp32   ? 8 * (size_t) kSdsaHeadDim
+           : f == KvFmt::Bf16 ? 4 * (size_t) kSdsaHeadDim
+                              : 2 * (size_t) kSdsaHeadDim + 16;
+}
 /// Bytes of one indexer key: 128 E4M3 codes and an fp32 power-of-two scale.
 constexpr size_t kIdxRowBytes = kIdxDim + 4;
 
