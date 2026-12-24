@@ -165,10 +165,15 @@ def _remove_plan_files(directory: Path, names: tuple[str, ...] | list[str] = PLA
         (directory / name).unlink(missing_ok=True)
 
 
+def _lock_path(dest: Path) -> Path:
+    dest = dest.resolve()
+    return dest.parent / f".{dest.name}{LOCK_NAME}"
+
+
 @contextmanager
 def _plan_lock(dest: Path):
     dest.mkdir(parents=True, exist_ok=True)
-    handle = (dest / LOCK_NAME).open("a+")
+    handle = _lock_path(dest).open("a+")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         yield
@@ -283,10 +288,6 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     cache = Path(cache_dir) if cache_dir else default_cache()
     if plan_complete(root, cache) or any_plan_file(root, cache):
         return verify_startup_plan(root, cache, pin_official=pin_official)
-    dest = plan_write_dir(root, cache)
-    with _plan_lock(dest):
-        if plan_complete(root, cache) or any_plan_file(root, cache):
-            return verify_startup_plan(root, cache, pin_official=pin_official)
     return create_startup_plan(root, cache, pin_official=pin_official, inspect=inspect)
 
 

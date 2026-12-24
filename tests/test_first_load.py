@@ -320,6 +320,28 @@ def main() -> None:
         if (live_stage / "model.kir").read_text() != "live\n":
             raise SystemExit("first load must not delete another live staging directory")
 
+        poisoned = base / "poisoned"
+        poison_cache = base / "poison-cache"
+        fixture.write(poisoned, params_update=lambda params: params["moe"].update(
+            experts_fake_quant="nvfp4"))
+        poison_cache.mkdir(mode=0o700)
+        os.chmod(poison_cache, 0o700)
+        failed_cache = run_launch(["--model-dir", str(poisoned), "--cache", str(poison_cache),
+                                   "--mock-engine", "--check"])
+        expect_fail(failed_cache, "failed cached first load must fail")
+        if any_plan(poison_cache) or any_plan(poisoned):
+            raise SystemExit("failed cached first load must not write a passing plan")
+        leftover = sorted(path.name for path in poison_cache.iterdir())
+        if leftover:
+            raise SystemExit(f"failed cached first load must leave an empty cache: {leftover}")
+        prepare = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "tools" / "weights.py"), "prepare", str(poisoned),
+             "--build", str(INSPECT.parent), "--cache", str(poison_cache)],
+            text=True, capture_output=True)
+        if "use an empty or previously initialized Kestrel weights cache" in (
+                prepare.stderr + prepare.stdout):
+            raise SystemExit(f"failed first load must not poison a later prepare cache: {prepare}")
+
     print("PASS first load")
 
 
