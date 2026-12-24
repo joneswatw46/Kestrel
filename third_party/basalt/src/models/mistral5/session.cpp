@@ -111,7 +111,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     {
         bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, g.n_latent, g.n_ff_exp);
         bk::native_expert_gateless(L, g.clamp);
-        // A prompt chunk runs every (row, slot) pair on the native FP32 expert path.
+        // A prompt chunk runs every (row, slot) pair; native official uses W4A8, dump may still size FP32 planes.
         w.ex_scr = a(bk::native_expert_scratch_bytes(L, (chunk ? (int64_t) R : (int64_t) RW) * g.n_used));
     }
     w.ex_rows = share ? scratch : f(pairs);

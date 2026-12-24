@@ -1,5 +1,6 @@
-// CPU contract: native official product prefill/generate stays on the native
-// path. Pack prompt chunks still use MXFP8. Native chunks stay batched.
+// CPU contract: native official product prefill/generate loads official weights
+// and runs Basalt's fast compute path. Pack prompt chunks still use MXFP8
+// projections. Native chunks stay batched and do not rewrite weights to MXFP8.
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/native_expert_act.hpp"
 #include "models/mistral5/native_kv.hpp"
@@ -30,25 +31,30 @@ int main() {
     check(native_prefill_path(true, 16) == kPrefillNativeWindow, "native official 16-row window stays native");
     check(native_prefill_path(true, 17) == kPrefillNativePrompt, "native official rows>16 use the batched native prompt path");
     check(native_prefill_path(true, 512) == kPrefillNativePrompt, "native official 512-token prefill stays batched native");
-    check(!native_prefill_uses_mxfp8(true, 7), "native official 7-token prefill does not select MXFP8");
-    check(!native_prefill_uses_mxfp8(true, 17), "native official rows>16 do not select MXFP8");
-    check(!native_prefill_uses_mxfp8(true, 512), "native official 512-token prefill does not call MXFP8");
+    check(!native_prefill_uses_mxfp8(true, 7), "native official 7-token prefill does not rewrite projections to MXFP8");
+    check(!native_prefill_uses_mxfp8(true, 17), "native official rows>16 do not rewrite projections to MXFP8");
+    check(!native_prefill_uses_mxfp8(true, 512), "native official 512-token prefill does not rewrite projections to MXFP8");
     check(native_prefill_is_batched(native_prefill_path(true, 512)), "native official 512-token prefill stays batched");
+    check(native_prefill_uses_w4a8(true, 512), "native official 512-token prefill uses W4A8 MXFP4 experts");
+    check(!native_prefill_uses_w4a8(true, 7), "native official short window does not use W4A8 prompt experts");
     check(!native_prefill_is_batched(native_prefill_path(true, 7)), "native official short window is not a prompt chunk");
     check(std::strcmp(native_prefill_path_name(kPrefillNativePrompt), "native-prompt") == 0,
           "native prompt path name is native-prompt");
 
-    check(native_prefill_keeps_fp32_experts(true), "native official prefill keeps FP32 expert activations");
-    check(!native_expert_act_is_q8_1(native_expert_act_fmt(true)), "native official prefill does not select q8_1 experts");
-    check(native_prefill_keeps_fp32_kv(true), "native official prefill keeps FP32 KV");
-    check(!sdsa_kv_is_fp8(sdsa_kv_fmt(true, "fp8")), "native official prefill does not select FP8 KV");
+    check(!native_prefill_keeps_fp32_experts(true), "native official prefill does not keep FP32 expert activations");
+    check(native_prefill_uses_q8_1_experts(true), "native official prefill selects q8_1 experts");
+    check(native_expert_act_is_q8_1(native_expert_act_fmt(true)), "native official prefill selects q8_1 experts");
+    check(!native_prefill_keeps_fp32_kv(true), "native official prefill does not keep FP32 KV");
+    check(native_prefill_uses_fp8_kv(true), "native official prefill selects FP8 KV");
+    check(sdsa_kv_is_fp8(sdsa_kv_fmt(true, "fp8")), "native official prefill selects FP8 KV");
 
     check(native_prefill_path(false, 1) == kPrefillPackWindow, "pack decode stays on the pack window path");
     check(native_prefill_path(false, 16) == kPrefillPackWindow, "pack 16-row window stays pack");
-    check(native_prefill_path(false, 17) == kPrefillPackMxfp8, "pack rows>16 still use MXFP8 prompt experts");
+    check(native_prefill_path(false, 17) == kPrefillPackMxfp8, "pack rows>16 still use MXFP8 prompt projections");
     check(native_prefill_path(false, 512) == kPrefillPackMxfp8, "pack 512-token prefill still uses MXFP8");
     check(native_prefill_uses_mxfp8(false, 512), "pack 512-token prefill selects MXFP8");
     check(native_prefill_is_batched(native_prefill_path(false, 512)), "pack 512-token prefill stays batched");
+    check(native_prefill_uses_w4a8(false, 512), "pack 512-token prefill still uses W4A8 experts");
     check(native_expert_act_fmt(false) == kExpertActQ8_1, "pack path keeps q8_1 expert activations");
     check(sdsa_kv_fmt(false, "fp8") == kSdsaKvFp8, "pack path keeps FP8 KV");
     check(std::strcmp(native_prefill_path_name(kPrefillPackMxfp8), "pack-mxfp8") == 0, "pack MXFP8 path name stays pack-mxfp8");

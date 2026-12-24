@@ -20,10 +20,10 @@ Nano / V1 geometry: `E=3072`, `n_head=16`, `head_dim=256`, `qd=4096`, `qkv.rows=
 | `t{t}_sdsa{L}_kw.f32` | FP32 | 144 | 576 | indexer key proj `w.kw` |
 | `t{t}_sdsa{L}_qf.f32` | FP32 | 512 | 2048 | prepared indexer query `w.qf` |
 | `t{t}_sdsa{L}_qw.f32` | FP32 | 4 | 16 | indexer head weights `w.qw` |
-| `t{t}_sdsa{L}_kv.fp8` | raw | KV row | 528 | pack `--kv fp8` cache row at `t`: 256+256 E4M3 then 4 FP32 scales |
+| `t{t}_sdsa{L}_kv.fp8` | raw | KV row | 528 | native official and pack `--kv fp8` cache row at `t`: 256+256 E4M3 then 4 FP32 scales |
 | `t{t}_sdsa{L}_kv.i8` | raw | KV row | 528 | pack `--kv int8` cache row at `t`: 256+256 int8 then 4 FP32 absmax scales |
 | `t{t}_sdsa{L}_kv.bf16` | raw | KV row | 1024 | MTP cache row at `t`: 256+256 BF16, no scales |
-| `t{t}_sdsa{L}_kv.f32` | raw | KV row | 2048 | native official cache row at `t`: 256+256 FP32, no scales |
+| `t{t}_sdsa{L}_kv.f32` | raw | KV row | 2048 | dump/debug of the old native FP32 cache row at `t`: 256+256 FP32, no scales |
 | `t{t}_sdsa{L}_idx.fp8` | raw | indexer row | 132 | 128 E4M3 then 1 FP32 scale |
 | `t{t}_sdsa{L}_sel.i32` | INT32 | 2048 | 8192 | keys attention used: `w.sel` when `pos+1>top_k`, else `0..pos` then `-1` |
 | `t{t}_sdsa{L}_att.f32` | FP32 | 4096 | 16384 | attention output `w.att` |
@@ -41,10 +41,10 @@ Nano / V1 MoE geometry: `E=3072`, `n_expert=512`, `n_used=10`, `n_latent=768`, `
 | `t{t}_moe{L}_rlog.f32` | FP32 | 512 | 2048 | router logits `w.rlog` |
 | `t{t}_moe{L}_rw.f32` | FP32 | 10 | 40 | router weights `w.rw` |
 | `t{t}_moe{L}_lat.f32` | FP32 | 768 | 3072 | latent down `w.lat` |
-| `t{t}_moe{L}_latq.f32` | FP32 | 768 | 3072 | native official: FP32 latent GEMM input `w.lat`; pack: production q8_1 latent `w.exq` decoded to FP32 |
+| `t{t}_moe{L}_latq.f32` | FP32 | 768 | 3072 | native official and pack: production q8_1 latent `w.exq` decoded to FP32 |
 | `t{t}_moe{L}_w1.f32` | FP32 | 10×4096 | 163840 | per-slot expert w1 / up GEMM, slot-major in router id order |
 | `t{t}_moe{L}_act.f32` | FP32 | 10×4096 | 163840 | per-slot FP32 squared-ReLU `relu(16*tanh(w1/16))^2` |
-| `t{t}_moe{L}_actq.f32` | FP32 | 10×4096 | 163840 | native official: production FP32 act; pack: production q8_1 activation `hq` decoded to FP32, slot-major |
+| `t{t}_moe{L}_actq.f32` | FP32 | 10×4096 | 163840 | native official and pack: production q8_1 activation `hq` decoded to FP32, slot-major |
 | `t{t}_moe{L}_w2.f32` | FP32 | 10×768 | 30720 | per-slot w2/output rows; copy of production `w.ex_rows` |
 | `t{t}_moe{L}_ex.f32` | FP32 | 10×768 | 30720 | expert rows `w.ex_rows`, expert-major in router id order |
 | `t{t}_moe{L}_latn.f32` | FP32 | 768 | 3072 | combined+normed latent `w.latn` |

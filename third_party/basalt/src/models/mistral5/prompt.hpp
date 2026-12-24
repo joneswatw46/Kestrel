@@ -132,9 +132,9 @@ public:
                const uint16_t* lat_down, float* rlog, int32_t* ids, float* rw, float* lat, cudaStream_t st);
     /// Round the latent rows `lat` [rows][n_latent] to MXFP8 input planes and run MoE layer `l` for choices `ids` [rows][k] into
     /// `out` [rows * k][n_latent] (row r * k + slot); then the layer's staging is free for the layer two after it.
-    /// Native official directories keep FP32 latent rows and MXFP4 weights and do not call this MXFP8 path.
+    /// Native official directories keep MXFP4 expert weights and run this W4A8 product path.
     void experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
-    /// Native official prompt experts: moe_sort, FP32 latent, MXFP4 weights, FP32 squared-ReLU hidden.
+    /// Dump/debug only: moe_sort, FP32 latent, MXFP4 weights, FP32 squared-ReLU hidden.
     void experts_fp32(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     /// Pack paired-head SDSA indexer key and query panels into dead w_->go scratch (zero extra VRAM).
     bool prepare_idx_panels(const SdsaCache& c, int64_t pos_end, const float* qf, int rows, int heads,

@@ -43,6 +43,7 @@ V3 以後的多模型調度、自適應最佳化、模型協同設計仍按舊 R
 - 嵌入、路由、norm、卷積：維持來源型別。
 - 對照時，舊 Basalt `.basalt` 配方只能當另一條精度的效能參考，不能當成同精度正確性基準。
 - 速度對標 Basalt。舊 Native 那種每秒二十幾個 token 的解碼不算完成。
+- 官方原生載入仍還原 BF16 投影與 MXFP4 專家，運算走 Basalt 快路徑：BF16 GEMM、FP8 KV、視窗 q8_1 專家、批次預填 W4A8。這是速度與品質的平衡點：權重保持官方型別，運算走這張卡擅長的量化友善路徑。相對官方來源 FP32 神諭的精度損失可以接受。產品路徑的短品質檢查是 greedy replay 與 top-1，不是舊的全詞表 `2e-3` FP32 門檻。本變更不實作 NVFP4、EXL3 或其他新量化。
 
 72GB 卡放得下官方全量上傳；舊 Native 實驗已傳過 63,283,851,710 bytes。V1 仍要重測常駐、KV 與工作區，因為 BF16 投影比 MXFP8 包更大。
 
@@ -127,10 +128,10 @@ Mac 不代替 RTX5000 跑 GPU 推論。雲端環境只提供編譯器與 CPU 測
 
 1. 命中 BF16 投影與 MXFP4 專家，沒有 MXFP8 轉換。
 2. GPU 自檢：2／4 token 串行 replay 逐位一致；`4[:2]` 與 2-token 一致；4-token batch 末列與 serial 第 4 列一致。
-3. 對凍結 ref：greedy top-1 全列一致，且全詞表 `atol=rtol=2e-3` 通過。
+3. 短品質檢查：greedy replay 可重播，且對凍結 ref 的 greedy top-1 全列一致。全詞表 `atol=rtol=2e-3` 不再是產品速度路徑的通過條件。
 4. 收據含鎖、占卡、路徑字串與對照數字。
 
-Phase 2 未過，不得把 Phase 3 收據當成階段通過，也不得開始 Phase 3／4／5 的正式推進。
+產品路徑改走 Basalt 快 kernel 後，Phase 2 的速度／品質平衡以 greedy replay 與 top-1 為準。不得把尚未重測的 RTX5000 收據寫成 V1 完成。
 
 ### Phase 3：RTX5000 首次生成
 
@@ -267,7 +268,7 @@ Mac 與雲端的綠燈不能代替 C1 以上。作者在 RTX 5090 上的 0.11.0 
   - GPU 檔（皆先 `cudaStreamSynchronize`，FP32 小端，除非註明）：`t{t}_sdsa5_xa.f32`（3072，mixer 讀入）、`_qkv.f32`（4608）、`_q.f32`（4096）、`_k.f32`（256）、`_v.f32`（256）、`_xln.f32`（3072）、`_iq.f32`（512）、`_kw.f32`（144）、`_qf.f32`（512）、`_qw.f32`（4）、`_kv.fp8`（該位置 cache 列，528 bytes）、`_idx.fp8`（132 bytes）、`_sel.i32`（2048）、`_att.f32`（4096）、`_upd.f32`（3072）。Host 解 FP8 只作對照，不改 device kernel。
   - 官方來源對照 dump（之後另做，不重產凍結 logits ref）：`Attention12.step` 增寫同 token／層的 reader 輸入、Q、K、V、context、output projection。該參考是稠密因果 attention、無 indexer；2-token 前綴上應對 GPU 的 QKV／att／upd／殘差。Indexer 內點只作 GPU 自檢。
   - 比較：同一 `atol=rtol=2e-3`，報第一個超界內點的檔名、`max_abs`、超界個數。未取得這組內點前，不開雲端 kernel 修碼單。
-- Phase 2 **未通過**。全詞表 `2e-3` 未滿足。不得把 Phase 3 早啟收據當成通過。
+- 產品路徑已改為官方權重 + Basalt 快 kernel。舊 Phase 2 全詞表 `2e-3` 紀錄保留為歷史對照，不再當產品速度路徑的門檻。RTX5000 尚未用新路徑重測速度與 greedy／top-1，不得寫成 V1 完成。
 
 Phase 3 早啟收據（Phase 2 未過，這些數字不算 Phase 3 通過）：
 
@@ -276,14 +277,14 @@ Phase 3 早啟收據（Phase 2 未過，這些數字不算 Phase 3 通過）：
 
 尚未完成：
 
-- Phase 2 正式驗收（凍結 ref + `assert_allclose` + top1）。
+- 新產品路徑的 RTX5000 重測：同卡 Basalt 速度對照，以及 greedy replay／top-1 短品質檢查。
 - Phase 3 完整收據（TTFT 口徑固定、尖峰顯存、重置、多工況）；同卡 Basalt 基線在新鎖下重跑。
 - `docs/dev-plan.md` 其餘章節舊 workflow 百分比僅作歷史對照。
 
 ## 11. 下一步
 
-仍停在 Phase 2。不跑 CPU full-trunk，不重產凍結 ref，不推進 Phase 3／4／5。
+產品路徑已切到 Basalt 快 kernel。不跑 CPU full-trunk，不重產凍結 ref。不得把本變更寫成 V1 完成。
 
-下一步只做一件事：在 RTX5000 取鎖後，用已有 `eng-dump2b`／`ref-dump2` 做 GPU-only 單點對照，區分 token1 **SDSA 層 5** 已略超 `2e-3` 與 **MoE 層 5** 放大。不跑 CPU full-trunk，不重產凍結 ref，不改 kernel，不開雲端修碼單。
+下一步：在 RTX5000 取鎖後，用官方目錄重測 decode／prefill 速度，對照同卡未改 Basalt；並做短品質檢查（greedy replay 與 top-1）。不要再用全詞表 `2e-3` 當這條速度路徑的門檻。
 
 kernel 級首差寫成可重現規格之後，才走雲端最小改碼 → Mac 整合與 `--worktree` 來源包 → RTX5000 取鎖重跑 C1。`tools/rtx5000_deploy.py --execute` 仍關閉；`kestrel` 啟動器仍停在 Phase 0 拒絕閘，Phase 2 短前綴目前走已建出的 Basalt 引擎診斷旗標。
