@@ -18,7 +18,8 @@
 //   t{pos}_sdsa{layer}_qw.f32    FP32 LE  [idx_heads]             indexer head weights  Nano 4 / 16 B
 //   t{pos}_sdsa{layer}_kv.fp8    raw      cache row at pos        KV FP8 + 4 scales     Nano 528 B  (pack --kv fp8)
 //   t{pos}_sdsa{layer}_kv.i8     raw      cache row at pos        KV int8 + 4 scales    Nano 528 B  (pack --kv int8)
-//   t{pos}_sdsa{layer}_kv.bf16   raw      cache row at pos        KV BF16, no scales    Nano 1024 B (native official)
+//   t{pos}_sdsa{layer}_kv.bf16   raw      cache row at pos        KV BF16, no scales    Nano 1024 B (MTP)
+//   t{pos}_sdsa{layer}_kv.f32    raw      cache row at pos        KV FP32, no scales    Nano 2048 B (native official)
 //   t{pos}_sdsa{layer}_idx.fp8   raw      indexer cache row      128 E4M3 + fp32 scale  Nano 132 B
 //   t{pos}_sdsa{layer}_sel.i32   INT32 LE [top_k]                 keys attention used   Nano 2048 / 8192 B
 //     When pos+1 <= top_k, idx_topk does not write w.sel; the dump stores 0..pos then -1 padding.
@@ -46,8 +47,9 @@ constexpr int kNativeDumpIq = 512;
 constexpr int kNativeDumpKw = 144;
 constexpr int kNativeDumpQw = 4;
 constexpr int kNativeDumpTopK = 2048;
-constexpr std::size_t kNativeDumpKvRowBytes = 528;     // 2 * 256 E4M3/int8 + 4 fp32 scales
-constexpr std::size_t kNativeDumpKvBf16RowBytes = 1024;  // 2 * 256 BF16, native official
+constexpr std::size_t kNativeDumpKvRowBytes = 528;      // 2 * 256 E4M3/int8 + 4 fp32 scales
+constexpr std::size_t kNativeDumpKvBf16RowBytes = 1024;  // 2 * 256 BF16, MTP
+constexpr std::size_t kNativeDumpKvFp32RowBytes = 2048;  // 2 * 256 FP32, native official
 constexpr std::size_t kNativeDumpIdxRowBytes = 132;   // 128 E4M3 + 1 fp32 scale
 constexpr std::size_t kNativeDumpResidualBytes = 36864;  // 3 * 3072 * 4
 
@@ -61,7 +63,7 @@ bool native_dump_enabled();
 bool native_dump_write(const char* dir, const char* name, const void* data, std::size_t nbytes,
                        std::size_t expected);
 
-/// Filename suffix for a dumped KV row: "fp8" (E4M3), "i8" (int8), or "bf16". Null for an unsupported format.
+/// Filename suffix for a dumped KV row: "fp8" (E4M3), "i8" (int8), "bf16", or "f32". Null for an unsupported format.
 const char* native_dump_kv_suffix(int kv_fmt);
 
 /// Fill `sel[0..top_k)` with the dense causal keys attention reads when pos+1 <= top_k: 0..pos, then -1.

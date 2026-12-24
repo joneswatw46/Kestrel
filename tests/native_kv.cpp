@@ -1,4 +1,5 @@
-// CPU contract: native official mode does not select FP8 SDSA KV.
+// CPU contract: native official mode selects FP32 SDSA KV; pack path stays fp8/int8.
+#include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/native_kv.hpp"
 
 #include <cstdio>
@@ -19,13 +20,17 @@ void check(bool ok, const char* what) {
 }  // namespace
 
 int main() {
-    check(sdsa_kv_fmt(true, "fp8") == kSdsaKvBf16, "native official mode ignores --kv fp8");
-    check(sdsa_kv_fmt(true, "int8") == kSdsaKvBf16, "native official mode ignores --kv int8");
-    check(sdsa_kv_fmt(true, "") == kSdsaKvBf16, "native official mode defaults to BF16 KV");
+    check((int) KvFmt::Fp32 == kSdsaKvFp32, "KvFmt::Fp32 matches the host selector");
+    check(sdsa_kv_fmt(true, "fp8") == kSdsaKvFp32, "native official mode ignores --kv fp8");
+    check(sdsa_kv_fmt(true, "int8") == kSdsaKvFp32, "native official mode ignores --kv int8");
+    check(sdsa_kv_fmt(true, "") == kSdsaKvFp32, "native official mode defaults to FP32 KV");
     check(!sdsa_kv_is_fp8(sdsa_kv_fmt(true, "fp8")), "native official mode does not select FP8 KV");
-    check(std::strcmp(sdsa_kv_name(sdsa_kv_fmt(true, "fp8")), "bf16") == 0,
-          "native official KV name is bf16");
-    check(kSdsaKvBf16RowBytes == 1024, "Nano BF16 KV row is 1024 bytes");
+    check(std::strcmp(sdsa_kv_name(sdsa_kv_fmt(true, "fp8")), "fp32") == 0,
+          "native official KV name is fp32");
+    check(kSdsaKvFp32RowBytes == 2048, "Nano FP32 KV row is 2048 bytes");
+    check(kv_row_bytes(KvFmt::Fp32) == 2048, "kv_row_bytes(Fp32) is 2048");
+    check(kv_row_bytes(KvFmt::Bf16) == 1024, "MTP BF16 KV row stays 1024 bytes");
+    check(kv_row_bytes(KvFmt::Fp8) == 528, "pack FP8 KV row stays 528 bytes");
 
     check(sdsa_kv_fmt(false, "fp8") == kSdsaKvFp8, "pack path keeps --kv fp8");
     check(sdsa_kv_fmt(false, "") == kSdsaKvFp8, "pack path defaults to FP8 KV");

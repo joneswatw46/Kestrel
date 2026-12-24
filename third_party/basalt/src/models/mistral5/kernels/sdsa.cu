@@ -4,6 +4,7 @@
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "sdsa_attend.cuh"
+#include "sdsa_attend_fp32.cuh"
 #include "sdsa_attend_tc.cuh"
 #include "sdsa_sampled.cuh"
 #include "sdsa_topk.cuh"
@@ -85,6 +86,12 @@ __device__ void kv_store_stage(const float* __restrict__ k, const float* __restr
     for (int i = 0; i < 4; ++i) x[i] = src[lane + 32 * i];
     const KvFmt f = (KvFmt) fmt;
     uint8_t* row = cache + (size_t) pos[r] * cs;
+    if (f == KvFmt::Fp32) {
+        float* dst = reinterpret_cast<float*>(row) + g * 128;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) dst[lane + 32 * i] = x[i];
+        return;
+    }
     if (f == KvFmt::Bf16) {
         uint16_t* b = reinterpret_cast<uint16_t*>(row) + g * 128;
 #pragma unroll
@@ -720,6 +727,19 @@ void launch_sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const 
                         bk::Q81Fm* out_q8, void* stream, const uint8_t* const* row_kv) {
     if (rows <= 0) return;
     if (heads > kSdsaMaxHeads) throw std::runtime_error("mistral5 sdsa_attend: too many heads");
+    if (c.fmt == KvFmt::Fp32) {
+        const cudaStream_t st = (cudaStream_t) stream;
+        const int64_t cs = kv_stride(c);
+        const size_t smem = attend_fp32_smem_bytes(top_k);
+        if constexpr (Q8)
+            bk::launch_pdl(attend_fp32_kernel<true>, dim3((unsigned) rows), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos,
+                           sel, heads, top_k, scale, c.kv, row_kv, cs, nullptr, out_q8, 0);
+        else
+            bk::launch_pdl(attend_fp32_kernel<false>, dim3((unsigned) rows), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos,
+                           sel, heads, top_k, scale, c.kv, row_kv, cs, out, nullptr, 0);
+        check(Q8 ? "sdsa_attend_q8_1" : "sdsa_attend");
+        return;
+    }
     const int chunks = attn_chunks(top_k, max_keys);
     const int slice = std::min(rows, kAttnSlice);
     Part* parts = static_cast<Part*>(scratch);
@@ -756,6 +776,8 @@ void launch_sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const 
                     bk::launch_pdl(attend_kernel<KvFmt::Bf16, kSdsaMaxHeads>, agrid, dim3(kAttnThreads), 0, st, q, ld_q,
                                    pos, sel, heads, top_k, scale, c.kv, row_kv, cs, chunks, parts, outs, r0);
                 break;
+            case KvFmt::Fp32:
+                throw std::runtime_error("mistral5 sdsa_attend: FP32 KV uses the native FP32 attend path");
         }
         const dim3 mgrid((unsigned) heads, (unsigned) n);
         bk::launch_pdl(merge_kernel<Q8>, mgrid, dim3(kAttnThreads), 0, st, pos, heads, top_k, chunks, parts, outs, out,
@@ -939,7 +961,7 @@ size_t attn_scratch_bytes(int rows, int heads, int top_k, int64_t max_keys) {
 int sdsa_pass_rows(int limit, void* stream, int heads, KvFmt fmt, bool decouple_scores) {
     // One block per row. A few blocks in a last wave can cost nearly a full wave.
     // Move them into the next pass when they share the last indexer tile (or always when the attend loop is decoupled).
-    const int bsm = fmt == KvFmt::Bf16 ? kRowBlocksPerSm : (heads <= 8 ? 4 : 3);
+    const int bsm = (fmt == KvFmt::Bf16 || fmt == KvFmt::Fp32) ? kRowBlocksPerSm : (heads <= 8 ? 4 : 3);
     const int wave = bsm * multiprocessors((cudaStream_t) stream);
     const int full = limit / wave * wave;
     if (!full) return limit;
@@ -953,6 +975,13 @@ void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const in
     if (heads > kSdsaMaxHeads) throw std::runtime_error("mistral5 sdsa_attend_rows: too many heads");
     const cudaStream_t st = (cudaStream_t) stream;
     const int64_t cs = kv_stride(c);
+    if (c.fmt == KvFmt::Fp32) {
+        const size_t smem = attend_fp32_smem_bytes(top_k);
+        bk::launch_pdl(attend_fp32_kernel<false>, dim3((unsigned) rows), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos, sel,
+                       heads, top_k, scale, c.kv, nullptr, cs, out, nullptr, 0);
+        check("sdsa_attend_rows");
+        return;
+    }
     const bool h8 = heads <= 8;
     switch (c.fmt) {
         case KvFmt::Fp8:
@@ -971,6 +1000,8 @@ void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const in
                 attend_rows_kernel<KvFmt::Bf16, kSdsaMaxHeads><<<(unsigned) rows, kAttnThreads, 0, st>>>(
                     q, ld_q, pos, sel, heads, top_k, scale, c.kv, cs, out, 0);
             break;
+        case KvFmt::Fp32:
+            throw std::runtime_error("mistral5 sdsa_attend_rows: FP32 KV uses the native FP32 attend path");
     }
     check("sdsa_attend_rows");
 }

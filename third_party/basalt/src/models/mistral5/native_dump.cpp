@@ -19,6 +19,7 @@ const char* native_dump_kv_suffix(int kv_fmt) {
     if (kv_fmt == 0) return "fp8";   // KvFmt::Fp8
     if (kv_fmt == 1) return "i8";    // KvFmt::Int8
     if (kv_fmt == 2) return "bf16";  // KvFmt::Bf16
+    if (kv_fmt == 3) return "f32";   // KvFmt::Fp32
     return nullptr;
 }
 
