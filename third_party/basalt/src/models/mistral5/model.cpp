@@ -84,11 +84,11 @@ uint64_t expert_slot(const std::vector<ExpertLayer>& layers) {
     return slot;
 }
 
-core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, int64_t context, uint64_t slot) {
+core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, int64_t context, uint64_t slot, bool native) {
     core::ExpertTier::Reserve res;
     res.copies = sizing.need - sizing.lendable;
     // Prompt buffers for at least an 8K-row chunk and staging for a layer's two-ahead copies of off-card experts.
-    res.homes = sizing.need + PromptPath::reserve_bytes(g, context);
+    res.homes = sizing.need + PromptPath::reserve_bytes(g, context, native);
     res.per_off = 2 * slot;
     // attach() still needs the full sum for plan_ext(). On reclaim the session is already
     // backed, so a copies-only tier needs just the module allowance above its free floor.
@@ -98,14 +98,14 @@ core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, 
 }
 
 uint64_t vhead_bytes(const Geometry& g, const std::vector<ExpertLayer>& experts, const Sizing& sizing, int64_t context,
-                     int expert_cache, uint64_t free, uint64_t reserve) {
+                     int expert_cache, uint64_t free, uint64_t reserve, bool native) {
     if (experts.empty() || !basalt::kernels::mx_vhead_supported(g.n_embd, g.n_vocab, 1)) return 0;
     const uint64_t slot = expert_slot(experts), layers = experts.size();
     const uint64_t bytes = basalt::kernels::mx_vproxy_bytes(g.n_embd, g.n_vocab) + basalt::kernels::mx_vhead_scratch_bytes();
     uint64_t room = sizing.need + (uint64_t) g.n_used * layers * slot;   // the fewest slots the tier opens with
     if (expert_cache > 0) {   // a given count, with what the tier keeps free beside homes (the larger of its reserves)
         const uint64_t n = std::min<uint64_t>((uint64_t) expert_cache / layers, (uint64_t) g.n_expert);
-        const core::ExpertTier::Reserve res = tier_reserve(g, sizing, context, slot);
+        const core::ExpertTier::Reserve res = tier_reserve(g, sizing, context, slot, native);
         room = std::max(room, res.homes + ((uint64_t) g.n_expert - n) * res.per_off + n * layers * slot);
     }
     return free >= room + reserve + bytes ? bytes : 0;
@@ -593,7 +593,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     ctx_ = want;
     // the verify head's 2-bit copy, before the tier takes the card. Native official
     // packs that copy from restored BF16 head rows; the pack path still packs MXFP8.
-    if (vhead_bytes(g, pack_.experts, sz, want, req.expert_cache, free_b, (uint64_t) reserve.mib * kMiB) > 0) {
+    if (vhead_bytes(g, pack_.experts, sz, want, req.expert_cache, free_b, (uint64_t) reserve.mib * kMiB, pack_.native_mode) > 0) {
         const size_t pb = pack_.native_mode ? basalt::kernels::bf16_vproxy_bytes((int) E, V)
                                             : basalt::kernels::mx_vproxy_bytes((int) E, V);
         vproxy_[0] = static_cast<uint8_t*>(device_buf(pb));
@@ -698,7 +698,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     }
     core::PeerExperts::set_capacity(window_rows() * g.n_used);   // a second card takes a whole window's pairs in one launch
     tier_ = std::make_unique<core::ExpertTier>(std::move(s));
-    const core::ExpertTier::Reserve res = tier_reserve(g, sizing, ctx_, slot);
+    const core::ExpertTier::Reserve res = tier_reserve(g, sizing, ctx_, slot, pack_.native_mode);
     if (!tier_->open(res, tier_rows_, reads, err)) return false;
     stage_experts_ = g.n_expert;
     return true;
@@ -768,7 +768,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
                 off += tier_->locate(l, e).dev == nullptr;
             max_off = std::max(max_off, off);
         }
-        prompt_reserve_bytes_ = PromptPath::reserve_bytes(pack_.geo, ctx_) + 2ull * (uint64_t) max_off * stage_slot_;
+        prompt_reserve_bytes_ = PromptPath::reserve_bytes(pack_.geo, ctx_, pack_.native_mode) + 2ull * (uint64_t) max_off * stage_slot_;
         basalt::log::info("basalt mistral5", "prompt reserve: %.0f MiB free above the VRAM reserve (%d expert%s a layer staged)",
                           (double) prompt_reserve_bytes_ / 1048576.0, max_off, max_off == 1 ? "" : "s");
     }

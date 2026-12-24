@@ -45,6 +45,8 @@ int main() {
     check(!native_prompt_uses_mxfp8_gemm(true, 31), "native 31-row prompt GEMM is not MXFP8");
     check(native_prompt_gemm(true, 512) == kPromptGemmCublasBf16, "native 512-row prompt stays on cuBLAS BF16");
     check(native_prompt_gemm(false, 31) == kPromptGemmPackMxfp8, "pack 31-row prompt still uses MXFP8 projections");
+    check(native_small_bf16_workspace_bytes(true, 12288) > 0, "native prompt placement reserves the small BF16 GEMM workspace");
+    check(native_small_bf16_workspace_bytes(false, 12288) == 0, "pack prompt placement does not reserve native small BF16 workspace");
     check(native_prefill_is_batched(native_prefill_path(true, 512)), "native official 512-token prefill stays batched");
     check(native_prefill_uses_w4a8(true, 512), "native official 512-token prefill uses W4A8 MXFP4 experts");
     check(!native_prefill_uses_w4a8(true, 7), "native official short window does not use W4A8 prompt experts");

@@ -11,6 +11,8 @@
 #include "models/mistral5/native_expert_act.hpp"
 #include "models/mistral5/native_kv.hpp"
 
+#include <cstdint>
+
 namespace basalt::models::mistral5 {
 
 enum NativePrefillPath {
@@ -101,6 +103,14 @@ inline bool native_prompt_uses_small_bf16_gemm(bool native_official, int rows) {
 
 inline bool native_prompt_uses_mxfp8_gemm(bool native_official, int rows) {
     return native_prompt_gemm(native_official, rows) == kPromptGemmPackMxfp8;
+}
+
+/// Split-K workspace for the native small-prompt BF16 GEMM. Pack prompt buffers
+/// never allocate it, so pack placement and expert residency stay unchanged.
+inline uint64_t native_small_bf16_workspace_bytes(bool native_official, int64_t max_out) {
+    if (!native_official || max_out <= 0) return 0;
+    return 64ull * 64ull * (uint64_t) max_out * sizeof(float) +
+           ((uint64_t) max_out + 63ull) / 64ull * sizeof(int32_t);
 }
 
 }  // namespace basalt::models::mistral5

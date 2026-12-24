@@ -140,7 +140,7 @@ bool PromptPath::init(std::string& err) {
 }
 
 // Placement budget before sharing buffers (the staging apart).
-uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows) {
+uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, bool native) {
     const int64_t R = rows, P = R * g.n_used;
     uint64_t sum = prompt_work_bytes(g, rows, context, false);
     sum += input_bytes(g, R, false);
@@ -156,16 +156,17 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows) 
         {(int64_t) g.n_embd, (int64_t) g.n_ff, (int64_t) g.n_expert, (int64_t) g.n_latent,
          (int64_t) g.n_head * g.head_dim + 2 * g.head_dim, (int64_t) g.gdp.conv_cols() + g.gdp.out_cols(),
          (int64_t) g.idx_heads * g.idx_dim, wide_k});
-    sum += 64ull * 64ull * (uint64_t) max_out * sizeof(float);
-    sum += ((uint64_t) max_out + 63ull) / 64ull * sizeof(int32_t);
+    sum += native_small_bf16_workspace_bytes(native, max_out);
     return sum + 32 * kMiB;   // the allocations' granules
 }
 
-uint64_t PromptPath::reserve_bytes(const Geometry& g, int64_t context) {
-    return buffer_bytes(g, context, kHomeChunk) + kMargin;
+uint64_t PromptPath::reserve_bytes(const Geometry& g, int64_t context, bool native) {
+    return buffer_bytes(g, context, kHomeChunk, native) + kMargin;
 }
 
-uint64_t PromptPath::work_bytes(int rows) const { return buffer_bytes(m_.geo(), m_.context(), rows); }
+uint64_t PromptPath::work_bytes(int rows) const {
+    return buffer_bytes(m_.geo(), m_.context(), rows, m_.pack().native_mode);
+}
 
 void* PromptBuffers::take(size_t bytes, bool& ok) {
     if (!ok) return nullptr;
