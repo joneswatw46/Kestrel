@@ -48,7 +48,8 @@ bool verify_startup_plan(const std::filesystem::path& model_dir,
 bool ensure_startup_plan(const std::filesystem::path& model_dir,
                          const std::filesystem::path& cache_dir,
                          bool pin_official,
-                         std::string& err);
+                         std::string& err,
+                         const std::string& python = {});
 
 // Read the recorded layout and select the engine mapping. Fails when the
 // identity is missing or the engine has no mapping for it.

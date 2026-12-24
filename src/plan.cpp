@@ -1,6 +1,7 @@
 #include "plan.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -519,16 +520,17 @@ fs::path find_inspect_bin() {
     return {};
 }
 
-std::string find_python_bin() {
+std::string find_python_bin(const std::string& given) {
+    if (!given.empty()) return given;
     if (const char* env = std::getenv("KESTREL_PYTHON"); env && *env) return env;
     return "python3";
 }
 
 bool run_first_load(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
-                    std::string& err) {
+                    const std::string& python_bin, std::string& err) {
     const fs::path script = find_first_load_script();
     if (script.empty()) return fail(err, "first-load helper is missing");
-    const std::string python = find_python_bin();
+    const std::string python = find_python_bin(python_bin);
     const fs::path inspect = find_inspect_bin();
     std::vector<std::string> args = {python, "-B", script.string(), "--model-dir",
                                      fs::absolute(model_dir).string()};
@@ -566,12 +568,20 @@ bool run_first_load(const fs::path& model_dir, const fs::path& cache_dir, bool p
     char buf[512];
     while (true) {
         const ssize_t n = read(pipefd[0], buf, sizeof(buf));
-        if (n <= 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         output.append(buf, (size_t)n);
     }
     close(pipefd[0]);
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0) return fail(err, "first-load helper failed");
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0) return fail(err, "first-load helper failed");
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) output.pop_back();
         const auto prefix = std::string("first-load: ");
@@ -923,7 +933,7 @@ fs::path default_plan_cache() {
 }
 
 bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
-                         std::string& err) {
+                         std::string& err, const std::string& python) {
     err.clear();
     if (!refuse_basalt(model_dir, err)) return false;
     std::error_code ec;
@@ -936,7 +946,7 @@ bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (has_plan_files(model_dir) || (!cache_dir.empty() && has_plan_files(cache_dir)))
         return true;
     if (any_plan_file(model_dir, cache_dir)) return true;
-    return run_first_load(model_dir, cache_dir, pin_official, err);
+    return run_first_load(model_dir, cache_dir, pin_official, python, err);
 }
 
 bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,

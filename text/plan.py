@@ -140,22 +140,58 @@ def plan_write_dir(model_dir: Path, cache_dir: Path | None) -> Path:
     raise PlanError("model directory is read-only; pass --cache")
 
 
+STAGING_PREFIX = ".kestrel-first-load-"
+
+
 def _publish(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        try:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-            os.replace(handle.name, path)
-        except OSError:
-            Path(handle.name).unlink(missing_ok=True)
-            raise
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        os.replace(handle.name, path)
+    except BaseException:
+        handle.close()
+        Path(handle.name).unlink(missing_ok=True)
+        raise
 
 
 def _remove_plan_files(directory: Path) -> None:
     for name in PLAN_FILES:
         (directory / name).unlink(missing_ok=True)
+
+
+def _cleanup_staging(directory: Path) -> None:
+    if not directory.is_dir():
+        return
+    for path in directory.glob(STAGING_PREFIX + "*"):
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+
+
+def _publish_plan_set(dest: Path, files: dict[str, bytes]) -> None:
+    """Write the three plan files to a staging directory, then rename them into dest."""
+    if any((dest / name).is_file() for name in PLAN_FILES):
+        raise PlanError("incomplete or existing plan files must be verified, not rewritten")
+    _cleanup_staging(dest)
+    staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=dest))
+    try:
+        for name in PLAN_FILES:
+            _publish(staging / name, files[name])
+        if any((dest / name).is_file() for name in PLAN_FILES):
+            raise PlanError("incomplete or existing plan files must be verified, not rewritten")
+        for name in PLAN_FILES:
+            os.replace(staging / name, dest / name)
+    except BaseException:
+        if not all((dest / name).is_file() for name in PLAN_FILES):
+            _remove_plan_files(dest)
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
@@ -212,15 +248,16 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise PlanError(str(exc)) from exc
 
-    wrote = False
+    dest_had_plan = any((dest / name).is_file() for name in PLAN_FILES)
     try:
-        _publish(dest / "model.kir", ir)
-        _publish(dest / "model.lock", lock_raw)
-        _publish(dest / "execution.kplan", encode(plan))
-        wrote = True
+        _publish_plan_set(dest, {
+            "model.kir": ir,
+            "model.lock": lock_raw,
+            "execution.kplan": encode(plan),
+        })
         return verify_startup_plan(root, cache, pin_official=pin_official)
-    except Exception:
-        if wrote or any((dest / name).is_file() for name in PLAN_FILES):
+    except BaseException:
+        if not dest_had_plan:
             _remove_plan_files(dest)
         raise
 

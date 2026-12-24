@@ -15,16 +15,22 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import first_load_fixture as fixture  # noqa: E402
-from text.plan import PLAN_FILES, PlanError, ensure_startup_plan, verify_startup_plan  # noqa: E402
+import text.plan as plan_mod  # noqa: E402
+from text.plan import (  # noqa: E402
+    PLAN_FILES, PlanError, create_startup_plan, ensure_startup_plan, verify_startup_plan,
+)
 
 INSPECT = Path(sys.argv[1]).resolve()
 LAUNCH = Path(sys.argv[2]).resolve()
 PLAN_NAMES = PLAN_FILES
 
 
-def run_launch(args):
+def run_launch(args, extra_env=None):
     env = os.environ.copy()
     env["KESTREL_INSPECT"] = str(INSPECT)
+    env.pop("KESTREL_PYTHON", None)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run([LAUNCH, *args], text=True, capture_output=True, env=env)
 
 
@@ -167,6 +173,113 @@ def main() -> None:
             raise SystemExit(f"official first load must pin the seven-file recipe: {official_pin}")
         if any_plan(pinned):
             raise SystemExit("unverified official copy must not write a passing plan")
+
+        python_dir = base / "python-flag"
+        fixture.write(python_dir)
+        missing_py = run_launch(["--model-dir", str(python_dir), "--python",
+                                 "/no/such/kestrel-python", "--mock-engine", "--check"])
+        expect_fail(missing_py, "first load must honor a missing --python interpreter")
+        if any_plan(python_dir):
+            raise SystemExit("failed --python first load must not write a passing plan")
+
+        wrapper = base / "python-wrapper"
+        log = base / "python-wrapper.log"
+        wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            f"open({str(log)!r}, 'a').write(' '.join(sys.argv) + '\\n')\n"
+            f"os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n"
+        )
+        wrapper.chmod(0o755)
+        honored = run_launch(["--model-dir", str(python_dir), "--python", str(wrapper),
+                              "--mock-engine", "--check"])
+        if honored.returncode != 0:
+            raise SystemExit(f"first load must run with --python: {honored}")
+        recorded = log.read_text() if log.is_file() else ""
+        if "first_load.py" not in recorded:
+            raise SystemExit(f"--python must start the first-load helper: {recorded!r}")
+        if not has_plan(python_dir):
+            raise SystemExit("--python first load must write the intermediate layer")
+
+        partial = base / "partial"
+        fixture.write(partial)
+        (partial / "model.lock").write_text("{}\n")
+        blocked = run_launch(["--model-dir", str(partial), "--mock-engine", "--check"])
+        expect_fail(blocked, "incomplete plan must fail later verify")
+        if (partial / "model.lock").read_text() != "{}\n":
+            raise SystemExit("incomplete plan must not be rewritten")
+        if (partial / "model.kir").exists() or (partial / "execution.kplan").exists():
+            raise SystemExit("incomplete plan must not be completed on a later startup")
+        try:
+            ensure_startup_plan(partial, pin_official=False, inspect=INSPECT)
+        except PlanError:
+            pass
+        else:
+            raise SystemExit("incomplete plan must fail Python verify")
+
+        interrupted = base / "interrupted"
+        fixture.write(interrupted)
+        original_publish = plan_mod._publish
+        calls = {"n": 0}
+
+        def boom(path, data):
+            original_publish(path, data)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise KeyboardInterrupt
+
+        plan_mod._publish = boom
+        try:
+            try:
+                create_startup_plan(interrupted, pin_official=False, inspect=INSPECT)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise SystemExit("interrupted first load must not succeed")
+        finally:
+            plan_mod._publish = original_publish
+        if any_plan(interrupted):
+            raise SystemExit("interrupted first load must not leave a partial plan in dest")
+        recovered = run_launch(["--model-dir", str(interrupted), "--mock-engine", "--check"])
+        if recovered.returncode != 0 or not has_plan(interrupted):
+            raise SystemExit(f"later first load must recreate after an interrupted publish: {recovered}")
+
+        leftover = base / "leftover-staging"
+        fixture.write(leftover)
+        staging = leftover / ".kestrel-first-load-stale"
+        staging.mkdir()
+        (staging / "model.kir").write_text("{}\n")
+        cleaned = run_launch(["--model-dir", str(leftover), "--mock-engine", "--check"])
+        if cleaned.returncode != 0 or not has_plan(leftover):
+            raise SystemExit(f"leftover staging must not block first load: {cleaned}")
+
+        eintr_dir = base / "eintr"
+        fixture.write(eintr_dir)
+        preload = base / "eintr_preload.so"
+        built = subprocess.run(
+            ["gcc", "-shared", "-fPIC", "-o", str(preload),
+             str(ROOT / "tests" / "eintr_preload.c"), "-ldl"],
+            text=True, capture_output=True)
+        if built.returncode != 0:
+            raise SystemExit(f"cannot build EINTR preload: {built.stderr}")
+        slow = base / "slow_first_load.py"
+        slow.write_text(
+            "import runpy, sys, time\n"
+            "print('first-load: measuring', file=sys.stderr, flush=True)\n"
+            "time.sleep(0.2)\n"
+            f"sys.argv[0] = {str(ROOT / 'tools' / 'first_load.py')!r}\n"
+            f"runpy.run_path({str(ROOT / 'tools' / 'first_load.py')!r}, run_name='__main__')\n"
+        )
+        eintr = run_launch(
+            ["--model-dir", str(eintr_dir), "--mock-engine", "--check"],
+            extra_env={
+                "LD_PRELOAD": str(preload),
+                "KESTREL_FIRST_LOAD": str(slow),
+                "KESTREL_TEST_EINTR_READ": "2",
+                "KESTREL_TEST_EINTR_WAITPID": "2",
+            })
+        if eintr.returncode != 0 or not has_plan(eintr_dir):
+            raise SystemExit(f"EINTR during first-load read/waitpid must be retried: {eintr}")
 
     print("PASS first load")
 
