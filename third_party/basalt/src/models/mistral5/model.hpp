@@ -126,7 +126,7 @@ public:
     const Mx8& draft_head(int rank = 0) const { return dmap_[rank] ? dhead_[rank] : head_[rank]; }
     const int32_t* draft_map(int rank = 0) const { return dmap_[rank]; }
     const uint8_t* head_screen(int rank = 0) const { return head_screen_[rank]; }
-    /// The main head's 2-bit verify proxy (mx_vhead; null: none).
+    /// The main head's 2-bit verify proxy (pack: mx_vhead over MXFP8 rows; native official: bf16_vhead over restored BF16 rows; null: none).
     const uint8_t* vproxy(int rank = 0) const { return vproxy_[rank]; }
     /// mx_vhead's scratch on one card, which the slots' windows share (the tensor pair's sessions hold their own).
     void* vhead_scratch() const { return vhead_scr_; }
@@ -274,7 +274,7 @@ private:
     Mx8 dhead_[2];
     int32_t* dmap_[2] = {};
     uint8_t* head_screen_[2] = {};       // the draft head's 2-bit copy (mx_screen)
-    uint8_t* vproxy_[2] = {};            // the main head's 2-bit verify proxy (mx_vhead)
+    uint8_t* vproxy_[2] = {};            // the main head's 2-bit verify proxy (pack mx_vhead, native bf16_vhead)
     void* vhead_scr_ = nullptr;          // its scratch on one card
     spec::DraftCtx dctx_;                // the subset head's spare rows: after its dbase_ own
     int64_t dbase_ = 0;
@@ -340,12 +340,12 @@ Sizing size_start(const Geometry& g, KvFmt kv, bool mtp, int drafts, int64_t con
 /// The bytes of the largest expert slot (256-byte aligned) of the layers the tier holds.
 uint64_t expert_slot(const std::vector<ExpertLayer>& layers);
 /// The main card bytes each tier arrangement leaves free (core::ExpertTier::Reserve) for `sizing` at `context`.
-core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, int64_t context, uint64_t slot);
+core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, int64_t context, uint64_t slot, bool native);
 /// Card bytes of the verify head's 2-bit copy and scratch on one card, 0 when the start skips them: the head's shape has no
 /// such kernel, or beside them the `free` bytes the weights leave would not hold the reserve, the context and the fewest
 /// expert slots the tier opens with (or the `expert_cache` the user gave).
 uint64_t vhead_bytes(const Geometry& g, const std::vector<ExpertLayer>& experts, const Sizing& sizing, int64_t context,
-                     int expert_cache, uint64_t free, uint64_t reserve);
+                     int expert_cache, uint64_t free, uint64_t reserve, bool native);
 /// The MTP head's draft-vocabulary token list (--draft-vocab FILE, else the shipped one; none or no list: empty, the whole
 /// head), cut to a multiple of 16, with the list's `path` and a `note` on a list skipped. A non-empty return is the error.
 std::string read_draft_ids(int n_vocab, std::vector<int32_t>& ids, std::string& path, std::string& note);

@@ -6,6 +6,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/bf16_vhead.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -878,6 +879,12 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         return;
     }
     bk::native_quantize_q8_1(x, w.xq, E, head, stream_);
+    if (m_.pack().native_mode) {
+        if (!m_.head().bf16) throw std::runtime_error("mistral5 native official verify head needs restored BF16 output-head weights");
+        bk::bf16_vhead(m_.vproxy(), m_.head().bf16, x, w.xq, logits_, E, (int) m_.head().rows, head, m_.vhead_scratch(),
+                       stream_, vhead > 1 ? kVheadDepth : 0.0f);
+        return;
+    }
     bk::mx_vhead(m_.vproxy(), m_.head().w, w.xq, logits_, E, (int) m_.head().rows, head, m_.vhead_scratch(), stream_,
                  nullptr, 0, vhead > 1 ? kVheadDepth : 0.0f);
 }

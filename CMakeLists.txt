@@ -229,6 +229,13 @@ if(BUILD_TESTING)
   target_compile_features(kestrel-native-prefill-test PRIVATE cxx_std_20)
   add_test(NAME native-prefill COMMAND kestrel-native-prefill-test)
   set_tests_properties(native-prefill PROPERTIES LABELS "tp1")
+  add_executable(kestrel-native-vhead-test tests/native_vhead.cpp)
+  target_include_directories(kestrel-native-vhead-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include)
+  target_compile_features(kestrel-native-vhead-test PRIVATE cxx_std_20)
+  add_test(NAME native-vhead COMMAND kestrel-native-vhead-test)
+  set_tests_properties(native-vhead PROPERTIES LABELS "tp1")
   add_test(NAME release-progress COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_progress.py)
   set_tests_properties(release-progress PROPERTIES LABELS "tp1")

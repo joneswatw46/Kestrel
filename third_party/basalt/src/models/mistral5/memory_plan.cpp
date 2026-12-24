@@ -400,7 +400,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
 
     const Sizing sz = size_start(g, kv, mtp, drafts, want, req);
     if (c.free > c.weights + kContextBytes)   // the start reads the free memory with its context made
-        c.weights += vhead_bytes(g, experts, sz, want, req.expert_cache, c.free - c.weights - kContextBytes, c.reserve);
+        c.weights += vhead_bytes(g, experts, sz, want, req.expert_cache, c.free - c.weights - kContextBytes, c.reserve,
+                                 read.pack.native_mode);
     const uint64_t slot = expert_slot(experts);
     const uint64_t free_b = c.free > c.weights ? c.free - c.weights : 0;
     if (!p.why.empty()) {
@@ -419,7 +420,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // (the tier keeps it free), and the pool's first pages
     c.kv_full = sz.pool;
     c.kv_per_token = cell_bytes(g, kv, mtp);
-    const core::ExpertTier::Reserve r = tier_reserve(g, sz, want, slot);
+    const core::ExpertTier::Reserve r = tier_reserve(g, sz, want, slot, read.pack.native_mode);
 
     model::TierAsk t;
     for (const ExpertLayer& e : experts) t.blob.push_back(e.blob_bytes);

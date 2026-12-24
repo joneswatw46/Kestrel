@@ -19,6 +19,7 @@
 #include "basalt/core/tier_policy.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/mx_screen.hpp"
+#include "basalt/kernels/bf16_vhead.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -83,11 +84,11 @@ uint64_t expert_slot(const std::vector<ExpertLayer>& layers) {
     return slot;
 }
 
-core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, int64_t context, uint64_t slot) {
+core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, int64_t context, uint64_t slot, bool native) {
     core::ExpertTier::Reserve res;
     res.copies = sizing.need - sizing.lendable;
     // Prompt buffers for at least an 8K-row chunk and staging for a layer's two-ahead copies of off-card experts.
-    res.homes = sizing.need + PromptPath::reserve_bytes(g, context);
+    res.homes = sizing.need + PromptPath::reserve_bytes(g, context, native);
     res.per_off = 2 * slot;
     // attach() still needs the full sum for plan_ext(). On reclaim the session is already
     // backed, so a copies-only tier needs just the module allowance above its free floor.
@@ -97,14 +98,14 @@ core::ExpertTier::Reserve tier_reserve(const Geometry& g, const Sizing& sizing, 
 }
 
 uint64_t vhead_bytes(const Geometry& g, const std::vector<ExpertLayer>& experts, const Sizing& sizing, int64_t context,
-                     int expert_cache, uint64_t free, uint64_t reserve) {
+                     int expert_cache, uint64_t free, uint64_t reserve, bool native) {
     if (experts.empty() || !basalt::kernels::mx_vhead_supported(g.n_embd, g.n_vocab, 1)) return 0;
     const uint64_t slot = expert_slot(experts), layers = experts.size();
     const uint64_t bytes = basalt::kernels::mx_vproxy_bytes(g.n_embd, g.n_vocab) + basalt::kernels::mx_vhead_scratch_bytes();
     uint64_t room = sizing.need + (uint64_t) g.n_used * layers * slot;   // the fewest slots the tier opens with
     if (expert_cache > 0) {   // a given count, with what the tier keeps free beside homes (the larger of its reserves)
         const uint64_t n = std::min<uint64_t>((uint64_t) expert_cache / layers, (uint64_t) g.n_expert);
-        const core::ExpertTier::Reserve res = tier_reserve(g, sizing, context, slot);
+        const core::ExpertTier::Reserve res = tier_reserve(g, sizing, context, slot, native);
         room = std::max(room, res.homes + ((uint64_t) g.n_expert - n) * res.per_off + n * layers * slot);
     }
     return free >= room + reserve + bytes ? bytes : 0;
@@ -590,13 +591,21 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
                                                             " MiB, " + std::to_string(free_b >> 20) +
                                                             " MiB available; lower --max-context or use --kv int8")};
     ctx_ = want;
-    // the verify head's 2-bit copy (mx_vhead), before the tier takes the card
-    if (!pack_.native_mode && vhead_bytes(g, pack_.experts, sz, want, req.expert_cache, free_b, (uint64_t) reserve.mib * kMiB) > 0) {
-        const size_t pb = basalt::kernels::mx_vproxy_bytes((int) E, V);
+    // the verify head's 2-bit copy, before the tier takes the card. Native official
+    // packs that copy from restored BF16 head rows; the pack path still packs MXFP8.
+    if (vhead_bytes(g, pack_.experts, sz, want, req.expert_cache, free_b, (uint64_t) reserve.mib * kMiB, pack_.native_mode) > 0) {
+        const size_t pb = pack_.native_mode ? basalt::kernels::bf16_vproxy_bytes((int) E, V)
+                                            : basalt::kernels::mx_vproxy_bytes((int) E, V);
         vproxy_[0] = static_cast<uint8_t*>(device_buf(pb));
         vhead_scr_ = vproxy_[0] ? device_buf(basalt::kernels::mx_vhead_scratch_bytes()) : nullptr;
         if (!vhead_scr_) return fail("the verify head's 2-bit copy: " + std::to_string(pb >> 20) + " MiB");
-        basalt::log::info("basalt mistral5", "verify head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) V, (double) pb / (double) kMiB);
+        if (pack_.native_mode)
+            basalt::log::info("basalt mistral5",
+                              "native verify head: a 2-bit copy of its %lld BF16 rows, %.0f MiB", (long long) V,
+                              (double) pb / (double) kMiB);
+        else
+            basalt::log::info("basalt mistral5", "verify head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) V,
+                              (double) pb / (double) kMiB);
     }
     if (!open_tier(req, sz, reads, err)) return fail(err);
     uint64_t on_card = 0;
@@ -689,7 +698,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     }
     core::PeerExperts::set_capacity(window_rows() * g.n_used);   // a second card takes a whole window's pairs in one launch
     tier_ = std::make_unique<core::ExpertTier>(std::move(s));
-    const core::ExpertTier::Reserve res = tier_reserve(g, sizing, ctx_, slot);
+    const core::ExpertTier::Reserve res = tier_reserve(g, sizing, ctx_, slot, pack_.native_mode);
     if (!tier_->open(res, tier_rows_, reads, err)) return false;
     stage_experts_ = g.n_expert;
     return true;
@@ -759,7 +768,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
                 off += tier_->locate(l, e).dev == nullptr;
             max_off = std::max(max_off, off);
         }
-        prompt_reserve_bytes_ = PromptPath::reserve_bytes(pack_.geo, ctx_) + 2ull * (uint64_t) max_off * stage_slot_;
+        prompt_reserve_bytes_ = PromptPath::reserve_bytes(pack_.geo, ctx_, pack_.native_mode) + 2ull * (uint64_t) max_off * stage_slot_;
         basalt::log::info("basalt mistral5", "prompt reserve: %.0f MiB free above the VRAM reserve (%d expert%s a layer staged)",
                           (double) prompt_reserve_bytes_ / 1048576.0, max_off, max_off == 1 ? "" : "s");
     }
@@ -775,7 +784,12 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
     }
     if (vproxy_[0]) {
         const bool zeroed = cudaMemset(vhead_scr_, 0, basalt::kernels::mx_vhead_scratch_bytes()) == cudaSuccess;
-        basalt::kernels::mx_vproxy_pack(head_[0].w, (int) pack_.geo.n_embd, head_[0].rows, vproxy_[0], nullptr);
+        if (pack_.native_mode) {
+            if (!head_[0].bf16) return {model::Status::Error, "mistral5: native verify head needs restored BF16 output-head weights"};
+            basalt::kernels::bf16_vproxy_pack(head_[0].bf16, (int) pack_.geo.n_embd, head_[0].rows, vproxy_[0], nullptr);
+        } else {
+            basalt::kernels::mx_vproxy_pack(head_[0].w, (int) pack_.geo.n_embd, head_[0].rows, vproxy_[0], nullptr);
+        }
         if (cudaDeviceSynchronize() != cudaSuccess || !zeroed) return {model::Status::Error, "mistral5: the verify head's copy failed"};
     }
     if (!shared_init(err)) return {model::Status::Error, "mistral5: " + err};

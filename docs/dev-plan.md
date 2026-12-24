@@ -44,6 +44,7 @@ V3 以後的多模型調度、自適應最佳化、模型協同設計仍按舊 R
 - 對照時，舊 Basalt `.basalt` 配方只能當另一條精度的效能參考，不能當成同精度正確性基準。
 - 速度對標 Basalt。舊 Native 那種每秒二十幾個 token 的解碼不算完成。
 - 官方原生載入仍還原 BF16 投影與 MXFP4 專家，運算走 Basalt 快路徑：BF16 GEMM、FP8 KV、視窗 q8_1 專家、批次預填 W4A8。這是速度與品質的平衡點：權重保持官方型別，運算走這張卡擅長的量化友善路徑。相對官方來源 FP32 神諭的精度損失可以接受。產品路徑的短品質檢查是 greedy replay 與 top-1，不是舊的全詞表 `2e-3` FP32 門檻。本變更不實作 NVFP4、EXL3 或其他新量化。
+- 官方輸出頭在卡上保持 BF16。native greedy decode 可以從這份還原 BF16 頭派生 2-bit verify proxy，候選列再用 BF16 頭精確重打分。`--diag-logits`、回傳完整 logits、以及需要全詞表精確分數的非 greedy 取樣仍走精確 BF16 頭。不得把官方 BF16 頭改寫成 MXFP8，也不得把 native BF16 頭送進 MXFP8 packer。
 
 72GB 卡放得下官方全量上傳；舊 Native 實驗已傳過 63,283,851,710 bytes。V1 仍要重測常駐、KV 與工作區，因為 BF16 投影比 MXFP8 包更大。
 
@@ -269,6 +270,7 @@ Mac 與雲端的綠燈不能代替 C1 以上。作者在 RTX 5090 上的 0.11.0 
   - 官方來源對照 dump（之後另做，不重產凍結 logits ref）：`Attention12.step` 增寫同 token／層的 reader 輸入、Q、K、V、context、output projection。該參考是稠密因果 attention、無 indexer；2-token 前綴上應對 GPU 的 QKV／att／upd／殘差。Indexer 內點只作 GPU 自檢。
   - 比較：同一 `atol=rtol=2e-3`，報第一個超界內點的檔名、`max_abs`、超界個數。未取得這組內點前，不開雲端 kernel 修碼單。
 - 產品路徑已改為官方權重 + Basalt 快 kernel。舊 Phase 2 全詞表 `2e-3` 紀錄保留為歷史對照，不再當產品速度路徑的門檻。RTX5000 尚未用新路徑重測速度與 greedy／top-1，不得寫成 V1 完成。
+- native greedy decode 可使用由還原 BF16 輸出頭派生的 2-bit verify head；官方權重仍是 BF16 投影／輸出頭與 MXFP4 專家。chat32 這類 17..64 列的 native prompt 投影改走 small BF16 tensor-core GEMM，仍讀還原 BF16 權重。這不是 V1 完成。
 
 Phase 3 早啟收據（Phase 2 未過，這些數字不算 Phase 3 通過）：
 
@@ -285,6 +287,6 @@ Phase 3 早啟收據（Phase 2 未過，這些數字不算 Phase 3 通過）：
 
 產品路徑已切到 Basalt 快 kernel。不跑 CPU full-trunk，不重產凍結 ref。不得把本變更寫成 V1 完成。
 
-下一步：在 RTX5000 取鎖後，用官方目錄重測 decode／prefill 速度，對照同卡未改 Basalt；並做短品質檢查（greedy replay 與 top-1）。不要再用全詞表 `2e-3` 當這條速度路徑的門檻。
+下一步：在 RTX5000 取鎖後，用官方目錄重測 decode／prefill 速度，對照同卡未改 Basalt；並做短品質檢查（greedy replay 與 top-1）。載入日誌須仍是 native BF16／MXFP4，並出現 native verify-head 行。不要再用全詞表 `2e-3` 當這條速度路徑的門檻。不得把本變更寫成 V1 完成。
 
 kernel 級首差寫成可重現規格之後，才走雲端最小改碼 → Mac 整合與 `--worktree` 來源包 → RTX5000 取鎖重跑 C1。`tools/rtx5000_deploy.py --execute` 仍關閉；`kestrel` 啟動器仍停在 Phase 0 拒絕閘，Phase 2 短前綴目前走已建出的 Basalt 引擎診斷旗標。
