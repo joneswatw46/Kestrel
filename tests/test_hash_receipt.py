@@ -140,6 +140,19 @@ def main() -> None:
         pack = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
         expect_fail(pack, ".basalt", ".basalt must still fail before GPU")
 
+        write_official(base / "readonly")
+        readonly = base / "readonly"
+        write_fixture_plan(readonly)
+        (readonly / HASH_RECEIPT).unlink(missing_ok=True)
+        os.chmod(readonly, 0o555)
+        try:
+            verify_startup_plan(readonly, pin_official=False)
+            readonly_cpp = run_launch(["--model-dir", str(readonly), "--mock-engine", "--check"])
+            if readonly_cpp.returncode != 0:
+                raise SystemExit(f"read-only plan dir must still verify: {readonly_cpp}")
+        finally:
+            os.chmod(readonly, 0o755)
+
         if not stat.S_ISREG((mtime_dir / "tekken.json").stat().st_mode):
             raise SystemExit("fixture files must stay regular")
     print("PASS hash receipt")

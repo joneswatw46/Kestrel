@@ -16,7 +16,7 @@ import first_load_fixture as fixture  # noqa: E402
 import text.plan as plan_mod  # noqa: E402
 from text.official import OFFICIAL  # noqa: E402
 from text.plan import (  # noqa: E402
-    PlanError, create_startup_plan, hash_official_files, official_digests,
+    HASH_RECEIPT, PlanError, create_startup_plan, hash_official_files, official_digests,
     verify_startup_plan, write_fixture_plan,
 )
 
@@ -49,6 +49,8 @@ def main() -> None:
             plan_mod.hash_file = original
         if calls != list(OFFICIAL):
             raise SystemExit(f"first-load pass must hash the seven files once: {calls}")
+        if not (reuse_dir / HASH_RECEIPT).is_file():
+            raise SystemExit("first load must write hash.receipt")
         verify_startup_plan(reuse_dir, pin_official=False)
 
         identity_dir = base / "identity"

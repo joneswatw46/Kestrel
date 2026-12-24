@@ -122,7 +122,8 @@ def official_digests(root: Path, plan_dir: Path | None = None,
     identities = {name: file_identity(root / name) for name in OFFICIAL}
     if (known_hashes is not None and known_identities is not None
             and identities == known_identities and set(known_hashes) == set(OFFICIAL)):
-        return dict(known_hashes), True
+        # Same-pass reuse skips a second hash, but it is not a stored receipt.
+        return dict(known_hashes), False
     if plan_dir is not None:
         recorded = read_hash_receipt(Path(plan_dir), root)
         if recorded is not None:
@@ -146,6 +147,14 @@ def write_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str]) -> No
     for name in OFFICIAL:
         files[name] = dict(file_identity(root / name), sha256=hashes[name])
     _publish(Path(plan_dir) / HASH_RECEIPT, encode(dict(schema=1, root=str(root), files=files)))
+
+
+def store_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str]) -> None:
+    """Best-effort receipt write. A verified plan stays valid if the receipt cannot be stored."""
+    try:
+        write_hash_receipt(plan_dir, root, hashes)
+    except OSError:
+        return
 
 
 def official_hashes() -> dict[str, str]:
@@ -546,7 +555,7 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     if mapping["rewrite"] != "none" or defaults.get("rewrite") != "none":
         raise PlanError("layout identity refuses MXFP8 rewrite")
     if not reused:
-        write_hash_receipt(plan_dir, root, actual)
+        store_hash_receipt(plan_dir, root, actual)
     return plan_dir
 
 

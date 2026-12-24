@@ -1156,7 +1156,10 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!require_tensor_formats(kir, plan, mapping, err)) return false;
     PlanDefaults defaults;
     if (!read_kplan_defaults(plan, defaults, err)) return false;
-    if (!reused && !write_hash_receipt(plan_dir, model_dir, actual, err)) return false;
+    if (!reused) {
+        std::string receipt_err;
+        write_hash_receipt(plan_dir, model_dir, actual, receipt_err);
+    }
     return true;
 }
 
