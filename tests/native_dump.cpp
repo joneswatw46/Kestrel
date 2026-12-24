@@ -160,6 +160,11 @@ int main() {
 
     check(native_dump_fp16_to_fp32(0x3c00) == 1.0f, "fp16 1.0 decodes");
     check(native_dump_fp16_to_fp32(0x0000) == 0.0f, "fp16 0.0 decodes");
+    check(native_dump_fp16_to_fp32(0x0001) == 0x1p-24f, "fp16 min subnormal decodes");
+    check(native_dump_fp16_to_fp32(0x0200) == 0x1p-15f, "fp16 mid subnormal decodes");
+    check(native_dump_fp16_to_fp32(0x03ff) == 1023.0f * 0x1p-24f, "fp16 max subnormal decodes");
+    check(native_dump_fp16_to_fp32(0x0400) == 0x1p-14f, "fp16 min normal decodes");
+    check(native_dump_fp16_to_fp32(0x8001) == -0x1p-24f, "fp16 negative min subnormal decodes");
     std::vector<std::uint8_t> q8(kNativeDumpQ8BlockBytes, 0);
     q8[0] = 0x00;
     q8[1] = 0x3c;  // fp16 1.0 little-endian
@@ -169,6 +174,12 @@ int main() {
     check(decoded[0] == -16.0f && decoded[16] == 0.0f && decoded[31] == 15.0f, "q8_1 value is fp16(d) * qs[i]");
     check(!native_dump_decode_q8_1(q8.data(), q8.size() - 1, decoded.data(), decoded.size()),
           "short q8_1 buffer is rejected");
+    q8[0] = 0x01;
+    q8[1] = 0x00;  // fp16 min subnormal
+    q8[4] = 2;
+    check(native_dump_decode_q8_1(q8.data(), q8.size(), decoded.data(), decoded.size()),
+          "q8_1 block with a subnormal scale decodes");
+    check(decoded[0] == 2.0f * 0x1p-24f, "subnormal q8_1 scale is not halved");
 
     std::vector<float> gate(4, 0.f), up(4, 0.f), w1(8, 0.f);
     gate[0] = 1.f;
