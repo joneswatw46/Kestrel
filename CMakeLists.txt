@@ -29,6 +29,9 @@ if(KESTREL_BASALT)
   set(BUILD_TESTING OFF CACHE BOOL "Basalt tests stay off in the Kestrel tree" FORCE)
   add_subdirectory(third_party/basalt)
   set(BUILD_TESTING ${_kestrel_build_testing} CACHE BOOL "Build the testing tree." FORCE)
+  if(TARGET model_mistral5)
+    target_compile_definitions(model_mistral5 PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  endif()
 endif()
 option(KESTREL_PNG "Build the bounded Nano RGB8/RGBA8 PNG decoder" OFF)
 if(KESTREL_PNG)
@@ -195,6 +198,7 @@ if(BUILD_TESTING)
   add_executable(kestrel-native-plan-test tests/native_plan.cpp src/plan.cpp)
   target_include_directories(kestrel-native-plan-test PRIVATE src)
   target_compile_features(kestrel-native-plan-test PRIVATE cxx_std_20)
+  target_compile_definitions(kestrel-native-plan-test PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME native-plan COMMAND kestrel-native-plan-test)
   set_tests_properties(native-plan PROPERTIES LABELS "tp1")
   add_test(NAME startup-plan COMMAND Python3::Interpreter -B
@@ -207,6 +211,10 @@ if(BUILD_TESTING)
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/per_tensor_format.py $<TARGET_FILE:kestrel-inspect>
            $<TARGET_FILE:kestrel-run>)
   set_tests_properties(per-tensor-format PROPERTIES LABELS "tp1")
+  add_test(NAME first-load COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_first_load.py $<TARGET_FILE:kestrel-inspect>
+           $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(first-load PROPERTIES LABELS "tp1")
   add_test(NAME basalt-bench COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/basalt_bench.py --self-test)
   set_tests_properties(basalt-bench PROPERTIES LABELS "tp1")

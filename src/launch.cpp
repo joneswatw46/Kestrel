@@ -128,8 +128,10 @@ int main(int argc, char** argv) try {
     }
     if (spec != "0") refuse("Phase 4 text service requires --spec 0");
     const fs::path cache_dir = cache.empty() ? kestrel::default_plan_cache() : fs::path(cache);
+    const std::string py = find_python(python);
     std::string plan_err;
     // Mock engine is a CPU fixture path. GPU / official --check still pin the seven-file recipe.
+    if (!kestrel::ensure_startup_plan(root, cache_dir, !mock_engine, plan_err, py)) refuse(plan_err);
     if (!kestrel::verify_startup_plan(root, cache_dir, !mock_engine, plan_err)) refuse(plan_err);
     kestrel::PlanDefaults defaults;
     if (!kestrel::load_kplan_defaults(root, cache_dir, defaults, plan_err)) refuse(plan_err);
@@ -143,7 +145,6 @@ int main(int argc, char** argv) try {
         return 0;
     }
 
-    const std::string py = find_python(python);
     const std::string service = find_service();
     std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),
                                      "--host", host, "--port", port, "--spec", spec,

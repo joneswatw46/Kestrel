@@ -1,10 +1,17 @@
 """Product gate for model.lock, model.kir, and execution.kplan."""
 from __future__ import annotations
 
+import errno
+import fcntl
 import hashlib
 import json
 import os
+import shutil
+import stat
+import subprocess
 import sys
+import tempfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from text.official import OFFICIAL, OfficialDirError, refuse_basalt
@@ -13,6 +20,7 @@ _TOOLS = Path(__file__).resolve().parents[1] / "tools"
 if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 import layout as layout_id  # noqa: E402
+import weights as weights_tool  # noqa: E402
 
 REPO = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
 REV = "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07"
@@ -85,6 +93,284 @@ def find_plan_dir(model_dir: Path, cache_dir: Path | None) -> Path:
         if not in_model and not in_cache:
             raise PlanError(f"missing {name}")
     raise PlanError("missing model.lock, model.kir, or execution.kplan")
+
+
+def _plan_file_present(model_dir: Path, cache_dir: Path | None, name: str) -> bool:
+    if (model_dir / name).is_file():
+        return True
+    return cache_dir is not None and (cache_dir / name).is_file()
+
+
+def plan_complete(model_dir: Path, cache_dir: Path | None) -> bool:
+    return _has_plan(model_dir) or (cache_dir is not None and _has_plan(cache_dir))
+
+
+def any_plan_file(model_dir: Path, cache_dir: Path | None) -> bool:
+    return any(_plan_file_present(model_dir, cache_dir, name) for name in PLAN_FILES)
+
+
+def find_inspect(given: str | Path | None = None) -> Path:
+    if given:
+        path = Path(given)
+        if path.is_file():
+            return path
+        raise PlanError(f"kestrel-inspect is missing: {path}")
+    env = os.environ.get("KESTREL_INSPECT")
+    if env:
+        return find_inspect(env)
+    root = Path(__file__).resolve().parents[1]
+    for candidate in (root / "build" / "kestrel-inspect", root / "kestrel-inspect"):
+        if candidate.is_file():
+            return candidate
+    which = shutil.which("kestrel-inspect")
+    if which:
+        return Path(which)
+    raise PlanError("kestrel-inspect is missing")
+
+
+def _writable_dir(path: Path) -> bool:
+    return path.is_dir() and os.access(path, os.W_OK)
+
+
+def plan_write_dir(model_dir: Path, cache_dir: Path | None) -> Path:
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        if not _writable_dir(cache_dir):
+            raise PlanError("cache directory is not writable")
+        return cache_dir
+    if _writable_dir(model_dir):
+        return model_dir
+    raise PlanError("model directory is read-only; pass --cache")
+
+
+STAGING_PREFIX = ".kestrel-first-load-"
+LOCK_NAME = ".kestrel-first-load.lock"
+
+
+def _publish(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        os.replace(handle.name, path)
+    except BaseException:
+        handle.close()
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+
+
+def _remove_plan_files(directory: Path, names: tuple[str, ...] | list[str] = PLAN_FILES) -> None:
+    for name in names:
+        (directory / name).unlink(missing_ok=True)
+
+
+def _flock(fd: int, op: int) -> None:
+    while True:
+        try:
+            fcntl.flock(fd, op)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EINTR:
+                raise
+
+
+def _try_exclusive_lock(fd: int) -> bool:
+    """Return True if this descriptor holds or can take the exclusive lock."""
+    try:
+        _flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _open_lock_file(path: Path) -> int:
+    flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow:
+        flags |= nofollow
+    while True:
+        try:
+            return os.open(os.fspath(path), flags, 0o600)
+        except OSError as exc:
+            if exc.errno != errno.EINTR:
+                raise
+
+
+def _same_lock_file(fd: int, path: Path) -> bool:
+    held = os.fstat(fd)
+    current = path.lstat()
+    return (stat.S_ISREG(held.st_mode) and stat.S_ISREG(current.st_mode)
+            and held.st_dev == current.st_dev and held.st_ino == current.st_ino
+            and held.st_nlink == 1 and current.st_nlink == 1)
+
+
+@contextmanager
+def _plan_lock(dest: Path):
+    """Serialize first-load publish with a writable lock file in dest.
+
+    Directory flock needs a writable descriptor on NFS, and directories are
+    opened read-only. A regular lock file opened for writing can take the
+    exclusive lock on local and network filesystems. The file is removed
+    after publish so a failed first load can leave an empty --cache.
+    Cleanup unlinks only while this process holds the exclusive lock, so an
+    interrupted waiter cannot remove a holder lock. If acquisition is
+    interrupted after the file is opened, cleanup takes the lock when it is
+    free and then removes the leftover file.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    path = dest / LOCK_NAME
+    fd = None
+    acquired = False
+    try:
+        while True:
+            acquired = False
+            try:
+                fd = _open_lock_file(path)
+                _flock(fd, fcntl.LOCK_EX)
+                acquired = True
+            except OSError as exc:
+                raise PlanError(f"cannot lock plan directory: {exc}") from exc
+            try:
+                matched = _same_lock_file(fd, path)
+            except OSError:
+                matched = False
+            if matched:
+                break
+            acquired = False
+            try:
+                _flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+            fd = None
+        yield
+    finally:
+        if fd is not None:
+            if not acquired:
+                acquired = _try_exclusive_lock(fd)
+            if acquired:
+                try:
+                    if _same_lock_file(fd, path):
+                        path.unlink()
+                except OSError:
+                    pass
+                try:
+                    _flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(fd)
+
+
+def _publish_plan_set(dest: Path, files: dict[str, bytes]) -> list[str]:
+    """Write the three plan files to a staging directory, then rename them into dest."""
+    if any((dest / name).is_file() for name in PLAN_FILES):
+        raise PlanError("incomplete or existing plan files must be verified, not rewritten")
+    staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=dest))
+    published: list[str] = []
+    try:
+        for name in PLAN_FILES:
+            _publish(staging / name, files[name])
+        if any((dest / name).is_file() for name in PLAN_FILES):
+            raise PlanError("incomplete or existing plan files must be verified, not rewritten")
+        for name in PLAN_FILES:
+            os.replace(staging / name, dest / name)
+            published.append(name)
+        return published
+    except BaseException:
+        _remove_plan_files(dest, published)
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
+                        *, pin_official: bool = True, inspect: str | Path | None = None,
+                        mode: str = "A") -> Path:
+    """Measure the checkpoint and write model.lock / model.kir / execution.kplan."""
+    root = Path(model_dir)
+    refuse_basalt(root)
+    if not root.is_dir():
+        raise PlanError("model directory missing")
+    for name in OFFICIAL:
+        if not (root / name).is_file():
+            raise PlanError(f"missing official file: {name}")
+    refuse_basalt(root)
+
+    cache = Path(cache_dir) if cache_dir else default_cache()
+    actual = {name: hash_file(root / name) for name in OFFICIAL}
+    if pin_official:
+        expected = official_hashes()
+        for name, sha in actual.items():
+            if sha != expected[name]:
+                raise PlanError(f"unverified copy: SHA-256 mismatch: {name}")
+
+    inspector = find_inspect(inspect)
+    dest = plan_write_dir(root, cache)
+    refuse_basalt(dest)
+
+    try:
+        with ExitStack() as stack:
+            files = {name: stack.enter_context((root / name).open("rb")) for name in OFFICIAL}
+            tensors = weights_tool.scan(root, str(inspector), official=pin_official)
+            layout = layout_id.measure_layout(root, tensors)
+            pairing = layout["mxfp4"]["nibble_pairing"]
+            for row in tensors.values():
+                if row["encoding"] == "MXFP4-E2M1":
+                    row["nibble_pairing"] = pairing
+            layout_id.bind_tensor_formats(layout_id.read_params(root), tensors, layout)
+            mapping = layout_id.select_mapping(layout)
+            samples = weights_tool.deep(root, str(inspector), files, tensors)
+            source = dict(schema=1, repo=REPO, revision=REV, sha256=actual)
+            ir = weights_tool.model_ir(source, tensors, layout)
+            lock = dict(source, ir_sha256=digest(ir), checked_shapes=samples)
+            lock_raw = encode(lock)
+            plan = weights_tool.plan(lock, mode, layout)
+            if plan.get("mapping") != mapping["name"]:
+                raise PlanError("layout identity mismatch: no engine mapping for measured layout")
+            layout_id.require_layout_identity(json.loads(ir), plan)
+            layout_id.require_tensor_formats(json.loads(ir), plan)
+            layout_id.read_kplan_defaults(plan)
+    except PlanError:
+        raise
+    except layout_id.LayoutError as exc:
+        raise PlanError(f"layout identity mismatch: {exc}") from exc
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise PlanError(str(exc)) from exc
+
+    with _plan_lock(dest):
+        if any((dest / name).is_file() for name in PLAN_FILES) or any_plan_file(root, cache):
+            return verify_startup_plan(root, cache, pin_official=pin_official)
+        published: list[str] = []
+        try:
+            published = _publish_plan_set(dest, {
+                "model.kir": ir,
+                "model.lock": lock_raw,
+                "execution.kplan": encode(plan),
+            })
+            return verify_startup_plan(root, cache, pin_official=pin_official)
+        except BaseException:
+            _remove_plan_files(dest, published)
+            raise
+
+
+def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
+                        *, pin_official: bool = True, inspect: str | Path | None = None) -> Path:
+    """Create the intermediate layer on first load, otherwise verify only."""
+    root = Path(model_dir)
+    refuse_basalt(root)
+    if not root.is_dir():
+        raise PlanError("model directory missing")
+    for name in OFFICIAL:
+        if not (root / name).is_file():
+            raise PlanError(f"missing official file: {name}")
+    refuse_basalt(root)
+    cache = Path(cache_dir) if cache_dir else default_cache()
+    if plan_complete(root, cache) or any_plan_file(root, cache):
+        return verify_startup_plan(root, cache, pin_official=pin_official)
+    return create_startup_plan(root, cache, pin_official=pin_official, inspect=inspect)
 
 
 def _load(path: Path) -> tuple[bytes, dict]:

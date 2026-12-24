@@ -82,7 +82,7 @@ def snapshot(root, files):
     return dict(root=str(root), files=result)
 
 
-def scan(root, inspect):
+def scan(root, inspect, official=True):
     rows = subprocess.check_output([inspect, root, "list"], text=True)
     tensors = {}
     for line in rows.splitlines():
@@ -98,9 +98,10 @@ def scan(root, inspect):
         tensors[name] = dict(shard=shard, dtype=dtype, shape=list(map(int, dims.split(","))),
                              offset=int(offset), size=int(size), scale=scale, encoding=encoding,
                              format=encoding)
-    require(len(tensors) == COUNT and sum(t["size"] for t in tensors.values()) == TOTAL
-            and sum(t["encoding"] == "MXFP4-E2M1" for t in tensors.values()) == MX,
-            "unsupported Nano inventory")
+    if official:
+        require(len(tensors) == COUNT and sum(t["size"] for t in tensors.values()) == TOTAL
+                and sum(t["encoding"] == "MXFP4-E2M1" for t in tensors.values()) == MX,
+                "unsupported Nano inventory")
     return tensors
 
 

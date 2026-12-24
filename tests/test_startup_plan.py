@@ -46,10 +46,16 @@ def main() -> None:
         write_official(official)
 
         missing = run_launch(["--model-dir", str(official), "--check"])
-        expect_fail(missing, "missing model.lock", "launcher must reject a directory without model.lock")
+        if missing.returncode == 0:
+            raise SystemExit(f"unmeasurable official-named bytes must fail first load: {missing}")
+        if any((official / name).is_file() for name in ("model.lock", "model.kir", "execution.kplan")):
+            raise SystemExit("failed first load must not write a passing plan")
 
         text_missing = run_text(["--model-dir", str(official), "--mock-engine", "--port", "9"])
-        expect_fail(text_missing, "missing model.lock", "text service must reject a directory without model.lock")
+        if text_missing.returncode == 0:
+            raise SystemExit(f"text service must reject unmeasurable official-named bytes: {text_missing}")
+        if any((official / name).is_file() for name in ("model.lock", "model.kir", "execution.kplan")):
+            raise SystemExit("failed text first load must not write a passing plan")
 
         write_fixture_plan(official)
         try:
