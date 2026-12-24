@@ -16,9 +16,11 @@
 //   t{pos}_sdsa{layer}_kw.f32    FP32 LE  [idx_kw.rows]           indexer k + weights   Nano 144 / 576 B
 //   t{pos}_sdsa{layer}_qf.f32    FP32 LE  [idx_heads * idx_dim]   prepared indexer q    Nano 512 / 2048 B
 //   t{pos}_sdsa{layer}_qw.f32    FP32 LE  [idx_heads]             indexer head weights  Nano 4 / 16 B
-//   t{pos}_sdsa{layer}_kv.fp8    raw      cache row at pos        KV FP8 + 4 scales     Nano 528 B
+//   t{pos}_sdsa{layer}_kv.fp8    raw      cache row at pos        KV FP8 + 4 scales     Nano 528 B  (default --kv fp8)
+//   t{pos}_sdsa{layer}_kv.i8     raw      cache row at pos        KV int8 + 4 scales    Nano 528 B  (--kv int8)
 //   t{pos}_sdsa{layer}_idx.fp8   raw      indexer cache row      128 E4M3 + fp32 scale  Nano 132 B
-//   t{pos}_sdsa{layer}_sel.i32   INT32 LE [top_k]                 selected key ids      Nano 2048 / 8192 B
+//   t{pos}_sdsa{layer}_sel.i32   INT32 LE [top_k]                 keys attention used   Nano 2048 / 8192 B
+//     When pos+1 <= top_k, idx_topk does not write w.sel; the dump stores 0..pos then -1 padding.
 //   t{pos}_sdsa{layer}_att.f32   FP32 LE  [n_head * head_dim]      attention output      Nano 4096 / 16384 B
 //   t{pos}_sdsa{layer}_upd.f32   FP32 LE  [n_embd]                 mixer update          Nano 3072 / 12288 B
 //
@@ -56,5 +58,11 @@ bool native_dump_enabled();
 /// A short write unlinks the partial file. Returns false on any rejection or I/O failure.
 bool native_dump_write(const char* dir, const char* name, const void* data, std::size_t nbytes,
                        std::size_t expected);
+
+/// Filename suffix for a dumped KV row: "fp8" (E4M3) or "i8" (int8). Null for an unsupported format.
+const char* native_dump_kv_suffix(int kv_fmt);
+
+/// Fill `sel[0..top_k)` with the dense causal keys attention reads when pos+1 <= top_k: 0..pos, then -1.
+bool native_dump_dense_sel(std::int32_t* sel, int top_k, int pos);
 
 }  // namespace basalt::models::mistral5

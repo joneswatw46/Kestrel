@@ -15,6 +15,21 @@ const char* native_dump_dir() {
 
 bool native_dump_enabled() { return native_dump_dir() != nullptr; }
 
+const char* native_dump_kv_suffix(int kv_fmt) {
+    if (kv_fmt == 0) return "fp8";  // KvFmt::Fp8
+    if (kv_fmt == 1) return "i8";   // KvFmt::Int8
+    return nullptr;
+}
+
+bool native_dump_dense_sel(std::int32_t* sel, int top_k, int pos) {
+    if (!sel || top_k <= 0 || pos < 0) return false;
+    const int n = pos + 1;
+    if (n > top_k) return false;
+    for (int i = 0; i < n; ++i) sel[i] = i;
+    for (int i = n; i < top_k; ++i) sel[i] = -1;
+    return true;
+}
+
 bool native_dump_write(const char* dir, const char* name, const void* data, std::size_t nbytes,
                        std::size_t expected) {
     if (!dir || dir[0] == '\0' || !name || name[0] == '\0') return false;

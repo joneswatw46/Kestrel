@@ -79,6 +79,20 @@ int main() {
     check(native_dump_write(dir.c_str(), "t1_sdsa5_sel.i32", sel.data(), sel_bytes, sel_bytes),
           "complete sel buffer writes");
 
+    check(native_dump_kv_suffix(0) && std::strcmp(native_dump_kv_suffix(0), "fp8") == 0,
+          "FP8 KV dumps use the .fp8 suffix");
+    check(native_dump_kv_suffix(1) && std::strcmp(native_dump_kv_suffix(1), "i8") == 0,
+          "int8 KV dumps use the .i8 suffix");
+    check(native_dump_kv_suffix(2) == nullptr, "BF16 KV is not dumped under the SDSA FP8/int8 names");
+
+    std::vector<std::int32_t> dense((std::size_t) kNativeDumpTopK, 7);
+    check(native_dump_dense_sel(dense.data(), kNativeDumpTopK, 1), "token1 dense sel fills");
+    check(dense[0] == 0 && dense[1] == 1 && dense[2] == -1 && dense[(std::size_t) kNativeDumpTopK - 1] == -1,
+          "short prefix sel is 0..pos then -1");
+    check(!native_dump_dense_sel(dense.data(), kNativeDumpTopK, kNativeDumpTopK),
+          "dense sel rejects pos+1 past top_k");
+    check(!native_dump_dense_sel(nullptr, kNativeDumpTopK, 0), "dense sel rejects a null buffer");
+
     check(!native_dump_write(dir.c_str(), "t0_sdsa5_qkv.f32", nullptr, 18432, 18432),
           "null buffer is rejected");
     check(!exists(dir + "/t0_sdsa5_qkv.f32"), "null buffer writes no file");

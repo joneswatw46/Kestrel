@@ -375,11 +375,12 @@ void Session::dump_sdsa_internals(Work& w, const BlockWeights& b, const SdsaCach
     dump_f32("upd", w.upd, (std::size_t) E);
 
     if (c.kv && pos0 < backed_) {
+        const char* kv_ext = native_dump_kv_suffix((int) c.fmt);
         const std::size_t kv_bytes = kv_row_bytes(c.fmt);
         std::vector<std::uint8_t> kv(kv_bytes);
         const std::uint8_t* src = c.kv + (int64_t) pos0 * kv_stride(c);
-        if (cudaMemcpy(kv.data(), src, kv_bytes, cudaMemcpyDeviceToHost) == cudaSuccess)
-            write_named("kv", "fp8", kv.data(), kv_bytes, kv_bytes);
+        if (kv_ext && cudaMemcpy(kv.data(), src, kv_bytes, cudaMemcpyDeviceToHost) == cudaSuccess)
+            write_named("kv", kv_ext, kv.data(), kv_bytes, kv_bytes);
     }
     if (c.idx && pos0 < backed_) {
         std::vector<std::uint8_t> idx(kIdxRowBytes);
@@ -387,9 +388,17 @@ void Session::dump_sdsa_internals(Work& w, const BlockWeights& b, const SdsaCach
         if (cudaMemcpy(idx.data(), src, idx.size(), cudaMemcpyDeviceToHost) == cudaSuccess)
             write_named("idx", "fp8", idx.data(), idx.size(), idx.size());
     }
-    if (w.sel && g_.top_k > 0) {
+    if (g_.top_k > 0) {
         std::vector<int32_t> sel((std::size_t) g_.top_k);
-        if (cudaMemcpy(sel.data(), w.sel, sel.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess)
+        bool have_sel = false;
+        if ((int64_t) pos0 + 1 <= g_.top_k) {
+            // idx_topk returns without writing w.sel; attention reads keys 0..pos.
+            have_sel = native_dump_dense_sel(sel.data(), g_.top_k, (int) pos0);
+        } else if (w.sel &&
+                   cudaMemcpy(sel.data(), w.sel, sel.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess) {
+            have_sel = true;
+        }
+        if (have_sel)
             write_named("sel", "i32", sel.data(), sel.size() * sizeof(int32_t), sel.size() * sizeof(int32_t));
     }
 }
