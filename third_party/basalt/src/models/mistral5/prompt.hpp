@@ -124,6 +124,7 @@ public:
     /// product's epilogue to MXFP8 planes, never to FP32 rows.
     void mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStream_t st);
     /// y [rows][ld_y] = x [rows][K] . w^T (w BF16 [n_out][K], K at most the model width) on the BF16 tensor cores.
+    /// Native official prompt chunks of 17..64 rows use the small BF16 window GEMM over restored BF16 weights.
     void bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* x, int rows, float* y, int64_t ld_y, cudaStream_t st);
     /// The router and the latent projection of the rows' normed inputs `x` [rows][n_embd]: x rounded to BF16 once for
     /// both products (lat [rows][n_latent] = x . lat_down^T); the router's scores from x's BF16 split hi + lo (two
@@ -168,6 +169,9 @@ private:
     uint16_t *route_act_ = nullptr, *act_ = nullptr, *out_act_ = nullptr, *bf16_wide_ = nullptr;
     void* blas_ = nullptr;                           // cublasHandle_t
     void* blas_ws_ = nullptr;
+    float* wg_partial_ = nullptr;                    // native small-prompt BF16 window GEMM split-K sums
+    int32_t* wg_tickets_ = nullptr;
+    size_t wg_partial_floats_ = 0, wg_tickets_n_ = 0;
     ExpertBufs eb_;
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card
     const void** up_ptrs_ = nullptr;

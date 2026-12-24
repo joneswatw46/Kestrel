@@ -11,6 +11,7 @@
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/router.hpp"
+#include "basalt/kernels/window_gemm.hpp"
 #include "basalt/log.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
@@ -150,6 +151,13 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows) 
     sum += 16 + bk::moe_sort_scratch((int) P, g.n_expert) + 2 * (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4 + 6 * 256;
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
     sum += kBlasWorkspace;
+    // Native small-prompt BF16 window GEMM: split-K workspace for at most 64 slices of 64 rows.
+    const int64_t max_out = std::max<int64_t>(
+        {(int64_t) g.n_embd, (int64_t) g.n_ff, (int64_t) g.n_expert, (int64_t) g.n_latent,
+         (int64_t) g.n_head * g.head_dim + 2 * g.head_dim, (int64_t) g.gdp.conv_cols() + g.gdp.out_cols(),
+         (int64_t) g.idx_heads * g.idx_dim, wide_k});
+    sum += 64ull * 64ull * (uint64_t) max_out * sizeof(float);
+    sum += ((uint64_t) max_out + 63ull) / 64ull * sizeof(int32_t);
     return sum + 32 * kMiB;   // the allocations' granules
 }
 
@@ -209,6 +217,23 @@ cudaError_t PromptPath::alloc_all() {
     up_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     dn_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     blas_ws_ = a(kBlasWorkspace);
+    if (m_.pack().native_mode) {
+        const int64_t max_out = std::max<int64_t>(
+            {(int64_t) g.n_embd, (int64_t) g.n_ff, (int64_t) g.n_expert, (int64_t) g.n_latent,
+             (int64_t) g.n_head * g.head_dim + 2 * g.head_dim, (int64_t) g.gdp.conv_cols() + g.gdp.out_cols(),
+             (int64_t) g.idx_heads * g.idx_dim, (int64_t) g.n_ff_exp, 2 * (int64_t) g.n_embd,
+             (int64_t) g.gdp.out_cols()});
+        wg_partial_floats_ = 64ull * 64ull * (size_t) max_out;
+        wg_tickets_n_ = ((size_t) max_out + 63u) / 64u;
+        wg_partial_ = (float*) a(wg_partial_floats_ * sizeof(float));
+        wg_tickets_ = (int32_t*) a(wg_tickets_n_ * sizeof(int32_t));
+        if (ok && wg_tickets_) ok = cudaMemsetAsync(wg_tickets_, 0, wg_tickets_n_ * sizeof(int32_t), copy_) == cudaSuccess;
+    } else {
+        wg_partial_ = nullptr;
+        wg_tickets_ = nullptr;
+        wg_partial_floats_ = 0;
+        wg_tickets_n_ = 0;
+    }
     if (!ok) {
         const cudaError_t status = cudaGetLastError();
         return status == cudaSuccess ? cudaErrorUnknown : status;
@@ -226,6 +251,10 @@ void PromptPath::free_all() {
     bufs_.left = 0;
     staging_ = nullptr;
     stage_n_ = 0;
+    wg_partial_ = nullptr;
+    wg_tickets_ = nullptr;
+    wg_partial_floats_ = 0;
+    wg_tickets_n_ = 0;
     *w_ = Work{};
     eb_ = ExpertBufs{};
     pass_streams_.clear();
@@ -738,6 +767,26 @@ void PromptPath::bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* 
 // y [rows][ld_y] (+)= x [rows][K] . w^T on the BF16 tensor cores, FP32 accumulation.
 void PromptPath::gemm_xb(const uint16_t* w, int64_t n_out, int64_t K, const uint16_t* x, int rows, float* y, int64_t ld_y,
                          bool accumulate, cudaStream_t st) {
+    namespace wg = basalt::kernels::wgemm;
+    if (!accumulate && native_prompt_uses_small_bf16_gemm(m_.pack().native_mode, rows) && wg_partial_ && wg_tickets_ &&
+        K > 0 && K % wg::k_chunk(wg::Format::Bf16) == 0 && w && x && y && ((reinterpret_cast<uintptr_t>(w) & 15u) == 0)) {
+        wg::Call c;
+        c.fmt = wg::Format::Bf16;
+        c.K = K;
+        c.n = 1;
+        c.epi = wg::Epilogue::Store;
+        c.m[0].w = reinterpret_cast<const uint8_t*>(w);
+        c.m[0].rows = n_out;
+        c.m[0].y = y;
+        c.m[0].ld_y = ld_y;
+        wg::Workspace ws;
+        ws.partial = wg_partial_;
+        ws.tickets = wg_tickets_;
+        ws.partial_floats = wg_partial_floats_;
+        ws.tickets_n = wg_tickets_n_;
+        wg::gemm(c, x, rows, ws, st);
+        return;
+    }
     const cublasHandle_t h = (cublasHandle_t) blas_;
     cublasSetStream(h, st);
     cublasSetWorkspace(h, blas_ws_, kBlasWorkspace);
