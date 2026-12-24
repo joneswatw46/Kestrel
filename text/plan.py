@@ -142,7 +142,6 @@ def plan_write_dir(model_dir: Path, cache_dir: Path | None) -> Path:
 
 
 STAGING_PREFIX = ".kestrel-first-load-"
-LOCK_NAME = ".kestrel-first-load.lock"
 
 
 def _publish(path: Path, data: bytes) -> None:
@@ -165,21 +164,19 @@ def _remove_plan_files(directory: Path, names: tuple[str, ...] | list[str] = PLA
         (directory / name).unlink(missing_ok=True)
 
 
-def _lock_path(dest: Path) -> Path:
-    dest = dest.resolve()
-    return dest.parent / f".{dest.name}{LOCK_NAME}"
-
-
 @contextmanager
 def _plan_lock(dest: Path):
+    """Serialize first-load publish on dest without leaving a lock file."""
     dest.mkdir(parents=True, exist_ok=True)
-    handle = _lock_path(dest).open("a+")
+    fd = os.open(os.fspath(dest), os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        handle.close()
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def _publish_plan_set(dest: Path, files: dict[str, bytes]) -> list[str]:

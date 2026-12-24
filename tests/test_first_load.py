@@ -320,27 +320,113 @@ def main() -> None:
         if (live_stage / "model.kir").read_text() != "live\n":
             raise SystemExit("first load must not delete another live staging directory")
 
+        def empty_private_cache(path: Path) -> Path:
+            path.mkdir(mode=0o700)
+            os.chmod(path, 0o700)
+            return path
+
+        def leftover_names(path: Path) -> list[str]:
+            return sorted(entry.name for entry in path.iterdir()) if path.is_dir() else []
+
+        def prepare_blocked(model: Path, cache: Path) -> bool:
+            prepare = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "tools" / "weights.py"), "prepare", str(model),
+                 "--build", str(INSPECT.parent), "--cache", str(cache)],
+                text=True, capture_output=True)
+            text = prepare.stderr + prepare.stdout
+            return ("use an empty or previously initialized Kestrel weights cache" in text
+                    or "unsafe cache entry" in text)
+
+        pinned_model = base / "pinned-cache-model"
+        pinned_cache = empty_private_cache(base / "pinned-cache")
+        fixture.write(pinned_model)
+        failed_pin = run_launch(["--model-dir", str(pinned_model), "--cache", str(pinned_cache),
+                                 "--check"])
+        expect_fail(failed_pin, "official pin mismatch with --cache must fail")
+        if any_plan(pinned_cache) or any_plan(pinned_model):
+            raise SystemExit("hash mismatch cached first load must not write a passing plan")
+        leftover = leftover_names(pinned_cache)
+        if leftover:
+            raise SystemExit(f"hash mismatch cached first load must leave an empty cache: {leftover}")
+        if prepare_blocked(pinned_model, pinned_cache):
+            raise SystemExit("hash mismatch cached first load must not poison a later prepare cache")
+
         poisoned = base / "poisoned"
-        poison_cache = base / "poison-cache"
+        poison_cache = empty_private_cache(base / "poison-cache")
         fixture.write(poisoned, params_update=lambda params: params["moe"].update(
             experts_fake_quant="nvfp4"))
-        poison_cache.mkdir(mode=0o700)
-        os.chmod(poison_cache, 0o700)
         failed_cache = run_launch(["--model-dir", str(poisoned), "--cache", str(poison_cache),
                                    "--mock-engine", "--check"])
         expect_fail(failed_cache, "failed cached first load must fail")
         if any_plan(poison_cache) or any_plan(poisoned):
             raise SystemExit("failed cached first load must not write a passing plan")
-        leftover = sorted(path.name for path in poison_cache.iterdir())
+        leftover = leftover_names(poison_cache)
         if leftover:
             raise SystemExit(f"failed cached first load must leave an empty cache: {leftover}")
-        prepare = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "tools" / "weights.py"), "prepare", str(poisoned),
-             "--build", str(INSPECT.parent), "--cache", str(poison_cache)],
-            text=True, capture_output=True)
-        if "use an empty or previously initialized Kestrel weights cache" in (
-                prepare.stderr + prepare.stdout):
-            raise SystemExit(f"failed first load must not poison a later prepare cache: {prepare}")
+        if prepare_blocked(poisoned, poison_cache):
+            raise SystemExit("failed first load must not poison a later prepare cache")
+
+        recover_bad = base / "recover-bad"
+        recover_good = base / "recover-good"
+        recover_cache = empty_private_cache(base / "recover-cache")
+        fixture.write(recover_bad, params_update=lambda params: params["moe"].update(
+            experts_fake_quant="nvfp4"))
+        fixture.write(recover_good)
+        failed_recover = run_launch(["--model-dir", str(recover_bad), "--cache", str(recover_cache),
+                                     "--mock-engine", "--check"])
+        expect_fail(failed_recover, "failed cached first load must fail before recovery")
+        recovered = run_launch(["--model-dir", str(recover_good), "--cache", str(recover_cache),
+                                "--mock-engine", "--check"])
+        if recovered.returncode != 0 or not has_plan(recover_cache):
+            raise SystemExit(f"later successful first load must work after a failed cache load: {recovered}")
+
+        interrupted_cache_model = base / "interrupted-cache-model"
+        interrupted_cache = empty_private_cache(base / "interrupted-cache")
+        fixture.write(interrupted_cache_model)
+        original_publish = plan_mod._publish
+        calls = {"n": 0}
+
+        def boom_cache(path, data):
+            original_publish(path, data)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise KeyboardInterrupt
+
+        plan_mod._publish = boom_cache
+        try:
+            try:
+                create_startup_plan(interrupted_cache_model, interrupted_cache,
+                                    pin_official=False, inspect=INSPECT)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise SystemExit("interrupted cached first load must not succeed")
+        finally:
+            plan_mod._publish = original_publish
+        leftover = leftover_names(interrupted_cache)
+        if leftover or any_plan(interrupted_cache):
+            raise SystemExit(f"interrupted cached first load must leave an empty cache: {leftover}")
+        recovered_cache = run_launch(["--model-dir", str(interrupted_cache_model),
+                                      "--cache", str(interrupted_cache),
+                                      "--mock-engine", "--check"])
+        if recovered_cache.returncode != 0 or not has_plan(interrupted_cache):
+            raise SystemExit(
+                f"later first load must recreate after an interrupted cache publish: {recovered_cache}")
+
+        parent = base / "cache-parent"
+        parent.mkdir()
+        nested_cache = empty_private_cache(parent / "nested-cache")
+        nested_model = base / "nested-model"
+        fixture.write(nested_model)
+        os.chmod(parent, stat.S_IREAD | stat.S_IEXEC)
+        try:
+            nested = run_launch(["--model-dir", str(nested_model), "--cache", str(nested_cache),
+                                 "--mock-engine", "--check"])
+            if nested.returncode != 0 or not has_plan(nested_cache):
+                raise SystemExit(
+                    f"first load must write a writable --cache even if its parent is read-only: {nested}")
+        finally:
+            os.chmod(parent, stat.S_IRWXU)
 
     print("PASS first load")
 
