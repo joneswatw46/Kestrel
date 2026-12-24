@@ -9,11 +9,12 @@ ordinary tokens, so a message that contains `[INST]` does not open a turn.
 """
 from __future__ import annotations
 
-from text.tekken import Tekken
+from text.tekken import Tekken, Utf8Stream
 
 SETTINGS = '{"reasoning_effort": "high"}'
 BOS, INST, INST_END = "<s>", "[INST]", "[/INST]"
 MODEL_SETTINGS, MODEL_SETTINGS_END = "[MODEL_SETTINGS]", "[/MODEL_SETTINGS]"
+THINK, THINK_END = "[THINK]", "[/THINK]"
 
 
 def render_single_user(content: str) -> str:
@@ -48,8 +49,51 @@ def user_text(messages: list[dict]) -> str:
 
 def visible_reply(text: str) -> str:
     """Drop a leading thinking block so `message.content` is the answer text."""
-    start, end = "[THINK]", "[/THINK]"
-    if start in text and end in text:
-        after = text.split(end, 1)[1]
+    if THINK in text and THINK_END in text:
+        after = text.split(THINK_END, 1)[1]
         return after.lstrip("\n")
+    if text.startswith(THINK):
+        return ""
     return text
+
+
+class ReplyAssembler:
+    """Turn generated IDs into visible answer text.
+
+    Official Tekken replies open thinking with ID 34 and close it with ID 35.
+    Those markers are control tokens, so they must be read by ID rather than
+    recovered from a decode that drops specials.
+    """
+
+    def __init__(self, tokenizer: Tekken):
+        self.tok = tokenizer
+        self.thinking = False
+        self.seen_think = False
+        self.answer = Utf8Stream()
+        self.parts: list[str] = []
+
+    def push(self, token: int) -> str:
+        if token == self.tok.eos:
+            return ""
+        if token == self.tok.think:
+            self.thinking = True
+            self.seen_think = True
+            return ""
+        if token == self.tok.think_end:
+            self.thinking = False
+            return ""
+        if token < 1000:
+            return ""
+        if self.thinking:
+            return ""
+        piece = self.answer.push(self.tok.token_bytes(token))
+        if piece:
+            self.parts.append(piece)
+        return piece
+
+    def finish(self) -> str:
+        tail = self.answer.finish()
+        if tail and not self.thinking:
+            self.parts.append(tail)
+            return tail
+        return ""

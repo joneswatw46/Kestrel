@@ -43,6 +43,7 @@ def write_tekken(path: Path) -> None:
         })
     names = {
         0: "<unk>", 1: "<s>", 2: "</s>", 3: "[INST]", 4: "[/INST]",
+        34: "[THINK]", 35: "[/THINK]",
         36: "[MODEL_SETTINGS]", 37: "[/MODEL_SETTINGS]",
     }
     specials = [{"rank": i, "token_str": names.get(i, f"<SPECIAL_{i}>"), "is_control": True} for i in range(1000)]
@@ -162,6 +163,17 @@ def test_openai_and_sse(model_dir: Path) -> None:
         })
         if status != 200 or body["choices"][0]["message"]["content"] != "hello":
             raise SystemExit(f"non-stream chat completion mismatch: {body}")
+        if body["choices"][0]["finish_reason"] != "stop":
+            raise SystemExit(f"completed reply must finish with stop: {body}")
+
+        # A second completed request must not reuse the first reply.
+        status, again = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or again["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"sequential completion reused prior output: {again}")
 
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -191,6 +203,120 @@ def test_openai_and_sse(model_dir: Path) -> None:
                 pieces.append(delta["content"])
         if "".join(pieces) != "hello":
             raise SystemExit(f"SSE content mismatch: {raw!r}")
+    finally:
+        stop_server(proc)
+
+
+def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, "[THINK]secret[/THINK]hello")
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 64,
+        })
+        content = body["choices"][0]["message"]["content"]
+        if content != "hello" or "secret" in content or "[THINK]" in content:
+            raise SystemExit(f"thinking tokens leaked into the reply: {body}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "hello")
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 3,
+        })
+        if body["choices"][0]["message"]["content"] != "hel":
+            raise SystemExit(f"max_tokens cut mismatch: {body}")
+        if body["choices"][0]["finish_reason"] != "length":
+            raise SystemExit(f"max_tokens stop must be length: {body}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "你")
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": True,
+                "temperature": 0,
+                "max_tokens": 16,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode()
+        pieces = []
+        for line in raw.splitlines():
+            if not line.startswith("data: "):
+                continue
+            data = line[6:]
+            if data == "[DONE]":
+                continue
+            chunk = json.loads(data)
+            delta = chunk["choices"][0]["delta"]
+            if "content" in delta:
+                pieces.append(delta["content"])
+        joined = "".join(pieces)
+        if joined != "你" or "\ufffd" in joined:
+            raise SystemExit(f"UTF-8 stream split a character: {raw!r}")
+    finally:
+        stop_server(proc)
+
+
+def test_nonstream_cancel(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, "LEAKED-CANCEL|clean-next", delay=0.08)
+    result: dict = {}
+
+    def run_chat() -> None:
+        try:
+            result["ok"] = post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "temperature": 0,
+                "max_tokens": 32,
+            }, timeout=8)
+        except urllib.error.HTTPError as e:
+            result["status"] = e.code
+            result["body"] = json.loads(e.read().decode())
+        except Exception as e:
+            result["error"] = e
+
+    try:
+        worker = threading.Thread(target=run_chat)
+        worker.start()
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.3) as resp:
+                health = json.loads(resp.read().decode())
+            if health.get("slot") == "busy":
+                break
+            time.sleep(0.02)
+        cancel_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/cancel", data=b"{}", method="POST")
+        with urllib.request.urlopen(cancel_req, timeout=2) as resp:
+            if resp.status != 200:
+                raise SystemExit("cancel endpoint failed")
+        worker.join(timeout=8)
+        if result.get("ok"):
+            raise SystemExit(f"cancelled non-stream request returned success: {result['ok']}")
+        if result.get("status") != 409:
+            raise SystemExit(f"cancelled non-stream request must not look complete: {result}")
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "next"}],
+            "temperature": 0,
+            "max_tokens": 32,
+        })
+        content = body["choices"][0]["message"]["content"]
+        if content != "clean-next" or "LEAKED" in content:
+            raise SystemExit(f"cancelled non-stream output polluted the next request: {content!r}")
     finally:
         stop_server(proc)
 
@@ -253,6 +379,31 @@ def test_cancel_then_next(model_dir: Path) -> None:
         stop_server(proc)
 
 
+def test_stream_engine_error(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, "ENGINE-ERROR")
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": True,
+                "temperature": 0,
+                "max_tokens": 16,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode()
+        if "data: [DONE]" not in raw:
+            raise SystemExit(f"stream engine error missing [DONE]: {raw!r}")
+        if "mock engine failed" not in raw:
+            raise SystemExit(f"stream engine error missing error event: {raw!r}")
+    finally:
+        stop_server(proc)
+
+
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
     proc = subprocess.Popen(
@@ -277,7 +428,10 @@ def main() -> None:
         write_official(model_dir)
         test_tekken_template(model_dir)
         test_openai_and_sse(model_dir)
+        test_thinking_and_length_and_utf8(model_dir)
         test_cancel_then_next(model_dir)
+        test_nonstream_cancel(model_dir)
+        test_stream_engine_error(model_dir)
         test_launcher_starts_mock(model_dir)
     print("PASS text service")
 

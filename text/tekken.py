@@ -21,6 +21,31 @@ class TekkenError(ValueError):
     """tekken.json cannot be used as a v15 tokenizer."""
 
 
+class Utf8Stream:
+    """Join Tekken byte pieces and emit only complete UTF-8 characters."""
+
+    def __init__(self):
+        self.buf = bytearray()
+
+    def push(self, data: bytes) -> str:
+        if not data:
+            return ""
+        self.buf.extend(data)
+        for i in range(len(self.buf), 0, -1):
+            try:
+                text = self.buf[:i].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            del self.buf[:i]
+            return text
+        return ""
+
+    def finish(self) -> str:
+        text = self.buf.decode("utf-8", errors="replace")
+        self.buf.clear()
+        return text
+
+
 class Tekken:
     def __init__(self, path: str | Path, *, require_official_size: bool = False):
         raw = Path(path).read_bytes()
@@ -52,6 +77,8 @@ class Tekken:
         self.bos = self.specials.get("<s>", 1)
         self.eos = self.specials.get("</s>", 2)
         self.unk = self.specials.get("<unk>", 0)
+        self.think = self.specials.get("[THINK]", 34)
+        self.think_end = self.specials.get("[/THINK]", 35)
 
     def special_id(self, name: str) -> int:
         if name not in self.specials:
@@ -93,6 +120,14 @@ class Tekken:
             parts[i:i + 2] = [parts[i] + parts[i + 1]]
         return [self.ranks[p] for p in parts]
 
+    def token_bytes(self, token: int) -> bytes:
+        if token < FIRST_ID:
+            return b""
+        rank = token - FIRST_ID
+        if rank < 0 or rank >= len(self.pieces):
+            return b""
+        return self.pieces[rank]
+
     def decode(self, ids: list[int], *, skip_specials: bool = True) -> str:
         out = bytearray()
         for token in ids:
@@ -101,8 +136,5 @@ class Tekken:
                     continue
                 out.extend(self.special_text.get(token, "").encode("utf-8"))
                 continue
-            rank = token - FIRST_ID
-            if rank < 0 or rank >= len(self.pieces):
-                continue
-            out.extend(self.pieces[rank])
+            out.extend(self.token_bytes(token))
         return out.decode("utf-8", errors="replace")

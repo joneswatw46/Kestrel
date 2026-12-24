@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
 from text.official import OfficialDirError, require_official_dir  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
-from text.template import encode_single_user, user_text, visible_reply  # noqa: E402
+from text.template import ReplyAssembler, encode_single_user, user_text  # noqa: E402
 
 
 class Slot:
@@ -41,8 +41,9 @@ class Slot:
 
     def release(self, cancelled: bool) -> None:
         with self.cv:
-            if cancelled:
-                self.engine.reset()
+            # Always reset after cleanup so a cancelled or truncated reply
+            # cannot leak into the next request.
+            self.engine.reset()
             self.busy = False
             self.cleanup_done = True
             self.cv.notify_all()
@@ -111,6 +112,17 @@ def completion(cid: str, model: str, content: str, finish: str) -> dict:
     }
 
 
+def reply_finish(engine, tokens: list[int], eos: int, cancelled: bool) -> str:
+    if cancelled:
+        return "cancel"
+    reported = getattr(engine, "last_finish", "stop")
+    if reported in ("length", "cancel", "error"):
+        return "length" if reported == "length" else reported
+    if not tokens or tokens[-1] != eos:
+        return "length"
+    return "stop"
+
+
 class Handler(BaseHTTPRequestHandler):
     server: "TextServer"
 
@@ -129,6 +141,15 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or "0")
         raw = self.rfile.read(length) if length else b"{}"
         return json.loads(raw.decode("utf-8"))
+
+    def _sse_error(self, cid: str, message: str) -> None:
+        self.wfile.write(sse({
+            "id": cid,
+            "object": "error",
+            "error": {"message": message, "type": "server_error"},
+        }))
+        self.wfile.write(sse("[DONE]"))
+        self.wfile.flush()
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
@@ -159,14 +180,17 @@ class Handler(BaseHTTPRequestHandler):
         cancel = threading.Event()
         self.server.svc.slot.acquire(cancel)
         cancelled = False
+        stream_started = False
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         try:
             tokens: list[int] = []
+            assembler = ReplyAssembler(self.server.svc.tokenizer)
             if stream:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
+                stream_started = True
                 self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"role": "assistant"})))
                 self.wfile.flush()
             generated = self.server.svc.engine.generate(prompt, max_tokens, cancel)
@@ -178,24 +202,39 @@ class Handler(BaseHTTPRequestHandler):
                         cancelled = True
                         break
                     if token == self.server.svc.tokenizer.eos:
-                        break
+                        tokens.append(token)
+                        continue
                     tokens.append(token)
-                    if stream:
-                        piece = self.server.svc.tokenizer.decode([token])
-                        if piece:
-                            self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"content": piece})))
-                            self.wfile.flush()
+                    piece = assembler.push(token)
+                    if stream and piece:
+                        self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"content": piece})))
+                        self.wfile.flush()
             finally:
+                # Closing drains STOP/DONE so the slot is not reused while
+                # cancelled tokens are still in flight.
                 generated.close()
             if cancel.is_set() or self._client_gone():
                 cancelled = True
-            text = visible_reply(self.server.svc.tokenizer.decode(tokens))
-            finish = "stop"
+            tail = assembler.finish()
+            if stream and tail and not cancelled:
+                self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"content": tail})))
+                self.wfile.flush()
+            text = "".join(assembler.parts)
+            if assembler.seen_think:
+                text = text.lstrip("\n")
+            finish = reply_finish(
+                self.server.svc.engine, tokens, self.server.svc.tokenizer.eos, cancelled)
             if stream:
-                if not cancelled:
+                if cancelled:
+                    if not self._client_gone():
+                        self.wfile.write(sse("[DONE]"))
+                        self.wfile.flush()
+                else:
                     self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {}, finish)))
                     self.wfile.write(sse("[DONE]"))
                     self.wfile.flush()
+            elif cancelled:
+                self._json(409, {"error": {"message": "cancelled", "type": "cancelled"}})
             else:
                 self._json(200, completion(cid, self.server.svc.model_name, text, finish))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -203,7 +242,12 @@ class Handler(BaseHTTPRequestHandler):
             cancel.set()
         except EngineError as e:
             cancelled = True
-            if not stream:
+            if stream_started:
+                try:
+                    self._sse_error(cid, str(e))
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
+            elif not stream:
                 self._json(500, {"error": {"message": str(e), "type": "server_error"}})
         finally:
             # Hold the slot until cancel cleanup finishes so the next request

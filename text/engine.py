@@ -6,14 +6,26 @@ Basalt `--serve` line protocol against an official directory.
 from __future__ import annotations
 
 import os
+import selectors
 import subprocess
 import threading
 import time
-from pathlib import Path
 
 
 class EngineError(RuntimeError):
     """The engine failed or refused a request."""
+
+
+def mock_reply_ids(tokenizer, script: str) -> list[int]:
+    """Encode a mock reply. `[THINK]...[/THINK]` becomes official control IDs."""
+    if script.startswith("[THINK]") and "[/THINK]" in script:
+        reason, answer = script[len("[THINK]"):].split("[/THINK]", 1)
+        ids = [tokenizer.think]
+        ids.extend(tokenizer.encode_text(reason))
+        ids.append(tokenizer.think_end)
+        ids.extend(tokenizer.encode_text(answer))
+        return ids
+    return tokenizer.encode_text(script)
 
 
 class MockEngine:
@@ -27,11 +39,13 @@ class MockEngine:
         self.dirty = False
         self.cancelled_tail: list[int] = []
         self.last_prompt: list[int] = []
+        self.last_finish = "stop"
         self.eos = tokenizer.eos
 
     def reset(self) -> None:
         self.dirty = False
         self.cancelled_tail = []
+        self.last_finish = "stop"
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event):
         if self.dirty:
@@ -41,31 +55,42 @@ class MockEngine:
         self.last_prompt = list(ids)
         script = self.scripts[min(self.turns, len(self.scripts) - 1)]
         self.turns += 1
-        tokens = self.tok.encode_text(script) + [self.eos]
+        if script == "ENGINE-ERROR":
+            self.last_finish = "error"
+            raise EngineError("mock engine failed")
+        tokens = mock_reply_ids(self.tok, script) + [self.eos]
         produced: list[int] = []
         finished = False
+        self.last_finish = "stop"
         try:
             for token in tokens[:max_new]:
                 if cancel.is_set():
                     self.dirty = True
                     self.cancelled_tail = produced or tokens[:1]
+                    self.last_finish = "cancel"
                     return
                 if self.delay:
                     time.sleep(self.delay)
                 if cancel.is_set():
                     self.dirty = True
                     self.cancelled_tail = produced or [token]
+                    self.last_finish = "cancel"
                     return
                 produced.append(token)
-                yield token
                 if token == self.eos:
                     finished = True
+                yield token
+                if token == self.eos:
                     return
             finished = True
+            if not produced or produced[-1] != self.eos:
+                self.last_finish = "length"
         finally:
             if not finished:
                 self.dirty = True
                 self.cancelled_tail = produced or tokens[:1]
+                if self.last_finish == "stop":
+                    self.last_finish = "cancel"
 
 
 class ProcessEngine:
@@ -78,7 +103,20 @@ class ProcessEngine:
         self.model_dir = model_dir
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
+        self.last_finish = "stop"
+        self._stderr_tail: list[str] = []
         self._start()
+
+    def _drain_stderr(self) -> None:
+        if self.proc is None or self.proc.stderr is None:
+            return
+        for line in self.proc.stderr:
+            self._stderr_tail.append(line)
+            if len(self._stderr_tail) > 200:
+                self._stderr_tail.pop(0)
+
+    def _stderr_text(self) -> str:
+        return "".join(self._stderr_tail).strip()
 
     def _start(self) -> None:
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0"]
@@ -86,19 +124,29 @@ class ProcessEngine:
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, env=os.environ.copy())
         assert self.proc.stdout is not None
+        threading.Thread(target=self._drain_stderr, daemon=True).start()
         deadline = time.time() + 900
-        while time.time() < deadline:
-            line = self.proc.stdout.readline()
-            if not line:
-                err = self.proc.stderr.read() if self.proc.stderr else ""
-                raise EngineError(f"engine exited before READY: {err.strip()}")
-            if line.startswith("READY "):
-                return
+        selector = selectors.DefaultSelector()
+        selector.register(self.proc.stdout, selectors.EVENT_READ)
+        try:
+            while time.time() < deadline:
+                if self.proc.poll() is not None:
+                    raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+                remaining = max(0.0, deadline - time.time())
+                if not selector.select(timeout=min(1.0, remaining)):
+                    continue
+                line = self.proc.stdout.readline()
+                if not line:
+                    raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+                if line.startswith("READY "):
+                    return
+        finally:
+            selector.close()
         raise EngineError("engine did not become READY")
 
     def reset(self) -> None:
         # STOP/DONE already returned the solo session to a fresh request.
-        return
+        self.last_finish = "stop"
 
     def close(self) -> None:
         if self.proc and self.proc.poll() is None and self.proc.stdin:
@@ -118,6 +166,7 @@ class ProcessEngine:
             self.proc.stdin.flush()
             stopped = False
             finished = False
+            self.last_finish = "stop"
             try:
                 while True:
                     if cancel.is_set() and not stopped:
@@ -136,6 +185,11 @@ class ProcessEngine:
                         finished = True
                         if line.startswith("ERR "):
                             raise EngineError(line[4:])
+                        fields = line.split()
+                        if len(fields) >= 6:
+                            self.last_finish = fields[5]
+                        elif stopped:
+                            self.last_finish = "cancel"
                         return
             finally:
                 if not finished and self.proc.stdin and self.proc.stdout:
@@ -148,4 +202,8 @@ class ProcessEngine:
                     while True:
                         line = self.proc.stdout.readline()
                         if not line or line.startswith("DONE ") or line.startswith("ERR "):
+                            if line.startswith("DONE "):
+                                fields = line.split()
+                                if len(fields) >= 6:
+                                    self.last_finish = fields[5]
                             break
