@@ -270,7 +270,7 @@ Mac 與雲端的綠燈不能代替 C1 以上。作者在 RTX 5090 上的 0.11.0 
   - 官方來源對照 dump（之後另做，不重產凍結 logits ref）：`Attention12.step` 增寫同 token／層的 reader 輸入、Q、K、V、context、output projection。該參考是稠密因果 attention、無 indexer；2-token 前綴上應對 GPU 的 QKV／att／upd／殘差。Indexer 內點只作 GPU 自檢。
   - 比較：同一 `atol=rtol=2e-3`，報第一個超界內點的檔名、`max_abs`、超界個數。未取得這組內點前，不開雲端 kernel 修碼單。
 - 產品路徑已改為官方權重 + Basalt 快 kernel。舊 Phase 2 全詞表 `2e-3` 紀錄保留為歷史對照，不再當產品速度路徑的門檻。RTX5000 尚未用新路徑重測速度與 greedy／top-1，不得寫成 V1 完成。
-- native greedy decode 可使用由還原 BF16 輸出頭派生的 2-bit verify head；官方權重仍是 BF16 投影／輸出頭與 MXFP4 專家。chat32 這類 17..64 列的 native prompt 投影改走 small BF16 tensor-core GEMM，仍讀還原 BF16 權重。這不是 V1 完成。
+- native greedy decode 可使用由還原 BF16 輸出頭派生的 2-bit verify head；官方權重仍是 BF16 投影／輸出頭與 MXFP4 專家。native official 在專家全在卡上時，從 `kRows`（16）列以上走 prompt chunk，因此 chat32 這類 17..64 列預填的 host dispatch 會選 small BF16 tensor-core GEMM，仍讀還原 BF16 權重。專家缺卡時仍維持 320 列門檻。雲端無 GPU，尚未實測這條路徑的速度。這不是 V1 完成。
 
 Phase 3 早啟收據（Phase 2 未過，這些數字不算 Phase 3 通過）：
 

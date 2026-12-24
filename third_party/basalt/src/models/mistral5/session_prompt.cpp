@@ -5,6 +5,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/native_prefill.hpp"
 #include "models/mistral5/pass_plan.hpp"
 #include "models/mistral5/prompt.hpp"
 
@@ -113,10 +114,14 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
 bool Session::prompt_end(std::string& err) { return m_.tp2() ? tp_prompt_->end(err) : prompt_->end(stream_, err); }
 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
-// a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
+// a second when most are off it, the time of some 300 rows in windows), so with experts truly missing from the card
+// from kNativeCopiedFrom. Native official uses all_on_card(), not off_card(): the doorbell flag stays true with every
+// expert in VRAM. With every expert on the card the native threshold is kRows, so 17..64-row prefills run as prompt
+// chunks and can hit the small BF16 GEMM. Pack keeps the previous experts_off() rule.
 int Session::chunk_from() const {
-    constexpr int kCopiedFrom = 320;
-    return m_.experts_off() ? kCopiedFrom : 2 * kRows;
+    if (m_.tp2()) return m_.experts_off() ? kNativeCopiedFrom : 2 * kRows;
+    const bool all_on = m_.experts() && m_.experts()->all_on_card();
+    return native_prompt_chunk_from(m_.pack().native_mode, all_on, m_.experts_off());
 }
 
 // The bytes the expert copies a lend closed need to open again, before a read that runs as chunks: the server's idle

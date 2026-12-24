@@ -23,7 +23,8 @@ enum NativePrefillPath {
 };
 
 /// Product generate/prefill path. Native official never rewrites projections to MXFP8.
-/// `rows > kRows` is a batched prompt chunk; smaller reads stay on the window kernels.
+/// `rows > kRows` is the batched prompt-kernel width. Session still sends a read as
+/// a prompt chunk only when `rows` is above `native_prompt_chunk_from`.
 inline int native_prefill_path(bool native_official, int rows) {
     const bool prompt = rows > kRows;
     if (native_official) return prompt ? kPrefillNativePrompt : kPrefillNativeWindow;
@@ -67,10 +68,18 @@ inline bool native_prefill_uses_q8_1_experts(bool native_official) {
     return native_expert_act_is_q8_1(native_expert_act_fmt(native_official));
 }
 
-/// Native official prompt GEMM. Window rows stay on BF16 MMVF. Prompt chunks of
-/// 17..64 rows, including chat32's 31-row prefill, use the small BF16 tensor-core
-/// path over restored BF16 weights. Wider native chunks keep cuBLAS BF16.
-/// Neither native path rewrites projections to MXFP8.
+/// Native official prompt GEMM once a read actually runs as a prompt chunk.
+/// Window rows (`rows <= kRows`) stay on BF16 MMVF. A native official prompt
+/// chunk of 17..64 rows uses the small BF16 tensor-core path over restored BF16
+/// weights. Wider native chunks keep cuBLAS BF16. Neither native path rewrites
+/// projections to MXFP8.
+///
+/// `gemm_xb` only sees these row counts when `Session` sends the read as a
+/// prompt chunk. `native_prompt_chunk_from` is that threshold: with every expert
+/// on the card it is `kRows` (16), so a 17..64-row native prefill, including
+/// chat32's 31-row prefill, is a prompt chunk and can select the small GEMM.
+/// `off_card()` is the doorbell flag and stays true with every expert in VRAM,
+/// so residency uses `all_on_card()`.
 enum NativePromptGemm {
     kPromptGemmWindowBf16 = 0,  ///< native window: BF16 MMVF
     kPromptGemmSmallBf16 = 1,   ///< native prompt 17..64: BF16 tensor-core window GEMM
@@ -103,6 +112,33 @@ inline bool native_prompt_uses_small_bf16_gemm(bool native_official, int rows) {
 
 inline bool native_prompt_uses_mxfp8_gemm(bool native_official, int rows) {
     return native_prompt_gemm(native_official, rows) == kPromptGemmPackMxfp8;
+}
+
+/// Rows from which a read runs as a prompt chunk rather than decode windows.
+/// A chunk copies in every expert the card lacks, so a missing expert keeps the
+/// 320-row threshold. Native official uses actual residency (`all_on_card()`),
+/// not `off_card()`. With every expert on the card the native threshold is
+/// `kRows`, so 17..64-row prefills run as prompt chunks. Pack keeps the previous
+/// `experts_off()` rule.
+constexpr int kNativeCopiedFrom = 320;
+
+inline int native_prompt_chunk_from(bool native_official, bool experts_all_on_card, bool experts_off) {
+    if (native_official) return experts_all_on_card ? kRows : kNativeCopiedFrom;
+    return experts_off ? kNativeCopiedFrom : 2 * kRows;
+}
+
+inline bool native_prefill_selects_prompt_chunk(bool native_official, int rows, bool experts_all_on_card,
+                                                bool experts_off) {
+    return rows > native_prompt_chunk_from(native_official, experts_all_on_card, experts_off);
+}
+
+/// Runtime GEMM after chunking. Tails at or below the chunk threshold stay on
+/// window kernels even when `rows > kRows`. Prompt chunks then follow
+/// `native_prompt_gemm`.
+inline int native_prefill_runtime_gemm(bool native_official, int rows, bool experts_all_on_card, bool experts_off) {
+    if (!native_prefill_selects_prompt_chunk(native_official, rows, experts_all_on_card, experts_off))
+        return native_official ? kPromptGemmWindowBf16 : kPromptGemmPackWindow;
+    return native_prompt_gemm(native_official, rows);
 }
 
 /// Split-K workspace for the native small-prompt BF16 GEMM. Pack prompt buffers
