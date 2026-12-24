@@ -562,6 +562,166 @@ def main() -> None:
         if (held / ".kestrel-first-load.lock").exists():
             raise SystemExit("lock holder must remove the dest lock file")
 
+        original_flock = plan_mod._flock
+        interrupt_open_cache = empty_private_cache(base / "interrupt-open-cache")
+        interrupt_open_model = base / "interrupt-open-model"
+        fixture.write(interrupt_open_model)
+        interrupted_open = {"done": False}
+
+        def interrupt_before_lock(fd, op):
+            if not interrupted_open["done"] and op == plan_mod.fcntl.LOCK_EX:
+                interrupted_open["done"] = True
+                raise KeyboardInterrupt
+            return original_flock(fd, op)
+
+        plan_mod._flock = interrupt_before_lock
+        try:
+            try:
+                with plan_mod._plan_lock(interrupt_open_cache):
+                    raise SystemExit("interrupted lock open must not enter")
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise SystemExit("interrupted lock open must raise")
+        finally:
+            plan_mod._flock = original_flock
+        leftover = leftover_names(interrupt_open_cache)
+        if leftover:
+            raise SystemExit(f"interrupted lock open must leave an empty cache: {leftover}")
+        recovered_open = run_launch(["--model-dir", str(interrupt_open_model),
+                                     "--cache", str(interrupt_open_cache),
+                                     "--mock-engine", "--check"])
+        if recovered_open.returncode != 0 or not has_plan(interrupt_open_cache):
+            raise SystemExit(
+                f"later first load must succeed after an interrupted lock open: {recovered_open}")
+        interrupt_open_prepare = empty_private_cache(base / "interrupt-open-prepare")
+        interrupted_open["done"] = False
+        plan_mod._flock = interrupt_before_lock
+        try:
+            try:
+                with plan_mod._plan_lock(interrupt_open_prepare):
+                    raise SystemExit("interrupted lock open must not enter")
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise SystemExit("interrupted lock open must raise")
+        finally:
+            plan_mod._flock = original_flock
+        leftover = leftover_names(interrupt_open_prepare)
+        if leftover:
+            raise SystemExit(
+                f"interrupted lock open must leave an empty prepare cache: {leftover}")
+        if prepare_blocked(interrupt_open_model, interrupt_open_prepare):
+            raise SystemExit("interrupted lock open must not poison a later prepare cache")
+
+        interrupt_flock_cache = empty_private_cache(base / "interrupt-flock-cache")
+        interrupt_flock_model = base / "interrupt-flock-model"
+        fixture.write(interrupt_flock_model)
+        interrupted_flock = {"done": False}
+
+        def interrupt_after_lock(fd, op):
+            original_flock(fd, op)
+            if not interrupted_flock["done"] and op == plan_mod.fcntl.LOCK_EX:
+                interrupted_flock["done"] = True
+                raise KeyboardInterrupt
+
+        plan_mod._flock = interrupt_after_lock
+        try:
+            try:
+                with plan_mod._plan_lock(interrupt_flock_cache):
+                    raise SystemExit("interrupted lock acquire must not enter")
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise SystemExit("interrupted lock acquire must raise")
+        finally:
+            plan_mod._flock = original_flock
+        leftover = leftover_names(interrupt_flock_cache)
+        if leftover:
+            raise SystemExit(f"interrupted lock acquire must leave an empty cache: {leftover}")
+        recovered_flock = run_launch(["--model-dir", str(interrupt_flock_model),
+                                      "--cache", str(interrupt_flock_cache),
+                                      "--mock-engine", "--check"])
+        if recovered_flock.returncode != 0 or not has_plan(interrupt_flock_cache):
+            raise SystemExit(
+                f"later first load must succeed after an interrupted lock acquire: {recovered_flock}")
+        interrupt_flock_prepare = empty_private_cache(base / "interrupt-flock-prepare")
+        interrupted_flock["done"] = False
+        plan_mod._flock = interrupt_after_lock
+        try:
+            try:
+                with plan_mod._plan_lock(interrupt_flock_prepare):
+                    raise SystemExit("interrupted lock acquire must not enter")
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise SystemExit("interrupted lock acquire must raise")
+        finally:
+            plan_mod._flock = original_flock
+        leftover = leftover_names(interrupt_flock_prepare)
+        if leftover:
+            raise SystemExit(
+                f"interrupted lock acquire must leave an empty prepare cache: {leftover}")
+        if prepare_blocked(interrupt_flock_model, interrupt_flock_prepare):
+            raise SystemExit("interrupted lock acquire must not poison a later prepare cache")
+
+        held_open = base / "held-open-lock"
+        held_open.mkdir()
+        held_open_ready = held_open / "ready"
+        held_open_release = held_open / "release"
+        held_open_holder_py = held_open / "holder.py"
+        held_open_holder_py.write_text(
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from text.plan import _plan_lock\n"
+            f"dest = Path({str(held_open)!r})\n"
+            "with _plan_lock(dest):\n"
+            f"    Path({str(held_open_ready)!r}).write_text('held\\n')\n"
+            f"    while not Path({str(held_open_release)!r}).exists():\n"
+            "        time.sleep(0.05)\n"
+        )
+        held_open_holder = subprocess.Popen([sys.executable, "-B", str(held_open_holder_py)])
+        try:
+            for _ in range(100):
+                if held_open_ready.exists():
+                    break
+                time.sleep(0.05)
+            else:
+                raise SystemExit("lock holder did not acquire the dest lock")
+            interrupted_open["done"] = False
+            plan_mod._flock = interrupt_before_lock
+            try:
+                try:
+                    with plan_mod._plan_lock(held_open):
+                        raise SystemExit("interrupted waiter open must not enter")
+                except KeyboardInterrupt:
+                    pass
+                else:
+                    raise SystemExit("interrupted waiter open must raise")
+            finally:
+                plan_mod._flock = original_flock
+            held_open_lock = held_open / ".kestrel-first-load.lock"
+            if not held_open_lock.exists():
+                raise SystemExit("interrupted lock open must not unlink the holder lock")
+            probe = os.open(held_open_lock, os.O_RDWR)
+            try:
+                try:
+                    plan_mod.fcntl.flock(probe, plan_mod.fcntl.LOCK_EX | plan_mod.fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise SystemExit(
+                        "interrupted lock open must leave the holder lock exclusive")
+            finally:
+                os.close(probe)
+        finally:
+            held_open_release.write_text("go\n")
+            held_open_holder.wait(timeout=5)
+        if held_open_holder.returncode != 0:
+            raise SystemExit(
+                f"lock holder must exit cleanly after interrupted open: {held_open_holder.returncode}")
+
     print("PASS first load")
 
 

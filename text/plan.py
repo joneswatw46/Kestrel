@@ -177,6 +177,15 @@ def _flock(fd: int, op: int) -> None:
                 raise
 
 
+def _try_exclusive_lock(fd: int) -> bool:
+    """Return True if this descriptor holds or can take the exclusive lock."""
+    try:
+        _flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
 def _open_lock_file(path: Path) -> int:
     flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC
     nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -206,6 +215,10 @@ def _plan_lock(dest: Path):
     opened read-only. A regular lock file opened for writing can take the
     exclusive lock on local and network filesystems. The file is removed
     after publish so a failed first load can leave an empty --cache.
+    Cleanup unlinks only while this process holds the exclusive lock, so an
+    interrupted waiter cannot remove a holder lock. If acquisition is
+    interrupted after the file is opened, cleanup takes the lock when it is
+    free and then removes the leftover file.
     """
     dest.mkdir(parents=True, exist_ok=True)
     path = dest / LOCK_NAME
@@ -219,9 +232,6 @@ def _plan_lock(dest: Path):
                 _flock(fd, fcntl.LOCK_EX)
                 acquired = True
             except OSError as exc:
-                if fd is not None:
-                    os.close(fd)
-                    fd = None
                 raise PlanError(f"cannot lock plan directory: {exc}") from exc
             try:
                 matched = _same_lock_file(fd, path)
@@ -239,6 +249,8 @@ def _plan_lock(dest: Path):
         yield
     finally:
         if fd is not None:
+            if not acquired:
+                acquired = _try_exclusive_lock(fd)
             if acquired:
                 try:
                     if _same_lock_file(fd, path):
