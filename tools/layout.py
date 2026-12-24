@@ -575,9 +575,8 @@ def require_layout_identity(kir: dict, plan: dict) -> dict:
     _require(recorded == expect, "model.kir layout_id does not match layout")
     _require(plan_id == expect, "execution.kplan layout_id does not match layout")
     mapping = select_mapping(layout)
-    if "mapping" in plan:
-        _require(plan.get("mapping") == mapping["name"],
-                 "execution.kplan mapping does not match the recorded layout")
+    _require(plan.get("mapping") == mapping["name"],
+             "execution.kplan mapping does not match the recorded layout")
     # Top-level leftovers from the old stamp must not disagree with the identity.
     if "nibble_order" in kir:
         aliases = {"low-first": "low-nibble-even", "high-first": "high-nibble-even"}
@@ -621,9 +620,15 @@ def _declared_unknown_format(params: dict) -> str | None:
 
 
 def tensor_format(name: str, row: dict) -> str:
-    encoding = row.get("format") or row.get("encoding") or row.get("dtype")
-    _require(isinstance(encoding, str) and encoding, f"tensor {name} is missing a format")
-    return encoding
+    fmt = row.get("format")
+    encoding = row.get("encoding")
+    if isinstance(encoding, str) and encoding:
+        _require(encoding in IMPLEMENTED_FORMATS, f"unknown format {encoding} on {name}")
+        if isinstance(fmt, str) and fmt:
+            _require(encoding == fmt, f"unknown format {encoding} on {name}")
+    chosen = fmt or encoding or row.get("dtype")
+    _require(isinstance(chosen, str) and chosen, f"tensor {name} is missing a format")
+    return chosen
 
 
 def layout_path_for(fmt: str, layout: dict) -> str:
@@ -654,6 +659,10 @@ def bind_tensor_formats(params: dict, tensors: dict, layout: dict) -> dict:
     for name, row in tensors.items():
         fmt = tensor_format(name, row)
         _require(fmt in IMPLEMENTED_FORMATS, f"unknown format {fmt} on {name}")
+        encoding = row.get("encoding")
+        if isinstance(encoding, str) and encoding:
+            _require(encoding in IMPLEMENTED_FORMATS and encoding == fmt,
+                     f"unknown format {encoding} on {name}")
         path = layout_path_for(fmt, layout)
         recorded_layout = {}
         if fmt == "MXFP4-E2M1":
@@ -701,6 +710,10 @@ def require_tensor_formats(kir: dict, plan: dict) -> None:
         _require(isinstance(row, dict), f"tensor {name} is not an object")
         fmt = tensor_format(name, row)
         _require(fmt in IMPLEMENTED_FORMATS, f"unknown format {fmt} on {name}")
+        encoding = row.get("encoding")
+        if isinstance(encoding, str) and encoding:
+            _require(encoding in IMPLEMENTED_FORMATS and encoding == fmt,
+                     f"unknown format {encoding} on {name}")
         path = row.get("layout_path")
         expect_path = layout_path_for(fmt, layout)
         _require(path == expect_path, f"tensor {name} layout path does not match format {fmt}")
@@ -754,7 +767,10 @@ def read_kplan_defaults(plan: dict) -> dict:
              and kernels.get("projections") == "basalt.mistral5.bf16"
              and kernels.get("restore") == "official.qscale_weight",
              "execution.kplan kernel defaults are not the native mixed path")
-    _require(defaults.get("mapping") == plan.get("mapping"),
+    mapping = plan.get("mapping")
+    _require(isinstance(mapping, str) and mapping,
+             "execution.kplan mapping default is missing")
+    _require(defaults.get("mapping") == mapping,
              "execution.kplan mapping default does not match the plan")
     _require(defaults.get("layout_id") == plan.get("layout_id"),
              "execution.kplan layout default does not match the plan")

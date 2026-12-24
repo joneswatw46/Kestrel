@@ -642,8 +642,7 @@ bool select_layout_mapping(const Json& kir, const Json& plan, LayoutMapping& map
         return fail(err, "layout identity mismatch: no engine mapping for nibble pairing");
     }
     std::string recorded_mapping;
-    if (const Json* mapped = field(plan, "mapping");
-        mapped && (!as_string(mapped, recorded_mapping) || recorded_mapping != mapping.name))
+    if (!as_string(field(plan, "mapping"), recorded_mapping) || recorded_mapping != mapping.name)
         return fail(err, "layout identity mismatch: execution.kplan mapping");
     if (const Json* nibble = field(kir, "nibble_order")) {
         std::string stamped;
@@ -711,6 +710,14 @@ bool require_tensor_formats(const Json& kir, const Json& plan, const LayoutMappi
             return fail(err, "layout identity mismatch: tensor " + name + " is missing a format");
         if (!implemented_format(fmt))
             return fail(err, "layout identity mismatch: unknown format " + fmt + " on " + name);
+        if (const Json* encoding = field(row, "encoding")) {
+            std::string encoded;
+            if (!as_string(encoding, encoded) || encoded != fmt)
+                return fail(err, "layout identity mismatch: unknown format " +
+                            (encoded.empty() ? std::string("encoding") : encoded) + " on " + name);
+            if (!implemented_format(encoded))
+                return fail(err, "layout identity mismatch: unknown format " + encoded + " on " + name);
+        }
         if (!as_string(field(row, "layout_path"), path) || path != layout_path_for(fmt, mapping.nibble_pairing))
             return fail(err, "layout identity mismatch: tensor " + name + " layout path does not match format " + fmt);
         const Json* ident = field(*recorded, name.c_str());
@@ -747,11 +754,15 @@ bool require_tensor_formats(const Json& kir, const Json& plan, const LayoutMappi
     const Json* formats = layout ? field(*layout, "formats") : nullptr;
     if (!formats || formats->type != Json::ARR || formats->a.size() != seen.size())
         return fail(err, "layout identity mismatch: layout format list does not match per-tensor formats");
+    std::map<std::string, bool> listed;
     for (const Json& item : formats->a) {
         std::string fmt;
-        if (!as_string(&item, fmt) || !seen[fmt])
+        if (!as_string(&item, fmt) || !seen[fmt] || listed[fmt])
             return fail(err, "layout identity mismatch: layout format list does not match per-tensor formats");
+        listed[fmt] = true;
     }
+    if (listed.size() != seen.size())
+        return fail(err, "layout identity mismatch: layout format list does not match per-tensor formats");
     const bool observed_mixed = seen.size() > 1;
     if (const Json* mixed = layout ? field(*layout, "mixed") : nullptr) {
         if (mixed->type != Json::BOOL || mixed->b != observed_mixed)

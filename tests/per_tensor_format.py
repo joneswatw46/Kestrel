@@ -164,10 +164,42 @@ def main() -> None:
                            "multi-format inventory with mixed=false must fail the format gate")
 
         write_fixture_plan(stub)
+        kir = json.loads((stub / "model.kir").read_text())
+        plan = json.loads((stub / "execution.kplan").read_text())
+        kir["layout"]["formats"] = ["BF16", "BF16", "MXFP4-E2M1", "UE8M0", "F32-pow2", "BF16+FP8-qscale"]
+        kir["layout_id"] = layout_id.layout_id(kir["layout"])
+        rewrite_plan(stub, kir, plan)
+        expect_verify_fail(stub, "format list",
+                           "duplicated format list that omits a used format must fail")
+
+        write_fixture_plan(stub)
+        kir = json.loads((stub / "model.kir").read_text())
+        plan = json.loads((stub / "execution.kplan").read_text())
+        name = "layers.0.experts.0.w1.weight"
+        kir["tensors"][name]["encoding"] = "NVFP4"
+        kir_raw = encode(kir)
+        (stub / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((stub / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (stub / "model.lock").write_bytes(lock_raw)
+        plan["lock_sha256"] = digest(lock_raw)
+        (stub / "execution.kplan").write_bytes(encode(plan))
+        expect_verify_fail(stub, "unknown format",
+                           "unimplemented encoding must reject even when format is implemented")
+
+        write_fixture_plan(stub)
         plan = json.loads((stub / "execution.kplan").read_text())
         plan.pop("defaults")
         (stub / "execution.kplan").write_bytes(encode(plan))
         expect_verify_fail(stub, "defaults", "missing kplan defaults must fail after identity verify")
+
+        write_fixture_plan(stub)
+        plan = json.loads((stub / "execution.kplan").read_text())
+        plan.pop("mapping")
+        plan["defaults"].pop("mapping")
+        (stub / "execution.kplan").write_bytes(encode(plan))
+        expect_verify_fail(stub, "mapping", "missing mapping default must fail")
 
         write_fixture_plan(stub)
         plan = json.loads((stub / "execution.kplan").read_text())
