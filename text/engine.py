@@ -108,6 +108,7 @@ class ProcessEngine:
         self._stderr_tail: list[str] = []
         self._stderr_lock = threading.Lock()
         self._stdout_q: queue.Queue[str | None] = queue.Queue()
+        self._stdout_eof = False
         self._start()
 
     def _drain_stderr(self) -> None:
@@ -134,10 +135,15 @@ class ProcessEngine:
             return "".join(self._stderr_tail).strip()
 
     def _readline(self, timeout: float | None = None) -> str | None:
+        if self._stdout_eof:
+            return None
         try:
-            return self._stdout_q.get(timeout=timeout)
+            line = self._stdout_q.get(timeout=timeout)
         except queue.Empty:
             raise TimeoutError("engine stdout timed out")
+        if line is None:
+            self._stdout_eof = True
+        return line
 
     def _start(self) -> None:
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0"]
@@ -179,16 +185,22 @@ class ProcessEngine:
             raise EngineError("engine is not running")
         payload = f"GEN {int(max_new)} " + ",".join(str(int(t)) for t in ids) + "\n"
         with self.lock:
-            self.proc.stdin.write(payload)
-            self.proc.stdin.flush()
+            try:
+                self.proc.stdin.write(payload)
+                self.proc.stdin.flush()
+            except OSError as e:
+                raise EngineError(f"engine closed during generation: {e}") from e
             stopped = False
             finished = False
             self.last_finish = "stop"
             try:
                 while True:
                     if cancel.is_set() and not stopped:
-                        self.proc.stdin.write("STOP\n")
-                        self.proc.stdin.flush()
+                        try:
+                            self.proc.stdin.write("STOP\n")
+                            self.proc.stdin.flush()
+                        except OSError:
+                            pass
                         stopped = True
                     try:
                         line = self._readline(timeout=0.05)
@@ -220,7 +232,12 @@ class ProcessEngine:
                         except OSError:
                             pass
                     while True:
-                        line = self._readline()
+                        try:
+                            line = self._readline(timeout=0.05)
+                        except TimeoutError:
+                            if self.proc is not None and self.proc.poll() is not None:
+                                break
+                            continue
                         if not line or line.startswith("DONE ") or line.startswith("ERR "):
                             if line and line.startswith("DONE "):
                                 fields = line.split()

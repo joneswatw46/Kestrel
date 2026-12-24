@@ -468,6 +468,41 @@ raise SystemExit(1)
         else:
             raise SystemExit("failed engine should not become READY")
 
+        dying = Path(tmp) / "die-engine"
+        write_fake_engine(dying, """
+import sys
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("GEN"):
+        sys.stdout.write("T 1000\\n")
+        sys.stdout.flush()
+        raise SystemExit(1)
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(dying), str(model_dir), spec=0, ready_timeout=3)
+        cancel = threading.Event()
+        started = time.time()
+        try:
+            list(engine.generate([1, 2, 3], 4, cancel))
+        except EngineError:
+            pass
+        else:
+            raise SystemExit("engine exit during generation should fail the request")
+        if time.time() - started > 2:
+            raise SystemExit("engine exit hung the generation slot")
+        started = time.time()
+        try:
+            list(engine.generate([1, 2, 3], 4, cancel))
+        except EngineError:
+            pass
+        else:
+            raise SystemExit("dead engine should fail the next request")
+        if time.time() - started > 2:
+            raise SystemExit("dead engine hung the next request")
+        engine.close()
+
 
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
