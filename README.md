@@ -1,6 +1,6 @@
 # Kestrel Inference Engine
 
-[AI Lab Roadmap](docs/ai-lab-roadmap.md)定義研究階段、Kestrel 五版的交付與驗收邊界，以及跨版相依。
+[引擎規劃與驗收](docs/engine-plan.md) · [AI Lab Roadmap 與逐層進度](docs/ai-lab-roadmap.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
 
 Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。**V1 完成點是第三階段**，即 RTX PRO 5000 72GB（SM120 TP1）通過完整驗收並凍結可重播的基線。V1 完成後，須另確認穩定多路服務與[服務交接](docs/validation-plan.md#v1-後的服務交接)，才開始單台 DGX Spark SM121 移植。雙 Spark RoCE TP2 與三種配置的同版回歸屬於後續擴充。見[六階段與進度計算](docs/validation-plan.md#里程碑與相依)。
 
