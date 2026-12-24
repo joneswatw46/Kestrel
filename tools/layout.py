@@ -726,7 +726,11 @@ def require_tensor_formats(kir: dict, plan: dict) -> None:
     _require(plan_layout.get("tensor_formats") == recorded,
              "execution.kplan per-tensor formats do not match model.kir")
     # Official Nano is mixed: MXFP4 experts, qscale projections, native BF16/F32.
-    if layout.get("mixed"):
+    observed_mixed = len(formats) > 1
+    if "mixed" in layout:
+        _require(layout.get("mixed") is observed_mixed,
+                 "layout mixed flag does not match per-tensor formats")
+    if observed_mixed:
         _require("MXFP4-E2M1" in formats, "mixed checkpoint is missing MXFP4 experts")
         _require("BF16" in formats or "BF16+FP8-qscale" in formats,
                  "mixed checkpoint is missing BF16 tensors")

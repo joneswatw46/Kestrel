@@ -155,6 +155,15 @@ def main() -> None:
         expect_verify_fail(stub, "per-tensor formats", "empty tensor inventory must fail the format gate")
 
         write_fixture_plan(stub)
+        kir = json.loads((stub / "model.kir").read_text())
+        plan = json.loads((stub / "execution.kplan").read_text())
+        kir["layout"]["mixed"] = False
+        kir["layout_id"] = layout_id.layout_id(kir["layout"])
+        rewrite_plan(stub, kir, plan)
+        expect_verify_fail(stub, "mixed flag",
+                           "multi-format inventory with mixed=false must fail the format gate")
+
+        write_fixture_plan(stub)
         plan = json.loads((stub / "execution.kplan").read_text())
         plan.pop("defaults")
         (stub / "execution.kplan").write_bytes(encode(plan))

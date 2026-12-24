@@ -752,7 +752,12 @@ bool require_tensor_formats(const Json& kir, const Json& plan, const LayoutMappi
         if (!as_string(&item, fmt) || !seen[fmt])
             return fail(err, "layout identity mismatch: layout format list does not match per-tensor formats");
     }
-    if (seen.size() > 1 && (!has_mxfp4 || !has_bf16))
+    const bool observed_mixed = seen.size() > 1;
+    if (const Json* mixed = layout ? field(*layout, "mixed") : nullptr) {
+        if (mixed->type != Json::BOOL || mixed->b != observed_mixed)
+            return fail(err, "layout identity mismatch: layout mixed flag does not match per-tensor formats");
+    }
+    if (observed_mixed && (!has_mxfp4 || !has_bf16))
         return fail(err, "layout identity mismatch: mixed checkpoint is missing MXFP4 or BF16 tensors");
     return true;
 }
