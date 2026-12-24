@@ -6,7 +6,7 @@ Basalt `--serve` line protocol against an official directory.
 from __future__ import annotations
 
 import os
-import selectors
+import queue
 import subprocess
 import threading
 import time
@@ -96,52 +96,69 @@ class MockEngine:
 class ProcessEngine:
     """One resident `basalt --model DIR --serve --spec 0` process."""
 
-    def __init__(self, engine_bin: str, model_dir: str, spec: int = 0):
+    def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900):
         if spec != 0:
             raise EngineError("Phase 4 text service requires --spec 0")
         self.engine_bin = engine_bin
         self.model_dir = model_dir
+        self.ready_timeout = ready_timeout
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
         self.last_finish = "stop"
         self._stderr_tail: list[str] = []
+        self._stderr_lock = threading.Lock()
+        self._stdout_q: queue.Queue[str | None] = queue.Queue()
         self._start()
 
     def _drain_stderr(self) -> None:
         if self.proc is None or self.proc.stderr is None:
             return
         for line in self.proc.stderr:
-            self._stderr_tail.append(line)
-            if len(self._stderr_tail) > 200:
-                self._stderr_tail.pop(0)
+            with self._stderr_lock:
+                self._stderr_tail.append(line)
+                if len(self._stderr_tail) > 200:
+                    self._stderr_tail.pop(0)
+
+    def _drain_stdout(self) -> None:
+        if self.proc is None or self.proc.stdout is None:
+            self._stdout_q.put(None)
+            return
+        try:
+            for line in self.proc.stdout:
+                self._stdout_q.put(line)
+        finally:
+            self._stdout_q.put(None)
 
     def _stderr_text(self) -> str:
-        return "".join(self._stderr_tail).strip()
+        with self._stderr_lock:
+            return "".join(self._stderr_tail).strip()
+
+    def _readline(self, timeout: float | None = None) -> str | None:
+        try:
+            return self._stdout_q.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError("engine stdout timed out")
 
     def _start(self) -> None:
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0"]
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, env=os.environ.copy())
-        assert self.proc.stdout is not None
         threading.Thread(target=self._drain_stderr, daemon=True).start()
-        deadline = time.time() + 900
-        selector = selectors.DefaultSelector()
-        selector.register(self.proc.stdout, selectors.EVENT_READ)
-        try:
-            while time.time() < deadline:
+        threading.Thread(target=self._drain_stdout, daemon=True).start()
+        deadline = time.time() + self.ready_timeout
+        while time.time() < deadline:
+            remaining = max(0.0, deadline - time.time())
+            try:
+                line = self._readline(timeout=min(1.0, remaining) or 0.01)
+            except TimeoutError:
                 if self.proc.poll() is not None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
-                remaining = max(0.0, deadline - time.time())
-                if not selector.select(timeout=min(1.0, remaining)):
-                    continue
-                line = self.proc.stdout.readline()
-                if not line:
-                    raise EngineError(f"engine exited before READY: {self._stderr_text()}")
-                if line.startswith("READY "):
-                    return
-        finally:
-            selector.close()
+                continue
+            if line is None:
+                raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+            if line.startswith("READY "):
+                return
         raise EngineError("engine did not become READY")
 
     def reset(self) -> None:
@@ -173,7 +190,10 @@ class ProcessEngine:
                         self.proc.stdin.write("STOP\n")
                         self.proc.stdin.flush()
                         stopped = True
-                    line = self.proc.stdout.readline()
+                    try:
+                        line = self._readline(timeout=0.05)
+                    except TimeoutError:
+                        continue
                     if not line:
                         raise EngineError("engine closed during generation")
                     line = line.strip()
@@ -192,7 +212,7 @@ class ProcessEngine:
                             self.last_finish = "cancel"
                         return
             finally:
-                if not finished and self.proc.stdin and self.proc.stdout:
+                if not finished and self.proc.stdin:
                     if not stopped:
                         try:
                             self.proc.stdin.write("STOP\n")
@@ -200,9 +220,9 @@ class ProcessEngine:
                         except OSError:
                             pass
                     while True:
-                        line = self.proc.stdout.readline()
+                        line = self._readline()
                         if not line or line.startswith("DONE ") or line.startswith("ERR "):
-                            if line.startswith("DONE "):
+                            if line and line.startswith("DONE "):
                                 fields = line.split()
                                 if len(fields) >= 6:
                                     self.last_finish = fields[5]

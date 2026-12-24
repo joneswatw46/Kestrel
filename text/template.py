@@ -69,6 +69,7 @@ class ReplyAssembler:
         self.tok = tokenizer
         self.thinking = False
         self.seen_think = False
+        self.skip_answer_prefix = False
         self.answer = Utf8Stream()
         self.parts: list[str] = []
 
@@ -81,19 +82,27 @@ class ReplyAssembler:
             return ""
         if token == self.tok.think_end:
             self.thinking = False
+            self.skip_answer_prefix = True
             return ""
         if token < 1000:
             return ""
         if self.thinking:
             return ""
-        piece = self.answer.push(self.tok.token_bytes(token))
-        if piece:
-            self.parts.append(piece)
+        return self._emit(self.answer.push(self.tok.token_bytes(token)))
+
+    def _emit(self, piece: str) -> str:
+        if not piece:
+            return ""
+        if self.skip_answer_prefix:
+            piece = piece.lstrip("\n")
+            if not piece:
+                return ""
+            self.skip_answer_prefix = False
+        self.parts.append(piece)
         return piece
 
     def finish(self) -> str:
-        tail = self.answer.finish()
-        if tail and not self.thinking:
-            self.parts.append(tail)
-            return tail
-        return ""
+        if self.thinking:
+            self.answer.finish()
+            return ""
+        return self._emit(self.answer.finish())

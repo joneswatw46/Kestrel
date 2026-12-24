@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from text.engine import EngineError, ProcessEngine  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import encode_single_user, render_single_user  # noqa: E402
 
@@ -209,7 +210,7 @@ def test_openai_and_sse(model_dir: Path) -> None:
 
 def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
     port = free_port()
-    proc = start_server(model_dir, port, "[THINK]secret[/THINK]hello")
+    proc = start_server(model_dir, port, "[THINK]secret[/THINK]\nhello")
     try:
         _, body = post(port, {
             "messages": [{"role": "user", "content": "hello"}],
@@ -219,6 +220,33 @@ def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
         content = body["choices"][0]["message"]["content"]
         if content != "hello" or "secret" in content or "[THINK]" in content:
             raise SystemExit(f"thinking tokens leaked into the reply: {body}")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": True,
+                "temperature": 0,
+                "max_tokens": 64,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode()
+        pieces = []
+        for line in raw.splitlines():
+            if not line.startswith("data: "):
+                continue
+            data = line[6:]
+            if data == "[DONE]":
+                continue
+            chunk = json.loads(data)
+            delta = chunk["choices"][0]["delta"]
+            if "content" in delta:
+                pieces.append(delta["content"])
+        streamed = "".join(pieces)
+        if streamed != "hello":
+            raise SystemExit(f"stream reply after thinking mismatch: {raw!r}")
     finally:
         stop_server(proc)
 
@@ -404,6 +432,43 @@ def test_stream_engine_error(model_dir: Path) -> None:
         stop_server(proc)
 
 
+def write_fake_engine(path: Path, body: str) -> None:
+    path.write_text("#!/usr/bin/env python3\n" + body)
+    path.chmod(0o755)
+
+
+def test_process_engine_ready_and_stderr(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        ready = Path(tmp) / "ready-engine"
+        write_fake_engine(ready, """
+import sys, time
+sys.stdout.write("INFO boot=1\\nREADY 4096\\n")
+sys.stdout.flush()
+sys.stderr.write("load log\\n" * 400)
+sys.stderr.flush()
+for line in sys.stdin:
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(ready), str(model_dir), spec=0, ready_timeout=3)
+        engine.close()
+
+        failed = Path(tmp) / "fail-engine"
+        write_fake_engine(failed, """
+import sys
+sys.stderr.write("missing official weights\\n")
+sys.stderr.flush()
+raise SystemExit(1)
+""")
+        try:
+            ProcessEngine(str(failed), str(model_dir), spec=0, ready_timeout=3)
+        except EngineError as e:
+            if "missing official weights" not in str(e):
+                raise SystemExit(f"engine failure lost stderr diagnostic: {e}")
+        else:
+            raise SystemExit("failed engine should not become READY")
+
+
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
     proc = subprocess.Popen(
@@ -432,6 +497,7 @@ def main() -> None:
         test_cancel_then_next(model_dir)
         test_nonstream_cancel(model_dir)
         test_stream_engine_error(model_dir)
+        test_process_engine_ready_and_stderr(model_dir)
         test_launcher_starts_mock(model_dir)
     print("PASS text service")
 
