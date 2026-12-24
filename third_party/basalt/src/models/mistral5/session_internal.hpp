@@ -308,6 +308,8 @@ private:
                    bool keys_only, bool xq = false, int state = -1);
     /// Serial-window SDSA internals for KESTREL_NATIVE_DUMP. No-op when the flag is off.
     void dump_sdsa_internals(Work& w, const BlockWeights& b, const SdsaCache& c, int rows);
+    /// Serial-window MoE internals for KESTREL_NATIVE_DUMP. No-op when the flag is off.
+    void dump_moe_internals(Work& w, const BlockWeights& b, int rows);
     void moe(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, float* out);
     void moe_start(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring);
     void moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, float* out, const Mx8* warm = nullptr);

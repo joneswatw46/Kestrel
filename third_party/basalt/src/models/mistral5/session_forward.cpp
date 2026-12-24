@@ -403,6 +403,48 @@ void Session::dump_sdsa_internals(Work& w, const BlockWeights& b, const SdsaCach
     }
 }
 
+// Copy MoE internals after the shared FFN and the routed join, before residual write-back.
+// Residual t{pos}_moe{layer}.f32 and t{pos}_ids{layer}.i32 stay on the existing contract.
+void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
+    const char* dir = native_dump_dir();
+    if (!dir || rows != 1 || !segs_.empty() || b.moe.layer < 0) return;
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return;
+    if (side_ && cudaStreamSynchronize(side_) != cudaSuccess) return;
+    int32_t pos0 = 0;
+    if (!w.io || cudaMemcpy(&pos0, w.io + w.R, sizeof pos0, cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    if (pos0 < 0) return;
+
+    const int E = g_.n_embd;
+    const int layer = b.b.layer;
+    const int n_expert = g_.n_expert;
+    const int n_used = g_.n_used;
+    const int n_latent = g_.n_latent;
+    const int64_t ffh_n = b.moe.sh_up.rows > 0 ? b.moe.sh_up.rows : (int64_t) g_.n_ff_exp;
+
+    auto write_named = [&](const char* tag, const void* data, std::size_t nbytes, std::size_t expected) {
+        char name[128];
+        std::snprintf(name, sizeof name, "t%d_moe%d_%s.f32", (int) pos0, layer, tag);
+        native_dump_write(dir, name, data, nbytes, expected);
+    };
+    auto dump_f32 = [&](const char* tag, const float* src, std::size_t n) {
+        if (!src || n == 0) return;
+        std::vector<float> host(n);
+        if (cudaMemcpy(host.data(), src, n * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+        write_named(tag, host.data(), n * sizeof(float), n * sizeof(float));
+    };
+
+    dump_f32("xr", w.xr, (std::size_t) E);
+    dump_f32("rlog", w.rlog, n_expert > 0 ? (std::size_t) n_expert : 0);
+    dump_f32("rw", w.rw, n_used > 0 ? (std::size_t) n_used : 0);
+    dump_f32("lat", w.lat, n_latent > 0 ? (std::size_t) n_latent : 0);
+    dump_f32("ex", w.ex_rows, (n_used > 0 && n_latent > 0) ? (std::size_t) n_used * (std::size_t) n_latent : 0);
+    dump_f32("latn", w.latn, n_latent > 0 ? (std::size_t) n_latent : 0);
+    dump_f32("routed", w.routed, (std::size_t) E);
+    dump_f32("xf", w.xf, (std::size_t) E);
+    dump_f32("ffh", w.ffh, ffh_n > 0 ? (std::size_t) ffh_n : 0);
+    dump_f32("sh", w.upd, (std::size_t) E);
+}
+
 // The routed experts of the rows' inputs `x` (normed) into `out`: the router, the latent projection, the experts on the
 // card from the tier's table (and those off it through the doorbell, `ring`), their weighted sum's norm and the projection
 // back. moe_start up to the experts' launch (the CPU's begin at once), moe_finish from their merge: the block reads its
@@ -646,6 +688,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         }
         pend = {w.upd, w.routed, b.ffn.write, b.ffn.retain};
         if (dump_dir) {
+            if (window && rows == 1 && segs_.empty()) dump_moe_internals(w, b, rows);
             step({}, {}, 0);
             dump_streams("moe", b.b.layer);
             if (window && rows == 1 && segs_.empty() && cudaStreamSynchronize(stream_) == cudaSuccess &&

@@ -26,6 +26,21 @@
 //   t{pos}_sdsa{layer}_att.f32   FP32 LE  [n_head * head_dim]      attention output      Nano 4096 / 16384 B
 //   t{pos}_sdsa{layer}_upd.f32   FP32 LE  [n_embd]                 mixer update          Nano 3072 / 12288 B
 //
+// MoE internals (serial window, rows==1, non-batch; after shared FFN and routed join, before residual write-back;
+// at least token 0/1 layer 32; every serial MoE layer is written):
+//   t{pos}_moe{layer}_xr.f32     FP32 LE  [n_embd]                 routed reader input   Nano 3072 / 12288 B
+//   t{pos}_moe{layer}_rlog.f32   FP32 LE  [n_expert]               router logits         Nano 512 / 2048 B
+//   t{pos}_moe{layer}_rw.f32     FP32 LE  [n_used]                 router weights        Nano 10 / 40 B
+//   t{pos}_moe{layer}_lat.f32    FP32 LE  [n_latent]               latent down           Nano 768 / 3072 B
+//   t{pos}_moe{layer}_ex.f32     FP32 LE  [n_used * n_latent]      expert rows           Nano 10x768 / 30720 B
+//     Expert-major in router id / slot order.
+//   t{pos}_moe{layer}_latn.f32   FP32 LE  [n_latent]               combined+normed latent Nano 768 / 3072 B
+//   t{pos}_moe{layer}_routed.f32 FP32 LE  [n_embd]                 routed up-proj        Nano 3072 / 12288 B
+//   t{pos}_moe{layer}_xf.f32     FP32 LE  [n_embd]                 shared MLP input      Nano 3072 / 12288 B
+//   t{pos}_moe{layer}_ffh.f32    FP32 LE  [n_ff_exp]               shared hidden up/act  Nano 4096 / 16384 B
+//   t{pos}_moe{layer}_sh.f32     FP32 LE  [n_embd]                 shared MLP output     Nano 3072 / 12288 B
+//     Source is w.upd before residual write-back. Residual t{pos}_moe{layer}.f32 stays the 36864-byte post-combine dump.
+//
 // All device copies happen after cudaStreamSynchronize. Host FP8 decode is comparison-only.
 #pragma once
 
@@ -52,6 +67,23 @@ constexpr std::size_t kNativeDumpKvBf16RowBytes = 1024;  // 2 * 256 BF16, MTP
 constexpr std::size_t kNativeDumpKvFp32RowBytes = 2048;  // 2 * 256 FP32, native official
 constexpr std::size_t kNativeDumpIdxRowBytes = 132;   // 128 E4M3 + 1 fp32 scale
 constexpr std::size_t kNativeDumpResidualBytes = 36864;  // 3 * 3072 * 4
+
+/// Nano / V1 MoE geometry used by the dump contract. Live dumps still take sizes from Geometry.
+constexpr int kNativeDumpMoeLayer = 32;
+constexpr int kNativeDumpExperts = 512;
+constexpr int kNativeDumpUsed = 10;
+constexpr int kNativeDumpLatent = 768;
+constexpr int kNativeDumpFfExp = 4096;
+constexpr std::size_t kNativeDumpMoeXrBytes = 12288;      // 3072 FP32
+constexpr std::size_t kNativeDumpMoeRlogBytes = 2048;     // 512 FP32
+constexpr std::size_t kNativeDumpMoeRwBytes = 40;         // 10 FP32
+constexpr std::size_t kNativeDumpMoeLatBytes = 3072;      // 768 FP32
+constexpr std::size_t kNativeDumpMoeExBytes = 30720;      // 10 * 768 FP32
+constexpr std::size_t kNativeDumpMoeLatnBytes = 3072;     // 768 FP32
+constexpr std::size_t kNativeDumpMoeRoutedBytes = 12288;  // 3072 FP32
+constexpr std::size_t kNativeDumpMoeXfBytes = 12288;      // 3072 FP32
+constexpr std::size_t kNativeDumpMoeFfhBytes = 16384;     // 4096 FP32
+constexpr std::size_t kNativeDumpMoeShBytes = 12288;      // 3072 FP32
 
 /// Directory from KESTREL_NATIVE_DUMP, or nullptr when unset or empty (dump stays off).
 const char* native_dump_dir();
