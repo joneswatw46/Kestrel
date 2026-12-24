@@ -89,6 +89,49 @@ int main() {
           "FP32 KV dumps use the .f32 suffix");
     check(kNativeDumpKvBf16RowBytes == 1024, "Nano BF16 KV dump row is 1024 bytes");
     check(kNativeDumpKvFp32RowBytes == 2048, "Nano FP32 KV dump row is 2048 bytes");
+    check(kNativeDumpMoeLayer == 32, "Phase 2 MoE dump layer is 32");
+    check(kNativeDumpExperts == 512, "Nano MoE dump expert count is 512");
+    check(kNativeDumpUsed == 10, "Nano MoE dump uses 10 experts");
+    check(kNativeDumpLatent == 768, "Nano MoE dump latent width is 768");
+    check(kNativeDumpFfExp == 4096, "Nano MoE dump shared hidden is 4096");
+    check(kNativeDumpMoeXrBytes == 12288, "Nano MoE xr dump is 12288 bytes");
+    check(kNativeDumpMoeRlogBytes == 2048, "Nano MoE rlog dump is 2048 bytes");
+    check(kNativeDumpMoeRwBytes == 40, "Nano MoE rw dump is 40 bytes");
+    check(kNativeDumpMoeLatBytes == 3072, "Nano MoE lat dump is 3072 bytes");
+    check(kNativeDumpMoeExBytes == 30720, "Nano MoE expert-row dump is 30720 bytes");
+    check(kNativeDumpMoeLatnBytes == 3072, "Nano MoE latn dump is 3072 bytes");
+    check(kNativeDumpMoeRoutedBytes == 12288, "Nano MoE routed dump is 12288 bytes");
+    check(kNativeDumpMoeXfBytes == 12288, "Nano MoE xf dump is 12288 bytes");
+    check(kNativeDumpMoeFfhBytes == 16384, "Nano MoE ffh dump is 16384 bytes");
+    check(kNativeDumpMoeShBytes == 12288, "Nano MoE shared dump is 12288 bytes");
+
+    auto write_moe = [&](const char* name, std::size_t nbytes) {
+        std::vector<std::uint8_t> buf(nbytes, 0x3c);
+        check(native_dump_write(dir.c_str(), name, buf.data(), buf.size(), nbytes), name);
+        check(file_bytes(dir + "/" + name) == nbytes, "written MoE dump size matches");
+    };
+    write_moe("t0_moe32_xr.f32", kNativeDumpMoeXrBytes);
+    write_moe("t0_moe32_rlog.f32", kNativeDumpMoeRlogBytes);
+    write_moe("t0_moe32_rw.f32", kNativeDumpMoeRwBytes);
+    write_moe("t0_moe32_lat.f32", kNativeDumpMoeLatBytes);
+    write_moe("t0_moe32_ex.f32", kNativeDumpMoeExBytes);
+    write_moe("t0_moe32_latn.f32", kNativeDumpMoeLatnBytes);
+    write_moe("t0_moe32_routed.f32", kNativeDumpMoeRoutedBytes);
+    write_moe("t0_moe32_xf.f32", kNativeDumpMoeXfBytes);
+    write_moe("t0_moe32_ffh.f32", kNativeDumpMoeFfhBytes);
+    write_moe("t0_moe32_sh.f32", kNativeDumpMoeShBytes);
+    write_moe("t1_moe32_xr.f32", kNativeDumpMoeXrBytes);
+
+    std::vector<float> moe_short((std::size_t) kNativeDumpE, 0.5f);
+    check(!native_dump_write(dir.c_str(), "t0_moe32_rlog.f32", moe_short.data(),
+                             kNativeDumpMoeRlogBytes - 4, kNativeDumpMoeRlogBytes),
+          "short MoE rlog buffer is rejected");
+    check(file_bytes(dir + "/t0_moe32_rlog.f32") == kNativeDumpMoeRlogBytes,
+          "rejected short MoE write leaves the previous complete file");
+    check(!native_dump_write(dir.c_str(), "t0_moe32_ex.f32", nullptr, kNativeDumpMoeExBytes, kNativeDumpMoeExBytes),
+          "null MoE expert-row buffer is rejected");
+    check(file_bytes(dir + "/t0_moe32_ex.f32") == kNativeDumpMoeExBytes,
+          "rejected null MoE write leaves the previous complete file");
     std::vector<std::uint8_t> kv_fp32(kNativeDumpKvFp32RowBytes, 0x3c);
     check(native_dump_write(dir.c_str(), "t0_sdsa5_kv.f32", kv_fp32.data(), kv_fp32.size(),
                             kNativeDumpKvFp32RowBytes),
@@ -131,6 +174,17 @@ int main() {
     std::remove((dir + "/t1_sdsa5_kv.fp8").c_str());
     std::remove((dir + "/t0_sdsa5_kv.f32").c_str());
     std::remove((dir + "/t1_sdsa5_sel.i32").c_str());
+    std::remove((dir + "/t0_moe32_xr.f32").c_str());
+    std::remove((dir + "/t0_moe32_rlog.f32").c_str());
+    std::remove((dir + "/t0_moe32_rw.f32").c_str());
+    std::remove((dir + "/t0_moe32_lat.f32").c_str());
+    std::remove((dir + "/t0_moe32_ex.f32").c_str());
+    std::remove((dir + "/t0_moe32_latn.f32").c_str());
+    std::remove((dir + "/t0_moe32_routed.f32").c_str());
+    std::remove((dir + "/t0_moe32_xf.f32").c_str());
+    std::remove((dir + "/t0_moe32_ffh.f32").c_str());
+    std::remove((dir + "/t0_moe32_sh.f32").c_str());
+    std::remove((dir + "/t1_moe32_xr.f32").c_str());
     rmdir(dir.c_str());
     return 0;
 }
