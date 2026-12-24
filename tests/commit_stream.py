@@ -432,6 +432,30 @@ def read_trace_pair(src, policy, rows):
     return first
 
 
+def gpu_paths(checkpoint, trace, paths):
+    """Independently check every distinct physical path before recording timings."""
+    import numpy as np
+    from mtp_eos import gpu_reference
+
+    keys = [key for depths in paths for key in histories(depths)]
+    ids = {}
+    order = [ids.setdefault(key, len(ids)) for key in keys]
+    tails = [key for key in ids if isinstance(key, tuple)]
+    leaves = [key for key in tails if not any(other[:-1] == key for other in tails)]
+    arr = np.memmap(trace, '<f4', 'r').reshape(len(keys), ROW_BYTES // 4)
+    # Capture all actual paths, including duplicates and the reset. Missing
+    # causal parents are an error, even if the terminal text happens to match.
+    branches = [[ids[key[:i]] for i in range(1, len(key)+1)] for key in leaves]
+    for index, parent in enumerate(branches):
+        assert [tails[child - 19] for child in parent] == [
+            leaves[index][:i] for i in range(1, len(parent)+1)]
+    gpu_reference(checkpoint, 'paths', trace=arr, order=order,
+                  parents=np.array([row + [-1] * (max(map(len, branches)) - len(row))
+                                    for row in branches]),
+                  suffixes=np.array([list(row) + [-1] * (max(map(len, leaves)) - len(row))
+                                     for row in leaves]))
+
+
 def complete_reference(exe, checkpoint, prompt, env, trace, reference):
     """Fill the one rejected window absent from the fixed-depth trace."""
     from text_recovery import drain
@@ -453,6 +477,8 @@ def complete_reference(exe, checkpoint, prompt, env, trace, reference):
         digest = hashlib.sha256(memoryview(first)[:28 * ROW_BYTES]).hexdigest()
         assert digest == ANCHOR_23, ('anchor 23', digest)
         check_rows(io.BytesIO(first), ROW_BYTES, [depths], reference, record=True)
+    if 'KESTREL_L4_PYTHON' in os.environ:
+        gpu_paths(checkpoint, path, [depths, depths])
 
 
 def trial_environment(policy, stream, trace, cpu_trace):
@@ -549,6 +575,8 @@ def run(exe, checkpoint, prompt, policy, stream, trace=None, *, cpu_trace=False,
         assert hashlib.sha256(raw).hexdigest() == expected
         if reference is not None and policy == 'fixed':
             check_rows(io.BytesIO(raw), ROW_BYTES, [paths[0]], reference, record=True)
+        if 'KESTREL_L4_PYTHON' in os.environ and policy == 'fixed':
+            gpu_paths(checkpoint, trace, paths)
         print('PASS trace', policy, rows_per_answer, expected, flush=True)
     return sample
 

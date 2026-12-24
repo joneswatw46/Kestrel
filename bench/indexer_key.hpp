@@ -13,6 +13,9 @@
 #include <numeric>
 #include <sstream>
 #include <string_view>
+#ifdef __CUDACC__
+#include "l4_rank.cuh"
+#endif
 
 namespace bench {
 using IndexHeads = std::array<double, 4>;
@@ -252,6 +255,18 @@ public:
         };
         constexpr std::size_t batch = 4;
         std::size_t pos = 0;
+#ifdef __CUDACC__
+        if (l4::enabled()) {
+            static thread_local l4::Buffer reference;
+            const auto gpu = reference.scores(rows, query.data(), heads ? heads->data() : nullptr);
+            for (; pos < rows.size(); ++pos) {
+                if (rows.size() <= 3 || rows.size() == kestrel::kDsaTopK + 1) {
+                    if (gpu[pos] != score(pos)) fail(" GPU reference disagrees with CPU row=", pos);
+                }
+                check(pos, gpu[pos]);
+            }
+        }
+#endif
         for (; pos + batch <= rows.size(); pos += batch) {
             std::array<IndexHeads, batch> dots;
             try {
