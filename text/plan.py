@@ -163,9 +163,11 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         raise PlanError("execution.kplan values must stay native")
     try:
         mapping = layout_id.require_layout_identity(kir, plan)
+        layout_id.require_tensor_formats(kir, plan)
+        defaults = layout_id.read_kplan_defaults(plan)
     except layout_id.LayoutError as exc:
         raise PlanError(f"layout identity mismatch: {exc}") from exc
-    if mapping["rewrite"] != "none":
+    if mapping["rewrite"] != "none" or defaults.get("rewrite") != "none":
         raise PlanError("layout identity refuses MXFP8 rewrite")
     return plan_dir
 
@@ -176,15 +178,17 @@ def write_fixture_plan(model_dir: str | Path, cache_dir: str | Path | None = Non
     dest = Path(cache_dir) if cache_dir else root
     dest.mkdir(parents=True, exist_ok=True)
     hashes = {name: hash_file(root / name) for name in OFFICIAL}
-    layout = layout_id.official_layout_template(
-        source_order=["fixture.weight"], load_order=["fixture.weight"])
+    tensors = layout_id.official_fixture_tensors()
+    names = list(tensors)
+    layout = layout_id.official_layout_template(source_order=names, load_order=names)
+    layout_id.bind_tensor_formats({}, tensors, layout)
     identity = layout_id.layout_id(layout)
     mapping = layout_id.select_mapping(layout)
     ir = encode(dict(schema=1, content_id=digest(encode(hashes)),
                      group_values=layout["group_values"], nibble_order="low-first",
                      layout=layout, layout_id=identity,
                      load_order=layout["load_order"], source_order=layout["source_order"],
-                     tensors={}))
+                     tensors=tensors))
     lock = dict(schema=1, repo=REPO, revision=REV, sha256=hashes, ir_sha256=digest(ir))
     lock_raw = encode(lock)
     plan = dict(schema=1, lock_sha256=digest(lock_raw), sm=120, tp=1, rank=0,
@@ -192,6 +196,7 @@ def write_fixture_plan(model_dir: str | Path, cache_dir: str | Path | None = Non
                 mode=mode, index_cache=mode != "A", values="native",
                 mx_scales="CuTe-128x4", page_cache=mode == "C",
                 layout=layout, layout_id=identity, mapping=mapping["name"])
+    plan["defaults"] = layout_id.make_kplan_defaults(plan)
     (dest / "model.kir").write_bytes(ir)
     (dest / "model.lock").write_bytes(lock_raw)
     (dest / "execution.kplan").write_bytes(encode(plan))

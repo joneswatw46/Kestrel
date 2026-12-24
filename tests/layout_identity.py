@@ -116,6 +116,15 @@ def main() -> None:
                 raise SystemExit("prepare must probe that nibble pairings are distinct")
             if kir["source_order"] == sorted(kir["source_order"]):
                 raise SystemExit("source order must keep checkpoint order, not alphabetical names")
+            formats = {row["format"] for row in kir["tensors"].values()}
+            if formats != {"MXFP4-E2M1", "UE8M0", "BF16+FP8-qscale", "F32-pow2", "BF16"}:
+                raise SystemExit(f"prepare must record mixed per-tensor formats: {formats}")
+            if kir["tensors"][fixture.W]["layout_path"] != "mxfp4-adjacent-sidecar":
+                raise SystemExit("MXFP4 tensors must record the adjacent sidecar layout path")
+            if kir["tensors"][fixture.P]["layout"]["math"] != "div-e4m3-mul":
+                raise SystemExit("qscale projections must record restore math per tensor")
+            layout_id.require_tensor_formats(kir, plan)
+            layout_id.read_kplan_defaults(plan)
 
             params = json.loads((root / "params.json").read_text())
             params["quantization"]["nibble_pairing"] = "high-nibble-even"
@@ -129,6 +138,8 @@ def main() -> None:
                 raise SystemExit("prepare must measure declared high-nibble pairing")
             if kir["nibble_order"] != "high-first":
                 raise SystemExit("KIR nibble_order must follow the measured pairing")
+            if kir["tensors"][fixture.W]["layout_path"] != "mxfp4-adjacent-sidecar-high-nibble":
+                raise SystemExit("high-nibble MXFP4 must record a distinct layout path")
 
         stub = base / "official"
         write_official_stub(stub)

@@ -19,6 +19,11 @@ sys.path.insert(0, str(ROOT))
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
 from text.official import OfficialDirError, require_official_dir  # noqa: E402
 from text.plan import PlanError, verify_startup_plan  # noqa: E402
+
+_TOOLS = ROOT / "tools"
+if str(_TOOLS) not in sys.path:
+    sys.path.insert(0, str(_TOOLS))
+import layout as layout_id  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import ReplyAssembler, encode_single_user, user_text  # noqa: E402
 
@@ -302,8 +307,11 @@ def main(argv: list[str] | None = None) -> int:
         model_dir = require_official_dir(args.model_dir)
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
         plan_dir = verify_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
+        # Identity/layout already verified. Runtime then reads kplan defaults.
+        plan = json.loads((plan_dir / "execution.kplan").read_bytes())
+        layout_id.read_kplan_defaults(plan)
         tokenizer = Tekken(model_dir / "tekken.json")
-    except (OfficialDirError, PlanError, ValueError) as e:
+    except (OfficialDirError, PlanError, ValueError, layout_id.LayoutError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     cache_dir = Path(args.cache).resolve() if args.cache else (

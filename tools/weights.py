@@ -96,7 +96,8 @@ def scan(root, inspect):
         elif name.endswith(".qscale_weight"):
             encoding = "F32-pow2"
         tensors[name] = dict(shard=shard, dtype=dtype, shape=list(map(int, dims.split(","))),
-                             offset=int(offset), size=int(size), scale=scale, encoding=encoding)
+                             offset=int(offset), size=int(size), scale=scale, encoding=encoding,
+                             format=encoding)
     require(len(tensors) == COUNT and sum(t["size"] for t in tensors.values()) == TOTAL
             and sum(t["encoding"] == "MXFP4-E2M1" for t in tensors.values()) == MX,
             "unsupported Nano inventory")
@@ -169,17 +170,19 @@ def mapping_name(layout):
 
 
 def plan(lock, mode, layout):
-    return dict(schema=1, lock_sha256=digest(encode(lock)), sm=120, tp=1, rank=0,
-                revision=REV, kernel="kestrel-basalt/mistral5/bf16-mxfp4",
-                kernels=dict(experts="basalt.mistral5.mxfp4",
-                             projections="basalt.mistral5.bf16",
-                             gdp="basalt.mistral5.bf16",
-                             output="basalt.mistral5.bf16",
-                             restore="official.qscale_weight"),
-                mode=mode, index_cache=mode != "A",
-                values="native", mx_scales="CuTe-128x4", page_cache=mode == "C",
-                layout=layout, layout_id=layout_id.layout_id(layout),
-                mapping=mapping_name(layout))
+    recorded = dict(schema=1, lock_sha256=digest(encode(lock)), sm=120, tp=1, rank=0,
+                    revision=REV, kernel="kestrel-basalt/mistral5/bf16-mxfp4",
+                    kernels=dict(experts="basalt.mistral5.mxfp4",
+                                 projections="basalt.mistral5.bf16",
+                                 gdp="basalt.mistral5.bf16",
+                                 output="basalt.mistral5.bf16",
+                                 restore="official.qscale_weight"),
+                    mode=mode, index_cache=mode != "A",
+                    values="native", mx_scales="CuTe-128x4", page_cache=mode == "C",
+                    layout=layout, layout_id=layout_id.layout_id(layout),
+                    mapping=mapping_name(layout))
+    recorded["defaults"] = layout_id.make_kplan_defaults(recorded)
+    return recorded
 
 
 def refuse_converted(root):
@@ -220,6 +223,10 @@ def prepare(root, inspect, files, source, cache, mode):
     for row in tensors.values():
         if row["encoding"] == "MXFP4-E2M1":
             row["nibble_pairing"] = pairing
+    try:
+        layout_id.bind_tensor_formats(layout_id.read_params(root), tensors, layout)
+    except layout_id.LayoutError as exc:
+        raise ValueError(str(exc)) from exc
     scan_ms = elapsed(start)
     start = time.monotonic()
     samples = deep(root, inspect, files, tensors)
@@ -248,7 +255,13 @@ def consume(cache, source, mode):
             "KIR layout identity is missing, prepare again")
     raw = (cache / "execution.kplan").read_bytes()
     require(raw == encode(plan(lock, mode, layout)), "invalid execution plan, prepare again")
-    return json.loads(raw)
+    recorded = json.loads(raw)
+    try:
+        layout_id.require_tensor_formats(kir, recorded)
+        layout_id.read_kplan_defaults(recorded)
+    except layout_id.LayoutError as exc:
+        raise ValueError(str(exc)) from exc
+    return recorded
 
 
 def hardware():
@@ -293,6 +306,10 @@ def budget(args, files, source, inspector):
     for row in tensors.values():
         if row["encoding"] == "MXFP4-E2M1":
             row["nibble_pairing"] = pairing
+    try:
+        layout_id.bind_tensor_formats(layout_id.read_params(args.root), tensors, layout)
+    except layout_id.LayoutError as exc:
+        raise ValueError("KIR does not match source") from exc
     ir = model_ir(source, tensors, layout)
     require(ir == (args.cache / "model.kir").read_bytes(), "KIR does not match source")
     gpu = hardware()

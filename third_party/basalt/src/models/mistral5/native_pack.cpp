@@ -480,6 +480,12 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     std::filesystem::path cache;
     if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) cache = env;
     if (!kestrel::load_layout_mapping(path, cache, mapping, err)) return false;
+    kestrel::PlanDefaults defaults;
+    if (!kestrel::load_kplan_defaults(path, cache, defaults, err)) return false;
+    if (defaults.mapping != mapping.name || defaults.rewrite != "none") {
+        err = "layout identity mismatch: kplan defaults do not match the recorded mapping";
+        return false;
+    }
     p.native.mapping = mapping.name;
     p.native.nibble_pairing = mapping.nibble_pairing;
     p.native.remap_nibbles = mapping.remap_nibbles;
