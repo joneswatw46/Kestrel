@@ -475,21 +475,28 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     dump_f32("ffh", w.ffh, ffh_n > 0 ? (std::size_t) ffh_n : 0);
     dump_f32("sh", w.upd, (std::size_t) E);
 
-    // Expert internals. Skip rather than write zeros when the plan or on-card experts are missing.
+    // Expert internals. Skip rather than write zeros when the serial plan is missing or cannot cover every slot.
+    // Do not consult off_card(): that flag is the doorbell/handoff, and stays true even when every expert is in VRAM.
     if (n_used <= 0 || n_latent <= 0 || n_ff <= 0 || n_latent % 32 != 0 || n_ff % 32 != 0) return;
     if (!w.exq || !w.ex_scr || !w.ex_dst || !w.ex_rows || !w.ex_ptr || !w.ex_start || !w.ex_ng || !w.ex_tok) return;
-    TierExperts* experts = m_.experts();
-    if (!experts || experts->off_card() || !experts->all_on_card()) return;
 
     const int pairs = rows * n_used;
+    int32_t n_groups = 0;
+    if (cudaMemcpy(&n_groups, w.ex_ng, sizeof n_groups, cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    if (n_groups < 0 || n_groups > pairs) return;
+    int32_t n_entries = 0;
+    if (cudaMemcpy(&n_entries, w.ex_start + n_groups, sizeof n_entries, cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    if (n_entries <= 0 || n_entries > pairs) return;
+
+    std::vector<int32_t> dst((std::size_t) n_entries);
+    if (cudaMemcpy(dst.data(), w.ex_dst, dst.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    if (!native_dump_plan_covers_slots(dst.data(), n_entries, n_used)) return;
+
     const size_t lat_q8 = (size_t) (n_latent / 32) * kNativeDumpQ8BlockBytes;
     const size_t f = (size_t) pairs * (size_t) n_ff * sizeof(float);
     const size_t fa = (f + 255) & ~(size_t) 255;
-    const size_t hq_bytes = (size_t) pairs * (size_t) (n_ff / 32) * kNativeDumpQ8BlockBytes;
+    const size_t hq_bytes = (size_t) n_entries * (size_t) (n_ff / 32) * kNativeDumpQ8BlockBytes;
     const uint8_t* hq_dev = static_cast<const uint8_t*>(w.ex_scr) + 3 * fa;
-
-    std::vector<int32_t> dst((std::size_t) pairs);
-    if (cudaMemcpy(dst.data(), w.ex_dst, dst.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) != cudaSuccess) return;
 
     std::vector<std::uint8_t> latq_raw(lat_q8);
     if (cudaMemcpy(latq_raw.data(), w.exq, lat_q8, cudaMemcpyDeviceToHost) == cudaSuccess) {
@@ -500,10 +507,10 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
 
     std::vector<std::uint8_t> hq_raw(hq_bytes);
     if (cudaMemcpy(hq_raw.data(), hq_dev, hq_bytes, cudaMemcpyDeviceToHost) == cudaSuccess) {
-        std::vector<float> actq_ent((std::size_t) pairs * (std::size_t) n_ff);
+        std::vector<float> actq_ent((std::size_t) n_entries * (std::size_t) n_ff);
         std::vector<float> actq((std::size_t) n_used * (std::size_t) n_ff);
         if (native_dump_decode_q8_1(hq_raw.data(), hq_bytes, actq_ent.data(), actq_ent.size()) &&
-            native_dump_scatter_slots(actq_ent.data(), dst.data(), pairs, n_used, n_ff, actq.data()))
+            native_dump_scatter_slots(actq_ent.data(), dst.data(), n_entries, n_used, n_ff, actq.data()))
             write_named("actq", actq.data(), actq.size() * sizeof(float), actq.size() * sizeof(float));
     }
 
@@ -533,11 +540,11 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     if (cudaMemcpy(gate.data(), gate_dev, gate.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
     if (cudaMemcpy(up.data(), up_dev, up.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
 
-    std::vector<float> w1_ent((std::size_t) pairs * (std::size_t) n_ff);
+    std::vector<float> w1_ent((std::size_t) n_entries * (std::size_t) n_ff);
     std::vector<float> w1((std::size_t) n_used * (std::size_t) n_ff);
     std::vector<float> act((std::size_t) n_used * (std::size_t) n_ff);
-    if (!native_dump_gateless_w1(gate.data(), up.data(), pairs, n_ff, w1_ent.data())) return;
-    if (!native_dump_scatter_slots(w1_ent.data(), dst.data(), pairs, n_used, n_ff, w1.data())) return;
+    if (!native_dump_gateless_w1(gate.data(), up.data(), n_entries, n_ff, w1_ent.data())) return;
+    if (!native_dump_scatter_slots(w1_ent.data(), dst.data(), n_entries, n_used, n_ff, w1.data())) return;
     native_dump_relu2(w1.data(), act.data(), act.size(), g_.clamp > 0.f ? g_.clamp : 16.f);
     write_named("w1", w1.data(), w1.size() * sizeof(float), w1.size() * sizeof(float));
     write_named("act", act.data(), act.size() * sizeof(float), act.size() * sizeof(float));

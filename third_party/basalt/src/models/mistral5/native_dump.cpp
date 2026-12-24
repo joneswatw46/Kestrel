@@ -101,6 +101,17 @@ bool native_dump_decode_q8_1(const void* q8, std::size_t q8_bytes, float* out, s
     return true;
 }
 
+bool native_dump_plan_covers_slots(const std::int32_t* dst, int n_entries, int n_used) {
+    if (!dst || n_entries <= 0 || n_used <= 0 || n_entries != n_used) return false;
+    std::vector<char> seen((std::size_t) n_used, 0);
+    for (int e = 0; e < n_entries; ++e) {
+        const int slot = dst[e];
+        if (slot < 0 || slot >= n_used || seen[(std::size_t) slot]) return false;
+        seen[(std::size_t) slot] = 1;
+    }
+    return true;
+}
+
 bool native_dump_scatter_slots(const float* entries, const std::int32_t* dst, int n_entries, int n_used, int width,
                                float* slots) {
     if (!entries || !dst || !slots || n_entries <= 0 || n_used <= 0 || width <= 0) return false;

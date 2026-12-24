@@ -127,6 +127,10 @@ float native_dump_fp16_to_fp32(std::uint16_t bits);
 /// `q8_bytes` must be `(n / 32) * 36`. Value = fp16(d) * qs[i]. Returns false on a short/null buffer.
 bool native_dump_decode_q8_1(const void* q8, std::size_t q8_bytes, float* out, std::size_t n);
 
+/// True when `dst[0..n_entries)` is a permutation of slots `0..n_used-1`. Serial dumps use this to skip
+/// incomplete plans rather than writing zeros. `off_card()` is not consulted: it is the doorbell flag.
+bool native_dump_plan_covers_slots(const std::int32_t* dst, int n_entries, int n_used);
+
 /// Scatter plan/group-order rows `[n_entries][width]` into slot-major `[n_used][width]` with `dst[e]`.
 /// `dst[e]` is `row * n_used + slot`; serial dumps use `row == 0`. Returns false if a destination is out of range
 /// or two entries claim the same slot.

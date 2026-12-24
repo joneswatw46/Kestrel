@@ -195,6 +195,12 @@ int main() {
     dst[1] = 1;
     check(!native_dump_scatter_slots(entries.data(), dst.data(), 2, 2, 2, slots.data()),
           "duplicate slot destinations are rejected");
+    dst[0] = 1;
+    dst[1] = 0;
+    check(native_dump_plan_covers_slots(dst.data(), 2, 2), "complete serial plan covers every slot");
+    check(!native_dump_plan_covers_slots(dst.data(), 1, 2), "short plan does not cover every slot");
+    dst[1] = 1;
+    check(!native_dump_plan_covers_slots(dst.data(), 2, 2), "duplicate destinations do not cover every slot");
     std::vector<std::uint8_t> kv_fp32(kNativeDumpKvFp32RowBytes, 0x3c);
     check(native_dump_write(dir.c_str(), "t0_sdsa5_kv.f32", kv_fp32.data(), kv_fp32.size(),
                             kNativeDumpKvFp32RowBytes),
