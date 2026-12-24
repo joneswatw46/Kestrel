@@ -104,6 +104,15 @@ int main() {
     check(kNativeDumpMoeXfBytes == 12288, "Nano MoE xf dump is 12288 bytes");
     check(kNativeDumpMoeFfhBytes == 16384, "Nano MoE ffh dump is 16384 bytes");
     check(kNativeDumpMoeShBytes == 12288, "Nano MoE shared dump is 12288 bytes");
+    check(kNativeDumpQ8BlockBytes == 36, "q8_1 dump block is 36 bytes");
+    check(kNativeDumpMoeLatQ8Bytes == 864, "Nano MoE q8_1 latent is 864 bytes");
+    check(kNativeDumpMoeLatQBytes == 3072, "Nano MoE latq dump is 3072 bytes");
+    check(kNativeDumpMoeW1Bytes == 163840, "Nano MoE w1 dump is 163840 bytes");
+    check(kNativeDumpMoeActBytes == 163840, "Nano MoE act dump is 163840 bytes");
+    check(kNativeDumpMoeActQBytes == 163840, "Nano MoE actq dump is 163840 bytes");
+    check(kNativeDumpMoeActQ8Bytes == 46080, "Nano MoE q8_1 activation is 46080 bytes");
+    check(kNativeDumpMoeW2Bytes == 30720, "Nano MoE w2 dump is 30720 bytes");
+    check(kNativeDumpMoeW2Bytes == kNativeDumpMoeExBytes, "w2 dump matches existing expert-row bytes");
 
     auto write_moe = [&](const char* name, std::size_t nbytes) {
         std::vector<std::uint8_t> buf(nbytes, 0x3c);
@@ -114,6 +123,11 @@ int main() {
     write_moe("t0_moe32_rlog.f32", kNativeDumpMoeRlogBytes);
     write_moe("t0_moe32_rw.f32", kNativeDumpMoeRwBytes);
     write_moe("t0_moe32_lat.f32", kNativeDumpMoeLatBytes);
+    write_moe("t0_moe32_latq.f32", kNativeDumpMoeLatQBytes);
+    write_moe("t0_moe32_w1.f32", kNativeDumpMoeW1Bytes);
+    write_moe("t0_moe32_act.f32", kNativeDumpMoeActBytes);
+    write_moe("t0_moe32_actq.f32", kNativeDumpMoeActQBytes);
+    write_moe("t0_moe32_w2.f32", kNativeDumpMoeW2Bytes);
     write_moe("t0_moe32_ex.f32", kNativeDumpMoeExBytes);
     write_moe("t0_moe32_latn.f32", kNativeDumpMoeLatnBytes);
     write_moe("t0_moe32_routed.f32", kNativeDumpMoeRoutedBytes);
@@ -121,6 +135,8 @@ int main() {
     write_moe("t0_moe32_ffh.f32", kNativeDumpMoeFfhBytes);
     write_moe("t0_moe32_sh.f32", kNativeDumpMoeShBytes);
     write_moe("t1_moe32_xr.f32", kNativeDumpMoeXrBytes);
+    write_moe("t1_moe32_w1.f32", kNativeDumpMoeW1Bytes);
+    write_moe("t1_moe32_act.f32", kNativeDumpMoeActBytes);
 
     std::vector<float> moe_short((std::size_t) kNativeDumpE, 0.5f);
     check(!native_dump_write(dir.c_str(), "t0_moe32_rlog.f32", moe_short.data(),
@@ -132,6 +148,70 @@ int main() {
           "null MoE expert-row buffer is rejected");
     check(file_bytes(dir + "/t0_moe32_ex.f32") == kNativeDumpMoeExBytes,
           "rejected null MoE write leaves the previous complete file");
+    check(!native_dump_write(dir.c_str(), "t0_moe32_w1.f32", nullptr, kNativeDumpMoeW1Bytes, kNativeDumpMoeW1Bytes),
+          "null MoE w1 buffer is rejected");
+    check(file_bytes(dir + "/t0_moe32_w1.f32") == kNativeDumpMoeW1Bytes,
+          "rejected null MoE w1 write leaves the previous complete file");
+    check(!native_dump_write(dir.c_str(), "t0_moe32_act.f32", moe_short.data(), kNativeDumpMoeActBytes - 4,
+                             kNativeDumpMoeActBytes),
+          "short MoE act buffer is rejected");
+    check(file_bytes(dir + "/t0_moe32_act.f32") == kNativeDumpMoeActBytes,
+          "rejected short MoE act write leaves the previous complete file");
+
+    check(native_dump_fp16_to_fp32(0x3c00) == 1.0f, "fp16 1.0 decodes");
+    check(native_dump_fp16_to_fp32(0x0000) == 0.0f, "fp16 0.0 decodes");
+    check(native_dump_fp16_to_fp32(0x0001) == 0x1p-24f, "fp16 min subnormal decodes");
+    check(native_dump_fp16_to_fp32(0x0200) == 0x1p-15f, "fp16 mid subnormal decodes");
+    check(native_dump_fp16_to_fp32(0x03ff) == 1023.0f * 0x1p-24f, "fp16 max subnormal decodes");
+    check(native_dump_fp16_to_fp32(0x0400) == 0x1p-14f, "fp16 min normal decodes");
+    check(native_dump_fp16_to_fp32(0x8001) == -0x1p-24f, "fp16 negative min subnormal decodes");
+    std::vector<std::uint8_t> q8(kNativeDumpQ8BlockBytes, 0);
+    q8[0] = 0x00;
+    q8[1] = 0x3c;  // fp16 1.0 little-endian
+    for (int i = 0; i < 32; ++i) q8[4 + i] = (std::uint8_t) (std::int8_t) (i - 16);
+    std::vector<float> decoded(32, 0.f);
+    check(native_dump_decode_q8_1(q8.data(), q8.size(), decoded.data(), decoded.size()), "q8_1 block decodes");
+    check(decoded[0] == -16.0f && decoded[16] == 0.0f && decoded[31] == 15.0f, "q8_1 value is fp16(d) * qs[i]");
+    check(!native_dump_decode_q8_1(q8.data(), q8.size() - 1, decoded.data(), decoded.size()),
+          "short q8_1 buffer is rejected");
+    q8[0] = 0x01;
+    q8[1] = 0x00;  // fp16 min subnormal
+    q8[4] = 2;
+    check(native_dump_decode_q8_1(q8.data(), q8.size(), decoded.data(), decoded.size()),
+          "q8_1 block with a subnormal scale decodes");
+    check(decoded[0] == 2.0f * 0x1p-24f, "subnormal q8_1 scale is not halved");
+
+    std::vector<float> gate(4, 0.f), up(4, 0.f), w1(8, 0.f);
+    gate[0] = 1.f;
+    gate[1] = 2.f;
+    gate[2] = 3.f;
+    gate[3] = 4.f;
+    up[0] = 5.f;
+    up[1] = 6.f;
+    up[2] = 7.f;
+    up[3] = 8.f;
+    check(native_dump_gateless_w1(gate.data(), up.data(), 2, 4, w1.data()), "gateless w1 reconstructs");
+    check(w1[0] == 1.f && w1[1] == 2.f && w1[2] == 5.f && w1[3] == 6.f && w1[4] == 3.f && w1[7] == 8.f,
+          "w1 concatenates gate then up per entry");
+    std::vector<float> act(8, 0.f);
+    native_dump_relu2(w1.data(), act.data(), act.size(), 16.f);
+    check(act[0] > 0.f, "squared-ReLU of a positive w1 is positive");
+
+    std::vector<float> entries = {10.f, 11.f, 20.f, 21.f};
+    std::vector<std::int32_t> dst = {1, 0};
+    std::vector<float> slots(4, 0.f);
+    check(native_dump_scatter_slots(entries.data(), dst.data(), 2, 2, 2, slots.data()), "slot scatter succeeds");
+    check(slots[0] == 20.f && slots[1] == 21.f && slots[2] == 10.f && slots[3] == 11.f,
+          "scatter writes slot-major rows from plan order");
+    dst[1] = 1;
+    check(!native_dump_scatter_slots(entries.data(), dst.data(), 2, 2, 2, slots.data()),
+          "duplicate slot destinations are rejected");
+    dst[0] = 1;
+    dst[1] = 0;
+    check(native_dump_plan_covers_slots(dst.data(), 2, 2), "complete serial plan covers every slot");
+    check(!native_dump_plan_covers_slots(dst.data(), 1, 2), "short plan does not cover every slot");
+    dst[1] = 1;
+    check(!native_dump_plan_covers_slots(dst.data(), 2, 2), "duplicate destinations do not cover every slot");
     std::vector<std::uint8_t> kv_fp32(kNativeDumpKvFp32RowBytes, 0x3c);
     check(native_dump_write(dir.c_str(), "t0_sdsa5_kv.f32", kv_fp32.data(), kv_fp32.size(),
                             kNativeDumpKvFp32RowBytes),
@@ -178,6 +258,11 @@ int main() {
     std::remove((dir + "/t0_moe32_rlog.f32").c_str());
     std::remove((dir + "/t0_moe32_rw.f32").c_str());
     std::remove((dir + "/t0_moe32_lat.f32").c_str());
+    std::remove((dir + "/t0_moe32_latq.f32").c_str());
+    std::remove((dir + "/t0_moe32_w1.f32").c_str());
+    std::remove((dir + "/t0_moe32_act.f32").c_str());
+    std::remove((dir + "/t0_moe32_actq.f32").c_str());
+    std::remove((dir + "/t0_moe32_w2.f32").c_str());
     std::remove((dir + "/t0_moe32_ex.f32").c_str());
     std::remove((dir + "/t0_moe32_latn.f32").c_str());
     std::remove((dir + "/t0_moe32_routed.f32").c_str());
@@ -185,6 +270,8 @@ int main() {
     std::remove((dir + "/t0_moe32_ffh.f32").c_str());
     std::remove((dir + "/t0_moe32_sh.f32").c_str());
     std::remove((dir + "/t1_moe32_xr.f32").c_str());
+    std::remove((dir + "/t1_moe32_w1.f32").c_str());
+    std::remove((dir + "/t1_moe32_act.f32").c_str());
     rmdir(dir.c_str());
     return 0;
 }
