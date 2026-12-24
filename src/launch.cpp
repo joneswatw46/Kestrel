@@ -4,6 +4,11 @@
 #include <string_view>
 #include <vector>
 
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+
 namespace fs = std::filesystem;
 
 static constexpr const char* kOfficial[] = {
@@ -15,6 +20,10 @@ static constexpr const char* kOfficial[] = {
     "params.json",
     "tekken.json",
 };
+
+#ifndef KESTREL_SOURCE_DIR
+#define KESTREL_SOURCE_DIR "."
+#endif
 
 static bool ends_with(std::string_view value, std::string_view suffix) {
     return value.size() >= suffix.size() &&
@@ -28,25 +37,75 @@ static void refuse(const std::string& message) {
 static void check_token(std::string_view token) {
     if (ends_with(token, ".basalt") || token.find(".basalt/") != std::string_view::npos)
         refuse("refusing .basalt pack");
-    if (token == "--mxfp8" || token == "--convert" || token == "--convert-mxfp8" ||
-        token == "serve" || token == "--serve")
+    if (token == "--mxfp8" || token == "--convert" || token == "--convert-mxfp8")
         refuse("refusing converted-pack or load-time MXFP8 startup");
+    if (token == "serve")
+        refuse("refusing .basalt serve PACK startup");
+}
+
+static bool flag_takes_value(std::string_view arg) {
+    return arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
+           arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--script";
+}
+
+static std::string find_python(const std::string& given) {
+    if (!given.empty()) return given;
+    if (const char* env = std::getenv("KESTREL_PYTHON"); env && *env) return env;
+    return "python3";
+}
+
+static std::string find_service() {
+    if (const char* env = std::getenv("KESTREL_TEXT_SERVICE"); env && *env) return env;
+    const fs::path compiled = fs::path(KESTREL_SOURCE_DIR) / "text" / "server.py";
+    if (fs::is_regular_file(compiled)) return compiled.string();
+    refuse("text service server.py is missing");
+    return {};
+}
+
+static std::string find_engine(const std::string& given, const char* argv0) {
+    if (!given.empty()) return given;
+    if (const char* env = std::getenv("KESTREL_ENGINE_BIN"); env && *env) return env;
+    std::error_code ec;
+    const fs::path self = fs::weakly_canonical(fs::path(argv0), ec);
+    const fs::path sibling = (ec ? fs::path(argv0) : self).parent_path() / "basalt";
+    if (fs::is_regular_file(sibling)) return sibling.string();
+    return {};
 }
 
 int main(int argc, char** argv) try {
-    std::string model_dir;
+    std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec = "0";
+    std::string max_tokens = "128", script;
+    bool check_only = false, mock_engine = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         check_token(arg);
-        if (arg == "--model-dir") {
-            if (i + 1 >= argc) refuse("missing --model-dir");
-            model_dir = argv[++i];
-            check_token(model_dir);
+        if (arg == "--help") {
+            std::cout << "kestrel --model-dir DIR [--host H] [--port P] [--spec 0] [--check]\n"
+                         "         [--mock-engine] [--engine-bin BIN] [--python PY]\n";
+            return 0;
+        }
+        if (arg == "--check") {
+            check_only = true;
             continue;
         }
-        if (arg == "--help") {
-            std::cout << "kestrel --model-dir DIR\n";
-            return 0;
+        if (arg == "--mock-engine") {
+            mock_engine = true;
+            continue;
+        }
+        if (arg == "--serve") continue;
+        if (flag_takes_value(arg)) {
+            if (i + 1 >= argc) refuse(std::string("missing ") + std::string(arg));
+            const std::string value = argv[++i];
+            check_token(value);
+            if (arg == "--model-dir") model_dir = value;
+            else if (arg == "--host") host = value;
+            else if (arg == "--port") port = value;
+            else if (arg == "--engine-bin") engine_bin = value;
+            else if (arg == "--python") python = value;
+            else if (arg == "--spec") spec = value;
+            else if (arg == "--max-tokens") max_tokens = value;
+            else if (arg == "--script") script = value;
+            continue;
         }
         refuse(std::string("unknown argument: ") + std::string(arg));
     }
@@ -63,8 +122,36 @@ int main(int argc, char** argv) try {
         if (ends_with(entry.path().filename().string(), ".basalt"))
             refuse("refusing .basalt pack");
     }
-    std::cout << "accepted official directory; generation closed until Phase 3\n";
-    return 0;
+    if (spec != "0") refuse("Phase 4 text service requires --spec 0");
+    if (check_only) {
+        std::cout << "accepted official directory; text service ready\n";
+        return 0;
+    }
+
+    const std::string py = find_python(python);
+    const std::string service = find_service();
+    std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),
+                                     "--host", host, "--port", port, "--spec", spec,
+                                     "--max-tokens", max_tokens};
+    if (mock_engine) {
+        args.push_back("--mock-engine");
+        if (!script.empty()) {
+            args.push_back("--script");
+            args.push_back(script);
+        }
+    } else {
+        const std::string engine = find_engine(engine_bin, argv[0]);
+        if (engine.empty()) refuse("need --engine-bin BIN for the official text service");
+        args.push_back("--engine-bin");
+        args.push_back(engine);
+    }
+    std::vector<char*> cargs;
+    cargs.reserve(args.size() + 1);
+    for (auto& a : args) cargs.push_back(a.data());
+    cargs.push_back(nullptr);
+    execvp(cargs[0], cargs.data());
+    refuse(std::string("cannot start text service: ") + std::strerror(errno));
+    return 2;
 } catch (const std::exception& error) {
     std::cerr << "kestrel: " << error.what() << '\n';
     return 2;
