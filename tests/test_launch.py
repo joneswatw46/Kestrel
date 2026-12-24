@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 0 launch rejects converted packs and load-time MXFP8."""
+"""Product launch accepts an official directory and still rejects converted packs."""
 import subprocess
 import sys
 import tempfile
@@ -32,30 +32,32 @@ def main():
         base = Path(tmp)
         official = base / "official"
         write_official(official)
-        ok = run(["--model-dir", str(official)])
-        if ok.returncode != 0 or "generation closed until Phase 3" not in ok.stdout:
-            raise SystemExit(f"official directory should pass Phase 0 gate: {ok}")
+        ok = run(["--model-dir", str(official), "--check"])
+        if ok.returncode != 0 or "text service ready" not in ok.stdout:
+            raise SystemExit(f"official directory should start the Phase 4 text service: {ok}")
+        if "generation closed until Phase 3" in ok.stdout:
+            raise SystemExit(f"launcher still reports generation closed: {ok}")
 
         pack = base / "nano.basalt"
         pack.write_bytes(b"pack")
-        bad = run(["--model-dir", str(pack)])
+        bad = run(["--model-dir", str(pack), "--check"])
         if bad.returncode == 0 or "refusing .basalt pack" not in bad.stderr:
             raise SystemExit(f".basalt path must fail: {bad}")
 
         nested = base / "mixed"
         write_official(nested)
         (nested / "extra.basalt").write_bytes(b"pack")
-        mixed = run(["--model-dir", str(nested)])
+        mixed = run(["--model-dir", str(nested), "--check"])
         if mixed.returncode == 0 or "refusing .basalt pack" not in mixed.stderr:
             raise SystemExit(f"directory with .basalt must fail: {mixed}")
 
-        mx = run(["--model-dir", str(official), "--convert-mxfp8"])
+        mx = run(["--model-dir", str(official), "--convert-mxfp8", "--check"])
         if mx.returncode == 0 or "MXFP8" not in mx.stderr:
             raise SystemExit(f"load-time MXFP8 must fail: {mx}")
 
         missing = base / "missing"
         missing.mkdir()
-        miss = run(["--model-dir", str(missing)])
+        miss = run(["--model-dir", str(missing), "--check"])
         if miss.returncode == 0 or "missing official file" not in miss.stderr:
             raise SystemExit(f"missing official files must fail: {miss}")
 
