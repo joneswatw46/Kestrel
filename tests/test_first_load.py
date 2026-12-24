@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -461,6 +463,72 @@ def main() -> None:
             raise SystemExit("first load must not follow a dest lock symlink")
         if has_plan(symlink_model):
             raise SystemExit("dest lock symlink must not publish a plan")
+
+        held = base / "held-lock"
+        held.mkdir()
+        ready = held / "ready"
+        release = held / "release"
+        entered = held / "entered"
+        holder_py = held / "holder.py"
+        waiter_py = held / "waiter.py"
+        holder_py.write_text(
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from text.plan import _plan_lock\n"
+            f"dest = Path({str(held)!r})\n"
+            "with _plan_lock(dest):\n"
+            f"    Path({str(ready)!r}).write_text('held\\n')\n"
+            f"    while not Path({str(release)!r}).exists():\n"
+            "        time.sleep(0.05)\n"
+        )
+        waiter_py.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from text.plan import _plan_lock\n"
+            f"dest = Path({str(held)!r})\n"
+            "try:\n"
+            "    with _plan_lock(dest):\n"
+            f"        Path({str(entered)!r}).write_text('entered\\n')\n"
+            "except KeyboardInterrupt:\n"
+            "    raise SystemExit(130)\n"
+        )
+        holder = subprocess.Popen([sys.executable, "-B", str(holder_py)])
+        try:
+            for _ in range(100):
+                if ready.exists():
+                    break
+                time.sleep(0.05)
+            else:
+                raise SystemExit("lock holder did not acquire the dest lock")
+            waiter = subprocess.Popen([sys.executable, "-B", str(waiter_py)])
+            time.sleep(0.3)
+            waiter.send_signal(signal.SIGINT)
+            waiter.wait(timeout=5)
+            lock_path = held / ".kestrel-first-load.lock"
+            if not lock_path.exists():
+                raise SystemExit("interrupted lock waiter must not unlink the holder lock")
+            if entered.exists():
+                raise SystemExit("interrupted lock waiter must not enter the dest lock")
+            probe = os.open(lock_path, os.O_RDWR)
+            try:
+                import fcntl
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise SystemExit("interrupted lock waiter must leave the holder lock exclusive")
+            finally:
+                os.close(probe)
+        finally:
+            release.write_text("go\n")
+            holder.wait(timeout=5)
+        if holder.returncode != 0:
+            raise SystemExit(f"lock holder must exit cleanly: {holder.returncode}")
+        if (held / ".kestrel-first-load.lock").exists():
+            raise SystemExit("lock holder must remove the dest lock file")
 
     print("PASS first load")
 

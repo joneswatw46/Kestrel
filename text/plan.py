@@ -210,11 +210,14 @@ def _plan_lock(dest: Path):
     dest.mkdir(parents=True, exist_ok=True)
     path = dest / LOCK_NAME
     fd = None
+    acquired = False
     try:
         while True:
+            acquired = False
             try:
                 fd = _open_lock_file(path)
                 _flock(fd, fcntl.LOCK_EX)
+                acquired = True
             except OSError as exc:
                 if fd is not None:
                     os.close(fd)
@@ -226,6 +229,7 @@ def _plan_lock(dest: Path):
                 matched = False
             if matched:
                 break
+            acquired = False
             try:
                 _flock(fd, fcntl.LOCK_UN)
             except OSError:
@@ -235,15 +239,16 @@ def _plan_lock(dest: Path):
         yield
     finally:
         if fd is not None:
-            try:
-                if _same_lock_file(fd, path):
-                    path.unlink()
-            except OSError:
-                pass
-            try:
-                _flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
+            if acquired:
+                try:
+                    if _same_lock_file(fd, path):
+                        path.unlink()
+                except OSError:
+                    pass
+                try:
+                    _flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
             os.close(fd)
 
 
