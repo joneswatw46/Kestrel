@@ -24,7 +24,10 @@ public:
         std::size_t protected_free;
     };
     using Reader = std::function<kestrel::Bytes(const std::string&)>;
-    Weights(const kestrel::Checkpoint&, Budget, Reader upload_source = {});
+    // Fully resident checkpoints already own the device bytes. The owner
+    // must outlive use(), including its final stream drain.
+    using Lookup = std::function<const std::uint8_t*(const std::string&)>;
+    Weights(const kestrel::Checkpoint&, Budget, Reader upload_source = {}, Lookup resident = {});
 
     // Submit only to this stream. Do not retain views after the callback.
     // Concurrent calls share one verified copy. Return waits for device use,
@@ -35,6 +38,7 @@ private:
     const kestrel::Checkpoint& checkpoint;
     Budget budget;
     Reader reader;
+    Lookup resident;
     std::mutex mutex;
     std::unique_ptr<device::Buffer> storage;
     Views views;

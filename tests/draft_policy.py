@@ -3,21 +3,101 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import statistics
-import subprocess
 import tempfile
 from time import perf_counter_ns
 
-import numpy as np
-from PIL import Image
+from recursive_paths import GREEDY, LIMIT, PROMPT, capture_policy, decode_costs, ordinary_reports
 
-from mtp_target import GREEDY, PROPOSALS
-from text_recovery import drain
-from vision_history import COLORS
+
+def check_sample(p, policy, elapsed, *, live, timed):
+    """Check one complete process observation before it can enter a rotation."""
+    assert p.stdout == ' '.join(map(str, GREEDY)) + '\n', p.stdout
+    reports = list(ordinary_reports(p.stderr))
+    if policy is None:
+        assert not reports, reports
+        return
+    line, = reports
+    row = {}
+    for field in line.split():
+        key, sep, value = field.partition('=')
+        assert sep and value and key not in row, field
+        row[key] = value
+
+    required = {'policy', 'decode_ns', 'decision_ns', 'calls', 'proposed', 'accepted', 'depths'}
+    # In live mode the off arm never constructs a draft source.
+    if live and policy != 'off':
+        required.update(('draft_ns', 'verify_ns', 'batch_calls', 'batch_rows'))
+    if timed:
+        required.add('keeps')
+        phases = ('plain', 'snapshot', 'stage', 'rollback', 'replay', 'correction', 'bonus')
+        required.update(f'{phase}_{suffix}' for phase in phases for suffix in ('count', 'ns'))
+    assert row.keys() == required, (policy, required ^ row.keys())
+    assert row['policy'] == policy
+    draft, verify, decision, decode = decode_costs(row, live=live)
+    assert 0 < decode <= elapsed, (decode, elapsed)
+
+    def number(text):
+        assert text.isascii() and text.isdecimal(), text
+        return int(text)
+
+    def sequence(name):
+        text = row.pop(name)
+        assert text.endswith(','), text
+        return list(map(number, text[:-1].split(',')))
+
+    row.pop('policy')
+    depths = sequence('depths')
+    keeps = sequence('keeps') if timed else None
+    metrics = {k: number(v) for k, v in row.items()}
+    assert len(depths) == metrics['calls'] and sum(depths) == metrics['proposed']
+    assert all(d <= 3 for d in depths) and depths[0] == 0
+    assert metrics['accepted'] <= metrics['proposed']
+    if policy == 'off':
+        assert not sum(depths)
+    elif policy == 'fixed':
+        assert max(depths) == 3
+    else:
+        assert policy == 'cpu' and sum(depths) and decision > 0
+    if timed:
+        assert len(keeps) == len(depths) and sum(keeps) == metrics['accepted']
+        assert all(k <= d for k, d in zip(keeps, depths))
+        metrics['keeps'] = keeps
+        assert metrics['plain_ns'] + draft + verify + decision <= decode
+        assert sum(metrics[k + '_ns'] for k in phases if k != 'plain') <= verify
+    return dict(metrics, depths=depths, elapsed_ns=elapsed)
+
+
+def recorded_rows(policy, candidates, result):
+    """Replay the committed prefix even for timed samples without a trace."""
+    index = list(range(PROMPT))
+    cursor, hits = PROMPT, 0
+    for depth in result['depths']:
+        pos = len(index) - PROMPT
+        assert pos < LIMIT, (pos, depth)
+        available = min(3, LIMIT - pos) if pos else 0
+        assert depth <= available and (policy != 'fixed' or depth == available), (pos, depth)
+        keep = 0
+        while keep < depth and candidates[pos - 1 + keep] == GREEDY[pos + keep]:
+            keep += 1
+        hits += keep
+        if keep < depth:
+            # A refused trial replays accepted inputs from the saved boundary.
+            cursor += depth
+        count = min(keep + 1, LIMIT - pos)
+        index.extend(range(cursor, cursor + count))
+        cursor += count
+    assert hits == result['accepted'] and len(index) == PROMPT + LIMIT, result
+    return index, cursor
 
 
 def experiment(exe, root, tmp, live=None, *, round_timing=False):
+    import numpy as np
+    from PIL import Image
+    from mtp_target import PROPOSALS
+    from text_recovery import drain
+    from vision_history import COLORS
+
     picture = tmp / 'a.png'
     Image.new('RGB', (28, 28), COLORS['A']).save(picture)
     prompt = ['text:aab', 'png:' + str(picture)]
@@ -35,6 +115,7 @@ def experiment(exe, root, tmp, live=None, *, round_timing=False):
         env.pop('KESTREL_INTERRUPT_TRIALS', None)
         env.pop('KESTREL_ROUND_TIMING', None)
         env.pop('KESTREL_COMMIT_STREAM', None)
+        env.pop('KESTREL_CPU_TRACE', None)
         if timed:
             env['KESTREL_ROUND_TIMING'] = '1'
         if trace:
@@ -43,30 +124,9 @@ def experiment(exe, root, tmp, live=None, *, round_timing=False):
             env['KESTREL_DRAFT_TRACE'] = str(draft)
         drain()
         start = perf_counter_ns()
-        p = subprocess.run([*args, *prompt], text=True, capture_output=True, env=env)
+        p = capture_policy([*args, *prompt], env)
         elapsed = perf_counter_ns() - start
-        assert p.returncode == 0, p.stderr[-600:]
-        assert list(map(int, p.stdout.split())) == GREEDY
-        if not policy:
-            return
-        line, = [s for s in p.stderr.splitlines() if s.startswith('policy=')]
-        data = dict(re.findall(r'(\w+)=([\w,]+)', line))
-        assert data.pop('policy') == policy
-        depths = list(map(int, data.pop('depths').rstrip(',').split(',')))
-        assert ('keeps' in data) == timed
-        keeps = data.pop('keeps', None)
-        metrics = {k: int(v) for k, v in data.items()}
-        if timed:
-            metrics['keeps'] = list(map(int, keeps.rstrip(',').split(',')))
-        assert len(depths) == metrics['calls'] and sum(depths) == metrics['proposed']
-        assert all(0 <= d <= 3 for d in depths) and depths[0] == 0
-        if policy == 'off':
-            assert not sum(depths)
-        elif policy == 'fixed':
-            assert max(depths) == 3
-        else:
-            assert sum(depths) and metrics['decision_ns'] > 0
-        return dict(metrics, depths=depths, elapsed_ns=elapsed)
+        return check_sample(p, policy, elapsed, live=bool(live), timed=timed)
 
     def rows(path):
         return np.memmap(path, '<u4', 'r').reshape(-1, 248 * 3072 + 262144)
@@ -86,22 +146,8 @@ def experiment(exe, root, tmp, live=None, *, round_timing=False):
                 scores = tmp / (policy + '.prefill')
                 live.check(policy, clean, None, scores, run(policy, draft=scores))
             continue
-        # A refused trial replays its accepted inputs from the saved boundary.
-        index = list(range(19))
-        cursor = 19
-        hits = 0
-        for depth in result['depths']:
-            pos = len(index) - 19
-            keep = 0
-            while keep < depth and candidates[pos - 1 + keep] == GREEDY[pos + keep]:
-                keep += 1
-            hits += keep
-            if keep < depth:
-                cursor += depth
-            count = min(keep + 1, 11 - pos)
-            index.extend(range(cursor, cursor + count))
-            cursor += count
-        assert hits == result['accepted'] and cursor == len(actual) and len(index) == 30
+        index, cursor = recorded_rows(policy, candidates, result)
+        assert cursor == len(actual)
         for pos, row in enumerate(index):
             np.testing.assert_array_equal(actual[row], clean[pos])
         print('PASS committed rows', policy, len(index), 'trial rows', cursor - len(index),
@@ -120,6 +166,8 @@ def experiment(exe, root, tmp, live=None, *, round_timing=False):
                 data = run(policy, timed=timed)
                 if live:
                     live.check(policy, clean, None, None, data)
+                else:
+                    recorded_rows(policy, candidates, data)
                 if not timed:
                     samples[policy].append(data)
                 print('PROFILE' if timed else 'SAMPLE', policy, json.dumps(data), flush=True)

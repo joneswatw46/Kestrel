@@ -1,5 +1,6 @@
 """Exercise Nano's own three-step feedback and replay each branch on the target."""
 import argparse
+from itertools import permutations
 import os
 from pathlib import Path
 import struct
@@ -11,10 +12,12 @@ from PIL import Image
 
 from fp8_weights import scaled
 from mtp_attention import NAMES, WIDTHS, reference
-from mtp_input import audit as inputs, reader
+from mtp_input import PINS, audit as inputs, reader
 from mtp_moe import ROW, changed, verify_block
 from mtp_target import GREEDY, PROPOSALS
 from prefix import rms, unpack
+from recursive_paths import (IMAGE_RESETS, capture_policy, check_interrupted, check_reset_pair,
+                             check_switched)
 from shared_fp8 import activation
 from text_logits import output_weights
 from vision_answer import run, verify
@@ -29,6 +32,10 @@ RECORD = np.dtype([('block', ROW), ('output', '<f4', 262144)])
 
 def check_reference(root, tokens, states, windows, anchors=ANCHORS):
     """Feed only CPU predictions and CPU-normalized states back into the oracle."""
+    from mtp_eos import check_draft_scores
+
+    if windows['output'].shape != (len(anchors), 3, 262144):
+        raise AssertionError(('recursive score layout', windows['output'].shape, anchors))
     read = reader(root)
     weights = output_weights(root)
     proj = scaled(read('mtp_linear.weight'), read('mtp_linear.qscale_weight')).astype(np.float64)
@@ -56,27 +63,30 @@ def check_reference(root, tokens, states, windows, anchors=ANCHORS):
             np.testing.assert_allclose(actual, ref, atol=2e-4, rtol=2e-4, equal_nan=False,
                                        err_msg=f'step {step+1} {name}')
         hidden = verify_block(root, read, current['block'], expected)
-        scores = np.empty_like(current['output'])
-        maximum = 0.
-        for start in range(0, 262144, 4096):
-            block = slice(start, start + 4096)
-            ref = hidden @ unpack(weights['output.weight'][block]).T
-            actual = current['output'][:, block]
-            assert not changed(actual, ref).any(), (step, start)
-            maximum = max(maximum, np.abs(actual - ref).max())
-            scores[:, block] = ref
-        ids = scores.argmax(axis=1)
-        np.testing.assert_array_equal(current['output'].argmax(axis=1), ids)
-        print('PASS recursive step', step+1, 'values', scores.size, 'max_abs', maximum,
+        # A later anchor's first tile must not mask an earlier anchor's
+        # last token or a top-1 change within the score tolerance.
+        def score_tile(block):
+            return hidden @ unpack(weights['output.weight'][block]).T
+
+        try:
+            ids, maximum = check_draft_scores(current['output'], score_tile)
+        except AssertionError as error:
+            raise AssertionError(('recursive step', step + 1, 'anchors', anchors, *error.args)) from error
+        print('PASS recursive step', step+1, 'values', current['output'].size, 'max_abs', maximum,
               'top1', ids.tolist(), flush=True)
         if step < 2:
             fused = fuse(ids, hidden.astype('<f4'))
 
 
 def recursive_rows(exe, root, payload, count, mode='--mtp-recursive'):
+    from mtp_eos import check_draft_values
+
     raw = subprocess.check_output([exe, mode, root], input=payload, timeout=180)
     result = np.frombuffer(raw, RECORD)
-    assert len(result) == count and np.isfinite(result['output']).all()
+    assert len(result) == count
+    # A reset can reproduce an invalid route bit for bit. Check every
+    # intermediate row, including discarded proposals outside the oracle windows.
+    check_draft_values(result, mode, 0)
     return result
 
 
@@ -183,6 +193,38 @@ def swap_images(exe, fp8, root, tmp):
         check_reference(root, [s[0] for s in group], np.stack([s[1] for s in group]),
                         np.stack(windows[tag]), anchors)
     paired_drafts(exe, root, images, single)
+    live_image_reset(exe, root, tmp, windows, anchors, first)
+
+
+def live_image_reset(exe, root, tmp, windows, anchors, first):
+    """Reuse the pinned ordinary targets and independently checked MTP windows."""
+    ids = GREEDY[:5]
+    parts, traces = {}, {}
+    for tag in ('A', 'B'):
+        # inputs() saved two ordinary passes, including reset, for each PNG.
+        parts[tag] = ['text:aab', 'png:' + str(tmp / (tag + '.png'))]
+        rows = np.memmap(tmp / tag, '<f4', 'r').reshape(2, 23, 248*3072+262144)[0]
+        assert digest(rows) == PINS[tag]
+        assert rows[18:, -262144:].argmax(1).tolist() == ids
+        traces[tag] = rows
+    assert next(i for i, (a, b) in enumerate(zip(traces['A'], traces['B']))
+                if a.tobytes() != b.tobytes()) == first == 14
+
+    def reference(tag, offset, depth):
+        scores = windows[tag][anchors.index(18 + offset)]['output'][:depth]
+        assert scores.argmax(1).tolist() == ids[offset+1:offset+1+depth]
+        return offset, depth, 20 + offset, traces[tag], scores
+
+    command = [exe, '--image-policy', str(len(ids)), root]
+    for old, new in [('A', 'B'), ('B', 'A')]:
+        for a, b, depth in IMAGE_RESETS:
+            left, right = reference(old, a, depth), reference(new, b, depth)
+            stale = reference(old, b, depth)[-1]
+            assert all(x.tobytes() != y.tobytes() for x, y in zip(stale, right[-1]))
+            switched_run(command, parts[old], parts[new], tmp, ids, left, right,
+                         depth=depth, cancel=a != b)
+            print('PASS live image reset', old, new, 'anchors', a, b, 'depth', depth,
+                  'first', first, 'target and draft bitwise', flush=True)
 
 
 def consecutive(native, seed, fixed, tokens, baseline, windows):
@@ -281,15 +323,25 @@ def drafts(exe, root, clean, *, return_scores=False):
     return windows['output'].argmax(axis=2).tolist()
 
 
-def interrupted(args, parts, path, ids, start, keep, reference):
+def interrupted(args, parts, path, ids, start, keep, reference, *, anchor, scores):
     """Compare every aborted write to the independently checked normal trace."""
     writes = 3 + (keep if keep < 3 else 0) + 1
-    env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='1')
-    result = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
-                            capture_output=True, env=env)
-    assert [list(map(int, line.split())) for line in result.stdout.splitlines()] == [ids] * 2
-    assert result.stderr.count(f'discarded=1 interrupted={writes}\n') == 2
-    assert result.stderr.count(f'proposed=3 accepted={keep} ') == 2
+    env = dict(os.environ, KESTREL_STEP_TRACE=str(path), KESTREL_INTERRUPT_TRIALS='indexed')
+    env.pop('KESTREL_DRAFT_TRACE', None)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        score_path = Path(directory) / 'scores'
+        if scores is not None:
+            env['KESTREL_DRAFT_TRACE'] = str(score_path)
+        result = capture_policy([*args, *parts, 'reset', *parts], env)
+        if scores is not None:
+            from mtp_eos import check_live_retry_scores
+            with score_path.open('rb') as src:
+                check_live_retry_scores(src, scores, 3, writes)
+    assert result.stdout == (' '.join(map(str, ids)) + '\n') * 2
+    # The last ID is returned unconsumed. This branch writes the prefix
+    # through the seed, then the accepted proposals and one ordinary ID.
+    trailing = len(ids) - 1 - (anchor + 1) - (keep + 1)
+    check_interrupted(result.stderr, anchor, 3, keep, writes, live=scores is not None, trailing=trailing)
     expected = reference.view('<u4')
     size = len(expected) + 3 + sum(range(1, writes+1))
     rows = np.memmap(path, '<u4', 'r').reshape(2, size, expected.shape[1])
@@ -304,9 +356,40 @@ def interrupted(args, parts, path, ids, start, keep, reference):
           'rows', size, 'retry=bitwise reset=bitwise', flush=True)
 
 
+def switched(command, parts, tmp, ids, references):
+    """Reset before the interrupted request can finish, then change its seed."""
+    for first, second in permutations(references, 2):
+        offsets = switched_run(command, parts, parts, tmp, ids, first, second)
+        print('PASS interrupted switch', offsets, 'target and draft bitwise', flush=True)
+
+
+def switched_run(command, left, right, tmp, ids, first, second, *, depth=3, cancel=True,
+                 proposals=None):
+    from mtp_eos import check_live_switch_reference
+
+    count = int(command[2])
+    for request, reference in enumerate((first, second)):
+        check_live_switch_reference(ids, count, depth, reference,
+                                    None if proposals is None else proposals[request])
+    offsets = f'at={first[0]},{second[0]}' if cancel else f'at={first[0]}'
+    with tempfile.TemporaryDirectory(dir=tmp) as directory:
+        target = Path(directory) / 'target'
+        draft = Path(directory) / 'draft'
+        env = dict(os.environ, KESTREL_INTERRUPT_TRIALS='indexed',
+                   KESTREL_STEP_TRACE=str(target), KESTREL_DRAFT_TRACE=str(draft))
+        result = capture_policy([*command, offsets, str(depth), 'live', *left, 'reset', *right], env)
+        with target.open('rb') as rows, draft.open('rb') as scores:
+            check_switched(result, ids, rows, scores, first, second, count=count,
+                           depth=depth, cancel=cancel, proposals=proposals)
+    return offsets
+
+
 def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
+    from mtp_eos import check_live_reset_scores
+
     seq, ids, trace = clean
     runs = [(clean, 'A')]
+    references = []
     command = [exe, '--image-policy', str(len(ids)), root]
     for offset, depth in [('at=', '3'), ('at=8', '3'), ('at=1', '2')]:
         bad = subprocess.run([*command, offset, depth, '1000,1001,1002', *parts],
@@ -325,8 +408,7 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
         if live_scores is not None:
             args[-1] = 'live'
             env['KESTREL_DRAFT_TRACE'] = str(tmp / f'draft-{p}')
-        process = subprocess.run([*args, *parts, 'reset', *parts], check=True, text=True,
-                                 capture_output=True, env=env)
+        process = capture_policy([*args, *parts, 'reset', *parts], env)
         if live_scores is not None and p == 18:
             # A skipped dense activation in the second row can still accept
             # both proposals. Locate the first differing stage before argmax.
@@ -334,12 +416,9 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
             for i in range(start, start+3):
                 diff = np.flatnonzero(first[i] != trace[i].view('<u4'))
                 assert not len(diff), ('batch row', i, 'first differing float', int(diff[0]))
-        assert [list(map(int, line.split())) for line in process.stdout.splitlines()] == [ids] * 2
-        assert process.stderr.count(f'proposed=3 accepted={keep} ') == 2
+        check_reset_pair(process, ids, index, 3, keep, live_scores is not None)
         if live_scores is not None:
-            assert process.stdout == (' '.join(map(str, ids)) + '\n') * 2
-            assert process.stderr.count(' batch_calls=1 batch_rows=3\n') == 2
-            assert Path(env['KESTREL_DRAFT_TRACE']).read_bytes() == live_scores[j].tobytes() * 2
+            check_live_reset_scores(Path(env['KESTREL_DRAFT_TRACE']).read_bytes(), live_scores[j], 3)
             print('PASS live draft', p, 'bitwise scores', live_scores[j].size,
                   'reset=bitwise', digest(live_scores[j]), flush=True)
         size = len(seq) + (3 if keep < 3 else 0)
@@ -365,12 +444,12 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
                 # Shorten the same branch, retaining exactly the same prefix.
                 short = tmp / f'short-{p}'
                 cmd = [*command, f'at={index}', '2', 'live', *parts, 'reset', *parts]
-                retry = subprocess.run(cmd, check=True, capture_output=True, text=True,
-                                       env=dict(os.environ, KESTREL_STEP_TRACE=str(short)))
-                assert retry.stdout == process.stdout
-                assert retry.stderr.count(' batch_calls=1 batch_rows=2\n') == 2
+                short_scores = tmp / f'short-draft-{p}'
+                retry = capture_policy(cmd, dict(os.environ, KESTREL_STEP_TRACE=str(short),
+                                                 KESTREL_DRAFT_TRACE=str(short_scores)))
                 hits = min(keep, 2)
-                assert retry.stderr.count(f'proposed=2 accepted={hits} ') == 2
+                check_reset_pair(retry, ids, index, 2, hits, True)
+                check_live_reset_scores(short_scores.read_bytes(), live_scores[j, :2], 2)
                 expected = trace if hits == 2 else np.vstack([branch[:start+2], trace[start:]])
                 actual = np.memmap(short, '<u4', 'r').reshape(2, *expected.shape)
                 for request in actual:
@@ -379,7 +458,13 @@ def target(exe, root, tmp, parts, clean, proposals, *, live_scores=None):
                       'reset=bitwise', digest(expected), flush=True)
         print('PASS target anchor', p, 'accepted', keep, 'discarded', 3-keep,
               'committed=bitwise', len(seq), 'reset=bitwise', flush=True)
-        interrupted(args, parts, tmp / f'interrupted-{p}', ids, start, keep, rows[0])
+        interrupted(args, parts, tmp / f'interrupted-{p}', ids, start, keep, rows[0],
+                    anchor=index, scores=None if live_scores is None else live_scores[j])
+        if live_scores is not None:
+            references.append((index, keep, start, rows[0], live_scores[j]))
+    if live_scores is not None:
+        assert [r[1] for r in references] == [3, 2, 1, 0]
+        switched(command, parts, tmp, ids, references)
     return runs
 
 
@@ -397,12 +482,15 @@ def audit(exe, pixels, root, tmp):
 
 
 if __name__ == '__main__':
+    from mtp_eos import clear_replay_traces
+
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix')
     parser.add_argument('pixels')
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--swap-fp8', help='also test adjacent image seeds using kestrel-fp8')
     args = parser.parse_args()
+    clear_replay_traces()
     with tempfile.TemporaryDirectory() as tmp:
         if args.swap_fp8:
             swap_images(args.prefix, args.swap_fp8, args.checkpoint, Path(tmp))

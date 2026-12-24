@@ -1,6 +1,12 @@
 # Kestrel Inference Engine
 
-Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分兩批交付。
+[AI Lab Roadmap](docs/ai-lab-roadmap.md)定義研究階段、Kestrel 五版的交付與驗收邊界，以及跨版相依。
+
+Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。**V1 完成點是第三階段**，即 RTX PRO 5000 72GB（SM120 TP1）通過完整驗收並凍結可重播的基線。V1 完成後，須另確認穩定多路服務與[服務交接](docs/validation-plan.md#v1-後的服務交接)，才開始單台 DGX Spark SM121 移植。雙 Spark RoCE TP2 與三種配置的同版回歸屬於後續擴充。見[六階段與進度計算](docs/validation-plan.md#里程碑與相依)。
+
+首版以個人日常工作負載取代自製 Basalt 配方為目標。先驗原生 Nano、SM120、FP8 KV、單路 256K、OpenAI 相容 API、工具呼叫與串流。MTP 繼續獨立驗證。通過[自用里程碑](docs/validation-plan.md#自用與完整放行)後仍須通過六路各 256K 及完整單卡驗收。見 [KV 設計與容量](docs/architecture.md#5-自用版與-fp8-kv)及[工期假設](docs/validation-plan.md#單卡工期估算)。
+
+下列兩批描述權重格式。未使用模型的額外相容性按實際需求排入，既定單卡格式驗收仍在移植前完成。大型 EXL3 的完整雙機驗收留在第五階段。現在只[預留 TP2 契約](docs/architecture.md#4-共用核心與-tp2-契約)。
 
 | 批次 | 支援目標 |
 | --- | --- |
@@ -14,6 +20,7 @@ Kestrel（紅隼）是 AI Lab 的自研 NVIDIA Blackwell 推論引擎。P0 分�
 建議以 C++20 開發主機端核心、CUDA C++ 開發 GPU 核心，CMake 管理建置，Python 用於參考實作、離線檢查和測試。C ABI 留給需要跨語言接入的使用者。
 
 - [架構與技術選型](docs/architecture.md)
+- [已驗權重配方與支援邊界](SUPPORTED_MODELS.md)列出 Nano 固定快照、唯讀掃描、準備、預載驗證與冷暖計時條件。
 - [跨模型推測解碼](docs/speculative.md)採單路可變長候選。共用 greedy 流程已用只有 KV 的替身驗證。Nano 即時草稿支援主模型兩列及三列 GPU 試算，已驗全收、部分接受、全拒及中止重試。RTX5000 單圖產生 12 個 ID，[分段計時的同版對照](docs/speculative.md#主模型試算回退與重播各花多久)中固定上限 3 和 CPU 自適應的端到端中位數分別比關閉慢 19.85% 和 2.49%，預設維持一般解碼。
 - [啟動自動設定與單一 LoRA](docs/startup-lora.md)已在 SM120 的前五層驗證分塊短測、設定重用和合成 adapter 運算。整模流暢度與真實 LoRA 生成待驗。
 - [共享專家 FP8 數值驗證](docs/shared-cuda.md)涵蓋第 5 層兩個投影、動態尺度和殘差合併，另保留原 BF16 路徑。

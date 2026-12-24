@@ -41,6 +41,37 @@ def resident(path, warm):
             LIB.munmap(address, ctypes.c_size_t(size))
 
 
+def parse_result(line, check, stage, mode):
+    require(mode in ("A", "B", "C"), f"invalid mode {mode!r}")
+    require(stage in ("first", "cold", "warm"), f"invalid stage {stage!r}")
+    require(line.strip() and check.strip(), "missing result line")
+    parsed = []
+    for text in (line, check):
+        fields = {}
+        for token in text.split():
+            require(token.count("=") == 1, f"malformed token {token!r}")
+            key, value = token.split("=")
+            require(key and value, f"empty key/value in {token!r}")
+            require(key not in fields, f"duplicate key {key!r}")
+            fields[key] = value
+        parsed.append(fields)
+    line_fields, check_fields = parsed
+    require(not line_fields.keys() & check_fields.keys(), "duplicate key across lines")
+    require(line_fields.get("mode") == mode, f"mode mismatch {line_fields.get('mode')!r} != {mode!r}")
+    for key in ("mode", "hit", "pages", "payload", "sent"):
+        require(key in line_fields, f"missing field {key!r}")
+    for key in ("exact_values", "verified_bytes"):
+        require(key in check_fields, f"missing verification field {key!r}")
+    fields = {**line_fields, **check_fields}
+    hit = stage != "first" and mode != "A"
+    page_hits = 116 if hit and mode == "C" else 0
+    require(int(fields["hit"]) == hit and int(fields["pages"]) == page_hits, fields)
+    require(int(fields["payload"]) == TOTAL - page_hits * 256 * 98304, fields)
+    require(int(fields["sent"]) == int(fields["verified_bytes"]) == TOTAL, fields)
+    require(int(fields["exact_values"]) == 9437184, fields)
+    return fields
+
+
 def trial(args, stage, mode):
     files = [args.root / "params.json", *sorted(args.root.glob("consolidated*"))]
     if mode != "A":
@@ -59,13 +90,7 @@ def trial(args, stage, mode):
         print(line.strip(), flush=True)
         check = p.stdout.read()
         require(p.wait() == 0, "device test failed")
-    fields = dict(field.split("=") for field in (line + check).split())
-    hit = stage != "first" and mode != "A"
-    page_hits = 116 if hit and mode == "C" else 0
-    require(int(fields["hit"]) == hit and int(fields["pages"]) == page_hits, fields)
-    require(int(fields["payload"]) == TOTAL - page_hits * 256 * 98304, fields)
-    require(int(fields["sent"]) == int(fields["verified_bytes"]) == TOTAL, fields)
-    require(int(fields["exact_values"]) == 9437184, fields)
+    fields = parse_result(line, check, stage, mode)
     return dict(stage=stage, present=present, total_pages=pages, spawn_ms=round(wall, 3), **fields)
 
 

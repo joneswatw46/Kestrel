@@ -20,13 +20,15 @@ struct Completion {
 };
 } // namespace
 
-Weights::Weights(const kestrel::Checkpoint& cp, Budget limits, Reader source)
-    : checkpoint(cp), budget(limits), reader(std::move(source)) {}
+Weights::Weights(const kestrel::Checkpoint& cp, Budget limits, Reader source, Lookup lookup)
+    : checkpoint(cp), budget(limits), reader(std::move(source)), resident(std::move(lookup)) {
+    if (reader && resident) throw std::invalid_argument("conflicting vision weight sources");
+}
 
 void Weights::load() {
     const auto before = available();
-    if (budget.ceiling < payload || before < budget.ceiling ||
-        before - budget.ceiling < budget.protected_free)
+    if (before < budget.protected_free ||
+        (!resident && (budget.ceiling < payload || budget.ceiling > before - budget.protected_free)))
         throw std::length_error("insufficient vision budget");
 
     Views pending;
@@ -44,17 +46,25 @@ void Weights::load() {
     if (pending.size() != 276 || bytes != payload || encoder != 3'274'215'424ULL)
         throw std::runtime_error("incomplete Nano vision group");
 
-    auto block = std::make_unique<device::Buffer>(payload);
-    const auto after = available();
-    if (after < before - budget.ceiling || after < budget.protected_free)
-        throw std::length_error("vision allocation exceeds reservation");
-    auto* dest = block->ptr;
-    for (auto& [name, target] : pending) {
-        auto data = reader ? reader(name) : checkpoint.read(name);
-        if (data.size() != target.bytes) throw std::runtime_error("short vision read: " + name);
-        target.data = dest;
-        check(cudaMemcpy(dest, data.data(), data.size(), cudaMemcpyHostToDevice));
-        dest += data.size();
+    std::unique_ptr<device::Buffer> block;
+    if (resident) {
+        for (auto& [name, target] : pending) {
+            target.data = resident(name);
+            if (!target.data) throw std::runtime_error("missing resident vision tensor: " + name);
+        }
+    } else {
+        block = std::make_unique<device::Buffer>(payload);
+        const auto after = available();
+        if (after < before - budget.ceiling || after < budget.protected_free)
+            throw std::length_error("vision allocation exceeds reservation");
+        auto* dest = block->ptr;
+        for (auto& [name, target] : pending) {
+            auto data = reader ? reader(name) : checkpoint.read(name);
+            if (data.size() != target.bytes) throw std::runtime_error("short vision read: " + name);
+            target.data = dest;
+            check(cudaMemcpy(dest, data.data(), data.size(), cudaMemcpyHostToDevice));
+            dest += data.size();
+        }
     }
     // The whole group must coexist, including the earliest writes. A check
     // immediately after each copy cannot catch later overwrites.

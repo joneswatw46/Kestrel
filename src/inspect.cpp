@@ -1,4 +1,6 @@
 #include "checkpoint.hpp"
+#include "service_budget.hpp"
+#include <charconv>
 
 #include <chrono>
 #include <iostream>
@@ -16,6 +18,26 @@ static void emit(const kestrel::Bytes& bytes) {
 }
 
 int main(int argc, char** argv) try {
+    if (argc == 7 && std::string_view(argv[2]) == "budget") {
+        const auto number = [](std::string_view s) {
+            std::uint64_t n{};
+            const auto end = s.data() + s.size();
+            const auto [p, ec] = std::from_chars(s.data(), end, n);
+            if (ec != std::errc{} || p != end) throw std::invalid_argument("invalid budget integer");
+            return n;
+        };
+        const auto context = number(argv[3]);
+        if (!context || context > kestrel::kMaxTokens)
+            throw std::out_of_range("invalid context");
+        const kestrel::Checkpoint model(argv[1]);
+        bench::check_expert_tiles(model.tensors());
+        const auto b = bench::service_budget(model.layer_pattern(), bench::ResidentLayout(model).bytes,
+            context, number(argv[4]), number(argv[5]), number(argv[6]));
+        std::cout << "{\"weights\":" << b.device.weights << ",\"pages\":" << b.pages
+                  << ",\"tables\":" << b.tables << ",\"delta\":" << b.delta
+                  << ",\"per_slot\":" << b.per_slot << ",\"required\":" << b.device.required() << "}\n";
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[2]) == "lora") {
         auto adapter = kestrel::read_lora(argv[1]);
         std::cout << "rank=" << adapter.rank << " scale=" << adapter.scale
@@ -25,7 +47,8 @@ int main(int argc, char** argv) try {
     std::string_view mode = argc > 2 ? argv[2] : "";
     if (!(argc == 3 && mode == "list") &&
         !(argc == 4 && (mode == "raw" || mode == "blocks" || mode == "check")))
-        throw std::invalid_argument("usage: kestrel-inspect DIR list | DIR raw|blocks|check NAME | ADAPTER lora");
+        throw std::invalid_argument("usage: kestrel-inspect DIR list | DIR raw|blocks|check NAME | "
+                                    "DIR budget CONTEXT SLOTS EXTRA_BYTES RESERVE_BYTES | ADAPTER lora");
 
     std::cout.exceptions(std::ios::failbit | std::ios::badbit);
     const auto start = Clock::now();

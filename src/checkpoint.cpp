@@ -320,4 +320,21 @@ Bytes Checkpoint::read(const string& name) const {
     file.read(reinterpret_cast<char*>(data.data()), t.size);
     return data;
 }
+
+void Checkpoint::read_chunks(const string& name, std::size_t chunk_bytes,
+                             const std::function<void(std::uint64_t, std::span<const std::uint8_t>)>& sink) const {
+    require(chunk_bytes != 0, "chunk_bytes must be nonzero");
+    const auto& t = at(name);
+    auto file = open_file(root_ / t.shard);
+    file.seekg(t.offset);
+    Bytes buffer(std::min<std::uint64_t>(t.size, chunk_bytes));
+    std::uint64_t offset = 0;
+    while (offset < t.size) {
+        const std::size_t piece =
+            static_cast<std::size_t>(std::min<std::uint64_t>(t.size - offset, chunk_bytes));
+        file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(piece));
+        sink(offset, std::span<const std::uint8_t>(buffer.data(), piece));
+        offset += piece;
+    }
+}
 } // namespace kestrel
