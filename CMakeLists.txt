@@ -202,7 +202,8 @@ if(BUILD_TESTING)
   set_tests_properties(native-dump PROPERTIES LABELS "tp1")
   add_executable(kestrel-native-kv-test tests/native_kv.cpp)
   target_include_directories(kestrel-native-kv-test PRIVATE
-                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include)
   target_compile_features(kestrel-native-kv-test PRIVATE cxx_std_20)
   add_test(NAME native-kv COMMAND kestrel-native-kv-test)
   set_tests_properties(native-kv PROPERTIES LABELS "tp1")

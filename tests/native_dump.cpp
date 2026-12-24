@@ -85,12 +85,15 @@ int main() {
           "int8 KV dumps use the .i8 suffix");
     check(native_dump_kv_suffix(2) && std::strcmp(native_dump_kv_suffix(2), "bf16") == 0,
           "BF16 KV dumps use the .bf16 suffix");
+    check(native_dump_kv_suffix(3) && std::strcmp(native_dump_kv_suffix(3), "f32") == 0,
+          "FP32 KV dumps use the .f32 suffix");
     check(kNativeDumpKvBf16RowBytes == 1024, "Nano BF16 KV dump row is 1024 bytes");
-    std::vector<std::uint8_t> kv_bf16(kNativeDumpKvBf16RowBytes, 0x3c);
-    check(native_dump_write(dir.c_str(), "t0_sdsa5_kv.bf16", kv_bf16.data(), kv_bf16.size(),
-                            kNativeDumpKvBf16RowBytes),
-          "complete BF16 KV row writes");
-    check(file_bytes(dir + "/t0_sdsa5_kv.bf16") == kNativeDumpKvBf16RowBytes, "BF16 KV row is 1024 bytes");
+    check(kNativeDumpKvFp32RowBytes == 2048, "Nano FP32 KV dump row is 2048 bytes");
+    std::vector<std::uint8_t> kv_fp32(kNativeDumpKvFp32RowBytes, 0x3c);
+    check(native_dump_write(dir.c_str(), "t0_sdsa5_kv.f32", kv_fp32.data(), kv_fp32.size(),
+                            kNativeDumpKvFp32RowBytes),
+          "complete FP32 KV row writes");
+    check(file_bytes(dir + "/t0_sdsa5_kv.f32") == kNativeDumpKvFp32RowBytes, "FP32 KV row is 2048 bytes");
 
     std::vector<std::int32_t> dense((std::size_t) kNativeDumpTopK, 7);
     check(native_dump_dense_sel(dense.data(), kNativeDumpTopK, 1), "token1 dense sel fills");
@@ -126,7 +129,7 @@ int main() {
 
     std::remove((dir + "/t0_sdsa5_xa.f32").c_str());
     std::remove((dir + "/t1_sdsa5_kv.fp8").c_str());
-    std::remove((dir + "/t0_sdsa5_kv.bf16").c_str());
+    std::remove((dir + "/t0_sdsa5_kv.f32").c_str());
     std::remove((dir + "/t1_sdsa5_sel.i32").c_str());
     rmdir(dir.c_str());
     return 0;
