@@ -632,8 +632,8 @@ def reference(root, x, *, history=False, logits_trace=None, logits_baseline=None
               f'changed_members={len(np.setdiff1d(a, b))} '
               f'pow2_cutoff={a[-1]} page_cutoff={b[-1]} cuda=not_tested')
         print('key_difference', json.dumps(difference, allow_nan=False))
-        for name, order in (('pow2', a), ('page', b)):
-            print(f'{name}_order_u32le_sha256={hashlib.sha256(order.astype("<u4")).hexdigest()}')
+        for name, display_order in (('pow2', a), ('page', b)):
+            print(f'{name}_order_u32le_sha256={hashlib.sha256(display_order.astype("<u4")).hexdigest()}')
         if device_order:
             check_device_files(device_order, device_scores, device_key_scales,
                                values, order, scales, heads)
