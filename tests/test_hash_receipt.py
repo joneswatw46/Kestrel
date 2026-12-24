@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT))
 import text.plan as plan_mod  # noqa: E402
 from text.official import OFFICIAL  # noqa: E402
 from text.plan import (  # noqa: E402
-    HASH_RECEIPT, PlanError, verify_startup_plan, write_fixture_plan,
+    HASH_RECEIPT, PlanError, hash_official_files, verify_startup_plan,
+    write_fixture_plan, write_hash_receipt,
 )
 
 BIN = Path(sys.argv[1])
@@ -139,6 +140,22 @@ def main() -> None:
         (official / "extra.basalt").write_bytes(b"pack")
         pack = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
         expect_fail(pack, ".basalt", ".basalt must still fail before GPU")
+
+        write_official(base / "stale")
+        stale = base / "stale"
+        write_fixture_plan(stale)
+        hashes, identities = hash_official_files(stale)
+        victim = stale / OFFICIAL[0]
+        victim.write_bytes(victim.read_bytes() + b"changed")
+        try:
+            write_hash_receipt(stale, stale, hashes, identities)
+        except PlanError as exc:
+            if "source changed" not in str(exc):
+                raise SystemExit(f"receipt must refuse a later identity: {exc}")
+        else:
+            raise SystemExit("receipt must not bind a later identity to an earlier hash")
+        if (stale / HASH_RECEIPT).is_file():
+            raise SystemExit("stale identity must not publish hash.receipt")
 
         write_official(base / "readonly")
         readonly = base / "readonly"

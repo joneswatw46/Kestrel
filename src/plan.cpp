@@ -690,7 +690,8 @@ bool try_reuse_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
 }
 
 bool write_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
-                        const std::map<std::string, std::string>& hashes, std::string& err) {
+                        const std::map<std::string, std::string>& hashes,
+                        const FileIdentity identities[7], std::string& err) {
     Json receipt;
     receipt.type = Json::OBJ;
     receipt.o["schema"] = json_num(1);
@@ -698,17 +699,18 @@ bool write_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
     Json files;
     files.type = Json::OBJ;
     for (size_t i = 0; i < 7; ++i) {
-        FileIdentity identity;
-        if (!file_identity(model_dir / kOfficial[i], identity, err)) return false;
+        FileIdentity current;
+        if (!file_identity(model_dir / kOfficial[i], current, err)) return false;
+        if (!same_identity(current, identities[i])) return fail(err, "source changed during hash");
         auto it = hashes.find(kOfficial[i]);
         if (it == hashes.end()) return fail(err, std::string("missing hash: ") + kOfficial[i]);
         Json row;
         row.type = Json::OBJ;
-        row.o["dev"] = json_unum(identity.dev);
-        row.o["ino"] = json_unum(identity.ino);
-        row.o["size"] = json_unum(identity.size);
-        row.o["mtime_ns"] = json_num(identity.mtime_ns);
-        row.o["ctime_ns"] = json_num(identity.ctime_ns);
+        row.o["dev"] = json_unum(identities[i].dev);
+        row.o["ino"] = json_unum(identities[i].ino);
+        row.o["size"] = json_unum(identities[i].size);
+        row.o["mtime_ns"] = json_num(identities[i].mtime_ns);
+        row.o["ctime_ns"] = json_num(identities[i].ctime_ns);
         row.o["sha256"] = json_str(it->second);
         files.o[kOfficial[i]] = std::move(row);
     }
@@ -747,12 +749,12 @@ bool write_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
 }
 
 bool official_digests(const fs::path& model_dir, const fs::path& plan_dir,
-                      std::map<std::string, std::string>& actual, bool& reused, std::string& err) {
-    FileIdentity before[7];
+                      std::map<std::string, std::string>& actual, bool& reused,
+                      FileIdentity identities[7], std::string& err) {
     for (size_t i = 0; i < 7; ++i) {
-        if (!file_identity(model_dir / kOfficial[i], before[i], err)) return false;
+        if (!file_identity(model_dir / kOfficial[i], identities[i], err)) return false;
     }
-    reused = try_reuse_hash_receipt(plan_dir, model_dir, before, actual);
+    reused = try_reuse_hash_receipt(plan_dir, model_dir, identities, actual);
     if (reused) return true;
     actual.clear();
     for (size_t i = 0; i < 7; ++i) {
@@ -761,7 +763,7 @@ bool official_digests(const fs::path& model_dir, const fs::path& plan_dir,
         actual[kOfficial[i]] = hex;
         FileIdentity after;
         if (!file_identity(model_dir / kOfficial[i], after, err)) return false;
-        if (!same_identity(before[i], after)) return fail(err, "source changed during hash");
+        if (!same_identity(identities[i], after)) return fail(err, "source changed during hash");
     }
     return true;
 }
@@ -1076,7 +1078,8 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
 
     std::map<std::string, std::string> actual;
     bool reused = false;
-    if (!official_digests(model_dir, plan_dir, actual, reused, err)) return false;
+    FileIdentity identities[7];
+    if (!official_digests(model_dir, plan_dir, actual, reused, identities, err)) return false;
     if (pin_official) {
         for (size_t i = 0; i < 7; ++i) {
             if (actual[kOfficial[i]] != kOfficialSha[i])
@@ -1156,9 +1159,17 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!require_tensor_formats(kir, plan, mapping, err)) return false;
     PlanDefaults defaults;
     if (!read_kplan_defaults(plan, defaults, err)) return false;
+    for (size_t i = 0; i < 7; ++i) {
+        FileIdentity current;
+        if (!file_identity(model_dir / kOfficial[i], current, err)) return false;
+        if (!same_identity(current, identities[i])) return fail(err, "source changed during hash");
+    }
     if (!reused) {
         std::string receipt_err;
-        write_hash_receipt(plan_dir, model_dir, actual, receipt_err);
+        if (!write_hash_receipt(plan_dir, model_dir, actual, identities, receipt_err) &&
+            receipt_err != "cannot write hash receipt" &&
+            receipt_err != "cannot publish hash receipt")
+            return fail(err, receipt_err);
     }
     return true;
 }

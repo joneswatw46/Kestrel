@@ -56,7 +56,7 @@ def main() -> None:
         identity_dir = base / "identity"
         fixture.write(identity_dir)
         hashes, identities = hash_official_files(identity_dir)
-        reused, _from_receipt = official_digests(
+        reused, _from_receipt, _ids = official_digests(
             identity_dir, known_hashes=hashes, known_identities=identities)
         if reused != hashes:
             raise SystemExit("unchanged identity must reuse the same-pass digest")
@@ -72,7 +72,7 @@ def main() -> None:
         target.write_bytes(target.read_bytes() + b"changed")
         calls, original = count_hashes()
         try:
-            changed, _from_receipt = official_digests(
+            changed, _from_receipt, _ids = official_digests(
                 identity_dir, known_hashes=hashes, known_identities=identities)
         finally:
             plan_mod.hash_file = original

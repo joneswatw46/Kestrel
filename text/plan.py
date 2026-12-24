@@ -116,14 +116,14 @@ def hash_official_files(root: Path) -> tuple[dict[str, str], dict[str, dict[str,
 def official_digests(root: Path, plan_dir: Path | None = None,
                      known_hashes: dict[str, str] | None = None,
                      known_identities: dict[str, dict[str, int]] | None = None
-                     ) -> tuple[dict[str, str], bool]:
+                     ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
     """Reuse a same-pass digest or a later-load receipt when identity is unchanged."""
     root = Path(root)
     identities = {name: file_identity(root / name) for name in OFFICIAL}
     if (known_hashes is not None and known_identities is not None
             and identities == known_identities and set(known_hashes) == set(OFFICIAL)):
         # Same-pass reuse skips a second hash, but it is not a stored receipt.
-        return dict(known_hashes), False
+        return dict(known_hashes), False, identities
     if plan_dir is not None:
         recorded = read_hash_receipt(Path(plan_dir), root)
         if recorded is not None:
@@ -136,24 +136,38 @@ def official_digests(root: Path, plan_dir: Path | None = None,
                     break
                 hashes[name] = sha
             if reused:
-                return hashes, True
-    hashes, _identities = hash_official_files(root)
-    return hashes, False
+                return hashes, True, identities
+    hashes, hashed_identities = hash_official_files(root)
+    return hashes, False, hashed_identities
 
 
-def write_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str]) -> None:
+def require_identities(root: Path, identities: dict[str, dict[str, int]]) -> None:
+    root = Path(root)
+    current = {name: file_identity(root / name) for name in OFFICIAL}
+    if current != identities:
+        raise PlanError("source changed during hash")
+
+
+def write_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str],
+                       identities: dict[str, dict[str, int]]) -> None:
     root = Path(root).resolve()
+    require_identities(root, identities)
     files = {}
     for name in OFFICIAL:
-        files[name] = dict(file_identity(root / name), sha256=hashes[name])
+        files[name] = dict(identities[name], sha256=hashes[name])
     _publish(Path(plan_dir) / HASH_RECEIPT, encode(dict(schema=1, root=str(root), files=files)))
 
 
-def store_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str]) -> None:
+def store_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str],
+                       identities: dict[str, dict[str, int]]) -> None:
     """Best-effort receipt write. A verified plan stays valid if the receipt cannot be stored."""
     try:
-        write_hash_receipt(plan_dir, root, hashes)
-    except OSError:
+        write_hash_receipt(plan_dir, root, hashes, identities)
+    except OSError as exc:
+        try:
+            require_identities(root, identities)
+        except (OSError, PlanError) as ident_exc:
+            raise PlanError("source changed during hash") from ident_exc
         return
 
 
@@ -500,7 +514,7 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     plan_dir = find_plan_dir(root, cache)
     refuse_basalt(plan_dir)
 
-    actual, reused = official_digests(root, plan_dir, known_hashes, known_identities)
+    actual, reused, identities = official_digests(root, plan_dir, known_hashes, known_identities)
     if pin_official:
         expected = official_hashes()
         for name, sha in actual.items():
@@ -554,8 +568,9 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         raise PlanError(f"layout identity mismatch: {exc}") from exc
     if mapping["rewrite"] != "none" or defaults.get("rewrite") != "none":
         raise PlanError("layout identity refuses MXFP8 rewrite")
+    require_identities(root, identities)
     if not reused:
-        store_hash_receipt(plan_dir, root, actual)
+        store_hash_receipt(plan_dir, root, actual, identities)
     return plan_dir
 
 
