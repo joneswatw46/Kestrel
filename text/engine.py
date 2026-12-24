@@ -96,11 +96,13 @@ class MockEngine:
 class ProcessEngine:
     """One resident `basalt --model DIR --serve --spec 0` process."""
 
-    def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900):
+    def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
+                 cache_dir: str | None = None):
         if spec != 0:
             raise EngineError("Phase 4 text service requires --spec 0")
         self.engine_bin = engine_bin
         self.model_dir = model_dir
+        self.cache_dir = cache_dir
         self.ready_timeout = ready_timeout
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
@@ -147,9 +149,12 @@ class ProcessEngine:
 
     def _start(self) -> None:
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0"]
+        env = os.environ.copy()
+        if self.cache_dir:
+            env["KESTREL_CACHE"] = self.cache_dir
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1, env=os.environ.copy())
+            text=True, bufsize=1, env=env)
         threading.Thread(target=self._drain_stderr, daemon=True).start()
         threading.Thread(target=self._drain_stdout, daemon=True).start()
         deadline = time.time() + self.ready_timeout

@@ -131,6 +131,11 @@ int main(int argc, char** argv) try {
     std::string plan_err;
     // Mock engine is a CPU fixture path. GPU / official --check still pin the seven-file recipe.
     if (!kestrel::verify_startup_plan(root, cache_dir, !mock_engine, plan_err)) refuse(plan_err);
+    if (!cache_dir.empty()) {
+        const std::string cache_abs = fs::absolute(cache_dir).string();
+        if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)
+            refuse("cannot export KESTREL_CACHE for the engine");
+    }
     if (check_only) {
         std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
         return 0;

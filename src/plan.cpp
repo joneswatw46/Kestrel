@@ -251,6 +251,43 @@ struct Parser {
         return false;
     }
 
+    bool hex4(uint32_t& out) {
+        if (end - p < 4) {
+            err = "truncated JSON unicode escape";
+            return false;
+        }
+        out = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char c = *p++;
+            out <<= 4;
+            if (c >= '0' && c <= '9') out |= (uint32_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') out |= (uint32_t)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') out |= (uint32_t)(c - 'A' + 10);
+            else {
+                err = "invalid JSON unicode escape";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static void append_utf8(std::string& out, uint32_t cp) {
+        if (cp <= 0x7f) out.push_back((char)cp);
+        else if (cp <= 0x7ff) {
+            out.push_back((char)(0xc0 | (cp >> 6)));
+            out.push_back((char)(0x80 | (cp & 0x3f)));
+        } else if (cp <= 0xffff) {
+            out.push_back((char)(0xe0 | (cp >> 12)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3f)));
+            out.push_back((char)(0x80 | (cp & 0x3f)));
+        } else {
+            out.push_back((char)(0xf0 | (cp >> 18)));
+            out.push_back((char)(0x80 | ((cp >> 12) & 0x3f)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3f)));
+            out.push_back((char)(0x80 | (cp & 0x3f)));
+        }
+    }
+
     bool string(std::string& out) {
         if (p >= end || *p != '"') {
             err = "expected JSON string";
@@ -271,8 +308,26 @@ struct Parser {
                 else if (e == 'r') out.push_back('\r');
                 else if (e == 't') out.push_back('\t');
                 else if (e == 'u') {
-                    err = "JSON unicode escapes are not used in the execution plan";
-                    return false;
+                    uint32_t cp = 0;
+                    if (!hex4(cp)) return false;
+                    if (cp >= 0xd800 && cp <= 0xdbff) {
+                        if (end - p < 6 || p[0] != '\\' || p[1] != 'u') {
+                            err = "unpaired JSON unicode surrogate";
+                            return false;
+                        }
+                        p += 2;
+                        uint32_t low = 0;
+                        if (!hex4(low)) return false;
+                        if (low < 0xdc00 || low > 0xdfff) {
+                            err = "unpaired JSON unicode surrogate";
+                            return false;
+                        }
+                        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+                    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+                        err = "unpaired JSON unicode surrogate";
+                        return false;
+                    }
+                    append_utf8(out, cp);
                 } else {
                     err = "invalid JSON escape";
                     return false;

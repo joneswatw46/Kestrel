@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from text.official import OFFICIAL  # noqa: E402
-from text.plan import REV, PlanError, verify_startup_plan, write_fixture_plan  # noqa: E402
+from text.engine import ProcessEngine  # noqa: E402
+from text.plan import REV, PlanError, digest, encode, verify_startup_plan, write_fixture_plan  # noqa: E402
 
 BIN = Path(sys.argv[1])
 
@@ -126,6 +127,40 @@ def main() -> None:
                                 "--mock-engine", "--check"])
         if cached_ok.returncode != 0:
             raise SystemExit(f"plan files in --cache should be accepted: {cached_ok}")
+
+        (official / "extra.basalt").unlink(missing_ok=True)
+        write_fixture_plan(official)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["location"] = {"root": "/tmp/nano-café-模型", "files": {}}
+        lock_raw = json.dumps(lock, sort_keys=True, separators=(",", ":")).encode()
+        if b"\\u" not in lock_raw:
+            raise SystemExit("unicode lock fixture must use json.dumps \\\\u escapes")
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        unicode_ok = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if unicode_ok.returncode != 0:
+            raise SystemExit(f"official lock with unicode path escapes must parse: {unicode_ok}")
+
+        marker = base / "cache-seen"
+        engine = base / "cache-engine"
+        engine.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            f"open({str(marker)!r}, 'w').write(os.environ.get('KESTREL_CACHE', ''))\n"
+            "sys.stdout.write('READY 4096\\n')\n"
+            "sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    if line.startswith('QUIT'):\n"
+            "        break\n"
+        )
+        engine.chmod(0o755)
+        proc_engine = ProcessEngine(str(engine), str(cached), spec=0, ready_timeout=3,
+                                    cache_dir=str(cache.resolve()))
+        proc_engine.close()
+        if marker.read_text() != str(cache.resolve()):
+            raise SystemExit(f"engine did not receive KESTREL_CACHE: {marker.read_text()!r}")
 
         if REV != "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07":
             raise SystemExit("official revision pin drifted")
