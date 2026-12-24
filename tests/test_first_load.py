@@ -428,6 +428,40 @@ def main() -> None:
         finally:
             os.chmod(parent, stat.S_IRWXU)
 
+        locked = base / "lock-file"
+        fixture.write(locked)
+        locked_ok = run_launch(["--model-dir", str(locked), "--mock-engine", "--check"])
+        if locked_ok.returncode != 0 or not has_plan(locked):
+            raise SystemExit(f"first load must succeed with a writable dest lock file: {locked_ok}")
+        if (locked / ".kestrel-first-load.lock").exists():
+            raise SystemExit("successful first load must remove the dest lock file")
+
+        locked_cache_model = base / "lock-cache-model"
+        locked_cache = empty_private_cache(base / "lock-cache")
+        fixture.write(locked_cache_model, params_update=lambda params: params["moe"].update(
+            experts_fake_quant="nvfp4"))
+        failed_lock_cache = run_launch(["--model-dir", str(locked_cache_model),
+                                        "--cache", str(locked_cache),
+                                        "--mock-engine", "--check"])
+        expect_fail(failed_lock_cache, "failed cached first load must fail")
+        leftover = leftover_names(locked_cache)
+        if leftover:
+            raise SystemExit(f"failed cached first load must not leave a lock file: {leftover}")
+
+        symlink_model = base / "lock-symlink-model"
+        fixture.write(symlink_model)
+        symlink_target = base / "lock-symlink-target"
+        symlink_target.write_text("keep\n")
+        (symlink_model / ".kestrel-first-load.lock").symlink_to(symlink_target)
+        linked = run_launch(["--model-dir", str(symlink_model), "--mock-engine", "--check"])
+        expect_fail(linked, "first load must refuse a dest lock symlink")
+        if "Traceback" in (linked.stderr + linked.stdout):
+            raise SystemExit(f"dest lock symlink must fail without a traceback: {linked}")
+        if symlink_target.read_text() != "keep\n":
+            raise SystemExit("first load must not follow a dest lock symlink")
+        if has_plan(symlink_model):
+            raise SystemExit("dest lock symlink must not publish a plan")
+
     print("PASS first load")
 
 

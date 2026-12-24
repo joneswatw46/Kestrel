@@ -1,11 +1,13 @@
 """Product gate for model.lock, model.kir, and execution.kplan."""
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -142,6 +144,7 @@ def plan_write_dir(model_dir: Path, cache_dir: Path | None) -> Path:
 
 
 STAGING_PREFIX = ".kestrel-first-load-"
+LOCK_NAME = ".kestrel-first-load.lock"
 
 
 def _publish(path: Path, data: bytes) -> None:
@@ -164,18 +167,83 @@ def _remove_plan_files(directory: Path, names: tuple[str, ...] | list[str] = PLA
         (directory / name).unlink(missing_ok=True)
 
 
+def _flock(fd: int, op: int) -> None:
+    while True:
+        try:
+            fcntl.flock(fd, op)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EINTR:
+                raise
+
+
+def _open_lock_file(path: Path) -> int:
+    flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow:
+        flags |= nofollow
+    while True:
+        try:
+            return os.open(os.fspath(path), flags, 0o600)
+        except OSError as exc:
+            if exc.errno != errno.EINTR:
+                raise
+
+
+def _same_lock_file(fd: int, path: Path) -> bool:
+    held = os.fstat(fd)
+    current = path.lstat()
+    return (stat.S_ISREG(held.st_mode) and stat.S_ISREG(current.st_mode)
+            and held.st_dev == current.st_dev and held.st_ino == current.st_ino
+            and held.st_nlink == 1 and current.st_nlink == 1)
+
+
 @contextmanager
 def _plan_lock(dest: Path):
-    """Serialize first-load publish on dest without leaving a lock file."""
+    """Serialize first-load publish with a writable lock file in dest.
+
+    Directory flock needs a writable descriptor on NFS, and directories are
+    opened read-only. A regular lock file opened for writing can take the
+    exclusive lock on local and network filesystems. The file is removed
+    after publish so a failed first load can leave an empty --cache.
+    """
     dest.mkdir(parents=True, exist_ok=True)
-    fd = os.open(os.fspath(dest), os.O_RDONLY | os.O_DIRECTORY)
+    path = dest / LOCK_NAME
+    fd = None
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        while True:
+            try:
+                fd = _open_lock_file(path)
+                _flock(fd, fcntl.LOCK_EX)
+            except OSError as exc:
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+                raise PlanError(f"cannot lock plan directory: {exc}") from exc
+            try:
+                matched = _same_lock_file(fd, path)
+            except OSError:
+                matched = False
+            if matched:
+                break
+            try:
+                _flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+            fd = None
         yield
     finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
+        if fd is not None:
+            try:
+                if _same_lock_file(fd, path):
+                    path.unlink()
+            except OSError:
+                pass
+            try:
+                _flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
             os.close(fd)
 
 
