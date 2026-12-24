@@ -31,4 +31,25 @@ Nano / V1 geometry: `E=3072`, `n_head=16`, `head_dim=256`, `qd=4096`, `qkv.rows=
 
 Required Phase 2 names are the layer-5 set, for example `t0_sdsa5_xa.f32` and `t1_sdsa5_upd.f32`. Residual `t1_sdsa5.f32` remains the 36,864-byte stream dump.
 
+The same flag also writes MoE internals after the shared FFN and the routed join, and before the residual write-back. Every serial MoE layer is dumped for each serial token; Phase 2 comparison needs at least token 0 and token 1 of layer 32. Each device copy waits on `cudaStreamSynchronize` of both the main and side streams. Files are little-endian.
+
+Nano / V1 MoE geometry: `E=3072`, `n_expert=512`, `n_used=10`, `n_latent=768`, `n_ff_exp=4096`, `routed_scale=3.16`. Official order is shortcut residual → reader+RMS → router sigmoid+bias top-10 → latent down 3072→768 → per-expert MXFP4 w1/act/w2 → weighted sum → latent RMSNorm → latent up 768→3072. Shared MLP reads the mixer-after residual. Combine is `retain*after + write*(shared+routed)`.
+
+| File | Dtype | Shape (Nano) | Bytes | Source |
+| --- | --- | --- | ---: | --- |
+| `t{t}_moe{L}_xr.f32` | FP32 | 3072 | 12288 | routed reader input `w.xr` |
+| `t{t}_moe{L}_rlog.f32` | FP32 | 512 | 2048 | router logits `w.rlog` |
+| `t{t}_moe{L}_rw.f32` | FP32 | 10 | 40 | router weights `w.rw` |
+| `t{t}_moe{L}_lat.f32` | FP32 | 768 | 3072 | latent down `w.lat` |
+| `t{t}_moe{L}_ex.f32` | FP32 | 10×768 | 30720 | expert rows `w.ex_rows`, expert-major in router id order |
+| `t{t}_moe{L}_latn.f32` | FP32 | 768 | 3072 | combined+normed latent `w.latn` |
+| `t{t}_moe{L}_routed.f32` | FP32 | 3072 | 12288 | routed up-proj `w.routed` |
+| `t{t}_moe{L}_xf.f32` | FP32 | 3072 | 12288 | shared MLP input `w.xf` |
+| `t{t}_moe{L}_ffh.f32` | FP32 | 4096 | 16384 | shared hidden after up/act `w.ffh` |
+| `t{t}_moe{L}_sh.f32` | FP32 | 3072 | 12288 | shared MLP output `w.upd` before residual write-back |
+
+Required Phase 2 names are the layer-32 set, for example `t0_moe32_xr.f32` and `t1_moe32_sh.f32`. Residual `t{t}_moe{L}.f32` remains the 36,864-byte post-combine dump. Existing `t{t}_ids{L}.i32` stays.
+
+`tests/moe_internal_dump.py` writes the same MoE internal filenames from official weights, a layer, a 3×3072 shortcut residual, and a 3×3072 mixer-after residual. It uses MoE7 / `scaled()` math, does not run the trunk, and does not write full-vocab logits.
+
 The host dump writer rejects a null or short buffer and does not leave a partial file. Host FP8 decode is for a later comparison only.

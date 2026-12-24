@@ -200,6 +200,10 @@ if(BUILD_TESTING)
   target_compile_features(kestrel-native-dump-test PRIVATE cxx_std_20)
   add_test(NAME native-dump COMMAND kestrel-native-dump-test)
   set_tests_properties(native-dump PROPERTIES LABELS "tp1")
+  add_test(NAME moe-internal-dump COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/moe_internal_dump.py --self-test)
+  set_tests_properties(moe-internal-dump PROPERTIES LABELS "tp1"
+                       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests)
   add_executable(kestrel-native-kv-test tests/native_kv.cpp)
   target_include_directories(kestrel-native-kv-test PRIVATE
                              ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src
