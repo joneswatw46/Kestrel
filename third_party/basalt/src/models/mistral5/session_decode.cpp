@@ -8,6 +8,7 @@
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/native_kv.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -211,9 +212,10 @@ model::Result Session::set_history(const int32_t* tokens, int64_t n) {
 }
 
 std::string Session::info_words() const {
-    if (m_.tp2()) return m_.tp_experts()->info_words(m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8");
+    const std::string kv = std::string("kv=") + sdsa_kv_name((int) m_.kv_fmt());
+    if (m_.tp2()) return m_.tp_experts()->info_words(kv.c_str());
     core::ExpertTier* t = m_.tier();
-    return core::tier_info_words({&t, 1}, m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8");
+    return core::tier_info_words({&t, 1}, kv);
 }
 
 Session::ExpertCounts Session::expert_counts() const {

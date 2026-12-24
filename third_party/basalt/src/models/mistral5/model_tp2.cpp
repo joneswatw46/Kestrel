@@ -3,6 +3,7 @@
 // recovery.
 #include "models/mistral5/model.hpp"
 
+#include "models/mistral5/native_kv.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
 
@@ -845,7 +846,7 @@ model::Result Mistral5Model::plan_tp2(const model::LoadRequest& req, core::LoadP
                       (double) tp_experts_->gpu_bytes(0) / (double) kGiB, (double) tp_experts_->gpu_bytes(1) / (double) kGiB,
                       (long long) tp_experts_->gpu_slots(0), (long long) tp_experts_->gpu_slots(1),
                       (double) tp_experts_->ram_bytes() / (double) kGiB, (double) V * E * 2 / (double) kGiB,
-                      (long long) ctx_, kv_ == KvFmt::Fp8 ? "fp8" : "int8",
+                      (long long) ctx_, sdsa_kv_name((int) kv_),
                       mtp_ ? (", MTP drafts " + std::to_string(drafts_)).c_str() : "");
     return {};
 }
