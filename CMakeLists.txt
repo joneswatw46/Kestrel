@@ -193,6 +193,13 @@ if(BUILD_TESTING)
   add_test(NAME source-pack COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/source_pack.py --self-test)
   set_tests_properties(source-pack PROPERTIES LABELS "tp1")
+  add_executable(kestrel-native-dump-test tests/native_dump.cpp
+                 third_party/basalt/src/models/mistral5/native_dump.cpp)
+  target_include_directories(kestrel-native-dump-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
+  target_compile_features(kestrel-native-dump-test PRIVATE cxx_std_20)
+  add_test(NAME native-dump COMMAND kestrel-native-dump-test)
+  set_tests_properties(native-dump PROPERTIES LABELS "tp1")
   add_test(NAME release-progress COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_progress.py)
   set_tests_properties(release-progress PROPERTIES LABELS "tp1")
