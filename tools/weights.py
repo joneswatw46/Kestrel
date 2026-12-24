@@ -158,8 +158,21 @@ def publish(path, data):
 
 def plan(lock, mode):
     return dict(schema=1, lock_sha256=digest(encode(lock)), sm=120, tp=1, rank=0,
-                kernel="kestrel-sm120/E2M1-UE8M0", mode=mode, index_cache=mode != "A",
+                revision=REV, kernel="kestrel-basalt/mistral5/bf16-mxfp4",
+                kernels=dict(experts="basalt.mistral5.mxfp4",
+                             projections="basalt.mistral5.bf16",
+                             gdp="basalt.mistral5.bf16",
+                             output="basalt.mistral5.bf16",
+                             restore="official.qscale_weight"),
+                mode=mode, index_cache=mode != "A",
                 values="native", mx_scales="CuTe-128x4", page_cache=mode == "C")
+
+
+def refuse_converted(root):
+    require(root.suffix != ".basalt" and not (root / "model.basalt").exists(),
+            "refusing .basalt pack")
+    extra = [p.name for p in root.iterdir() if p.suffix == ".basalt"]
+    require(not extra, "refusing .basalt pack")
 
 
 def check_content(files, source):
@@ -397,6 +410,7 @@ def verify(args, files, source, binary):
 def run(args):
     start = time.monotonic()
     root = args.root = args.root.resolve(strict=True)
+    refuse_converted(root)
     args.build = args.build.resolve(strict=True)
     inspector = args.build / "kestrel-inspect"
     hashes = recipe()

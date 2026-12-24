@@ -1,0 +1,17 @@
+// Official Nano directory loader: seven native files, no .basalt pack and no MXFP8 rewrite.
+#pragma once
+
+#include "models/mistral5/pack.hpp"
+
+#include <string>
+#include <vector>
+
+namespace basalt::models::mistral5 {
+
+bool is_official_dir(const std::string& path);
+bool open_native(const std::string& path, Pack& p, std::string& err);
+bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>& out, std::string& err);
+bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err);
+bool native_write_experts(const Pack& p, const std::string& dest, std::string& err);
+
+}  // namespace basalt::models::mistral5

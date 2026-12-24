@@ -57,6 +57,14 @@ class WeightPlan(unittest.TestCase):
         self.assertIn(w.REPO, official.URL)
         self.assertEqual(len(PRODUCTION), 7)
         self.assertIn("tekken.json", PRODUCTION)
+        packed = self.base / "converted.basalt"
+        packed.write_bytes(b"pack")
+        with self.assertRaisesRegex(ValueError, r"\.basalt"):
+            w.refuse_converted(packed)
+        (self.root / "extra.basalt").write_bytes(b"pack")
+        with self.assertRaisesRegex(ValueError, r"\.basalt"):
+            self.invoke("scan")
+        (self.root / "extra.basalt").unlink()
         # Production CLI has no way to label a synthetic recipe as verified.
         r = subprocess.run([sys.executable, "-B", w.__file__, "prepare", self.root,
                             "--build", BUILD, "--cache", self.cache], capture_output=True)
@@ -82,6 +90,14 @@ class WeightPlan(unittest.TestCase):
             self.assertEqual(ir[fixture.P]["scale"], fixture.Q)
             plan = json.loads((self.cache / "execution.kplan").read_bytes())
             self.assertEqual((plan["index_cache"], plan["page_cache"]), (mode != "A", mode == "C"))
+            self.assertEqual(plan["kernel"], "kestrel-basalt/mistral5/bf16-mxfp4")
+            self.assertEqual(plan["revision"], w.REV)
+            self.assertEqual(plan["sm"], 120)
+            self.assertEqual(plan["rank"], 0)
+            self.assertEqual(plan["kernels"]["experts"], "basalt.mistral5.mxfp4")
+            self.assertEqual(plan["kernels"]["projections"], "basalt.mistral5.bf16")
+            self.assertEqual(plan["kernels"]["restore"], "official.qscale_weight")
+            self.assertNotIn("mxfp8", plan["kernel"])
         self.assertEqual(self.hashes, self.hashes_now())
 
     def test_budget(self):

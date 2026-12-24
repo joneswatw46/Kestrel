@@ -1,0 +1,90 @@
+# 雲端環境與 RTX5000 派送
+
+本文件是現行三端流水線。雲端不得取得權重、SSH 金鑰或 GPU 憑證。Phase 2 日常驗收是 GPU-only 短前綴；正式生成與速度收據屬 Phase 3，且須等 Phase 2 通過。
+
+## 1. 三端分工
+
+| 端 | 做什麼 | 不做什麼 |
+| --- | --- | --- |
+| 雲端 | 改碼、跑 CPU 測試、交候選提交 | 不拿權重、SSH、GPU；不上 RTX5000 |
+| Mac | 核對候選、做不含權重的來源包、派送、收收據 | 不代替 RTX5000 跑 GPU 推論 |
+| RTX5000 | 取鎖後用隔離工具鏈建置；Phase 2 起做 GPU 載入與短前綴對照；Phase 3 起才做正式生成 | 不恢復舊服務，不跑未取鎖工作 |
+
+## 2. 雲端 CPU 環境
+
+雲端機器按 Linux x86_64、無 GPU 準備。
+
+需要：
+
+- Git
+- Python 3.11 以上
+- CMake 3.20 以上，供現行 Kestrel CPU 目標
+- C++20 編譯器
+- `simdjson`
+
+可跑：
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build -L tp1 --output-on-failure
+python3 -B tools/basalt_bench.py --self-test
+python3 -B tools/source_pack.py --self-test
+```
+
+Basalt 0.11.0 的 configure 會查 `nvcc`。雲端沒有 CUDA 時，只改碼與跑 Kestrel CPU 測試，不在雲端假裝完成引擎建置。有 CUDA 編譯器也只能編，不能跑 GPU 測試。
+
+禁止放入雲端環境的東西：官方七檔、`.basalt` 包、SSH 私鑰、`rtx5000` 連線設定、鎖檔、任何權重目錄。
+
+## 3. Mac 做來源包
+
+已整合且入庫的提交：
+
+```sh
+python3 -B tools/source_pack.py --rev HEAD --out /tmp/kestrel-src.tgz
+```
+
+現行 V1 樹仍有未入庫的 `third_party/basalt` 時，`HEAD` 打不出可測包。此時用工作樹包，並在收據寫明 `worktree` 與檔案數：
+
+```sh
+python3 -B tools/source_pack.py --worktree --out /tmp/kestrel-src.tgz
+```
+
+包裡只有原始碼、測試與文件。排除 `.git`、建置樹、權重、收據、鎖與本機密鑰。腳本會列出檔案數與 SHA-256。
+
+## 4. 派送到 RTX5000
+
+管理入口用 Mac 的 `rtx5000` 別名。步驟：
+
+1. 確認別名、主機金鑰、GPU 空閒。見 [RTX5000 環境與連線](rtx5000-access.md)。
+2. 把來源包放到該輪隔離目錄。目錄名帶提交短 SHA，不覆蓋舊輪。
+3. 遠端解開後，用隔離工具鏈配置。登入 PATH 可能沒有 `nvcc`／`cmake`。
+4. 任何建置都走 `~/.kestrel/with-lock`。
+5. Phase 0 與 Phase 1 只建置與跑拒絕／載入測試。Phase 2 在同一把鎖內做 GPU 短前綴，對照只讀凍結官方來源 ref，不跑 CPU full-trunk。Phase 3 正式生成須等 Phase 2 通過。
+6. 收據拷回 Mac。失敗保留遠端現場，不自動重跑成長測。
+
+預覽命令，不連線：
+
+```sh
+python3 -B tools/rtx5000_deploy.py --rev HEAD --dry-run
+```
+
+`--dry-run` 只印步驟。真正傳送要明確要求派送。`tools/rtx5000_deploy.py --execute` 目前仍關閉；在它打開前，Mac 按本節步驟手工派送，不得改由雲端連線。
+
+## 5. 遠端建置
+
+解開來源後，RTX5000 上的目標命令是：
+
+```sh
+~/.kestrel/with-lock cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DKESTREL_BASALT=ON \
+  -DCMAKE_CUDA_ARCHITECTURES=120
+~/.kestrel/with-lock cmake --build build -j
+```
+
+登入環境若載不到 CUDA 庫，建置與執行都要帶隔離工具鏈的庫路徑。Phase 2 短前綴用已建出的引擎跑 `--diag-serial-prompt --diag-logits`，對照只讀凍結 ref。
+
+## 6. 收據
+
+每輪至少留：提交 SHA、來源包 SHA-256、主機角色、工具鏈版本、cmake 開關、建置退出碼、測試退出碼、鎖的取得與釋放時間。權重路徑與連線密鑰不寫進 Git。

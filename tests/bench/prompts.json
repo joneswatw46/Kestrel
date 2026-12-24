@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "model": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+  "revision": "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07",
+  "output_tokens": 64,
+  "spec_off": 0,
+  "cases": [
+    {
+      "id": "short8",
+      "kind": "fill",
+      "input_tokens": 8,
+      "purpose": "短提示 8 入、固定 64 出"
+    },
+    {
+      "id": "mid512",
+      "kind": "fill",
+      "input_tokens": 512,
+      "purpose": "短提示 512 入、固定 64 出"
+    },
+    {
+      "id": "chat32",
+      "kind": "fill",
+      "input_tokens": 32,
+      "purpose": "單路對話的固定 ID 代理。Phase 4 再換成 Tekken 文本"
+    },
+    {
+      "id": "retrieve8190",
+      "kind": "retrieval",
+      "input_tokens": 8190,
+      "slot": 0,
+      "variant": 0,
+      "purpose": "長文取回。沿用既有 8190 固定 ID 題"
+    }
+  ]
+}

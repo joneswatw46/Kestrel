@@ -1,5 +1,7 @@
 # Kestrel 引擎規劃與驗收設計
 
+> 2026-12-24 起，現行計畫改見 [Basalt 核心開發計畫](dev-plan.md)。下文是舊 Native 路線的歷史規劃。
+
 **目標是先讓單張 RTX PRO 5000 在可預期的延遲、品質與記憶體上限內，穩定處理日常文字、圖文與工具工作，再把同一套執行契約移到 DGX Spark。** 首個模型為 NemoChonk Nano 95B A7B Preview，來源鎖定 `8b1fcd46`。基線、相依與驗收依 [工程紀錄](../.engineering/workflow.json) 及 [驗證計畫](validation-plan.md)。
 
 2026-12-24 離線整合基準 `3c984bf8`，工程紀錄 r3705。SM120 已有原生短生成、重置與配對數據，整模同精度效能對照仍有缺口。自用替代、正式多路與跨機都尚未放行。各版本及每層進度見 [Roadmap](ai-lab-roadmap.md)。本文件不授權啟動測試或切換服務。
