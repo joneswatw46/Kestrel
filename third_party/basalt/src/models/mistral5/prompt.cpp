@@ -15,6 +15,8 @@
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/native_expert_act.hpp"
+#include "models/mistral5/native_prefill.hpp"
 #include "models/mistral5/pass_plan.hpp"
 #include "models/mistral5/session_internal.hpp"
 
@@ -660,6 +662,8 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
 }
 
 void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st) {
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official prompt does not quantize MXFP8 activations");
     void* planes = y == w_->upd ? out_act_ : act_;
     if (x) mx::quantize_tokens(x, rows, m.K, m.K, planes, st);
     mx8_planes(m, planes, rows, y, st);
@@ -667,6 +671,8 @@ void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStrea
 
 void PromptPath::gdp_input(const GdpWeights& g, const uint16_t* xa, int rows, float* proj, float* ab, int64_t ld,
                            cudaStream_t st) {
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official prompt GDP stays on restored BF16 projections");
     // The decay records can reuse the MXFP8 planes once the input projection has read them.
     mx8_planes(g.in, xa + rows * g.in.K, rows, proj, st);
     gemm_xb(g.ab.w, g.ab.rows, g.ab.K, xa, rows, ab, ld, false, st);
@@ -692,6 +698,8 @@ void PromptPath::mx8_planes(const Mx8& m, const void* planes, int rows, float* y
 }
 
 void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStream_t st) {
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official prompt MLP stays on restored BF16 projections");
     if (!up.paired && mx::dense_relu2_fits(up.K, up.w, up.rows, eb_.xq_h)) {
         mx::dense_relu2_mxfp8(up.w, up.rows, up.K, input_planes(), rows, m_.geo().clamp, eb_.xq_h, st);
     } else {
@@ -808,6 +816,10 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 }
 
 void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+    if (m_.pack().native_mode) {
+        experts_fp32(l, lat, ids, rows, out, st);
+        return;
+    }
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, LT = g.n_latent;
     mx::quantize_tokens(lat, rows, LT, LT, route_act_, st);
@@ -819,6 +831,31 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     if (staging_ && !hold_) {
         cudaEventRecord(done_[l & 1], st);   // only the last chunk releases the layer's staging
         // Let the first sort and products launch before another transfer can block their first use.
+        if (l + 1 < g.n_moe) issue(l + 1, rows);
+    }
+}
+
+void PromptPath::experts_fp32(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+    const Geometry& g = m_.geo();
+    const int NE = g.n_expert, LT = g.n_latent, k = g.n_used;
+    const int pairs = rows * k;
+    if (native_prefill_uses_mxfp8(true, rows))
+        throw std::runtime_error("mistral5 native official prompt selected the MXFP8 expert path");
+    if (native_expert_act_fmt(true) != kExpertActFp32)
+        throw std::runtime_error("mistral5 native official prompt experts keep FP32 activations");
+    if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
+    bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+    Work& w = *w_;
+    const int32_t n_groups = NE;
+    cudaMemcpyAsync(w.ex_ng, &n_groups, sizeof n_groups, cudaMemcpyHostToDevice, st);
+    bk::NativeExpertLayout L = bk::native_expert_layout(kTypeMxfp4, kTypeMxfp4, LT, g.n_ff_exp);
+    bk::native_expert_gateless(L, g.clamp);
+    L.colmajor_down = m_.tier() && m_.tier()->sparse_down();
+    L.down_sectors = m_.tier() && m_.tier()->fmt(l).down_sectors;
+    native_expert_grouped_fp32(L, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE), eb_.bounds,
+                               w.ex_ng, eb_.dst, eb_.tok, NE, pairs, lat, w.ex_scr, out, st);
+    if (staging_ && !hold_) {
+        cudaEventRecord(done_[l & 1], st);
         if (l + 1 < g.n_moe) issue(l + 1, rows);
     }
 }

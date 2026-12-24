@@ -1,11 +1,13 @@
-// Native official decode MXFP4 experts with FP32 activations. Pack / Basalt
-// decode keeps native_expert_grouped's q8_1 path. Weights stay MXFP4.
+// Native official MXFP4 experts with FP32 activations. Pack / Basalt decode
+// keeps native_expert_grouped's q8_1 path. Weights stay MXFP4. The kernels
+// batch every token of a grouped expert and vectorize the 32-wide MXFP4 dots.
 #include "basalt/models/mistral5/kernels.hpp"
 
 #include "basalt/kernels/iq_kernels.hpp"
 
 #include <cuda_runtime.h>
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -67,26 +69,43 @@ __device__ __forceinline__ float relu2_cap(float u, float cap) {
     return r * r;
 }
 
-// One warp a (entry, up-row). FP32 latent x MXFP4 up rows -> FP32 w1.
-__global__ void native_expert_fp32_up_kernel(const unsigned long long* __restrict__ grp_ptr,
-                                            const int32_t* __restrict__ grp_start, const int32_t* __restrict__ n_groups,
-                                            const int32_t* __restrict__ ent_tok, const float* __restrict__ lat, int n_embd,
-                                            int n_ff, int up_row, float* __restrict__ w1) {
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, nwarps = blockDim.x >> 5;
-    const int ng = *n_groups;
-    for (int g = (int)blockIdx.x; g < ng; g += (int)gridDim.x) {
-        const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
-        const int e0 = grp_start[g], e1 = grp_start[g + 1];
-        for (int e = e0; e < e1; ++e) {
-            const float* x = lat + (size_t)ent_tok[e] * (size_t)n_embd;
-            for (int row = warp; row < n_ff; row += nwarps) {
-                const uint8_t* wrow = blob + (size_t)row * (size_t)up_row;
-                float acc = 0.f;
-                for (int i = lane; i < n_embd; i += 32) acc += mxfp4_row_at(wrow, i) * x[i];
-                acc = warp_sum(acc);
-                if (lane == 0) w1[(size_t)e * (size_t)n_ff + (size_t)row] = acc;
-            }
+__device__ __forceinline__ void load_f32(const float* src, float* dst, int n) {
+    if ((((uintptr_t)src | (uintptr_t)dst) & 15u) == 0) {
+        const int n4 = n >> 2;
+        const float4* s4 = reinterpret_cast<const float4*>(src);
+        float4* d4 = reinterpret_cast<float4*>(dst);
+        for (int i = (int)threadIdx.x; i < n4; i += (int)blockDim.x) d4[i] = s4[i];
+        for (int i = (n4 << 2) + (int)threadIdx.x; i < n; i += (int)blockDim.x) dst[i] = src[i];
+        return;
+    }
+    for (int i = (int)threadIdx.x; i < n; i += (int)blockDim.x) dst[i] = src[i];
+}
+
+// One block owns a tile of up-rows of one expert group. Tokens of that expert
+// reuse the same MXFP4 rows; activations stay FP32 in shared memory.
+__global__ void __launch_bounds__(256) native_expert_fp32_up_kernel(
+    const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+    const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_tok, const float* __restrict__ lat, int n_embd,
+    int n_ff, int up_row, float* __restrict__ w1) {
+    const int warp = (int)threadIdx.x >> 5, lane = (int)threadIdx.x & 31, nwarps = (int)blockDim.x >> 5;
+    const int g = (int)blockIdx.x;
+    if (g >= *n_groups) return;
+    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
+    const int e0 = grp_start[g], e1 = grp_start[g + 1];
+    const int row = (int)blockIdx.y * nwarps + warp;
+    extern __shared__ float sm_x[];
+    for (int e = e0; e < e1; ++e) {
+        const float* x = lat + (size_t)ent_tok[e] * (size_t)n_embd;
+        load_f32(x, sm_x, n_embd);
+        __syncthreads();
+        if (row < n_ff) {
+            const uint8_t* wrow = blob + (size_t)row * (size_t)up_row;
+            float acc = 0.f;
+            for (int i = lane; i < n_embd; i += 32) acc += mxfp4_row_at(wrow, i) * sm_x[i];
+            acc = warp_sum(acc);
+            if (lane == 0) w1[(size_t)e * (size_t)n_ff + (size_t)row] = acc;
         }
+        __syncthreads();
     }
 }
 
@@ -97,32 +116,34 @@ __global__ void native_expert_fp32_relu2_kernel(const int32_t* __restrict__ grp_
         act[i] = relu2_cap(w1[i], cap);
 }
 
-// One warp a (entry, down-row). FP32 act x MXFP4 down -> FP32 expert row.
-__global__ void native_expert_fp32_down_kernel(const unsigned long long* __restrict__ grp_ptr,
-                                              const int32_t* __restrict__ grp_start, const int32_t* __restrict__ n_groups,
-                                              const int32_t* __restrict__ ent_dst, const float* __restrict__ act, int n_embd,
-                                              int n_ff, int down_off, int down_row, bool colmajor, float* __restrict__ out) {
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, nwarps = blockDim.x >> 5;
-    const int ng = *n_groups;
-    for (int g = (int)blockIdx.x; g < ng; g += (int)gridDim.x) {
-        const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
-        const uint8_t* down = blob + down_off;
-        const int e0 = grp_start[g], e1 = grp_start[g + 1];
-        for (int e = e0; e < e1; ++e) {
-            const float* h = act + (size_t)e * (size_t)n_ff;
-            float* y = out + (size_t)ent_dst[e] * (size_t)n_embd;
-            for (int row = warp; row < n_embd; row += nwarps) {
-                float acc = 0.f;
-                if (colmajor) {
-                    for (int c = lane; c < n_ff; c += 32) acc += mxfp4_colmajor_down_at(down, n_embd, row, c) * h[c];
-                } else {
-                    const uint8_t* wrow = down + (size_t)row * (size_t)down_row;
-                    for (int c = lane; c < n_ff; c += 32) acc += mxfp4_row_at(wrow, c) * h[c];
-                }
-                acc = warp_sum(acc);
-                if (lane == 0) y[row] = acc;
+__global__ void __launch_bounds__(256) native_expert_fp32_down_kernel(
+    const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+    const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_dst, const float* __restrict__ act, int n_embd,
+    int n_ff, int down_off, int down_row, bool colmajor, float* __restrict__ out) {
+    const int warp = (int)threadIdx.x >> 5, lane = (int)threadIdx.x & 31, nwarps = (int)blockDim.x >> 5;
+    const int g = (int)blockIdx.x;
+    if (g >= *n_groups) return;
+    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
+    const uint8_t* down = blob + down_off;
+    const int e0 = grp_start[g], e1 = grp_start[g + 1];
+    const int row = (int)blockIdx.y * nwarps + warp;
+    extern __shared__ float sm_h[];
+    for (int e = e0; e < e1; ++e) {
+        const float* h = act + (size_t)e * (size_t)n_ff;
+        load_f32(h, sm_h, n_ff);
+        __syncthreads();
+        if (row < n_embd) {
+            float acc = 0.f;
+            if (colmajor) {
+                for (int c = lane; c < n_ff; c += 32) acc += mxfp4_colmajor_down_at(down, n_embd, row, c) * sm_h[c];
+            } else {
+                const uint8_t* wrow = down + (size_t)row * (size_t)down_row;
+                for (int c = lane; c < n_ff; c += 32) acc += mxfp4_row_at(wrow, c) * sm_h[c];
             }
+            acc = warp_sum(acc);
+            if (lane == 0) out[(size_t)ent_dst[e] * (size_t)n_embd + (size_t)row] = acc;
         }
+        __syncthreads();
     }
 }
 
@@ -145,16 +166,19 @@ void native_expert_grouped_fp32(const basalt::kernels::NativeExpertLayout& L, co
     float* act = static_cast<float*>(scratch);
     float* w1 = reinterpret_cast<float*>(static_cast<uint8_t*>(scratch) + 2 * fa);
     const cudaStream_t st = (cudaStream_t)stream;
-    const int gy = (int)(cap_groups < 1 ? 1 : cap_groups);
-    native_expert_fp32_up_kernel<<<gy, 256, 0, st>>>(grp_ptr, grp_start, n_groups, ent_tok, lat, (int)L.n_embd, (int)L.n_ff,
-                                                    (int)L.up_row, w1);
+    const int gx = (int)(cap_groups < 1 ? 1 : cap_groups);
+    const int up_tiles = (int)((L.n_ff + 7) / 8);
+    const int down_tiles = (int)((L.n_embd + 7) / 8);
+    native_expert_fp32_up_kernel<<<dim3((unsigned)gx, (unsigned)up_tiles), 256, (size_t)L.n_embd * sizeof(float), st>>>(
+        grp_ptr, grp_start, n_groups, ent_tok, lat, (int)L.n_embd, (int)L.n_ff, (int)L.up_row, w1);
     check("native_expert_fp32_up");
     const int nrelu = (int)((cap_entries * L.n_ff + 255) / 256);
     native_expert_fp32_relu2_kernel<<<nrelu, 256, 0, st>>>(grp_start, n_groups, (int)L.n_ff,
                                                           L.relu2_cap > 0.f ? L.relu2_cap : 16.f, w1, act);
     check("native_expert_fp32_relu2");
-    native_expert_fp32_down_kernel<<<gy, 256, 0, st>>>(grp_ptr, grp_start, n_groups, ent_dst, act, (int)L.n_embd, (int)L.n_ff,
-                                                      (int)L.down_off, (int)L.d_row, L.colmajor_down, out);
+    native_expert_fp32_down_kernel<<<dim3((unsigned)gx, (unsigned)down_tiles), 256, (size_t)L.n_ff * sizeof(float), st>>>(
+        grp_ptr, grp_start, n_groups, ent_dst, act, (int)L.n_embd, (int)L.n_ff, (int)L.down_off, (int)L.d_row,
+        L.colmajor_down, out);
     check("native_expert_fp32_down");
 }
 

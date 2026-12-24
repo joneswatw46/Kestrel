@@ -16,6 +16,7 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/native_dump.hpp"
 #include "models/mistral5/native_expert_act.hpp"
+#include "models/mistral5/native_prefill.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/residency.hpp"
 
@@ -124,6 +125,8 @@ void Session::mx8(Work& w, const Mx8& m, const float* x, int rows, float* y) {
         bf16(w, m.bf16, m.rows, m.K, x, rows, y, m.rows);
         return;
     }
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official product keeps restored BF16 projections");
     if (w.prompt_rows(rows)) {   // a prompt chunk: the tensor cores
         prompt_->mx8(m, x, rows, y, stream_);
         return;
@@ -166,6 +169,8 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
     float* ab = window && !batch ? rec_ab_ + (size_t) b.state * stride * abw : w.ab;
     const int64_t lab = window ? abw : abw + (int64_t) s.heads * s.rec_n();   // a prompt slice's rows keep their inner products after the decays
     if (w.prompt_rows(rows) && !b.gdp.in.bf16) {
+        if (m_.pack().native_mode)
+            throw std::runtime_error("mistral5 native official prompt GDP stays on restored BF16 projections");
         prompt_->gdp_input(b.gdp, reinterpret_cast<const uint16_t*>(w.xa), rows, w.proj, ab, lab, stream_);
     } else {
         mx8(w, b.gdp.in, (xq && !b.gdp.in.bf16) ? nullptr : w.xa, rows, w.proj);
@@ -195,8 +200,8 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
     }
     const bool chunk = w.prompt_rows(rows);
     if (b.gdp.out.bf16) {
-        gdp_gate_norm(w.go, w.proj + cc, P, b.gdp.norm, g_.rms_eps, rows, s, w.gn,
-                      chunk ? prompt_->input_planes() : w.xq, chunk ? GdpCodes::MXFP8 : GdpCodes::Q8_1, stream_);
+        // Native official GDP keeps the float rows for the restored BF16 output projection.
+        gdp_gate_norm(w.go, w.proj + cc, P, b.gdp.norm, g_.rms_eps, rows, s, w.gn, nullptr, GdpCodes::Q8_1, stream_);
         bf16(w, b.gdp.out.bf16, b.gdp.out.rows, b.gdp.out.K, w.gn, rows, w.upd, b.gdp.out.rows);
     } else {
         gdp_gate_norm(w.go, w.proj + cc, P, b.gdp.norm, g_.rms_eps, rows, s, nullptr,
@@ -589,9 +594,12 @@ void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows,
     const int E = g_.n_embd, k = g_.n_used;
     bk::RouterArgs ra;
     ra.n_expert = g_.n_expert, ra.n_embd = E, ra.k = k, ra.weight_scale = g_.routed_scale, ra.gate = bk::RouterGate::Sigmoid;
-    if (w.prompt_rows(rows)) {   // a prompt chunk: the products on the tensor cores, every expert on the card or staged
+    if (w.prompt_rows(rows)) {   // a prompt chunk: batched products, every expert on the card or staged
         prompt_->route(x, rows, mw.router.w, mw.bias, ra, mw.lat_down.w, w.rlog, w.ids, w.rw, w.lat, stream_);
-        prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
+        if (native_prefill_path(m_.pack().native_mode, rows) == kPrefillNativePrompt)
+            prompt_->experts_fp32(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
+        else
+            prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
     } else {
         const int32_t* ids = moe_route(w, mw, x, rows, ring);
         decode_own(w, mw, rows, ids);
@@ -721,6 +729,8 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             step({b.ffn.read, b.ffn_norm, w.xf, xq}, {}, 1);
             window_mlp(w, up, down, rows, true);
         } else {
+            if (m_.pack().native_mode)
+                throw std::runtime_error("mistral5 native official prompt MLP stays on restored BF16 projections");
             step({b.ffn.read, b.ffn_norm, nullptr, nullptr, prompt_->input_planes()}, {}, 1);
             prompt_->mlp(up, down, rows, w.upd, stream_);
         }
