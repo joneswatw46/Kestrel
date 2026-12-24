@@ -2,6 +2,9 @@
 #include "device.hpp"
 #include "fp8_scales.hpp"
 #include "sm120.hpp"
+#include "native.hpp"
+#include "native_linear.cuh"
+#include "native_reduce.cuh"
 #include "text.cuh"
 #include "moe.cuh"
 #include "plan.hpp"
@@ -18,6 +21,10 @@
 #include "kv_page.cuh"
 #include "kv_storage.cuh"
 #include "resident.hpp"
+#include "native_table.cuh"
+#include "native_moe.cuh"
+#include "native_metrics.hpp"
+#include "native_curve.hpp"
 #include "resident_options.hpp"
 #ifdef KESTREL_IMAGE_CHAT
 #include "draft_replay.hpp"
@@ -571,16 +578,21 @@ struct DsaProfile {
 };
 
 // Selected attention scores the full history but attends at most kDsaTopK rows.
-// A single reusable context scratch is safe because each operation waits
-// for a device verdict before advancing the layer's history cursor.
+// Reference checks each verdict immediately. Native keeps the verdicts
+// ordered on one stream and discards the whole request on any error.
 struct ShortKv {
     static constexpr size_t scratch_bytes = sizeof(device::ShortKvScratch) + sizeof(int);
     Values<device::ShortKvScratch> scratch{1};
     std::optional<Values<device::SelectedKvScratch>> selected;
     std::optional<Values<float>> long_scores;
     size_t selected_calls = 0;
+    bool warp_qk = false;
+    size_t warp_qk_calls = 0;
+    using FinalRanks = std::array<bench::CurveRank,kestrel::kLayers>;
+    std::unique_ptr<FinalRanks> curve_ranks;
     DsaProfile profile;
     Values<int> accepted{1};
+    sm120_native::Report* deferred = nullptr;
     device::KvStorage pool;
     const int capacity;
     std::vector<IndexKey> index_keys;
@@ -604,7 +616,12 @@ struct ShortKv {
         if (size > int(kestrel::kDsaTopK)) long_scores.emplace(size);
     }
 
-    void require_accepted(const char* error) {
+    void require_accepted(const char* error, int code) {
+        if (deferred) {
+            sm120_native::latch<<<1,1>>>(accepted.data(), deferred, code);
+            check(cudaGetLastError());
+            return;
+        }
         int status = 0;
         check(cudaMemcpy(&status, accepted.ptr, sizeof(status), cudaMemcpyDeviceToHost));
         if (status != 1) throw std::runtime_error(error);
@@ -612,7 +629,8 @@ struct ShortKv {
 
     void project_index(size_t layer, const double* x, double* q, double* context) {
         index_keys.at(layer).compute(x, q, context);
-        if (index_queries.empty()) return;
+        if (index_queries.empty() || (curve_ranks && indexed_rows.at(layer)<kestrel::kDsaTopK))
+            return;
         const auto* projected = index_queries.at(layer).compute(x, q, nullptr);
         if (selected) {
             // The normal attention projection overwrites q next. Save the
@@ -666,7 +684,7 @@ struct ShortKv {
                                           {weights, 4}, {scores, count});
             }
             device::select_dsa({scores, count}, token, {ranked, keep}, accepted.data());
-            require_accepted("resident DSA selection rejected");
+            require_accepted("resident DSA selection rejected", 4);
             order.resize(keep);
             check(cudaMemcpy(order.data(), ranked, keep * sizeof(*ranked), cudaMemcpyDeviceToHost));
             rounded = trace_values(scores, count);
@@ -701,6 +719,12 @@ struct ShortKv {
                               offsetof(device::SelectedKvScratch, valid);
         check(cudaMemcpy(&result, verdict, device::SelectedRank::bytes(keep), cudaMemcpyDeviceToHost));
         auto exact = result.checked_rows(keep);
+        if (curve_ranks && count == size_t(capacity)) {
+            auto& last = curve_ranks->at(layer);
+            last.query = query;
+            last.heads = mixing;
+            last.ranked.assign(exact.begin(),exact.end());
+        }
         if (audit) {
             const auto start = profile.start();
             try {
@@ -729,7 +753,7 @@ struct ShortKv {
         else
             device::store_projected_kv(pool.page(page), page, layer, token, token + 1,
                                        k, v, context, accepted.data());
-        require_accepted("FP8 KV encoding rejected");
+        require_accepted("FP8 KV encoding rejected", 1);
         // The projected key still occupies context until attention starts.
         if (readback) {
             const auto start = profile.start();
@@ -737,8 +761,9 @@ struct ShortKv {
             profile.charge(start);
         }
         std::span<const std::uint32_t> ids;
-        if (!index_queries.empty()) ids = check_rank(layer, token);
-        if (selected) {
+        const bool dense_prefix = curve_ranks && token < kestrel::kDsaTopK;
+        if (!index_queries.empty() && !dense_prefix) ids = check_rank(layer, token);
+        if (selected && !dense_prefix) {
             // ids lives in scratch until the verdict. Mapping and publication
             // use a disjoint buffer, including on cancellation and reset.
             device::attend_selected_kv(pool.pages(), layer, token + 1, token, ids, pool.table(),
@@ -747,10 +772,11 @@ struct ShortKv {
         } else {
             device::attend_short_kv(pool.pages(), layer, token + 1,
                                     {q, query_width}, {context, query_width},
-                                    scratch.data(), accepted.data());
+                                    scratch.data(), accepted.data(), nullptr, warp_qk);
+            if (warp_qk) ++warp_qk_calls;
         }
-        require_accepted("FP8 KV attention rejected");
-        if (selected) ++selected_calls;
+        require_accepted("FP8 KV attention rejected", 2);
+        if (selected && !dense_prefix) ++selected_calls;
         if (!index_keys.empty()) ++indexed_rows.at(layer);
     }
 };
@@ -770,6 +796,7 @@ struct Session {
     Values<T> gates{out}, ab{heads * (1 + steps)}, mixed{out};
     std::vector<std::unique_ptr<KV>> attention_cache;
     std::unique_ptr<ShortKv> short_kv;
+    sm120_native::Dispatch* tuned = nullptr;
 
     bool wide;
     const double eps;
@@ -816,6 +843,9 @@ struct Session {
 
     // Avoid magnifying upstream reduction error at an E4M3 midpoint in the shared oracle.
     void linear(int rows, Weight w, const T* x, int cols, T* y) {
+        if constexpr (std::is_same_v<T,double>) {
+            if (tuned) return sm120_native::linear(w,nullptr,x,cols,y,rows,1,false,0,tuned);
+        }
         if (wide) project<double><<<rows, 128>>>(w, x, cols, y);
         else project<T><<<rows, 128>>>(w, x, cols, y);
     }
@@ -876,19 +906,41 @@ struct Session {
             conv_trace.write(reinterpret_cast<const char*>(host.data()), host.size() * sizeof(float));
             if (!conv_trace) throw std::runtime_error("cannot write convolve trace");
         }
+        recur(w, slot, state, qkv, gates.data(), ab.data(), mixed.data());
+        linear(width, w.wo, mixed.data(), out, y);
+        observe(y, width, slot);
+    }
+
+    void recur(const Layer& w, int slot, T* state, T* qkv, T* gate, T* terms, T* result) {
+        T* history = state + out * key;
         convolve<<<qdim / 128, 128>>>(qkv, w.qconv, history, qdim, true);
         convolve<<<kdim / 128, 128>>>(qkv + qdim, w.kconv, history + 3 * qdim, kdim, true);
         convolve<<<vdim / 128, 128>>>(qkv + qdim + kdim, w.vconv,
                                       history + 3 * (qdim + kdim), vdim, false);
         observe(qkv, channels, slot);
         observe(state, out * key, slot);
-        delta<<<out, 128>>>(qkv, ab.data(), w.log_a, w.bias, state, mixed.data());
+        delta<<<out, 128>>>(qkv, terms, w.log_a, w.bias, state, result);
         observe(state, out * key, slot);
-        observe(mixed.data(), out, slot);
-        gate_norm<<<heads, 128>>>(mixed.data(), gates.data(), w.out_norm, eps);
-        observe(mixed.data(), out, slot);
-        linear(width, w.wo, mixed.data(), out, y);
-        observe(y, width, slot);
+        observe(result, out, slot);
+        gate_norm<<<heads, 128>>>(result, gate, w.out_norm, eps);
+        observe(result, out, slot);
+    }
+
+    void mixer_tile(const Layer& w, int rows, sm120_native::Batch& batch) {
+        const int slot = w.state_slot;
+        if (slot < 0 || slot >= delta_slots) throw std::runtime_error("invalid DeltaProduct slot");
+        using Tile = kestrel::native::DeltaTile<qdim,kdim,vdim,out,heads,steps>;
+        static_assert(Tile::per_row <= selected * expert_hidden);
+        // shortcut's reduction has consumed hidden on this stream. The routed
+        // output lives separately until finish. No concurrent use is permitted.
+        auto* result = Tile::run(rows, batch.data(batch.hidden), batch.hidden_elements, w,
+            [&](Weight weight, double* dst, int size, int pitch) {
+                sm120_native::linear(weight, nullptr, input.data(), width, dst, size, rows, false, pitch, tuned);
+            },
+            [&](double* qkv, double* gate, double* terms, double* dst) {
+                recur(w, slot, cache.data() + slot * state_size, qkv, gate, terms, dst);
+            });
+        sm120_native::linear(w.wo, nullptr, result, out, update.data(), width, rows, false, 0, tuned);
     }
 
     void attention(const Layer& w, T* x, T* y) {
@@ -948,7 +1000,15 @@ struct Session {
         }
     }
 
-    void step(const Layer& w, int rows = 1) {
+    void dense_projection(Weight w, const float* scales, T* x, int cols, T* y, int channels, int rows) {
+        if constexpr (std::is_same_v<T,double>) {
+            if (short_kv && short_kv->deferred)
+                return sm120_native::linear(w, scales, x, cols, y, channels, rows, true, 0, tuned);
+        }
+        scaled_project<double><<<dim3(channels, rows), 128>>>(w, scales, x, cols, y);
+    }
+
+    void step(const Layer& w, int rows = 1, sm120_native::Batch* loan = nullptr) {
         if (rows < 1 || rows > max_rows || (rows > 1 && !wide))
             throw std::logic_error("invalid target batch");
         if (wide) read_mix<double><<<dim3(1, rows), 128>>>(residual.data(), w.read, w.norm, input.data(), eps);
@@ -958,13 +1018,16 @@ struct Session {
                 throw std::logic_error("missing batch projection scales");
             if (w.qscale) {
                 dynamic_round<<<(rows * width / 32 + 127) / 128, 128>>>(input.data(), nullptr, input.data(), rows * width / 32);
-                scaled_project<double><<<dim3(hidden, rows), 128>>>(w.up, w.qscale.data(), input.data(), width, scratch.data());
+                dense_projection(w.up, w.qscale.data(), input.data(), width, scratch.data(), hidden, rows);
             } else linear(hidden, w.up, input.data(), width, scratch.data());
             activation<<<dim3(hidden / 128, rows), 128>>>(scratch.data());
             if (w.oscale) {
                 dynamic_round<<<(rows * hidden / 32 + 127) / 128, 128>>>(scratch.data(), nullptr, scratch.data(), rows * hidden / 32);
-                scaled_project<double><<<dim3(width, rows), 128>>>(w.down, w.oscale.data(), scratch.data(), hidden, update.data());
+                dense_projection(w.down, w.oscale.data(), scratch.data(), hidden, update.data(), width, rows);
             } else linear(width, w.down, scratch.data(), hidden, update.data());
+        } else if (loan && w.kind == Layer::Kind::delta && rows > 1) {
+            if constexpr (std::is_same_v<T,double>) mixer_tile(w, rows, *loan);
+            else throw std::logic_error("native tile requires double");
         } else {
             // A layer owns one causal history. Advance its rows in order before
             // the next layer sees any of them, including on a rejected suffix.
@@ -1488,7 +1551,13 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
          bool check_index = false, bool rank_index = false, bool selected_index = false,
          std::string_view dsa_mode = {}) {
     const std::string_view mode = argc > 1 ? argv[1] : "";
-    const bool resident_greedy = mode == "--resident-greedy";
+    const bool compare_dsa = mode == "--native-dsa";
+    const bool curve = mode == "--native-curve";
+    const bool fixed_samples = mode == "--native-bench" || curve;
+    const bool generate_native = mode == "--native" || fixed_samples;
+    const bool native_forward = mode == "--native-layers" || compare_dsa || generate_native;
+    const bool native_core = mode == "--native-check" || mode == "--native-layout" || native_forward;
+    const bool resident_greedy = mode == "--resident-greedy" || native_core;
     const bool resident_step = mode == "--resident-step";
     const bool resident = resident_greedy || resident_step;
     if (fp8_kv && (!resident || !std::is_same_v<T, double>))
@@ -1570,7 +1639,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     // Only the checked selected path can consume a history longer than
     // the dense kernel. The final prediction occupies no page but is
     // still part of the logical context.
-    const int history_limit = selected_index ? int(kestrel::kMaxTokens) - 1 : top_k;
+    const int history_limit = curve ? kestrel::native::curve_limit :
+                              selected_index ? int(kestrel::kMaxTokens) - 1 : top_k;
     bench::KvCapacity kv_capacity(history_limit);
     int length = 0;
     for (const auto& prompt : prompts) {
@@ -1593,7 +1663,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     for (int i = root + 1; prompts.empty() && i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--stdin-ids") {
-            tokens = bench::resident_stdin_ids(std::cin, resident_greedy && selected_index,
+            tokens = bench::resident_stdin_ids(std::cin, resident_greedy && (selected_index || curve),
                                                argc - root - 1, history_limit, vocab);
             length = static_cast<int>(tokens.size());
             break;
@@ -1626,6 +1696,23 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     }
     if (length) kv_capacity.include(length, count);
     const int capacity = kv_capacity.rows();
+    if (native_core)
+        kestrel::native::require_request(tokens, count, !fp8_kv || (index_keys && !compare_dsa) || stepped ||
+            !prompts.empty() || std::getenv("KESTREL_CONV_TRACE") ||
+            std::getenv("KESTREL_MIXER_TRACE") || std::getenv("KESTREL_STEP_TRACE"), kestrel::Tp1{}, curve);
+    if (curve) {
+        auto enabled = [](const char* name) {
+            const auto* flag = std::getenv(name);
+            return flag && std::string_view(flag)=="1";
+        };
+        if (!enabled("KESTREL_NATIVE_BATCH_GDP") || !enabled("KESTREL_SM120_WARP") ||
+            std::getenv("KESTREL_NATIVE_STAGES") || tokens.size()!=size_t(capacity))
+            throw std::invalid_argument("curve requires GDP and WARP without stage profiling");
+        if (capacity > top_k) {
+            index_keys = rank_index = selected_index = true;
+            dsa_mode = "native";
+        }
+    }
     const auto* projection_path = std::getenv("KESTREL_FP8_PROJECTION_TRACE");
     if (projection_path) {
         if (capacity > top_k) throw std::invalid_argument("projection capture requires a short prefix");
@@ -1662,6 +1749,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     bool resident_first_reported = false;
     kestrel::DeviceBudget budget{};
     std::optional<kestrel::DeviceBudget> pending_kv;
+    int native_rows = 0;
     if (resident) {
         if (prop.integrated) throw std::runtime_error("resident mode requires discrete device");
         [[maybe_unused]] const kestrel::Tp1 tp1{};
@@ -1678,6 +1766,17 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
         size_t free_bytes = 0, total_bytes = 0;
         check(cudaMemGetInfo(&free_bytes, &total_bytes));
+        if (native_core) {
+            // Session residual, input, update and dense scratch, plus
+            // batched routed and shared projections. Reuse across layers.
+            constexpr auto per_row = sizeof(double) * (streams * width + 2 * width + hidden +
+                experts + latent * (3 + selected) + selected * expert_hidden + width) +
+                sizeof(Routing<double>);
+            auto cfg = kestrel::native::configure(prop.major, prop.minor, prop.integrated,
+                pattern, tokens.size(), budget, free_bytes, sm120_native::Output::workspace, per_row, curve);
+            budget = cfg.budget;
+            native_rows = cfg.chunk;
+        }
         budget.check_resident_capacity(free_bytes);
         resident_device.emplace(cp, *layout);
     }
@@ -1685,8 +1784,8 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                     resident_device ? &*resident_device : nullptr};
     // Keep the original serial diagnostic outside the validated live depth range.
     const int cap = live && std::string_view(argv[4]) != "off" ? parse(argv[5]) : 0;
-    const int max_rows = cap >= 2 && cap <= 3 && count > 3 ? cap : 1;
-    auto readout = text_output ? std::make_unique<Readout<T>>(weights, max_rows) : nullptr;
+    const int max_rows = native_core ? native_rows : (cap >= 2 && cap <= 3 && count > 3 ? cap : 1);
+    auto readout = text_output ? std::make_unique<Readout<T>>(weights, native_core ? 1 : max_rows) : nullptr;
     auto table = weights.load("tok_embeddings.weight", {vocab, width});
     std::vector<Layer> layers;
     const int depth = with_attention || with_block ? 6 : 5;
@@ -1717,6 +1816,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         if (check_index && dsa_mode != "native")
             s.short_kv->readback.emplace(rank_index && dsa_mode != "quick");
         if (selected_index) {
+            if (curve) s.short_kv->curve_ranks = std::make_unique<ShortKv::FinalRanks>();
             auto* tmp = s.short_kv->selected.emplace(1).data();
             // A rejected first tile writes only its verdict. Initialize the
             // adjacent payload once so even the failure copy reads defined bytes.
@@ -1748,6 +1848,46 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto moe = with_experts || with_block ? std::make_unique<Experts<T>>(weights) : nullptr;
     auto shared = with_block ? std::make_unique<Shared>(weights, fp8) : nullptr;
     if (with_block) moe->reporting = false;
+    std::optional<sm120_native::Table> native_table;
+    std::optional<sm120_native::Batch> batch;
+    if (mode == "--native-layout" || native_forward) native_table.emplace(cp, *resident_device);
+    if (native_forward) batch.emplace(native_rows);
+    std::optional<sm120_native::PackedMatrices> matrices;
+    if (native_forward) {
+        const char* value = std::getenv("KESTREL_SM120_MATRIX");
+        if (value && std::string_view(value) != "0") {
+            if (std::string_view(value) != "1" || curve)
+                throw std::invalid_argument("invalid matrix option or frozen curve");
+            auto& pack = matrices.emplace();
+            auto collect = [&](const Layer& l, const Shared* f) {
+                if (l.kind == Layer::Kind::dense && l.qscale && l.oscale) {
+                    pack.add(l.up,l.qscale.data(),width,hidden);
+                    pack.add(l.down,l.oscale.data(),hidden,width);
+                }
+                if (f) {
+                    pack.add(f->up,f->up_scale.data(),width,expert_hidden);
+                    pack.add(f->down,f->down_scale.data(),expert_hidden,width);
+                }
+            };
+            for (const auto& layer : layers) collect(layer,nullptr);
+            for (const auto& stage : tail) collect(stage.layer,stage.shared.get());
+            if (shared) {
+                pack.add(shared->up,shared->up_scale.data(),width,expert_hidden);
+                pack.add(shared->down,shared->down_scale.data(),expert_hidden,width);
+            }
+            pack.build(budget.reserve);
+            std::cerr << "matrix_ready count=" << pack.entries.size() << " bytes=" << pack.bytes << '\n';
+        }
+    }
+    if (native_forward) {
+        const char* option = std::getenv("KESTREL_SM120_GROUP");
+        if (option && std::string_view(option) != "0") {
+            if (!matrices || std::string_view(option) != "1")
+                throw std::invalid_argument("SM120 GROUP requires MATRIX");
+            batch->reuse_count = std::make_unique<device::Buffer>(sizeof(int));
+            check(cudaMemset(batch->reuse_count->ptr,0,sizeof(int)));
+        }
+    }
     if (resident) {
         check(cudaDeviceSynchronize());
         size_t free_bytes = 0, total_bytes = 0;
@@ -1768,6 +1908,84 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
                   << " free_after=" << free_bytes
                   << " load_ms=" << load_ms << "\n";
     }
+    if constexpr (std::is_same_v<T, double>) {
+        if (mode == "--native-check" || mode == "--native-layout") {
+            if (native_rows < 2) throw std::runtime_error("two rows required for Native check");
+            const auto it = std::find_if(layers.begin(), layers.end(),
+                [](const Layer& l){ return l.kind == Layer::Kind::dense; });
+            if (it == layers.end() || !it->qscale) throw std::runtime_error("missing dense projection");
+            for (int r = 0; r < native_rows; ++r)
+                embed<<<streams * width / 128,128>>>(table, tokens[r], s.residual.data()+r*streams*width);
+            read_mix<double><<<dim3(1,native_rows),128>>>(s.residual.data(), it->read,
+                                                         it->norm, s.input.data(), s.eps);
+            if (mode == "--native-layout") {
+                const auto verified_bytes = native_table->audit(cp, *resident_device);
+                std::cerr << "native_layout experts=" << kestrel::native::routed_layers*kestrel::native::expert_count
+                          << " diagnostic_d2h_bytes=" << verified_bytes << '\n';
+                // Independent host order, only in the diagnostic process.
+                const auto n = size_t(native_rows) * width;
+                std::vector<double> input(n), actual(n);
+                std::vector<uint16_t> gates(streams), gains(width);
+                for (int row = 0; row < native_rows; ++row)
+                    check(cudaMemcpy(input.data()+row*width, s.residual.data()+row*streams*width,
+                                     width*sizeof(double), cudaMemcpyDeviceToHost));
+                check(cudaMemcpy(actual.data(), s.input.ptr, n*sizeof(double), cudaMemcpyDeviceToHost));
+                check(cudaMemcpy(gates.data(), it->read, streams*2, cudaMemcpyDeviceToHost));
+                check(cudaMemcpy(gains.data(), it->norm, width*2, cudaMemcpyDeviceToHost));
+                auto as_float = [](uint16_t bits) {
+                    const uint32_t high = uint32_t(bits) << 16;
+                    float value;
+                    std::memcpy(&value, &high, sizeof(value));
+                    return value;
+                };
+                double worst = 0;
+                for (int row = 0; row < native_rows; ++row) {
+                    long double ss = 0;
+                    for (int c = 0; c < width; ++c) {
+                        auto& x = input[row*width+c];
+                        long double mixed = 0;
+                        for (auto g : gates) mixed += x/(1 + std::exp(-double(as_float(g))));
+                        ss += mixed*mixed;
+                        x = double(mixed);
+                    }
+                    for (int c = 0; c < width; ++c) {
+                        const auto i = row*width+c;
+                        const double ref = input[i]*as_float(gains[c])/std::sqrt(ss/width+s.eps);
+                        const double err = std::abs(actual[i]-ref);
+                        if (!std::isfinite(err) || err > 1e-10 * (1+std::abs(ref)))
+                            throw std::runtime_error("Native RMS mismatch at " + std::to_string(i));
+                        worst = std::max(worst, err);
+                    }
+                }
+                std::cerr << "native_rms values=" << n << " max_abs=" << worst
+                          << " diagnostic_d2h_bytes=" << 2*n*sizeof(double)+2*(streams+width) << '\n';
+                return;
+            }
+            dynamic_round<<<(native_rows*width/32+127)/128,128>>>(
+                s.input.data(), nullptr, s.input.data(), native_rows*width/32);
+            check(cudaGetLastError());
+            scaled_project<double><<<dim3(hidden,native_rows),128>>>(
+                it->up, it->qscale.data(), s.input.data(), width, s.scratch.data());
+            const size_t n = native_rows * hidden;
+            std::vector<double> ref(n), actual(n);
+            check(cudaMemcpy(ref.data(), s.scratch.ptr, n*sizeof(double), cudaMemcpyDeviceToHost));
+            check(cudaMemset(s.scratch.ptr, 0xff, n*sizeof(double)));
+            check(cudaDeviceSynchronize());
+            const auto start = DsaProfile::Clock::now();
+            sm120_native::linear(it->up, it->qscale.data(), s.input.data(),
+                                 width, s.scratch.data(), hidden, native_rows, true);
+            check(cudaDeviceSynchronize());
+            const auto elapsed = DsaProfile::Millis(DsaProfile::Clock::now()-start).count();
+            check(cudaMemcpy(actual.data(), s.scratch.ptr, n*sizeof(double), cudaMemcpyDeviceToHost));
+            for (size_t i = 0; i < n; ++i)
+                if (!std::isfinite(ref[i]) || ref[i] != actual[i])
+                    throw std::runtime_error("bad Native projection at " + std::to_string(i));
+            std::cerr << "native_check rows=" << native_rows << " values=" << n
+                      << " projection_wall_ms=" << elapsed << " diagnostic_d2h_bytes="
+                      << 2*n*sizeof(double) << '\n';
+            return;
+        }
+    }
     // Match the wide prefix's projection accumulators at the MoE boundaries.
     auto run_routed = [&](Session<T>& s, Router<T>& r, Experts<T>& e, T* residual) {
         if (attention12) {
@@ -1779,7 +1997,7 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
         }
     };
     std::unique_ptr<Values<T>> shortcuts;
-    if (max_rows > 1) shortcuts = std::make_unique<Values<T>>(max_rows * width);
+    if (max_rows > 1 && !native_core) shortcuts = std::make_unique<Values<T>>(max_rows * width);
     s.reset();
     // Each mixer stores both the recurrent matrix and convolution history.
     // KV rows are append-only. A rewound suffix is overwritten before use.
@@ -1853,6 +2071,288 @@ void run(int argc, char** argv, const std::vector<bench::ImagePrompt>& prompts =
     auto advance = [&](Session<T>& s, int token, const float* image) {
         advance_rows(s, std::span<const int>(&token, 1), image, {});
     };
+    if constexpr (std::is_same_v<T,double>) {
+        if (native_forward) {
+            const char* option = std::getenv("KESTREL_NATIVE_BATCH_GDP");
+            const bool tiled = option && std::string_view(option) == "1";
+            if (option && !tiled && std::string_view(option) != "0")
+                throw std::invalid_argument("KESTREL_NATIVE_BATCH_GDP requires 0 or 1");
+            if (tiled && (s.mixer_trace.is_open() || s.conv_probe))
+                throw std::invalid_argument("batched GDP cannot produce serial mixer traces");
+            size_t gdp_tiles = 0;
+            sm120_native::Dispatch dispatch{};
+            if (const char* value = std::getenv("KESTREL_SM120_WARP")) {
+                if (std::string_view(value) == "1") batch->tuned = &dispatch;
+                else if (std::string_view(value) != "0")
+                    throw std::invalid_argument("KESTREL_SM120_WARP requires 0 or 1");
+            }
+            bool warp_qk = false;
+            if (const char* value = std::getenv("KESTREL_SM120_QK")) {
+                warp_qk = std::string_view(value) == "1";
+                if (!warp_qk && std::string_view(value) != "0")
+                    throw std::invalid_argument("KESTREL_SM120_QK requires 0 or 1");
+                if (warp_qk && (!batch->tuned || !tiled || curve))
+                    throw std::invalid_argument("SM120 QK requires GDP + WARP outside the frozen curve");
+            }
+            if (matrices && !warp_qk) throw std::invalid_argument("matrix requires QK");
+            dispatch.packed = matrices ? &*matrices : nullptr;
+            auto report_tiles = [&] {
+                if (batch->reuse_count) {
+                    int pairs = 0;
+                    check(cudaMemcpy(&pairs,batch->reuse_count->ptr,sizeof(int),cudaMemcpyDeviceToHost));
+                    check(cudaMemset(batch->reuse_count->ptr,0,sizeof(int)));
+                    std::cerr << "sm120_group tiles=" << batch->grouped_tiles << " pairs=" << pairs
+                              << " single=" << batch->single_tiles << " single_path=control audit_bytes=" << sizeof(int) << '\n';
+                    batch->grouped_tiles = batch->single_tiles = 0;
+                }
+                if (matrices)
+                    std::cerr << "sm120_matrix hits=" << dispatch.hits << " full=" << dispatch.full << '\n';
+                if (warp_qk) {
+                    std::cerr << "sm120_qk calls=" << s.short_kv->warp_qk_calls << '\n';
+                    s.short_kv->warp_qk_calls = 0;
+                }
+                if (batch->tuned) {
+                    std::cerr << "sm120_warp single=" << dispatch.single << " multi=" << dispatch.multi
+                              << " expert=" << dispatch.expert << '\n';
+                    dispatch = {};
+                    dispatch.packed = matrices ? &*matrices : nullptr;
+                }
+                if (!tiled) return;
+                std::cerr << "native_batch_gdp tiles=" << gdp_tiles << " chunk=" << native_rows << '\n';
+                gdp_tiles = 0;
+            };
+            std::vector<Routing<double>> ref_picks;
+            std::vector<double> ref_routed;
+            size_t verified_routes = 0;
+            std::unique_ptr<sm120_native::StageProfile> stages;
+            if (const auto* value = std::getenv("KESTREL_NATIVE_STAGES")) {
+                if (!fixed_samples || std::string_view(value) != "1")
+                    throw std::invalid_argument("use KESTREL_NATIVE_STAGES=1 with --native-bench");
+                stages = std::make_unique<sm120_native::StageProfile>();
+                batch->profile = stages.get();
+            }
+            auto forward = [&](std::span<const int> ids, bool decoding=false) {
+                const int n = int(ids.size());
+                if (!n || n > native_rows) throw std::logic_error("bad native chunk");
+                // Install only in the Native pass, after serial oracle capture.
+                s.tuned = batch->tuned;
+                s.short_kv->warp_qk = warp_qk;
+                if (stages) stages->begin();
+                for (int i=0; i<n; ++i)
+                    embed<<<streams*width/128,128>>>(table, ids[i], s.residual.data()+i*streams*width);
+                if (stages) stages->cut("embed");
+                unsigned slot = 0;
+                auto block = [&](Layer& layer, Router<double>* r, Experts<double>* e, Shared* f) {
+                    if (r) batch->shortcut(s, *r, *e, native_table->at(slot++), n);
+                    if (compare_dsa && r && slot == 1) {
+                        std::vector<Routing<double>> picks(n);
+                        std::vector<double> actual(n*width);
+                        check(cudaMemcpy(picks.data(),batch->picks.ptr,n*sizeof(Routing<double>),cudaMemcpyDeviceToHost));
+                        check(cudaMemcpy(actual.data(),batch->routed.ptr,actual.size()*sizeof(double),cudaMemcpyDeviceToHost));
+                        for (int i=0; i<n; ++i) {
+                            const auto& expected = ref_picks.at(verified_routes+i);
+                            for (int j=0; j<selected; ++j)
+                                if (picks[i].ids[j] != expected.ids[j] || picks[i].weights[j] != expected.weights[j])
+                                    throw std::runtime_error("Native TopK mismatch");
+                            for (int c=0; c<width; ++c)
+                                if (actual[i*width+c] != ref_routed.at((verified_routes+i)*width+c))
+                                    throw std::runtime_error("Native expert output mismatch");
+                        }
+                        verified_routes += n;
+                    }
+                    // Mixer/attention rows share one causal history. Dense
+                    // and both expert paths consume the whole row tile.
+                    s.step(layer,n,tiled ? &*batch : nullptr);
+                    if (stages) stages->cut(layer.kind == Layer::Kind::delta ? "delta" :
+                                            layer.kind == Layer::Kind::dense ? "dense" : "attention");
+                    if (tiled && n > 1 && layer.kind == Layer::Kind::delta) ++gdp_tiles;
+                    if (f) batch->finish(s,*f,n);
+                    if (stages && f) stages->cut("shared");
+                };
+                for (int i=0; i<depth; ++i) {
+                    if (i==5) block(layers[i],router.get(),moe.get(),shared.get());
+                    else block(layers[i],nullptr,nullptr,nullptr);
+                }
+                for (auto& stage : tail)
+                    block(stage.layer,stage.router.get(),stage.moe.get(),stage.shared.get());
+                if (slot != kestrel::native::routed_layers) throw std::runtime_error("Native MoE count");
+                s.tuned = nullptr;
+                s.short_kv->warp_qk = false;
+                if (stages) stages->collect(decoding);
+            };
+            if (mode == "--native-layers" || compare_dsa) {
+                if (tokens.size() < 2 || tokens.size() > 32)
+                    throw std::invalid_argument("Native diagnostic requires 2..32 IDs");
+                auto pages = s.short_kv->pool.pages();
+                auto clear = [&] {
+                    s.reset();
+                    check(cudaMemset(pages.data(),0,pages.size()));
+                };
+                auto bytes = [](const void* ptr, size_t count) {
+                    kestrel::Bytes copy(count);
+                    check(cudaMemcpy(copy.data(),ptr,count,cudaMemcpyDeviceToHost));
+                    return copy;
+                };
+                constexpr size_t stride = streams*width;
+                std::vector<double> expected(tokens.size()*stride);
+                if (compare_dsa) {
+                    ref_picks.resize(tokens.size());
+                    ref_routed.resize(tokens.size()*width);
+                }
+                clear();
+                for (size_t i=0; i<tokens.size(); ++i) {
+                    advance(s,tokens[i],nullptr);
+                    if (compare_dsa) {
+                        check(cudaMemcpy(&ref_picks[i],router->result.ptr,sizeof(Routing<double>),cudaMemcpyDeviceToHost));
+                        check(cudaMemcpy(ref_routed.data()+i*width,moe->result.ptr,width*sizeof(double),cudaMemcpyDeviceToHost));
+                    }
+                    check(cudaMemcpy(expected.data()+i*stride,s.residual.ptr,
+                                     stride*sizeof(double),cudaMemcpyDeviceToHost));
+                }
+                auto state = bytes(s.cache.ptr,state_bytes);
+                auto kv = bytes(pages.data(),pages.size());
+                if (compare_dsa) {
+                    // When every visible row fits in TopK, the sorted winner
+                    // set is the entire causal prefix. Verify that shortcut
+                    // against the original ranked selection and its CPU audit.
+                    if (s.short_kv->profile.audited != tokens.size()*kestrel::kLayers ||
+                        s.short_kv->selected_calls != s.short_kv->profile.audited)
+                        throw std::runtime_error("incomplete DSA reference");
+                    s.short_kv->check_pages();
+                    s.short_kv->readback.reset();
+                    s.short_kv->index_queries.clear();
+                    s.short_kv->selected.reset();
+                }
+                clear();
+                s.short_kv->deferred = batch->output.status();
+                sm120_native::Interval timer;
+                double gpu_ms = 0;
+                for (size_t i=0; i<tokens.size(); i+=native_rows) {
+                    auto window = std::span<const int>(tokens).subspan(i,
+                        std::min<size_t>(native_rows,tokens.size()-i));
+                    timer.begin();
+                    forward(window);
+                    gpu_ms += timer.finish();
+                    std::vector<double> actual(window.size()*stride);
+                    check(cudaMemcpy(actual.data(),s.residual.ptr,actual.size()*sizeof(double),
+                                     cudaMemcpyDeviceToHost));
+                    for (size_t j=0; j<actual.size(); ++j)
+                        if (!std::isfinite(actual[j]) || expected[i*stride+j] != actual[j])
+                            throw std::runtime_error("Native residual mismatch at "+std::to_string(i*stride+j));
+                }
+                sm120_native::Report report{};
+                check(cudaMemcpy(&report,batch->output.status(),sizeof(report),cudaMemcpyDeviceToHost));
+                if (report.error) throw std::runtime_error("Native verdict "+std::to_string(report.error));
+                if (state != bytes(s.cache.ptr,state_bytes)) throw std::runtime_error("Native state mismatch");
+                if (kv != bytes(pages.data(),pages.size())) throw std::runtime_error("Native KV mismatch");
+                if (compare_dsa && verified_routes != tokens.size()) throw std::runtime_error("missing routes");
+                for (const auto& layer : s.attention_cache)
+                    if (layer->position != int(tokens.size())) throw std::runtime_error("Native position mismatch");
+                report_tiles();
+                std::cerr << "native_layers tokens=" << tokens.size() << " chunk=" << native_rows
+                          << " dsa_audits=" << s.short_kv->profile.audited
+                          << " route_rows=" << verified_routes
+                          << " residual_values=" << expected.size() << " state_bytes=" << state_bytes
+                          << " kv_bytes=" << pages.size() << " device_ms=" << gpu_ms
+                          << " native_audit_d2h_bytes=" << expected.size()*sizeof(double)+state_bytes+
+                              pages.size()+sizeof(report)+verified_routes*(sizeof(Routing<double>)+width*sizeof(double)) << '\n';
+                return;
+            }
+            if (!generate_native) throw std::logic_error("invalid Native mode");
+            s.short_kv->deferred = batch->output.status();
+            sm120_native::Interval prefill;
+            std::vector<int> previous;
+            // Fixed-length measurements share loaded weights only. New KV
+            // positions overwrite every visible row. No cross-prompt reuse.
+            for (int sample=0; sample < (fixed_samples ? 2 : 1); ++sample) {
+                if (sample) s.reset();
+                if (curve) {
+                    s.short_kv->indexed_rows.fill(0);
+                    s.short_kv->selected_calls = 0;
+                    if (auto& ranks = s.short_kv->curve_ranks)
+                        for (auto& rank : *ranks) rank.ranked.clear();
+                    auto pages = s.short_kv->pool.pages();
+                    check(cudaMemset(pages.data(),0,pages.size()));
+                }
+                std::vector<int> generated;
+                generated.reserve(count);
+                auto& output = batch->output;
+                const auto bytes = output.bytes, copies = output.copies;
+                check(cudaDeviceSynchronize());
+                sm120_native::Sample metric;
+                metric.start = sm120_native::Sample::Clock::now();
+                prefill.begin();
+                int chunks = 0, last_row = 0;
+                for (size_t i=0; i<tokens.size(); i+=native_rows) {
+                    const auto n = std::min<size_t>(native_rows,tokens.size()-i);
+                    forward(std::span<const int>(tokens).subspan(i,n));
+                    last_row = int(n)-1;
+                    ++chunks;
+                }
+                prefill.mark();
+                for (int step=0; step<count; ++step) {
+                    if (step) {
+                        forward(std::span<const int>(&generated.back(),1),true);
+                        last_row = 0;
+                    }
+                    // Project only the final row, then publish one device
+                    // verdict with the greedy token instead of all logits.
+                    if (stages) stages->begin();
+                    read_mix<double><<<1,128>>>(s.residual.data()+last_row*streams*width,
+                        readout->read,readout->norm,s.input.data(),s.eps);
+                    if (batch->tuned)
+                        sm120_native::linear(readout->output,nullptr,s.input.data(),width,
+                                             readout->scores.data(),vocab,1,false,0,batch->tuned);
+                    else project<double><<<vocab,128>>>(readout->output,s.input.data(),width,readout->scores.data());
+                    if (stages) stages->cut("head");
+                    check(cudaGetLastError());
+                    const int id = output.greedy(readout->scores.data());
+                    if (stages) stages->collect(step != 0);
+                    metric.token(sm120_native::Sample::Clock::now());
+                    generated.push_back(id);
+                    const bool done = step+1 == count || (!fixed_samples && id == bench::image_eos);
+                    std::cout << id << (done ? '\n' : ' ') << std::flush;
+                    if (!std::cout) throw std::runtime_error("Native output failed");
+                    if (done) break;
+                }
+                const double ms = prefill.elapsed();
+                if (!(ms > 0)) throw std::runtime_error("missing Native prefill interval");
+                if (sample && generated != previous)
+                    throw std::runtime_error("Native reset drift");
+                previous = generated;
+                if (stages) stages->write(std::cerr,sample);
+                report_tiles();
+                std::cerr << "native_prefill sample=" << sample << " trunk_ms=" << ms
+                          << " trunk_tps=" << tokens.size()*1000.0/ms << '\n';
+                metric.write(std::cerr,sample,int(tokens.size()),chunks,native_rows,
+                             output.bytes-bytes,output.copies-copies);
+                if (curve) {
+                    auto& kv = *s.short_kv;
+                    for (const auto& layer : s.attention_cache)
+                        if (layer->position != capacity) throw std::runtime_error("incomplete curve history");
+                    const size_t sparse = size_t(std::max(0,capacity-top_k))*kestrel::kLayers;
+                    if (kv.selected_calls != sparse) throw std::runtime_error("curve selection count");
+                    size_t audit_bytes = 0;
+                    if (sparse) {
+                        if (!kv.curve_ranks) throw std::runtime_error("missing curve rank");
+                        auto pages = kv.pool.pages();
+                        std::vector<std::uint8_t> host(pages.size());
+                        check(cudaMemcpy(host.data(),pages.data(),pages.size(),cudaMemcpyDeviceToHost));
+                        audit_bytes = pages.size();
+                        for (size_t l=0;l<kestrel::kLayers;++l) {
+                            if (kv.indexed_rows[l]!=tokens.size()) throw std::runtime_error("curve index count");
+                            kv.curve_ranks->at(l).verify(host,l,tokens.size());
+                        }
+                    }
+                    std::cerr << "native_curve sample=" << sample << " positions=" << capacity
+                              << " selections=" << sparse << " final_rank_layers=" << (sparse?kestrel::kLayers:0)
+                              << " rank_d2h_bytes=" << sparse*(516*sizeof(double)+device::SelectedRank::bytes(top_k))
+                              << " audit_d2h_bytes=" << audit_bytes << '\n';
+                }
+            }
+            return;
+        }
+    }
 #ifdef KESTREL_IMAGE_CHAT
     if (!cuts.empty()) {
         std::unique_ptr<Session<T>> peer;
@@ -2297,7 +2797,12 @@ int main(int argc, char** argv) try {
         return 0;
     }
 #endif
-    if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
+    if (mode == "--native-dsa")
+        run<double>(argc, argv, {}, {}, true, true, true, true, true, "full");
+    else if (mode == "--native-check" || mode == "--native-layout" || mode == "--native-layers" ||
+             mode == "--native" || mode == "--native-bench" || mode == "--native-curve")
+        run<double>(argc, argv, {}, {}, true);
+    else if (mode == "--through-stage" || mode == "--logits" || mode == "--greedy" || mode == "--step") run<double>(argc, argv);
     else if (mode == "--resident-greedy" || mode == "--resident-step") {
         std::vector<bench::ImagePrompt> prompts;
 #ifdef KESTREL_IMAGE_CHAT
