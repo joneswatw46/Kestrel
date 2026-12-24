@@ -16,7 +16,6 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/native_dump.hpp"
 #include "models/mistral5/native_expert_act.hpp"
-#include "models/mistral5/native_prefill.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/residency.hpp"
 
@@ -596,10 +595,7 @@ void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows,
     ra.n_expert = g_.n_expert, ra.n_embd = E, ra.k = k, ra.weight_scale = g_.routed_scale, ra.gate = bk::RouterGate::Sigmoid;
     if (w.prompt_rows(rows)) {   // a prompt chunk: batched products, every expert on the card or staged
         prompt_->route(x, rows, mw.router.w, mw.bias, ra, mw.lat_down.w, w.rlog, w.ids, w.rw, w.lat, stream_);
-        if (native_prefill_path(m_.pack().native_mode, rows) == kPrefillNativePrompt)
-            prompt_->experts_fp32(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
-        else
-            prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
+        prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
     } else {
         const int32_t* ids = moe_route(w, mw, x, rows, ring);
         decode_own(w, mw, rows, ids);

@@ -1,9 +1,9 @@
 // Host-only expert activation format selection and MXFP4 FP32 helpers. No CUDA.
 //
-// Official native directories keep decode expert activations in FP32: the
-// latent and the squared-ReLU hidden stay FP32 into the MXFP4 expert GEMM,
-// matching official MoE. The unmodified .basalt / pack path still quantizes
-// those activations to q8_1.
+// Official native directories load MXFP4 experts, then run Basalt's fast
+// grouped expert path with q8_1 activations. The unmodified .basalt / pack
+// path uses the same q8_1 expert activations. FP32 expert helpers remain for
+// dump/debug of the old native GEMM, not for product generate.
 #pragma once
 
 #include <cmath>
@@ -16,10 +16,11 @@ namespace basalt::models::mistral5 {
 constexpr int kExpertActQ8_1 = 0;
 constexpr int kExpertActFp32 = 1;
 
-/// Native official decode ignores pack q8_1 expert activations and keeps FP32.
-/// Pack loads keep q8_1.
+/// Native official product generate uses Basalt q8_1 expert activations.
+/// Pack loads keep q8_1. The native_official flag no longer selects FP32.
 inline int native_expert_act_fmt(bool native_official) {
-    return native_official ? kExpertActFp32 : kExpertActQ8_1;
+    (void)native_official;
+    return kExpertActQ8_1;
 }
 
 inline const char* native_expert_act_name(int fmt) {

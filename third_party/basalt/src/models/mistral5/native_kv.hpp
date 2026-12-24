@@ -1,9 +1,9 @@
 // Host-only SDSA KV format selection. No CUDA.
 //
-// Official native directories keep K/V as FP32 cache rows (KvFmt::Fp32): the
-// projection outputs are stored without BF16 rounding or E4M3/int8 group
-// quantization, matching official Attention12 K/V lists. The unmodified
-// .basalt / MXFP8 pack path still uses --kv fp8 (default) or int8.
+// Official native directories load restored BF16 projections and MXFP4 experts,
+// then run Basalt's fast SDSA path with FP8 KV. The unmodified .basalt / MXFP8
+// pack path still uses --kv fp8 (default) or int8. FP32 KV remains available
+// for dump/debug of the old native attend kernels, not for product generate.
 #pragma once
 
 #include <string_view>
@@ -18,13 +18,14 @@ constexpr int kSdsaKvFp32 = 3;
 
 /// Nano BF16 KV row: 256 key + 256 value BF16 values, no scales (MTP).
 constexpr int kSdsaKvBf16RowBytes = 1024;
-/// Nano FP32 KV row: 256 key + 256 value FP32 values, no scales (native official).
+/// Nano FP32 KV row: 256 key + 256 value FP32 values, no scales.
 constexpr int kSdsaKvFp32RowBytes = 2048;
 
-/// Native official loads ignore --kv and keep FP32 SDSA rows. Pack loads keep
-/// the requested fp8/int8 format; anything other than "int8" stays fp8.
+/// Native official product generate uses FP8 KV so the card runs Basalt's
+/// fast attend kernels. Pack loads keep the requested fp8/int8 format;
+/// anything other than "int8" stays fp8.
 inline int sdsa_kv_fmt(bool native_official, std::string_view kv) {
-    if (native_official) return kSdsaKvFp32;
+    if (native_official) return kSdsaKvFp8;
     return kv == "int8" ? kSdsaKvInt8 : kSdsaKvFp8;
 }
 

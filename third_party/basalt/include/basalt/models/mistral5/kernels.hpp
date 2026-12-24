@@ -259,7 +259,7 @@ void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w
 // ---- the sparse MQA ---------------------------------------------------------------------------------------------------
 
 /// A cache row's format: the release's FP8 (E4M3 codes, a power-of-two scale per 128 values), int8 (an absmax/127 scale per
-/// 128 values), BF16 (the MTP block's), or FP32 (the native official SDSA cache, matching official Attention12 K/V lists).
+/// 128 values), BF16 (the MTP block's), or FP32 (dump/debug of the old native official SDSA cache).
 enum class KvFmt : int { Fp8 = 0, Int8 = 1, Bf16 = 2, Fp32 = 3 };
 /// Bytes of one cached position: key then value, 256 values each. FP32 and BF16 have no scales; FP8/int8 append 4 fp32 scales.
 #ifdef __CUDACC__

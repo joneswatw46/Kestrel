@@ -421,7 +421,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     const bool native = is_official_dir(path);
     if (native) {
         if (!open_native(path, pack_, err)) return {model::Status::Error, "mistral5: " + err};
-        basalt::log::info("basalt mistral5", "native official directory: restored BF16 projections, MXFP4 experts, no MXFP8 rewrite");
+        basalt::log::info("basalt mistral5",
+                          "native official directory: restored BF16 projections, MXFP4 experts, no MXFP8 rewrite; "
+                          "compute uses BF16 GEMM, FP8 KV, q8_1 window experts, W4A8 prompt experts");
     } else if (!open_pack(path, pack_, err)) {
         return {model::Status::Error, "mistral5: " + err};
     }

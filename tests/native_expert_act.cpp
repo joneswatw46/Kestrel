@@ -1,4 +1,4 @@
-// CPU contract: native official decode keeps FP32 expert activations; pack path stays q8_1.
+// CPU contract: native official product generate uses q8_1 expert activations; pack path stays q8_1.
 #include "models/mistral5/native_expert_act.hpp"
 
 #include <cmath>
@@ -66,11 +66,11 @@ void permute_down_colmajor(const std::vector<std::uint8_t>& src, std::vector<std
 }  // namespace
 
 int main() {
-    check(native_expert_act_fmt(true) == kExpertActFp32, "native official mode selects FP32 expert activations");
-    check(!native_expert_act_is_q8_1(native_expert_act_fmt(true)),
-          "native official mode does not select q8_1 expert activations");
-    check(std::strcmp(native_expert_act_name(native_expert_act_fmt(true)), "fp32") == 0,
-          "native official expert activation name is fp32");
+    check(native_expert_act_fmt(true) == kExpertActQ8_1, "native official mode selects q8_1 expert activations");
+    check(native_expert_act_is_q8_1(native_expert_act_fmt(true)),
+          "native official mode selects q8_1 expert activations");
+    check(std::strcmp(native_expert_act_name(native_expert_act_fmt(true)), "q8_1") == 0,
+          "native official expert activation name is q8_1");
     check(native_expert_act_fmt(false) == kExpertActQ8_1, "pack path keeps q8_1 expert activations");
     check(native_expert_act_is_q8_1(native_expert_act_fmt(false)), "pack path still selects q8_1");
     check(std::strcmp(native_expert_act_name(kExpertActQ8_1), "q8_1") == 0, "pack q8_1 name stays q8_1");

@@ -15,7 +15,6 @@
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 #include "models/mistral5/experts.hpp"
-#include "models/mistral5/native_expert_act.hpp"
 #include "models/mistral5/native_prefill.hpp"
 #include "models/mistral5/pass_plan.hpp"
 #include "models/mistral5/session_internal.hpp"
@@ -816,10 +815,6 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 }
 
 void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
-    if (m_.pack().native_mode) {
-        experts_fp32(l, lat, ids, rows, out, st);
-        return;
-    }
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, LT = g.n_latent;
     mx::quantize_tokens(lat, rows, LT, LT, route_act_, st);
@@ -840,9 +835,7 @@ void PromptPath::experts_fp32(int l, const float* lat, const int32_t* ids, int r
     const int NE = g.n_expert, LT = g.n_latent, k = g.n_used;
     const int pairs = rows * k;
     if (native_prefill_uses_mxfp8(true, rows))
-        throw std::runtime_error("mistral5 native official prompt selected the MXFP8 expert path");
-    if (native_expert_act_fmt(true) != kExpertActFp32)
-        throw std::runtime_error("mistral5 native official prompt experts keep FP32 activations");
+        throw std::runtime_error("mistral5 native official prompt selected the MXFP8 projection path");
     if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
     bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
     Work& w = *w_;

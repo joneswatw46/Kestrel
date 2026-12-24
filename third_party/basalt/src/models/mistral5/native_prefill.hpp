@@ -1,10 +1,10 @@
 // Host-only native official prefill/generate path selection. No CUDA.
 //
-// Official native directories keep product prefill and generate on the native
-// path: restored BF16 projections, MXFP4 experts, FP32 expert activations and
-// FP32 KV. Prompt chunks stay batched. The pack / .basalt path still uses
-// MXFP8 quantize_tokens and the W4A8 expert products for chunks wider than a
-// decode window.
+// Official native directories still load restored BF16 projections and MXFP4
+// experts, with no MXFP8 rewrite of those weights. Product compute then uses
+// Basalt's fast kernels: BF16 GEMM, FP8 KV, q8_1 window experts, and batched
+// W4A8 prompt experts. The pack / .basalt path still uses MXFP8 projections
+// and the same W4A8 expert products for chunks wider than a decode window.
 #pragma once
 
 #include "basalt/models/mistral5/kernels.hpp"
@@ -15,12 +15,12 @@ namespace basalt::models::mistral5 {
 
 enum NativePrefillPath {
     kPrefillPackWindow = 0,     ///< pack decode window: q8_1 / MXFP8 mmvq
-    kPrefillPackMxfp8 = 1,      ///< pack prompt chunk: MXFP8 quantize_tokens + W4A8
-    kPrefillNativeWindow = 2,   ///< native official window: FP32 experts, BF16 projections
-    kPrefillNativePrompt = 3,   ///< native official batched prompt: same numeric contract
+    kPrefillPackMxfp8 = 1,      ///< pack prompt chunk: MXFP8 projections + W4A8
+    kPrefillNativeWindow = 2,   ///< native official window: BF16 GEMM, q8_1 MXFP4, FP8 KV
+    kPrefillNativePrompt = 3,   ///< native official batched prompt: BF16 GEMM, W4A8, FP8 KV
 };
 
-/// Product generate/prefill path. Native official never selects MXFP8.
+/// Product generate/prefill path. Native official never rewrites projections to MXFP8.
 /// `rows > kRows` is a batched prompt chunk; smaller reads stay on the window kernels.
 inline int native_prefill_path(bool native_official, int rows) {
     const bool prompt = rows > kRows;
@@ -35,6 +35,7 @@ inline const char* native_prefill_path_name(int path) {
     return "pack-window";
 }
 
+/// MXFP8 projection / MLP products. Native official keeps restored BF16 GEMM.
 inline bool native_prefill_uses_mxfp8(bool native_official, int rows) {
     return native_prefill_path(native_official, rows) == kPrefillPackMxfp8;
 }
@@ -43,12 +44,25 @@ inline bool native_prefill_is_batched(int path) {
     return path == kPrefillPackMxfp8 || path == kPrefillNativePrompt;
 }
 
+/// Prompt chunks use Basalt W4A8 over MXFP4 expert weights.
+inline bool native_prefill_uses_w4a8(bool native_official, int rows) {
+    return native_prefill_is_batched(native_prefill_path(native_official, rows));
+}
+
 inline bool native_prefill_keeps_fp32_experts(bool native_official) {
     return native_expert_act_fmt(native_official) == kExpertActFp32;
 }
 
 inline bool native_prefill_keeps_fp32_kv(bool native_official) {
     return sdsa_kv_fmt(native_official, "fp8") == kSdsaKvFp32;
+}
+
+inline bool native_prefill_uses_fp8_kv(bool native_official) {
+    return sdsa_kv_is_fp8(sdsa_kv_fmt(native_official, "fp8"));
+}
+
+inline bool native_prefill_uses_q8_1_experts(bool native_official) {
+    return native_expert_act_is_q8_1(native_expert_act_fmt(native_official));
 }
 
 }  // namespace basalt::models::mistral5
