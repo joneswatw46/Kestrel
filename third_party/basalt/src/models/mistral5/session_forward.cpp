@@ -14,10 +14,12 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/kernels/sampler_compact.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/native_dump.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/residency.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -322,6 +324,85 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
     mx8(w, s.out, s.out.bf16 ? w.att : (use_q8 ? nullptr : w.att), rows, out);
 }
 
+// Copy SDSA mixer internals after the kernels finish. Residual dump filenames stay unchanged.
+void Session::dump_sdsa_internals(Work& w, const BlockWeights& b, const SdsaCache& c, int rows) {
+    const char* dir = native_dump_dir();
+    if (!dir || rows != 1 || !segs_.empty()) return;
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return;
+    int32_t pos0 = 0;
+    if (!w.io || cudaMemcpy(&pos0, w.io + w.R, sizeof pos0, cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    if (pos0 < 0) return;
+
+    const int E = g_.n_embd;
+    const int64_t qd = (int64_t) g_.n_head * g_.head_dim;
+    const int64_t qkv_n = b.sdsa.qkv.rows;
+    const int64_t kwr = b.sdsa.idx_kw.rows;
+    const int iq_n = g_.idx_heads * g_.idx_dim;
+    const int layer = b.b.layer;
+
+    auto write_named = [&](const char* tag, const char* ext, const void* data, std::size_t nbytes, std::size_t expected) {
+        char name[128];
+        std::snprintf(name, sizeof name, "t%d_sdsa%d_%s.%s", (int) pos0, layer, tag, ext);
+        native_dump_write(dir, name, data, nbytes, expected);
+    };
+    auto dump_f32 = [&](const char* tag, const float* src, std::size_t n) {
+        if (!src || n == 0) return;
+        std::vector<float> host(n);
+        if (cudaMemcpy(host.data(), src, n * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+        write_named(tag, "f32", host.data(), n * sizeof(float), n * sizeof(float));
+    };
+
+    dump_f32("xa", w.xa, (std::size_t) E);
+    if (w.proj && qkv_n > 0) {
+        std::vector<float> qkv((std::size_t) qkv_n);
+        if (cudaMemcpy(qkv.data(), w.proj, qkv.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess) {
+            write_named("qkv", "f32", qkv.data(), qkv.size() * sizeof(float), qkv.size() * sizeof(float));
+            if (qkv_n == qd + 2 * (int64_t) g_.head_dim) {
+                write_named("q", "f32", qkv.data(), (std::size_t) qd * sizeof(float), (std::size_t) qd * sizeof(float));
+                write_named("k", "f32", qkv.data() + qd, (std::size_t) g_.head_dim * sizeof(float),
+                            (std::size_t) g_.head_dim * sizeof(float));
+                write_named("v", "f32", qkv.data() + qd + g_.head_dim, (std::size_t) g_.head_dim * sizeof(float),
+                            (std::size_t) g_.head_dim * sizeof(float));
+            }
+        }
+    }
+    dump_f32("xln", w.xln, (std::size_t) E);
+    dump_f32("iq", w.iq, (std::size_t) iq_n);
+    dump_f32("kw", w.kw, kwr > 0 ? (std::size_t) kwr : 0);
+    dump_f32("qf", w.qf, (std::size_t) iq_n);
+    dump_f32("qw", w.qw, g_.idx_heads > 0 ? (std::size_t) g_.idx_heads : 0);
+    dump_f32("att", w.att, (std::size_t) qd);
+    dump_f32("upd", w.upd, (std::size_t) E);
+
+    if (c.kv && pos0 < backed_) {
+        const char* kv_ext = native_dump_kv_suffix((int) c.fmt);
+        const std::size_t kv_bytes = kv_row_bytes(c.fmt);
+        std::vector<std::uint8_t> kv(kv_bytes);
+        const std::uint8_t* src = c.kv + (int64_t) pos0 * kv_stride(c);
+        if (kv_ext && cudaMemcpy(kv.data(), src, kv_bytes, cudaMemcpyDeviceToHost) == cudaSuccess)
+            write_named("kv", kv_ext, kv.data(), kv_bytes, kv_bytes);
+    }
+    if (c.idx && pos0 < backed_) {
+        std::vector<std::uint8_t> idx(kIdxRowBytes);
+        const std::uint8_t* src = c.idx + (int64_t) pos0 * idx_stride(c);
+        if (cudaMemcpy(idx.data(), src, idx.size(), cudaMemcpyDeviceToHost) == cudaSuccess)
+            write_named("idx", "fp8", idx.data(), idx.size(), idx.size());
+    }
+    if (g_.top_k > 0) {
+        std::vector<int32_t> sel((std::size_t) g_.top_k);
+        bool have_sel = false;
+        if ((int64_t) pos0 + 1 <= g_.top_k) {
+            // idx_topk returns without writing w.sel; attention reads keys 0..pos.
+            have_sel = native_dump_dense_sel(sel.data(), g_.top_k, (int) pos0);
+        } else if (w.sel &&
+                   cudaMemcpy(sel.data(), w.sel, sel.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess) {
+            have_sel = true;
+        }
+        if (have_sel)
+            write_named("sel", "i32", sel.data(), sel.size() * sizeof(int32_t), sel.size() * sizeof(int32_t));
+    }
+}
+
 // The routed experts of the rows' inputs `x` (normed) into `out`: the router, the latent projection, the experts on the
 // card from the tier's table (and those off it through the doorbell, `ring`), their weighted sum's norm and the projection
 // back. moe_start up to the experts' launch (the CPU's begin at once), moe_finish from their merge: the block reads its
@@ -540,7 +621,11 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             step(attn, {}, 1);
         }
         if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window, xq != nullptr);
-        else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd, xq != nullptr, b.state);
+        else {
+            sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd, xq != nullptr, b.state);
+            if (dump_dir && window && rows == 1 && segs_.empty())
+                dump_sdsa_internals(w, b, caches_[(size_t) b.state], rows);
+        }
         pend = {w.upd, nullptr, b.attn.write, b.attn.retain};
         if (b.moe.layer < 0) {
             if (dump_dir) {

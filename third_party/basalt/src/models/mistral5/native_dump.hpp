@@ -1,0 +1,68 @@
+// Host-only diagnostic dump writer for KESTREL_NATIVE_DUMP.
+// Off unless the environment variable is set and non-empty. Does not change kernel math.
+//
+// Residual dumps (unchanged contract, written by session_forward.cpp):
+//   t{pos}_{emb|gdp|sdsa|moe|mlp}{layer}.f32   FP32 LE, 3 streams x n_embd (Nano: 36864 bytes)
+//   t{pos}_ids{layer}.i32                     INT32 LE, n_used expert ids
+//
+// SDSA internals (serial window, rows==1, non-batch; at least token 0/1 layer 5; every SDSA layer is written):
+//   t{pos}_sdsa{layer}_xa.f32    FP32 LE  [n_embd]                 mixer read-in          Nano 3072 / 12288 B
+//   t{pos}_sdsa{layer}_qkv.f32   FP32 LE  [qkv.rows]               Q|K|V packed          Nano 4608 / 18432 B
+//   t{pos}_sdsa{layer}_q.f32     FP32 LE  [n_head * head_dim]      queries               Nano 4096 / 16384 B
+//   t{pos}_sdsa{layer}_k.f32     FP32 LE  [head_dim]               key                   Nano 256 / 1024 B
+//   t{pos}_sdsa{layer}_v.f32     FP32 LE  [head_dim]               value                 Nano 256 / 1024 B
+//   t{pos}_sdsa{layer}_xln.f32   FP32 LE  [n_embd]                 indexer LayerNorm     Nano 3072 / 12288 B
+//   t{pos}_sdsa{layer}_iq.f32    FP32 LE  [idx_heads * idx_dim]   indexer query         Nano 512 / 2048 B
+//   t{pos}_sdsa{layer}_kw.f32    FP32 LE  [idx_kw.rows]           indexer k + weights   Nano 144 / 576 B
+//   t{pos}_sdsa{layer}_qf.f32    FP32 LE  [idx_heads * idx_dim]   prepared indexer q    Nano 512 / 2048 B
+//   t{pos}_sdsa{layer}_qw.f32    FP32 LE  [idx_heads]             indexer head weights  Nano 4 / 16 B
+//   t{pos}_sdsa{layer}_kv.fp8    raw      cache row at pos        KV FP8 + 4 scales     Nano 528 B  (default --kv fp8)
+//   t{pos}_sdsa{layer}_kv.i8     raw      cache row at pos        KV int8 + 4 scales    Nano 528 B  (--kv int8)
+//   t{pos}_sdsa{layer}_idx.fp8   raw      indexer cache row      128 E4M3 + fp32 scale  Nano 132 B
+//   t{pos}_sdsa{layer}_sel.i32   INT32 LE [top_k]                 keys attention used   Nano 2048 / 8192 B
+//     When pos+1 <= top_k, idx_topk does not write w.sel; the dump stores 0..pos then -1 padding.
+//   t{pos}_sdsa{layer}_att.f32   FP32 LE  [n_head * head_dim]      attention output      Nano 4096 / 16384 B
+//   t{pos}_sdsa{layer}_upd.f32   FP32 LE  [n_embd]                 mixer update          Nano 3072 / 12288 B
+//
+// All device copies happen after cudaStreamSynchronize. Host FP8 decode is comparison-only.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace basalt::models::mistral5 {
+
+/// Nano / V1 SDSA geometry used by the dump contract. Live dumps still take sizes from Geometry.
+constexpr int kNativeDumpLayer = 5;
+constexpr int kNativeDumpE = 3072;
+constexpr int kNativeDumpHeads = 16;
+constexpr int kNativeDumpHeadDim = 256;
+constexpr int kNativeDumpQd = 4096;
+constexpr int kNativeDumpQkv = 4608;
+constexpr int kNativeDumpIdxHeads = 4;
+constexpr int kNativeDumpIdxDim = 128;
+constexpr int kNativeDumpIq = 512;
+constexpr int kNativeDumpKw = 144;
+constexpr int kNativeDumpQw = 4;
+constexpr int kNativeDumpTopK = 2048;
+constexpr std::size_t kNativeDumpKvRowBytes = 528;    // 2 * 256 E4M3 + 4 fp32 scales
+constexpr std::size_t kNativeDumpIdxRowBytes = 132;   // 128 E4M3 + 1 fp32 scale
+constexpr std::size_t kNativeDumpResidualBytes = 36864;  // 3 * 3072 * 4
+
+/// Directory from KESTREL_NATIVE_DUMP, or nullptr when unset or empty (dump stays off).
+const char* native_dump_dir();
+bool native_dump_enabled();
+
+/// Write `nbytes` from `data` to `dir/name`. Rejects a missing dir, a null/empty name with a path
+/// separator, a null buffer, a zero length, or `nbytes != expected` when `expected != 0`.
+/// A short write unlinks the partial file. Returns false on any rejection or I/O failure.
+bool native_dump_write(const char* dir, const char* name, const void* data, std::size_t nbytes,
+                       std::size_t expected);
+
+/// Filename suffix for a dumped KV row: "fp8" (E4M3) or "i8" (int8). Null for an unsupported format.
+const char* native_dump_kv_suffix(int kv_fmt);
+
+/// Fill `sel[0..top_k)` with the dense causal keys attention reads when pos+1 <= top_k: 0..pos, then -1.
+bool native_dump_dense_sel(std::int32_t* sel, int top_k, int pos);
+
+}  // namespace basalt::models::mistral5
