@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
 from text.official import OfficialDirError, require_official_dir  # noqa: E402
+from text.plan import PlanError, verify_startup_plan  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import ReplyAssembler, encode_single_user, user_text  # noqa: E402
 
@@ -279,6 +281,7 @@ class TextServer(ThreadingHTTPServer):
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kestrel-text")
     ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--cache")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--engine-bin")
@@ -297,10 +300,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         model_dir = require_official_dir(args.model_dir)
+        # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
+        plan_dir = verify_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
         tokenizer = Tekken(model_dir / "tekken.json")
-    except (OfficialDirError, ValueError) as e:
+    except (OfficialDirError, PlanError, ValueError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
+    cache_dir = Path(args.cache).resolve() if args.cache else (
+        plan_dir.resolve() if plan_dir.resolve() != model_dir else None)
+    if cache_dir is not None:
+        os.environ["KESTREL_CACHE"] = str(cache_dir)
     if args.mock_engine:
         scripts = [s for s in args.script.split("|") if s] or ["hello"]
         engine = MockEngine(tokenizer, scripts, delay_s=args.delay)
@@ -308,7 +317,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.engine_bin:
             print("kestrel-text: need --engine-bin for the official engine", file=sys.stderr)
             return 2
-        engine = ProcessEngine(args.engine_bin, str(model_dir), spec=args.spec)
+        engine = ProcessEngine(args.engine_bin, str(model_dir), spec=args.spec,
+                               cache_dir=str(cache_dir) if cache_dir is not None else None)
     svc = Service(model_dir, tokenizer, engine, args.max_tokens)
     httpd = TextServer((args.host, args.port), svc)
     print(f"kestrel text service on http://{args.host}:{args.port} spec=0 temperature=0", flush=True)

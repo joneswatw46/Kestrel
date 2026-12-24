@@ -1,3 +1,5 @@
+#include "plan.hpp"
+
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -45,7 +47,8 @@ static void check_token(std::string_view token) {
 
 static bool flag_takes_value(std::string_view arg) {
     return arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
-           arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--script";
+           arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--script" ||
+           arg == "--cache";
 }
 
 static std::string find_python(const std::string& given) {
@@ -74,13 +77,13 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 
 int main(int argc, char** argv) try {
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec = "0";
-    std::string max_tokens = "128", script;
+    std::string max_tokens = "128", script, cache;
     bool check_only = false, mock_engine = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         check_token(arg);
         if (arg == "--help") {
-            std::cout << "kestrel --model-dir DIR [--host H] [--port P] [--spec 0] [--check]\n"
+            std::cout << "kestrel --model-dir DIR [--cache DIR] [--host H] [--port P] [--spec 0] [--check]\n"
                          "         [--mock-engine] [--engine-bin BIN] [--python PY]\n";
             return 0;
         }
@@ -105,6 +108,7 @@ int main(int argc, char** argv) try {
             else if (arg == "--spec") spec = value;
             else if (arg == "--max-tokens") max_tokens = value;
             else if (arg == "--script") script = value;
+            else if (arg == "--cache") cache = value;
             continue;
         }
         refuse(std::string("unknown argument: ") + std::string(arg));
@@ -123,8 +127,17 @@ int main(int argc, char** argv) try {
             refuse("refusing .basalt pack");
     }
     if (spec != "0") refuse("Phase 4 text service requires --spec 0");
+    const fs::path cache_dir = cache.empty() ? kestrel::default_plan_cache() : fs::path(cache);
+    std::string plan_err;
+    // Mock engine is a CPU fixture path. GPU / official --check still pin the seven-file recipe.
+    if (!kestrel::verify_startup_plan(root, cache_dir, !mock_engine, plan_err)) refuse(plan_err);
+    if (!cache_dir.empty()) {
+        const std::string cache_abs = fs::absolute(cache_dir).string();
+        if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)
+            refuse("cannot export KESTREL_CACHE for the engine");
+    }
     if (check_only) {
-        std::cout << "accepted official directory; text service ready\n";
+        std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
         return 0;
     }
 
@@ -133,6 +146,10 @@ int main(int argc, char** argv) try {
     std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),
                                      "--host", host, "--port", port, "--spec", spec,
                                      "--max-tokens", max_tokens};
+    if (!cache_dir.empty()) {
+        args.push_back("--cache");
+        args.push_back(fs::absolute(cache_dir).string());
+    }
     if (mock_engine) {
         args.push_back("--mock-engine");
         if (!script.empty()) {
