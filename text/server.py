@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
 from text.official import OfficialDirError, require_official_dir  # noqa: E402
+from text.plan import PlanError, verify_startup_plan  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import ReplyAssembler, encode_single_user, user_text  # noqa: E402
 
@@ -279,6 +280,7 @@ class TextServer(ThreadingHTTPServer):
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kestrel-text")
     ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--cache")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--engine-bin")
@@ -297,8 +299,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         model_dir = require_official_dir(args.model_dir)
+        # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
+        verify_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
         tokenizer = Tekken(model_dir / "tekken.json")
-    except (OfficialDirError, ValueError) as e:
+    except (OfficialDirError, PlanError, ValueError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     if args.mock_engine:

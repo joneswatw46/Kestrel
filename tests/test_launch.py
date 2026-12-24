@@ -27,14 +27,27 @@ def write_official(root):
         (root / name).write_bytes(b"x")
 
 
+def write_fixture_plan(root):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from text.plan import write_fixture_plan as write_plan
+    write_plan(root)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         official = base / "official"
         write_official(official)
-        ok = run(["--model-dir", str(official), "--check"])
+        bare = run(["--model-dir", str(official), "--check"])
+        if bare.returncode == 0 or "missing model.lock" not in bare.stderr:
+            raise SystemExit(f"official directory without model.lock must fail: {bare}")
+        write_fixture_plan(official)
+        fixture = run(["--model-dir", str(official), "--check"])
+        if fixture.returncode == 0 or "unverified copy" not in fixture.stderr:
+            raise SystemExit(f"unverified fixture copy must fail official hash pin: {fixture}")
+        ok = run(["--model-dir", str(official), "--mock-engine", "--check"])
         if ok.returncode != 0 or "text service ready" not in ok.stdout:
-            raise SystemExit(f"official directory should start the Phase 4 text service: {ok}")
+            raise SystemExit(f"prepared official-like fixture should pass the mock check: {ok}")
         if "generation closed until Phase 3" in ok.stdout:
             raise SystemExit(f"launcher still reports generation closed: {ok}")
 
@@ -46,6 +59,7 @@ def main():
 
         nested = base / "mixed"
         write_official(nested)
+        write_fixture_plan(nested)
         (nested / "extra.basalt").write_bytes(b"pack")
         mixed = run(["--model-dir", str(nested), "--check"])
         if mixed.returncode == 0 or "refusing .basalt pack" not in mixed.stderr:

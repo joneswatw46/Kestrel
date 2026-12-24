@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, ProcessEngine  # noqa: E402
+from text.plan import write_fixture_plan  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import encode_single_user, render_single_user  # noqa: E402
 
@@ -68,6 +69,7 @@ def write_official(root: Path) -> None:
             write_tekken(root / name)
         else:
             (root / name).write_bytes(b"x")
+    write_fixture_plan(root)
 
 
 def free_port() -> int:

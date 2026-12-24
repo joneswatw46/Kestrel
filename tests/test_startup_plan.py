@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""CPU checks for the product intermediate-plan gate. No GPU or official weights."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from text.official import OFFICIAL  # noqa: E402
+from text.plan import REV, PlanError, verify_startup_plan, write_fixture_plan  # noqa: E402
+
+BIN = Path(sys.argv[1])
+
+
+def write_official(root: Path) -> None:
+    root.mkdir()
+    for name in OFFICIAL:
+        (root / name).write_bytes(b"fixture-" + name.encode())
+
+
+def run_launch(args):
+    return subprocess.run([BIN, *args], text=True, capture_output=True)
+
+
+def run_text(args):
+    return subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"), *args],
+        text=True, capture_output=True)
+
+
+def expect_fail(result, needle, label):
+    if result.returncode == 0 or needle not in (result.stderr + result.stdout):
+        raise SystemExit(f"{label}: {result}")
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        official = base / "official"
+        write_official(official)
+
+        missing = run_launch(["--model-dir", str(official), "--check"])
+        expect_fail(missing, "missing model.lock", "launcher must reject a directory without model.lock")
+
+        text_missing = run_text(["--model-dir", str(official), "--mock-engine", "--port", "9"])
+        expect_fail(text_missing, "missing model.lock", "text service must reject a directory without model.lock")
+
+        write_fixture_plan(official)
+        try:
+            verify_startup_plan(official, pin_official=False)
+        except PlanError as exc:
+            raise SystemExit(f"prepared fixture should verify without official recipe pin: {exc}")
+
+        try:
+            verify_startup_plan(official, pin_official=True)
+        except PlanError as exc:
+            if "unverified copy" not in str(exc) and "SHA-256 mismatch" not in str(exc):
+                raise SystemExit(f"fixture must fail official hash pin: {exc}")
+        else:
+            raise SystemExit("fixture hashes must not pass the official recipe pin")
+
+        accepted = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if accepted.returncode != 0 or "intermediate plan verified" not in accepted.stdout:
+            raise SystemExit(f"launcher mock path should accept a prepared fixture: {accepted}")
+
+        pinned = run_launch(["--model-dir", str(official), "--check"])
+        expect_fail(pinned, "unverified copy", "launcher --check must pin official hashes")
+
+        lock = json.loads((official / "model.lock").read_text())
+        lock["revision"] = "0" * 40
+        (official / "model.lock").write_text(json.dumps(lock, sort_keys=True, separators=(",", ":")))
+        bad_rev = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_rev, "wrong revision", "wrong revision must fail")
+        text_rev = run_text(["--model-dir", str(official), "--mock-engine", "--port", "9"])
+        expect_fail(text_rev, "wrong revision", "text service must reject wrong revision")
+
+        write_fixture_plan(official)
+        (official / "params.json").write_bytes(b"changed")
+        mismatch = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(mismatch, "hash mismatch", "hash mismatch must fail")
+
+        write_official(base / "copy")
+        copy = base / "copy"
+        write_fixture_plan(official)
+        for name in ("model.lock", "model.kir", "execution.kplan"):
+            (copy / name).write_bytes((official / name).read_bytes())
+        unverified = run_launch(["--model-dir", str(copy), "--mock-engine", "--check"])
+        expect_fail(unverified, "hash mismatch", "copied plan against different bytes must fail")
+
+        write_fixture_plan(official)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["sm"] = 90
+        (official / "execution.kplan").write_text(json.dumps(plan, sort_keys=True, separators=(",", ":")))
+        bad_sm = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_sm, "SM120", "non-SM120 plan must fail")
+
+        write_fixture_plan(official)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["rank"] = 1
+        (official / "execution.kplan").write_text(json.dumps(plan, sort_keys=True, separators=(",", ":")))
+        bad_rank = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_rank, "rank is not 0", "rank other than 0 must fail")
+
+        write_fixture_plan(official)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["kernel"] = "basalt.mistral5.mxfp8"
+        (official / "execution.kplan").write_text(json.dumps(plan, sort_keys=True, separators=(",", ":")))
+        bad_kernel = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(bad_kernel, "kernel names", "MXFP8 kernel names must fail")
+
+        write_fixture_plan(official)
+        (official / "extra.basalt").write_bytes(b"pack")
+        pack = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(pack, ".basalt", ".basalt must fail before plan acceptance")
+
+        cache = base / "cache"
+        cached = base / "cached"
+        write_official(cached)
+        write_fixture_plan(cached, cache)
+        cached_ok = run_launch(["--model-dir", str(cached), "--cache", str(cache),
+                                "--mock-engine", "--check"])
+        if cached_ok.returncode != 0:
+            raise SystemExit(f"plan files in --cache should be accepted: {cached_ok}")
+
+        if REV != "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07":
+            raise SystemExit("official revision pin drifted")
+    print("PASS startup plan")
+
+
+if __name__ == "__main__":
+    main()

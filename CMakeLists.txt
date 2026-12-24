@@ -11,9 +11,10 @@ add_executable(kestrel-inspect src/inspect.cpp)
 target_include_directories(kestrel-inspect PRIVATE bench)
 target_link_libraries(kestrel-inspect PRIVATE kestrel)
 
-add_executable(kestrel-run src/launch.cpp)
+add_executable(kestrel-run src/launch.cpp src/plan.cpp)
 target_compile_features(kestrel-run PRIVATE cxx_std_20)
 target_compile_definitions(kestrel-run PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(kestrel-run PRIVATE src)
 set_target_properties(kestrel-run PROPERTIES OUTPUT_NAME kestrel)
 
 include(CTest)
@@ -191,6 +192,14 @@ if(BUILD_TESTING)
   add_test(NAME text-service COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_text_service.py $<TARGET_FILE:kestrel-run>)
   set_tests_properties(text-service PROPERTIES LABELS "tp1" TIMEOUT 60)
+  add_executable(kestrel-native-plan-test tests/native_plan.cpp src/plan.cpp)
+  target_include_directories(kestrel-native-plan-test PRIVATE src)
+  target_compile_features(kestrel-native-plan-test PRIVATE cxx_std_20)
+  add_test(NAME native-plan COMMAND kestrel-native-plan-test)
+  set_tests_properties(native-plan PROPERTIES LABELS "tp1")
+  add_test(NAME startup-plan COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_startup_plan.py $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(startup-plan PROPERTIES LABELS "tp1")
   add_test(NAME basalt-bench COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/basalt_bench.py --self-test)
   set_tests_properties(basalt-bench PROPERTIES LABELS "tp1")

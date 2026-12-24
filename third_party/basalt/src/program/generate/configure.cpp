@@ -8,6 +8,7 @@
 #include "basalt/models/builtin.hpp"
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/options.hpp"
+#include "models/mistral5/native_pack.hpp"
 
 #include <memory>
 #include <optional>
@@ -23,6 +24,22 @@ int run(int argc, char** argv) {
     const basalt::model::ModelAdapter* adapter = nullptr;
     if (const auto code = cli::start(argc, argv, options, adapter)) return *code;
     basalt::program::CommonOptions& common = *options;
+    // Intermediate plan is the load gate. Check it before any CUDA device query or config.
+    if (!common.model.empty()) {
+        const std::string& model = common.model;
+        const bool basalt_pack = model.size() >= 7 && model.compare(model.size() - 7, 7, ".basalt") == 0;
+        if (basalt_pack) {
+            basalt::log::error("basalt generate", "refusing .basalt pack");
+            return 2;
+        }
+        if (basalt::models::mistral5::is_official_dir(model)) {
+            std::string perr;
+            if (!basalt::models::mistral5::verify_native_plan(model, perr)) {
+                basalt::log::error("basalt generate", "%s", perr.c_str());
+                return 2;
+            }
+        }
+    }
     // ---- the GPUs: chosen before any CUDA call, which then sees only them, the main card as device 0
     std::vector<basalt::program::GpuCard> chosen_cards;
     if (const auto code = cli::select_gpus(common, chosen_cards, adapter)) return *code;
