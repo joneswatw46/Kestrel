@@ -1,8 +1,10 @@
 """Measured weight-layout identity for model.kir / execution.kplan.
 
 The same encoding name can hide a different nibble pairing, scale placement,
-restore contract, concat order, or expert blob. Prepare records what the
-checkpoint actually uses. The engine then selects a mapping from those records.
+restore contract, concat order, or expert blob. Mixed quantization is recorded
+per tensor. Prepare records what the checkpoint actually uses. The engine then
+selects a mapping from those records, and only when every tensor has an
+implemented format and a matching layout path.
 """
 from __future__ import annotations
 
@@ -85,7 +87,71 @@ def official_layout_template(*, source_order=None, load_order=None) -> dict:
         },
         "rewrite": "none",
         "source_order": source,
+        "mixed": True,
+        "formats": [
+            "BF16",
+            "BF16+FP8-qscale",
+            "F32",
+            "F32-pow2",
+            "MXFP4-E2M1",
+            "UE8M0",
+        ],
     }
+
+
+# Formats the current engine has implemented. Later quants add rows here.
+IMPLEMENTED_FORMATS = {
+    "MXFP4-E2M1": "mxfp4-adjacent-sidecar",
+    "BF16+FP8-qscale": "qscale-restore-bf16",
+    "BF16": "bf16-native",
+    "F32": "f32-native",
+    "UE8M0": "ue8m0-sidecar",
+    "F32-pow2": "f32-pow2-sidecar",
+}
+
+UNKNOWN_FORMAT_MARKERS = (
+    "nvfp4", "exl3", "mxfp8", "nf4", "fp4_e2m1", "q4_k", "iq4",
+)
+
+
+def official_fixture_tensors() -> dict:
+    """Mixed official-like inventory for CPU fixture plans."""
+    mx_layout = {
+        "nibble_layout": "adjacent",
+        "nibble_pairing": "low-nibble-even",
+        "scale_placement": "sidecar",
+        "group_values": 32,
+        "group_axis": 1,
+    }
+    restore_layout = {
+        "contract": "official.qscale_weight",
+        "math": "div-e4m3-mul",
+        "output": "BF16",
+        "scale_placement": "sidecar",
+        "group_values": 32,
+        "group_axis": 1,
+    }
+    rows = {
+        "layers.0.experts.0.w1.weight": ("MXFP4-E2M1", "U8", mx_layout),
+        "layers.0.experts.0.w1.weight_scale": ("UE8M0", "U8", {"scale_placement": "sidecar"}),
+        "layers.0.experts.0.w2.weight": ("MXFP4-E2M1", "U8", mx_layout),
+        "layers.0.experts.0.w2.weight_scale": ("UE8M0", "U8", {"scale_placement": "sidecar"}),
+        "layers.1.attention.wq.weight": ("BF16+FP8-qscale", "BF16", restore_layout),
+        "layers.1.attention.wq.qscale_weight": ("F32-pow2", "F32", {"scale_placement": "sidecar"}),
+        "layers.0.attention.wq.weight": ("BF16", "BF16", {"rewrite": "none"}),
+        "norm.weight": ("F32", "F32", {"rewrite": "none"}),
+        "output.weight": ("BF16", "BF16", {"rewrite": "none"}),
+    }
+    tensors = {}
+    for name, (fmt, dtype, layout) in rows.items():
+        tensors[name] = {
+            "dtype": dtype,
+            "encoding": fmt,
+            "format": fmt,
+            "layout_path": IMPLEMENTED_FORMATS[fmt],
+            "layout": dict(layout),
+        }
+    return tensors
 
 
 def _require(ok, message):
@@ -528,3 +594,182 @@ def map_mxfp4_bytes(packed: bytes, mapping: dict) -> bytes:
     if mapping.get("remap_nibbles"):
         return swap_nibbles(packed)
     return packed
+
+
+def _declared_unknown_format(params: dict) -> str | None:
+    blobs = [params, params.get("quantization") or {}, params.get("moe") or {},
+             params.get("converted") or {}]
+    keys = ("qformat_weight", "experts_fake_quant", "quant_method", "format",
+            "weight_format", "quantization")
+    found = []
+    for blob in blobs:
+        if isinstance(blob, str):
+            found.append(blob)
+            continue
+        if not isinstance(blob, dict):
+            continue
+        for key in keys:
+            value = blob.get(key)
+            if isinstance(value, str):
+                found.append(value)
+    for value in found:
+        lowered = value.casefold()
+        for marker in UNKNOWN_FORMAT_MARKERS:
+            if marker in lowered:
+                return value
+    return None
+
+
+def tensor_format(name: str, row: dict) -> str:
+    encoding = row.get("format") or row.get("encoding") or row.get("dtype")
+    _require(isinstance(encoding, str) and encoding, f"tensor {name} is missing a format")
+    return encoding
+
+
+def layout_path_for(fmt: str, layout: dict) -> str:
+    _require(fmt in IMPLEMENTED_FORMATS, f"unknown format {fmt}")
+    if fmt == "MXFP4-E2M1":
+        pairing = ((layout.get("mxfp4") or {}).get("nibble_pairing")
+                   or "low-nibble-even")
+        if pairing == "high-nibble-even":
+            return "mxfp4-adjacent-sidecar-high-nibble"
+        _require(pairing == "low-nibble-even", f"no layout path for MXFP4 pairing {pairing}")
+        return "mxfp4-adjacent-sidecar"
+    return IMPLEMENTED_FORMATS[fmt]
+
+
+def bind_tensor_formats(params: dict, tensors: dict, layout: dict) -> dict:
+    unknown = _declared_unknown_format(params)
+    _require(unknown is None, f"unknown format {unknown}")
+    moe = params.get("moe") or {}
+    if "experts_fake_quant" in moe:
+        _require(moe.get("experts_fake_quant") == "mxfp4",
+                 f"unknown format {moe.get('experts_fake_quant')}")
+    quant = params.get("quantization") or {}
+    if "qformat_weight" in quant:
+        _require(quant.get("qformat_weight") == "fp8_e4m3",
+                 f"unknown format {quant.get('qformat_weight')}")
+    seen = set()
+    tensor_formats = {}
+    for name, row in tensors.items():
+        fmt = tensor_format(name, row)
+        _require(fmt in IMPLEMENTED_FORMATS, f"unknown format {fmt} on {name}")
+        path = layout_path_for(fmt, layout)
+        recorded_layout = {}
+        if fmt == "MXFP4-E2M1":
+            recorded_layout = {
+                "nibble_layout": layout["mxfp4"]["nibble_layout"],
+                "nibble_pairing": layout["mxfp4"]["nibble_pairing"],
+                "scale_placement": layout["mxfp4"]["scale_placement"],
+                "group_values": layout["group_values"],
+                "group_axis": layout["group_axis"],
+            }
+        elif fmt == "BF16+FP8-qscale":
+            recorded_layout = {
+                "contract": layout["restore"]["contract"],
+                "math": layout["restore"]["math"],
+                "output": layout["restore"]["output"],
+                "scale_placement": layout["restore"]["scale_placement"],
+                "group_values": layout["restore"]["group_values"],
+                "group_axis": layout["restore"]["group_axis"],
+            }
+        elif fmt in ("UE8M0", "F32-pow2"):
+            recorded_layout = {"scale_placement": "sidecar"}
+        else:
+            recorded_layout = {"rewrite": "none"}
+        row["format"] = fmt
+        row["layout_path"] = path
+        row["layout"] = recorded_layout
+        tensor_formats[name] = {"format": fmt, "layout_path": path, "layout": recorded_layout}
+        seen.add(fmt)
+    _require(seen, "checkpoint has no tensor formats")
+    layout["mixed"] = len(seen) > 1
+    layout["formats"] = sorted(seen)
+    layout["tensor_formats"] = tensor_formats
+    return layout
+
+
+def require_tensor_formats(kir: dict, plan: dict) -> None:
+    tensors = kir.get("tensors")
+    _require(isinstance(tensors, dict) and tensors, "model.kir missing per-tensor formats")
+    layout = kir.get("layout") or {}
+    recorded = layout.get("tensor_formats")
+    _require(isinstance(recorded, dict) and recorded, "layout missing per-tensor formats")
+    _require(set(recorded) == set(tensors), "per-tensor format inventory does not match tensors")
+    formats = set()
+    for name, row in tensors.items():
+        _require(isinstance(row, dict), f"tensor {name} is not an object")
+        fmt = tensor_format(name, row)
+        _require(fmt in IMPLEMENTED_FORMATS, f"unknown format {fmt} on {name}")
+        path = row.get("layout_path")
+        expect_path = layout_path_for(fmt, layout)
+        _require(path == expect_path, f"tensor {name} layout path does not match format {fmt}")
+        ident = recorded.get(name) or {}
+        _require(ident.get("format") == fmt and ident.get("layout_path") == path,
+                 f"tensor {name} format record disagrees with layout identity")
+        if fmt == "MXFP4-E2M1":
+            tensor_layout = row.get("layout") or {}
+            mx = layout.get("mxfp4") or {}
+            _require(tensor_layout.get("nibble_pairing") == mx.get("nibble_pairing"),
+                     f"tensor {name} nibble pairing does not match layout identity")
+            _require(tensor_layout.get("scale_placement") == mx.get("scale_placement"),
+                     f"tensor {name} scale placement does not match layout identity")
+        if fmt == "BF16+FP8-qscale":
+            tensor_layout = row.get("layout") or {}
+            restore = layout.get("restore") or {}
+            _require(tensor_layout.get("math") == restore.get("math"),
+                     f"tensor {name} restore math does not match layout identity")
+        formats.add(fmt)
+    _require(layout.get("formats") == sorted(formats),
+             "layout format list does not match per-tensor formats")
+    plan_layout = plan.get("layout") or {}
+    _require(plan_layout.get("tensor_formats") == recorded,
+             "execution.kplan per-tensor formats do not match model.kir")
+    # Official Nano is mixed: MXFP4 experts, qscale projections, native BF16/F32.
+    if layout.get("mixed"):
+        _require("MXFP4-E2M1" in formats, "mixed checkpoint is missing MXFP4 experts")
+        _require("BF16" in formats or "BF16+FP8-qscale" in formats,
+                 "mixed checkpoint is missing BF16 tensors")
+
+
+def read_kplan_defaults(plan: dict) -> dict:
+    """Read kernel/layout/context defaults from execution.kplan. No autotuner."""
+    _require(isinstance(plan, dict), "execution.kplan is not an object")
+    defaults = plan.get("defaults")
+    _require(isinstance(defaults, dict), "execution.kplan missing kernel/layout/context defaults")
+    _require(defaults.get("sm") == 120 and defaults.get("tp") == 1 and defaults.get("rank") == 0,
+             "execution.kplan defaults are not SM120 TP1 rank 0")
+    _require(defaults.get("values") == "native" and defaults.get("rewrite") == "none",
+             "execution.kplan defaults refuse MXFP8 rewrite")
+    _require(defaults.get("context") == "sm120-tp1-rank0",
+             "execution.kplan context default is not sm120-tp1-rank0")
+    _require(defaults.get("kernel") == "kestrel-basalt/mistral5/bf16-mxfp4",
+             "execution.kplan kernel default is not the native BF16/MXFP4 path")
+    kernels = defaults.get("kernels")
+    _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.mxfp4"
+             and kernels.get("projections") == "basalt.mistral5.bf16"
+             and kernels.get("restore") == "official.qscale_weight",
+             "execution.kplan kernel defaults are not the native mixed path")
+    _require(defaults.get("mapping") == plan.get("mapping"),
+             "execution.kplan mapping default does not match the plan")
+    _require(defaults.get("layout_id") == plan.get("layout_id"),
+             "execution.kplan layout default does not match the plan")
+    _require("mxfp8" not in str(defaults.get("kernel", "")),
+             "execution.kplan defaults refuse MXFP8 rewrite")
+    return defaults
+
+
+def make_kplan_defaults(plan: dict) -> dict:
+    return {
+        "sm": 120,
+        "tp": 1,
+        "rank": 0,
+        "context": "sm120-tp1-rank0",
+        "kernel": plan["kernel"],
+        "kernels": dict(plan["kernels"]),
+        "mapping": plan["mapping"],
+        "layout_id": plan["layout_id"],
+        "values": "native",
+        "rewrite": "none",
+        "mode": plan["mode"],
+    }

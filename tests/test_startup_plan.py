@@ -165,6 +165,9 @@ def main() -> None:
         write_fixture_plan(official)
         kir = json.loads((official / "model.kir").read_text())
         kir["layout"]["mxfp4"]["nibble_pairing"] = "high-nibble-even"
+        sys.path.insert(0, str(ROOT / "tools"))
+        import layout as layout_id
+        layout_id.bind_tensor_formats({}, kir["tensors"], kir["layout"])
         kir["layout_id"] = digest(encode(kir["layout"]))
         kir["nibble_order"] = "high-first"
         kir_raw = encode(kir)
@@ -178,6 +181,7 @@ def main() -> None:
         plan["layout_id"] = kir["layout_id"]
         plan["mapping"] = "remap-mxfp4-high-nibble"
         plan["lock_sha256"] = digest(lock_raw)
+        plan["defaults"] = layout_id.make_kplan_defaults(plan)
         (official / "execution.kplan").write_bytes(encode(plan))
         remap_ok = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
         if remap_ok.returncode != 0:

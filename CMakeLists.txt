@@ -203,6 +203,10 @@ if(BUILD_TESTING)
   add_test(NAME layout-identity COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/layout_identity.py $<TARGET_FILE:kestrel-inspect>)
   set_tests_properties(layout-identity PROPERTIES LABELS "tp1")
+  add_test(NAME per-tensor-format COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/per_tensor_format.py $<TARGET_FILE:kestrel-inspect>
+           $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(per-tensor-format PROPERTIES LABELS "tp1")
   add_test(NAME basalt-bench COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/basalt_bench.py --self-test)
   set_tests_properties(basalt-bench PROPERTIES LABELS "tp1")

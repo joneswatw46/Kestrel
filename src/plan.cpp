@@ -662,6 +662,145 @@ bool select_layout_mapping(const Json& kir, const Json& plan, LayoutMapping& map
     return true;
 }
 
+bool implemented_format(const std::string& fmt) {
+    return fmt == "MXFP4-E2M1" || fmt == "BF16+FP8-qscale" || fmt == "BF16" ||
+           fmt == "F32" || fmt == "UE8M0" || fmt == "F32-pow2";
+}
+
+std::string layout_path_for(const std::string& fmt, const std::string& pairing) {
+    if (fmt == "MXFP4-E2M1") {
+        if (pairing == "high-nibble-even") return "mxfp4-adjacent-sidecar-high-nibble";
+        return "mxfp4-adjacent-sidecar";
+    }
+    if (fmt == "BF16+FP8-qscale") return "qscale-restore-bf16";
+    if (fmt == "BF16") return "bf16-native";
+    if (fmt == "F32") return "f32-native";
+    if (fmt == "UE8M0") return "ue8m0-sidecar";
+    if (fmt == "F32-pow2") return "f32-pow2-sidecar";
+    return {};
+}
+
+bool require_tensor_formats(const Json& kir, const Json& plan, const LayoutMapping& mapping,
+                            std::string& err) {
+    const Json* tensors = field(kir, "tensors");
+    if (!tensors || tensors->type != Json::OBJ || tensors->o.empty())
+        return fail(err, "layout identity mismatch: model.kir missing per-tensor formats");
+    const Json* layout = field(kir, "layout");
+    const Json* recorded = layout ? field(*layout, "tensor_formats") : nullptr;
+    if (!recorded || recorded->type != Json::OBJ || recorded->o.empty())
+        return fail(err, "layout identity mismatch: layout missing per-tensor formats");
+    if (recorded->o.size() != tensors->o.size())
+        return fail(err, "layout identity mismatch: per-tensor format inventory does not match tensors");
+    const Json* plan_layout = field(plan, "layout");
+    const Json* plan_formats = plan_layout ? field(*plan_layout, "tensor_formats") : nullptr;
+    if (!plan_formats || plan_formats->type != Json::OBJ)
+        return fail(err, "layout identity mismatch: execution.kplan missing per-tensor formats");
+    std::string recorded_dump, plan_dump;
+    dump_json(*recorded, recorded_dump);
+    dump_json(*plan_formats, plan_dump);
+    if (recorded_dump != plan_dump)
+        return fail(err, "layout identity mismatch: execution.kplan per-tensor formats do not match model.kir");
+
+    std::map<std::string, bool> seen;
+    bool has_mxfp4 = false, has_bf16 = false;
+    for (const auto& [name, row] : tensors->o) {
+        if (row.type != Json::OBJ)
+            return fail(err, "layout identity mismatch: tensor " + name + " is not an object");
+        std::string fmt, path;
+        if (!as_string(field(row, "format"), fmt) || fmt.empty())
+            return fail(err, "layout identity mismatch: tensor " + name + " is missing a format");
+        if (!implemented_format(fmt))
+            return fail(err, "layout identity mismatch: unknown format " + fmt + " on " + name);
+        if (!as_string(field(row, "layout_path"), path) || path != layout_path_for(fmt, mapping.nibble_pairing))
+            return fail(err, "layout identity mismatch: tensor " + name + " layout path does not match format " + fmt);
+        const Json* ident = field(*recorded, name.c_str());
+        std::string ident_fmt, ident_path;
+        if (!ident || ident->type != Json::OBJ ||
+            !as_string(field(*ident, "format"), ident_fmt) || ident_fmt != fmt ||
+            !as_string(field(*ident, "layout_path"), ident_path) || ident_path != path)
+            return fail(err, "layout identity mismatch: tensor " + name + " format record disagrees with layout identity");
+        const Json* tensor_layout = field(row, "layout");
+        if (fmt == "MXFP4-E2M1") {
+            std::string pairing, scale_place;
+            const Json* mx = layout ? field(*layout, "mxfp4") : nullptr;
+            std::string expect_pairing, expect_place;
+            if (!tensor_layout || tensor_layout->type != Json::OBJ || !mx ||
+                !as_string(field(*tensor_layout, "nibble_pairing"), pairing) ||
+                !as_string(field(*mx, "nibble_pairing"), expect_pairing) || pairing != expect_pairing ||
+                !as_string(field(*tensor_layout, "scale_placement"), scale_place) ||
+                !as_string(field(*mx, "scale_placement"), expect_place) || scale_place != expect_place)
+                return fail(err, "layout identity mismatch: tensor " + name + " MXFP4 layout does not match identity");
+            has_mxfp4 = true;
+        }
+        if (fmt == "BF16+FP8-qscale") {
+            std::string math, expect_math;
+            const Json* restore = layout ? field(*layout, "restore") : nullptr;
+            if (!tensor_layout || tensor_layout->type != Json::OBJ || !restore ||
+                !as_string(field(*tensor_layout, "math"), math) ||
+                !as_string(field(*restore, "math"), expect_math) || math != expect_math)
+                return fail(err, "layout identity mismatch: tensor " + name + " restore math does not match identity");
+            has_bf16 = true;
+        }
+        if (fmt == "BF16") has_bf16 = true;
+        seen[fmt] = true;
+    }
+    const Json* formats = layout ? field(*layout, "formats") : nullptr;
+    if (!formats || formats->type != Json::ARR || formats->a.size() != seen.size())
+        return fail(err, "layout identity mismatch: layout format list does not match per-tensor formats");
+    for (const Json& item : formats->a) {
+        std::string fmt;
+        if (!as_string(&item, fmt) || !seen[fmt])
+            return fail(err, "layout identity mismatch: layout format list does not match per-tensor formats");
+    }
+    if (seen.size() > 1 && (!has_mxfp4 || !has_bf16))
+        return fail(err, "layout identity mismatch: mixed checkpoint is missing MXFP4 or BF16 tensors");
+    return true;
+}
+
+bool read_kplan_defaults(const Json& plan, PlanDefaults& defaults, std::string& err) {
+    const Json* raw = field(plan, "defaults");
+    if (!raw || raw->type != Json::OBJ)
+        return fail(err, "execution.kplan missing kernel/layout/context defaults");
+    long long sm = 0, tp = 0, rank = -1;
+    std::string values, rewrite, context, kernel, mapping, layout_id;
+    if (!as_int(field(*raw, "sm"), sm) || sm != 120 ||
+        !as_int(field(*raw, "tp"), tp) || tp != 1 ||
+        !as_int(field(*raw, "rank"), rank) || rank != 0)
+        return fail(err, "execution.kplan defaults are not SM120 TP1 rank 0");
+    if (!as_string(field(*raw, "values"), values) || values != "native" ||
+        !as_string(field(*raw, "rewrite"), rewrite) || rewrite != "none")
+        return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
+    if (!as_string(field(*raw, "context"), context) || context != "sm120-tp1-rank0")
+        return fail(err, "execution.kplan context default is not sm120-tp1-rank0");
+    if (!as_string(field(*raw, "kernel"), kernel) || kernel != kKernel)
+        return fail(err, "execution.kplan kernel default is not the native BF16/MXFP4 path");
+    if (kernel.find("mxfp8") != std::string::npos)
+        return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
+    const Json* kernels = field(*raw, "kernels");
+    std::string experts, projections, restore;
+    if (!kernels || kernels->type != Json::OBJ ||
+        !as_string(field(*kernels, "experts"), experts) || experts != "basalt.mistral5.mxfp4" ||
+        !as_string(field(*kernels, "projections"), projections) || projections != "basalt.mistral5.bf16" ||
+        !as_string(field(*kernels, "restore"), restore) || restore != "official.qscale_weight")
+        return fail(err, "execution.kplan kernel defaults are not the native mixed path");
+    std::string plan_mapping, plan_layout;
+    if (!as_string(field(*raw, "mapping"), mapping) ||
+        !as_string(field(plan, "mapping"), plan_mapping) || mapping != plan_mapping)
+        return fail(err, "execution.kplan mapping default does not match the plan");
+    if (!as_string(field(*raw, "layout_id"), layout_id) ||
+        !as_string(field(plan, "layout_id"), plan_layout) || layout_id != plan_layout)
+        return fail(err, "execution.kplan layout default does not match the plan");
+    defaults.kernel = kernel;
+    defaults.mapping = mapping;
+    defaults.layout_id = layout_id;
+    defaults.context = context;
+    defaults.rewrite = rewrite;
+    defaults.sm = (int)sm;
+    defaults.tp = (int)tp;
+    defaults.rank = (int)rank;
+    return true;
+}
+
 }  // namespace
 
 fs::path default_plan_cache() {
@@ -763,6 +902,9 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
         return fail(err, "execution.kplan values must stay native");
     LayoutMapping mapping;
     if (!select_layout_mapping(kir, plan, mapping, err)) return false;
+    if (!require_tensor_formats(kir, plan, mapping, err)) return false;
+    PlanDefaults defaults;
+    if (!read_kplan_defaults(plan, defaults, err)) return false;
     return true;
 }
 
@@ -778,7 +920,23 @@ bool load_layout_mapping(const fs::path& model_dir, const fs::path& cache_dir,
     Json kir, plan;
     if (!parse_json(kir_raw, kir, err)) return fail(err, "model.kir: " + err);
     if (!parse_json(plan_raw, plan, err)) return fail(err, "execution.kplan: " + err);
-    return select_layout_mapping(kir, plan, mapping, err);
+    if (!select_layout_mapping(kir, plan, mapping, err)) return false;
+    if (!require_tensor_formats(kir, plan, mapping, err)) return false;
+    PlanDefaults defaults;
+    return read_kplan_defaults(plan, defaults, err);
+}
+
+bool load_kplan_defaults(const fs::path& model_dir, const fs::path& cache_dir,
+                         PlanDefaults& defaults, std::string& err) {
+    err.clear();
+    const fs::path cache = cache_dir.empty() ? default_plan_cache() : cache_dir;
+    const fs::path plan_dir = find_plan_dir(model_dir, cache, err);
+    if (plan_dir.empty()) return false;
+    std::string plan_raw;
+    if (!read_file(plan_dir / "execution.kplan", plan_raw, err)) return false;
+    Json plan;
+    if (!parse_json(plan_raw, plan, err)) return fail(err, "execution.kplan: " + err);
+    return read_kplan_defaults(plan, defaults, err);
 }
 
 }  // namespace kestrel

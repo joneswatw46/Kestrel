@@ -6,6 +6,18 @@
 
 namespace kestrel {
 
+// Kernel/layout/context defaults read from execution.kplan after identity verify.
+struct PlanDefaults {
+    std::string kernel;
+    std::string mapping;
+    std::string layout_id;
+    std::string context;
+    std::string rewrite;
+    int sm = 0;
+    int tp = 0;
+    int rank = 0;
+};
+
 // Mapping selected from model.kir / execution.kplan layout identity.
 struct LayoutMapping {
     std::string name;
@@ -35,6 +47,13 @@ bool verify_startup_plan(const std::filesystem::path& model_dir,
 bool load_layout_mapping(const std::filesystem::path& model_dir,
                          const std::filesystem::path& cache_dir,
                          LayoutMapping& mapping,
+                         std::string& err);
+
+// After identity/layout verify, read kernel/layout/context defaults from
+// execution.kplan. There is no full autotuner.
+bool load_kplan_defaults(const std::filesystem::path& model_dir,
+                         const std::filesystem::path& cache_dir,
+                         PlanDefaults& defaults,
                          std::string& err);
 
 std::filesystem::path default_plan_cache();
