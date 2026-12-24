@@ -80,6 +80,17 @@ def main():
         serve = run(["serve", str(pack)])
         if serve.returncode == 0:
             raise SystemExit(f"serve PACK must fail: {serve}")
+
+        ok_ctx = run(["--model-dir", str(official), "--max-context", "1048576",
+                      "--mock-engine", "--check"])
+        if ok_ctx.returncode != 0:
+            raise SystemExit(f"official 1M --max-context must be accepted: {ok_ctx}")
+        bad_ctx = run(["--model-dir", str(official), "--max-context", "1048577", "--check"])
+        if bad_ctx.returncode == 0 or "1,048,576" not in bad_ctx.stderr:
+            raise SystemExit(f"--max-context above official 1M must fail: {bad_ctx}")
+        low_ctx = run(["--model-dir", str(official), "--max-context", "512", "--check"])
+        if low_ctx.returncode == 0 or "1,024" not in low_ctx.stderr:
+            raise SystemExit(f"--max-context below 1024 must fail: {low_ctx}")
     print("PASS launch reject")
 
 

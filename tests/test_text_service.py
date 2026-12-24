@@ -506,6 +506,47 @@ for line in sys.stdin:
         engine.close()
 
 
+def test_max_context_limit(model_dir: Path) -> None:
+    port = free_port()
+    proc = subprocess.Popen(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+         "--port", str(port), "--script", "hello", "--spec", "0",
+         "--max-context", "1024"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_health(port)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=2) as resp:
+            models = json.loads(resp.read().decode())
+        if models["data"][0].get("max_context") != 1024:
+            raise SystemExit(f"/v1/models must report max_context: {models}")
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"short prompt under --max-context 1024 failed: {body}")
+        too_long = "x" * 2000
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": too_long}],
+                "temperature": 0,
+            })
+            raise SystemExit("prompt past --max-context must fail")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"oversize prompt must be HTTP 400: {e.code}")
+    finally:
+        stop_server(proc)
+
+    bad = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(model_dir), "--mock-engine", "--max-context", "1048577"],
+        text=True, capture_output=True)
+    if bad.returncode == 0 or "1,048,576" not in bad.stderr:
+        raise SystemExit(f"text service must refuse --max-context above 1M: {bad}")
+
+
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
     proc = subprocess.Popen(
@@ -535,6 +576,7 @@ def main() -> None:
         test_nonstream_cancel(model_dir)
         test_stream_engine_error(model_dir)
         test_process_engine_ready_and_stderr(model_dir)
+        test_max_context_limit(model_dir)
         test_launcher_starts_mock(model_dir)
     print("PASS text service")
 

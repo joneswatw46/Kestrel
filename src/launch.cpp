@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -45,10 +46,25 @@ static void check_token(std::string_view token) {
         refuse("refusing .basalt serve PACK startup");
 }
 
+static constexpr int kMinContext = 1024;
+static constexpr int kOfficialMaxContext = 1048576;
+
 static bool flag_takes_value(std::string_view arg) {
     return arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
-           arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--script" ||
-           arg == "--cache";
+           arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--max-context" ||
+           arg == "--script" || arg == "--cache";
+}
+
+static int parse_max_context(const std::string& value) {
+    if (value.empty()) refuse("--max-context needs an integer");
+    char* end = nullptr;
+    errno = 0;
+    const long parsed = std::strtol(value.c_str(), &end, 10);
+    if (errno != 0 || end == value.c_str() || *end != '\0')
+        refuse("--max-context needs an integer");
+    if (parsed < kMinContext || parsed > kOfficialMaxContext)
+        refuse("--max-context is outside 1,024 .. 1,048,576");
+    return static_cast<int>(parsed);
 }
 
 static std::string find_python(const std::string& given) {
@@ -77,14 +93,15 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 
 int main(int argc, char** argv) try {
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec = "0";
-    std::string max_tokens = "128", script, cache;
+    std::string max_tokens = "128", max_context = "8192", script, cache;
     bool check_only = false, mock_engine = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         check_token(arg);
         if (arg == "--help") {
             std::cout << "kestrel --model-dir DIR [--cache DIR] [--host H] [--port P] [--spec 0] [--check]\n"
-                         "         [--mock-engine] [--engine-bin BIN] [--python PY]\n";
+                         "         [--max-context N] [--max-tokens N] [--mock-engine]\n"
+                         "         [--engine-bin BIN] [--python PY]\n";
             return 0;
         }
         if (arg == "--check") {
@@ -107,6 +124,10 @@ int main(int argc, char** argv) try {
             else if (arg == "--python") python = value;
             else if (arg == "--spec") spec = value;
             else if (arg == "--max-tokens") max_tokens = value;
+            else if (arg == "--max-context") {
+                parse_max_context(value);
+                max_context = value;
+            }
             else if (arg == "--script") script = value;
             else if (arg == "--cache") cache = value;
             continue;
@@ -148,7 +169,7 @@ int main(int argc, char** argv) try {
     const std::string service = find_service();
     std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),
                                      "--host", host, "--port", port, "--spec", spec,
-                                     "--max-tokens", max_tokens};
+                                     "--max-tokens", max_tokens, "--max-context", max_context};
     if (!cache_dir.empty()) {
         args.push_back("--cache");
         args.push_back(fs::absolute(cache_dir).string());

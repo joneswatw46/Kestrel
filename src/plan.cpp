@@ -1,8 +1,8 @@
 #include "plan.hpp"
 
-#include <algorithm>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+#include <openssl/evp.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -48,129 +50,104 @@ constexpr const char* kOfficialSha[] = {
 };
 
 constexpr const char* kPlanFiles[] = {"model.lock", "model.kir", "execution.kplan"};
+constexpr const char* kHashReceipt = "hash.receipt";
 
 bool fail(std::string& err, const std::string& message) {
     err = message;
     return false;
 }
 
-// Compact SHA-256. Product startup hashes the seven official files before GPU config.
-struct Sha256 {
-    uint64_t bitlen = 0;
-    uint32_t state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    uint8_t buf[64]{};
-    size_t fill = 0;
-
-    static uint32_t rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
-
-    void compress(const uint8_t block[64]) {
-        static constexpr uint32_t K[64] = {
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-        uint32_t w[64];
-        for (int i = 0; i < 16; ++i) {
-            w[i] = (uint32_t)block[i * 4] << 24 | (uint32_t)block[i * 4 + 1] << 16 |
-                   (uint32_t)block[i * 4 + 2] << 8 | (uint32_t)block[i * 4 + 3];
-        }
-        for (int i = 16; i < 64; ++i) {
-            const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
-        uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
-        for (int i = 0; i < 64; ++i) {
-            const uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-            const uint32_t ch = (e & f) ^ ((~e) & g);
-            const uint32_t t1 = h + S1 + ch + K[i] + w[i];
-            const uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const uint32_t t2 = S0 + maj;
-            h = g;
-            g = f;
-            f = e;
-            e = d + t1;
-            d = c;
-            c = b;
-            b = a;
-            a = t1 + t2;
-        }
-        state[0] += a;
-        state[1] += b;
-        state[2] += c;
-        state[3] += d;
-        state[4] += e;
-        state[5] += f;
-        state[6] += g;
-        state[7] += h;
+// Product startup hashes the seven official files before GPU config.
+// OpenSSL SHA-256 uses SHA-NI when the CPU provides it.
+std::string hex_sha256(const unsigned char* bytes, unsigned n) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out(n * 2, '0');
+    for (unsigned i = 0; i < n; ++i) {
+        out[i * 2] = digits[bytes[i] >> 4];
+        out[i * 2 + 1] = digits[bytes[i] & 15];
     }
-
-    void update(const uint8_t* data, size_t n) {
-        bitlen += (uint64_t)n * 8;
-        while (n) {
-            const size_t take = std::min(n, 64 - fill);
-            std::memcpy(buf + fill, data, take);
-            fill += take;
-            data += take;
-            n -= take;
-            if (fill == 64) {
-                compress(buf);
-                fill = 0;
-            }
-        }
-    }
-
-    std::string hex() {
-        uint8_t block[64];
-        std::memcpy(block, buf, fill);
-        block[fill++] = 0x80;
-        if (fill > 56) {
-            while (fill < 64) block[fill++] = 0;
-            compress(block);
-            fill = 0;
-        }
-        while (fill < 56) block[fill++] = 0;
-        for (int i = 7; i >= 0; --i) block[fill++] = (uint8_t)(bitlen >> (i * 8));
-        compress(block);
-        static constexpr char digits[] = "0123456789abcdef";
-        std::string out(64, '0');
-        for (int i = 0; i < 8; ++i) {
-            for (int b = 0; b < 4; ++b) {
-                const uint8_t v = (uint8_t)(state[i] >> (24 - b * 8));
-                out[i * 8 + b * 2] = digits[v >> 4];
-                out[i * 8 + b * 2 + 1] = digits[v & 15];
-            }
-        }
-        return out;
-    }
-};
+    return out;
+}
 
 std::string sha256_bytes(std::string_view data) {
-    Sha256 h;
-    h.update(reinterpret_cast<const uint8_t*>(data.data()), data.size());
-    return h.hex();
+    unsigned char bytes[EVP_MAX_MD_SIZE];
+    unsigned n = 0;
+    if (EVP_Digest(data.data(), data.size(), bytes, &n, EVP_sha256(), nullptr) != 1 || n != 32)
+        return {};
+    return hex_sha256(bytes, n);
 }
 
 bool sha256_file(const fs::path& path, std::string& hex, std::string& err) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return fail(err, "cannot read " + path.string());
-    Sha256 h;
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    if (!ctx) return fail(err, "SHA-256 failed");
+    if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1) {
+        EVP_MD_CTX_free(ctx);
+        return fail(err, "SHA-256 failed");
+    }
     std::vector<char> buf(8 << 20);
     while (in) {
         in.read(buf.data(), (std::streamsize)buf.size());
         const auto n = in.gcount();
-        if (n > 0) h.update(reinterpret_cast<const uint8_t*>(buf.data()), (size_t)n);
+        if (n > 0 && EVP_DigestUpdate(ctx, buf.data(), (size_t)n) != 1) {
+            EVP_MD_CTX_free(ctx);
+            return fail(err, "SHA-256 failed");
+        }
     }
-    if (!in.eof()) return fail(err, "cannot read " + path.string());
-    hex = h.hex();
+    if (!in.eof()) {
+        EVP_MD_CTX_free(ctx);
+        return fail(err, "cannot read " + path.string());
+    }
+    unsigned char bytes[EVP_MAX_MD_SIZE];
+    unsigned n = 0;
+    if (EVP_DigestFinal_ex(ctx, bytes, &n) != 1 || n != 32) {
+        EVP_MD_CTX_free(ctx);
+        return fail(err, "SHA-256 failed");
+    }
+    EVP_MD_CTX_free(ctx);
+    hex = hex_sha256(bytes, n);
     return true;
+}
+
+struct FileIdentity {
+    unsigned long long dev = 0;
+    unsigned long long ino = 0;
+    unsigned long long size = 0;
+    long long mtime_ns = 0;
+    long long ctime_ns = 0;
+};
+
+long long timespec_ns(long long sec, long nsec) {
+    return sec * 1000000000LL + nsec;
+}
+
+bool file_identity(const fs::path& path, FileIdentity& out, std::string& err) {
+    struct stat st {};
+    if (stat(path.c_str(), &st) != 0) return fail(err, "cannot stat " + path.filename().string());
+    if (!S_ISREG(st.st_mode)) return fail(err, "not a regular file: " + path.filename().string());
+    out.dev = (unsigned long long)st.st_dev;
+    out.ino = (unsigned long long)st.st_ino;
+    out.size = (unsigned long long)st.st_size;
+#ifdef __APPLE__
+    out.mtime_ns = timespec_ns(st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec);
+    out.ctime_ns = timespec_ns(st.st_ctimespec.tv_sec, st.st_ctimespec.tv_nsec);
+#else
+    out.mtime_ns = timespec_ns(st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
+    out.ctime_ns = timespec_ns(st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
+#endif
+    return true;
+}
+
+bool same_identity(const FileIdentity& a, const FileIdentity& b) {
+    return a.dev == b.dev && a.ino == b.ino && a.size == b.size &&
+           a.mtime_ns == b.mtime_ns && a.ctime_ns == b.ctime_ns;
+}
+
+std::string resolved_root(const fs::path& model_dir) {
+    std::error_code ec;
+    const fs::path resolved = fs::weakly_canonical(model_dir, ec);
+    return (ec ? fs::absolute(model_dir) : resolved).string();
 }
 
 bool read_file(const fs::path& path, std::string& text, std::string& err) {
@@ -657,6 +634,140 @@ void dump_json(const Json& v, std::string& out) {
     }
 }
 
+Json json_num(long long value) {
+    Json out;
+    out.type = Json::NUM;
+    out.s = std::to_string(value);
+    return out;
+}
+
+Json json_unum(unsigned long long value) {
+    Json out;
+    out.type = Json::NUM;
+    out.s = std::to_string(value);
+    return out;
+}
+
+Json json_str(const std::string& value) {
+    Json out;
+    out.type = Json::STR;
+    out.s = value;
+    return out;
+}
+
+bool receipt_row_matches(const Json& row, const FileIdentity& identity, std::string& sha) {
+    if (row.type != Json::OBJ) return false;
+    long long dev = 0, ino = 0, size = 0, mtime_ns = 0, ctime_ns = 0;
+    if (!as_int(field(row, "dev"), dev) || (unsigned long long)dev != identity.dev) return false;
+    if (!as_int(field(row, "ino"), ino) || (unsigned long long)ino != identity.ino) return false;
+    if (!as_int(field(row, "size"), size) || (unsigned long long)size != identity.size) return false;
+    if (!as_int(field(row, "mtime_ns"), mtime_ns) || mtime_ns != identity.mtime_ns) return false;
+    if (!as_int(field(row, "ctime_ns"), ctime_ns) || ctime_ns != identity.ctime_ns) return false;
+    return as_string(field(row, "sha256"), sha) && sha.size() == 64;
+}
+
+bool try_reuse_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
+                            const FileIdentity identities[7],
+                            std::map<std::string, std::string>& actual) {
+    std::string raw, err;
+    if (!read_file(plan_dir / kHashReceipt, raw, err)) return false;
+    Json receipt;
+    if (!parse_json(raw, receipt, err) || receipt.type != Json::OBJ) return false;
+    long long schema = 0;
+    std::string root;
+    if (!as_int(field(receipt, "schema"), schema) || schema != 1) return false;
+    if (!as_string(field(receipt, "root"), root) || root != resolved_root(model_dir)) return false;
+    const Json* files = field(receipt, "files");
+    if (!files || files->type != Json::OBJ || files->o.size() != 7) return false;
+    actual.clear();
+    for (size_t i = 0; i < 7; ++i) {
+        const Json* row = field(*files, kOfficial[i]);
+        std::string sha;
+        if (!row || !receipt_row_matches(*row, identities[i], sha)) return false;
+        actual[kOfficial[i]] = sha;
+    }
+    return true;
+}
+
+bool write_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
+                        const std::map<std::string, std::string>& hashes,
+                        const FileIdentity identities[7], std::string& err) {
+    Json receipt;
+    receipt.type = Json::OBJ;
+    receipt.o["schema"] = json_num(1);
+    receipt.o["root"] = json_str(resolved_root(model_dir));
+    Json files;
+    files.type = Json::OBJ;
+    for (size_t i = 0; i < 7; ++i) {
+        FileIdentity current;
+        if (!file_identity(model_dir / kOfficial[i], current, err)) return false;
+        if (!same_identity(current, identities[i])) return fail(err, "source changed during hash");
+        auto it = hashes.find(kOfficial[i]);
+        if (it == hashes.end()) return fail(err, std::string("missing hash: ") + kOfficial[i]);
+        Json row;
+        row.type = Json::OBJ;
+        row.o["dev"] = json_unum(identities[i].dev);
+        row.o["ino"] = json_unum(identities[i].ino);
+        row.o["size"] = json_unum(identities[i].size);
+        row.o["mtime_ns"] = json_num(identities[i].mtime_ns);
+        row.o["ctime_ns"] = json_num(identities[i].ctime_ns);
+        row.o["sha256"] = json_str(it->second);
+        files.o[kOfficial[i]] = std::move(row);
+    }
+    receipt.o["files"] = std::move(files);
+    std::string raw;
+    dump_json(receipt, raw);
+    const fs::path dest = plan_dir / kHashReceipt;
+    std::string tmpl = (plan_dir / (std::string(kHashReceipt) + ".XXXXXX")).string();
+    std::vector<char> tmp_buf(tmpl.begin(), tmpl.end());
+    tmp_buf.push_back('\0');
+    const int fd = mkstemp(tmp_buf.data());
+    if (fd < 0) return fail(err, "cannot write hash receipt");
+    const fs::path tmp = tmp_buf.data();
+    {
+        FILE* out = fdopen(fd, "wb");
+        if (!out) {
+            close(fd);
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            return fail(err, "cannot write hash receipt");
+        }
+        const bool wrote = fwrite(raw.data(), 1, raw.size(), out) == raw.size();
+        if (fclose(out) != 0 || !wrote) {
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            return fail(err, "cannot write hash receipt");
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return fail(err, "cannot publish hash receipt");
+    }
+    return true;
+}
+
+bool official_digests(const fs::path& model_dir, const fs::path& plan_dir,
+                      std::map<std::string, std::string>& actual, bool& reused,
+                      FileIdentity identities[7], std::string& err) {
+    for (size_t i = 0; i < 7; ++i) {
+        if (!file_identity(model_dir / kOfficial[i], identities[i], err)) return false;
+    }
+    reused = try_reuse_hash_receipt(plan_dir, model_dir, identities, actual);
+    if (reused) return true;
+    actual.clear();
+    for (size_t i = 0; i < 7; ++i) {
+        std::string hex;
+        if (!sha256_file(model_dir / kOfficial[i], hex, err)) return false;
+        actual[kOfficial[i]] = hex;
+        FileIdentity after;
+        if (!file_identity(model_dir / kOfficial[i], after, err)) return false;
+        if (!same_identity(identities[i], after)) return fail(err, "source changed during hash");
+    }
+    return true;
+}
+
 bool as_string_array(const Json* v, std::vector<std::string>& out) {
     if (!v || v->type != Json::ARR || v->a.empty()) return false;
     out.clear();
@@ -966,12 +1077,14 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!refuse_basalt(plan_dir, err)) return false;
 
     std::map<std::string, std::string> actual;
-    for (size_t i = 0; i < 7; ++i) {
-        std::string hex;
-        if (!sha256_file(model_dir / kOfficial[i], hex, err)) return false;
-        actual[kOfficial[i]] = hex;
-        if (pin_official && hex != kOfficialSha[i])
-            return fail(err, std::string("unverified copy: SHA-256 mismatch: ") + kOfficial[i]);
+    bool reused = false;
+    FileIdentity identities[7];
+    if (!official_digests(model_dir, plan_dir, actual, reused, identities, err)) return false;
+    if (pin_official) {
+        for (size_t i = 0; i < 7; ++i) {
+            if (actual[kOfficial[i]] != kOfficialSha[i])
+                return fail(err, std::string("unverified copy: SHA-256 mismatch: ") + kOfficial[i]);
+        }
     }
 
     std::string lock_raw, kir_raw, plan_raw;
@@ -1046,6 +1159,18 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!require_tensor_formats(kir, plan, mapping, err)) return false;
     PlanDefaults defaults;
     if (!read_kplan_defaults(plan, defaults, err)) return false;
+    for (size_t i = 0; i < 7; ++i) {
+        FileIdentity current;
+        if (!file_identity(model_dir / kOfficial[i], current, err)) return false;
+        if (!same_identity(current, identities[i])) return fail(err, "source changed during hash");
+    }
+    if (!reused) {
+        std::string receipt_err;
+        if (!write_hash_receipt(plan_dir, model_dir, actual, identities, receipt_err) &&
+            receipt_err != "cannot write hash receipt" &&
+            receipt_err != "cannot publish hash receipt")
+            return fail(err, receipt_err);
+    }
     return true;
 }
 

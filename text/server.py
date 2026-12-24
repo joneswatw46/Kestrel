@@ -59,12 +59,18 @@ class Slot:
         self.cancel.set()
 
 
+OFFICIAL_MAX_CONTEXT = 1048576
+MIN_CONTEXT = 1024
+
+
 class Service:
-    def __init__(self, model_dir: Path, tokenizer: Tekken, engine, max_tokens: int):
+    def __init__(self, model_dir: Path, tokenizer: Tekken, engine, max_tokens: int,
+                 max_context: int = 8192):
         self.model_dir = model_dir
         self.tokenizer = tokenizer
         self.engine = engine
         self.max_tokens = max_tokens
+        self.max_context = max_context
         self.slot = Slot(engine)
         self.model_name = "kestrel-nano"
 
@@ -164,7 +170,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"status": "ok", "slot": "busy" if self.server.svc.slot.busy else "idle"})
             return
         if path == "/v1/models":
-            self._json(200, {"object": "list", "data": [{"id": self.server.svc.model_name, "object": "model"}]})
+            self._json(200, {"object": "list", "data": [{
+                "id": self.server.svc.model_name,
+                "object": "model",
+                "max_context": self.server.svc.max_context,
+            }]})
             return
         self._json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})
 
@@ -181,6 +191,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json()
             messages, stream, max_tokens = parse_chat(body, self.server.svc.max_tokens)
             prompt = encode_single_user(self.server.svc.tokenizer, user_text(messages))
+            if len(prompt) > self.server.svc.max_context:
+                raise ValueError(
+                    f"prompt has {len(prompt)} tokens, max context is {self.server.svc.max_context}")
         except (ValueError, json.JSONDecodeError, OfficialDirError) as e:
             self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             return
@@ -295,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--delay", type=float, default=0.0)
     ap.add_argument("--spec", type=int, default=0)
     ap.add_argument("--max-tokens", type=int, default=128)
+    ap.add_argument("--max-context", type=int, default=8192)
     return ap
 
 
@@ -302,6 +316,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.spec != 0:
         print("kestrel-text: Phase 4 text service requires --spec 0", file=sys.stderr)
+        return 2
+    if args.max_context < MIN_CONTEXT or args.max_context > OFFICIAL_MAX_CONTEXT:
+        print("kestrel-text: --max-context is outside 1,024 .. 1,048,576", file=sys.stderr)
         return 2
     try:
         model_dir = require_official_dir(args.model_dir)
@@ -320,14 +337,15 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["KESTREL_CACHE"] = str(cache_dir)
     if args.mock_engine:
         scripts = [s for s in args.script.split("|") if s] or ["hello"]
-        engine = MockEngine(tokenizer, scripts, delay_s=args.delay)
+        engine = MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=args.max_context)
     else:
         if not args.engine_bin:
             print("kestrel-text: need --engine-bin for the official engine", file=sys.stderr)
             return 2
         engine = ProcessEngine(args.engine_bin, str(model_dir), spec=args.spec,
-                               cache_dir=str(cache_dir) if cache_dir is not None else None)
-    svc = Service(model_dir, tokenizer, engine, args.max_tokens)
+                               cache_dir=str(cache_dir) if cache_dir is not None else None,
+                               max_context=args.max_context)
+    svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context)
     httpd = TextServer((args.host, args.port), svc)
     print(f"kestrel text service on http://{args.host}:{args.port} spec=0 temperature=0", flush=True)
     try:
