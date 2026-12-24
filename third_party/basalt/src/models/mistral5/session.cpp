@@ -389,6 +389,10 @@ bool Mistral5Model::shared_init(std::string& err) {
 }
 
 Session::~Session() {
+    if (dump_moe_scr_) cudaFree(dump_moe_scr_);
+    if (dump_moe_out_) cudaFree(dump_moe_out_);
+    dump_moe_scr_ = nullptr;
+    dump_moe_out_ = nullptr;
     if (m_.tp2()) {
         destroy_tp2();
         return;

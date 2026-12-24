@@ -403,6 +403,36 @@ void Session::dump_sdsa_internals(Work& w, const BlockWeights& b, const SdsaCach
     }
 }
 
+bool Session::ensure_dump_moe_bufs(int pairs, int n_ff, int n_latent) {
+    if (pairs <= 0 || n_ff <= 0 || n_latent <= 0) return false;
+    bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, n_latent, n_ff);
+    bk::native_expert_gateless(L, g_.clamp);
+    const size_t scr = bk::native_expert_scratch_bytes(L, pairs);
+    const size_t out = (size_t) pairs * (size_t) n_latent * sizeof(float);
+    if (dump_moe_scr_ && dump_moe_out_ && dump_moe_scr_bytes_ == scr && dump_moe_out_bytes_ == out) return true;
+    if (dump_moe_scr_) cudaFree(dump_moe_scr_);
+    if (dump_moe_out_) cudaFree(dump_moe_out_);
+    dump_moe_scr_ = nullptr;
+    dump_moe_out_ = nullptr;
+    dump_moe_scr_bytes_ = 0;
+    dump_moe_out_bytes_ = 0;
+    void* out_ptr = nullptr;
+    if (cudaMalloc(&dump_moe_scr_, scr) != cudaSuccess) {
+        dump_moe_scr_ = nullptr;
+        return false;
+    }
+    if (cudaMalloc(&out_ptr, out) != cudaSuccess) {
+        cudaFree(dump_moe_scr_);
+        dump_moe_scr_ = nullptr;
+        dump_moe_out_ = nullptr;
+        return false;
+    }
+    dump_moe_out_ = static_cast<float*>(out_ptr);
+    dump_moe_scr_bytes_ = scr;
+    dump_moe_out_bytes_ = out;
+    return true;
+}
+
 // Copy MoE internals after the shared FFN and the routed join, before residual write-back.
 // Residual t{pos}_moe{layer}.f32 and t{pos}_ids{layer}.i32 stay on the existing contract.
 void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
@@ -419,6 +449,7 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     const int n_expert = g_.n_expert;
     const int n_used = g_.n_used;
     const int n_latent = g_.n_latent;
+    const int n_ff = g_.n_ff_exp;
     const int64_t ffh_n = b.moe.sh_up.rows > 0 ? b.moe.sh_up.rows : (int64_t) g_.n_ff_exp;
 
     auto write_named = [&](const char* tag, const void* data, std::size_t nbytes, std::size_t expected) {
@@ -443,6 +474,73 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     dump_f32("xf", w.xf, (std::size_t) E);
     dump_f32("ffh", w.ffh, ffh_n > 0 ? (std::size_t) ffh_n : 0);
     dump_f32("sh", w.upd, (std::size_t) E);
+
+    // Expert internals. Skip rather than write zeros when the plan or on-card experts are missing.
+    if (n_used <= 0 || n_latent <= 0 || n_ff <= 0 || n_latent % 32 != 0 || n_ff % 32 != 0) return;
+    if (!w.exq || !w.ex_scr || !w.ex_dst || !w.ex_rows || !w.ex_ptr || !w.ex_start || !w.ex_ng || !w.ex_tok) return;
+    TierExperts* experts = m_.experts();
+    if (!experts || experts->off_card() || !experts->all_on_card()) return;
+
+    const int pairs = rows * n_used;
+    const size_t lat_q8 = (size_t) (n_latent / 32) * kNativeDumpQ8BlockBytes;
+    const size_t f = (size_t) pairs * (size_t) n_ff * sizeof(float);
+    const size_t fa = (f + 255) & ~(size_t) 255;
+    const size_t hq_bytes = (size_t) pairs * (size_t) (n_ff / 32) * kNativeDumpQ8BlockBytes;
+    const uint8_t* hq_dev = static_cast<const uint8_t*>(w.ex_scr) + 3 * fa;
+
+    std::vector<int32_t> dst((std::size_t) pairs);
+    if (cudaMemcpy(dst.data(), w.ex_dst, dst.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+
+    std::vector<std::uint8_t> latq_raw(lat_q8);
+    if (cudaMemcpy(latq_raw.data(), w.exq, lat_q8, cudaMemcpyDeviceToHost) == cudaSuccess) {
+        std::vector<float> latq((std::size_t) n_latent);
+        if (native_dump_decode_q8_1(latq_raw.data(), lat_q8, latq.data(), latq.size()))
+            write_named("latq", latq.data(), latq.size() * sizeof(float), latq.size() * sizeof(float));
+    }
+
+    std::vector<std::uint8_t> hq_raw(hq_bytes);
+    if (cudaMemcpy(hq_raw.data(), hq_dev, hq_bytes, cudaMemcpyDeviceToHost) == cudaSuccess) {
+        std::vector<float> actq_ent((std::size_t) pairs * (std::size_t) n_ff);
+        std::vector<float> actq((std::size_t) n_used * (std::size_t) n_ff);
+        if (native_dump_decode_q8_1(hq_raw.data(), hq_bytes, actq_ent.data(), actq_ent.size()) &&
+            native_dump_scatter_slots(actq_ent.data(), dst.data(), pairs, n_used, n_ff, actq.data()))
+            write_named("actq", actq.data(), actq.size() * sizeof(float), actq.size() * sizeof(float));
+    }
+
+    dump_f32("w2", w.ex_rows, (std::size_t) n_used * (std::size_t) n_latent);
+
+    if (!ensure_dump_moe_bufs(pairs, n_ff, n_latent)) return;
+    bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, n_latent, n_ff);
+    bk::native_expert_gateless(L, g_.clamp);
+    L.colmajor_down = m_.tier() && m_.tier()->sparse_down();
+    L.down_sectors = m_.tier() && m_.tier()->fmt(b.moe.layer).down_sectors;
+    const bool fused_prev = bk::native_grouped_set_relu2_fused(false);
+    try {
+        bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, n_expert), pairs,
+                                  w.exq, dump_moe_scr_, dump_moe_out_, stream_);
+    } catch (...) {
+        bk::native_grouped_set_relu2_fused(fused_prev);
+        throw;
+    }
+    bk::native_grouped_set_relu2_fused(fused_prev);
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return;
+
+    const int half = n_ff / 2;
+    std::vector<float> gate((std::size_t) pairs * (std::size_t) half);
+    std::vector<float> up((std::size_t) pairs * (std::size_t) half);
+    const float* gate_dev = static_cast<const float*>(dump_moe_scr_);
+    const float* up_dev = reinterpret_cast<const float*>(static_cast<const uint8_t*>(dump_moe_scr_) + fa);
+    if (cudaMemcpy(gate.data(), gate_dev, gate.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    if (cudaMemcpy(up.data(), up_dev, up.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+
+    std::vector<float> w1_ent((std::size_t) pairs * (std::size_t) n_ff);
+    std::vector<float> w1((std::size_t) n_used * (std::size_t) n_ff);
+    std::vector<float> act((std::size_t) n_used * (std::size_t) n_ff);
+    if (!native_dump_gateless_w1(gate.data(), up.data(), pairs, n_ff, w1_ent.data())) return;
+    if (!native_dump_scatter_slots(w1_ent.data(), dst.data(), pairs, n_used, n_ff, w1.data())) return;
+    native_dump_relu2(w1.data(), act.data(), act.size(), g_.clamp > 0.f ? g_.clamp : 16.f);
+    write_named("w1", w1.data(), w1.size() * sizeof(float), w1.size() * sizeof(float));
+    write_named("act", act.data(), act.size() * sizeof(float), act.size() * sizeof(float));
 }
 
 // The routed experts of the rows' inputs `x` (normed) into `out`: the router, the latent projection, the experts on the

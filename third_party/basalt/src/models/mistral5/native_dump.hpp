@@ -32,6 +32,16 @@
 //   t{pos}_moe{layer}_rlog.f32   FP32 LE  [n_expert]               router logits         Nano 512 / 2048 B
 //   t{pos}_moe{layer}_rw.f32     FP32 LE  [n_used]                 router weights        Nano 10 / 40 B
 //   t{pos}_moe{layer}_lat.f32    FP32 LE  [n_latent]               latent down           Nano 768 / 3072 B
+//   t{pos}_moe{layer}_latq.f32   FP32 LE  [n_latent]               q8_1 latent decoded   Nano 768 / 3072 B
+//     Production w.exq: 36-byte blocks (fp16 d, fp16 s, int8 qs[32]); value = fp16(d) * qs[i].
+//   t{pos}_moe{layer}_w1.f32     FP32 LE  [n_used * n_ff_exp]      expert w1 / up GEMM   Nano 10x4096 / 163840 B
+//     Slot-major in router id order. Dump-only unfused reconstruction; production fused path does not write FP32 w1.
+//   t{pos}_moe{layer}_act.f32    FP32 LE  [n_used * n_ff_exp]      squared-ReLU act      Nano 10x4096 / 163840 B
+//     relu(16*tanh(w1/16))^2 from the dump-only FP32 w1.
+//   t{pos}_moe{layer}_actq.f32   FP32 LE  [n_used * n_ff_exp]      q8_1 act decoded      Nano 10x4096 / 163840 B
+//     Production scratch hq at ex_scr + 3*fa, scattered to slots with ex_dst.
+//   t{pos}_moe{layer}_w2.f32     FP32 LE  [n_used * n_latent]      expert w2 / output    Nano 10x768 / 30720 B
+//     Copy of production w.ex_rows (same bytes as _ex.f32).
 //   t{pos}_moe{layer}_ex.f32     FP32 LE  [n_used * n_latent]      expert rows           Nano 10x768 / 30720 B
 //     Expert-major in router id / slot order.
 //   t{pos}_moe{layer}_latn.f32   FP32 LE  [n_latent]               combined+normed latent Nano 768 / 3072 B
@@ -84,6 +94,15 @@ constexpr std::size_t kNativeDumpMoeRoutedBytes = 12288;  // 3072 FP32
 constexpr std::size_t kNativeDumpMoeXfBytes = 12288;      // 3072 FP32
 constexpr std::size_t kNativeDumpMoeFfhBytes = 16384;     // 4096 FP32
 constexpr std::size_t kNativeDumpMoeShBytes = 12288;      // 3072 FP32
+constexpr int kNativeDumpQ8K = 32;
+constexpr std::size_t kNativeDumpQ8BlockBytes = 36;       // ggml_half d, ggml_half s, int8 qs[32]
+constexpr std::size_t kNativeDumpMoeLatQ8Bytes = 864;     // 768/32 * 36
+constexpr std::size_t kNativeDumpMoeLatQBytes = 3072;     // 768 FP32 decoded from q8_1
+constexpr std::size_t kNativeDumpMoeW1Bytes = 163840;     // 10 * 4096 FP32
+constexpr std::size_t kNativeDumpMoeActBytes = 163840;    // 10 * 4096 FP32
+constexpr std::size_t kNativeDumpMoeActQBytes = 163840;   // 10 * 4096 FP32 decoded from q8_1
+constexpr std::size_t kNativeDumpMoeActQ8Bytes = 46080;   // 10 * 4096/32 * 36
+constexpr std::size_t kNativeDumpMoeW2Bytes = 30720;      // 10 * 768 FP32
 
 /// Directory from KESTREL_NATIVE_DUMP, or nullptr when unset or empty (dump stays off).
 const char* native_dump_dir();
@@ -100,5 +119,24 @@ const char* native_dump_kv_suffix(int kv_fmt);
 
 /// Fill `sel[0..top_k)` with the dense causal keys attention reads when pos+1 <= top_k: 0..pos, then -1.
 bool native_dump_dense_sel(std::int32_t* sel, int top_k, int pos);
+
+/// IEEE-754 binary16 bits to FP32. Comparison-only; does not change production math.
+float native_dump_fp16_to_fp32(std::uint16_t bits);
+
+/// Decode `n` q8_1 values (`n` a multiple of 32) from packed 36-byte blocks into `out`.
+/// `q8_bytes` must be `(n / 32) * 36`. Value = fp16(d) * qs[i]. Returns false on a short/null buffer.
+bool native_dump_decode_q8_1(const void* q8, std::size_t q8_bytes, float* out, std::size_t n);
+
+/// Scatter plan/group-order rows `[n_entries][width]` into slot-major `[n_used][width]` with `dst[e]`.
+/// `dst[e]` is `row * n_used + slot`; serial dumps use `row == 0`. Returns false if a destination is out of range
+/// or two entries claim the same slot.
+bool native_dump_scatter_slots(const float* entries, const std::int32_t* dst, int n_entries, int n_used, int width,
+                               float* slots);
+
+/// Reconstruct gateless w1 rows from unfused dump gate/up halves: `c < n_ff/2 ? gate : up`.
+bool native_dump_gateless_w1(const float* gate, const float* up, int n_entries, int n_ff, float* w1);
+
+/// Dump-only squared-ReLU: `relu(cap * tanh(x / cap))^2`.
+void native_dump_relu2(const float* x, float* y, std::size_t n, float cap);
 
 }  // namespace basalt::models::mistral5

@@ -31,6 +31,9 @@ FILES = (
     ("rlog", (NANO["n_expert"],), 2048),
     ("rw", (NANO["n_used"],), 40),
     ("lat", (NANO["n_latent"],), 3072),
+    ("w1", (NANO["n_used"], NANO["n_ff_exp"]), 163840),
+    ("act", (NANO["n_used"], NANO["n_ff_exp"]), 163840),
+    ("w2", (NANO["n_used"], NANO["n_latent"]), 30720),
     ("ex", (NANO["n_used"], NANO["n_latent"]), 30720),
     ("latn", (NANO["n_latent"],), 3072),
     ("routed", (NANO["E"],), 12288),
@@ -89,12 +92,19 @@ def internals(moe, shortcut, after, rounding=False):
     x, ids, weights = moe.route(shortcut)
     rlog = moe.gate @ x
     lat = moe.down @ x
+    w1_rows = []
+    act_rows = []
     rows = []
     for expert in ids:
         prefix = f"layers.{moe.layer}.experts.{int(expert)}."
-        hidden = np.maximum(16 * np.tanh((moe.weight(prefix + "w1.weight") @ lat) / 16), 0) ** 2
+        w1 = moe.weight(prefix + "w1.weight") @ lat
+        hidden = np.maximum(16 * np.tanh(w1 / 16), 0) ** 2
+        w1_rows.append(w1)
+        act_rows.append(hidden)
         rows.append(moe.weight(prefix + "w2.weight") @ hidden)
     expert_rows = np.stack(rows)
+    w1_mat = np.stack(w1_rows)
+    act_mat = np.stack(act_rows)
     latn = rms(weights @ expert_rows, moe.eps) * moe.norm
     routed = moe.up @ latn
     xf, ffh, sh = shared_internals(moe, after, rounding=rounding)
@@ -103,6 +113,9 @@ def internals(moe, shortcut, after, rounding=False):
         "rlog": rlog,
         "rw": weights,
         "lat": lat,
+        "w1": w1_mat,
+        "act": act_mat,
+        "w2": expert_rows,
         "ex": expert_rows,
         "latn": latn,
         "routed": routed,
@@ -131,11 +144,17 @@ def dump_moe(root, layer, token, shortcut, after, out_dir, rounding=False, eps=N
 
 
 def self_test():
-    assert [nbytes for _, _, nbytes in FILES] == [12288, 2048, 40, 3072, 30720, 3072, 12288, 12288, 16384, 12288]
+    assert [nbytes for _, _, nbytes in FILES] == [
+        12288, 2048, 40, 3072, 163840, 163840, 30720, 30720, 3072, 12288, 12288, 16384, 12288
+    ]
     assert filename(0, 32, "xr") == "t0_moe32_xr.f32"
+    assert filename(0, 32, "w1") == "t0_moe32_w1.f32"
+    assert filename(0, 32, "act") == "t0_moe32_act.f32"
+    assert filename(1, 32, "w2") == "t1_moe32_w2.f32"
     assert filename(1, 32, "sh") == "t1_moe32_sh.f32"
     assert NANO["E"] * 4 == 12288
     assert NANO["n_used"] * NANO["n_latent"] * 4 == 30720
+    assert NANO["n_used"] * NANO["n_ff_exp"] * 4 == 163840
     print("PASS moe_internal_dump contract names and Nano byte sizes")
 
 

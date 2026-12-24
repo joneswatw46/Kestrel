@@ -41,6 +41,11 @@ Nano / V1 MoE geometry: `E=3072`, `n_expert=512`, `n_used=10`, `n_latent=768`, `
 | `t{t}_moe{L}_rlog.f32` | FP32 | 512 | 2048 | router logits `w.rlog` |
 | `t{t}_moe{L}_rw.f32` | FP32 | 10 | 40 | router weights `w.rw` |
 | `t{t}_moe{L}_lat.f32` | FP32 | 768 | 3072 | latent down `w.lat` |
+| `t{t}_moe{L}_latq.f32` | FP32 | 768 | 3072 | production q8_1 latent `w.exq` decoded to FP32 |
+| `t{t}_moe{L}_w1.f32` | FP32 | 10×4096 | 163840 | per-slot expert w1 / up GEMM, slot-major in router id order |
+| `t{t}_moe{L}_act.f32` | FP32 | 10×4096 | 163840 | per-slot FP32 squared-ReLU `relu(16*tanh(w1/16))^2` |
+| `t{t}_moe{L}_actq.f32` | FP32 | 10×4096 | 163840 | production q8_1 activation `hq` decoded to FP32, slot-major |
+| `t{t}_moe{L}_w2.f32` | FP32 | 10×768 | 30720 | per-slot w2/output rows; copy of production `w.ex_rows` |
 | `t{t}_moe{L}_ex.f32` | FP32 | 10×768 | 30720 | expert rows `w.ex_rows`, expert-major in router id order |
 | `t{t}_moe{L}_latn.f32` | FP32 | 768 | 3072 | combined+normed latent `w.latn` |
 | `t{t}_moe{L}_routed.f32` | FP32 | 3072 | 12288 | routed up-proj `w.routed` |
@@ -48,8 +53,10 @@ Nano / V1 MoE geometry: `E=3072`, `n_expert=512`, `n_used=10`, `n_latent=768`, `
 | `t{t}_moe{L}_ffh.f32` | FP32 | 4096 | 16384 | shared hidden after up/act `w.ffh` |
 | `t{t}_moe{L}_sh.f32` | FP32 | 3072 | 12288 | shared MLP output `w.upd` before residual write-back |
 
-Required Phase 2 names are the layer-32 set, for example `t0_moe32_xr.f32` and `t1_moe32_sh.f32`. Residual `t{t}_moe{L}.f32` remains the 36,864-byte post-combine dump. Existing `t{t}_ids{L}.i32` stays.
+Required Phase 2 names are the layer-32 set, for example `t0_moe32_xr.f32`, `t0_moe32_w1.f32`, and `t1_moe32_sh.f32`. Residual `t{t}_moe{L}.f32` remains the 36,864-byte post-combine dump. Existing `t{t}_ids{L}.i32` stays.
 
-`tests/moe_internal_dump.py` writes the same MoE internal filenames from official weights, a layer, a 3×3072 shortcut residual, and a 3×3072 mixer-after residual. It uses MoE7 / `scaled()` math, does not run the trunk, and does not write full-vocab logits.
+The production fused expert kernel writes q8_1 `hq` and does not leave FP32 w1. Dump-only reconstruction re-runs the same grouped expert math into separate dump buffers with `native_grouped_set_relu2_fused(false)`, then restores the previous fused flag. Unfused gateless halves reconstruct slot-major w1 as `c < 2048 ? gate[e*2048+c] : up[e*2048+c-2048]`, scattered with `ex_dst`. FP32 act is `relu(16*tanh(w1/16))^2`. `_latq` and `_actq` decode production `w.exq` and production scratch `hq` (`ex_scr + 3*fa`); `_actq` is never the dump-only recompute. `_w2` and `_ex` both come from production `w.ex_rows`. If the plan pointers are missing or experts are off the card, the new files are skipped rather than written as zeros.
+
+`tests/moe_internal_dump.py` writes the same MoE internal filenames from official weights, a layer, a 3×3072 shortcut residual, and a 3×3072 mixer-after residual, including `_w1`, `_act`, and `_w2` from MoE7 / `matrix()` math. It does not write `_latq` or `_actq` (those are GPU q8_1 views). It uses MoE7 / `scaled()` math, does not run the trunk, and does not write full-vocab logits.
 
 The host dump writer rejects a null or short buffer and does not leave a partial file. Host FP8 decode is for a later comparison only.

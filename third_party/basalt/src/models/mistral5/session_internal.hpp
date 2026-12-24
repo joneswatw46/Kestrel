@@ -310,6 +310,8 @@ private:
     void dump_sdsa_internals(Work& w, const BlockWeights& b, const SdsaCache& c, int rows);
     /// Serial-window MoE internals for KESTREL_NATIVE_DUMP. No-op when the flag is off.
     void dump_moe_internals(Work& w, const BlockWeights& b, int rows);
+    /// Dump-only expert scratch/out. Allocated only when KESTREL_NATIVE_DUMP is set.
+    bool ensure_dump_moe_bufs(int pairs, int n_ff, int n_latent);
     void moe(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, float* out);
     void moe_start(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring);
     void moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, float* out, const Mx8* warm = nullptr);
@@ -465,6 +467,10 @@ private:
     PromptPath* prompt_ = nullptr;
     std::vector<Seg> segs_;                  // the leader's, while a batch window is staged and run
     bool any_head_ = false;
+    void* dump_moe_scr_ = nullptr;           // dump-only grouped scratch; never production w.ex_scr
+    float* dump_moe_out_ = nullptr;          // dump-only grouped out; never production w.ex_rows
+    size_t dump_moe_scr_bytes_ = 0;
+    size_t dump_moe_out_bytes_ = 0;
 };
 
 }  // namespace basalt::models::mistral5
