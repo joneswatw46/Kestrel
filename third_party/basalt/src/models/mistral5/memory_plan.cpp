@@ -13,6 +13,7 @@
 #include "basalt/models/vram_reserve.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/program/flag_rules.hpp"
+#include "models/mistral5/native_kv.hpp"
 #include "models/mistral5/native_pack.hpp"
 #include "models/mistral5/session_internal.hpp"
 
@@ -110,10 +111,10 @@ void plan_tensor(const model::MemoryAsk& ask, const Pack& pk, model::MemoryPlan&
     const Geometry& g = pk.geo;
     const bool mtp = g.mtp_layers > 0 && req.spec >= 2;
     const int drafts = mtp ? std::min({req.spec - 1, g.mtp_depth, kMaxDrafts}) : 0;
-    const KvFmt kv = ask.kv == "int8" ? KvFmt::Int8 : KvFmt::Fp8;
+    const KvFmt kv = static_cast<KvFmt>(sdsa_kv_fmt(pk.native_mode, ask.kv));
     const int64_t want = ask.context > 0 ? ask.context : kDefaultContext;
     const int64_t E = g.n_embd, V = g.n_vocab;
-    p.kv = ask.kv;
+    p.kv = sdsa_kv_name((int) kv);
     p.context = want;
     p.longest = g.context_length;
     auto experts = pk.experts;
@@ -310,7 +311,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.reason = "mistral5: " + read.err;
         return;
     }
-    if (ask.kv != "fp8" && ask.kv != "int8") {
+    if (!read.pack.native_mode && ask.kv != "fp8" && ask.kv != "int8") {
         p.reason = "mistral5: unsupported --kv '" + ask.kv + "' (use fp8 or int8)";
         return;
     }
@@ -324,9 +325,9 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const int drafts = mtp ? std::min({req.spec - 1, g.mtp_depth, kMaxDrafts}) : 0;
     std::vector<ExpertLayer> experts = read.pack.experts;
     if (!mtp) experts.resize((size_t) g.n_moe);
-    const KvFmt kv = ask.kv == "int8" ? KvFmt::Int8 : KvFmt::Fp8;
+    const KvFmt kv = static_cast<KvFmt>(sdsa_kv_fmt(read.pack.native_mode, ask.kv));
     const int64_t want = ask.context > 0 ? ask.context : kDefaultContext;
-    p.kv = ask.kv;
+    p.kv = sdsa_kv_name((int) kv);
     p.context = want;
     p.longest = g.context_length;
     const int layers = (int) experts.size();

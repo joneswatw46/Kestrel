@@ -200,6 +200,12 @@ if(BUILD_TESTING)
   target_compile_features(kestrel-native-dump-test PRIVATE cxx_std_20)
   add_test(NAME native-dump COMMAND kestrel-native-dump-test)
   set_tests_properties(native-dump PROPERTIES LABELS "tp1")
+  add_executable(kestrel-native-kv-test tests/native_kv.cpp)
+  target_include_directories(kestrel-native-kv-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
+  target_compile_features(kestrel-native-kv-test PRIVATE cxx_std_20)
+  add_test(NAME native-kv COMMAND kestrel-native-kv-test)
+  set_tests_properties(native-kv PROPERTIES LABELS "tp1")
   add_test(NAME release-progress COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_progress.py)
   set_tests_properties(release-progress PROPERTIES LABELS "tp1")

@@ -83,7 +83,14 @@ int main() {
           "FP8 KV dumps use the .fp8 suffix");
     check(native_dump_kv_suffix(1) && std::strcmp(native_dump_kv_suffix(1), "i8") == 0,
           "int8 KV dumps use the .i8 suffix");
-    check(native_dump_kv_suffix(2) == nullptr, "BF16 KV is not dumped under the SDSA FP8/int8 names");
+    check(native_dump_kv_suffix(2) && std::strcmp(native_dump_kv_suffix(2), "bf16") == 0,
+          "BF16 KV dumps use the .bf16 suffix");
+    check(kNativeDumpKvBf16RowBytes == 1024, "Nano BF16 KV dump row is 1024 bytes");
+    std::vector<std::uint8_t> kv_bf16(kNativeDumpKvBf16RowBytes, 0x3c);
+    check(native_dump_write(dir.c_str(), "t0_sdsa5_kv.bf16", kv_bf16.data(), kv_bf16.size(),
+                            kNativeDumpKvBf16RowBytes),
+          "complete BF16 KV row writes");
+    check(file_bytes(dir + "/t0_sdsa5_kv.bf16") == kNativeDumpKvBf16RowBytes, "BF16 KV row is 1024 bytes");
 
     std::vector<std::int32_t> dense((std::size_t) kNativeDumpTopK, 7);
     check(native_dump_dense_sel(dense.data(), kNativeDumpTopK, 1), "token1 dense sel fills");
@@ -119,6 +126,7 @@ int main() {
 
     std::remove((dir + "/t0_sdsa5_xa.f32").c_str());
     std::remove((dir + "/t1_sdsa5_kv.fp8").c_str());
+    std::remove((dir + "/t0_sdsa5_kv.bf16").c_str());
     std::remove((dir + "/t1_sdsa5_sel.i32").c_str());
     rmdir(dir.c_str());
     return 0;
