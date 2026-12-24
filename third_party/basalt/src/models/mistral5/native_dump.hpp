@@ -32,13 +32,15 @@
 //   t{pos}_moe{layer}_rlog.f32   FP32 LE  [n_expert]               router logits         Nano 512 / 2048 B
 //   t{pos}_moe{layer}_rw.f32     FP32 LE  [n_used]                 router weights        Nano 10 / 40 B
 //   t{pos}_moe{layer}_lat.f32    FP32 LE  [n_latent]               latent down           Nano 768 / 3072 B
-//   t{pos}_moe{layer}_latq.f32   FP32 LE  [n_latent]               q8_1 latent decoded   Nano 768 / 3072 B
+//   t{pos}_moe{layer}_latq.f32   FP32 LE  [n_latent]               GEMM latent input     Nano 768 / 3072 B
+//     Native official: FP32 w.lat. Pack: q8_1 w.exq decoded.
 //     Production w.exq: 36-byte blocks (fp16 d, fp16 s, int8 qs[32]); value = fp16(d) * qs[i].
 //   t{pos}_moe{layer}_w1.f32     FP32 LE  [n_used * n_ff_exp]      expert w1 / up GEMM   Nano 10x4096 / 163840 B
 //     Slot-major in router id order. Dump-only unfused reconstruction; production fused path does not write FP32 w1.
 //   t{pos}_moe{layer}_act.f32    FP32 LE  [n_used * n_ff_exp]      squared-ReLU act      Nano 10x4096 / 163840 B
 //     relu(16*tanh(w1/16))^2 from the dump-only FP32 w1.
-//   t{pos}_moe{layer}_actq.f32   FP32 LE  [n_used * n_ff_exp]      q8_1 act decoded      Nano 10x4096 / 163840 B
+//   t{pos}_moe{layer}_actq.f32   FP32 LE  [n_used * n_ff_exp]      GEMM act input        Nano 10x4096 / 163840 B
+//     Native official: production FP32 act. Pack: q8_1 hq decoded.
 //     Production scratch hq at ex_scr + 3*fa, scattered to slots with ex_dst.
 //   t{pos}_moe{layer}_w2.f32     FP32 LE  [n_used * n_latent]      expert w2 / output    Nano 10x768 / 30720 B
 //     Copy of production w.ex_rows (same bytes as _ex.f32).

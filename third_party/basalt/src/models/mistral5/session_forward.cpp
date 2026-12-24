@@ -15,6 +15,7 @@
 #include "basalt/kernels/sampler_compact.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/native_dump.hpp"
+#include "models/mistral5/native_expert_act.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/residency.hpp"
 
@@ -478,7 +479,10 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     // Expert internals. Skip rather than write zeros when the serial plan is missing or cannot cover every slot.
     // Do not consult off_card(): that flag is the doorbell/handoff, and stays true even when every expert is in VRAM.
     if (n_used <= 0 || n_latent <= 0 || n_ff <= 0 || n_latent % 32 != 0 || n_ff % 32 != 0) return;
-    if (!w.exq || !w.ex_scr || !w.ex_dst || !w.ex_rows || !w.ex_ptr || !w.ex_start || !w.ex_ng || !w.ex_tok) return;
+    const bool fp32_act = native_expert_act_fmt(m_.pack().native_mode) == kExpertActFp32;
+    if (!w.ex_scr || !w.ex_dst || !w.ex_rows || !w.ex_ptr || !w.ex_start || !w.ex_ng || !w.ex_tok) return;
+    if (!fp32_act && !w.exq) return;
+    if (fp32_act && !w.lat) return;
 
     const int pairs = rows * n_used;
     int32_t n_groups = 0;
@@ -492,9 +496,31 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     if (cudaMemcpy(dst.data(), w.ex_dst, dst.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) != cudaSuccess) return;
     if (!native_dump_plan_covers_slots(dst.data(), n_entries, n_used)) return;
 
-    const size_t lat_q8 = (size_t) (n_latent / 32) * kNativeDumpQ8BlockBytes;
     const size_t f = (size_t) pairs * (size_t) n_ff * sizeof(float);
     const size_t fa = (f + 255) & ~(size_t) 255;
+
+    if (fp32_act) {
+        // Native official decode keeps the GEMM inputs in FP32. Dump those values under the existing names.
+        dump_f32("latq", w.lat, (std::size_t) n_latent);
+        std::vector<float> w1_ent((std::size_t) n_entries * (std::size_t) n_ff);
+        std::vector<float> act_ent((std::size_t) n_entries * (std::size_t) n_ff);
+        std::vector<float> w1((std::size_t) n_used * (std::size_t) n_ff);
+        std::vector<float> act((std::size_t) n_used * (std::size_t) n_ff);
+        const float* w1_dev = reinterpret_cast<const float*>(static_cast<const uint8_t*>(w.ex_scr) + 2 * fa);
+        const float* act_dev = static_cast<const float*>(w.ex_scr);
+        if (cudaMemcpy(w1_ent.data(), w1_dev, w1_ent.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+        if (cudaMemcpy(act_ent.data(), act_dev, act_ent.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
+            return;
+        if (!native_dump_scatter_slots(w1_ent.data(), dst.data(), n_entries, n_used, n_ff, w1.data())) return;
+        if (!native_dump_scatter_slots(act_ent.data(), dst.data(), n_entries, n_used, n_ff, act.data())) return;
+        write_named("w1", w1.data(), w1.size() * sizeof(float), w1.size() * sizeof(float));
+        write_named("act", act.data(), act.size() * sizeof(float), act.size() * sizeof(float));
+        write_named("actq", act.data(), act.size() * sizeof(float), act.size() * sizeof(float));
+        dump_f32("w2", w.ex_rows, (std::size_t) n_used * (std::size_t) n_latent);
+        return;
+    }
+
+    const size_t lat_q8 = (size_t) (n_latent / 32) * kNativeDumpQ8BlockBytes;
     const size_t hq_bytes = (size_t) n_entries * (size_t) (n_ff / 32) * kNativeDumpQ8BlockBytes;
     const uint8_t* hq_dev = static_cast<const uint8_t*>(w.ex_scr) + 3 * fa;
 
@@ -620,7 +646,12 @@ void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t*
     const int LT = g_.n_latent, k = g_.n_used;
     TierExperts& ex = *m_.experts();
     const int pairs = rows * k;
-    if (rows <= kSoloRows && k == 10 && g_.n_expert == 512 && LT == 768) {
+    const bool fp32_act = native_expert_act_fmt(m_.pack().native_mode) == kExpertActFp32;
+    if (fp32_act) {
+        // Official MoE keeps FP32 latent into the MXFP4 expert GEMM. Plan without q8_1.
+        bk::moe_plan(ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok,
+                     stream_);
+    } else if (rows <= kSoloRows && k == 10 && g_.n_expert == 512 && LT == 768) {
         moe_plan_q8(ids, rows, ex.tab(mw.layer), w.lat, w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
     } else {
         bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);   // the card's own: after the doorbell, which the CPU waits on
@@ -630,6 +661,11 @@ void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t*
     bk::native_expert_gateless(L, g_.clamp);
     L.colmajor_down = m_.tier() && m_.tier()->sparse_down();
     L.down_sectors = m_.tier() && m_.tier()->fmt(mw.layer).down_sectors;
+    if (fp32_act) {
+        native_expert_grouped_fp32(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g_.n_expert),
+                                   pairs, w.lat, w.ex_scr, w.ex_rows, stream_);
+        return;
+    }
     bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g_.n_expert), pairs, w.exq,
                               w.ex_scr, w.ex_rows, stream_);
 }

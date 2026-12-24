@@ -14,6 +14,7 @@
 
 namespace basalt::kernels {
 struct TpSync;
+struct NativeExpertLayout;
 }
 
 namespace basalt::models::mistral5 {
@@ -165,6 +166,13 @@ void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* ta
 /// to native_quantize_q8_1 followed by moe_plan.
 void moe_plan_q8(const int32_t* ids, int rows, const unsigned long long* tab, const float* lat, void* q8,
                  unsigned long long* ptr, int32_t* start, int32_t* ng, int32_t* dst, int32_t* tok, void* stream);
+/// Native official decode: grouped MXFP4 experts with FP32 latent and FP32 squared-ReLU hidden.
+/// `lat` is [rows][n_embd] FP32. Scratch holds FP32 act at offset 0 and FP32 w1 at 2*fa, fa the
+/// aligned cap_entries * n_ff plane. Pack / Basalt decode still uses native_expert_grouped + q8_1.
+void native_expert_grouped_fp32(const basalt::kernels::NativeExpertLayout& L, const unsigned long long* grp_ptr,
+                                const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
+                                const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const float* lat,
+                                void* scratch, float* out, void* stream);
 
 // ---- the gated DeltaProduct ---------------------------------------------------------------------------------------------
 
