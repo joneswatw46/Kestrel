@@ -1,6 +1,7 @@
 """Product gate for model.lock, model.kir, and execution.kplan."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -8,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from text.official import OFFICIAL, OfficialDirError, refuse_basalt
@@ -141,6 +142,7 @@ def plan_write_dir(model_dir: Path, cache_dir: Path | None) -> Path:
 
 
 STAGING_PREFIX = ".kestrel-first-load-"
+LOCK_NAME = ".kestrel-first-load.lock"
 
 
 def _publish(path: Path, data: bytes) -> None:
@@ -158,27 +160,29 @@ def _publish(path: Path, data: bytes) -> None:
         raise
 
 
-def _remove_plan_files(directory: Path) -> None:
-    for name in PLAN_FILES:
+def _remove_plan_files(directory: Path, names: tuple[str, ...] | list[str] = PLAN_FILES) -> None:
+    for name in names:
         (directory / name).unlink(missing_ok=True)
 
 
-def _cleanup_staging(directory: Path) -> None:
-    if not directory.is_dir():
-        return
-    for path in directory.glob(STAGING_PREFIX + "*"):
-        if path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            path.unlink(missing_ok=True)
+@contextmanager
+def _plan_lock(dest: Path):
+    dest.mkdir(parents=True, exist_ok=True)
+    handle = (dest / LOCK_NAME).open("a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
 
 
-def _publish_plan_set(dest: Path, files: dict[str, bytes]) -> None:
+def _publish_plan_set(dest: Path, files: dict[str, bytes]) -> list[str]:
     """Write the three plan files to a staging directory, then rename them into dest."""
     if any((dest / name).is_file() for name in PLAN_FILES):
         raise PlanError("incomplete or existing plan files must be verified, not rewritten")
-    _cleanup_staging(dest)
     staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=dest))
+    published: list[str] = []
     try:
         for name in PLAN_FILES:
             _publish(staging / name, files[name])
@@ -186,9 +190,10 @@ def _publish_plan_set(dest: Path, files: dict[str, bytes]) -> None:
             raise PlanError("incomplete or existing plan files must be verified, not rewritten")
         for name in PLAN_FILES:
             os.replace(staging / name, dest / name)
+            published.append(name)
+        return published
     except BaseException:
-        if not all((dest / name).is_file() for name in PLAN_FILES):
-            _remove_plan_files(dest)
+        _remove_plan_files(dest, published)
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -248,18 +253,20 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise PlanError(str(exc)) from exc
 
-    dest_had_plan = any((dest / name).is_file() for name in PLAN_FILES)
-    try:
-        _publish_plan_set(dest, {
-            "model.kir": ir,
-            "model.lock": lock_raw,
-            "execution.kplan": encode(plan),
-        })
-        return verify_startup_plan(root, cache, pin_official=pin_official)
-    except BaseException:
-        if not dest_had_plan:
-            _remove_plan_files(dest)
-        raise
+    with _plan_lock(dest):
+        if any((dest / name).is_file() for name in PLAN_FILES) or any_plan_file(root, cache):
+            return verify_startup_plan(root, cache, pin_official=pin_official)
+        published: list[str] = []
+        try:
+            published = _publish_plan_set(dest, {
+                "model.kir": ir,
+                "model.lock": lock_raw,
+                "execution.kplan": encode(plan),
+            })
+            return verify_startup_plan(root, cache, pin_official=pin_official)
+        except BaseException:
+            _remove_plan_files(dest, published)
+            raise
 
 
 def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
@@ -276,6 +283,10 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     cache = Path(cache_dir) if cache_dir else default_cache()
     if plan_complete(root, cache) or any_plan_file(root, cache):
         return verify_startup_plan(root, cache, pin_official=pin_official)
+    dest = plan_write_dir(root, cache)
+    with _plan_lock(dest):
+        if plan_complete(root, cache) or any_plan_file(root, cache):
+            return verify_startup_plan(root, cache, pin_official=pin_official)
     return create_startup_plan(root, cache, pin_official=pin_official, inspect=inspect)
 
 

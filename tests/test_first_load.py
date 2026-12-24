@@ -281,6 +281,45 @@ def main() -> None:
         if eintr.returncode != 0 or not has_plan(eintr_dir):
             raise SystemExit(f"EINTR during first-load read/waitpid must be retried: {eintr}")
 
+        raced = base / "raced"
+        fixture.write(raced)
+        first_race = run_launch(["--model-dir", str(raced), "--mock-engine", "--check"])
+        if first_race.returncode != 0 or not has_plan(raced):
+            raise SystemExit(f"race fixture first load must create a plan: {first_race}")
+        kept = plan_bytes(raced)
+        create_startup_plan(raced, pin_official=False, inspect=INSPECT)
+        if plan_bytes(raced) != kept:
+            raise SystemExit("a later create must verify the published plan and must not delete it")
+
+        concurrent = base / "concurrent"
+        fixture.write(concurrent)
+        env = os.environ.copy()
+        env["KESTREL_INSPECT"] = str(INSPECT)
+        env.pop("KESTREL_PYTHON", None)
+        procs = [
+            subprocess.Popen(
+                [LAUNCH, "--model-dir", str(concurrent), "--mock-engine", "--check"],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            for _ in range(2)
+        ]
+        outputs = [proc.communicate() for proc in procs]
+        if any(proc.returncode != 0 for proc in procs):
+            raise SystemExit(f"concurrent first load must succeed: {outputs}")
+        if not has_plan(concurrent):
+            raise SystemExit("concurrent first load must leave a complete published plan")
+        verify_startup_plan(concurrent, pin_official=False)
+
+        live = base / "live-staging"
+        fixture.write(live)
+        live_stage = live / ".kestrel-first-load-live"
+        live_stage.mkdir()
+        (live_stage / "model.kir").write_text("live\n")
+        live_ok = run_launch(["--model-dir", str(live), "--mock-engine", "--check"])
+        if live_ok.returncode != 0 or not has_plan(live):
+            raise SystemExit(f"first load must succeed beside another staging directory: {live_ok}")
+        if (live_stage / "model.kir").read_text() != "live\n":
+            raise SystemExit("first load must not delete another live staging directory")
+
     print("PASS first load")
 
 
