@@ -23,10 +23,13 @@ __device__ __forceinline__ float mxfp4_scale_half(uint8_t e) {
 }
 
 __device__ __forceinline__ float mxfp4_kvalue(int code) {
+    // ggml kvalues_mxfp4: magnitude from the low 3 bits, sign from bit 3.
+    // Codes 8..14 are 0,-1,-2,-3,-4,-6,-8; only code 15 is -12.
     const int c = code & 15;
-    const float mag = c == 0 ? 0.f : c == 1 ? 1.f : c == 2 ? 2.f : c == 3 ? 3.f : c == 4 ? 4.f : c == 5 ? 6.f
-                                    : c == 6 ? 8.f
-                                             : 12.f;
+    const int mag_i = c & 7;
+    const float mag = mag_i == 0 ? 0.f : mag_i == 1 ? 1.f : mag_i == 2 ? 2.f : mag_i == 3 ? 3.f
+                                      : mag_i == 4 ? 4.f : mag_i == 5 ? 6.f : mag_i == 6 ? 8.f
+                                                                                         : 12.f;
     return (c & 8) ? -mag : mag;
 }
 

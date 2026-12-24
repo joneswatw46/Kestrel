@@ -113,4 +113,33 @@ inline std::size_t native_expert_fp32_plane_bytes(int cap_entries, int n_ff) {
     return (f + 255) & ~(std::size_t)255;
 }
 
+inline int native_mxfp4_row_bytes(int cols) { return (cols / 32) * 17; }
+
+/// Host reference of native_expert_grouped_fp32. Each blob is a gateless MXFP4
+/// expert: n_ff up rows of n_embd, then n_embd down rows of n_ff. `w1` and `act`
+/// are entry-major [entries][n_ff]. `out` is slot-major via `ent_dst`.
+inline void native_expert_grouped_fp32_ref(const std::uint8_t* const* blobs, int n_groups, const std::int32_t* grp_start,
+                                           const std::int32_t* ent_dst, const std::int32_t* ent_tok, int n_embd, int n_ff,
+                                           const float* lat, float cap, float* w1, float* act, float* out,
+                                           bool colmajor_down) {
+    const int up_row = native_mxfp4_row_bytes(n_embd);
+    const int down_off = n_ff * up_row;
+    for (int g = 0; g < n_groups; ++g) {
+        const std::uint8_t* blob = blobs[g];
+        const int e0 = grp_start[g], e1 = grp_start[g + 1];
+        for (int e = e0; e < e1; ++e) {
+            const float* x = lat + (std::size_t)ent_tok[e] * (std::size_t)n_embd;
+            float* w1_e = w1 + (std::size_t)e * (std::size_t)n_ff;
+            float* act_e = act + (std::size_t)e * (std::size_t)n_ff;
+            native_mxfp4_gemv_f32(blob, n_ff, n_embd, x, w1_e);
+            for (int i = 0; i < n_ff; ++i) act_e[i] = native_expert_relu2(w1_e[i], cap);
+            float* y = out + (std::size_t)ent_dst[e] * (std::size_t)n_embd;
+            if (colmajor_down)
+                native_mxfp4_colmajor_down_gemv_f32(blob + down_off, n_embd, n_ff, act_e, y);
+            else
+                native_mxfp4_gemv_f32(blob + down_off, n_embd, n_ff, act_e, y);
+        }
+    }
+}
+
 }  // namespace basalt::models::mistral5
