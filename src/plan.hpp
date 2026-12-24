@@ -42,6 +42,14 @@ bool verify_startup_plan(const std::filesystem::path& model_dir,
                          bool pin_official,
                          std::string& err);
 
+// First load measures the checkpoint and writes the three plan files when
+// they are all missing. If any plan file already exists, this is a no-op
+// and the caller must verify. A mismatch is never rewritten.
+bool ensure_startup_plan(const std::filesystem::path& model_dir,
+                         const std::filesystem::path& cache_dir,
+                         bool pin_official,
+                         std::string& err);
+
 // Read the recorded layout and select the engine mapping. Fails when the
 // identity is missing or the engine has no mapping for it.
 bool load_layout_mapping(const std::filesystem::path& model_dir,

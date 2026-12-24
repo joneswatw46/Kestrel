@@ -130,6 +130,7 @@ int main(int argc, char** argv) try {
     const fs::path cache_dir = cache.empty() ? kestrel::default_plan_cache() : fs::path(cache);
     std::string plan_err;
     // Mock engine is a CPU fixture path. GPU / official --check still pin the seven-file recipe.
+    if (!kestrel::ensure_startup_plan(root, cache_dir, !mock_engine, plan_err)) refuse(plan_err);
     if (!kestrel::verify_startup_plan(root, cache_dir, !mock_engine, plan_err)) refuse(plan_err);
     kestrel::PlanDefaults defaults;
     if (!kestrel::load_kplan_defaults(root, cache_dir, defaults, plan_err)) refuse(plan_err);

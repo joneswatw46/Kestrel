@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""CPU checks for first-load intermediate-layer creation. No GPU or official weights."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import first_load_fixture as fixture  # noqa: E402
+from text.plan import PLAN_FILES, PlanError, ensure_startup_plan, verify_startup_plan  # noqa: E402
+
+INSPECT = Path(sys.argv[1]).resolve()
+LAUNCH = Path(sys.argv[2]).resolve()
+PLAN_NAMES = PLAN_FILES
+
+
+def run_launch(args):
+    env = os.environ.copy()
+    env["KESTREL_INSPECT"] = str(INSPECT)
+    return subprocess.run([LAUNCH, *args], text=True, capture_output=True, env=env)
+
+
+def run_text(args):
+    env = os.environ.copy()
+    env["KESTREL_INSPECT"] = str(INSPECT)
+    return subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"), *args],
+        text=True, capture_output=True, env=env)
+
+
+def plan_bytes(directory: Path) -> dict[str, bytes]:
+    return {name: (directory / name).read_bytes() for name in PLAN_NAMES}
+
+
+def has_plan(directory: Path) -> bool:
+    return all((directory / name).is_file() for name in PLAN_NAMES)
+
+
+def any_plan(directory: Path) -> bool:
+    return any((directory / name).is_file() for name in PLAN_NAMES)
+
+
+def expect_fail(result, label):
+    if result.returncode == 0:
+        raise SystemExit(f"{label}: {result}")
+
+
+def main() -> None:
+    os.environ["KESTREL_INSPECT"] = str(INSPECT)
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        official = base / "official"
+        fixture.write(official)
+
+        created = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if created.returncode != 0 or "intermediate plan verified" not in created.stdout:
+            raise SystemExit(f"first load must auto-create the intermediate layer: {created}")
+        if not has_plan(official):
+            raise SystemExit("first load must write model.lock, model.kir, and execution.kplan")
+        kir = json.loads((official / "model.kir").read_text())
+        plan = json.loads((official / "execution.kplan").read_text())
+        formats = {row["format"] for row in kir["tensors"].values()}
+        if "MXFP4-E2M1" not in formats or "BF16+FP8-qscale" not in formats:
+            raise SystemExit(f"first load must record mixed per-tensor formats: {formats}")
+        if plan.get("defaults", {}).get("rewrite") != "none":
+            raise SystemExit("first load must write native kplan defaults")
+        first = plan_bytes(official)
+
+        later = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if later.returncode != 0:
+            raise SystemExit(f"later load must verify the existing plan: {later}")
+        if plan_bytes(official) != first:
+            raise SystemExit("later load must verify only and must not rewrite the plan")
+        verify_startup_plan(official, pin_official=False)
+
+        (official / "params.json").write_bytes((official / "params.json").read_bytes() + b" ")
+        mismatch = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(mismatch, "hash mismatch must fail")
+        if "hash mismatch" not in (mismatch.stderr + mismatch.stdout):
+            raise SystemExit(f"mismatch must name the hash failure: {mismatch}")
+        if plan_bytes(official) != first:
+            raise SystemExit("mismatch must not silently rewrite the existing plan")
+
+        unknown = base / "unknown-layout"
+        fixture.write(unknown, params_update=lambda params: params["quantization"].update(
+            nibble_pairing="split-low"))
+        bad_layout = run_launch(["--model-dir", str(unknown), "--mock-engine", "--check"])
+        expect_fail(bad_layout, "unknown layout must fail before GPU")
+        if any_plan(unknown):
+            raise SystemExit("unknown layout must not write a passing plan")
+        try:
+            ensure_startup_plan(unknown, pin_official=False, inspect=INSPECT)
+        except PlanError:
+            pass
+        else:
+            raise SystemExit("unknown layout must fail Python first load")
+        if any_plan(unknown):
+            raise SystemExit("unknown layout Python first load must not write a passing plan")
+
+        unknown_fmt = base / "unknown-format"
+        fixture.write(unknown_fmt, params_update=lambda params: params["moe"].update(
+            experts_fake_quant="nvfp4"))
+        bad_fmt = run_launch(["--model-dir", str(unknown_fmt), "--mock-engine", "--check"])
+        expect_fail(bad_fmt, "unknown format must fail before GPU")
+        if any_plan(unknown_fmt):
+            raise SystemExit("unknown format must not write a passing plan")
+
+        cached = base / "readonly"
+        cache = base / "cache"
+        fixture.write(cached)
+        os.chmod(cached, stat.S_IREAD | stat.S_IEXEC)
+        try:
+            no_cache = run_launch(["--model-dir", str(cached), "--mock-engine", "--check"])
+            expect_fail(no_cache, "read-only model dir without cache must fail")
+            if any_plan(cached):
+                raise SystemExit("read-only first load must not write into the model directory")
+            cached_ok = run_launch(["--model-dir", str(cached), "--cache", str(cache),
+                                    "--mock-engine", "--check"])
+            if cached_ok.returncode != 0:
+                raise SystemExit(f"read-only model dir must write the plan into --cache: {cached_ok}")
+            if not has_plan(cache):
+                raise SystemExit("first load must write the three files into --cache")
+            if any_plan(cached):
+                raise SystemExit("read-only model dir must stay free of plan files")
+            cached_later = run_launch(["--model-dir", str(cached), "--cache", str(cache),
+                                       "--mock-engine", "--check"])
+            if cached_later.returncode != 0:
+                raise SystemExit(f"later cached load must verify only: {cached_later}")
+        finally:
+            os.chmod(cached, stat.S_IRWXU)
+
+        text_dir = base / "text"
+        fixture.write(text_dir)
+        sys.path.insert(0, str(ROOT / "tests"))
+        from test_text_service import write_tekken  # noqa: E402
+        write_tekken(text_dir / "tekken.json")
+        env = os.environ.copy()
+        env["KESTREL_INSPECT"] = str(INSPECT)
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+             "--model-dir", str(text_dir), "--mock-engine", "--port", "0"],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        try:
+            line = proc.stdout.readline() if proc.stdout else ""
+            if "kestrel text service" not in line:
+                err = proc.stderr.read() if proc.stderr else ""
+                raise SystemExit(f"text service first load must create the plan and start: {line!r} {err}")
+            if not has_plan(text_dir):
+                raise SystemExit("text service first load must write the intermediate layer")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+        pinned = base / "pinned"
+        fixture.write(pinned)
+        official_pin = run_launch(["--model-dir", str(pinned), "--check"])
+        expect_fail(official_pin, "fixture first load must still pin official hashes")
+        if "unverified copy" not in (official_pin.stderr + official_pin.stdout):
+            raise SystemExit(f"official first load must pin the seven-file recipe: {official_pin}")
+        if any_plan(pinned):
+            raise SystemExit("unverified official copy must not write a passing plan")
+
+    print("PASS first load")
+
+
+if __name__ == "__main__":
+    main()

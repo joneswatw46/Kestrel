@@ -10,6 +10,13 @@
 #include <string_view>
 #include <vector>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifndef KESTREL_SOURCE_DIR
+#define KESTREL_SOURCE_DIR "."
+#endif
+
 namespace kestrel {
 namespace fs = std::filesystem;
 
@@ -483,6 +490,97 @@ bool has_plan_files(const fs::path& dir) {
     return true;
 }
 
+bool any_plan_file(const fs::path& model_dir, const fs::path& cache_dir) {
+    std::error_code ec;
+    for (const char* name : kPlanFiles) {
+        if (fs::is_regular_file(model_dir / name, ec)) return true;
+        if (!cache_dir.empty() && fs::is_regular_file(cache_dir / name, ec)) return true;
+    }
+    return false;
+}
+
+fs::path find_first_load_script() {
+    if (const char* env = std::getenv("KESTREL_FIRST_LOAD"); env && *env) return env;
+    const fs::path compiled = fs::path(KESTREL_SOURCE_DIR) / "tools" / "first_load.py";
+    if (fs::is_regular_file(compiled)) return compiled;
+    return {};
+}
+
+fs::path find_inspect_bin() {
+    if (const char* env = std::getenv("KESTREL_INSPECT"); env && *env) return env;
+    std::error_code ec;
+    const fs::path self = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec) {
+        const fs::path sibling = self.parent_path() / "kestrel-inspect";
+        if (fs::is_regular_file(sibling)) return sibling;
+    }
+    const fs::path built = fs::path(KESTREL_SOURCE_DIR) / "build" / "kestrel-inspect";
+    if (fs::is_regular_file(built)) return built;
+    return {};
+}
+
+std::string find_python_bin() {
+    if (const char* env = std::getenv("KESTREL_PYTHON"); env && *env) return env;
+    return "python3";
+}
+
+bool run_first_load(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
+                    std::string& err) {
+    const fs::path script = find_first_load_script();
+    if (script.empty()) return fail(err, "first-load helper is missing");
+    const std::string python = find_python_bin();
+    const fs::path inspect = find_inspect_bin();
+    std::vector<std::string> args = {python, "-B", script.string(), "--model-dir",
+                                     fs::absolute(model_dir).string()};
+    if (!cache_dir.empty()) {
+        args.push_back("--cache");
+        args.push_back(fs::absolute(cache_dir).string());
+    }
+    if (!inspect.empty()) {
+        args.push_back("--inspect");
+        args.push_back(inspect.string());
+    }
+    if (pin_official) args.push_back("--pin-official");
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return fail(err, "cannot start first-load helper");
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return fail(err, "cannot start first-load helper");
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
+        std::vector<char*> cargs;
+        cargs.reserve(args.size() + 1);
+        for (auto& arg : args) cargs.push_back(arg.data());
+        cargs.push_back(nullptr);
+        execvp(cargs[0], cargs.data());
+        _exit(127);
+    }
+    close(pipefd[1]);
+    std::string output;
+    char buf[512];
+    while (true) {
+        const ssize_t n = read(pipefd[0], buf, sizeof(buf));
+        if (n <= 0) break;
+        output.append(buf, (size_t)n);
+    }
+    close(pipefd[0]);
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return fail(err, "first-load helper failed");
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) output.pop_back();
+        const auto prefix = std::string("first-load: ");
+        if (output.rfind(prefix, 0) == 0) output.erase(0, prefix.size());
+        return fail(err, output.empty() ? "first-load helper failed" : output);
+    }
+    return true;
+}
+
 fs::path find_plan_dir(const fs::path& model_dir, const fs::path& cache_dir, std::string& err) {
     if (has_plan_files(model_dir)) return model_dir;
     if (!cache_dir.empty() && has_plan_files(cache_dir)) return cache_dir;
@@ -822,6 +920,23 @@ bool read_kplan_defaults(const Json& plan, PlanDefaults& defaults, std::string& 
 fs::path default_plan_cache() {
     if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) return env;
     return {};
+}
+
+bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
+                         std::string& err) {
+    err.clear();
+    if (!refuse_basalt(model_dir, err)) return false;
+    std::error_code ec;
+    if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
+    for (const char* name : kOfficial) {
+        if (!fs::is_regular_file(model_dir / name, ec))
+            return fail(err, std::string("missing official file: ") + name);
+    }
+    if (!refuse_basalt(model_dir, err)) return false;
+    if (has_plan_files(model_dir) || (!cache_dir.empty() && has_plan_files(cache_dir)))
+        return true;
+    if (any_plan_file(model_dir, cache_dir)) return true;
+    return run_first_load(model_dir, cache_dir, pin_official, err);
 }
 
 bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,

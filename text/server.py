@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
 from text.official import OfficialDirError, require_official_dir  # noqa: E402
-from text.plan import PlanError, verify_startup_plan  # noqa: E402
+from text.plan import PlanError, ensure_startup_plan  # noqa: E402
 
 _TOOLS = ROOT / "tools"
 if str(_TOOLS) not in sys.path:
@@ -306,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         model_dir = require_official_dir(args.model_dir)
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
-        plan_dir = verify_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
+        plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
         # Identity/layout already verified. Runtime then reads kplan defaults.
         plan = json.loads((plan_dir / "execution.kplan").read_bytes())
         layout_id.read_kplan_defaults(plan)

@@ -39,8 +39,10 @@ def main():
         official = base / "official"
         write_official(official)
         bare = run(["--model-dir", str(official), "--check"])
-        if bare.returncode == 0 or "missing model.lock" not in bare.stderr:
-            raise SystemExit(f"official directory without model.lock must fail: {bare}")
+        if bare.returncode == 0:
+            raise SystemExit(f"unmeasurable official directory without a plan must fail: {bare}")
+        if any((official / name).is_file() for name in ("model.lock", "model.kir", "execution.kplan")):
+            raise SystemExit("failed first load must not write a passing plan")
         write_fixture_plan(official)
         fixture = run(["--model-dir", str(official), "--check"])
         if fixture.returncode == 0 or "unverified copy" not in fixture.stderr:

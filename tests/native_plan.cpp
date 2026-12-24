@@ -43,6 +43,10 @@ int main() {
     std::string err;
     check(!kestrel::verify_startup_plan(root, {}, false, err), "missing plan files must fail");
     check(err.find("missing model.lock") != std::string::npos, "missing lock is named");
+    check(!kestrel::ensure_startup_plan(root, {}, false, err), "dummy checkpoint must not auto-create a plan");
+    check(!fs::exists(root / "model.lock") && !fs::exists(root / "model.kir") &&
+              !fs::exists(root / "execution.kplan"),
+          "failed first load must not write a passing plan");
 
     write(root / "model.lock", "{}");
     write(root / "model.kir", "{}");
