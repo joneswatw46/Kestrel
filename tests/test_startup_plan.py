@@ -272,6 +272,44 @@ def main() -> None:
         no_layout = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
         expect_fail(no_layout, "layout identity", "plan without layout identity must fail")
 
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["nibble_order"] = "high-first"
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        leftover_nibble = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(leftover_nibble, "layout identity",
+                    "leftover nibble_order disagreement must fail the C++ gate")
+        try:
+            verify_startup_plan(official, pin_official=False)
+        except PlanError:
+            pass
+        else:
+            raise SystemExit("Python gate must also reject leftover nibble_order disagreement")
+
+        write_fixture_plan(official)
+        kir = json.loads((official / "model.kir").read_text())
+        kir["group_values"] = 16
+        kir_raw = encode(kir)
+        (official / "model.kir").write_bytes(kir_raw)
+        lock = json.loads((official / "model.lock").read_text())
+        lock["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock)
+        (official / "model.lock").write_bytes(lock_raw)
+        plan = json.loads((official / "execution.kplan").read_text())
+        plan["lock_sha256"] = digest(lock_raw)
+        (official / "execution.kplan").write_bytes(encode(plan))
+        leftover_group = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        expect_fail(leftover_group, "layout identity",
+                    "leftover group_values disagreement must fail the C++ gate")
+
         if REV != "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07":
             raise SystemExit("official revision pin drifted")
     print("PASS startup plan")

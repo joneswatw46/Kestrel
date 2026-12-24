@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <thread>
@@ -788,12 +789,29 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     return true;
 }
 
+std::string expert_cache_identity(const Pack& p) {
+    std::string roles;
+    for (size_t i = 0; i < p.native.expert_roles.size(); ++i) {
+        if (i) roles += ',';
+        roles += p.native.expert_roles[i];
+    }
+    return p.native.mapping + "\n" + p.native.nibble_pairing + "\n" +
+           (p.native.remap_nibbles ? "remap" : "keep") + "\n" +
+           std::to_string(p.native.group_values) + "\n" + roles + "\n";
+}
+
 bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {
     const Geometry& g = p.geo;
     const int layers = (int) p.experts.size();
     const uint64_t expect = p.experts.empty() ? 0 : p.experts.back().offset + p.experts.back().blob_bytes * (uint64_t) g.n_expert;
+    const std::string identity = expert_cache_identity(p);
+    const std::string stamp_path = dest + ".mapping";
     struct stat st {};
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0) return true;
+    std::ifstream stamp(stamp_path);
+    std::string recorded;
+    if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
+    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity)
+        return true;
     const int fd = ::open(dest.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd < 0) {
         err = "cannot write native expert cache";
@@ -845,6 +863,16 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
         }
     }
     ::close(fd);
+    std::ofstream stamp_out(stamp_path, std::ios::binary | std::ios::trunc);
+    if (!stamp_out) {
+        err = "cannot write native expert cache mapping";
+        return false;
+    }
+    stamp_out << identity;
+    if (!stamp_out) {
+        err = "cannot write native expert cache mapping";
+        return false;
+    }
     return true;
 }
 

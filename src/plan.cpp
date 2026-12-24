@@ -645,6 +645,20 @@ bool select_layout_mapping(const Json& kir, const Json& plan, LayoutMapping& map
     if (const Json* mapped = field(plan, "mapping");
         mapped && (!as_string(mapped, recorded_mapping) || recorded_mapping != mapping.name))
         return fail(err, "layout identity mismatch: execution.kplan mapping");
+    if (const Json* nibble = field(kir, "nibble_order")) {
+        std::string stamped;
+        if (!as_string(nibble, stamped))
+            return fail(err, "layout identity mismatch: model.kir nibble_order disagrees with measured layout");
+        if (stamped == "low-first") stamped = "low-nibble-even";
+        else if (stamped == "high-first") stamped = "high-nibble-even";
+        if (stamped != pairing)
+            return fail(err, "layout identity mismatch: model.kir nibble_order disagrees with measured layout");
+    }
+    if (const Json* stamped_group = field(kir, "group_values")) {
+        long long value = 0;
+        if (!as_int(stamped_group, value) || value != group)
+            return fail(err, "layout identity mismatch: model.kir group_values disagrees with measured layout");
+    }
     return true;
 }
 
