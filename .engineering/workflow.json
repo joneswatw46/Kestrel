@@ -807,7 +807,7 @@
       {
         "code": "acceptance",
         "id": "AC-060",
-        "message": "最新 Evidence 為 not_run"
+        "message": "最新 Evidence 為 failed"
       },
       {
         "code": "acceptance",
@@ -830,8 +830,8 @@
         "message": "最新 Evidence 為 not_run"
       }
     ],
-    "checked_at": "2026-12-23T15:12:18+00:00",
-    "checked_revision": 3676,
+    "checked_at": "2026-12-23T15:31:14+00:00",
+    "checked_revision": 3705,
     "ready": false
   },
   "created_at": "2026-12-20T10:12:30+00:00",
@@ -6149,6 +6149,26 @@
       "summary": "64 張量無損、滿列命中 372/23808，24 筆 1536 ID 一致，8 入常駐三項 -0.803/+0.827/+1.527%，512 入 -0.856/+0.864/+1.781%。顯存成本 1920 MiB，每請求顯式回讀 512 B。",
       "title": "L1 矩陣同版對照",
       "updated_revision": 3673
+    },
+    {
+      "artifact": "72e5f378932e54a6ff5eb1d0ea92399a7d4fc94a T48-4321-evidence/samples.csv SHA256 4f6bfa0c9d990914434aea9b334438c7ed26a9fd3a2a00f4e5d89b206fbe3676",
+      "created_revision": 3683,
+      "id": "EVD-499",
+      "method": "單卡固定 8/512 入64出 A/B，逐筆核對時序及 Reference",
+      "status": "failed",
+      "summary": "1536 ID 通過，8/512 入重置 Prefill -3.835/-4.092%，Decode -0.115/-0.218%，保留 581/36011 重用對，退回本層修正",
+      "title": "L2 雙累加分組退步",
+      "updated_revision": 3686
+    },
+    {
+      "artifact": "a96c4794a0d524333a93e6c505f6642b750dbe23 T48-4330-evidence/samples.csv SHA256 7a8d762cd4453e5e037d36222def350bb3f66b0e7045b3a9b9c43a9b424897cf",
+      "created_revision": 3694,
+      "id": "EVD-500",
+      "method": "單卡固定 8/512 入64出 A/B，逐筆核對時序及 Reference",
+      "status": "failed",
+      "summary": "常駐 8/512 Prefill +2.347/+2.170%，Decode -0.861/-0.450%，各對皆慢。單列無重用，恢復 L1 相同核心",
+      "title": "L2 修正後單列回退",
+      "updated_revision": 3697
     }
   ],
   "findings": [],
@@ -42745,6 +42765,287 @@
       "operation": "task.status",
       "revision": 3676,
       "summary": "TASK-047：implemented → verified"
+    },
+    {
+      "at": "2026-12-23T15:12:45+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3677,
+      "summary": "TASK-048：planned → ready"
+    },
+    {
+      "at": "2026-12-23T15:12:52+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3678,
+      "summary": "TASK-048：ready → in_progress"
+    },
+    {
+      "at": "2026-12-23T15:12:57+00:00",
+      "changed_ids": [
+        "ACT-050",
+        "TASK-048"
+      ],
+      "operation": "activity.start",
+      "revision": 3679,
+      "summary": "啟動 ACT-050：TASK-048 implementation"
+    },
+    {
+      "at": "2026-12-23T15:13:51+00:00",
+      "changed_ids": [
+        "ACT-050",
+        "TASK-048"
+      ],
+      "operation": "activity.stop",
+      "revision": 3680,
+      "summary": "停止 ACT-050（completed）：72e5f378 L2 專家重用和 E2M1 解碼"
+    },
+    {
+      "at": "2026-12-23T15:13:58+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3681,
+      "summary": "TASK-048：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-23T15:14:04+00:00",
+      "changed_ids": [
+        "ACT-051",
+        "TASK-048"
+      ],
+      "operation": "activity.start",
+      "revision": 3682,
+      "summary": "啟動 ACT-051：TASK-048 validation"
+    },
+    {
+      "at": "2026-12-23T15:20:47+00:00",
+      "changed_ids": [
+        "EVD-499"
+      ],
+      "operation": "evidence.add",
+      "revision": 3683,
+      "summary": "新增 EVD-499 L2 雙累加分組退步"
+    },
+    {
+      "at": "2026-12-23T15:20:53+00:00",
+      "changed_ids": [
+        "EVD-499",
+        "LINK-1382",
+        "TASK-048"
+      ],
+      "operation": "link.add",
+      "revision": 3684,
+      "summary": "新增 produced_by：TASK-048 → EVD-499"
+    },
+    {
+      "at": "2026-12-23T15:20:59+00:00",
+      "changed_ids": [
+        "AC-060",
+        "EVD-499",
+        "LINK-1383"
+      ],
+      "operation": "link.add",
+      "revision": 3685,
+      "summary": "新增 validates：AC-060 → EVD-499"
+    },
+    {
+      "at": "2026-12-23T15:21:05+00:00",
+      "changed_ids": [
+        "EVD-499"
+      ],
+      "operation": "evidence.status",
+      "revision": 3686,
+      "summary": "EVD-499：not_run → failed"
+    },
+    {
+      "at": "2026-12-23T15:21:11+00:00",
+      "changed_ids": [
+        "ACT-051",
+        "TASK-048"
+      ],
+      "operation": "activity.stop",
+      "revision": 3687,
+      "summary": "停止 ACT-051（completed）：L2 雙累加分組退步，僅本層修正"
+    },
+    {
+      "at": "2026-12-23T15:21:16+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3688,
+      "summary": "TASK-048：implemented → needs_rework"
+    },
+    {
+      "at": "2026-12-23T15:21:23+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3689,
+      "summary": "TASK-048：needs_rework → in_progress"
+    },
+    {
+      "at": "2026-12-23T15:21:28+00:00",
+      "changed_ids": [
+        "ACT-052",
+        "TASK-048"
+      ],
+      "operation": "activity.start",
+      "revision": 3690,
+      "summary": "啟動 ACT-052：TASK-048 implementation"
+    },
+    {
+      "at": "2026-12-23T15:22:34+00:00",
+      "changed_ids": [
+        "ACT-052",
+        "TASK-048"
+      ],
+      "operation": "activity.stop",
+      "revision": 3691,
+      "summary": "停止 ACT-052（completed）：a96c4794 L2 修正位元組雙權重與分支"
+    },
+    {
+      "at": "2026-12-23T15:22:41+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3692,
+      "summary": "TASK-048：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-23T15:22:47+00:00",
+      "changed_ids": [
+        "ACT-053",
+        "TASK-048"
+      ],
+      "operation": "activity.start",
+      "revision": 3693,
+      "summary": "啟動 ACT-053：TASK-048 validation"
+    },
+    {
+      "at": "2026-12-23T15:29:04+00:00",
+      "changed_ids": [
+        "EVD-500"
+      ],
+      "operation": "evidence.add",
+      "revision": 3694,
+      "summary": "新增 EVD-500 L2 修正後單列回退"
+    },
+    {
+      "at": "2026-12-23T15:29:10+00:00",
+      "changed_ids": [
+        "EVD-500",
+        "LINK-1384",
+        "TASK-048"
+      ],
+      "operation": "link.add",
+      "revision": 3695,
+      "summary": "新增 produced_by：TASK-048 → EVD-500"
+    },
+    {
+      "at": "2026-12-23T15:29:16+00:00",
+      "changed_ids": [
+        "AC-060",
+        "EVD-500",
+        "LINK-1385"
+      ],
+      "operation": "link.add",
+      "revision": 3696,
+      "summary": "新增 validates：AC-060 → EVD-500"
+    },
+    {
+      "at": "2026-12-23T15:29:22+00:00",
+      "changed_ids": [
+        "EVD-500"
+      ],
+      "operation": "evidence.status",
+      "revision": 3697,
+      "summary": "EVD-500：not_run → failed"
+    },
+    {
+      "at": "2026-12-23T15:29:28+00:00",
+      "changed_ids": [
+        "ACT-053",
+        "TASK-048"
+      ],
+      "operation": "activity.stop",
+      "revision": 3698,
+      "summary": "停止 ACT-053（completed）：L2 修正後單列回退，僅本層修正"
+    },
+    {
+      "at": "2026-12-23T15:29:34+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3699,
+      "summary": "TASK-048：implemented → needs_rework"
+    },
+    {
+      "at": "2026-12-23T15:29:41+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3700,
+      "summary": "TASK-048：needs_rework → in_progress"
+    },
+    {
+      "at": "2026-12-23T15:29:47+00:00",
+      "changed_ids": [
+        "ACT-054",
+        "TASK-048"
+      ],
+      "operation": "activity.start",
+      "revision": 3701,
+      "summary": "啟動 ACT-054：TASK-048 implementation"
+    },
+    {
+      "at": "2026-12-23T15:30:07+00:00",
+      "changed_ids": [
+        "ACT-054",
+        "TASK-048"
+      ],
+      "operation": "activity.stop",
+      "revision": 3702,
+      "summary": "停止 ACT-054（completed）：8e315e11 L2 僅多列啟用分組，單列同 A"
+    },
+    {
+      "at": "2026-12-23T15:30:14+00:00",
+      "changed_ids": [
+        "TASK-048"
+      ],
+      "operation": "task.status",
+      "revision": 3703,
+      "summary": "TASK-048：in_progress → implemented"
+    },
+    {
+      "at": "2026-12-23T15:30:20+00:00",
+      "changed_ids": [
+        "ACT-055",
+        "TASK-048"
+      ],
+      "operation": "activity.start",
+      "revision": 3704,
+      "summary": "啟動 ACT-055：TASK-048 validation"
+    },
+    {
+      "at": "2026-12-23T15:31:08+00:00",
+      "changed_ids": [
+        "ACT-055",
+        "TASK-048"
+      ],
+      "operation": "activity.update",
+      "revision": 3705,
+      "summary": "更新 ACT-055"
     }
   ],
   "links": [
@@ -55176,6 +55477,42 @@
       "to": "EVD-498",
       "type": "validates",
       "updated_revision": 3672
+    },
+    {
+      "created_revision": 3684,
+      "from": "TASK-048",
+      "id": "LINK-1382",
+      "label": "",
+      "to": "EVD-499",
+      "type": "produced_by",
+      "updated_revision": 3684
+    },
+    {
+      "created_revision": 3685,
+      "from": "AC-060",
+      "id": "LINK-1383",
+      "label": "",
+      "to": "EVD-499",
+      "type": "validates",
+      "updated_revision": 3685
+    },
+    {
+      "created_revision": 3695,
+      "from": "TASK-048",
+      "id": "LINK-1384",
+      "label": "",
+      "to": "EVD-500",
+      "type": "produced_by",
+      "updated_revision": 3695
+    },
+    {
+      "created_revision": 3696,
+      "from": "AC-060",
+      "id": "LINK-1385",
+      "label": "",
+      "to": "EVD-500",
+      "type": "validates",
+      "updated_revision": 3696
     }
   ],
   "phase": "implementation_validation",
@@ -55661,7 +55998,7 @@
       "updated_revision": 3662
     }
   ],
-  "revision": 3676,
+  "revision": 3705,
   "route": "implementation-validation",
   "runtime": {
     "activities": [
@@ -55676,9 +56013,21 @@
         "summary": "待保留官方 8b1fcd46 BF16 及尺度的 Basalt 對照入口；兩舊封裝及強制 MXFP8 路徑均不等價，不啟動外圍功能。",
         "updated_at": "2026-12-23T12:59:19+00:00",
         "updated_revision": 3441
+      },
+      {
+        "actor": "",
+        "created_revision": 3704,
+        "id": "ACT-055",
+        "node_id": "TASK-048",
+        "stage": "validation",
+        "started_at": "2026-12-23T15:30:20+00:00",
+        "state": "paused",
+        "summary": "Jones #4341 停工，L2 8e315e1 未驗收，不續測、不進 L3",
+        "updated_at": "2026-12-23T15:31:08+00:00",
+        "updated_revision": 3705
       }
     ],
-    "primary_activity_id": "ACT-038"
+    "primary_activity_id": "ACT-055"
   },
   "schema_version": 1,
   "specs": [
@@ -56748,9 +57097,9 @@
       "impact": [
         "MoE 分組與權重重用"
       ],
-      "status": "planned",
+      "status": "implemented",
       "title": "L2 MoE 分組與權重重用",
-      "updated_revision": 3620,
+      "updated_revision": 3703,
       "validation_intent": [
         "MoE 分組與權重重用 實際命中、精度、Reference、TTFT、Prefill、持續 Decode、波動、回讀和逐機收據，未通過不續行"
       ]
@@ -56812,6 +57161,6 @@
       ]
     }
   ],
-  "updated_at": "2026-12-23T15:12:12+00:00",
+  "updated_at": "2026-12-23T15:31:08+00:00",
   "workflow_id": "WF-5DDE9CC4ECF6"
 }
