@@ -33,6 +33,14 @@ struct NativeIndex {
     std::string root;
     std::map<std::string, NativeTensor> src;
     std::map<std::string, NativeRecipe> recipes;
+    std::string mapping;
+    std::string nibble_pairing;
+    bool remap_nibbles = false;
+    int group_values = 32;
+    std::vector<std::string> load_order;
+    std::vector<std::string> source_order;
+    std::vector<std::string> expert_roles;
+    std::vector<std::vector<std::string>> concat_sources;
 };
 
 }  // namespace basalt::models::mistral5

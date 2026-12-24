@@ -200,6 +200,9 @@ if(BUILD_TESTING)
   add_test(NAME startup-plan COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_startup_plan.py $<TARGET_FILE:kestrel-run>)
   set_tests_properties(startup-plan PROPERTIES LABELS "tp1")
+  add_test(NAME layout-identity COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/layout_identity.py $<TARGET_FILE:kestrel-inspect>)
+  set_tests_properties(layout-identity PROPERTIES LABELS "tp1")
   add_test(NAME basalt-bench COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/basalt_bench.py --self-test)
   set_tests_properties(basalt-bench PROPERTIES LABELS "tp1")
