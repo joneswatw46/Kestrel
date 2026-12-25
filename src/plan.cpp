@@ -694,40 +694,6 @@ Json json_str(const std::string& value) {
     return out;
 }
 
-bool receipt_row_matches(const Json& row, const FileIdentity& identity, std::string& sha) {
-    if (row.type != Json::OBJ) return false;
-    long long dev = 0, ino = 0, size = 0, mtime_ns = 0, ctime_ns = 0;
-    if (!as_int(field(row, "dev"), dev) || (unsigned long long)dev != identity.dev) return false;
-    if (!as_int(field(row, "ino"), ino) || (unsigned long long)ino != identity.ino) return false;
-    if (!as_int(field(row, "size"), size) || (unsigned long long)size != identity.size) return false;
-    if (!as_int(field(row, "mtime_ns"), mtime_ns) || mtime_ns != identity.mtime_ns) return false;
-    if (!as_int(field(row, "ctime_ns"), ctime_ns) || ctime_ns != identity.ctime_ns) return false;
-    return as_string(field(row, "sha256"), sha) && sha.size() == 64;
-}
-
-bool try_reuse_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
-                            const FileIdentity identities[7],
-                            std::map<std::string, std::string>& actual) {
-    std::string raw, err;
-    if (!read_file(plan_dir / kHashReceipt, raw, err)) return false;
-    Json receipt;
-    if (!parse_json(raw, receipt, err) || receipt.type != Json::OBJ) return false;
-    long long schema = 0;
-    std::string root;
-    if (!as_int(field(receipt, "schema"), schema) || schema != 1) return false;
-    if (!as_string(field(receipt, "root"), root) || root != resolved_root(model_dir)) return false;
-    const Json* files = field(receipt, "files");
-    if (!files || files->type != Json::OBJ || files->o.size() != 7) return false;
-    actual.clear();
-    for (size_t i = 0; i < 7; ++i) {
-        const Json* row = field(*files, kOfficial[i]);
-        std::string sha;
-        if (!row || !receipt_row_matches(*row, identities[i], sha)) return false;
-        actual[kOfficial[i]] = sha;
-    }
-    return true;
-}
-
 bool write_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
                         const std::map<std::string, std::string>& hashes,
                         const FileIdentity identities[7], std::string& err) {
@@ -793,8 +759,10 @@ bool official_digests(const fs::path& model_dir, const fs::path& plan_dir,
     for (size_t i = 0; i < 7; ++i) {
         if (!file_identity(model_dir / kOfficial[i], identities[i], err)) return false;
     }
-    reused = try_reuse_hash_receipt(plan_dir, model_dir, identities, actual);
-    if (reused) return true;
+    // Later-load always hashes. File identity can stay unchanged after a
+    // same-size rewrite when the filesystem timestamp tick is coarse.
+    (void)plan_dir;
+    reused = false;
     actual.clear();
     for (size_t i = 0; i < 7; ++i) {
         std::string hex;

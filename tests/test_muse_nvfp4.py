@@ -199,8 +199,8 @@ def main() -> None:
             verify_startup_plan(muse, pin_official=False)
         finally:
             plan_mod.hash_file = original_hash
-        if hash_calls:
-            raise SystemExit(f"later Muse verify must reuse hash.receipt: {hash_calls}")
+        if not hash_calls:
+            raise SystemExit("later Muse verify must rehash official files")
         tok_cfg = muse / "tokenizer_config.json"
         original_cfg = tok_cfg.read_text()
         tok_cfg.write_text(original_cfg + "\n")

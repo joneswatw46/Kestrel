@@ -419,58 +419,10 @@ def hash_muse_files_with_identity(root: Path) -> tuple[dict[str, str], dict[str,
     return hashes, identities
 
 
-def _receipt_row_matches(row, identity: dict[str, int]) -> str | None:
-    if not isinstance(row, dict):
-        return None
-    for key, value in identity.items():
-        if row.get(key) != value:
-            return None
-    sha = row.get("sha256")
-    if not isinstance(sha, str) or len(sha) != 64:
-        return None
-    return sha
-
-
-def read_muse_hash_receipt(plan_dir: Path, root: Path) -> dict | None:
-    from text.plan import unique_fields
-
-    path = Path(plan_dir) / HASH_RECEIPT
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
-    except (OSError, ValueError, json.JSONDecodeError):
-        return None
-    if not isinstance(obj, dict) or obj.get("schema") != 1:
-        return None
-    if obj.get("root") != str(Path(root).resolve()):
-        return None
-    files = obj.get("files")
-    if not isinstance(files, dict) or set(files) != set(MUSE_OFFICIAL):
-        return None
-    return files
-
-
 def muse_digests(root: Path, plan_dir: Path | None = None
                  ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
-    """Reuse a later-load receipt when the official Muse file identity is unchanged."""
-    from text.plan import file_identity
-
+    """Hash official Muse files on later-load. File identity is not enough."""
     root = Path(root)
-    identities = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
-    if plan_dir is not None:
-        recorded = read_muse_hash_receipt(Path(plan_dir), root)
-        if recorded is not None:
-            hashes = {}
-            reused = True
-            for name in MUSE_OFFICIAL:
-                sha = _receipt_row_matches(recorded.get(name), identities[name])
-                if sha is None:
-                    reused = False
-                    break
-                hashes[name] = sha
-            if reused:
-                return hashes, True, identities
     hashes, hashed_identities = hash_muse_files_with_identity(root)
     return hashes, False, hashed_identities
 
