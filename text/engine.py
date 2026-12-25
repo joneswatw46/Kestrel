@@ -242,19 +242,47 @@ class ProcessEngine:
         self._stderr_thread.start()
         self._stdout_thread.start()
         deadline = time.time() + self.ready_timeout
-        while time.time() < deadline:
-            remaining = max(0.0, deadline - time.time())
-            try:
-                line = self._readline(timeout=min(1.0, remaining) or 0.01)
-            except TimeoutError:
-                if self.proc.poll() is not None:
+        try:
+            while time.time() < deadline:
+                remaining = max(0.0, deadline - time.time())
+                try:
+                    line = self._readline(timeout=min(1.0, remaining) or 0.01)
+                except TimeoutError:
+                    if self.proc.poll() is not None:
+                        raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+                    continue
+                if line is None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
-                continue
-            if line is None:
-                raise EngineError(f"engine exited before READY: {self._stderr_text()}")
-            if line.startswith("READY "):
-                return
-        raise EngineError("engine did not become READY")
+                if line.startswith("READY "):
+                    return
+            raise EngineError("engine did not become READY")
+        except Exception:
+            self._abandon_unready()
+            raise
+
+    def _abandon_unready(self) -> None:
+        proc = self.proc
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        if self._stdout_thread is not None:
+            self._stdout_thread.join(timeout=2)
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=2)
+        self.proc = None
+        self._stdout_eof = True
 
     def reset(self) -> None:
         # STOP/DONE already returned the solo session to a fresh request.

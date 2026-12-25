@@ -198,8 +198,16 @@ std::string read_draft_ids(int V, std::vector<int32_t>& ids, std::string& path, 
     return "";
 }
 
-uint64_t draft_head_bytes(const Geometry& g, size_t ids) {
+uint64_t draft_head_bytes(const Geometry& g, size_t ids, bool native) {
     const int64_t rows = ids ? (int64_t) ids + kDraftCtxRows : (int64_t) g.n_vocab;
+    if (native) {
+        uint64_t sum = 0;
+        if (ids)
+            sum += core::cuda_malloc_bytes((uint64_t) rows * (uint64_t) g.n_embd * 2) +
+                   core::cuda_malloc_bytes((uint64_t) rows * 4) +
+                   core::cuda_malloc_bytes((uint64_t) kDraftCtxRows * 4);
+        return sum;
+    }
     uint64_t sum = core::cuda_malloc_bytes(basalt::kernels::mx_screen_bytes((int) g.n_embd, rows));
     if (ids)
         sum += core::cuda_malloc_bytes(mx8_bytes(rows, g.n_embd)) + core::cuda_malloc_bytes((uint64_t) rows * 4) +

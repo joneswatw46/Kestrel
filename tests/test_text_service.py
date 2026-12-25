@@ -658,6 +658,33 @@ raise SystemExit(1)
         else:
             raise SystemExit("failed engine should not become READY")
 
+        silent = Path(tmp) / "silent-engine"
+        pid_file = Path(tmp) / "silent.pid"
+        write_fake_engine(silent, f"""
+import os, sys, time
+from pathlib import Path
+Path({str(pid_file)!r}).write_text(str(os.getpid()))
+time.sleep(30)
+""")
+        try:
+            ProcessEngine(str(silent), str(model_dir), spec=0, ready_timeout=0.4)
+            raise SystemExit("silent engine should not become READY")
+        except EngineError as e:
+            if "READY" not in str(e):
+                raise SystemExit(f"silent engine must fail READY: {e}")
+        deadline = time.time() + 3
+        while time.time() < deadline and not pid_file.exists():
+            time.sleep(0.05)
+        if not pid_file.exists():
+            raise SystemExit("silent engine did not record its pid")
+        pid = int(pid_file.read_text())
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            pass
+        else:
+            raise SystemExit("READY timeout must stop the unready engine process")
+
         dying = Path(tmp) / "die-engine"
         write_fake_engine(dying, """
 import sys
