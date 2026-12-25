@@ -73,36 +73,6 @@ def file_identity(path: Path) -> dict[str, int]:
                 mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
 
 
-def _receipt_row_matches(row, identity: dict[str, int]) -> str | None:
-    if not isinstance(row, dict):
-        return None
-    for key, value in identity.items():
-        if row.get(key) != value:
-            return None
-    sha = row.get("sha256")
-    if not isinstance(sha, str) or len(sha) != 64:
-        return None
-    return sha
-
-
-def read_hash_receipt(plan_dir: Path, root: Path) -> dict | None:
-    path = plan_dir / HASH_RECEIPT
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
-    except (OSError, ValueError, PlanError, json.JSONDecodeError):
-        return None
-    if not isinstance(obj, dict) or obj.get("schema") != 1:
-        return None
-    if obj.get("root") != str(root.resolve()):
-        return None
-    files = obj.get("files")
-    if not isinstance(files, dict) or set(files) != set(OFFICIAL):
-        return None
-    return files
-
-
 def hash_official_files(root: Path) -> tuple[dict[str, str], dict[str, dict[str, int]]]:
     """Hash the seven official files once and record source identity."""
     root = Path(root)
@@ -118,26 +88,17 @@ def official_digests(root: Path, plan_dir: Path | None = None,
                      known_hashes: dict[str, str] | None = None,
                      known_identities: dict[str, dict[str, int]] | None = None
                      ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
-    """Reuse a same-pass digest or a later-load receipt when identity is unchanged."""
+    """Reuse a same-pass digest. Later-load always hashes official file bytes.
+
+    File identity is not enough for later-load: a same-size rewrite can leave
+    dev, inode, size, mtime, and ctime unchanged on coarse-timestamp filesystems.
+    """
     root = Path(root)
     identities = {name: file_identity(root / name) for name in OFFICIAL}
     if (known_hashes is not None and known_identities is not None
             and identities == known_identities and set(known_hashes) == set(OFFICIAL)):
         # Same-pass reuse skips a second hash, but it is not a stored receipt.
         return dict(known_hashes), False, identities
-    if plan_dir is not None:
-        recorded = read_hash_receipt(Path(plan_dir), root)
-        if recorded is not None:
-            hashes = {}
-            reused = True
-            for name in OFFICIAL:
-                sha = _receipt_row_matches(recorded.get(name), identities[name])
-                if sha is None:
-                    reused = False
-                    break
-                hashes[name] = sha
-            if reused:
-                return hashes, True, identities
     hashes, hashed_identities = hash_official_files(root)
     return hashes, False, hashed_identities
 

@@ -419,58 +419,10 @@ def hash_muse_files_with_identity(root: Path) -> tuple[dict[str, str], dict[str,
     return hashes, identities
 
 
-def _receipt_row_matches(row, identity: dict[str, int]) -> str | None:
-    if not isinstance(row, dict):
-        return None
-    for key, value in identity.items():
-        if row.get(key) != value:
-            return None
-    sha = row.get("sha256")
-    if not isinstance(sha, str) or len(sha) != 64:
-        return None
-    return sha
-
-
-def read_muse_hash_receipt(plan_dir: Path, root: Path) -> dict | None:
-    from text.plan import unique_fields
-
-    path = Path(plan_dir) / HASH_RECEIPT
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
-    except (OSError, ValueError, json.JSONDecodeError):
-        return None
-    if not isinstance(obj, dict) or obj.get("schema") != 1:
-        return None
-    if obj.get("root") != str(Path(root).resolve()):
-        return None
-    files = obj.get("files")
-    if not isinstance(files, dict) or set(files) != set(MUSE_OFFICIAL):
-        return None
-    return files
-
-
 def muse_digests(root: Path, plan_dir: Path | None = None
                  ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
-    """Reuse a later-load receipt when the official Muse file identity is unchanged."""
-    from text.plan import file_identity
-
+    """Hash official Muse files on later-load. File identity is not enough."""
     root = Path(root)
-    identities = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
-    if plan_dir is not None:
-        recorded = read_muse_hash_receipt(Path(plan_dir), root)
-        if recorded is not None:
-            hashes = {}
-            reused = True
-            for name in MUSE_OFFICIAL:
-                sha = _receipt_row_matches(recorded.get(name), identities[name])
-                if sha is None:
-                    reused = False
-                    break
-                hashes[name] = sha
-            if reused:
-                return hashes, True, identities
     hashes, hashed_identities = hash_muse_files_with_identity(root)
     return hashes, False, hashed_identities
 
@@ -596,8 +548,29 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         raise PlanError("execution.kplan refuses load-time rewrite")
     try:
         require_muse_tensor_formats(kir, plan)
+        import layout as layout_id
+        defaults = plan.get("defaults") or {}
+        if not isinstance(defaults, dict):
+            raise layout_id.LayoutError("execution.kplan missing kernel/layout/context defaults")
+        if defaults.get("sm") != 120 or defaults.get("tp") != 1 or defaults.get("rank") != 0:
+            raise layout_id.LayoutError("execution.kplan defaults are not SM120 TP1 rank 0")
+        if defaults.get("values") != "native" or defaults.get("rewrite") != "none":
+            raise layout_id.LayoutError("execution.kplan defaults refuse MXFP8 rewrite")
+        if defaults.get("context") != "sm120-tp1-rank0":
+            raise layout_id.LayoutError("execution.kplan context default is not sm120-tp1-rank0")
+        if defaults.get("mapping") != plan.get("mapping"):
+            raise layout_id.LayoutError("execution.kplan mapping default does not match the plan")
+        if defaults.get("layout_id") != plan.get("layout_id"):
+            raise layout_id.LayoutError("execution.kplan layout default does not match the plan")
+        if defaults.get("kernel") != plan.get("kernel"):
+            raise layout_id.LayoutError("execution.kplan kernel default does not match the plan")
+        selected = layout_id.select_kplan_kernel(defaults)
+        if selected.get("family") != "museglimmer":
+            raise layout_id.LayoutError("unimplemented kernel default: " + str(defaults.get("kernel")))
     except MuseError as exc:
         raise PlanError(f"layout identity mismatch: {exc}") from exc
+    except ValueError as exc:
+        raise PlanError(str(exc)) from exc
     from text.plan import file_identity
     current = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
     if current != identities:
