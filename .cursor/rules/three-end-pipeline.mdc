@@ -1,14 +1,34 @@
 ---
-description: Freeze the cloud / Mac / RTX5000 three-end pipeline
+description: Frozen three-end pipeline for cloud, Mac, and RTX5000
 alwaysApply: true
 ---
 
 # Three-end pipeline (frozen)
 
-Cloud writes product code and CPU unit tests only. Mac integrates, packs, deploys, collects receipts, and does not edit product or kernel code. RTX5000 runs locked GPU tests.
+This flow is frozen. Follow it on every task.
 
-Cloud gets no weights, SSH, or GPU. Cloud or Mac green does not replace RTX5000 receipts.
+## Cloud agents
 
-Every Bugbot bug comment must be read before Mac integration or GPU tests. A Bugbot skip, pending review, or auto-mode skip is not a clean review.
+Cloud agents develop product and kernel code, write CPU unit tests, and write secret-free docs and rules. Hand off a pull request.
 
-Merge product work to main only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. GPU receipts stay a Mac and RTX5000 job.
+Cloud agents get no official weights, `.basalt` packs, SSH, GPU, deploy, or RTX5000 lock. Cloud agents do not claim C1–C4 or V1 complete.
+
+Official weights stay off Git and off cloud agents.
+
+## Mac
+
+After every Bugbot bug comment is fixed with evidence or declined with a written reason, Mac integrates the candidate, re-runs CPU and integration checks, packs weight-free source, deploys to RTX5000, and collects receipts.
+
+Mac does not edit product or kernel code, including `third_party/basalt`.
+
+## RTX5000
+
+RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts are required.
+
+## Gates
+
+- Cloud or Mac green tests do not replace RTX5000 receipts.
+- Read every Bugbot bug comment before Mac integration or GPU tests.
+- A Bugbot skip, pending review, or auto-mode skip is not a clean review.
+- Do not print IPs, SSH users, key paths, or full weight paths.
+- Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree.
