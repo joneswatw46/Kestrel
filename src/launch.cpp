@@ -24,6 +24,25 @@ static constexpr const char* kOfficial[] = {
     "tekken.json",
 };
 
+static constexpr const char* kMuseOfficial[] = {
+    "config.json",
+    "hf_quant_config.json",
+    "qat_quantization_spec.json",
+    "model.safetensors.index.json",
+    "model-00001-of-00005.safetensors",
+    "model-00002-of-00005.safetensors",
+    "model-00003-of-00005.safetensors",
+    "model-00004-of-00005.safetensors",
+    "model-00005-of-00005.safetensors",
+    "tokenizer.json",
+    "tokenizer_config.json",
+};
+
+static bool is_muse_nvfp4_dir(const fs::path& root) {
+    return fs::is_regular_file(root / "config.json") &&
+           fs::is_regular_file(root / "hf_quant_config.json");
+}
+
 #ifndef KESTREL_SOURCE_DIR
 #define KESTREL_SOURCE_DIR "."
 #endif
@@ -139,9 +158,16 @@ int main(int argc, char** argv) try {
     if (!fs::is_directory(root)) refuse("model directory missing");
     if (fs::exists(root / "model.basalt") || ends_with(root.filename().string(), ".basalt"))
         refuse("refusing .basalt pack");
-    for (const char* name : kOfficial) {
-        if (!fs::is_regular_file(root / name))
-            refuse(std::string("missing official file: ") + name);
+    if (is_muse_nvfp4_dir(root)) {
+        for (const char* name : kMuseOfficial) {
+            if (!fs::is_regular_file(root / name))
+                refuse(std::string("missing official Muse NVFP4 file: ") + name);
+        }
+    } else {
+        for (const char* name : kOfficial) {
+            if (!fs::is_regular_file(root / name))
+                refuse(std::string("missing official file: ") + name);
+        }
     }
     for (const auto& entry : fs::directory_iterator(root)) {
         if (ends_with(entry.path().filename().string(), ".basalt"))
@@ -162,7 +188,10 @@ int main(int argc, char** argv) try {
             refuse("cannot export KESTREL_CACHE for the engine");
     }
     if (check_only) {
-        std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
+        if (is_muse_nvfp4_dir(root))
+            std::cout << "accepted official Muse directory; intermediate plan verified; Muse text service ready\n";
+        else
+            std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
         return 0;
     }
 
@@ -182,7 +211,11 @@ int main(int argc, char** argv) try {
         }
     } else {
         const std::string engine = find_engine(engine_bin, argv[0]);
-        if (engine.empty()) refuse("need --engine-bin BIN for the official text service");
+        if (engine.empty()) {
+            if (is_muse_nvfp4_dir(root))
+                refuse("need --engine-bin BIN for native Muse serve");
+            refuse("need --engine-bin BIN for the official text service");
+        }
         args.push_back("--engine-bin");
         args.push_back(engine);
     }

@@ -4,6 +4,7 @@
 #include "models/museglimmer/model.hpp"
 
 #include "models/museglimmer/drafter.hpp"
+#include "models/museglimmer/native_pack.hpp"
 #include "models/museglimmer/prompt.hpp"
 
 #include "basalt/models/vram_reserve.hpp"
@@ -24,7 +25,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 namespace basalt::models::museglimmer {
 namespace {
@@ -317,7 +320,16 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     if (req.paths.empty()) return {model::Status::Error, "museglimmer: no model path"};
     std::string err;
     const std::string& path = req.paths.front();
-    if (!open_pack(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
+    const bool native = is_official_dir(path);
+    if (native) {
+        if (req.vision) return {model::Status::Error, "museglimmer: native Muse load keeps vision off"};
+        if (req.draft) return {model::Status::Error, "museglimmer: native Muse load keeps DFlash off"};
+        if (!open_native(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
+        basalt::log::info("basalt museglimmer",
+                          "native official directory: NVFP4 MLP, W4A16_NVFP4 attention/embed/head, no rewrite");
+    } else if (!open_pack(path, pack_, err)) {
+        return {model::Status::Error, "museglimmer: " + err};
+    }
     flags_ = req;
     cudaGetDevice(&device_);
     load_dev_ = device_;
@@ -338,8 +350,20 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     desc_.n_embd = g.n_embd;
     desc_.n_vocab = g.n_vocab;
     desc_.context_length = g.context_length;
-    fd_ = platform::open_fd_utf8(path);
-    if (fd_ < 0) return {model::Status::Error, "museglimmer: cannot open " + path};
+    std::string load_path = path;
+    if (pack_.native_mode) {
+        const char* home = std::getenv("HOME");
+        const std::string root = std::string(home ? home : ".") + "/.kestrel";
+        std::filesystem::create_directories(root);
+        load_path = root + "/muse-native-dense-" + pack_.native.content_id + ".bin";
+        basalt::log::info("basalt museglimmer", "native load: materialize once, then Basalt museglimmer kernels");
+        if (!native_materialize_dense(pack_, load_path, err))
+            return {model::Status::Error, "museglimmer: " + err};
+    }
+    fd_ = platform::open_fd_utf8(load_path);
+    if (fd_ < 0)
+        return {model::Status::Error, pack_.native_mode ? "museglimmer: cannot open native load image"
+                                                        : "museglimmer: cannot open " + path};
     const int file = reads.file_fd(fd_);
     auto fail = [&](const std::string& e) { return model::Result{model::Status::Error, "museglimmer: " + e}; };
     const int64_t E = g.n_embd, Vr = g.vocab_rows();
@@ -591,7 +615,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         std::string err;
         bool ok = false;
     };
-    const Read& read = ask.reads->get<Read>([&](Read& r) { r.ok = open_pack(req.paths.front(), r.pack, r.err); });
+    const Read& read = ask.reads->get<Read>([&](Read& r) {
+        const std::string& path = req.paths.front();
+        r.ok = is_official_dir(path) ? open_native(path, r.pack, r.err) : open_pack(path, r.pack, r.err);
+    });
     if (!read.ok) {
         p.reason = "museglimmer: " + read.err;
         return;

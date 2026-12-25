@@ -9,6 +9,7 @@
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/options.hpp"
 #include "models/mistral5/native_pack.hpp"
+#include "models/museglimmer/native_pack.hpp"
 
 #include <memory>
 #include <optional>
@@ -35,6 +36,12 @@ int run(int argc, char** argv) {
         if (basalt::models::mistral5::is_official_dir(model)) {
             std::string perr;
             if (!basalt::models::mistral5::verify_native_plan(model, perr)) {
+                basalt::log::error("basalt generate", "%s", perr.c_str());
+                return 2;
+            }
+        } else if (basalt::models::museglimmer::is_official_dir(model)) {
+            std::string perr;
+            if (!basalt::models::museglimmer::verify_native_plan(model, perr)) {
                 basalt::log::error("basalt generate", "%s", perr.c_str());
                 return 2;
             }

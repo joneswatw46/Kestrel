@@ -17,6 +17,7 @@
 #include "basalt/program/model_registry.hpp"
 #include "basalt/program/options.hpp"
 #include "models/mistral5/native_pack.hpp"
+#include "models/museglimmer/native_pack.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,16 @@ std::optional<int> resolve_adapter(const std::string& path, const model::ModelAd
         if (adapter == nullptr) {
             if (quiet) return std::nullopt;
             basalt::log::error("basalt", "--model: mistral5 adapter is not in this build");
+            return 2;
+        }
+        identity = {};
+        return std::nullopt;
+    }
+    if (basalt::models::museglimmer::is_official_dir(path)) {
+        adapter = model::find_adapter("museglimmer");
+        if (adapter == nullptr) {
+            if (quiet) return std::nullopt;
+            basalt::log::error("basalt", "--model: museglimmer adapter is not in this build");
             return 2;
         }
         identity = {};
@@ -119,9 +130,59 @@ void official_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
 }
 
 // What the flags left unset: each id is the pack's own token.
+bool muse_special_id(const core::Json& tok, const std::string& name, int64_t& id) {
+    if (const core::Json* added = tok.get("added_tokens"); added && added->is_array()) {
+        for (const core::Json& item : added->items) {
+            const core::Json* content = item.get("content");
+            const core::Json* tid = item.get("id");
+            if (content && content->is_string() && content->s == name && tid && tid->is_number()) {
+                id = (int64_t) tid->num();
+                return id >= 0;
+            }
+        }
+    }
+    const core::Json* model = tok.get("model");
+    const core::Json* vocab = model ? model->get("vocab") : nullptr;
+    const core::Json* found = vocab ? vocab->get(name) : nullptr;
+    if (found && found->is_number()) {
+        id = (int64_t) found->num();
+        return id >= 0;
+    }
+    return false;
+}
+
+void muse_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
+    std::ifstream in(o.model + "/tokenizer.json", std::ios::binary);
+    if (!in) {
+        basalt::log::warn("basalt", "tokenizer.json cannot be read: no end-of-turn or turn token");
+        return;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    core::Json tok;
+    std::string err;
+    if (!core::parse_json(text.data(), text.size(), tok, err) || !tok.is_object()) {
+        basalt::log::warn("basalt", "tokenizer.json cannot be parsed: no end-of-turn or turn token");
+        return;
+    }
+    const model::TokenNames names = adapter.token_names();
+    if (o.eos_ids.empty())
+        for (const std::string& name : names.eos) {
+            int64_t id = -1;
+            if (muse_special_id(tok, name, id)) o.eos_ids.push_back(id);
+        }
+    if (!o.turn_token_given) {
+        int64_t id = -1;
+        if (muse_special_id(tok, names.turn, id)) o.turn_token = id;
+    }
+}
+
 void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
     if (basalt::models::mistral5::is_official_dir(o.model)) {
         official_tokens(adapter, o);
+        return;
+    }
+    if (basalt::models::museglimmer::is_official_dir(o.model)) {
+        muse_tokens(adapter, o);
         return;
     }
     basalt::core::ModelFile file;
@@ -226,7 +287,8 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         }
         basalt::core::ModelFile file;
         std::string ferr;
-        const bool native = basalt::models::mistral5::is_official_dir(o.model);
+        const bool native = basalt::models::mistral5::is_official_dir(o.model) ||
+                            basalt::models::museglimmer::is_official_dir(o.model);
         const bool file_ok = !native && !o.model.empty() && file.open(o.model, ferr, true) && file.load_meta(ferr);
         basalt::program::grammar::set_tool_form(file_ok ? adapter->tool_form(file) : adapter->tool_form());
         basalt::program::grammar::set_reply_form(file_ok ? adapter->reply_form(file) : adapter->reply_form());

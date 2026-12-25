@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""CPU checks for Muse HTTP start/refuse. Nano Tekken stays on the existing path."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
+from test_text_service import write_official  # noqa: E402
+from text.muse_template import ReplyAssembler, encode_single_user, render_single_user  # noqa: E402
+from text.muse_tok import (  # noqa: E402
+    BOS, BYTE_TO_UNICODE, END_TEXT, EOM, EOT, MESSAGE, MUSE_SPLIT, START, MuseTokenizer,
+)
+from text.plan import ensure_startup_plan  # noqa: E402
+
+LAUNCH = Path(sys.argv[1]).resolve()
+DATE = "2026-01-02"
+
+
+def write_http_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: bool = True) -> None:
+    vocab = {BYTE_TO_UNICODE[b]: i for i, b in enumerate(range(256))}
+    specials = {
+        END_TEXT: 256,
+        BOS: 257,
+        EOM: 258,
+        EOT: 259,
+        START: 260,
+        MESSAGE: 261,
+    }
+    vocab.update(specials)
+    tok = {
+        "model": {
+            "type": "BPE",
+            "ignore_merges": ignore_merges,
+            "vocab": vocab,
+            "merges": [["!", "\""], ["#", "$"]],
+        },
+        "added_tokens": [
+            {"id": idx, "content": name, "special": True} for name, idx in specials.items()
+        ],
+        "pre_tokenizer": {
+            "type": "Sequence",
+            "pretokenizers": [
+                {"type": "Split", "pattern": {"Regex": split}},
+                {"type": "ByteLevel"},
+            ],
+        },
+    }
+    (root / "tokenizer.json").write_text(json.dumps(tok))
+    cfg = json.loads((root / "config.json").read_text())
+    cfg["text_config"]["vocab_size"] = 512
+    (root / "config.json").write_text(json.dumps(cfg))
+    (root / "tokenizer_config.json").write_text(json.dumps({
+        "bos_token": BOS,
+        "eos_token": END_TEXT,
+    }))
+
+
+def write_muse_http(root: Path) -> None:
+    write_muse_fixture(root)
+    write_http_tokenizer(root)
+    ensure_startup_plan(root, pin_official=False)
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def wait_health(port: int, timeout: float = 5.0) -> None:
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.3) as resp:
+                if resp.status == 200:
+                    return
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            last = e
+            time.sleep(0.05)
+    raise SystemExit(f"Muse text service did not become healthy: {last}")
+
+
+def post(port: int, payload: dict, timeout: float = 5.0):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, json.loads(resp.read().decode())
+
+
+def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, launcher: bool = False):
+    env = os.environ.copy()
+    env["KESTREL_TEXT_SERVICE"] = str(ROOT / "text" / "server.py")
+    env["KESTREL_MUSE_DATE"] = DATE
+    if launcher:
+        cmd = [str(LAUNCH), "--model-dir", str(model_dir), "--mock-engine",
+               "--host", "127.0.0.1", "--port", str(port), "--script", script, "--spec", "0"]
+    else:
+        cmd = [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+               "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+               "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        wait_health(port)
+    except BaseException:
+        proc.kill()
+        out, err = proc.communicate(timeout=2)
+        raise SystemExit(f"Muse server failed to start:\n{out}\n{err}")
+    return proc
+
+
+def stop_server(proc) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2)
+
+
+def test_template_and_tokenizer(model_dir: Path) -> None:
+    tok = MuseTokenizer(model_dir / "tokenizer.json", model_dir / "config.json")
+    rendered = render_single_user("hello", when=DATE)
+    if not rendered.startswith(BOS + START + "system" + MESSAGE):
+        raise SystemExit(f"Muse render must start with official BOS/system: {rendered!r}")
+    if "[INST]" in rendered or "tekken" in rendered:
+        raise SystemExit(f"Muse render must not use Nano Tekken markers: {rendered!r}")
+    if not rendered.endswith(START + "assistant"):
+        raise SystemExit(f"Muse render must end with the assistant generation prompt: {rendered!r}")
+    if "Current date: 2026-01-02." not in rendered or "Reasoning strength: 512." not in rendered:
+        raise SystemExit(f"Muse render missed official date/effort: {rendered!r}")
+    ids = encode_single_user(tok, "hello", when=DATE)
+    if ids[0] != tok.bos or tok.start not in ids or tok.message not in ids or tok.eot not in ids:
+        raise SystemExit(f"Muse control IDs must come from the official template: {ids}")
+    if ids[-len(tok.encode_text("assistant")) - 1] != tok.start:
+        raise SystemExit(f"Muse prompt must end at assistant start: {ids}")
+    if ids[-len(tok.encode_text("assistant")):] != tok.encode_text("assistant"):
+        raise SystemExit(f"Muse prompt must end with assistant: {ids}")
+    tricky = encode_single_user(tok, "say <|start|> please", when=DATE)
+    if tricky.count(tok.start) != 3:
+        raise SystemExit(f"<|start|> in user text must stay ordinary tokens: {tricky}")
+    ordinary = tok.encode_text("say <|start|> please")
+    if tok.start in ordinary:
+        raise SystemExit(f"ordinary encode treated <|start|> as a control token: {ordinary}")
+    if tok.encode_text("hello") != tok.encode_text("hello"):
+        raise SystemExit("Muse encode must be deterministic")
+    if b"".join(tok.token_bytes(i) for i in tok.encode_text("hello")).decode() != "hello":
+        raise SystemExit("Muse byte-level decode must round-trip hello")
+    assembler = ReplyAssembler(tok)
+    framed = tok.encode_prompt(
+        " to=self" + MESSAGE + "secret" + EOM + START + "assistant to=commentary"
+        + MESSAGE + "working" + EOM + START + "assistant to=user" + MESSAGE + "hello" + EOT)
+    pieces = [assembler.push(token) for token in framed]
+    tail = assembler.finish()
+    visible = "".join(pieces) + tail
+    if visible != "hello" or "secret" in visible or "working" in visible:
+        raise SystemExit(f"non-user Muse recipients leaked into content: {visible!r}")
+
+
+def test_http_chat_sse_cancel(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, "hello")
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as resp:
+            health = json.loads(resp.read().decode())
+        if health.get("status") != "ok":
+            raise SystemExit(f"Muse health mismatch: {health}")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=1) as resp:
+            models = json.loads(resp.read().decode())
+        if models["data"][0]["id"] != "kestrel-muse":
+            raise SystemExit(f"Muse model id must not stay kestrel-nano: {models}")
+        status, body = post(port, {
+            "model": "kestrel-muse",
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Muse chat completion mismatch: {body}")
+        if body["choices"][0]["finish_reason"] != "stop":
+            raise SystemExit(f"completed Muse reply must finish with stop: {body}")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": True,
+                "temperature": 0,
+                "max_tokens": 16,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode()
+        if "data: [DONE]" not in raw:
+            raise SystemExit(f"Muse SSE missing [DONE]: {raw!r}")
+        pieces = []
+        for line in raw.splitlines():
+            if not line.startswith("data: "):
+                continue
+            data = line[6:]
+            if data == "[DONE]":
+                continue
+            chunk = json.loads(data)
+            delta = chunk["choices"][0]["delta"]
+            if "content" in delta:
+                pieces.append(delta["content"])
+        if "".join(pieces) != "hello":
+            raise SystemExit(f"Muse SSE content mismatch: {raw!r}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "[THINK]secret[/THINK]\nhello")
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 64,
+        })
+        content = body["choices"][0]["message"]["content"]
+        if content != "hello" or "secret" in content:
+            raise SystemExit(f"Muse reasoning leaked into the reply: {body}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "hello-cancel", delay=0.2)
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({
+                "messages": [{"role": "user", "content": "hello"}],
+                "temperature": 0,
+                "max_tokens": 32,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        cancelled = {"done": False}
+
+        def fire():
+            time.sleep(0.15)
+            cancel = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/cancel", data=b"{}",
+                headers={"Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(cancel, timeout=2).read()
+            cancelled["done"] = True
+
+        import threading
+        threading.Thread(target=fire, daemon=True).start()
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise SystemExit("cancelled Muse request must not succeed")
+        except urllib.error.HTTPError as e:
+            if e.code != 409:
+                raise SystemExit(f"cancelled Muse request must be HTTP 409: {e.code}")
+        deadline = time.time() + 2
+        while time.time() < deadline and not cancelled["done"]:
+            time.sleep(0.05)
+        _, again = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 32,
+        })
+        if again["choices"][0]["message"]["content"] != "hello-cancel":
+            raise SystemExit(f"Muse request after cancel mismatch: {again}")
+    finally:
+        stop_server(proc)
+
+
+def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
+    broken = base / "broken-tok"
+    write_muse_fixture(broken)
+    ensure_startup_plan(broken, pin_official=False)
+    refused = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(broken), "--mock-engine", "--host", "127.0.0.1", "--port", "9"],
+        text=True, capture_output=True)
+    if refused.returncode == 0 or "BPE" not in (refused.stderr + refused.stdout):
+        raise SystemExit(f"Muse HTTP must refuse a broken tokenizer: {refused}")
+    launched = subprocess.run(
+        [str(LAUNCH), "--model-dir", str(broken), "--mock-engine"],
+        text=True, capture_output=True)
+    if launched.returncode == 0:
+        raise SystemExit(f"launcher must refuse Muse HTTP with a broken tokenizer: {launched}")
+    if "tekken.json" in (launched.stderr + launched.stdout):
+        raise SystemExit(f"broken Muse tokenizer must not fall back to Tekken: {launched}")
+
+    nano = base / "nano"
+    write_official(nano)
+    port = free_port()
+    env = os.environ.copy()
+    proc = subprocess.Popen(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(nano), "--mock-engine", "--host", "127.0.0.1",
+         "--port", str(port), "--script", "hello", "--spec", "0"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        wait_health(port)
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Nano HTTP path changed: {body}")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=1) as resp:
+            models = json.loads(resp.read().decode())
+        if models["data"][0]["id"] != "kestrel-nano":
+            raise SystemExit(f"Nano model id changed: {models}")
+    finally:
+        stop_server(proc)
+
+    missing_engine = subprocess.run(
+        [str(LAUNCH), "--model-dir", str(muse_dir)],
+        text=True, capture_output=True)
+    missing_out = missing_engine.stderr + missing_engine.stdout
+    if missing_engine.returncode == 0:
+        raise SystemExit(f"fixture Muse HTTP start must not become a live service: {missing_engine}")
+    if "tekken.json" in missing_out or "Nano Tekken" in missing_out:
+        raise SystemExit(f"Muse HTTP start must not load Nano Tekken: {missing_engine}")
+    no_bin = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(muse_dir), "--host", "127.0.0.1", "--port", "9"],
+        text=True, capture_output=True)
+    no_bin_out = no_bin.stderr + no_bin.stdout
+    if no_bin.returncode == 0:
+        raise SystemExit(f"Muse HTTP without mock or engine must refuse: {no_bin}")
+    if "tekken.json" in no_bin_out:
+        raise SystemExit(f"Muse HTTP without engine must not load Tekken: {no_bin}")
+
+
+def test_launcher_starts_mock(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, "hello", launcher=True)
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"launcher Muse HTTP mismatch: {body}")
+    finally:
+        stop_server(proc)
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        muse = base / "muse"
+        write_muse_http(muse)
+        test_template_and_tokenizer(muse)
+        test_http_chat_sse_cancel(muse)
+        test_refuse_and_nano(base, muse)
+        test_launcher_starts_mock(muse)
+        checked = subprocess.run(
+            [str(LAUNCH), "--model-dir", str(muse), "--mock-engine", "--check"],
+            text=True, capture_output=True)
+        if checked.returncode != 0 or "Muse text service ready" not in checked.stdout:
+            raise SystemExit(f"Muse --check must report the Muse HTTP service: {checked}")
+        if "accepted official directory;" in checked.stdout:
+            raise SystemExit(f"Muse --check must not use the Nano ready line: {checked}")
+    print("muse-http cpu checks passed")
+
+
+if __name__ == "__main__":
+    main()

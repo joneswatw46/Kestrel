@@ -4,6 +4,7 @@
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
+#include "muse_native.hpp"
 
 #include <cstdint>
 #include <map>
@@ -73,6 +74,8 @@ struct Pack {
     std::map<std::string, TensorRef> tensors;
     bool has_stq = false;            ///< at least one STQ_PAIR1 tensor in the `stq` section
     bool mx8 = false;                ///< an 8-bit pack: the text matrices are MXFP8 (text_table, from the embedding's type)
+    bool native_mode = false;        ///< official Muse directory, not a .basalt pack
+    kestrel::muse::NativeIndex native;
 
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);

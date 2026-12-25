@@ -19,10 +19,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache")
     parser.add_argument("--inspect")
     parser.add_argument("--pin-official", action="store_true")
+    parser.add_argument("--verify", action="store_true")
     args = parser.parse_args(argv)
     try:
-        ensure_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official,
-                            inspect=args.inspect)
+        if args.verify:
+            from text.plan import verify_startup_plan
+            verify_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official)
+        else:
+            ensure_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official,
+                                inspect=args.inspect)
     except (OfficialDirError, PlanError, ValueError) as exc:
         print(f"first-load: {exc}", file=sys.stderr)
         return 2
