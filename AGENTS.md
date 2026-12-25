@@ -21,26 +21,23 @@ Do not print IPs, SSH users, key paths, or full weight paths.
 
 ## Mac
 
-After every Bugbot bug comment is fixed with evidence or declined with a written reason, Mac:
+After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate.
 
-1. Integrates the candidate.
-2. Re-runs CPU and integration checks.
-3. Packs weight-free source.
-4. Deploys to RTX5000.
-5. Collects receipts.
+Mac packs weight-free source, deploys to RTX5000, and collects receipts only when the change needs real-machine GPU work. Docs-only and rules-only changes do not take the exclusive RTX5000 lock and do not need GPU receipts.
 
 Mac does not edit product or kernel code, including `third_party/basalt`.
 
 ## RTX5000
 
-RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts are required.
+RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts are required for that GPU work.
 
 ## Gates
 
-- Cloud or Mac green tests do not replace RTX5000 receipts.
+- Cloud or Mac green tests do not replace RTX5000 receipts when GPU work is required.
 - Read every Bugbot bug comment, one by one, before Mac integration or GPU tests.
-- Fix each finding with code and test evidence, or decline it with a written PR reason.
-- Re-run CPU unit tests after a fix. Re-check Bugbot on the new HEAD.
+- Fix a code finding with code and test evidence. Fix a docs, rule, or process finding in the docs or rules.
+- Decline a finding only when it is wrong, and write the reason on the PR. A decline is not a fix.
+- Re-run the checks that match the change. Re-check Bugbot on the new HEAD.
 - A Bugbot skip, pending review, or auto-mode skip is not a clean review.
 - Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree.
 - Do not claim GPU re-verification from the cloud.
