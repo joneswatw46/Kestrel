@@ -1,14 +1,16 @@
 # 雲端環境與 RTX5000 派送
 
-本文件是現行三端流水線。雲端不得取得權重、SSH 金鑰或 GPU 憑證。Phase 2 日常驗收是 GPU-only 短前綴；正式生成與速度收據屬 Phase 3，且須等 Phase 2 通過。
+本文件是現行三端流水線，對齊已合併的 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。雲端不得取得權重、SSH 金鑰或 GPU 憑證。產品樹已含 vendored `third_party/basalt`。正式生成與速度收據以 RTX5000 取鎖後的實測為準。本文件不授權合併、發布，也不把 V1 標成完成。
 
 ## 1. 三端分工
 
 | 端 | 做什麼 | 不做什麼 |
 | --- | --- | --- |
 | 雲端 | 改碼、跑 CPU 測試、交候選提交 | 不拿權重、SSH、GPU；不上 RTX5000 |
-| Mac | 核對候選、做不含權重的來源包、派送、收收據 | 不代替 RTX5000 跑 GPU 推論 |
-| RTX5000 | 取鎖後用隔離工具鏈建置；Phase 2 起做 GPU 載入與短前綴對照；Phase 3 起才做正式生成 | 不恢復舊服務，不跑未取鎖工作 |
+| Mac | 逐條讀 PR 的 Bugbot 評論、核對候選、做不含權重的來源包、派送、收收據 | 不代替 RTX5000 跑 GPU 推論 |
+| RTX5000 | 取鎖後用隔離工具鏈建置；載入、短生成、文字服務、同卡對標、留收據 | 不恢復舊服務，不跑未取鎖工作 |
+
+任何 PR 開出或更新後，先逐條讀完每一則 Bugbot bug comment。Mac 整合與 RTX5000 測試只在這次審核之後進行。見 [開發計畫](dev-plan.md) §5.1。
 
 ## 2. 雲端 CPU 環境
 
@@ -44,7 +46,7 @@ Basalt 0.11.0 的 configure 會查 `nvcc`。雲端沒有 CUDA 時，只改碼與
 python3 -B tools/source_pack.py --rev HEAD --out /tmp/kestrel-src.tgz
 ```
 
-現行 V1 樹仍有未入庫的 `third_party/basalt` 時，`HEAD` 打不出可測包。此時用工作樹包，並在收據寫明 `worktree` 與檔案數：
+`c416726` 已把 `third_party/basalt` 收入庫。對已合併提交用 `--rev`。只有工作樹相對該提交仍有未入庫變更時，才改用工作樹包，並在收據寫明 `worktree` 與檔案數：
 
 ```sh
 python3 -B tools/source_pack.py --worktree --out /tmp/kestrel-src.tgz
@@ -60,8 +62,8 @@ python3 -B tools/source_pack.py --worktree --out /tmp/kestrel-src.tgz
 2. 把來源包放到該輪隔離目錄。目錄名帶提交短 SHA，不覆蓋舊輪。
 3. 遠端解開後，用隔離工具鏈配置。登入 PATH 可能沒有 `nvcc`／`cmake`。
 4. 任何建置都走 `~/.kestrel/with-lock`。
-5. Phase 0 與 Phase 1 只建置與跑拒絕／載入測試。Phase 2 在同一把鎖內做 GPU 短前綴，對照只讀凍結官方來源 ref，不跑 CPU full-trunk。Phase 3 正式生成須等 Phase 2 通過。
-6. 收據拷回 Mac。失敗保留遠端現場，不自動重跑成長測。
+5. 載入核對、短生成、文字服務與同卡對標都在同一把鎖內做。失敗保留現場，不自動重跑成長測。
+6. 收據拷回 Mac。
 
 預覽命令，不連線：
 
@@ -83,8 +85,14 @@ python3 -B tools/rtx5000_deploy.py --rev HEAD --dry-run
 ~/.kestrel/with-lock cmake --build build -j
 ```
 
-登入環境若載不到 CUDA 庫，建置與執行都要帶隔離工具鏈的庫路徑。Phase 2 短前綴用已建出的引擎跑 `--diag-serial-prompt --diag-logits`，對照只讀凍結 ref。
+登入環境若載不到 CUDA 庫，建置與執行都要帶隔離工具鏈的庫路徑。產品啟動走 `kestrel`：先核對官方目錄與中間層，再載入或提供文字服務。
 
 ## 6. 收據
 
 每輪至少留：提交 SHA、來源包 SHA-256、主機角色、工具鏈版本、cmake 開關、建置退出碼、測試退出碼、鎖的取得與釋放時間。權重路徑與連線密鑰不寫進 Git。
+
+`c416726` 本輪收據目錄角色：`v1-retest-c416726`。數字見 [V1 支援聲明](v1-support.md)。**V1 尚未完成**：同窗產品 decode 約 138 tok/s，同卡 Basalt 約 217 tok/s。
+
+## 7. 歷史
+
+2026-12-24 本文件曾寫：Phase 2 日常驗收是 GPU-only 短前綴；Phase 3 正式生成須等 Phase 2 通過；`origin/main` 尚未收入 `third_party/basalt`。那些句子只描述合併前狀態。
