@@ -217,6 +217,30 @@ def test_tekken_template(model_dir: Path) -> None:
         raise SystemExit(f"Nano tool render missed official markers: {rendered!r}")
     if "[TOOL_RESULTS]Rome[/TOOL_RESULTS]" not in rendered:
         raise SystemExit(f"Nano tool result missed official markers: {rendered!r}")
+    swapped = render_chat([
+        {"role": "user", "content": "capitals?"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_0", "type": "function",
+             "function": {"name": "get_capital", "arguments": "{\"country\": \"Italy\"}"}},
+            {"id": "call_1", "type": "function",
+             "function": {"name": "get_capital", "arguments": "{\"country\": \"France\"}"}},
+        ]},
+        {"role": "tool", "content": "Paris", "tool_call_id": "call_1"},
+        {"role": "tool", "content": "Rome", "tool_call_id": "call_0"},
+    ], tools=tools)
+    if swapped.index("[TOOL_RESULTS]Rome[/TOOL_RESULTS]") > swapped.index("[TOOL_RESULTS]Paris[/TOOL_RESULTS]"):
+        raise SystemExit(f"Nano tool results must follow call order: {swapped!r}")
+    none_render = render_chat([
+        {"role": "user", "content": "Italy?"},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_0", "type": "function",
+            "function": {"name": "get_capital", "arguments": "{\"country\": \"Italy\"}"},
+        }]},
+        {"role": "tool", "content": "Rome", "tool_call_id": "call_0"},
+        {"role": "user", "content": "thanks"},
+    ], tools=tools, offer_tools=False)
+    if "[AVAILABLE_TOOLS]" in none_render or "[TOOL_RESULTS]Rome[/TOOL_RESULTS]" not in none_render:
+        raise SystemExit(f"tool_choice none must keep history and hide tools: {none_render!r}")
     from text.template import ReplyAssembler
     assembler = ReplyAssembler(tok, tools=tools)
     ids = [tok.tool_calls]
@@ -229,6 +253,14 @@ def test_tekken_template(model_dir: Path) -> None:
     if (len(assembler.tool_calls) != 1
             or assembler.tool_calls[0]["function"]["name"] != "get_capital"):
         raise SystemExit(f"Nano tool assembler missed the call: {assembler.tool_calls}")
+    again = ReplyAssembler(tok, tools=tools, messages=[
+        {"role": "assistant", "tool_calls": [{"id": "call_0"}]},
+    ])
+    for token in ids:
+        again.push(token)
+    again.finish()
+    if not again.tool_calls or again.tool_calls[0]["id"] != "call_1":
+        raise SystemExit(f"Nano second-round tool id must not reuse call_0: {again.tool_calls}")
 
 
 def test_openai_and_sse(model_dir: Path) -> None:
@@ -731,6 +763,23 @@ def test_tools(model_dir: Path) -> None:
             raise SystemExit(f"tool_choice none must keep text replies: {e}")
         if status != 200 or body["choices"][0]["message"]["content"] != "hello":
             raise SystemExit(f"tool_choice none must keep text replies: {body}")
+        status, body = post(port, {
+            "messages": [
+                {"role": "user", "content": "Italy?"},
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_0", "type": "function",
+                    "function": {"name": "get_capital", "arguments": "{\"country\": \"Italy\"}"},
+                }]},
+                {"role": "tool", "content": "Rome", "tool_call_id": "call_0"},
+                {"role": "user", "content": "thanks"},
+            ],
+            "tools": tools,
+            "tool_choice": "none",
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"tool_choice none must keep tool history: {body}")
         status, body = post(port, {
             "messages": [{"role": "user", "content": "hello"}],
             "temperature": 0,

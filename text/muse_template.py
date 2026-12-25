@@ -20,6 +20,7 @@ from text.muse_tok import (
     MuseTokenizer,
 )
 from text.tekken import Utf8Stream
+from text.template import next_call_index
 
 CUTOFF = "2026-02-28"
 DEFAULT_EFFORT = "xhigh"
@@ -176,8 +177,8 @@ def _tool_schema_line(tool: dict) -> str:
     elif "additionalProperties" not in params:
         params = {**params, "additionalProperties": False}
     return ('{"name": ' + json.dumps(tool["name"], ensure_ascii=False)
-            + ', "description": ' + json.dumps(tool["description"], ensure_ascii=False)
-            + ', "parameters": ' + json.dumps(params, ensure_ascii=False) + "}")
+            + ', "description": ' + json.dumps(escape_text(str(tool["description"])), ensure_ascii=False)
+            + ', "parameters": ' + escape_text(json.dumps(params, ensure_ascii=False)) + "}")
 
 
 def _render_tool_defs(tools: list[dict]) -> str:
@@ -318,9 +319,10 @@ def encode_single_user(tokenizer: MuseTokenizer, content: str, *, when: str | No
 
 
 def encode_chat(tokenizer: MuseTokenizer, messages: list[dict], *, when: str | None = None,
-                reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None) -> list[int]:
+                reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None,
+                offer_tools: bool = True) -> list[int]:
     return tokenizer.encode_prompt(render_chat(messages, when=when, reasoning_effort=reasoning_effort,
-                                               tools=tools))
+                                               tools=tools, offer_tools=offer_tools))
 
 
 def user_text(messages: list[dict]) -> str:
@@ -331,7 +333,8 @@ def user_text(messages: list[dict]) -> str:
 
 
 def render_chat(messages: list[dict], *, when: str | None = None,
-                reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None) -> str:
+                reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None,
+                offer_tools: bool = True) -> str:
     _require_chat(messages, tools)
     rest = list(messages)
     instructions = None
@@ -342,7 +345,7 @@ def render_chat(messages: list[dict], *, when: str | None = None,
         rest = rest[1:]
     out = [BOS, START, "system", MESSAGE, _system_block(instructions, when=when,
                                                        reasoning_effort=reasoning_effort,
-                                                       tools=tools), EOT]
+                                                       tools=tools if offer_tools else None), EOT]
     i = 0
     while i < len(rest):
         message = rest[i]
@@ -392,7 +395,8 @@ class ReplyAssembler:
     recipient; the HTTP `message.content` is the `user` recipient.
     """
 
-    def __init__(self, tokenizer: MuseTokenizer, tools: list[dict] | None = None):
+    def __init__(self, tokenizer: MuseTokenizer, tools: list[dict] | None = None,
+                 messages: list[dict] | None = None):
         self.tok = tokenizer
         self.tools = {item["name"] for item in _tool_defs(tools)}
         self.state = "header"
@@ -408,7 +412,7 @@ class ReplyAssembler:
         self._tool_body = Utf8Stream()
         self._tool_parts: list[str] = []
         self._in_tool = False
-        self._call_index = 0
+        self._call_index = next_call_index(messages)
 
     def push(self, token: int) -> str:
         if token in self.tok.stop_ids:

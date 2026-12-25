@@ -248,6 +248,26 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
     if (len(assembler.tool_calls) != 1
             or assembler.tool_calls[0]["function"]["name"] != "get_capital"):
         raise SystemExit(f"Muse tool assembler missed the call: {assembler.tool_calls}")
+    escaped = render_chat([
+        {"role": "user", "content": "Italy?"},
+    ], when=DATE, tools=[{"type": "function", "function": {
+        "name": "get_capital",
+        "description": "use <|start|> carefully",
+        "parameters": {"type": "object", "properties": {"q": {"type": "string", "description": "<|eot|>"}}},
+    }}])
+    schema = escaped.split("// Function schemas", 1)[-1].split("Here are examples", 1)[0]
+    if "<|start|>" in schema or "<|eot|>" in schema:
+        raise SystemExit(f"Muse tool schema kept control tokens: {schema!r}")
+    if "< |start|>" not in schema or "< |eot|>" not in schema:
+        raise SystemExit(f"Muse tool schema must escape control spellings: {schema!r}")
+    again = ReplyAssembler(tok, tools=tools, messages=[
+        {"role": "assistant", "tool_calls": [{"id": "call_0"}]},
+    ])
+    for token in framed:
+        again.push(token)
+    again.finish()
+    if not again.tool_calls or again.tool_calls[0]["id"] != "call_1":
+        raise SystemExit(f"Muse second-round tool id must not reuse call_0: {again.tool_calls}")
     mixed = render_chat([
         {"role": "system", "content": "REASONING effort: keep this."},
         {"role": "user", "content": "hi"},

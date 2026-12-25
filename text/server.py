@@ -78,15 +78,16 @@ class Service:
         self.family = family
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
 
-    def encode_chat(self, messages: list[dict], tools: list[dict] | None = None) -> list[int]:
+    def encode_chat(self, messages: list[dict], tools: list[dict] | None = None,
+                    offer_tools: bool = True) -> list[int]:
         if self.family == "muse":
-            return encode_muse_chat(self.tokenizer, messages, tools=tools)
-        return encode_chat(self.tokenizer, messages, tools=tools)
+            return encode_muse_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools)
+        return encode_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools)
 
-    def assembler(self, tools: list[dict] | None = None):
+    def assembler(self, tools: list[dict] | None = None, messages: list[dict] | None = None):
         if self.family == "muse":
-            return MuseReplyAssembler(self.tokenizer, tools=tools)
-        return ReplyAssembler(self.tokenizer, tools=tools)
+            return MuseReplyAssembler(self.tokenizer, tools=tools, messages=messages)
+        return ReplyAssembler(self.tokenizer, tools=tools, messages=messages)
 
     def stop_ids(self) -> set[int]:
         extra = getattr(self.tokenizer, "stop_ids", None)
@@ -95,7 +96,7 @@ class Service:
         return {self.tokenizer.eos}
 
 
-def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, list[dict] | None]:
+def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, list[dict] | None, bool]:
     if not isinstance(body, dict):
         raise ValueError("request must be a JSON object")
     messages = body.get("messages")
@@ -113,14 +114,12 @@ def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, lis
         raise ValueError("tools must be an array")
     if choice not in (None, "auto", "none"):
         raise ValueError("tool_choice must be auto or none")
-    if choice == "none":
-        tools = None
     if tools == []:
         tools = None
     temperature = body.get("temperature", 0)
     if temperature not in (0, 0.0, None):
         raise ValueError("Phase 4 replay uses temperature 0")
-    return messages, stream, max_tokens, tools
+    return messages, stream, max_tokens, tools, choice != "none"
 
 
 def sse(data) -> bytes:
@@ -223,8 +222,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json()
-            messages, stream, max_tokens, tools = parse_chat(body, self.server.svc.max_tokens)
-            prompt = self.server.svc.encode_chat(messages, tools=tools)
+            messages, stream, max_tokens, tools, offer_tools = parse_chat(
+                body, self.server.svc.max_tokens)
+            prompt = self.server.svc.encode_chat(messages, tools=tools, offer_tools=offer_tools)
             if len(prompt) > self.server.svc.max_context:
                 raise ValueError(
                     f"prompt has {len(prompt)} tokens, max context is {self.server.svc.max_context}")
@@ -238,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         try:
             tokens: list[int] = []
-            assembler = self.server.svc.assembler(tools)
+            assembler = self.server.svc.assembler(tools if offer_tools else None, messages)
             stop_ids = self.server.svc.stop_ids()
             if stream:
                 self.send_response(200)
@@ -289,8 +289,13 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                 else:
                     if tool_calls:
+                        streamed = []
+                        for index, call in enumerate(tool_calls):
+                            item = dict(call)
+                            item["index"] = index
+                            streamed.append(item)
                         self.wfile.write(sse(chunk(
-                            cid, self.server.svc.model_name, {"tool_calls": tool_calls})))
+                            cid, self.server.svc.model_name, {"tool_calls": streamed})))
                     self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {}, finish)))
                     self.wfile.write(sse("[DONE]"))
                     self.wfile.flush()

@@ -83,6 +83,54 @@ def _call_function(call: dict) -> tuple[str, object]:
     return name, args
 
 
+def next_call_index(messages: list[dict] | None) -> int:
+    used: set[str] = set()
+    nxt = 0
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            cid = call.get("id")
+            if not isinstance(cid, str) or not cid:
+                continue
+            used.add(cid)
+            if cid.startswith("call_") and cid[5:].isdigit():
+                nxt = max(nxt, int(cid[5:]) + 1)
+    while f"call_{nxt}" in used:
+        nxt += 1
+    return nxt
+
+
+def _order_tool_results(messages: list[dict], start: int, results: list[dict]) -> list[dict]:
+    calls: list[dict] = []
+    for message in reversed(messages[:start]):
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            calls = [call for call in message.get("tool_calls") or [] if isinstance(call, dict)]
+            break
+    if not calls:
+        return results
+    by_id = {}
+    unused = []
+    for item in results:
+        cid = item.get("tool_call_id")
+        if isinstance(cid, str) and cid and cid not in by_id:
+            by_id[cid] = item
+        else:
+            unused.append(item)
+    ordered = []
+    for call in calls:
+        cid = call.get("id")
+        if isinstance(cid, str) and cid in by_id:
+            ordered.append(by_id.pop(cid))
+        elif unused:
+            ordered.append(unused.pop(0))
+    ordered.extend(by_id.values())
+    ordered.extend(unused)
+    return ordered or results
+
+
 def _require_chat(messages: list[dict], tools: list[dict] | None = None) -> None:
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty array")
@@ -119,13 +167,15 @@ def user_text(messages: list[dict]) -> str:
     return text_content(messages[0].get("content"))
 
 
-def render_chat(messages: list[dict], tools: list[dict] | None = None) -> str:
-    return "".join(text for text, _special in _chat_spans(messages, tools))
+def render_chat(messages: list[dict], tools: list[dict] | None = None,
+                offer_tools: bool = True) -> str:
+    return "".join(text for text, _special in _chat_spans(messages, tools, offer_tools))
 
 
-def encode_chat(tokenizer: Tekken, messages: list[dict], tools: list[dict] | None = None) -> list[int]:
+def encode_chat(tokenizer: Tekken, messages: list[dict], tools: list[dict] | None = None,
+                offer_tools: bool = True) -> list[int]:
     ids: list[int] = []
-    for text, special in _chat_spans(messages, tools):
+    for text, special in _chat_spans(messages, tools, offer_tools):
         if special:
             ids.append(tokenizer.special_id(text))
         else:
@@ -133,9 +183,10 @@ def encode_chat(tokenizer: Tekken, messages: list[dict], tools: list[dict] | Non
     return ids
 
 
-def _chat_spans(messages: list[dict], tools: list[dict] | None = None) -> list[tuple[str, bool]]:
+def _chat_spans(messages: list[dict], tools: list[dict] | None = None,
+                offer_tools: bool = True) -> list[tuple[str, bool]]:
     _require_chat(messages, tools)
-    tool_defs = _tool_defs(tools)
+    tool_defs = _tool_defs(tools) if offer_tools else []
     spans: list[tuple[str, bool]] = [(BOS, True)]
 
     def ctl(token: str) -> None:
@@ -155,6 +206,7 @@ def _chat_spans(messages: list[dict], tools: list[dict] | None = None) -> list[t
                and messages[end].get("role") == role):
             end += 1
         run = messages[i:end]
+        start = i
         i = end
         if role == "system":
             ctl(SYSTEM)
@@ -214,9 +266,15 @@ def _chat_spans(messages: list[dict], tools: list[dict] | None = None) -> list[t
                     data(json.dumps(args, ensure_ascii=False))
             ctl(EOS)
         elif role == "tool":
-            ctl(RESULTS)
-            data(text_content(message.get("content")))
-            ctl(RESULTS_END)
+            end = start + 1
+            while end < len(messages) and messages[end].get("role") == "tool":
+                end += 1
+            for item in _order_tool_results(messages, start, messages[start:end]):
+                ctl(RESULTS)
+                data(text_content(item.get("content")))
+                ctl(RESULTS_END)
+            i = end
+            continue
         else:
             raise ValueError(f"unknown role {role!r}")
     if not head_done:
@@ -242,7 +300,8 @@ class ReplyAssembler:
     recovered from a decode that drops specials.
     """
 
-    def __init__(self, tokenizer: Tekken, tools: list[dict] | None = None):
+    def __init__(self, tokenizer: Tekken, tools: list[dict] | None = None,
+                 messages: list[dict] | None = None):
         self.tok = tokenizer
         self.tools = _tool_defs(tools)
         self.thinking = False
@@ -255,7 +314,7 @@ class ReplyAssembler:
         self._call_args = bytearray()
         self._in_call = False
         self._in_args = False
-        self._call_index = 0
+        self._call_index = next_call_index(messages)
 
     def push(self, token: int) -> str:
         if token == self.tok.eos:
