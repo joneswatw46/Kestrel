@@ -5,6 +5,7 @@
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/logprobs.hpp"
+#include "basalt/kernels/sampler.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/row_norm.hpp"
@@ -180,6 +181,23 @@ void Session::draft_chain(int n, int64_t keys) {
         // map (as sample_greedy_top_prob leaves it), else its log probability (as row_logprobs)
         const Mx8& head = m_.draft_head();
         float* lp = ds_.lp + (size_t) j * bk::kLogprobStride;
+        if (m_.pack().native_mode) {
+            if (!head.bf16) throw std::runtime_error("mistral5 native draft head needs restored BF16 rows");
+            mx8(w, head, w.hn, 1, ds_.logits ? ds_.logits : logits_);
+            float* scores = ds_.logits ? ds_.logits : logits_;
+            int32_t* pick = ds_.io + kMaxDrafts + 1 + j;
+            if (m_.draft_map()) {
+                if (!bk::sample_greedy_top_prob(scores, 1, (int) head.rows, m_.draft_map(), pick, lp, stream_))
+                    throw std::runtime_error("the draft head's pick needs thread-block clusters");
+            } else {
+                bk::SamplerParams greedy;
+                greedy.greedy = true;
+                greedy.temperature = 0.f;
+                bk::sample_tokens(scores, 1, (int) head.rows, nullptr, 0, greedy, pick, stream_);
+                bk::row_logprobs(scores, 1, (int) head.rows, pick, 0, lp, ds_.lp_scr, stream_);
+            }
+            continue;
+        }
         bk::native_quantize_q8_1(w.hn, w.xq, E, 1, stream_);
         bk::mx_screen_top1(m_.head_screen(), head.w, w.xq, E, head.rows, m_.draft_map(), ds_.screen, ds_.io + kMaxDrafts + 1 + j,
                            m_.draft_map() ? lp : nullptr, m_.draft_map() ? nullptr : lp, stream_);

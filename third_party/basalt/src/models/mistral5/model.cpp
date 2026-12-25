@@ -226,9 +226,8 @@ bool Mistral5Model::draft_vocab(std::string& err) {
     dctx_.init(V, ids.data(), dbase_, kDraftCtxRows, kDraftCtxPromptRows);
     ids.resize((size_t) (dbase_ + kDraftCtxRows), ids.back());
     const int64_t n = (int64_t) ids.size(), K = head_[0].K;
-    auto* w = static_cast<uint8_t*>(device_buf(mx8_bytes(n, K)));
     auto* map = static_cast<int32_t*>(device_buf((uint64_t) n * 4));
-    if (!w || !map || cudaMemcpy(map, ids.data(), (size_t) n * 4, cudaMemcpyHostToDevice) != cudaSuccess) {
+    if (!map || cudaMemcpy(map, ids.data(), (size_t) n * 4, cudaMemcpyHostToDevice) != cudaSuccess) {
         err = "out of device memory for the draft head";
         return false;
     }
@@ -237,8 +236,27 @@ bool Mistral5Model::draft_vocab(std::string& err) {
         err = "out of device memory for the draft head";
         return false;
     }
-    dhead_[0] = {w, n, K};
+    dhead_[0] = {};
+    dhead_[0].rows = n;
+    dhead_[0].K = K;
     dmap_[0] = map;
+    if (pack_.native_mode) {
+        auto* w = static_cast<uint16_t*>(device_buf((uint64_t) n * (uint64_t) K * 2));
+        if (!w) {
+            err = "out of device memory for the draft head";
+            return false;
+        }
+        dhead_[0].bf16 = w;
+        basalt::log::info("basalt mistral5", "draft head: %lld of %d tokens (%s, %.0f MiB BF16)", (long long) n, V, path.c_str(),
+                          (double) ((uint64_t) n * (uint64_t) K * 2) / 1048576.0);
+        return true;
+    }
+    auto* w = static_cast<uint8_t*>(device_buf(mx8_bytes(n, K)));
+    if (!w) {
+        err = "out of device memory for the draft head";
+        return false;
+    }
+    dhead_[0].w = w;
     basalt::log::info("basalt mistral5", "draft head: %lld of %d tokens (%s, %.0f MiB)", (long long) n, V, path.c_str(),
                       (double) mx8_bytes(n, K) / 1048576.0);
     return true;
@@ -249,21 +267,28 @@ void Mistral5Model::draft_ctx(const int32_t* prompt, int64_t n, int32_t pick, vo
         draft_ctx_tp2(prompt, n, pick);
         return;
     }
-    if (!dctx_.on() || !head_screen_[0]) return;
+    if (!dctx_.on() || (!pack_.native_mode && !head_screen_[0])) return;
     const std::lock_guard<std::mutex> lock(dctx_mu_);
     if (prompt) dctx_.prompt(prompt, n);
     if (pick >= 0) dctx_.note(pick);
     const int64_t at = dbase_ + dctx_.rows();
     const std::vector<int32_t> ids = dctx_.take(prompt ? 1 : kDraftCtxMin, 1);
     if (ids.empty()) return;
-    const int64_t k = (int64_t) ids.size(), rb = (int64_t) mx8_bytes(1, head_[0].K);
+    const int64_t k = (int64_t) ids.size();
+    const int64_t rb = pack_.native_mode ? head_[0].K * 2 : (int64_t) mx8_bytes(1, head_[0].K);
     const cudaStream_t s = (cudaStream_t) stream;
     // the rows first, then the map: a draft read in between scores a token's row as its old token, some token's own row
     // staged in page-locked memory at the rows' own offset, so the copy never holds the host back
     std::copy(ids.begin(), ids.end(), dctx_host_ + (at - dbase_));
     cudaMemcpyAsync(dctx_ids_[0] + (at - dbase_), dctx_host_ + (at - dbase_), (size_t) k * 4, cudaMemcpyHostToDevice, s);
-    kernels::gather_rows(head_[0].w, rb, dctx_ids_[0] + (at - dbase_), k, const_cast<uint8_t*>(dhead_[0].w) + at * rb, s);
-    basalt::kernels::mx_screen_pack_rows(dhead_[0].w, (int) head_[0].K, dhead_[0].rows, at, k, head_screen_[0], s);
+    if (pack_.native_mode) {
+        if (!head_[0].bf16 || !dhead_[0].bf16) return;
+        kernels::gather_rows(reinterpret_cast<const uint8_t*>(head_[0].bf16), rb, dctx_ids_[0] + (at - dbase_), k,
+                             reinterpret_cast<uint8_t*>(const_cast<uint16_t*>(dhead_[0].bf16)) + at * rb, s);
+    } else {
+        kernels::gather_rows(head_[0].w, rb, dctx_ids_[0] + (at - dbase_), k, const_cast<uint8_t*>(dhead_[0].w) + at * rb, s);
+        basalt::kernels::mx_screen_pack_rows(dhead_[0].w, (int) head_[0].K, dhead_[0].rows, at, k, head_screen_[0], s);
+    }
     cudaMemcpyAsync(dmap_[0] + at, dctx_ids_[0] + (at - dbase_), (size_t) k * 4, cudaMemcpyDeviceToDevice, s);
 }
 
@@ -543,11 +568,14 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         if (!draft_vocab(err)) return fail(err);
         // the drafts pick from the draft head through a 2-bit copy of its rows: the rows near the copy's best scored exactly
         const int64_t dv = dmap_[0] ? dhead_[0].rows : V;
-        if (!basalt::kernels::mx_screen_supported((int) E) ||
+        if (pack_.native_mode) {
+            basalt::log::info("basalt mistral5", "draft head: native BF16 rows, %lld scored without an MXFP8 copy", (long long) dv);
+        } else if (!basalt::kernels::mx_screen_supported((int) E) ||
             !(head_screen_[0] = (uint8_t*) device_buf(basalt::kernels::mx_screen_bytes((int) E, dv))))
             return fail("the draft head's 2-bit copy: " + std::to_string(basalt::kernels::mx_screen_bytes((int) E, dv) >> 20) + " MiB");
-        basalt::log::info("basalt mistral5", "draft head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) dv,
-                          (double) basalt::kernels::mx_screen_bytes((int) E, dv) / (1 << 20));
+        else
+            basalt::log::info("basalt mistral5", "draft head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) dv,
+                              (double) basalt::kernels::mx_screen_bytes((int) E, dv) / (1 << 20));
     }
     for (const ExpertLayer& el : pack_.experts)
         if (el.blob_bytes != (uint64_t) g.n_ff_exp * (g.n_latent / 32) * 17 + (uint64_t) g.n_latent * (g.n_ff_exp / 32) * 17)
@@ -774,8 +802,15 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
     }
     (void) req;
     if (dmap_[0]) {   // the head's rows are on the card now
-        kernels::gather_rows(head_[0].w, (int64_t) mx8_bytes(1, head_[0].K), dmap_[0], dhead_[0].rows,
-                             const_cast<uint8_t*>(dhead_[0].w), nullptr);
+        if (pack_.native_mode) {
+            if (!head_[0].bf16 || !dhead_[0].bf16)
+                return {model::Status::Error, "mistral5: native draft head needs restored BF16 output-head weights"};
+            kernels::gather_rows(reinterpret_cast<const uint8_t*>(head_[0].bf16), head_[0].K * 2, dmap_[0], dhead_[0].rows,
+                                 reinterpret_cast<uint8_t*>(const_cast<uint16_t*>(dhead_[0].bf16)), nullptr);
+        } else {
+            kernels::gather_rows(head_[0].w, (int64_t) mx8_bytes(1, head_[0].K), dmap_[0], dhead_[0].rows,
+                                 const_cast<uint8_t*>(dhead_[0].w), nullptr);
+        }
         if (cudaDeviceSynchronize() != cudaSuccess) return {model::Status::Error, "mistral5: the draft head's rows did not copy"};
     }
     if (head_screen_[0]) {   // the draft head is on the card now
