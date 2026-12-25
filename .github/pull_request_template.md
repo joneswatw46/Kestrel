@@ -19,7 +19,7 @@ Documentation-only changes are prose, rules, and process text. They do not requi
 
 - [ ] Cloud changed product/kernel code, CPU unit tests, or secret-free docs/rules only
 - [ ] If this change is code, it follows the normal cloud unit-test / Mac integration / RTX5000 GPU flow
-- [ ] Product, kernel, engine-build, CMake, pack, deploy, GPU-bench, or CUDA-test changes still require Mac pack, deploy, and RTX5000 receipts after merge
+- [ ] Product, kernel, engine-build, CMake, pack, deploy, GPU-bench, or GPU-test changes still require Mac pack, deploy, and RTX5000 receipts after merge. GPU tests include `tests/*.cu` and CUDA test sources such as `tests/vision_weights.cpp`, `tests/vision_patch.cpp`, and `tests/vision_text.cpp`
 - [ ] If this change can affect the RTX5000 build, pack, deploy, or GPU tests, Mac pack, deploy, and RTX5000 receipts are still required
 - [ ] If this change is documentation-only prose, rules, or process text, it does not require verification: no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock
 - [ ] Docs fixtures, receipts used by tests, and machine-readable inputs under `docs/` still run the CPU suite

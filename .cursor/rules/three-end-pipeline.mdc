@@ -23,7 +23,7 @@ Official weights stay off Git and off cloud agents.
 
 After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate. Documentation-only prose, rules, and process text do not require Mac integration retest.
 
-Real-machine GPU work includes product, kernel, and engine-build changes, including `third_party/basalt`. If a change can affect the RTX5000 build, pack, deploy, or GPU tests, it also needs that work. That includes `CMakeLists.txt`, `tools/source_pack.py`, `tools/rtx5000_deploy.py`, GPU benches, and `tests/*.cu`. For those changes Mac packs weight-free source, deploys to RTX5000, and collects receipts. Cloud cannot finish the Basalt engine build. Documentation-only prose, rules, and process text do not take the exclusive RTX5000 lock and do not need GPU receipts.
+Real-machine GPU work includes product, kernel, and engine-build changes, including `third_party/basalt`. If a change can affect the RTX5000 build, pack, deploy, or GPU tests, it also needs that work. That includes `CMakeLists.txt`, `tools/source_pack.py`, `tools/rtx5000_deploy.py`, GPU benches, `tests/*.cu`, and CUDA/GPU test sources such as `tests/vision_weights.cpp`, `tests/vision_patch.cpp`, and `tests/vision_text.cpp`. For those changes Mac packs weight-free source, deploys to RTX5000, and collects receipts. Cloud cannot finish the Basalt engine build. Documentation-only prose, rules, and process text do not take the exclusive RTX5000 lock and do not need GPU receipts.
 
 Mac does not edit product or kernel code, including `third_party/basalt`.
 

@@ -68,7 +68,7 @@ V3 以後的多模型調度、自適應最佳化、模型協同設計仍按舊 R
 
 現行編制見 [AI Lab 編制](lab-staff.md)。Jones 只在本對話提需求。舊八人名單與 Mira 窗口已退役。按需求開研究、工程、整合、實機、驗收，做完即收。
 
-**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標與 `tests/*.cu`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。
+**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源，例如 `tests/vision_weights.cpp`、`tests/vision_patch.cpp`、`tests/vision_text.cpp`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。
 
 **文件修改例外：** 只改說明文字、規則與流程文字不需要驗證。這類變更沒有 CPU 單元測試門檻、不做 Mac 整合重測、不需要 RTX5000 GPU 收據，也不取獨占 GPU 鎖。`docs/` 底下的測試夾具、測試會讀的收據，或機器可讀輸入不算純文件；這類檔案變更仍要跑 CPU 套件。`docs/results/t37-sm120.csv` 由 `weight-plan` 與 `weight-benchmark` 讀取，改它仍要跑 CPU 單元測試。程式碼變更仍走雲端單元測試、Mac 整合、RTX5000 GPU 的正常流程。文件 PR 上的 Bugbot 評論仍要讀；文件問題可以在文件裡修好，不需要程式碼或測試證據。
 
@@ -82,7 +82,7 @@ V3 以後的多模型調度、自適應最佳化、模型協同設計仍按舊 R
 
 1. 雲端工程開發產品與 kernel 碼、跑 C0／CPU 測試，交不含權重與連線資料的候選 PR。不上 RTX5000，不宣稱 C1–C4 或 V1 完成。
 2. 每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，Mac 才整合候選。Mac 不改產品或 kernel 碼。說明文字、規則或流程文字不需要驗證：不跑 CPU 單元測試門檻、不做 Mac 整合重測、不取 RTX5000 鎖、不需要 GPU 收據。`docs/` 底下的測試夾具、測試會讀的收據、機器可讀輸入仍要跑 CPU 單元測試。文件 PR 上的 Bugbot 評論仍要讀。
-3. 產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要，包括 CMake、派送工具、GPU 對標或 CUDA 測試。這時 Mac 才重跑 CPU／整合檢查、做不含權重的來源包，並送到 RTX5000 的隔離目錄。未入庫的 V1 樹用 `tools/source_pack.py --worktree`；`HEAD` 目前打不出 `third_party/basalt`。
+3. 產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要，包括 CMake、派送工具、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源。這時 Mac 才重跑 CPU／整合檢查、做不含權重的來源包，並送到 RTX5000 的隔離目錄。未入庫的 V1 樹用 `tools/source_pack.py --worktree`；`HEAD` 目前打不出 `third_party/basalt`。
 4. `~/.kestrel/with-lock` 內建置。Phase 2 起在鎖內做 GPU 載入與短前綴對照；Phase 3 起才做正式生成與速度。
 5. 收據回到 Mac。失敗保留現場，不自動重跑成長測。
 
