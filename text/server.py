@@ -345,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._sse_error(cid, str(e))
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     pass
-            elif not stream:
+            elif not stream_started:
                 self._json(500, {"error": {"message": str(e), "type": "server_error"}})
         finally:
             # Hold the slot until cancel cleanup finishes so the next request

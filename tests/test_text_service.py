@@ -912,6 +912,19 @@ def test_vision(model_dir: Path) -> None:
         except urllib.error.HTTPError as e:
             if e.code != 500:
                 raise SystemExit(f"Nano encoder failure must be HTTP 500: {e.code}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": PNG}},
+                    {"type": "text", "text": "What color is this image?"},
+                ]}],
+                "temperature": 0,
+                "stream": True,
+            })
+            raise SystemExit("Nano streamed encoder failure must stay HTTP 500")
+        except urllib.error.HTTPError as e:
+            if e.code != 500:
+                raise SystemExit(f"Nano streamed encoder failure must be HTTP 500: {e.code}")
     finally:
         stop_server(proc)
 
@@ -953,6 +966,36 @@ for line in sys.stdin:
         rows, _path = engine.encode_images([PNG])
         if rows != [7]:
             raise SystemExit(f"late ENC reply leaked into the next encode: {rows}")
+        engine.close()
+
+        hung = Path(tmp) / "hung-enc"
+        write_fake_engine(hung, """
+import sys, time
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        time.sleep(30)
+        continue
+    if line.startswith("GEN "):
+        sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(hung), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, encode_timeout=0.3)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "timed out" not in str(e):
+                raise SystemExit(f"hung encode must time out: {e}")
+        else:
+            raise SystemExit("hung encode should time out")
+        tokens = list(engine.generate([1, 2, 3], 4, threading.Event()))
+        if tokens != [1000]:
+            raise SystemExit(f"hung encode must restart the engine for later text: {tokens}")
         engine.close()
 
 

@@ -252,6 +252,8 @@ class ProcessEngine:
     def encode_images(self, urls: list[str]) -> tuple[list[int], str | None]:
         if not self.vision:
             raise EngineError("vision is off")
+        if self.proc is None or self.proc.stdin is None or self.proc.poll() is not None:
+            self._restart_engine()
         if self.proc is None or self.proc.stdin is None:
             raise EngineError("engine is not running")
         if self._vision_dir is not None:
@@ -300,7 +302,7 @@ class ProcessEngine:
 
     def _drain_encode_reply(self) -> None:
         """Consume the late ENC reply so the next request cannot reuse it."""
-        deadline = time.time() + max(self.encode_timeout, 30.0)
+        deadline = time.time() + max(self.encode_timeout, 5.0)
         while True:
             remaining = deadline - time.time()
             if remaining <= 0:
@@ -319,13 +321,29 @@ class ProcessEngine:
                 return
 
     def _stop_desynced_engine(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
-            return
-        self.proc.terminate()
-        try:
-            self.proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
+        self._restart_engine()
+
+    def _restart_engine(self) -> None:
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=2)
+            for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        self.proc = None
+        self._stdout_q = queue.Queue()
+        self._stdout_eof = False
+        with self._stderr_lock:
+            self._stderr_tail = []
+        self._start()
 
     def close(self) -> None:
         if self._vision_dir is not None:
@@ -341,6 +359,8 @@ class ProcessEngine:
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
                  embeddings: str | None = None):
+        if self.proc is None or self.proc.stdin is None or self.proc.stdout is None or self.proc.poll() is not None:
+            self._restart_engine()
         if self.proc is None or self.proc.stdin is None or self.proc.stdout is None:
             raise EngineError("engine is not running")
         if len(ids) > self.max_context:
