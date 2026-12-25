@@ -19,12 +19,46 @@ from text.plan import PlanError, ensure_startup_plan  # noqa: E402
 
 NATIVE = Path(sys.argv[1]).resolve()
 
+MUSE_SPLIT = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
 
 def run_native(model: Path, cache: Path | None = None):
     args = [NATIVE, str(model)]
     if cache is not None:
         args.append(str(cache))
     return subprocess.run(args, text=True, capture_output=True)
+
+
+def run_tokenizer(model: Path):
+    return subprocess.run([NATIVE, "--tokenizer", str(model)], text=True, capture_output=True)
+
+
+def write_mini_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: bool = True) -> None:
+    vocab = {chr(33 + i): i for i in range(90)}
+    vocab["<|end_of_text|>"] = 100
+    tok = {
+        "model": {
+            "type": "BPE",
+            "ignore_merges": ignore_merges,
+            "vocab": vocab,
+            "merges": [["!", "\""], ["#", "$"]],
+        },
+        "added_tokens": [
+            {"id": 100, "content": "<|end_of_text|>", "special": True},
+        ],
+        "pre_tokenizer": {
+            "type": "Sequence",
+            "pretokenizers": [
+                {"type": "Split", "pattern": {"Regex": split}},
+                {"type": "ByteLevel"},
+            ],
+        },
+    }
+    (root / "tokenizer.json").write_text(json.dumps(tok))
 
 
 def main() -> None:
@@ -84,6 +118,31 @@ def main() -> None:
         bad = run_native(inputs)
         if bad.returncode == 0 or "input scales differ" not in (bad.stdout + bad.stderr):
             raise SystemExit(f"MLP gate/up input scales must match: {bad.stdout}{bad.stderr}")
+
+        empty_tok = run_tokenizer(muse)
+        if empty_tok.returncode == 0 or "BPE" not in (empty_tok.stdout + empty_tok.stderr):
+            raise SystemExit(f"fixture tokenizer.json must fail closed: {empty_tok}")
+
+        tok = base / "tok"
+        write_muse_fixture(tok)
+        write_mini_tokenizer(tok)
+        converted = run_tokenizer(tok)
+        if converted.returncode != 0:
+            raise SystemExit(f"official-style tokenizer.json must convert: {converted.stdout}{converted.stderr}")
+
+        nosplit = base / "nosplit"
+        write_muse_fixture(nosplit)
+        write_mini_tokenizer(nosplit, split="not-the-muse-split")
+        bad_split = run_tokenizer(nosplit)
+        if bad_split.returncode == 0 or "museglimmer split" not in (bad_split.stdout + bad_split.stderr):
+            raise SystemExit(f"wrong pre-tokenizer split must fail: {bad_split}")
+
+        merges = base / "nomergeflag"
+        write_muse_fixture(merges)
+        write_mini_tokenizer(merges, ignore_merges=False)
+        bad_ignore = run_tokenizer(merges)
+        if bad_ignore.returncode == 0 or "ignore_merges" not in (bad_ignore.stdout + bad_ignore.stderr):
+            raise SystemExit(f"ignore_merges off must fail: {bad_ignore}")
 
     print("muse-native cpu checks passed")
 

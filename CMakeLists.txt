@@ -248,7 +248,7 @@ if(BUILD_TESTING)
   add_test(NAME muse-nvfp4 COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_nvfp4.py $<TARGET_FILE:kestrel-run>)
   set_tests_properties(muse-nvfp4 PROPERTIES LABELS "tp1")
-  add_executable(kestrel-muse-native-test tests/muse_native.cpp src/muse_native.cpp src/plan.cpp)
+  add_executable(kestrel-muse-native-test tests/muse_native.cpp src/muse_native.cpp src/muse_tokenizer.cpp src/plan.cpp)
   target_include_directories(kestrel-muse-native-test PRIVATE src ${KESTREL_OPENSSL_INCLUDES})
   target_compile_features(kestrel-muse-native-test PRIVATE cxx_std_20)
   target_compile_definitions(kestrel-muse-native-test PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

@@ -429,6 +429,11 @@ const ModelFile::Section* ModelFile::find(const std::string& name) const {
 }
 
 FileRange ModelFile::range(const std::string& name) const {
+    if (const auto it = held_.find(name); it != held_.end() && it->second && !it->second->empty()) {
+        FileRange r("held:" + name, 0, it->second->size());
+        r.held = it->second;
+        return r;
+    }
     const Section* s = find(name);
     // an empty section reads as absent (a zero size would mean "to the end of the file")
     if (s == nullptr || s->bytes == 0) return {};
@@ -436,11 +441,29 @@ FileRange ModelFile::range(const std::string& name) const {
 }
 
 bool ModelFile::read(const std::string& name, std::vector<uint8_t>& out, std::string& err) const {
+    if (const auto it = held_.find(name); it != held_.end() && it->second) {
+        out = *it->second;
+        return true;
+    }
     const Section* s = find(name);
     if (s == nullptr) { err = path_ + " has no '" + name + "' section"; return false; }
     out.resize((size_t) s->bytes);
     if (s->bytes == 0) return true;
     return read_range_at(FileRange(s->path, s->offset, s->bytes), 0, out.data(), s->bytes, err);
+}
+
+bool ModelFile::hold(const std::string& name, std::vector<uint8_t> bytes) {
+    if (name.empty() || bytes.empty()) return false;
+    auto held = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    held_[name] = held;
+    if (find(name) == nullptr) {
+        Section s;
+        s.name = name;
+        s.path = "held:" + name;
+        s.bytes = held->size();
+        sections_.push_back(std::move(s));
+    }
+    return true;
 }
 
 bool ModelFile::load_meta(std::string& err) {

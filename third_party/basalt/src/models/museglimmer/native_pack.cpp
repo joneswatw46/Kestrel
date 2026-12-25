@@ -3,6 +3,7 @@
 #include "models/museglimmer/native_pack.hpp"
 #include "models/museglimmer/native_plan.hpp"
 #include "muse_native.hpp"
+#include "muse_tokenizer.hpp"
 #include "plan.hpp"
 
 #include "basalt/core/model_file.hpp"
@@ -276,6 +277,11 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     }
     temps.published = true;
     return true;
+}
+
+bool native_tokenizer_tables(const std::string& path,
+                             std::map<std::string, std::vector<uint8_t>>& tables, std::string& err) {
+    return kestrel::muse::tokenizer_tables(path, tables, err);
 }
 
 }  // namespace basalt::models::museglimmer

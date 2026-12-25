@@ -115,11 +115,16 @@ public:
     /// part that holds it).
     bool register_gguf_view(std::string& err) const;
 
+    /// Holds `bytes` as section `name` without opening a pack. `range()` then answers from those bytes.
+    /// Empty names or empty bytes are refused. A later hold of the same name replaces the previous bytes.
+    bool hold(const std::string& name, std::vector<uint8_t> bytes);
+
 private:
     std::string path_;
     uint64_t file_bytes_ = 0, pack_bytes_ = 0;
     std::vector<std::string> part_paths_;
     std::vector<Section> sections_;
+    std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> held_;
     Json meta_;
     bool meta_loaded_ = false;
 };

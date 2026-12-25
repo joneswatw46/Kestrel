@@ -33,6 +33,8 @@
 #include <cerrno>
 #include <cstddef>
 #include <condition_variable>
+#include <map>
+#include <vector>
 #include <deque>
 #include <fstream>
 #include <iterator>
@@ -495,8 +497,21 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
     const bool native_nano = basalt::models::mistral5::is_official_dir(o.model);
     const bool native_muse = basalt::models::museglimmer::is_official_dir(o.model);
     const bool native = native_nano || native_muse;
-    if (native_muse && o.serve)
-        return fatal_start_error("--serve: native Muse official directories keep pack tokenizer tables off; use --tokens generate");
+    if (native_muse && o.serve) {
+        if (o.vision)
+            return fatal_start_error("--serve: native Muse keeps vision off");
+        if (o.grammar)
+            return fatal_start_error("--serve: native Muse keeps tools and grammar off");
+        o.spec = 0;
+        std::map<std::string, std::vector<uint8_t>> tables;
+        std::string terr;
+        if (!basalt::models::museglimmer::native_tokenizer_tables(o.model, tables, terr))
+            return fatal_start_error("--serve: " + terr);
+        for (auto& [name, bytes] : tables) {
+            if (!model_file.hold(name, std::move(bytes)))
+                return fatal_start_error("--serve: cannot hold tokenizer table " + name);
+        }
+    }
     {
         std::string merr;
         if (!native && (!model_file.open(o.model, merr, true) || !model_file.load_meta(merr) || !model_file.register_gguf_view(merr)))

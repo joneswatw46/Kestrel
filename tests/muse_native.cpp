@@ -1,6 +1,7 @@
 // CPU contract: official Muse NVFP4 native bind reads KIR records and realizes
 // NVFP4_PLANES without a .basalt pack or load-time rewrite.
 #include "muse_native.hpp"
+#include "muse_tokenizer.hpp"
 #include "plan.hpp"
 
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -24,9 +26,37 @@ void check(bool ok, const char* what) {
 
 }  // namespace
 
+int tokenizer_main(const fs::path& root) {
+    std::map<std::string, std::vector<std::uint8_t>> tables;
+    std::string err;
+    if (!kestrel::muse::tokenizer_tables(root.string(), tables, err)) {
+        std::fprintf(stderr, "muse tokenizer: %s\n", err.c_str());
+        return 1;
+    }
+    const auto need = {"tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/token_type.json",
+                       "tokenizer/tokenizer.json"};
+    for (const char* name : need) {
+        if (!tables.count(name) || tables[name].empty()) {
+            std::fprintf(stderr, "muse tokenizer: missing %s\n", name);
+            return 1;
+        }
+    }
+    const std::string cfg(tables["tokenizer/tokenizer.json"].begin(), tables["tokenizer/tokenizer.json"].end());
+    if (cfg.find("\"pre\": \"museglimmer\"") == std::string::npos) {
+        std::fprintf(stderr, "muse tokenizer: pack tokenizer.json does not name museglimmer\n");
+        return 1;
+    }
+    std::printf("muse tokenizer tables vocab %zu merges %zu types %zu\n",
+                tables["tokenizer/vocab.json"].size(), tables["tokenizer/merges.txt"].size(),
+                tables["tokenizer/token_type.json"].size());
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--tokenizer") return tokenizer_main(argv[2]);
     if (argc < 2) {
-        std::fprintf(stderr, "usage: kestrel-muse-native-test MODEL_DIR [CACHE]\n");
+        std::fprintf(stderr, "usage: kestrel-muse-native-test MODEL_DIR [CACHE]\n"
+                             "       kestrel-muse-native-test --tokenizer MODEL_DIR\n");
         return 2;
     }
     const fs::path root = argv[1];
