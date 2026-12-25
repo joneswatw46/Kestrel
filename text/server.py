@@ -78,15 +78,16 @@ class Service:
         self.family = family
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
 
-    def encode_chat(self, messages: list[dict]) -> list[int]:
+    def encode_chat(self, messages: list[dict], tools: list[dict] | None = None,
+                    offer_tools: bool = True) -> list[int]:
         if self.family == "muse":
-            return encode_muse_chat(self.tokenizer, messages)
-        return encode_chat(self.tokenizer, messages)
+            return encode_muse_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools)
+        return encode_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools)
 
-    def assembler(self):
+    def assembler(self, tools: list[dict] | None = None, messages: list[dict] | None = None):
         if self.family == "muse":
-            return MuseReplyAssembler(self.tokenizer)
-        return ReplyAssembler(self.tokenizer)
+            return MuseReplyAssembler(self.tokenizer, tools=tools, messages=messages)
+        return ReplyAssembler(self.tokenizer, tools=tools, messages=messages)
 
     def stop_ids(self) -> set[int]:
         extra = getattr(self.tokenizer, "stop_ids", None)
@@ -95,7 +96,7 @@ class Service:
         return {self.tokenizer.eos}
 
 
-def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int]:
+def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, list[dict] | None, bool]:
     if not isinstance(body, dict):
         raise ValueError("request must be a JSON object")
     messages = body.get("messages")
@@ -107,12 +108,18 @@ def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int]:
     max_tokens = body.get("max_tokens", body.get("max_completion_tokens", default_max))
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 1:
         raise ValueError("max_tokens must be a positive integer")
-    if body.get("tools") or body.get("tool_choice"):
-        raise ValueError("tools stay out of V1 Phase 4")
+    tools = body.get("tools")
+    choice = body.get("tool_choice", "auto")
+    if tools is not None and not isinstance(tools, list):
+        raise ValueError("tools must be an array")
+    if choice not in (None, "auto", "none"):
+        raise ValueError("tool_choice must be auto or none")
+    if tools == []:
+        tools = None
     temperature = body.get("temperature", 0)
     if temperature not in (0, 0.0, None):
         raise ValueError("Phase 4 replay uses temperature 0")
-    return messages, stream, max_tokens
+    return messages, stream, max_tokens, tools, choice != "none"
 
 
 def sse(data) -> bytes:
@@ -131,7 +138,13 @@ def chunk(cid: str, model: str, delta: dict, finish=None) -> dict:
     }
 
 
-def completion(cid: str, model: str, content: str, finish: str) -> dict:
+def completion(cid: str, model: str, content: str, finish: str,
+               tool_calls: list[dict] | None = None) -> dict:
+    message = {"role": "assistant", "content": content}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+        if not content:
+            message["content"] = None
     return {
         "id": cid,
         "object": "chat.completion",
@@ -139,7 +152,7 @@ def completion(cid: str, model: str, content: str, finish: str) -> dict:
         "model": model,
         "choices": [{
             "index": 0,
-            "message": {"role": "assistant", "content": content},
+            "message": message,
             "finish_reason": finish,
         }],
     }
@@ -209,8 +222,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json()
-            messages, stream, max_tokens = parse_chat(body, self.server.svc.max_tokens)
-            prompt = self.server.svc.encode_chat(messages)
+            messages, stream, max_tokens, tools, offer_tools = parse_chat(
+                body, self.server.svc.max_tokens)
+            prompt = self.server.svc.encode_chat(messages, tools=tools, offer_tools=offer_tools)
             if len(prompt) > self.server.svc.max_context:
                 raise ValueError(
                     f"prompt has {len(prompt)} tokens, max context is {self.server.svc.max_context}")
@@ -224,7 +238,11 @@ class Handler(BaseHTTPRequestHandler):
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         try:
             tokens: list[int] = []
-            assembler = self.server.svc.assembler()
+            try:
+                assembler = self.server.svc.assembler(tools if offer_tools else None, messages)
+            except ValueError as e:
+                self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
+                return
             stop_ids = self.server.svc.stop_ids()
             if stream:
                 self.send_response(200)
@@ -265,19 +283,30 @@ class Handler(BaseHTTPRequestHandler):
                 text = text.lstrip("\n")
             finish = reply_finish(
                 self.server.svc.engine, tokens, stop_ids, cancelled)
+            tool_calls = list(getattr(assembler, "tool_calls", []) or [])
+            if tool_calls and finish == "stop":
+                finish = "tool_calls"
             if stream:
                 if cancelled:
                     if not self._client_gone():
                         self.wfile.write(sse("[DONE]"))
                         self.wfile.flush()
                 else:
+                    if tool_calls:
+                        streamed = []
+                        for index, call in enumerate(tool_calls):
+                            item = dict(call)
+                            item["index"] = index
+                            streamed.append(item)
+                        self.wfile.write(sse(chunk(
+                            cid, self.server.svc.model_name, {"tool_calls": streamed})))
                     self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {}, finish)))
                     self.wfile.write(sse("[DONE]"))
                     self.wfile.flush()
             elif cancelled:
                 self._json(409, {"error": {"message": "cancelled", "type": "cancelled"}})
             else:
-                self._json(200, completion(cid, self.server.svc.model_name, text, finish))
+                self._json(200, completion(cid, self.server.svc.model_name, text, finish, tool_calls))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             cancelled = True
             cancel.set()

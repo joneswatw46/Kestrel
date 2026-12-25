@@ -11,6 +11,8 @@ ordinary tokens, so a spelling such as `[INST]` does not open a turn.
 """
 from __future__ import annotations
 
+import json
+
 from text.tekken import Tekken, Utf8Stream
 
 SETTINGS = '{"reasoning_effort": "high"}'
@@ -18,6 +20,9 @@ BOS, EOS, INST, INST_END = "<s>", "</s>", "[INST]", "[/INST]"
 MODEL_SETTINGS, MODEL_SETTINGS_END = "[MODEL_SETTINGS]", "[/MODEL_SETTINGS]"
 SYSTEM, SYSTEM_END = "[SYSTEM_PROMPT]", "[/SYSTEM_PROMPT]"
 THINK, THINK_END = "[THINK]", "[/THINK]"
+TOOLS, TOOLS_END = "[AVAILABLE_TOOLS]", "[/AVAILABLE_TOOLS]"
+RESULTS, RESULTS_END = "[TOOL_RESULTS]", "[/TOOL_RESULTS]"
+CALL, ARGS = "[TOOL_CALLS]", "[ARGS]"
 TURN_JOIN = "\n\n"
 
 
@@ -36,17 +41,118 @@ def text_content(content) -> str:
     raise ValueError("message content must be text")
 
 
-def _require_chat(messages: list[dict]) -> None:
+def _tool_defs(tools: list[dict] | None) -> list[dict]:
+    if not tools:
+        return []
+    if not isinstance(tools, list):
+        raise ValueError("tools must be an array")
+    out = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            raise ValueError("each tool must be an object")
+        fn = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        name = fn.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError("each tool needs a function name")
+        out.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": fn.get("description", ""),
+                "parameters": fn.get("parameters", {}),
+            },
+        })
+    return out
+
+
+def _call_function(call: dict) -> tuple[str, object]:
+    if not isinstance(call, dict):
+        raise ValueError("each tool call must be an object")
+    fn = call.get("function") if isinstance(call.get("function"), dict) else call
+    name = fn.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("each tool call needs a function name")
+    args = fn.get("arguments", {})
+    if isinstance(args, str):
+        try:
+            args = json.loads(args) if args else {}
+        except json.JSONDecodeError as exc:
+            raise ValueError("tool call arguments must be JSON") from exc
+    if not isinstance(args, dict):
+        raise ValueError("tool call arguments must be an object")
+    return name, args
+
+
+def next_call_index(messages: list[dict] | None) -> int:
+    used: set[str] = set()
+    nxt = 0
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            cid = call.get("id")
+            if not isinstance(cid, str) or not cid:
+                continue
+            used.add(cid)
+            suffix = cid[5:] if cid.startswith("call_") else ""
+            if suffix.isascii() and suffix.isdigit() and len(suffix) <= 9:
+                nxt = max(nxt, int(suffix) + 1)
+    while f"call_{nxt}" in used:
+        nxt += 1
+    return nxt
+
+
+def _order_tool_results(messages: list[dict], start: int, results: list[dict]) -> list[dict]:
+    run_start = start
+    while run_start > 0 and messages[run_start - 1].get("role") == "assistant":
+        run_start -= 1
+    calls: list[dict] = []
+    for message in messages[run_start:start]:
+        if message.get("role") != "assistant":
+            continue
+        calls.extend(call for call in message.get("tool_calls") or [] if isinstance(call, dict))
+    if not calls:
+        return results
+    by_id = {}
+    unused = []
+    for item in results:
+        cid = item.get("tool_call_id")
+        if isinstance(cid, str) and cid and cid not in by_id:
+            by_id[cid] = item
+        else:
+            unused.append(item)
+    ordered = []
+    for call in calls:
+        cid = call.get("id")
+        if isinstance(cid, str) and cid in by_id:
+            ordered.append(by_id.pop(cid))
+        elif unused:
+            ordered.append(unused.pop(0))
+    ordered.extend(by_id.values())
+    ordered.extend(unused)
+    return ordered or results
+
+
+def _require_chat(messages: list[dict], tools: list[dict] | None = None) -> None:
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty array")
+    enabled = bool(_tool_defs(tools))
     for message in messages:
         if not isinstance(message, dict):
             raise ValueError("each message must be an object")
-        if message.get("tool_calls"):
+        if message.get("tool_calls") and not enabled:
+            raise ValueError("tools stay out of V1 Phase 4")
+        if message.get("role") == "tool" and not enabled:
             raise ValueError("tools stay out of V1 Phase 4")
     if not any(m.get("role") == "user" for m in messages):
         raise ValueError("chat must include a user message")
-    if messages[-1].get("role") != "user":
+    last = messages[-1].get("role")
+    if enabled:
+        if last not in ("user", "tool"):
+            raise ValueError("chat must end with a user or tool message")
+    elif last != "user":
         raise ValueError("chat must end with a user message")
 
 
@@ -65,13 +171,15 @@ def user_text(messages: list[dict]) -> str:
     return text_content(messages[0].get("content"))
 
 
-def render_chat(messages: list[dict]) -> str:
-    return "".join(text for text, _special in _chat_spans(messages))
+def render_chat(messages: list[dict], tools: list[dict] | None = None,
+                offer_tools: bool = True) -> str:
+    return "".join(text for text, _special in _chat_spans(messages, tools, offer_tools))
 
 
-def encode_chat(tokenizer: Tekken, messages: list[dict]) -> list[int]:
+def encode_chat(tokenizer: Tekken, messages: list[dict], tools: list[dict] | None = None,
+                offer_tools: bool = True) -> list[int]:
     ids: list[int] = []
-    for text, special in _chat_spans(messages):
+    for text, special in _chat_spans(messages, tools, offer_tools):
         if special:
             ids.append(tokenizer.special_id(text))
         else:
@@ -79,8 +187,10 @@ def encode_chat(tokenizer: Tekken, messages: list[dict]) -> list[int]:
     return ids
 
 
-def _chat_spans(messages: list[dict]) -> list[tuple[str, bool]]:
-    _require_chat(messages)
+def _chat_spans(messages: list[dict], tools: list[dict] | None = None,
+                offer_tools: bool = True) -> list[tuple[str, bool]]:
+    _require_chat(messages, tools)
+    tool_defs = _tool_defs(tools) if offer_tools else []
     spans: list[tuple[str, bool]] = [(BOS, True)]
 
     def ctl(token: str) -> None:
@@ -100,6 +210,7 @@ def _chat_spans(messages: list[dict]) -> list[tuple[str, bool]]:
                and messages[end].get("role") == role):
             end += 1
         run = messages[i:end]
+        start = i
         i = end
         if role == "system":
             ctl(SYSTEM)
@@ -107,6 +218,10 @@ def _chat_spans(messages: list[dict]) -> list[tuple[str, bool]]:
             ctl(SYSTEM_END)
         elif role == "user":
             if not head_done:
+                if tool_defs:
+                    ctl(TOOLS)
+                    data(json.dumps(tool_defs, ensure_ascii=False))
+                    ctl(TOOLS_END)
                 ctl(MODEL_SETTINGS)
                 data(SETTINGS)
                 ctl(MODEL_SETTINGS_END)
@@ -146,9 +261,24 @@ def _chat_spans(messages: list[dict]) -> list[tuple[str, bool]]:
                     ctl(THINK_END)
                 else:
                     data(piece)
+            for item in run:
+                for call in item.get("tool_calls") or []:
+                    name, args = _call_function(call)
+                    ctl(CALL)
+                    data(name)
+                    ctl(ARGS)
+                    data(json.dumps(args, ensure_ascii=False))
             ctl(EOS)
         elif role == "tool":
-            raise ValueError("tools stay out of V1 Phase 4")
+            end = start + 1
+            while end < len(messages) and messages[end].get("role") == "tool":
+                end += 1
+            for item in _order_tool_results(messages, start, messages[start:end]):
+                ctl(RESULTS)
+                data(text_content(item.get("content")))
+                ctl(RESULTS_END)
+            i = end
+            continue
         else:
             raise ValueError(f"unknown role {role!r}")
     if not head_done:
@@ -174,13 +304,21 @@ class ReplyAssembler:
     recovered from a decode that drops specials.
     """
 
-    def __init__(self, tokenizer: Tekken):
+    def __init__(self, tokenizer: Tekken, tools: list[dict] | None = None,
+                 messages: list[dict] | None = None):
         self.tok = tokenizer
+        self.tools = _tool_defs(tools)
         self.thinking = False
         self.seen_think = False
         self.skip_answer_prefix = False
         self.answer = Utf8Stream()
         self.parts: list[str] = []
+        self.tool_calls: list[dict] = []
+        self._call_name = bytearray()
+        self._call_args = bytearray()
+        self._in_call = False
+        self._in_args = False
+        self._call_index = next_call_index(messages)
 
     def push(self, token: int) -> str:
         if token == self.tok.eos:
@@ -193,11 +331,50 @@ class ReplyAssembler:
             self.thinking = False
             self.skip_answer_prefix = True
             return ""
+        if self.tools and token == self.tok.tool_calls:
+            self._close_call()
+            self._in_call = True
+            self._in_args = False
+            self._call_name = bytearray()
+            self._call_args = bytearray()
+            return ""
+        if self.tools and token == self.tok.tool_args and self._in_call:
+            self._in_args = True
+            return ""
         if token < 1000:
             return ""
         if self.thinking:
             return ""
-        return self._emit(self.answer.push(self.tok.token_bytes(token)))
+        piece = self.tok.token_bytes(token)
+        if self._in_call:
+            if self._in_args:
+                self._call_args.extend(piece)
+            else:
+                self._call_name.extend(piece)
+            return ""
+        return self._emit(self.answer.push(piece))
+
+    def _close_call(self) -> None:
+        if not self._in_call:
+            return
+        name = self._call_name.decode("utf-8", "replace").strip()
+        raw = self._call_args.decode("utf-8", "replace").strip() or "{}"
+        try:
+            args = json.loads(raw)
+        except json.JSONDecodeError:
+            args = None
+        if name and isinstance(args, dict):
+            self.tool_calls.append({
+                "id": f"call_{self._call_index}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+            })
+            self._call_index += 1
+        elif name or raw:
+            leftover = CALL + name + ARGS + raw
+            self.parts.append(leftover)
+        self._in_call = False
+        self._in_args = False
 
     def _emit(self, piece: str) -> str:
         if not piece:
@@ -211,6 +388,7 @@ class ReplyAssembler:
         return piece
 
     def finish(self) -> str:
+        self._close_call()
         if self.thinking:
             self.answer.finish()
             return ""

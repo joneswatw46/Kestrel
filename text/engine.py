@@ -5,11 +5,14 @@ Basalt `--serve` line protocol against an official directory.
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
 import threading
 import time
+
+from text.muse_template import render_atem
 
 
 class EngineError(RuntimeError):
@@ -18,20 +21,45 @@ class EngineError(RuntimeError):
 
 def mock_reply_ids(tokenizer, script: str) -> list[int]:
     """Encode a mock reply. `[THINK]...[/THINK]` becomes official control IDs."""
+    tool_name = None
+    tool_args = "{}"
+    if script.startswith("[TOOL_CALL]") and "[ARGS]" in script:
+        rest = script[len("[TOOL_CALL]"):]
+        tool_name, tool_args = rest.split("[ARGS]", 1)
+        tool_name = tool_name.strip()
+        tool_args = tool_args.strip() or "{}"
     if getattr(tokenizer, "family", "") == "muse":
+        message = tokenizer.special_text[tokenizer.message]
+        if tool_name:
+            try:
+                args = json.loads(tool_args)
+            except json.JSONDecodeError:
+                args = {}
+            if not isinstance(args, dict):
+                args = {}
+            rendered = f" to={tool_name}{message}{render_atem(tool_name, args)}"
+            return tokenizer.encode_prompt(rendered)
         if script.startswith("[THINK]") and "[/THINK]" in script:
             reason, answer = script[len("[THINK]"):].split("[/THINK]", 1)
             rendered = (
-                f" to=self{tokenizer.special_text[tokenizer.message]}{reason}"
+                f" to=self{message}{reason}"
                 f"{tokenizer.special_text[tokenizer.eom]}"
                 f"{tokenizer.special_text[tokenizer.start]}assistant to=user"
-                f"{tokenizer.special_text[tokenizer.message]}{answer}"
+                f"{message}{answer}"
             )
             return tokenizer.encode_prompt(rendered)
         rendered = (
-            f" to=user{tokenizer.special_text[tokenizer.message]}{script}"
+            f" to=user{message}{script}"
         )
         return tokenizer.encode_prompt(rendered)
+    if tool_name:
+        if tokenizer.tool_calls is None or tokenizer.tool_args is None:
+            raise EngineError("tekken.json has no tool-call special tokens")
+        ids = [tokenizer.tool_calls]
+        ids.extend(tokenizer.encode_text(tool_name))
+        ids.append(tokenizer.tool_args)
+        ids.extend(tokenizer.encode_text(tool_args))
+        return ids
     if script.startswith("[THINK]") and "[/THINK]" in script:
         reason, answer = script[len("[THINK]"):].split("[/THINK]", 1)
         ids = [tokenizer.think]
