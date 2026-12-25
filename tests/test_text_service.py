@@ -741,6 +741,7 @@ def main() -> None:
         test_launcher_starts_mock(model_dir)
         test_tools(model_dir)
         test_vision(model_dir)
+        test_encode_timeout_drains(model_dir)
     print("PASS text service")
 
 
@@ -896,6 +897,63 @@ def test_vision(model_dir: Path) -> None:
                 raise SystemExit(f"Nano remote image URLs must be HTTP 400: {e.code}")
     finally:
         stop_server(proc)
+    port = free_port()
+    proc = start_server(model_dir, port, "ENCODE-ERROR", vision=True)
+    try:
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": PNG}},
+                    {"type": "text", "text": "What color is this image?"},
+                ]}],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano encoder failure must stay HTTP 500")
+        except urllib.error.HTTPError as e:
+            if e.code != 500:
+                raise SystemExit(f"Nano encoder failure must be HTTP 500: {e.code}")
+    finally:
+        stop_server(proc)
+
+
+def test_encode_timeout_drains(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        engine_bin = Path(tmp) / "slow-enc"
+        write_fake_engine(engine_bin, """
+import sys, time
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+n = 0
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        n += 1
+        out = line.split()[2]
+        if n == 1:
+            time.sleep(1.2)
+            open(out, "wb").write(b"late")
+            sys.stdout.write("ENC OK 4\\n")
+        else:
+            open(out, "wb").write(b"next")
+            sys.stdout.write("ENC OK 7\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, encode_timeout=0.3)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "timed out" not in str(e):
+                raise SystemExit(f"slow encode must time out: {e}")
+        else:
+            raise SystemExit("slow encode should time out")
+        engine.encode_timeout = 5
+        rows, _path = engine.encode_images([PNG])
+        if rows != [7]:
+            raise SystemExit(f"late ENC reply leaked into the next encode: {rows}")
+        engine.close()
 
 
 if __name__ == "__main__":

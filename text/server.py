@@ -271,9 +271,6 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
                 return
-            except EngineError as e:
-                self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
-                return
             stop_ids = self.server.svc.stop_ids()
             if stream:
                 self.send_response(200)
@@ -391,6 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-tokens", type=int, default=128)
     ap.add_argument("--max-context", type=int, default=8192)
     ap.add_argument("--vision", action="store_true")
+    ap.add_argument("--encode-timeout", type=float, default=300)
     return ap
 
 
@@ -437,7 +435,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         engine = ProcessEngine(args.engine_bin, str(model_dir), spec=args.spec,
                                cache_dir=str(cache_dir) if cache_dir is not None else None,
-                               max_context=args.max_context, vision=args.vision)
+                               max_context=args.max_context, vision=args.vision,
+                               encode_timeout=args.encode_timeout)
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
                   vision=args.vision)
     httpd = TextServer((args.host, args.port), svc)

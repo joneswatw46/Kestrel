@@ -100,6 +100,8 @@ class MockEngine:
     def encode_images(self, urls: list[str]) -> tuple[list[int], str | None]:
         if not self.vision:
             raise EngineError("vision is off")
+        if self.scripts and self.scripts[0] == "ENCODE-ERROR":
+            raise EngineError("mock encoder failed")
         for url in urls:
             decode_data_url(url)
         self.last_images = list(urls)
@@ -158,7 +160,8 @@ class ProcessEngine:
     """One resident `basalt --model DIR --serve --spec 0` process."""
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
-                 cache_dir: str | None = None, max_context: int = 8192, vision: bool = False):
+                 cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
+                 encode_timeout: float = 300):
         if spec != 0:
             raise EngineError("Phase 4 text service requires --spec 0")
         if max_context < 1024 or max_context > 1048576:
@@ -169,6 +172,7 @@ class ProcessEngine:
         self.max_context = max_context
         self.ready_timeout = ready_timeout
         self.vision = vision
+        self.encode_timeout = encode_timeout
         self._vision_dir: tempfile.TemporaryDirectory[str] | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
@@ -267,10 +271,11 @@ class ProcessEngine:
                     self.proc.stdin.flush()
                 except OSError as e:
                     raise EngineError(f"engine closed during image encode: {e}") from e
-                deadline = time.time() + 300
+                deadline = time.time() + self.encode_timeout
                 while True:
                     remaining = deadline - time.time()
                     if remaining <= 0:
+                        self._drain_encode_reply()
                         raise EngineError("image encode timed out")
                     try:
                         line = self._readline(timeout=min(1.0, remaining))
@@ -286,12 +291,41 @@ class ProcessEngine:
                         parts.append(out)
                         break
                     if line.startswith("ENC ERR "):
-                        raise EngineError(line[8:])
+                        raise ValueError(line[8:] or "image encode failed")
                     if line.startswith("ERR "):
                         raise EngineError(line[4:])
         dest = root / "rows.sve"
         concat_embeddings(parts, dest)
         return rows, str(dest)
+
+    def _drain_encode_reply(self) -> None:
+        """Consume the late ENC reply so the next request cannot reuse it."""
+        deadline = time.time() + max(self.encode_timeout, 30.0)
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                self._stop_desynced_engine()
+                return
+            try:
+                line = self._readline(timeout=min(1.0, remaining))
+            except TimeoutError:
+                if self.proc is not None and self.proc.poll() is not None:
+                    return
+                continue
+            if not line:
+                return
+            line = line.strip()
+            if line.startswith("ENC OK ") or line.startswith("ENC ERR ") or line.startswith("ERR "):
+                return
+
+    def _stop_desynced_engine(self) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
 
     def close(self) -> None:
         if self._vision_dir is not None:
