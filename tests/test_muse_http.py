@@ -268,6 +268,9 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
     again.finish()
     if not again.tool_calls or again.tool_calls[0]["id"] != "call_1":
         raise SystemExit(f"Muse second-round tool id must not reuse call_0: {again.tool_calls}")
+    from text.template import next_call_index
+    if next_call_index([{"role": "assistant", "tool_calls": [{"id": "call_²"}]}]) != 0:
+        raise SystemExit("unicode tool ids must not crash Muse call numbering")
     mixed = render_chat([
         {"role": "system", "content": "REASONING effort: keep this."},
         {"role": "user", "content": "hi"},

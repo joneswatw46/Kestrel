@@ -96,19 +96,23 @@ def next_call_index(messages: list[dict] | None) -> int:
             if not isinstance(cid, str) or not cid:
                 continue
             used.add(cid)
-            if cid.startswith("call_") and cid[5:].isdigit():
-                nxt = max(nxt, int(cid[5:]) + 1)
+            suffix = cid[5:] if cid.startswith("call_") else ""
+            if suffix.isascii() and suffix.isdigit() and len(suffix) <= 9:
+                nxt = max(nxt, int(suffix) + 1)
     while f"call_{nxt}" in used:
         nxt += 1
     return nxt
 
 
 def _order_tool_results(messages: list[dict], start: int, results: list[dict]) -> list[dict]:
+    run_start = start
+    while run_start > 0 and messages[run_start - 1].get("role") == "assistant":
+        run_start -= 1
     calls: list[dict] = []
-    for message in reversed(messages[:start]):
-        if message.get("role") == "assistant" and message.get("tool_calls"):
-            calls = [call for call in message.get("tool_calls") or [] if isinstance(call, dict)]
-            break
+    for message in messages[run_start:start]:
+        if message.get("role") != "assistant":
+            continue
+        calls.extend(call for call in message.get("tool_calls") or [] if isinstance(call, dict))
     if not calls:
         return results
     by_id = {}

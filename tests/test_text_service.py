@@ -230,6 +230,21 @@ def test_tekken_template(model_dir: Path) -> None:
     ], tools=tools)
     if swapped.index("[TOOL_RESULTS]Rome[/TOOL_RESULTS]") > swapped.index("[TOOL_RESULTS]Paris[/TOOL_RESULTS]"):
         raise SystemExit(f"Nano tool results must follow call order: {swapped!r}")
+    split = render_chat([
+        {"role": "user", "content": "capitals?"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_0", "type": "function",
+             "function": {"name": "get_capital", "arguments": "{\"country\": \"Italy\"}"}},
+        ]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function",
+             "function": {"name": "get_capital", "arguments": "{\"country\": \"France\"}"}},
+        ]},
+        {"role": "tool", "content": "Paris", "tool_call_id": "call_1"},
+        {"role": "tool", "content": "Rome", "tool_call_id": "call_0"},
+    ], tools=tools)
+    if split.index("[TOOL_RESULTS]Rome[/TOOL_RESULTS]") > split.index("[TOOL_RESULTS]Paris[/TOOL_RESULTS]"):
+        raise SystemExit(f"Nano split assistant tool results must follow merged call order: {split!r}")
     none_render = render_chat([
         {"role": "user", "content": "Italy?"},
         {"role": "assistant", "content": None, "tool_calls": [{
@@ -261,6 +276,11 @@ def test_tekken_template(model_dir: Path) -> None:
     again.finish()
     if not again.tool_calls or again.tool_calls[0]["id"] != "call_1":
         raise SystemExit(f"Nano second-round tool id must not reuse call_0: {again.tool_calls}")
+    from text.template import next_call_index
+    if next_call_index([{"role": "assistant", "tool_calls": [{"id": "call_²"}]}]) != 0:
+        raise SystemExit("unicode tool ids must not crash call numbering")
+    if next_call_index([{"role": "assistant", "tool_calls": [{"id": "call_" + ("9" * 5000)}]}]) != 0:
+        raise SystemExit("oversized tool ids must not crash call numbering")
 
 
 def test_openai_and_sse(model_dir: Path) -> None:

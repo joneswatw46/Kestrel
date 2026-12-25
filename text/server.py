@@ -238,7 +238,11 @@ class Handler(BaseHTTPRequestHandler):
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         try:
             tokens: list[int] = []
-            assembler = self.server.svc.assembler(tools if offer_tools else None, messages)
+            try:
+                assembler = self.server.svc.assembler(tools if offer_tools else None, messages)
+            except ValueError as e:
+                self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
+                return
             stop_ids = self.server.svc.stop_ids()
             if stream:
                 self.send_response(200)
