@@ -598,6 +598,18 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         require_muse_tensor_formats(kir, plan)
         import layout as layout_id
         defaults = plan.get("defaults") or {}
+        if not isinstance(defaults, dict):
+            raise layout_id.LayoutError("execution.kplan missing kernel/layout/context defaults")
+        if defaults.get("sm") != 120 or defaults.get("tp") != 1 or defaults.get("rank") != 0:
+            raise layout_id.LayoutError("execution.kplan defaults are not SM120 TP1 rank 0")
+        if defaults.get("values") != "native" or defaults.get("rewrite") != "none":
+            raise layout_id.LayoutError("execution.kplan defaults refuse MXFP8 rewrite")
+        if defaults.get("context") != "sm120-tp1-rank0":
+            raise layout_id.LayoutError("execution.kplan context default is not sm120-tp1-rank0")
+        if defaults.get("mapping") != plan.get("mapping"):
+            raise layout_id.LayoutError("execution.kplan mapping default does not match the plan")
+        if defaults.get("layout_id") != plan.get("layout_id"):
+            raise layout_id.LayoutError("execution.kplan layout default does not match the plan")
         if defaults.get("kernel") != plan.get("kernel"):
             raise layout_id.LayoutError("execution.kplan kernel default does not match the plan")
         selected = layout_id.select_kplan_kernel(defaults)
