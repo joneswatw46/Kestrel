@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-slot OpenAI-compatible text server for an official Nano directory."""
+"""Single-slot OpenAI-compatible text server for official Nano or Muse directories."""
 from __future__ import annotations
 
 import argparse
@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
+from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
+from text.muse_template import encode_single_user as encode_muse_user  # noqa: E402
+from text.muse_template import user_text as muse_user_text  # noqa: E402
+from text.muse_tok import MuseTokenizer, MuseTokenizerError  # noqa: E402
 from text.official import OfficialDirError, muse_nvfp4, require_official_dir  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
 
@@ -64,15 +68,32 @@ MIN_CONTEXT = 1024
 
 
 class Service:
-    def __init__(self, model_dir: Path, tokenizer: Tekken, engine, max_tokens: int,
-                 max_context: int = 8192):
+    def __init__(self, model_dir: Path, tokenizer, engine, max_tokens: int,
+                 max_context: int = 8192, family: str = "nano"):
         self.model_dir = model_dir
         self.tokenizer = tokenizer
         self.engine = engine
         self.max_tokens = max_tokens
         self.max_context = max_context
         self.slot = Slot(engine)
-        self.model_name = "kestrel-nano"
+        self.family = family
+        self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
+
+    def encode_chat(self, messages: list[dict]) -> list[int]:
+        if self.family == "muse":
+            return encode_muse_user(self.tokenizer, muse_user_text(messages))
+        return encode_single_user(self.tokenizer, user_text(messages))
+
+    def assembler(self):
+        if self.family == "muse":
+            return MuseReplyAssembler(self.tokenizer)
+        return ReplyAssembler(self.tokenizer)
+
+    def stop_ids(self) -> set[int]:
+        extra = getattr(self.tokenizer, "stop_ids", None)
+        if extra:
+            return set(extra)
+        return {self.tokenizer.eos}
 
 
 def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int]:
@@ -125,13 +146,13 @@ def completion(cid: str, model: str, content: str, finish: str) -> dict:
     }
 
 
-def reply_finish(engine, tokens: list[int], eos: int, cancelled: bool) -> str:
+def reply_finish(engine, tokens: list[int], stop_ids: set[int], cancelled: bool) -> str:
     if cancelled:
         return "cancel"
     reported = getattr(engine, "last_finish", "stop")
     if reported in ("length", "cancel", "error"):
         return "length" if reported == "length" else reported
-    if not tokens or tokens[-1] != eos:
+    if not tokens or tokens[-1] not in stop_ids:
         return "length"
     return "stop"
 
@@ -190,11 +211,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
             messages, stream, max_tokens = parse_chat(body, self.server.svc.max_tokens)
-            prompt = encode_single_user(self.server.svc.tokenizer, user_text(messages))
+            prompt = self.server.svc.encode_chat(messages)
             if len(prompt) > self.server.svc.max_context:
                 raise ValueError(
                     f"prompt has {len(prompt)} tokens, max context is {self.server.svc.max_context}")
-        except (ValueError, json.JSONDecodeError, OfficialDirError) as e:
+        except (ValueError, json.JSONDecodeError, OfficialDirError, MuseTokenizerError) as e:
             self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             return
         cancel = threading.Event()
@@ -204,7 +225,8 @@ class Handler(BaseHTTPRequestHandler):
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         try:
             tokens: list[int] = []
-            assembler = ReplyAssembler(self.server.svc.tokenizer)
+            assembler = self.server.svc.assembler()
+            stop_ids = self.server.svc.stop_ids()
             if stream:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -221,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                     if cancel.is_set():
                         cancelled = True
                         break
-                    if token == self.server.svc.tokenizer.eos:
+                    if token in stop_ids:
                         tokens.append(token)
                         continue
                     tokens.append(token)
@@ -243,7 +265,7 @@ class Handler(BaseHTTPRequestHandler):
             if assembler.seen_think:
                 text = text.lstrip("\n")
             finish = reply_finish(
-                self.server.svc.engine, tokens, self.server.svc.tokenizer.eos, cancelled)
+                self.server.svc.engine, tokens, stop_ids, cancelled)
             if stream:
                 if cancelled:
                     if not self._client_gone():
@@ -322,16 +344,23 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         model_dir = require_official_dir(args.model_dir)
-        if muse_nvfp4.looks_like_muse_dir(model_dir):
-            print("kestrel-text: Muse text service is not the Nano Tekken path", file=sys.stderr)
-            return 2
+        muse = muse_nvfp4.looks_like_muse_dir(model_dir)
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
         plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
         # Identity/layout already verified. Runtime then reads kplan defaults.
         plan = json.loads((plan_dir / "execution.kplan").read_bytes())
-        layout_id.read_kplan_defaults(plan)
-        tokenizer = Tekken(model_dir / "tekken.json")
-    except (OfficialDirError, PlanError, ValueError, layout_id.LayoutError) as e:
+        if muse:
+            defaults = plan.get("defaults") or {}
+            if (plan.get("kernel") != muse_nvfp4.KERNEL or defaults.get("kernel") != muse_nvfp4.KERNEL
+                    or defaults.get("mapping") != muse_nvfp4.MAPPING or defaults.get("rewrite") != "none"):
+                raise ValueError("execution.kplan kernel defaults are not the Muse NVFP4 mixed path")
+            tokenizer = MuseTokenizer(model_dir / "tokenizer.json", model_dir / "config.json")
+            family = "muse"
+        else:
+            layout_id.read_kplan_defaults(plan)
+            tokenizer = Tekken(model_dir / "tekken.json")
+            family = "nano"
+    except (OfficialDirError, PlanError, ValueError, layout_id.LayoutError, MuseTokenizerError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     cache_dir = Path(args.cache).resolve() if args.cache else (
@@ -348,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
         engine = ProcessEngine(args.engine_bin, str(model_dir), spec=args.spec,
                                cache_dir=str(cache_dir) if cache_dir is not None else None,
                                max_context=args.max_context)
-    svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context)
+    svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family)
     httpd = TextServer((args.host, args.port), svc)
     print(f"kestrel text service on http://{args.host}:{args.port} spec=0 temperature=0", flush=True)
     try:

@@ -187,16 +187,19 @@ def main() -> None:
         launched = run_launch(["--model-dir", str(muse), "--mock-engine", "--check"])
         if launched.returncode != 0 or "intermediate plan verified" not in launched.stdout:
             raise SystemExit(f"launcher must accept Muse fixture after first load: {launched}")
-        if "text service ready" in launched.stdout:
+        if "accepted official directory" in launched.stdout:
             raise SystemExit("Muse --check must not claim the Nano text service is ready")
         started = run_launch(["--model-dir", str(muse), "--mock-engine"])
-        if started.returncode == 0 or "Nano Tekken path" not in (started.stderr + started.stdout):
-            raise SystemExit(f"Muse mock start must refuse the Nano Tekken service: {started}")
+        started_out = started.stderr + started.stdout
+        if started.returncode == 0:
+            raise SystemExit(f"Muse mock start with a broken tokenizer must refuse: {started}")
+        if "tekken.json" in started_out or "[INST]" in started_out:
+            raise SystemExit(f"Muse mock start must not use Nano Tekken: {started}")
         native = run_launch(["--model-dir", str(muse)])
         native_out = native.stderr + native.stdout
         if native.returncode == 0:
             raise SystemExit(f"fixture Muse start must not become a live service: {native}")
-        if "Nano Tekken path" in native_out:
+        if "tekken.json" in native_out or "Nano Tekken" in native_out:
             raise SystemExit(f"Muse start must not stay on Nano Tekken: {native}")
         live = kir["tensors"]["model.language_model.layers.0.mlp.gate_proj.weight"]
         if live["shape"] != [256, 128] or live["dtype"] != "U8" or live["size"] != 256 * 128:

@@ -189,28 +189,10 @@ int main(int argc, char** argv) try {
     }
     if (check_only) {
         if (is_muse_nvfp4_dir(root))
-            std::cout << "accepted official Muse directory; intermediate plan verified\n";
+            std::cout << "accepted official Muse directory; intermediate plan verified; Muse text service ready\n";
         else
             std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
         return 0;
-    }
-    if (is_muse_nvfp4_dir(root)) {
-        // Mock engine is the Nano Tekken fixture path. Real Muse start uses the
-        // museglimmer engine --serve line protocol, with vision/tools/DFlash off.
-        if (mock_engine)
-            refuse("Muse text service is not the Nano Tekken path; native GPU load uses the museglimmer engine");
-        const std::string engine = find_engine(engine_bin, argv[0]);
-        if (engine.empty()) refuse("need --engine-bin BIN for native Muse serve");
-        std::vector<std::string> muse_args = {
-            engine, "--serve", "--model", fs::absolute(root).string(),
-            "--spec", "0", "--max-context", max_context,
-        };
-        std::vector<char*> muse_cargs;
-        muse_cargs.reserve(muse_args.size() + 1);
-        for (auto& a : muse_args) muse_cargs.push_back(a.data());
-        muse_cargs.push_back(nullptr);
-        execvp(muse_cargs[0], muse_cargs.data());
-        refuse(std::string("cannot start native Muse serve: ") + std::strerror(errno));
     }
 
     const std::string service = find_service();
@@ -229,7 +211,11 @@ int main(int argc, char** argv) try {
         }
     } else {
         const std::string engine = find_engine(engine_bin, argv[0]);
-        if (engine.empty()) refuse("need --engine-bin BIN for the official text service");
+        if (engine.empty()) {
+            if (is_muse_nvfp4_dir(root))
+                refuse("need --engine-bin BIN for native Muse serve");
+            refuse("need --engine-bin BIN for the official text service");
+        }
         args.push_back("--engine-bin");
         args.push_back(engine);
     }

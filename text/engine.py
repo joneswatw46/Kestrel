@@ -18,6 +18,20 @@ class EngineError(RuntimeError):
 
 def mock_reply_ids(tokenizer, script: str) -> list[int]:
     """Encode a mock reply. `[THINK]...[/THINK]` becomes official control IDs."""
+    if getattr(tokenizer, "family", "") == "muse":
+        if script.startswith("[THINK]") and "[/THINK]" in script:
+            reason, answer = script[len("[THINK]"):].split("[/THINK]", 1)
+            rendered = (
+                f" to=self{tokenizer.special_text[tokenizer.message]}{reason}"
+                f"{tokenizer.special_text[tokenizer.eom]}"
+                f"{tokenizer.special_text[tokenizer.start]}assistant to=user"
+                f"{tokenizer.special_text[tokenizer.message]}{answer}"
+            )
+            return tokenizer.encode_prompt(rendered)
+        rendered = (
+            f" to=user{tokenizer.special_text[tokenizer.message]}{script}"
+        )
+        return tokenizer.encode_prompt(rendered)
     if script.startswith("[THINK]") and "[/THINK]" in script:
         reason, answer = script[len("[THINK]"):].split("[/THINK]", 1)
         ids = [tokenizer.think]
