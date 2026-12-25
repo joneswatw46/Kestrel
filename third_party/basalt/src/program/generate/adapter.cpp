@@ -498,8 +498,6 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
     const bool native_muse = basalt::models::museglimmer::is_official_dir(o.model);
     const bool native = native_nano || native_muse;
     if (native_muse && o.serve) {
-        if (o.vision)
-            return fatal_start_error("--serve: native Muse keeps vision off");
         if (o.grammar)
             return fatal_start_error("--serve: native Muse keeps tools and grammar off");
         o.spec = 0;

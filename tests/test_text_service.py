@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, ProcessEngine  # noqa: E402
 from text.plan import write_fixture_plan  # noqa: E402
+from text.spec import SpecError, resolve_spec  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import encode_chat, encode_single_user, render_chat, render_single_user  # noqa: E402
 
@@ -49,6 +50,7 @@ def write_tekken(path: Path) -> None:
         7: "[AVAILABLE_TOOLS]", 8: "[/AVAILABLE_TOOLS]",
         9: "[TOOL_RESULTS]", 10: "[/TOOL_RESULTS]",
         11: "[TOOL_CALLS]", 12: "[ARGS]",
+        13: "[IMG]",
         34: "[THINK]", 35: "[/THINK]",
         36: "[MODEL_SETTINGS]", 37: "[/MODEL_SETTINGS]",
     }
@@ -107,14 +109,20 @@ def post(port: int, payload: dict, timeout: float = 5.0):
         return resp.status, json.loads(resp.read().decode())
 
 
-def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0):
+PNG = ("data:image/png;base64,"
+       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/"
+       "pLvAAAAAElFTkSuQmCC")
+
+
+def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, vision: bool = False):
     env = os.environ.copy()
     env["KESTREL_TEXT_SERVICE"] = str(ROOT / "text" / "server.py")
-    proc = subprocess.Popen(
-        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
-         "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
-         "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    cmd = [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+           "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+           "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"]
+    if vision:
+        cmd.append("--vision")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         wait_health(port)
     except Exception:
@@ -374,8 +382,11 @@ def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
             "max_tokens": 64,
         })
         content = body["choices"][0]["message"]["content"]
+        reasoning = body["choices"][0]["message"].get("reasoning_content")
         if content != "hello" or "secret" in content or "[THINK]" in content:
             raise SystemExit(f"thinking tokens leaked into the reply: {body}")
+        if reasoning != "secret":
+            raise SystemExit(f"Nano HTTP must return reasoning_content: {body}")
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",
             data=json.dumps({
@@ -390,6 +401,7 @@ def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
         with urllib.request.urlopen(req, timeout=5) as resp:
             raw = resp.read().decode()
         pieces = []
+        reasoned = []
         for line in raw.splitlines():
             if not line.startswith("data: "):
                 continue
@@ -400,9 +412,31 @@ def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
             delta = chunk["choices"][0]["delta"]
             if "content" in delta:
                 pieces.append(delta["content"])
+            if "reasoning_content" in delta:
+                reasoned.append(delta["reasoning_content"])
         streamed = "".join(pieces)
-        if streamed != "hello":
+        if streamed != "hello" or "secret" in streamed:
             raise SystemExit(f"stream reply after thinking mismatch: {raw!r}")
+        if "".join(reasoned) != "secret":
+            raise SystemExit(f"stream must emit reasoning_content: {raw!r}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "[THINK]secret[/THINK]\nhello")
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 3,
+        })
+        message = body["choices"][0]["message"]
+        if message.get("content"):
+            raise SystemExit(f"truncated thinking must not look like an answer: {body}")
+        if not message.get("reasoning_content"):
+            raise SystemExit(f"truncated thinking must still return reasoning_content: {body}")
+        if body["choices"][0]["finish_reason"] != "length":
+            raise SystemExit(f"truncated thinking must be length: {body}")
     finally:
         stop_server(proc)
 
@@ -624,6 +658,33 @@ raise SystemExit(1)
         else:
             raise SystemExit("failed engine should not become READY")
 
+        silent = Path(tmp) / "silent-engine"
+        pid_file = Path(tmp) / "silent.pid"
+        write_fake_engine(silent, f"""
+import os, sys, time
+from pathlib import Path
+Path({str(pid_file)!r}).write_text(str(os.getpid()))
+time.sleep(30)
+""")
+        try:
+            ProcessEngine(str(silent), str(model_dir), spec=0, ready_timeout=0.4)
+            raise SystemExit("silent engine should not become READY")
+        except EngineError as e:
+            if "READY" not in str(e):
+                raise SystemExit(f"silent engine must fail READY: {e}")
+        deadline = time.time() + 3
+        while time.time() < deadline and not pid_file.exists():
+            time.sleep(0.05)
+        if not pid_file.exists():
+            raise SystemExit("silent engine did not record its pid")
+        pid = int(pid_file.read_text())
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            pass
+        else:
+            raise SystemExit("READY timeout must stop the unready engine process")
+
         dying = Path(tmp) / "die-engine"
         write_fake_engine(dying, """
 import sys
@@ -701,6 +762,56 @@ def test_max_context_limit(model_dir: Path) -> None:
         raise SystemExit(f"text service must refuse --max-context above 1M: {bad}")
 
 
+def test_spec_policy(model_dir: Path) -> None:
+    if resolve_spec("nano", model_dir, None, mock_engine=True) != 0:
+        raise SystemExit("mock Nano without an MTP head must stay --spec 0")
+    if resolve_spec("nano", model_dir, 0) != 0:
+        raise SystemExit("--spec 0 must stay the explicit off switch")
+    (model_dir / "params.json").write_text(json.dumps({"mtp": {"n_layers": 1, "depth": 3}}))
+    try:
+        if resolve_spec("nano", model_dir, None) != 2:
+            raise SystemExit("Nano must default to --spec 2 when the native MTP head is present")
+        if resolve_spec("nano", model_dir, 0) != 0:
+            raise SystemExit("Nano --spec 0 must turn speculative decoding off")
+        if resolve_spec("nano", model_dir, 2) != 2:
+            raise SystemExit("Nano --spec 2 must stay on when the MTP head is present")
+        try:
+            resolve_spec("nano", model_dir, 5)
+            raise SystemExit("Nano --spec above 4 must be refused")
+        except SpecError:
+            pass
+    finally:
+        (model_dir / "params.json").write_bytes(b"x")
+    try:
+        resolve_spec("nano", model_dir, 2)
+        raise SystemExit("Nano --spec 2 without an MTP head must be refused")
+    except SpecError:
+        pass
+
+    port = free_port()
+    proc = subprocess.Popen(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+         "--port", str(port), "--script", "hello", "--spec", "2"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_health(port)
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Nano mock --spec 2 HTTP mismatch: {body}")
+    finally:
+        stop_server(proc)
+
+    launched = subprocess.run(
+        [str(BIN), "--model-dir", str(model_dir), "--mock-engine", "--spec", "-1"],
+        text=True, capture_output=True)
+    if launched.returncode == 0 or "non-negative" not in (launched.stderr + launched.stdout):
+        raise SystemExit(f"launcher must refuse a negative --spec: {launched}")
+
+
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
     proc = subprocess.Popen(
@@ -731,8 +842,11 @@ def main() -> None:
         test_stream_engine_error(model_dir)
         test_process_engine_ready_and_stderr(model_dir)
         test_max_context_limit(model_dir)
+        test_spec_policy(model_dir)
         test_launcher_starts_mock(model_dir)
         test_tools(model_dir)
+        test_vision(model_dir)
+        test_encode_timeout_drains(model_dir)
     print("PASS text service")
 
 
@@ -820,8 +934,243 @@ def test_tools(model_dir: Path) -> None:
         except urllib.error.HTTPError as e:
             if e.code != 400:
                 raise SystemExit(f"Nano tool_calls without tools must be HTTP 400: {e.code}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,aaaa"}},
+                ]}],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano image parts must stay HTTP 400 while vision is off")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Nano image parts must be HTTP 400: {e.code}")
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Nano text path broke after image refusal: {body}")
     finally:
         stop_server(proc)
+
+
+def test_vision(model_dir: Path) -> None:
+    from text.vision import expand_image_pads
+    tok = Tekken(model_dir / "tekken.json")
+    ids = encode_chat(tok, [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": PNG}},
+        {"type": "text", "text": "What color?"},
+    ]}], allow_images=True)
+    pad = tok.special_id("[IMG]")
+    if ids.count(pad) != 1:
+        raise SystemExit(f"Nano vision template must place one [IMG] placeholder: {ids}")
+    expanded = expand_image_pads(ids, pad, [4])
+    if expanded.count(pad) != 4:
+        raise SystemExit(f"Nano vision must expand one [IMG] to encoder rows: {expanded}")
+    port = free_port()
+    proc = start_server(model_dir, port, "red", vision=True)
+    try:
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": PNG}},
+                {"type": "text", "text": "What color is this image?"},
+            ]}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "red":
+            raise SystemExit(f"Nano vision HTTP must accept image parts: {body}")
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "red":
+            raise SystemExit(f"Nano text path broke after vision: {body}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "https://example.invalid/x.png"}},
+                ]}],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano remote image URLs must stay HTTP 400")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Nano remote image URLs must be HTTP 400: {e.code}")
+    finally:
+        stop_server(proc)
+    port = free_port()
+    proc = start_server(model_dir, port, "ENCODE-ERROR", vision=True)
+    try:
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": PNG}},
+                    {"type": "text", "text": "What color is this image?"},
+                ]}],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano encoder failure must stay HTTP 500")
+        except urllib.error.HTTPError as e:
+            if e.code != 500:
+                raise SystemExit(f"Nano encoder failure must be HTTP 500: {e.code}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": PNG}},
+                    {"type": "text", "text": "What color is this image?"},
+                ]}],
+                "temperature": 0,
+                "stream": True,
+            })
+            raise SystemExit("Nano streamed encoder failure must stay HTTP 500")
+        except urllib.error.HTTPError as e:
+            if e.code != 500:
+                raise SystemExit(f"Nano streamed encoder failure must be HTTP 500: {e.code}")
+    finally:
+        stop_server(proc)
+
+
+def test_encode_timeout_drains(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        engine_bin = Path(tmp) / "slow-enc"
+        write_fake_engine(engine_bin, """
+import sys, time
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+n = 0
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        n += 1
+        out = line.split()[2]
+        if n == 1:
+            time.sleep(1.2)
+            open(out, "wb").write(b"late")
+            sys.stdout.write("ENC OK 4\\n")
+        else:
+            open(out, "wb").write(b"next")
+            sys.stdout.write("ENC OK 7\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, encode_timeout=0.3)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "timed out" not in str(e):
+                raise SystemExit(f"slow encode must time out: {e}")
+        else:
+            raise SystemExit("slow encode should time out")
+        engine.encode_timeout = 5
+        rows, _path = engine.encode_images([PNG])
+        if rows != [7]:
+            raise SystemExit(f"late ENC reply leaked into the next encode: {rows}")
+        engine.close()
+
+        failed = Path(tmp) / "err-enc"
+        write_fake_engine(failed, """
+import sys
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        sys.stdout.write("ENC ERR encoder oom\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(failed), str(model_dir), spec=0, ready_timeout=3, vision=True)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "encoder oom" not in str(e):
+                raise SystemExit(f"ENC ERR must stay an engine failure: {e}")
+        except ValueError as e:
+            raise SystemExit(f"ENC ERR must not look like a client error: {e}")
+        else:
+            raise SystemExit("ENC ERR should fail encode")
+        engine.close()
+
+        hung = Path(tmp) / "hung-enc"
+        write_fake_engine(hung, """
+import sys, time
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        time.sleep(30)
+        continue
+    if line.startswith("GEN "):
+        sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(hung), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, encode_timeout=0.3)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "timed out" not in str(e):
+                raise SystemExit(f"hung encode must time out: {e}")
+        else:
+            raise SystemExit("hung encode should time out")
+        tokens = list(engine.generate([1, 2, 3], 4, threading.Event()))
+        if tokens != [1000]:
+            raise SystemExit(f"hung encode must restart the engine for later text: {tokens}")
+        engine.close()
+
+        restarted = Path(tmp) / "restart-enc"
+        marker = Path(tmp) / "restarted"
+        write_fake_engine(restarted, f"""
+import sys, time
+from pathlib import Path
+flag = Path({str(marker)!r})
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        if not flag.exists():
+            flag.write_text("1")
+            time.sleep(30)
+            continue
+        out = line.split()[2]
+        open(out, "wb").write(b"ok")
+        sys.stdout.write("ENC OK 3\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("GEN ") or line.startswith("GENI "):
+        sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(restarted), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, encode_timeout=0.3)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "timed out" not in str(e):
+                raise SystemExit(f"restart encode must time out: {e}")
+        else:
+            raise SystemExit("restart encode should time out")
+        engine.encode_timeout = 5
+        rows, _path = engine.encode_images([PNG])
+        if rows != [3]:
+            raise SystemExit(f"restarted engine must encode on the new stdout queue: {rows}")
+        tokens = list(engine.generate([1, 2, 3], 4, threading.Event()))
+        if tokens != [1000]:
+            raise SystemExit(f"restarted engine must generate after encode: {tokens}")
+        engine.close()
 
 
 if __name__ == "__main__":

@@ -20,7 +20,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <cmath>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -82,6 +84,96 @@ bool fill_geometry(const core::Json& cfg, Geometry& g, std::string& err) {
     return true;
 }
 
+int video_ratio(const core::Json* from_config, const core::Json& vid) {
+    double raw = 1;
+    if (from_config && from_config->is_number()) raw = from_config->num();
+    else if (const core::Json* v = vid.get("video_compression_ratio"); v && v->is_number()) raw = v->num();
+    const int r = (int) raw;
+    if (r < 1) return 1;
+    const int s = (int) std::sqrt((double) r);
+    return s * s == r ? r : 1;
+}
+
+bool fill_native_vision_kv(const fs::path& root, const core::Json& cfg, Pack& p, std::string& err) {
+    p.native_kv = {};
+    if (!p.find("v.patch_embd")) return true;
+    const core::Json* vis = cfg.get("vision_config");
+    if (!vis || !vis->is_object()) {
+        err = "config.json has a Muse vision tower and no vision_config";
+        return false;
+    }
+    if (const core::Json* mt = vis->get("model_type");
+        !mt || !mt->is_string() || mt->s != "muse_glimmer_vision") {
+        err = "config.json vision model_type is not muse_glimmer_vision";
+        return false;
+    }
+    const int layers = (int) num(vis->get("num_hidden_layers"));
+    const int width = (int) num(vis->get("hidden_size"));
+    const int ff = (int) num(vis->get("intermediate_size"));
+    const int heads = (int) num(vis->get("num_attention_heads"));
+    const int patch = (int) num(vis->get("patch_size"));
+    const int merge = (int) num(vis->get("merge_size"));
+    const int temporal = (int) num(vis->get("patch_temporal"));
+    const int grid = (int) num(vis->get("pos_emb_height"));
+    const int grid_w = (int) num(vis->get("pos_emb_width"));
+    const float eps = (float) num(vis->get("layer_norm_eps"), 1e-5);
+    const core::Json* rope = vis->get("rope_parameters");
+    const float theta = (float) num(rope ? rope->get("rope_theta") : vis->get("rope_theta"), 10000);
+    const int proj = (int) num(cfg.get("projector_hidden_size"));
+    const core::Json* kinds = vis->get("layer_types");
+    if (layers < 1 || !kinds || !kinds->is_array() || (int) kinds->items.size() != layers || grid != grid_w) {
+        err = "official Muse vision geometry is incomplete";
+        return false;
+    }
+    core::Json proc;
+    const fs::path proc_path = root / "processor_config.json";
+    if (fs::is_regular_file(proc_path)) {
+        std::string text;
+        if (!read_file(proc_path, text, err)) return false;
+        if (!core::parse_json(text.data(), text.size(), proc, err) || !proc.is_object()) {
+            err = "processor_config.json: " + err;
+            return false;
+        }
+    }
+    const core::Json* img = proc.get("image_processor");
+    const core::Json* vid = proc.get("video_processor");
+    const core::Json empty;
+    const core::Json& image = img && img->is_object() ? *img : empty;
+    const core::Json& video = vid && vid->is_object() ? *vid : empty;
+    std::ostringstream kv;
+    kv << "{\"gguf_kv\":{";
+    kv << "\"museglimmer.vision.block_count\":" << layers << ",";
+    kv << "\"museglimmer.vision.embedding_length\":" << width << ",";
+    kv << "\"museglimmer.vision.feed_forward_length\":" << ff << ",";
+    kv << "\"museglimmer.vision.attention.head_count\":" << heads << ",";
+    kv << "\"museglimmer.vision.attention.layer_norm_epsilon\":" << eps << ",";
+    kv << "\"museglimmer.vision.full_attention_pattern\":[";
+    for (size_t i = 0; i < kinds->items.size(); ++i) {
+        if (i) kv << ",";
+        const core::Json& item = kinds->items[i];
+        kv << (item.is_string() && item.s == "full_attention" ? "true" : "false");
+    }
+    kv << "],";
+    kv << "\"museglimmer.vision.patch_size\":" << patch << ",";
+    kv << "\"museglimmer.vision.merge_size\":" << merge << ",";
+    kv << "\"museglimmer.vision.temporal_patch_size\":" << temporal << ",";
+    kv << "\"museglimmer.vision.position_grid\":" << grid << ",";
+    kv << "\"museglimmer.vision.rope.freq_base\":" << theta << ",";
+    kv << "\"museglimmer.vision.projector_hidden_size\":" << proj << ",";
+    kv << "\"museglimmer.vision.max_image_tokens\":" << (int) num(image.get("max_image_tokens"), 4096) << ",";
+    kv << "\"museglimmer.vision.max_video_frame_tokens\":" << (int) num(video.get("max_video_frame_tokens"), 256) << ",";
+    kv << "\"museglimmer.vision.video_fps\":" << num(video.get("fps"), 2.0) << ",";
+    kv << "\"museglimmer.vision.video_max_frames\":" << (int) num(video.get("num_frames"), 600) << ",";
+    kv << "\"museglimmer.vision.video_compression_ratio\":" << video_ratio(vis->get("video_compression_ratio"), video);
+    kv << "}}";
+    const std::string text = kv.str();
+    if (!core::parse_json(text.data(), text.size(), p.native_kv, err) || !p.native_kv.is_object()) {
+        err = "native Muse vision metadata: " + err;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 bool is_official_dir(const std::string& path) {
@@ -132,6 +224,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         err = "native Muse recipe is missing text tensors";
         return false;
     }
+    if (!fill_native_vision_kv(fs::path(path), cfg, p, err)) return false;
     return true;
 }
 

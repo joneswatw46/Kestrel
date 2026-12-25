@@ -350,8 +350,9 @@ uint64_t vhead_bytes(const Geometry& g, const std::vector<ExpertLayer>& experts,
 /// head), cut to a multiple of 16, with the list's `path` and a `note` on a list skipped. A non-empty return is the error.
 std::string read_draft_ids(int n_vocab, std::vector<int32_t>& ids, std::string& path, std::string& note);
 /// The device bytes the MTP head takes beside the weights: the draft head's rows, their map and the spare rows' staging
-/// (`ids` tokens in the list, 0 for the whole head, which takes no rows of its own) and the 2-bit copy of its rows.
-uint64_t draft_head_bytes(const Geometry& g, size_t ids);
+/// (`ids` tokens in the list, 0 for the whole head, which takes no rows of its own). Native mode keeps BF16 rows and no
+/// MXFP8 copy; pack mode keeps the MXFP8 rows and the 2-bit copy of those rows.
+uint64_t draft_head_bytes(const Geometry& g, size_t ids, bool native = false);
 /// The dry run (--gpu-plan's memory section): the main card's start and, in gpu-mode peer, the experts' blocks on the others.
 void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p);
 

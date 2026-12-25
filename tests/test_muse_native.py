@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
+from test_muse_nvfp4 import fixture_tensors, write_muse_fixture, write_safetensors  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
 
 NATIVE = Path(sys.argv[1]).resolve()
@@ -63,6 +63,58 @@ def write_mini_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: boo
     (root / "tokenizer.json").write_text(json.dumps(tok))
 
 
+
+def write_complete_vision_fixture(root: Path) -> None:
+    write_muse_fixture(root)
+    tensors = fixture_tensors()
+    width, ff = 128, 128
+
+    def bf16(name: str, shape: list[int]) -> None:
+        n = 1
+        for dim in shape:
+            n *= dim
+        tensors[name] = ("BF16", shape, bytes(n * 2))
+
+    bf16("model.vision_tower.patch_embedder.patch_embedding.weight", [width, 1176])
+    bf16("model.vision_tower.patch_embedder.position_embedding_table.weight", [1024, width])
+    bf16("model.vision_tower.ln_pre.weight", [width])
+    bf16("model.vision_tower.ln_pre.bias", [width])
+    bf16("model.vision_tower.ln_post.weight", [width])
+    bf16("model.vision_tower.ln_post.bias", [width])
+    bf16("model.vision_adapter.fc1.weight", [width, width * 4])
+    bf16("model.vision_adapter.fc2.weight", [width, width])
+    prefix = "model.vision_tower.layers.0."
+    for name in ("norm1.weight", "norm1.bias", "norm2.weight", "norm2.bias",
+                 "attn.q_proj.bias", "attn.k_proj.bias", "attn.v_proj.bias", "attn.proj.bias",
+                 "mlp.fc2.bias"):
+        bf16(prefix + name, [width])
+    bf16(prefix + "mlp.fc1.bias", [ff])
+    write_safetensors(root / "model-00001-of-00005.safetensors", tensors)
+    index = json.loads((root / "model.safetensors.index.json").read_text())
+    index["weight_map"] = {name: "model-00001-of-00005.safetensors" for name in tensors}
+    (root / "model.safetensors.index.json").write_text(json.dumps(index))
+    config = json.loads((root / "config.json").read_text())
+    config["projector_hidden_size"] = width
+    config["out_hidden_size"] = width * 4
+    config["vision_config"] = {
+        "model_type": "muse_glimmer_vision",
+        "hidden_size": width,
+        "intermediate_size": ff,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 1,
+        "patch_size": 14,
+        "merge_size": 2,
+        "patch_temporal": 2,
+        "pos_emb_height": 32,
+        "pos_emb_width": 32,
+        "layer_norm_eps": 1e-5,
+        "rope_parameters": {"rope_theta": 10000.0},
+        "layer_types": ["window_attention"],
+        "hidden_act": "gelu",
+    }
+    (root / "config.json").write_text(json.dumps(config))
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
@@ -76,6 +128,13 @@ def main() -> None:
         opened = run_native(muse)
         if opened.returncode != 0:
             raise SystemExit(f"native loader must bind the fixture: {opened.stdout}{opened.stderr}")
+
+        vision = base / "vision"
+        write_complete_vision_fixture(vision)
+        ensure_startup_plan(vision, pin_official=False)
+        vision_open = run_native(vision)
+        if vision_open.returncode != 0:
+            raise SystemExit(f"native loader must bind a complete vision tower: {vision_open.stdout}{vision_open.stderr}")
 
         missing = base / "missing"
         write_muse_fixture(missing)

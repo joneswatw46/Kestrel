@@ -214,12 +214,124 @@ void tile_scales(const std::uint8_t* src, std::int64_t rows, std::int64_t K, std
     }
 }
 
+bool add_cat(NativeIndex& ix, const std::string& dest, const std::vector<std::string>& srcs, int type,
+             std::string& err) {
+    Recipe r;
+    r.kind = Recipe::Kind::Cat;
+    r.type = type;
+    std::uint64_t bytes = 0;
+    std::uint64_t width = 0;
+    for (const std::string& src : srcs) {
+        const KirTensor* rec = nullptr;
+        if (!need_kir(ix, src, rec, err)) return false;
+        if (type == kTypeBF16 && rec->dtype != "BF16")
+            return fail(err, "layout identity mismatch: " + src + " is not BF16");
+        r.srcs.push_back(src);
+        bytes += rec->size;
+        if (rec->shape.size() == 1) width += rec->shape[0];
+    }
+    r.bytes = bytes;
+    r.shape = width ? std::vector<std::uint64_t>{width} : std::vector<std::uint64_t>{bytes};
+    add_recipe(ix, dest, std::move(r));
+    return true;
+}
+
+bool add_mx8(NativeIndex& ix, const std::string& dest, const std::vector<std::string>& bases,
+             std::string& err) {
+    Recipe r;
+    r.kind = Recipe::Kind::Mxfp8Blocks;
+    r.type = kTypeMxfp8;
+    std::int64_t rows = 0;
+    std::int64_t K = 0;
+    for (const std::string& base : bases) {
+        const KirTensor *w = nullptr, *sc = nullptr;
+        if (!need_kir(ix, base + ".weight", w, err) || !need_kir(ix, base + ".weight_scale_inv", sc, err))
+            return false;
+        if (w->format != "MXFP8" || w->dtype != "F8_E4M3" || w->shape.size() != 2)
+            return fail(err, "layout identity mismatch: " + base + ".weight is not MXFP8");
+        if (sc->dtype != "U8" || sc->shape.size() != 2)
+            return fail(err, "layout identity mismatch: " + base + ".weight_scale_inv layout");
+        const std::int64_t part_rows = rows_of(*w);
+        const std::int64_t part_k = cols_of(*w);
+        if (part_k <= 0 || part_k % 128)
+            return fail(err, "layout identity mismatch: " + base + " K is not a multiple of 128");
+        if (rows_of(*sc) != part_rows || cols_of(*sc) != part_k / 32)
+            return fail(err, "layout identity mismatch: " + base + " MXFP8 scale shape");
+        if (K == 0) K = part_k;
+        if (part_k != K) return fail(err, "layout identity mismatch: stacked MXFP8 K differs");
+        r.srcs.push_back(base + ".weight");
+        r.srcs.push_back(base + ".weight_scale_inv");
+        r.rows.push_back(part_rows);
+        rows += part_rows;
+    }
+    r.cols = K;
+    r.bytes = mx8_bytes(rows, K);
+    r.shape = {(std::uint64_t)K, (std::uint64_t)rows};
+    add_recipe(ix, dest, std::move(r));
+    return true;
+}
+
+bool bind_vision_recipes(NativeIndex& ix, std::string& err) {
+    const std::string patch = "model.vision_tower.patch_embedder.patch_embedding.weight";
+    if (!ix.kir.count(patch)) return true;
+    int n_layers = 0;
+    for (const auto& [name, _] : ix.kir) {
+        const std::string prefix = "model.vision_tower.layers.";
+        if (name.rfind(prefix, 0) != 0) continue;
+        const auto rest = name.substr(prefix.size());
+        const auto dot = rest.find('.');
+        if (dot == std::string::npos) continue;
+        n_layers = std::max(n_layers, std::stoi(rest.substr(0, dot)) + 1);
+    }
+    if (n_layers <= 0) return fail(err, "model.kir has a Muse vision patch embedder and no vision layers");
+    if (!add_copy(ix, "v.patch_embd", patch, kTypeBF16, err) ||
+        !add_copy(ix, "v.position_embd", "model.vision_tower.patch_embedder.position_embedding_table.weight",
+                  kTypeBF16, err) ||
+        !add_copy(ix, "v.ln_pre.weight", "model.vision_tower.ln_pre.weight", kTypeBF16, err) ||
+        !add_copy(ix, "v.ln_pre.bias", "model.vision_tower.ln_pre.bias", kTypeBF16, err) ||
+        !add_copy(ix, "v.ln_post.weight", "model.vision_tower.ln_post.weight", kTypeBF16, err) ||
+        !add_copy(ix, "v.ln_post.bias", "model.vision_tower.ln_post.bias", kTypeBF16, err) ||
+        !add_copy(ix, "v.adapter_fc1", "model.vision_adapter.fc1.weight", kTypeBF16, err) ||
+        !add_copy(ix, "v.adapter_fc2", "model.vision_adapter.fc2.weight", kTypeBF16, err) ||
+        !add_copy(ix, "v.projection", "model.vision_projection.weight", kTypeBF16, err))
+        return false;
+    for (int l = 0; l < n_layers; ++l) {
+        const std::string L = "model.vision_tower.layers." + std::to_string(l) + ".";
+        const std::string b = "v.blk." + std::to_string(l) + ".";
+        if (!add_copy(ix, b + "ln1.weight", L + "norm1.weight", kTypeBF16, err) ||
+            !add_copy(ix, b + "ln1.bias", L + "norm1.bias", kTypeBF16, err) ||
+            !add_copy(ix, b + "ln2.weight", L + "norm2.weight", kTypeBF16, err) ||
+            !add_copy(ix, b + "ln2.bias", L + "norm2.bias", kTypeBF16, err) ||
+            !add_mx8(ix, b + "attn_qkv.weight", {L + "attn.q_proj", L + "attn.k_proj", L + "attn.v_proj"},
+                     err) ||
+            !add_cat(ix, b + "attn_qkv.bias",
+                     {L + "attn.q_proj.bias", L + "attn.k_proj.bias", L + "attn.v_proj.bias"}, kTypeBF16,
+                     err) ||
+            !add_mx8(ix, b + "attn_out.weight", {L + "attn.proj"}, err) ||
+            !add_copy(ix, b + "attn_out.bias", L + "attn.proj.bias", kTypeBF16, err) ||
+            !add_fp4(ix, b + "ffn_up", {L + "mlp.fc1"}, err) ||
+            !add_copy(ix, b + "ffn_up.bias", L + "mlp.fc1.bias", kTypeBF16, err) ||
+            !add_mx8(ix, b + "ffn_down.weight", {L + "mlp.fc2"}, err) ||
+            !add_copy(ix, b + "ffn_down.bias", L + "mlp.fc2.bias", kTypeBF16, err))
+            return false;
+        const KirTensor* fc1 = nullptr;
+        if (!need_kir(ix, L + "mlp.fc1.weight", fc1, err)) return false;
+        if (fc1->format != "W4A16_NVFP4")
+            return fail(err, "layout identity mismatch: vision fc1 must stay W4A16_NVFP4");
+    }
+    return true;
+}
+
 }  // namespace
 
 std::int64_t pad128(std::int64_t n) { return (n + 127) / 128 * 128; }
 
 std::uint64_t planes_bytes(std::int64_t rows, std::int64_t K) {
     return (std::uint64_t)rows * (std::uint64_t)K / 64 * 36;
+}
+
+std::uint64_t mx8_bytes(std::int64_t rows, std::int64_t K) {
+    return (std::uint64_t)rows * (std::uint64_t)(K / 128) * 132;
 }
 
 bool is_official_dir(const fs::path& path) {
@@ -456,7 +568,7 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
             !need_dest(b + "ffn_down.input_scale") || !need_dest(b + "post_ffw_norm.weight"))
             return false;
     }
-    return true;
+    return bind_vision_recipes(ix, err);
 }
 
 bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::uint8_t>& out,
@@ -473,6 +585,66 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
         if (!t) return fail(err, "missing " + rec.srcs[0]);
         out.resize(t->size);
         return pread_all((fs::path(ix.root) / t->shard).string(), t->offset, out.data(), t->size, err);
+    }
+    if (rec.kind == Recipe::Kind::Cat) {
+        out.clear();
+        for (const std::string& src : rec.srcs) {
+            const KirTensor* t = kir(src);
+            if (!t) return fail(err, "missing " + src);
+            const size_t at = out.size();
+            out.resize(at + t->size);
+            if (!pread_all((fs::path(ix.root) / t->shard).string(), t->offset, out.data() + at, t->size, err))
+                return false;
+        }
+        if (out.size() != rec.bytes) return fail(err, name + " concat size mismatch");
+        return true;
+    }
+    if (rec.kind == Recipe::Kind::Mxfp8Blocks) {
+        const std::int64_t K = rec.cols;
+        if (K <= 0 || K % 128) return fail(err, name + " MXFP8 K is not a multiple of 128");
+        std::int64_t rows = 0;
+        for (std::int64_t r : rec.rows) rows += r;
+        out.assign((size_t)mx8_bytes(rows, K), 0);
+        std::int64_t at = 0;
+        std::vector<std::uint8_t> codes;
+        std::vector<std::uint8_t> scales;
+        for (size_t i = 0; i < rec.rows.size(); ++i) {
+            const KirTensor* w = kir(rec.srcs[i * 2]);
+            const KirTensor* sc = kir(rec.srcs[i * 2 + 1]);
+            if (!w || !sc) return fail(err, "missing MXFP8 source for " + name);
+            const std::int64_t part = rec.rows[i];
+            const std::uint64_t code_bytes = (std::uint64_t)part * (std::uint64_t)K;
+            const std::uint64_t scale_bytes = (std::uint64_t)part * (std::uint64_t)(K / 32);
+            if (w->size != code_bytes)
+                return fail(err, rec.srcs[i * 2] + " size does not match the MXFP8 codes");
+            if (sc->size != scale_bytes)
+                return fail(err, rec.srcs[i * 2 + 1] + " size does not match the MXFP8 scales");
+            codes.resize((size_t)code_bytes);
+            scales.resize((size_t)scale_bytes);
+            if (!pread_all((fs::path(ix.root) / w->shard).string(), w->offset, codes.data(), code_bytes, err) ||
+                !pread_all((fs::path(ix.root) / sc->shard).string(), sc->offset, scales.data(), scale_bytes, err))
+                return false;
+            for (std::int64_t r = 0; r < part; ++r) {
+                const std::uint8_t* rc = codes.data() + (size_t)r * (size_t)K;
+                const std::uint8_t* rs = scales.data() + (size_t)r * (size_t)(K / 32);
+                std::uint8_t* ro = out.data() + (size_t)(at + r) * (size_t)(K / 128) * 132;
+                for (std::int64_t g = 0; g < K / 128; ++g) {
+                    std::uint8_t* blk = ro + g * 132;
+                    for (int s = 0; s < 4; ++s) {
+                        if (rs[g * 4 + s] == 0xFF)
+                            return fail(err, rec.srcs[i * 2 + 1] + " has a NaN UE8M0 scale");
+                        blk[s] = rs[g * 4 + s];
+                    }
+                    for (int c = 0; c < 128; ++c) {
+                        if ((rc[g * 128 + c] & 0x7F) == 0x7F)
+                            return fail(err, rec.srcs[i * 2] + " has a NaN E4M3 code");
+                        blk[4 + c] = rc[g * 128 + c];
+                    }
+                }
+            }
+            at += part;
+        }
+        return true;
     }
     if (rec.kind != Recipe::Kind::Nvfp4Planes) return fail(err, "unknown native Muse recipe");
     std::int64_t rows = 0;

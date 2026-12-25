@@ -21,6 +21,7 @@ from text.muse_tok import (
 )
 from text.tekken import Utf8Stream
 from text.template import next_call_index
+from text.vision import MUSE_PATCH, content_parts
 
 CUTOFF = "2026-02-28"
 DEFAULT_EFFORT = "xhigh"
@@ -320,9 +321,10 @@ def encode_single_user(tokenizer: MuseTokenizer, content: str, *, when: str | No
 
 def encode_chat(tokenizer: MuseTokenizer, messages: list[dict], *, when: str | None = None,
                 reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None,
-                offer_tools: bool = True) -> list[int]:
+                offer_tools: bool = True, allow_images: bool = False) -> list[int]:
     return tokenizer.encode_prompt(render_chat(messages, when=when, reasoning_effort=reasoning_effort,
-                                               tools=tools, offer_tools=offer_tools))
+                                               tools=tools, offer_tools=offer_tools,
+                                               allow_images=allow_images))
 
 
 def user_text(messages: list[dict]) -> str:
@@ -332,9 +334,18 @@ def user_text(messages: list[dict]) -> str:
     return text_content(messages[0].get("content"))
 
 
+def _user_body(content, allow_images: bool) -> str:
+    if not allow_images:
+        return escape_text(text_content(content))
+    pieces = []
+    for kind, value in content_parts(content, allow_images=True):
+        pieces.append(MUSE_PATCH if kind == "image" else escape_text(value))
+    return "".join(pieces)
+
+
 def render_chat(messages: list[dict], *, when: str | None = None,
                 reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None,
-                offer_tools: bool = True) -> str:
+                offer_tools: bool = True, allow_images: bool = False) -> str:
     _require_chat(messages, tools)
     rest = list(messages)
     instructions = None
@@ -355,7 +366,7 @@ def render_chat(messages: list[dict], *, when: str | None = None,
         if role in ("system", "developer"):
             out.extend((START, role, MESSAGE, escape_text(text_content(message.get("content"))), EOT))
         elif role == "user":
-            out.extend((START, "user", MESSAGE, escape_text(text_content(message.get("content"))), EOT))
+            out.extend((START, "user", MESSAGE, _user_body(message.get("content"), allow_images), EOT))
         elif role == "assistant":
             reasoning = message.get("reasoning_content") or message.get("reasoning")
             body = escape_text(text_content(message.get("content")))
@@ -406,7 +417,10 @@ class ReplyAssembler:
         self.seen_think = False
         self.skip_answer_prefix = False
         self.answer = Utf8Stream()
+        self.reason = Utf8Stream()
         self.parts: list[str] = []
+        self.reasoning_parts: list[str] = []
+        self.emit_field = "content"
         self.buf = ""
         self.tool_calls: list[dict] = []
         self._tool_body = Utf8Stream()
@@ -418,19 +432,19 @@ class ReplyAssembler:
         if token in self.tok.stop_ids:
             return ""
         if token == self.tok.start:
-            self._flush_text()
+            leftover = self._flush_text()
             self.state = "header"
             self.header = ""
             self.recipient = ""
-            return ""
+            return leftover
         if token == self.tok.message:
             self._open_message()
             return ""
         if token == self.tok.eom:
-            self._flush_text()
+            leftover = self._flush_text()
             self.state = "header"
             self.header = ""
-            return ""
+            return leftover
         if token in self.tok.special_text:
             return ""
         piece = self.tok.token_bytes(token)
@@ -443,7 +457,13 @@ class ReplyAssembler:
                 self._tool_parts.append(text)
             return ""
         if self.thinking:
-            return ""
+            if self.recipient != "self":
+                return ""
+            text = self.reason.push(piece)
+            if text:
+                self.reasoning_parts.append(text)
+            self.emit_field = "reasoning_content"
+            return text
         return self._emit(self.answer.push(piece))
 
     def _open_message(self) -> None:
@@ -488,14 +508,25 @@ class ReplyAssembler:
             self._call_index += 1
         self._in_tool = False
 
-    def _flush_text(self) -> None:
+    def _flush_text(self) -> str:
+        leftover = ""
         if self._in_tool:
             self._close_tool()
         elif self.state == "content" and not self.thinking:
-            self._emit(self.answer.finish())
+            leftover = self._emit(self.answer.finish())
+        elif self.thinking:
+            if self.recipient == "self":
+                leftover = self.reason.finish()
+                if leftover:
+                    self.reasoning_parts.append(leftover)
+                    self.emit_field = "reasoning_content"
+            else:
+                self.reason.finish()
+            self.answer.finish()
         else:
             self.answer.finish()
         self.thinking = False
+        return leftover
 
     def _emit(self, piece: str) -> str:
         if not piece:
@@ -506,7 +537,12 @@ class ReplyAssembler:
                 return ""
             self.skip_answer_prefix = False
         self.parts.append(piece)
+        self.emit_field = "content"
         return piece
+
+    @property
+    def reasoning_content(self) -> str:
+        return "".join(self.reasoning_parts)
 
     def finish(self) -> str:
         if self.state == "header" and self.header.strip() and not self.header.strip().startswith(("to=", "assistant")):
@@ -514,5 +550,4 @@ class ReplyAssembler:
             leftover = self.header
             self.header = ""
             return self._emit(leftover)
-        self._flush_text()
-        return ""
+        return self._flush_text()

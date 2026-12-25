@@ -26,6 +26,7 @@ from text.muse_tok import (  # noqa: E402
     BOS, BYTE_TO_UNICODE, END_TEXT, EOM, EOT, MESSAGE, MUSE_SPLIT, START, MuseTokenizer,
 )
 from text.plan import ensure_startup_plan  # noqa: E402
+from text.spec import SpecError, resolve_spec  # noqa: E402
 
 LAUNCH = Path(sys.argv[1]).resolve()
 DATE = "2026-01-02"
@@ -40,6 +41,10 @@ def write_http_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: boo
         EOT: 259,
         START: 260,
         MESSAGE: 261,
+        "<|patch|>": 262,
+        "<|image_start|>": 263,
+        "<|image_end|>": 264,
+        "<|video|>": 265,
     }
     vocab.update(specials)
     tok = {
@@ -49,9 +54,10 @@ def write_http_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: boo
             "vocab": vocab,
             "merges": [["!", "\""], ["#", "$"]],
         },
-        "added_tokens": [
-            {"id": idx, "content": name, "special": True} for name, idx in specials.items()
-        ],
+        "added_tokens": (
+            [{"id": 300 + i, "content": f"<|reserved_{i}|>", "special": True} for i in range(80)]
+            + [{"id": idx, "content": name, "special": True} for name, idx in specials.items()]
+        ),
         "pre_tokenizer": {
             "type": "Sequence",
             "pretokenizers": [
@@ -107,7 +113,13 @@ def post(port: int, payload: dict, timeout: float = 5.0):
         return resp.status, json.loads(resp.read().decode())
 
 
-def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, launcher: bool = False):
+PNG = ("data:image/png;base64,"
+       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/"
+       "pLvAAAAAElFTkSuQmCC")
+
+
+def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, launcher: bool = False,
+                 vision: bool = False):
     env = os.environ.copy()
     env["KESTREL_TEXT_SERVICE"] = str(ROOT / "text" / "server.py")
     env["KESTREL_MUSE_DATE"] = DATE
@@ -118,6 +130,8 @@ def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, la
         cmd = [sys.executable, "-B", str(ROOT / "text" / "server.py"),
                "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
                "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"]
+    if vision:
+        cmd.append("--vision")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         wait_health(port)
@@ -171,9 +185,13 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
         + MESSAGE + "working" + EOM + START + "assistant to=user" + MESSAGE + "hello" + EOT)
     pieces = [assembler.push(token) for token in framed]
     tail = assembler.finish()
-    visible = "".join(pieces) + tail
+    visible = "".join(assembler.parts)
+    if tail and assembler.emit_field == "content":
+        visible += tail
     if visible != "hello" or "secret" in visible or "working" in visible:
         raise SystemExit(f"non-user Muse recipients leaked into content: {visible!r}")
+    if assembler.reasoning_content != "secret" or "working" in assembler.reasoning_content:
+        raise SystemExit(f"Muse assembler must keep self reasoning: {assembler.reasoning_content!r}")
 
     rendered = render_chat([
         {"role": "system", "content": "Answer briefly."},
@@ -370,8 +388,37 @@ def test_http_chat_sse_cancel(model_dir: Path) -> None:
             "max_tokens": 64,
         })
         content = body["choices"][0]["message"]["content"]
+        reasoning = body["choices"][0]["message"].get("reasoning_content")
         if content != "hello" or "secret" in content:
             raise SystemExit(f"Muse reasoning leaked into the reply: {body}")
+        if reasoning != "secret":
+            raise SystemExit(f"Muse HTTP must return reasoning_content: {body}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "[THINK]" + ("plan " * 40) + "[/THINK]\nhello")
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 32,
+        })
+        message = body["choices"][0]["message"]
+        if message.get("content"):
+            raise SystemExit(f"Muse thinking must consume max_tokens before content: {body}")
+        if not message.get("reasoning_content"):
+            raise SystemExit(f"truncated Muse thinking must return reasoning_content: {body}")
+        if body["choices"][0]["finish_reason"] != "length":
+            raise SystemExit(f"truncated Muse thinking must be length: {body}")
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 512,
+        })
+        message = body["choices"][0]["message"]
+        if message.get("content") != "hello" or "plan" not in (message.get("reasoning_content") or ""):
+            raise SystemExit(f"Muse needs enough max_tokens for thinking plus content: {body}")
     finally:
         stop_server(proc)
 
@@ -482,6 +529,37 @@ def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
         raise SystemExit(f"Muse HTTP without engine must not load Tekken: {no_bin}")
 
 
+def test_spec_stays_off(model_dir: Path) -> None:
+    if resolve_spec("muse", model_dir, None) != 0 or resolve_spec("muse", model_dir, 0) != 0:
+        raise SystemExit("Muse must stay --spec 0 without a dflash pack")
+    try:
+        resolve_spec("muse", model_dir, 2)
+        raise SystemExit("Muse --spec 2 must be refused without a dflash pack")
+    except SpecError:
+        pass
+    stray = model_dir / "dflash.stub"
+    stray.write_text("not a drafter")
+    try:
+        resolve_spec("muse", model_dir, 2)
+        raise SystemExit("a stray dflash name must not enable Muse --spec")
+    except SpecError:
+        pass
+    finally:
+        stray.unlink()
+    refused = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+         "--port", "9", "--spec", "2"],
+        text=True, capture_output=True)
+    if refused.returncode == 0 or "dflash" not in (refused.stderr + refused.stdout):
+        raise SystemExit(f"Muse HTTP must refuse --spec 2 without a dflash pack: {refused}")
+    launched = subprocess.run(
+        [str(LAUNCH), "--model-dir", str(model_dir), "--mock-engine", "--spec", "2"],
+        text=True, capture_output=True)
+    if launched.returncode == 0 or "dflash" not in (launched.stderr + launched.stdout):
+        raise SystemExit(f"Muse launcher must refuse --spec 2 without a dflash pack: {launched}")
+
+
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
     proc = start_server(model_dir, port, "hello", launcher=True)
@@ -528,6 +606,71 @@ def test_tools(model_dir: Path) -> None:
         except urllib.error.HTTPError as e:
             if e.code != 400:
                 raise SystemExit(f"Muse tool_calls without tools must be HTTP 400: {e.code}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,aaaa"}},
+                ]}],
+                "temperature": 0,
+            })
+            raise SystemExit("Muse image parts must stay HTTP 400 while vision is off")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Muse image parts must be HTTP 400: {e.code}")
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or "choices" not in body:
+            raise SystemExit(f"Muse text path broke after image refusal: {body}")
+    finally:
+        stop_server(proc)
+
+
+def test_muse_pad_lookup() -> None:
+    startup = (ROOT / "third_party/basalt/src/program/cli/startup.cpp").read_text()
+    if "muse_special_id_text" not in startup:
+        raise SystemExit("Muse startup must scan tokenizer.json text for specials past the JSON array keep")
+    if "kJsonArrayKeep" in startup:
+        raise SystemExit("Muse startup must not depend on the truncated JSON array view")
+
+
+def test_vision(model_dir: Path) -> None:
+    from text.muse_tok import MuseTokenizer
+    from text.vision import expand_image_pads
+    tok = MuseTokenizer(model_dir / "tokenizer.json", model_dir / "config.json")
+    ids = encode_chat(tok, [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": PNG}},
+        {"type": "text", "text": "What color?"},
+    ]}], allow_images=True)
+    pad = tok.special_id("<|patch|>")
+    if ids.count(pad) != 1:
+        raise SystemExit(f"Muse vision template must place one <|patch|> placeholder: {ids}")
+    expanded = expand_image_pads(ids, pad, [4], tok.special_id("<|image_start|>"),
+                                 tok.special_id("<|image_end|>"))
+    if expanded.count(pad) != 4:
+        raise SystemExit(f"Muse vision must expand one <|patch|> to encoder rows: {expanded}")
+    port = free_port()
+    proc = start_server(model_dir, port, "red", vision=True)
+    try:
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": PNG}},
+                {"type": "text", "text": "What color is this image?"},
+            ]}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or "choices" not in body:
+            raise SystemExit(f"Muse vision HTTP must accept image parts: {body}")
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or "choices" not in body:
+            raise SystemExit(f"Muse text path broke after vision: {body}")
     finally:
         stop_server(proc)
 
@@ -537,11 +680,14 @@ def main() -> None:
         base = Path(tmp)
         muse = base / "muse"
         write_muse_http(muse)
+        test_muse_pad_lookup()
         test_template_and_tokenizer(muse)
         test_http_chat_sse_cancel(muse)
         test_refuse_and_nano(base, muse)
+        test_spec_stays_off(muse)
         test_launcher_starts_mock(muse)
         test_tools(muse)
+        test_vision(muse)
         checked = subprocess.run(
             [str(LAUNCH), "--model-dir", str(muse), "--mock-engine", "--check"],
             text=True, capture_output=True)

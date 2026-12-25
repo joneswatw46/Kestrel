@@ -210,7 +210,7 @@ if(BUILD_TESTING)
   set_tests_properties(launch-reject PROPERTIES LABELS "tp1")
   add_test(NAME text-service COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_text_service.py $<TARGET_FILE:kestrel-run>)
-  set_tests_properties(text-service PROPERTIES LABELS "tp1" TIMEOUT 60)
+  set_tests_properties(text-service PROPERTIES LABELS "tp1" TIMEOUT 90)
   add_test(NAME tekken-split COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tekken_split.py)
   set_tests_properties(tekken-split PROPERTIES LABELS "tp1")
@@ -268,7 +268,7 @@ if(BUILD_TESTING)
   set_tests_properties(load-order-kplan PROPERTIES LABELS "tp1")
   add_test(NAME muse-http COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_http.py $<TARGET_FILE:kestrel-run>)
-  set_tests_properties(muse-http PROPERTIES LABELS "tp1" TIMEOUT 60)
+  set_tests_properties(muse-http PROPERTIES LABELS "tp1" TIMEOUT 90)
   add_test(NAME first-load-hash COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_first_load_hash.py $<TARGET_FILE:kestrel-inspect>)
   set_tests_properties(first-load-hash PROPERTIES LABELS "tp1")

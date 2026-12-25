@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 
 from text.tekken import Tekken, Utf8Stream
+from text.vision import NANO_IMAGE, content_parts
 
 SETTINGS = '{"reasoning_effort": "high"}'
 BOS, EOS, INST, INST_END = "<s>", "</s>", "[INST]", "[/INST]"
@@ -23,6 +24,7 @@ THINK, THINK_END = "[THINK]", "[/THINK]"
 TOOLS, TOOLS_END = "[AVAILABLE_TOOLS]", "[/AVAILABLE_TOOLS]"
 RESULTS, RESULTS_END = "[TOOL_RESULTS]", "[/TOOL_RESULTS]"
 CALL, ARGS = "[TOOL_CALLS]", "[ARGS]"
+IMG = NANO_IMAGE
 TURN_JOIN = "\n\n"
 
 
@@ -172,14 +174,14 @@ def user_text(messages: list[dict]) -> str:
 
 
 def render_chat(messages: list[dict], tools: list[dict] | None = None,
-                offer_tools: bool = True) -> str:
-    return "".join(text for text, _special in _chat_spans(messages, tools, offer_tools))
+                offer_tools: bool = True, allow_images: bool = False) -> str:
+    return "".join(text for text, _special in _chat_spans(messages, tools, offer_tools, allow_images))
 
 
 def encode_chat(tokenizer: Tekken, messages: list[dict], tools: list[dict] | None = None,
-                offer_tools: bool = True) -> list[int]:
+                offer_tools: bool = True, allow_images: bool = False) -> list[int]:
     ids: list[int] = []
-    for text, special in _chat_spans(messages, tools, offer_tools):
+    for text, special in _chat_spans(messages, tools, offer_tools, allow_images):
         if special:
             ids.append(tokenizer.special_id(text))
         else:
@@ -188,7 +190,7 @@ def encode_chat(tokenizer: Tekken, messages: list[dict], tools: list[dict] | Non
 
 
 def _chat_spans(messages: list[dict], tools: list[dict] | None = None,
-                offer_tools: bool = True) -> list[tuple[str, bool]]:
+                offer_tools: bool = True, allow_images: bool = False) -> list[tuple[str, bool]]:
     _require_chat(messages, tools)
     tool_defs = _tool_defs(tools) if offer_tools else []
     spans: list[tuple[str, bool]] = [(BOS, True)]
@@ -226,10 +228,22 @@ def _chat_spans(messages: list[dict], tools: list[dict] | None = None,
                 data(SETTINGS)
                 ctl(MODEL_SETTINGS_END)
                 head_done = True
-            pieces = [text_content(item.get("content")) for item in run]
-            joined = TURN_JOIN.join(piece for piece in pieces if piece)
             ctl(INST)
-            data(joined)
+            if not allow_images:
+                pieces = [text_content(item.get("content")) for item in run]
+                data(TURN_JOIN.join(piece for piece in pieces if piece))
+            else:
+                first = True
+                for item in run:
+                    parts = content_parts(item.get("content"), allow_images=True)
+                    if not first:
+                        data(TURN_JOIN)
+                    first = False
+                    for kind, value in parts:
+                        if kind == "image":
+                            ctl(IMG)
+                        else:
+                            data(value)
             ctl(INST_END)
         elif role == "assistant":
             raw: list[str | tuple[str]] = []
@@ -312,7 +326,10 @@ class ReplyAssembler:
         self.seen_think = False
         self.skip_answer_prefix = False
         self.answer = Utf8Stream()
+        self.reason = Utf8Stream()
         self.parts: list[str] = []
+        self.reasoning_parts: list[str] = []
+        self.emit_field = "content"
         self.tool_calls: list[dict] = []
         self._call_name = bytearray()
         self._call_args = bytearray()
@@ -328,9 +345,13 @@ class ReplyAssembler:
             self.seen_think = True
             return ""
         if token == self.tok.think_end:
+            leftover = self.reason.finish()
+            if leftover:
+                self.reasoning_parts.append(leftover)
             self.thinking = False
             self.skip_answer_prefix = True
-            return ""
+            self.emit_field = "reasoning_content"
+            return leftover
         if self.tools and token == self.tok.tool_calls:
             self._close_call()
             self._in_call = True
@@ -344,7 +365,11 @@ class ReplyAssembler:
         if token < 1000:
             return ""
         if self.thinking:
-            return ""
+            piece = self.reason.push(self.tok.token_bytes(token))
+            if piece:
+                self.reasoning_parts.append(piece)
+            self.emit_field = "reasoning_content"
+            return piece
         piece = self.tok.token_bytes(token)
         if self._in_call:
             if self._in_args:
@@ -385,11 +410,21 @@ class ReplyAssembler:
                 return ""
             self.skip_answer_prefix = False
         self.parts.append(piece)
+        self.emit_field = "content"
         return piece
+
+    @property
+    def reasoning_content(self) -> str:
+        return "".join(self.reasoning_parts)
 
     def finish(self) -> str:
         self._close_call()
         if self.thinking:
+            leftover = self.reason.finish()
+            if leftover:
+                self.reasoning_parts.append(leftover)
             self.answer.finish()
-            return ""
+            self.emit_field = "reasoning_content"
+            return leftover
+        self.emit_field = "content"
         return self._emit(self.answer.finish())

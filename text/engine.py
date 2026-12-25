@@ -9,10 +9,13 @@ import json
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 from text.muse_template import render_atem
+from text.vision import concat_embeddings, decode_data_url, parse_enc_ok
 
 
 class EngineError(RuntimeError):
@@ -74,24 +77,38 @@ class MockEngine:
     """Scripted token engine. After cancel, reset() must run before reuse."""
 
     def __init__(self, tokenizer, scripts: list[str] | None = None, delay_s: float = 0.0,
-                 max_context: int = 8192):
+                 max_context: int = 8192, vision: bool = False):
         self.tok = tokenizer
         self.scripts = scripts or ["hello"]
         self.delay = delay_s
         self.max_context = max_context
+        self.vision = vision
         self.turns = 0
         self.dirty = False
         self.cancelled_tail: list[int] = []
         self.last_prompt: list[int] = []
+        self.last_images: list[str] = []
         self.last_finish = "stop"
         self.eos = tokenizer.eos
+        self.mock_image_rows = 4
 
     def reset(self) -> None:
         self.dirty = False
         self.cancelled_tail = []
         self.last_finish = "stop"
 
-    def generate(self, ids: list[int], max_new: int, cancel: threading.Event):
+    def encode_images(self, urls: list[str]) -> tuple[list[int], str | None]:
+        if not self.vision:
+            raise EngineError("vision is off")
+        if self.scripts and self.scripts[0] == "ENCODE-ERROR":
+            raise EngineError("mock encoder failed")
+        for url in urls:
+            decode_data_url(url)
+        self.last_images = list(urls)
+        return [self.mock_image_rows] * len(urls), None
+
+    def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
+                 embeddings: str | None = None):
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         if self.dirty:
@@ -140,19 +157,24 @@ class MockEngine:
 
 
 class ProcessEngine:
-    """One resident `basalt --model DIR --serve --spec 0` process."""
+    """One resident `basalt --model DIR --serve --spec N` process."""
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
-                 cache_dir: str | None = None, max_context: int = 8192):
-        if spec != 0:
-            raise EngineError("Phase 4 text service requires --spec 0")
+                 cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
+                 encode_timeout: float = 300):
+        if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
+            raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
             raise EngineError("--max-context is outside 1,024 .. 1,048,576")
         self.engine_bin = engine_bin
         self.model_dir = model_dir
+        self.spec = spec
         self.cache_dir = cache_dir
         self.max_context = max_context
         self.ready_timeout = ready_timeout
+        self.vision = vision
+        self.encode_timeout = encode_timeout
+        self._vision_dir: tempfile.TemporaryDirectory[str] | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
         self.last_finish = "stop"
@@ -160,26 +182,30 @@ class ProcessEngine:
         self._stderr_lock = threading.Lock()
         self._stdout_q: queue.Queue[str | None] = queue.Queue()
         self._stdout_eof = False
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
         self._start()
 
-    def _drain_stderr(self) -> None:
-        if self.proc is None or self.proc.stderr is None:
+    def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stderr is None:
             return
-        for line in self.proc.stderr:
+        for line in proc.stderr:
+            if proc is not self.proc:
+                return
             with self._stderr_lock:
                 self._stderr_tail.append(line)
                 if len(self._stderr_tail) > 200:
                     self._stderr_tail.pop(0)
 
-    def _drain_stdout(self) -> None:
-        if self.proc is None or self.proc.stdout is None:
-            self._stdout_q.put(None)
+    def _drain_stdout(self, proc: subprocess.Popen[str], out_q: queue.Queue[str | None]) -> None:
+        if proc.stdout is None:
+            out_q.put(None)
             return
         try:
-            for line in self.proc.stdout:
-                self._stdout_q.put(line)
+            for line in proc.stdout:
+                out_q.put(line)
         finally:
-            self._stdout_q.put(None)
+            out_q.put(None)
 
     def _stderr_text(self) -> str:
         with self._stderr_lock:
@@ -197,36 +223,178 @@ class ProcessEngine:
         return line
 
     def _start(self) -> None:
-        cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0",
+        cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", str(self.spec),
                "--max-context", str(self.max_context)]
+        if self.vision:
+            cmd.append("--vision")
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, env=env)
-        threading.Thread(target=self._drain_stderr, daemon=True).start()
-        threading.Thread(target=self._drain_stdout, daemon=True).start()
+        self._stdout_q = queue.Queue()
+        self._stdout_eof = False
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr, args=(self.proc,), daemon=True)
+        self._stdout_thread = threading.Thread(
+            target=self._drain_stdout, args=(self.proc, self._stdout_q), daemon=True)
+        self._stderr_thread.start()
+        self._stdout_thread.start()
         deadline = time.time() + self.ready_timeout
-        while time.time() < deadline:
-            remaining = max(0.0, deadline - time.time())
-            try:
-                line = self._readline(timeout=min(1.0, remaining) or 0.01)
-            except TimeoutError:
-                if self.proc.poll() is not None:
+        try:
+            while time.time() < deadline:
+                remaining = max(0.0, deadline - time.time())
+                try:
+                    line = self._readline(timeout=min(1.0, remaining) or 0.01)
+                except TimeoutError:
+                    if self.proc.poll() is not None:
+                        raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+                    continue
+                if line is None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
-                continue
-            if line is None:
-                raise EngineError(f"engine exited before READY: {self._stderr_text()}")
-            if line.startswith("READY "):
-                return
-        raise EngineError("engine did not become READY")
+                if line.startswith("READY "):
+                    return
+            raise EngineError("engine did not become READY")
+        except Exception:
+            self._abandon_unready()
+            raise
+
+    def _abandon_unready(self) -> None:
+        proc = self.proc
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        if self._stdout_thread is not None:
+            self._stdout_thread.join(timeout=2)
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=2)
+        self.proc = None
+        self._stdout_eof = True
 
     def reset(self) -> None:
         # STOP/DONE already returned the solo session to a fresh request.
         self.last_finish = "stop"
 
+    def encode_images(self, urls: list[str]) -> tuple[list[int], str | None]:
+        if not self.vision:
+            raise EngineError("vision is off")
+        if self.proc is None or self.proc.stdin is None or self.proc.poll() is not None:
+            self._restart_engine()
+        if self.proc is None or self.proc.stdin is None:
+            raise EngineError("engine is not running")
+        if self._vision_dir is not None:
+            self._vision_dir.cleanup()
+        self._vision_dir = tempfile.TemporaryDirectory(prefix="kestrel-vision-")
+        root = Path(self._vision_dir.name)
+        rows: list[int] = []
+        parts: list[Path] = []
+        with self.lock:
+            for index, url in enumerate(urls):
+                suffix, raw = decode_data_url(url)
+                image = root / f"img{index}{suffix}"
+                out = root / f"img{index}.sve"
+                image.write_bytes(raw)
+                try:
+                    self.proc.stdin.write(f"ENC {image} {out}\n")
+                    self.proc.stdin.flush()
+                except OSError as e:
+                    raise EngineError(f"engine closed during image encode: {e}") from e
+                deadline = time.time() + self.encode_timeout
+                while True:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        self._drain_encode_reply()
+                        raise EngineError("image encode timed out")
+                    try:
+                        line = self._readline(timeout=min(1.0, remaining))
+                    except TimeoutError:
+                        if self.proc.poll() is not None:
+                            raise EngineError(f"engine exited during image encode: {self._stderr_text()}")
+                        continue
+                    if not line:
+                        raise EngineError("engine closed during image encode")
+                    line = line.strip()
+                    if line.startswith("ENC OK "):
+                        try:
+                            rows.append(parse_enc_ok(line))
+                        except ValueError as e:
+                            raise EngineError(str(e) or "image encode failed") from e
+                        parts.append(out)
+                        break
+                    if line.startswith("ENC ERR "):
+                        raise EngineError(line[8:] or "image encode failed")
+                    if line.startswith("ERR "):
+                        raise EngineError(line[4:])
+        dest = root / "rows.sve"
+        concat_embeddings(parts, dest)
+        return rows, str(dest)
+
+    def _drain_encode_reply(self) -> None:
+        """Consume the late ENC reply so the next request cannot reuse it."""
+        deadline = time.time() + max(self.encode_timeout, 5.0)
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                self._stop_desynced_engine()
+                return
+            try:
+                line = self._readline(timeout=min(1.0, remaining))
+            except TimeoutError:
+                if self.proc is not None and self.proc.poll() is not None:
+                    return
+                continue
+            if not line:
+                return
+            line = line.strip()
+            if line.startswith("ENC OK ") or line.startswith("ENC ERR ") or line.startswith("ERR "):
+                return
+
+    def _stop_desynced_engine(self) -> None:
+        self._restart_engine()
+
+    def _restart_engine(self) -> None:
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=2)
+            for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+            if self._stdout_thread is not None:
+                self._stdout_thread.join(timeout=2)
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=2)
+        self.proc = None
+        self._stdout_q = queue.Queue()
+        self._stdout_eof = False
+        with self._stderr_lock:
+            self._stderr_tail = []
+        self._start()
+
     def close(self) -> None:
+        if self._vision_dir is not None:
+            self._vision_dir.cleanup()
+            self._vision_dir = None
         if self.proc and self.proc.poll() is None and self.proc.stdin:
             try:
                 self.proc.stdin.write("QUIT\n")
@@ -235,12 +403,19 @@ class ProcessEngine:
                 pass
             self.proc.terminate()
 
-    def generate(self, ids: list[int], max_new: int, cancel: threading.Event):
+    def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
+                 embeddings: str | None = None):
+        if self.proc is None or self.proc.stdin is None or self.proc.stdout is None or self.proc.poll() is not None:
+            self._restart_engine()
         if self.proc is None or self.proc.stdin is None or self.proc.stdout is None:
             raise EngineError("engine is not running")
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
-        payload = f"GEN {int(max_new)} " + ",".join(str(int(t)) for t in ids) + "\n"
+        ids_text = ",".join(str(int(t)) for t in ids)
+        if embeddings:
+            payload = f"GENI {int(max_new)} {embeddings} {ids_text}\n"
+        else:
+            payload = f"GEN {int(max_new)} " + ids_text + "\n"
         with self.lock:
             try:
                 self.proc.stdin.write(payload)
