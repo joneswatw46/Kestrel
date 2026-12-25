@@ -589,7 +589,7 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
     if (rec.kind == Recipe::Kind::Cat) {
         out.clear();
         for (const std::string& src : rec.srcs) {
-            const LiveTensor* t = live(src);
+            const KirTensor* t = kir(src);
             if (!t) return fail(err, "missing " + src);
             const size_t at = out.size();
             out.resize(at + t->size);
@@ -609,8 +609,8 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
         std::vector<std::uint8_t> codes;
         std::vector<std::uint8_t> scales;
         for (size_t i = 0; i < rec.rows.size(); ++i) {
-            const LiveTensor* w = live(rec.srcs[i * 2]);
-            const LiveTensor* sc = live(rec.srcs[i * 2 + 1]);
+            const KirTensor* w = kir(rec.srcs[i * 2]);
+            const KirTensor* sc = kir(rec.srcs[i * 2 + 1]);
             if (!w || !sc) return fail(err, "missing MXFP8 source for " + name);
             const std::int64_t part = rec.rows[i];
             const std::uint64_t code_bytes = (std::uint64_t)part * (std::uint64_t)K;
