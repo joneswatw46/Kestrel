@@ -258,6 +258,30 @@ def main() -> None:
         expect_fail(lambda: verify_startup_plan(layout_dir, pin_official=False),
                     "layout identity mismatch", "tampered layout_id must fail before GPU")
 
+        missing_scale = base / "missing-scale"
+        write_muse_fixture(missing_scale)
+        shard = missing_scale / "model-00001-of-00005.safetensors"
+        raw = shard.read_bytes()
+        header_n = struct.unpack_from("<Q", raw, 0)[0]
+        header = json.loads(raw[8:8 + header_n])
+        payload = raw[8 + header_n:]
+        kept = {}
+        blobs = []
+        offset = 0
+        drop = "model.language_model.layers.0.mlp.gate_proj.weight_scale"
+        for name, rec in header.items():
+            if name == drop:
+                continue
+            start, end = rec["data_offsets"]
+            chunk = payload[start:end]
+            kept[name] = (rec["dtype"], rec["shape"], chunk)
+        write_safetensors(shard, kept)
+        index = json.loads((missing_scale / "model.safetensors.index.json").read_text())
+        index["weight_map"].pop(drop, None)
+        (missing_scale / "model.safetensors.index.json").write_text(json.dumps(index))
+        expect_fail(lambda: ensure_startup_plan(missing_scale, pin_official=False),
+                    "layout identity mismatch", "missing NVFP4 scale must fail before GPU")
+
         packed = base / "packed"
         write_muse_fixture(packed)
         (packed / "model.basalt").write_bytes(b"pack")

@@ -346,6 +346,12 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
             return false;
         if (gate->format != "NVFP4" || up->format != "NVFP4")
             return fail(err, "layout identity mismatch: MLP tensors must stay NVFP4");
+        float gate_in = 0, up_in = 0;
+        if (!read_f32(ix, L + "mlp.gate_proj.input_scale", gate_in, err) ||
+            !read_f32(ix, L + "mlp.up_proj.input_scale", up_in, err))
+            return false;
+        if (gate_in != up_in)
+            return fail(err, "layout identity mismatch: MLP gate and up input scales differ");
         const KirTensor* q = nullptr;
         if (!need_kir(ix, L + "self_attn.q_proj.weight", q, err)) return false;
         if (q->format != "W4A16_NVFP4")

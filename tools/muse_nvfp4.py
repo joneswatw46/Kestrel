@@ -276,17 +276,17 @@ def bind_muse_formats(root: Path) -> tuple[dict, dict]:
             add_tensor(module + ".weight", fmt, "U8", layout)
             scale = module + ".weight_scale"
             scale2 = module + ".weight_scale_2"
-            if scale in weight_map:
-                add_tensor(scale, fmt, "F8_E4M3",
-                           {"scale_placement": "sidecar", "role": "block_scale"})
-            if scale2 in weight_map:
-                add_tensor(scale2, fmt, "F32",
-                           {"scale_placement": "sidecar", "role": "global_scale"})
+            _require(scale in weight_map, f"layout identity mismatch: missing {scale}")
+            _require(scale2 in weight_map, f"layout identity mismatch: missing {scale2}")
+            add_tensor(scale, fmt, "F8_E4M3",
+                       {"scale_placement": "sidecar", "role": "block_scale"})
+            add_tensor(scale2, fmt, "F32",
+                       {"scale_placement": "sidecar", "role": "global_scale"})
             if fmt == "NVFP4":
                 inp = module + ".input_scale"
-                if inp in weight_map:
-                    add_tensor(inp, "NVFP4", "F32",
-                               {"scale_placement": "sidecar", "role": "input_scale"})
+                _require(inp in weight_map, f"layout identity mismatch: missing {inp}")
+                add_tensor(inp, "NVFP4", "F32",
+                           {"scale_placement": "sidecar", "role": "input_scale"})
         elif fmt == "MXFP8":
             _require(group == 32, f"layout identity mismatch: {module} MXFP8 group_size is not 32")
             add_tensor(module + ".weight", "MXFP8", "F8_E4M3", MXFP8_LAYOUT)

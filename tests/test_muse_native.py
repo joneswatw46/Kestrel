@@ -70,6 +70,21 @@ def main() -> None:
         if bad.returncode == 0 or "different tensor scales" not in (bad.stdout + bad.stderr):
             raise SystemExit(f"stacked attention scales must match: {bad.stdout}{bad.stderr}")
 
+        inputs = base / "inputs"
+        write_muse_fixture(inputs)
+        shard = inputs / "model-00001-of-00005.safetensors"
+        raw = bytearray(shard.read_bytes())
+        header_n = struct.unpack_from("<Q", raw, 0)[0]
+        header = json.loads(raw[8:8 + header_n])
+        rec = header["model.language_model.layers.0.mlp.up_proj.input_scale"]
+        start = 8 + header_n + rec["data_offsets"][0]
+        raw[start:start + 4] = struct.pack("<f", 2.0)
+        shard.write_bytes(raw)
+        ensure_startup_plan(inputs, pin_official=False)
+        bad = run_native(inputs)
+        if bad.returncode == 0 or "input scales differ" not in (bad.stdout + bad.stderr):
+            raise SystemExit(f"MLP gate/up input scales must match: {bad.stdout}{bad.stderr}")
+
     print("muse-native cpu checks passed")
 
 

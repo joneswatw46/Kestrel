@@ -355,7 +355,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
         const char* home = std::getenv("HOME");
         const std::string root = std::string(home ? home : ".") + "/.kestrel";
         std::filesystem::create_directories(root);
-        load_path = root + "/muse-native-dense.bin";
+        load_path = root + "/muse-native-dense-" + pack_.native.content_id + ".bin";
         basalt::log::info("basalt museglimmer", "native load: materialize once, then Basalt museglimmer kernels");
         if (!native_materialize_dense(pack_, load_path, err))
             return {model::Status::Error, "museglimmer: " + err};
