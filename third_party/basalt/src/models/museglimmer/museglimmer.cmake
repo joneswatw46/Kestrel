@@ -10,13 +10,15 @@ add_library(museglimmer_kernels STATIC src/models/museglimmer/kernels/attn.cu sr
 set_target_properties(museglimmer_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})   # packed E2M1 KV decode
 target_include_directories(museglimmer_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(museglimmer_kernels PUBLIC museglimmer_stq_mxfp8 ${_gpu_runtime_target})
-add_library(model_museglimmer STATIC src/models/museglimmer/adapter.cpp src/models/museglimmer/pack.cpp src/models/museglimmer/model.cpp
+add_library(model_museglimmer STATIC src/models/museglimmer/adapter.cpp src/models/museglimmer/pack.cpp src/models/museglimmer/native_pack.cpp src/models/museglimmer/native_plan.cpp ${CMAKE_SOURCE_DIR}/src/plan.cpp ${CMAKE_SOURCE_DIR}/src/muse_native.cpp src/models/museglimmer/model.cpp
   src/models/museglimmer/prompt.cpp src/models/museglimmer/session.cpp src/models/museglimmer/session_decode.cpp
   src/models/museglimmer/session_forward.cpp src/models/museglimmer/session_prompt.cpp src/models/museglimmer/session_state.cpp
   src/models/museglimmer/drafter.cpp src/models/museglimmer/drafter_load.cpp
   src/models/museglimmer/batch_draft.cpp)
 target_include_directories(model_museglimmer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-  PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
+  PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${CMAKE_SOURCE_DIR}/src)
+find_package(simdjson CONFIG REQUIRED)
+target_link_libraries(model_museglimmer PUBLIC simdjson::simdjson)
 target_link_libraries(model_museglimmer PUBLIC model tokenizer engine_session museglimmer_kernels session_core kernels window_gemm prefill_fp4
   prefill_mxfp8 cublas_library core ${_gpu_runtime_target})
 include(src/models/museglimmer/vision/vision.cmake)

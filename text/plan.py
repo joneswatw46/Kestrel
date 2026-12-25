@@ -20,6 +20,7 @@ _TOOLS = Path(__file__).resolve().parents[1] / "tools"
 if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 import layout as layout_id  # noqa: E402
+import muse_nvfp4  # noqa: E402
 import weights as weights_tool  # noqa: E402
 
 REPO = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
@@ -402,6 +403,11 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
+    if muse_nvfp4.looks_like_muse_dir(root):
+        try:
+            return muse_nvfp4.create_muse_plan(root, cache_dir, pin_official=pin_official, mode=mode)
+        except muse_nvfp4.MuseError as exc:
+            raise PlanError(str(exc)) from exc
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise PlanError(f"missing official file: {name}")
@@ -473,6 +479,11 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
+    if muse_nvfp4.looks_like_muse_dir(root):
+        try:
+            return muse_nvfp4.ensure_muse_plan(root, cache_dir, pin_official=pin_official)
+        except muse_nvfp4.MuseError as exc:
+            raise PlanError(str(exc)) from exc
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise PlanError(f"missing official file: {name}")
@@ -505,6 +516,11 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
+    if muse_nvfp4.looks_like_muse_dir(root):
+        try:
+            return muse_nvfp4.verify_muse_plan(root, cache_dir, pin_official=pin_official)
+        except muse_nvfp4.MuseError as exc:
+            raise PlanError(str(exc)) from exc
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise PlanError(f"missing official file: {name}")

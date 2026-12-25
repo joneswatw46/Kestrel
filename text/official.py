@@ -1,7 +1,13 @@
-"""Official Nano directory checks for the V1 product path."""
+"""Official Nano and Muse NVFP4 directory checks for the product path."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+_TOOLS = Path(__file__).resolve().parents[1] / "tools"
+if str(_TOOLS) not in sys.path:
+    sys.path.insert(0, str(_TOOLS))
+import muse_nvfp4  # noqa: E402
 
 OFFICIAL = (
     "consolidated-00001-of-00004.safetensors",
@@ -35,6 +41,13 @@ def require_official_dir(path: str | Path) -> Path:
     refuse_basalt(root)
     if not root.is_dir():
         raise OfficialDirError("model directory missing")
+    if muse_nvfp4.looks_like_muse_dir(root):
+        try:
+            muse_nvfp4.require_muse_nvfp4_dir(root)
+        except ValueError as exc:
+            raise OfficialDirError(str(exc)) from exc
+        refuse_basalt(root)
+        return root.resolve()
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise OfficialDirError(f"missing official file: {name}")

@@ -1,0 +1,204 @@
+// Official Muse NVFP4 native loader. Codes and tensor scales stay the release bytes; block scales
+// move into NVFP4_PLANES tiles and short matrices pad to 128-row tiles, matching the museglimmer kernels.
+#include "models/museglimmer/native_pack.hpp"
+#include "models/museglimmer/native_plan.hpp"
+#include "muse_native.hpp"
+#include "plan.hpp"
+
+#include "basalt/core/model_file.hpp"
+#include "basalt/log.hpp"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace basalt::models::museglimmer {
+namespace fs = std::filesystem;
+namespace {
+
+bool read_file(const fs::path& path, std::string& text, std::string& err) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        err = "cannot read config.json";
+        return false;
+    }
+    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+double num(const core::Json* j, double d = 0) { return j && j->is_number() ? j->num() : d; }
+
+bool fill_geometry(const core::Json& cfg, Geometry& g, std::string& err) {
+    const core::Json* text = cfg.get("text_config");
+    const core::Json& tc = text && text->is_object() ? *text : cfg;
+    if (const core::Json* mt = cfg.get("model_type"); !mt || !mt->is_string() || mt->s != "muse_glimmer") {
+        err = "config.json is not muse_glimmer";
+        return false;
+    }
+    g.n_layers = (int) num(tc.get("num_hidden_layers"));
+    g.n_embd = (int) num(tc.get("hidden_size"));
+    g.n_ff = (int) num(tc.get("intermediate_size"));
+    g.n_vocab = (int) num(tc.get("vocab_size"));
+    g.n_head = (int) num(tc.get("num_attention_heads"));
+    g.n_kv = (int) num(tc.get("num_key_value_heads"));
+    g.hd = (int) num(tc.get("head_dim"));
+    g.window = (int) num(tc.get("sliding_window"));
+    g.rms_eps = (float) num(tc.get("rms_norm_eps"), 1e-5);
+    g.post_eps = (float) num(tc.get("post_norm_eps"), 1e-8);
+    g.q_scale = (float) num(tc.get("qk_scale_factor"), 1);
+    g.out_mult = (float) num(tc.get("output_multiplier"), 1);
+    g.softcap = (float) num(tc.get("final_logit_softcapping"));
+    g.context_length = (int64_t) num(tc.get("max_position_embeddings"));
+    g.image_token = (int) num(cfg.get("image_token_id"), -1);
+    const core::Json* rope = tc.get("rope_parameters");
+    g.rope_base = (float) num(rope ? rope->get("rope_theta") : tc.get("rope_theta"), 5e5);
+    g.swa.clear();
+    if (const core::Json* kinds = tc.get("layer_types"); kinds && kinds->is_array()) {
+        for (const core::Json& item : kinds->items)
+            g.swa.push_back(item.is_string() && item.s == "sliding_attention");
+    }
+    if (g.n_layers <= 0 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.n_embd % 256 ||
+        g.n_ff % 256 || g.window <= 0 || g.softcap <= 0.f || g.rms_eps <= 0.f || g.post_eps <= 0.f ||
+        g.q_scale <= 0.f || g.out_mult <= 0.f) {
+        err = "official Muse geometry is incomplete";
+        return false;
+    }
+    if (g.hd != kHeadDim || g.n_kv < 1 || g.n_head % g.n_kv || (g.n_head * g.hd) % 256) {
+        err = "official Muse attention layout is not the museglimmer shape";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool is_official_dir(const std::string& path) {
+    return kestrel::muse::is_official_dir(path);
+}
+
+bool open_native(const std::string& path, Pack& p, std::string& err) {
+    p = Pack{};
+    if (!is_official_dir(path)) {
+        err = "not an official Muse NVFP4 directory";
+        return false;
+    }
+    if (!verify_native_plan(path, err)) return false;
+    kestrel::muse::NativeIndex ix;
+    std::filesystem::path cache;
+    if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) cache = env;
+    if (!kestrel::muse::open_native_index(path, cache, ix, err, true)) return false;
+    std::string text;
+    if (!read_file(fs::path(path) / "config.json", text, err)) return false;
+    core::Json cfg;
+    if (!core::parse_json(text.data(), text.size(), cfg, err) || !cfg.is_object()) {
+        err = "config.json: " + err;
+        return false;
+    }
+    if (!fill_geometry(cfg, p.geo, err)) return false;
+    p.native_mode = true;
+    p.native = std::move(ix);
+    p.mx8 = false;
+    p.has_stq = false;
+    for (const auto& [name, rec] : p.native.recipes) {
+        TensorRef r;
+        r.name = name;
+        r.type = rec.type;
+        r.shape = rec.shape;
+        r.bytes = rec.bytes;
+        r.section = "native";
+        p.tensors.emplace(name, std::move(r));
+    }
+    if (!p.find("token_embd.weight") || !p.find("output.weight") || !p.find("blk.0.attn_qgkv.weight")) {
+        err = "native Muse recipe is missing text tensors";
+        return false;
+    }
+    return true;
+}
+
+bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>& out, std::string& err) {
+    return kestrel::muse::realize(p.native, name, out, err);
+}
+
+bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err) {
+    const std::string idx_path = dest + ".idx";
+    uint64_t expect = 0;
+    for (const auto& [name, t] : p.tensors) expect += t.bytes;
+    struct stat st {};
+    std::ifstream idx(idx_path);
+    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && idx) {
+        std::string name;
+        uint64_t off = 0, bytes = 0;
+        size_t seen = 0;
+        while (idx >> name >> off >> bytes) {
+            auto it = p.tensors.find(name);
+            if (it == p.tensors.end() || it->second.bytes != bytes || off + bytes > expect) {
+                err = "native dense index does not match " + name;
+                return false;
+            }
+            it->second.offset = off;
+            ++seen;
+        }
+        if (seen == p.tensors.size()) {
+            basalt::log::info("basalt museglimmer", "native dense image reused, %llu bytes",
+                              (unsigned long long) expect);
+            return true;
+        }
+        err = "native dense index is short";
+        return false;
+    }
+    basalt::log::info("basalt museglimmer", "native dense image: writing %llu bytes once",
+                      (unsigned long long) expect);
+    const std::string tmp = dest + ".tmp";
+    const int fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (fd < 0) {
+        err = "cannot write native dense image";
+        return false;
+    }
+    uint64_t off = 0;
+    std::ofstream out_idx(idx_path + ".tmp");
+    if (!out_idx) {
+        ::close(fd);
+        err = "cannot write native dense index";
+        return false;
+    }
+    for (auto& [name, t] : p.tensors) {
+        std::vector<uint8_t> host;
+        if (!native_realize(p, name, host, err) || host.size() != t.bytes) {
+            ::close(fd);
+            if (err.empty()) err = name + " native realize size mismatch";
+            return false;
+        }
+        if (::pwrite(fd, host.data(), host.size(), (off_t) off) != (ssize_t) host.size()) {
+            ::close(fd);
+            err = "short write of native dense image";
+            return false;
+        }
+        t.offset = off;
+        out_idx << name << ' ' << off << ' ' << t.bytes << '\n';
+        off += t.bytes;
+    }
+    ::close(fd);
+    out_idx.close();
+    std::error_code ec;
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+        err = "cannot publish native dense image";
+        return false;
+    }
+    fs::rename(idx_path + ".tmp", idx_path, ec);
+    if (ec) {
+        err = "cannot publish native dense index";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace basalt::models::museglimmer

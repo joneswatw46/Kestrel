@@ -17,6 +17,7 @@
 #include "basalt/program/model_registry.hpp"
 #include "basalt/program/options.hpp"
 #include "models/mistral5/native_pack.hpp"
+#include "models/museglimmer/native_pack.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,16 @@ std::optional<int> resolve_adapter(const std::string& path, const model::ModelAd
         if (adapter == nullptr) {
             if (quiet) return std::nullopt;
             basalt::log::error("basalt", "--model: mistral5 adapter is not in this build");
+            return 2;
+        }
+        identity = {};
+        return std::nullopt;
+    }
+    if (basalt::models::museglimmer::is_official_dir(path)) {
+        adapter = model::find_adapter("museglimmer");
+        if (adapter == nullptr) {
+            if (quiet) return std::nullopt;
+            basalt::log::error("basalt", "--model: museglimmer adapter is not in this build");
             return 2;
         }
         identity = {};
@@ -226,7 +237,8 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         }
         basalt::core::ModelFile file;
         std::string ferr;
-        const bool native = basalt::models::mistral5::is_official_dir(o.model);
+        const bool native = basalt::models::mistral5::is_official_dir(o.model) ||
+                            basalt::models::museglimmer::is_official_dir(o.model);
         const bool file_ok = !native && !o.model.empty() && file.open(o.model, ferr, true) && file.load_meta(ferr);
         basalt::program::grammar::set_tool_form(file_ok ? adapter->tool_form(file) : adapter->tool_form());
         basalt::program::grammar::set_reply_form(file_ok ? adapter->reply_form(file) : adapter->reply_form());

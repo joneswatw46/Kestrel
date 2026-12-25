@@ -24,6 +24,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
 #include "models/mistral5/native_pack.hpp"
+#include "models/museglimmer/native_pack.hpp"
 #include <cuda_runtime.h>
 #include <chrono>
 #include <cstdio>
@@ -458,7 +459,8 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
 std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::model::ModelAdapter& adapter) {
     basalt::core::ModelFile file;
     std::string err;
-    const bool native = basalt::models::mistral5::is_official_dir(o.model);
+    const bool native = basalt::models::mistral5::is_official_dir(o.model) ||
+                        basalt::models::museglimmer::is_official_dir(o.model);
     if (!native && (!file.open(o.model, err, true) || !file.load_meta(err) || !file.register_gguf_view(err)))
         return basalt::model::memory_null_json("--model: " + err);
     o.native_shards = {o.model};
@@ -490,7 +492,9 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
 int run_session_model(basalt::program::CommonOptions& o, const basalt::model::ModelAdapter& model_adapter) {
     const basalt::model::ModelAdapter* adapter = &model_adapter;
     basalt::core::ModelFile model_file;
-    const bool native = basalt::models::mistral5::is_official_dir(o.model);
+    const bool native_nano = basalt::models::mistral5::is_official_dir(o.model);
+    const bool native_muse = basalt::models::museglimmer::is_official_dir(o.model);
+    const bool native = native_nano || native_muse;
     {
         std::string merr;
         if (!native && (!model_file.open(o.model, merr, true) || !model_file.load_meta(merr) || !model_file.register_gguf_view(merr)))
@@ -512,7 +516,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
     }
     try {
         basalt::model::ModelDesc desc;
-        if (native) {
+        if (native_nano) {
             basalt::models::mistral5::Pack pack;
             std::string nerr;
             if (!basalt::models::mistral5::open_native(o.model, pack, nerr)) return fatal_start_error(nerr);
@@ -523,6 +527,15 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
             desc.n_expert = pack.geo.n_expert;
             desc.n_expert_used = pack.geo.n_used;
             desc.n_ff_exp = pack.geo.n_ff_exp;
+            desc.context_length = pack.geo.context_length;
+        } else if (native_muse) {
+            basalt::models::museglimmer::Pack pack;
+            std::string nerr;
+            if (!basalt::models::museglimmer::open_native(o.model, pack, nerr)) return fatal_start_error(nerr);
+            desc.arch = "museglimmer";
+            desc.n_layers = pack.geo.n_layers;
+            desc.n_embd = pack.geo.n_embd;
+            desc.n_vocab = pack.geo.n_vocab;
             desc.context_length = pack.geo.context_length;
         } else {
             const basalt::GgufFile model_gguf(o.native_shards.front());

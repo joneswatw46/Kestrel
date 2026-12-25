@@ -1,0 +1,57 @@
+#pragma once
+
+#include "plan.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace kestrel::muse {
+
+inline constexpr int kTypeF32 = 0;
+inline constexpr int kTypeBF16 = 30;
+inline constexpr int kTypeNvfp4Planes = 45;
+
+struct LiveTensor {
+    std::string shard;
+    std::string dtype;
+    std::vector<std::uint64_t> shape;
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+};
+
+struct Recipe {
+    enum class Kind { Copy, Nvfp4Planes, Scalar } kind = Kind::Copy;
+    std::vector<std::string> srcs;
+    std::vector<std::int64_t> rows;
+    std::int64_t cols = 0;
+    int type = 0;
+    std::uint64_t bytes = 0;
+    std::vector<std::uint64_t> shape;
+};
+
+struct NativeIndex {
+    std::string root;
+    std::map<std::string, LiveTensor> live;
+    std::map<std::string, KirTensor> kir;
+    std::map<std::string, Recipe> recipes;
+    LayoutMapping mapping;
+};
+
+bool is_official_dir(const std::filesystem::path& path);
+bool index_shards(const std::filesystem::path& root, std::map<std::string, LiveTensor>& live,
+                  std::string& err);
+bool match_kir(const std::map<std::string, LiveTensor>& live,
+               const std::map<std::string, KirTensor>& kir, std::string& err);
+bool bind_text_recipes(NativeIndex& ix, std::string& err);
+bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::uint8_t>& out,
+             std::string& err);
+bool open_native_index(const std::filesystem::path& root, const std::filesystem::path& cache,
+                       NativeIndex& ix, std::string& err, bool pin_official = true);
+
+std::int64_t pad128(std::int64_t n);
+std::uint64_t planes_bytes(std::int64_t rows, std::int64_t K);
+
+}  // namespace kestrel::muse

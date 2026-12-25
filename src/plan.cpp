@@ -39,6 +39,28 @@ constexpr const char* kOfficial[] = {
     "tekken.json",
 };
 
+constexpr const char* kMuseOfficial[] = {
+    "config.json",
+    "hf_quant_config.json",
+    "qat_quantization_spec.json",
+    "model.safetensors.index.json",
+    "model-00001-of-00005.safetensors",
+    "model-00002-of-00005.safetensors",
+    "model-00003-of-00005.safetensors",
+    "model-00004-of-00005.safetensors",
+    "model-00005-of-00005.safetensors",
+    "tokenizer.json",
+    "tokenizer_config.json",
+};
+
+constexpr const char* kMuseKernel = "kestrel-basalt/museglimmer/nvfp4-mixed";
+
+bool is_muse_nvfp4_dir(const fs::path& root) {
+    std::error_code ec;
+    return fs::is_regular_file(root / "config.json", ec) &&
+           fs::is_regular_file(root / "hf_quant_config.json", ec);
+}
+
 constexpr const char* kOfficialSha[] = {
     "f7a6ffbcbe96242076b318ede8d13e9e38564722a32408d8518a8120ba25ba3e",
     "6b7d762f3d42c0814af95b8072eeb80cf6fdf84bce5a11872cc76d8d7b5f156e",
@@ -55,6 +77,15 @@ constexpr const char* kHashReceipt = "hash.receipt";
 bool fail(std::string& err, const std::string& message) {
     err = message;
     return false;
+}
+
+bool require_muse_files(const fs::path& root, std::string& err) {
+    std::error_code ec;
+    for (const char* name : kMuseOfficial) {
+        if (!fs::is_regular_file(root / name, ec))
+            return fail(err, std::string("missing official Muse NVFP4 file: ") + name);
+    }
+    return true;
 }
 
 // Product startup hashes the seven official files before GPU config.
@@ -511,7 +542,7 @@ std::string find_python_bin(const std::string& given) {
 }
 
 bool run_first_load(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
-                    const std::string& python_bin, std::string& err) {
+                    const std::string& python_bin, std::string& err, bool verify_only = false) {
     const fs::path script = find_first_load_script();
     if (script.empty()) return fail(err, "first-load helper is missing");
     const std::string python = find_python_bin(python_bin);
@@ -527,6 +558,7 @@ bool run_first_load(const fs::path& model_dir, const fs::path& cache_dir, bool p
         args.push_back(inspect.string());
     }
     if (pin_official) args.push_back("--pin-official");
+    if (verify_only) args.push_back("--verify");
 
     int pipefd[2];
     if (pipe(pipefd) != 0) return fail(err, "cannot start first-load helper");
@@ -786,7 +818,89 @@ bool as_string_array(const Json* v, std::vector<std::string>& out) {
     return true;
 }
 
+bool muse_implemented_format(const std::string& fmt);
+
+bool select_muse_layout_mapping(const Json& kir, const Json& plan, LayoutMapping& mapping, std::string& err) {
+    const Json* layout = field(kir, "layout");
+    const Json* plan_layout = field(plan, "layout");
+    if (!layout || layout->type != Json::OBJ) return fail(err, "model.kir missing layout identity");
+    if (!plan_layout || plan_layout->type != Json::OBJ)
+        return fail(err, "execution.kplan missing layout identity");
+    std::string kir_dump, plan_dump;
+    dump_json(*layout, kir_dump);
+    dump_json(*plan_layout, plan_dump);
+    if (kir_dump != plan_dump)
+        return fail(err, "execution.kplan layout identity does not match model.kir");
+    std::string kir_id, plan_id;
+    if (!as_string(field(kir, "layout_id"), kir_id) || !as_string(field(plan, "layout_id"), plan_id))
+        return fail(err, "layout identity mismatch: missing layout_id");
+    const std::string expect = sha256_bytes(kir_dump);
+    if (kir_id != expect || plan_id != expect)
+        return fail(err, "layout identity mismatch: layout_id");
+    std::string rewrite, recipe, recorded_mapping;
+    if (!as_string(field(*layout, "rewrite"), rewrite) || rewrite != "none")
+        return fail(err, "layout identity mismatch: rewrite is not native");
+    if (!as_string(field(kir, "recipe"), recipe) || recipe != "muse-glimmer-nvfp4")
+        return fail(err, "model.kir recipe is not official Muse NVFP4");
+    if (!as_string(field(plan, "mapping"), recorded_mapping) || recorded_mapping != "official-muse-nvfp4-mixed")
+        return fail(err, "layout identity mismatch: execution.kplan mapping");
+    mapping.name = recorded_mapping;
+    mapping.rewrite = rewrite;
+    mapping.restore = "none";
+    mapping.group_values = 16;
+    if (!as_string_array(field(*layout, "source_order"), mapping.source_order) ||
+        !as_string_array(field(*layout, "load_order"), mapping.load_order))
+        return fail(err, "layout identity mismatch: tensor/load order");
+    return true;
+}
+
+bool require_muse_tensor_formats(const Json& kir, const Json& plan, std::string& err) {
+    const Json* tensors = field(kir, "tensors");
+    if (!tensors || tensors->type != Json::OBJ || tensors->o.empty())
+        return fail(err, "layout identity mismatch: model.kir missing per-tensor formats");
+    const Json* layout = field(kir, "layout");
+    const Json* recorded = layout ? field(*layout, "tensor_formats") : nullptr;
+    if (!recorded || recorded->type != Json::OBJ || recorded->o.empty())
+        return fail(err, "layout identity mismatch: layout missing per-tensor formats");
+    if (recorded->o.size() != tensors->o.size())
+        return fail(err, "layout identity mismatch: per-tensor format inventory does not match tensors");
+    const Json* plan_layout = field(plan, "layout");
+    const Json* plan_formats = plan_layout ? field(*plan_layout, "tensor_formats") : nullptr;
+    if (!plan_formats || plan_formats->type != Json::OBJ)
+        return fail(err, "layout identity mismatch: execution.kplan missing per-tensor formats");
+    std::string recorded_dump, plan_dump;
+    dump_json(*recorded, recorded_dump);
+    dump_json(*plan_formats, plan_dump);
+    if (recorded_dump != plan_dump)
+        return fail(err, "layout identity mismatch: execution.kplan per-tensor formats do not match model.kir");
+    std::map<std::string, bool> seen;
+    for (const auto& [name, row] : tensors->o) {
+        if (row.type != Json::OBJ)
+            return fail(err, "layout identity mismatch: tensor " + name + " is not an object");
+        std::string fmt, path;
+        if (!as_string(field(row, "format"), fmt) || fmt.empty())
+            return fail(err, "layout identity mismatch: tensor " + name + " is missing a format");
+        if (!muse_implemented_format(fmt))
+            return fail(err, "unknown format " + fmt + " on " + name);
+        if (!as_string(field(row, "layout_path"), path) || path.empty())
+            return fail(err, "layout identity mismatch: tensor " + name + " layout path does not match format " + fmt);
+        const Json* ident = field(*recorded, name.c_str());
+        std::string ident_fmt, ident_path;
+        if (!ident || ident->type != Json::OBJ ||
+            !as_string(field(*ident, "format"), ident_fmt) || ident_fmt != fmt ||
+            !as_string(field(*ident, "layout_path"), ident_path) || ident_path != path)
+            return fail(err, "layout identity mismatch: tensor " + name + " format record disagrees with layout identity");
+        seen[fmt] = true;
+    }
+    if (!seen["NVFP4"] || !seen["W4A16_NVFP4"] || !seen["MXFP8"] || !seen["BF16"])
+        return fail(err, "mixed Muse checkpoint is missing NVFP4, W4A16_NVFP4, MXFP8, or BF16");
+    return true;
+}
+
 bool select_layout_mapping(const Json& kir, const Json& plan, LayoutMapping& mapping, std::string& err) {
+    std::string recipe;
+    if (as_string(field(kir, "recipe"), recipe) && recipe == "muse-glimmer-nvfp4")
+        return select_muse_layout_mapping(kir, plan, mapping, err);
     const Json* layout = field(kir, "layout");
     const Json* plan_layout = field(plan, "layout");
     if (!layout || layout->type != Json::OBJ) return fail(err, "model.kir missing layout identity");
@@ -890,6 +1004,11 @@ bool select_layout_mapping(const Json& kir, const Json& plan, LayoutMapping& map
 bool implemented_format(const std::string& fmt) {
     return fmt == "MXFP4-E2M1" || fmt == "BF16+FP8-qscale" || fmt == "BF16" ||
            fmt == "F32" || fmt == "UE8M0" || fmt == "F32-pow2";
+}
+
+bool muse_implemented_format(const std::string& fmt) {
+    return fmt == "NVFP4" || fmt == "W4A16_NVFP4" || fmt == "MXFP8" ||
+           fmt == "BF16" || fmt == "F32";
 }
 
 std::string layout_path_for(const std::string& fmt, const std::string& pairing) {
@@ -1014,17 +1133,27 @@ bool read_kplan_defaults(const Json& plan, PlanDefaults& defaults, std::string& 
         return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
     if (!as_string(field(*raw, "context"), context) || context != "sm120-tp1-rank0")
         return fail(err, "execution.kplan context default is not sm120-tp1-rank0");
-    if (!as_string(field(*raw, "kernel"), kernel) || kernel != kKernel)
+    if (!as_string(field(*raw, "kernel"), kernel) || (kernel != kKernel && kernel != kMuseKernel))
         return fail(err, "execution.kplan kernel default is not the native BF16/MXFP4 path");
     if (kernel.find("mxfp8") != std::string::npos)
         return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
     const Json* kernels = field(*raw, "kernels");
-    std::string experts, projections, restore;
-    if (!kernels || kernels->type != Json::OBJ ||
-        !as_string(field(*kernels, "experts"), experts) || experts != "basalt.mistral5.mxfp4" ||
-        !as_string(field(*kernels, "projections"), projections) || projections != "basalt.mistral5.bf16" ||
-        !as_string(field(*kernels, "restore"), restore) || restore != "official.qscale_weight")
-        return fail(err, "execution.kplan kernel defaults are not the native mixed path");
+    if (kernel == kMuseKernel) {
+        std::string mlp, attention, rewrite_kernel;
+        if (!kernels || kernels->type != Json::OBJ ||
+            !as_string(field(*kernels, "mlp"), mlp) || mlp != "basalt.museglimmer.nvfp4" ||
+            !as_string(field(*kernels, "attention"), attention) ||
+            attention != "basalt.museglimmer.w4a16-nvfp4" ||
+            !as_string(field(*kernels, "rewrite"), rewrite_kernel) || rewrite_kernel != "none")
+            return fail(err, "execution.kplan kernel defaults are not the Muse NVFP4 mixed path");
+    } else {
+        std::string experts, projections, restore;
+        if (!kernels || kernels->type != Json::OBJ ||
+            !as_string(field(*kernels, "experts"), experts) || experts != "basalt.mistral5.mxfp4" ||
+            !as_string(field(*kernels, "projections"), projections) || projections != "basalt.mistral5.bf16" ||
+            !as_string(field(*kernels, "restore"), restore) || restore != "official.qscale_weight")
+            return fail(err, "execution.kplan kernel defaults are not the native mixed path");
+    }
     std::string plan_mapping, plan_layout;
     if (!as_string(field(*raw, "mapping"), mapping) ||
         !as_string(field(plan, "mapping"), plan_mapping) || mapping != plan_mapping)
@@ -1056,9 +1185,13 @@ bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!refuse_basalt(model_dir, err)) return false;
     std::error_code ec;
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
-    for (const char* name : kOfficial) {
-        if (!fs::is_regular_file(model_dir / name, ec))
-            return fail(err, std::string("missing official file: ") + name);
+    if (is_muse_nvfp4_dir(model_dir)) {
+        if (!require_muse_files(model_dir, err)) return false;
+    } else {
+        for (const char* name : kOfficial) {
+            if (!fs::is_regular_file(model_dir / name, ec))
+                return fail(err, std::string("missing official file: ") + name);
+        }
     }
     if (!refuse_basalt(model_dir, err)) return false;
     if (has_plan_files(model_dir) || (!cache_dir.empty() && has_plan_files(cache_dir)))
@@ -1073,6 +1206,11 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!refuse_basalt(model_dir, err)) return false;
     std::error_code ec;
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
+    if (is_muse_nvfp4_dir(model_dir)) {
+        if (!require_muse_files(model_dir, err)) return false;
+        if (!refuse_basalt(model_dir, err)) return false;
+        return run_first_load(model_dir, cache_dir, pin_official, {}, err, true);
+    }
     for (const char* name : kOfficial) {
         if (!fs::is_regular_file(model_dir / name, ec))
             return fail(err, std::string("missing official file: ") + name);
@@ -1194,7 +1332,12 @@ bool load_layout_mapping(const fs::path& model_dir, const fs::path& cache_dir,
     if (!parse_json(kir_raw, kir, err)) return fail(err, "model.kir: " + err);
     if (!parse_json(plan_raw, plan, err)) return fail(err, "execution.kplan: " + err);
     if (!select_layout_mapping(kir, plan, mapping, err)) return false;
-    if (!require_tensor_formats(kir, plan, mapping, err)) return false;
+    std::string recipe;
+    if (as_string(field(kir, "recipe"), recipe) && recipe == "muse-glimmer-nvfp4") {
+        if (!require_muse_tensor_formats(kir, plan, err)) return false;
+    } else if (!require_tensor_formats(kir, plan, mapping, err)) {
+        return false;
+    }
     PlanDefaults defaults;
     return read_kplan_defaults(plan, defaults, err);
 }
@@ -1210,6 +1353,8 @@ bool load_kir_tensors(const fs::path& model_dir, const fs::path& cache_dir,
     if (!read_file(plan_dir / "model.kir", kir_raw, err)) return false;
     Json kir;
     if (!parse_json(kir_raw, kir, err)) return fail(err, "model.kir: " + err);
+    std::string recipe;
+    const bool muse = as_string(field(kir, "recipe"), recipe) && recipe == "muse-glimmer-nvfp4";
     const Json* rows = field(kir, "tensors");
     if (!rows || rows->type != Json::OBJ || rows->o.empty())
         return fail(err, "model.kir missing per-tensor records");
@@ -1224,7 +1369,7 @@ bool load_kir_tensors(const fs::path& model_dir, const fs::path& cache_dir,
         if (!as_string(field(row, "dtype"), rec.dtype) || rec.dtype.empty())
             return fail(err, "KIR tensor " + name + " is missing a dtype");
         const Json* shape = field(row, "shape");
-        if (!shape || shape->type != Json::ARR || shape->a.empty())
+        if (!shape || shape->type != Json::ARR)
             return fail(err, "KIR tensor " + name + " is missing a shape");
         for (const Json& dim : shape->a) {
             std::uint64_t value = 0;
@@ -1239,7 +1384,7 @@ bool load_kir_tensors(const fs::path& model_dir, const fs::path& cache_dir,
         as_string(field(row, "encoding"), rec.encoding);
         as_string(field(row, "format"), rec.format);
         const std::string& fmt = !rec.format.empty() ? rec.format : rec.encoding;
-        if (fmt.empty() || !implemented_format(fmt))
+        if (fmt.empty() || !(muse ? muse_implemented_format(fmt) : implemented_format(fmt)))
             return fail(err, "unknown format on KIR tensor " + name);
         if (!rec.encoding.empty() && rec.encoding != fmt)
             return fail(err, "KIR tensor " + name + " encoding does not match format");

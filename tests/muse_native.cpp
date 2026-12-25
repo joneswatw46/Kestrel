@@ -1,0 +1,74 @@
+// CPU contract: official Muse NVFP4 native bind reads KIR records and realizes
+// NVFP4_PLANES without a .basalt pack or load-time rewrite.
+#include "muse_native.hpp"
+#include "plan.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+void check(bool ok, const char* what) {
+    if (!ok) {
+        std::fprintf(stderr, "muse native contract: %s\n", what);
+        std::exit(1);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: kestrel-muse-native-test MODEL_DIR [CACHE]\n");
+        return 2;
+    }
+    const fs::path root = argv[1];
+    const fs::path cache = argc > 2 ? fs::path(argv[2]) : fs::path();
+    std::string err;
+    check(kestrel::muse::is_official_dir(root), "fixture is an official Muse directory");
+
+    kestrel::muse::NativeIndex ix;
+    if (!kestrel::muse::open_native_index(root, cache, ix, err, false)) {
+        std::fprintf(stderr, "muse native contract: open failed: %s\n", err.c_str());
+        return 1;
+    }
+    check(ix.mapping.name == "official-muse-nvfp4-mixed", "mapping comes from model.kir");
+    check(ix.recipes.count("token_embd.weight") == 1, "embed binds from KIR names");
+    check(ix.recipes.count("blk.0.attn_qgkv.weight") == 1, "attention binds from KIR names");
+    check(ix.recipes.count("blk.0.ffn_gate.weight") == 1, "MLP binds from KIR names");
+    check(ix.kir.at("model.language_model.layers.0.mlp.gate_proj.weight").format == "NVFP4",
+          "MLP format comes from KIR");
+    check(ix.kir.at("model.language_model.layers.0.self_attn.q_proj.weight").format == "W4A16_NVFP4",
+          "attention format comes from KIR");
+
+    std::vector<std::uint8_t> planes;
+    if (!kestrel::muse::realize(ix, "token_embd.weight", planes, err)) {
+        std::fprintf(stderr, "muse native contract: realize failed: %s\n", err.c_str());
+        return 1;
+    }
+    const auto& rec = ix.recipes.at("token_embd.weight");
+    check(planes.size() == rec.bytes, "realized embed size matches the NVFP4_PLANES recipe");
+    check(rec.bytes == kestrel::muse::planes_bytes(kestrel::muse::pad128(128), 256),
+          "embed pads to 128-row NVFP4_PLANES tiles");
+
+    auto broken = ix.kir;
+    broken["lm_head.weight"].size = 1;
+    check(!kestrel::muse::match_kir(ix.live, broken, err), "KIR/shard size mismatch fails");
+    check(err.find("KIR tensor mismatch") != std::string::npos, "mismatch names the KIR tensor");
+
+    fs::path packed = root;
+    packed += ".basalt-check";
+    fs::create_directories(packed);
+    std::ofstream(packed / "model.basalt") << "pack";
+    check(!kestrel::muse::open_native_index(packed, cache, ix, err, false),
+          "directory with .basalt fails before GPU");
+    check(err.find(".basalt") != std::string::npos, "refuse message names .basalt");
+
+    std::printf("muse native cpu checks passed\n");
+    return 0;
+}
