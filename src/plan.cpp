@@ -1244,18 +1244,26 @@ bool read_kplan_defaults(const Json& plan, PlanDefaults& defaults, std::string& 
         defaults.kernels[key] = name;
     }
     if (kernel == kMuseKernel) {
-        std::string mlp, attention, rewrite_kernel;
+        std::string mlp, attention, embed, output, vision_mxfp8, vision_w4a16, rewrite_kernel;
         if (!as_string(field(*kernels, "mlp"), mlp) || mlp != "basalt.museglimmer.nvfp4" ||
             !as_string(field(*kernels, "attention"), attention) ||
             attention != "basalt.museglimmer.w4a16-nvfp4" ||
+            !as_string(field(*kernels, "embed"), embed) || embed != "basalt.museglimmer.w4a16-nvfp4" ||
+            !as_string(field(*kernels, "output"), output) || output != "basalt.museglimmer.w4a16-nvfp4" ||
+            !as_string(field(*kernels, "vision_mxfp8"), vision_mxfp8) ||
+            vision_mxfp8 != "basalt.museglimmer.mxfp8" ||
+            !as_string(field(*kernels, "vision_w4a16"), vision_w4a16) ||
+            vision_w4a16 != "basalt.museglimmer.w4a16-nvfp4" ||
             !as_string(field(*kernels, "rewrite"), rewrite_kernel) || rewrite_kernel != "none")
-            return fail(err, "execution.kplan kernel defaults are not the Muse NVFP4 mixed path");
+            return fail(err, "unimplemented kernel default: " + kernel);
     } else {
-        std::string experts, projections, restore;
+        std::string experts, projections, gdp, output, restore;
         if (!as_string(field(*kernels, "experts"), experts) || experts != "basalt.mistral5.mxfp4" ||
             !as_string(field(*kernels, "projections"), projections) || projections != "basalt.mistral5.bf16" ||
+            !as_string(field(*kernels, "gdp"), gdp) || gdp != "basalt.mistral5.bf16" ||
+            !as_string(field(*kernels, "output"), output) || output != "basalt.mistral5.bf16" ||
             !as_string(field(*kernels, "restore"), restore) || restore != "official.qscale_weight")
-            return fail(err, "execution.kplan kernel defaults are not the native mixed path");
+            return fail(err, "unimplemented kernel default: " + kernel);
     }
     std::string plan_mapping, plan_layout;
     if (!as_string(field(*raw, "mapping"), mapping) ||
@@ -1520,9 +1528,13 @@ bool select_kplan_kernel(const PlanDefaults& defaults, SelectedKernel& selected,
     if (defaults.kernel == kKernel) {
         const auto experts = defaults.kernels.find("experts");
         const auto projections = defaults.kernels.find("projections");
+        const auto gdp = defaults.kernels.find("gdp");
+        const auto output = defaults.kernels.find("output");
         const auto restore = defaults.kernels.find("restore");
         if (experts == defaults.kernels.end() || experts->second != "basalt.mistral5.mxfp4" ||
             projections == defaults.kernels.end() || projections->second != "basalt.mistral5.bf16" ||
+            gdp == defaults.kernels.end() || gdp->second != "basalt.mistral5.bf16" ||
+            output == defaults.kernels.end() || output->second != "basalt.mistral5.bf16" ||
             restore == defaults.kernels.end() || restore->second != "official.qscale_weight")
             return fail(err, "unimplemented kernel default: " + defaults.kernel);
         selected.family = "mistral5";
@@ -1533,10 +1545,19 @@ bool select_kplan_kernel(const PlanDefaults& defaults, SelectedKernel& selected,
     if (defaults.kernel == kMuseKernel) {
         const auto mlp = defaults.kernels.find("mlp");
         const auto attention = defaults.kernels.find("attention");
+        const auto embed = defaults.kernels.find("embed");
+        const auto output = defaults.kernels.find("output");
+        const auto vision_mxfp8 = defaults.kernels.find("vision_mxfp8");
+        const auto vision_w4a16 = defaults.kernels.find("vision_w4a16");
         const auto rewrite = defaults.kernels.find("rewrite");
         if (mlp == defaults.kernels.end() || mlp->second != "basalt.museglimmer.nvfp4" ||
             attention == defaults.kernels.end() ||
             attention->second != "basalt.museglimmer.w4a16-nvfp4" ||
+            embed == defaults.kernels.end() || embed->second != "basalt.museglimmer.w4a16-nvfp4" ||
+            output == defaults.kernels.end() || output->second != "basalt.museglimmer.w4a16-nvfp4" ||
+            vision_mxfp8 == defaults.kernels.end() || vision_mxfp8->second != "basalt.museglimmer.mxfp8" ||
+            vision_w4a16 == defaults.kernels.end() ||
+            vision_w4a16->second != "basalt.museglimmer.w4a16-nvfp4" ||
             rewrite == defaults.kernels.end() || rewrite->second != "none")
             return fail(err, "unimplemented kernel default: " + defaults.kernel);
         selected.family = "museglimmer";

@@ -384,6 +384,17 @@ std::string qscale_name(const std::string& weight) {
     return weight.substr(0, weight.size() - 6) + "qscale_weight";
 }
 
+std::string nano_layout_path(const std::string& fmt, const std::string& pairing) {
+    if (fmt == "MXFP4-E2M1")
+        return pairing == "high-nibble-even" ? "mxfp4-adjacent-sidecar-high-nibble" : "mxfp4-adjacent-sidecar";
+    if (fmt == "BF16+FP8-qscale") return "qscale-restore-bf16";
+    if (fmt == "BF16") return "bf16-native";
+    if (fmt == "F32") return "f32-native";
+    if (fmt == "UE8M0") return "ue8m0-sidecar";
+    if (fmt == "F32-pow2") return "f32-pow2-sidecar";
+    return {};
+}
+
 bool require_format(const Pack& p, const std::string& name, const std::string& fmt, std::string& err) {
     const auto it = p.native.src.find(name);
     if (it == p.native.src.end()) {
@@ -394,7 +405,25 @@ bool require_format(const Pack& p, const std::string& name, const std::string& f
         err = "layout identity mismatch: " + name + " format is not " + fmt;
         return false;
     }
+    const std::string expect = nano_layout_path(fmt, p.native.nibble_pairing);
+    if (expect.empty() || it->second.layout_path != expect) {
+        err = "layout identity mismatch: " + name + " layout path does not match format " + fmt;
+        return false;
+    }
     return true;
+}
+
+bool require_float_src(const Pack& p, const std::string& name, std::string& err) {
+    const auto it = p.native.src.find(name);
+    if (it == p.native.src.end()) {
+        err = "KIR tensor missing: " + name;
+        return false;
+    }
+    if (it->second.format != "BF16" && it->second.format != "F32") {
+        err = "layout identity mismatch: " + name + " is not BF16/F32";
+        return false;
+    }
+    return require_format(p, name, it->second.format, err);
 }
 
 bool assemble_from_load_order(Pack& p, std::string& err) {
@@ -424,10 +453,14 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
         return true;
     };
     auto bind_ready = [&]() -> bool {
-        if (have({"norm.weight"}) && !p.native.recipes.count("output_norm"))
+        if (have({"norm.weight"}) && !p.native.recipes.count("output_norm")) {
+            if (!require_float_src(p, "norm.weight", err)) return false;
             add_f32(p, "output_norm", "norm.weight", {(uint64_t) H});
-        if (have({"wide_residual_readout.read_logit"}) && !p.native.recipes.count("readout"))
+        }
+        if (have({"wide_residual_readout.read_logit"}) && !p.native.recipes.count("readout")) {
+            if (!require_float_src(p, "wide_residual_readout.read_logit", err)) return false;
             add_f32(p, "readout", "wide_residual_readout.read_logit", {3});
+        }
         if (have({"tok_embeddings.weight"}) && !p.native.recipes.count("token_embd")) {
             if (!require_format(p, "tok_embeddings.weight", "BF16", err)) return false;
             add_bf16(p, "token_embd", "tok_embeddings.weight", {(uint64_t) H, (uint64_t) g.n_vocab});
@@ -436,35 +469,50 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
             if (!require_format(p, "output.weight", "BF16", err)) return false;
             add_bf16(p, "output", "output.weight", {(uint64_t) H, (uint64_t) g.n_vocab});
         }
-        auto bind_port = [&](const std::string& dest, const std::string& prefix) {
+        auto bind_port = [&](const std::string& dest, const std::string& prefix) -> bool {
             const std::vector<std::string> srcs = {
                 prefix + ".reader.read_logit", prefix + ".writer.write_logit",
                 prefix + ".writer.discount.retention_logit"};
-            if (have_all(srcs) && !p.native.recipes.count(dest + "_read")) add_port(p, dest, prefix);
+            if (have_all(srcs) && !p.native.recipes.count(dest + "_read")) {
+                for (const std::string& src : srcs)
+                    if (!require_float_src(p, src, err)) return false;
+                add_port(p, dest, prefix);
+            }
+            return true;
         };
         auto bind_moe = [&](const std::string& dest, const std::string& prefix, bool wide) -> bool {
-            if (have({prefix + "ffn_norm.weight"}) && !p.native.recipes.count(dest + "ffn_norm"))
+            if (have({prefix + "ffn_norm.weight"}) && !p.native.recipes.count(dest + "ffn_norm")) {
+                if (!require_float_src(p, prefix + "ffn_norm.weight", err)) return false;
                 add_f32(p, dest + "ffn_norm", prefix + "ffn_norm.weight", {(uint64_t) H});
-            if (wide) {
-                bind_port(dest + "ffn", prefix + "ffn_connection");
-                if (have({prefix + "shortcut_moe_reader.read_logit"}) && !p.native.recipes.count(dest + "moe_read"))
-                    add_f32(p, dest + "moe_read", prefix + "shortcut_moe_reader.read_logit", {3});
             }
-            if (have({prefix + "shortcut_moe_pre_norm.weight"}) && !p.native.recipes.count(dest + "moe_norm"))
+            if (wide) {
+                if (!bind_port(dest + "ffn", prefix + "ffn_connection")) return false;
+                if (have({prefix + "shortcut_moe_reader.read_logit"}) && !p.native.recipes.count(dest + "moe_read")) {
+                    if (!require_float_src(p, prefix + "shortcut_moe_reader.read_logit", err)) return false;
+                    add_f32(p, dest + "moe_read", prefix + "shortcut_moe_reader.read_logit", {3});
+                }
+            }
+            if (have({prefix + "shortcut_moe_pre_norm.weight"}) && !p.native.recipes.count(dest + "moe_norm")) {
+                if (!require_float_src(p, prefix + "shortcut_moe_pre_norm.weight", err)) return false;
                 add_f32(p, dest + "moe_norm", prefix + "shortcut_moe_pre_norm.weight", {(uint64_t) H});
+            }
             if (have({prefix + "gate.weight"}) && !p.native.recipes.count(dest + "moe_router")) {
                 if (!require_format(p, prefix + "gate.weight", "BF16", err)) return false;
                 add_bf16(p, dest + "moe_router", prefix + "gate.weight", {(uint64_t) H, (uint64_t) g.n_expert});
             }
-            if (have({prefix + "router_biases"}) && !p.native.recipes.count(dest + "moe_router_bias"))
+            if (have({prefix + "router_biases"}) && !p.native.recipes.count(dest + "moe_router_bias")) {
+                if (!require_float_src(p, prefix + "router_biases", err)) return false;
                 add_f32(p, dest + "moe_router_bias", prefix + "router_biases", {(uint64_t) g.n_expert});
+            }
             if (have({prefix + "routed_expert_down_proj.weight"}) && !p.native.recipes.count(dest + "moe_lat_down")) {
                 if (!require_format(p, prefix + "routed_expert_down_proj.weight", "BF16", err)) return false;
                 add_bf16(p, dest + "moe_lat_down", prefix + "routed_expert_down_proj.weight",
                          {(uint64_t) H, (uint64_t) g.n_latent});
             }
-            if (have({prefix + "routed_expert_norm.weight"}) && !p.native.recipes.count(dest + "moe_lat_norm"))
+            if (have({prefix + "routed_expert_norm.weight"}) && !p.native.recipes.count(dest + "moe_lat_norm")) {
+                if (!require_float_src(p, prefix + "routed_expert_norm.weight", err)) return false;
                 add_f32(p, dest + "moe_lat_norm", prefix + "routed_expert_norm.weight", {(uint64_t) g.n_latent});
+            }
             if (have({prefix + "routed_expert_up_proj.weight"}) && !p.native.recipes.count(dest + "moe_lat_up")) {
                 if (!require_format(p, prefix + "routed_expert_up_proj.weight", "BF16", err)) return false;
                 add_bf16(p, dest + "moe_lat_up", prefix + "routed_expert_up_proj.weight",
@@ -500,23 +548,33 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
                 if (!require_format(p, kw[0], "BF16", err) || !require_format(p, kw[1], "BF16", err)) return false;
                 add_pad_cat(p, dest + "idx_kw", kw, {g.idx_dim, g.idx_heads}, H, 16);
             }
-            if (have({a + "indexer.q_input_norm.weight"}) && !p.native.recipes.count(dest + "idx_q_norm"))
+            if (have({a + "indexer.q_input_norm.weight"}) && !p.native.recipes.count(dest + "idx_q_norm")) {
+                if (!require_float_src(p, a + "indexer.q_input_norm.weight", err)) return false;
                 add_f32(p, dest + "idx_q_norm", a + "indexer.q_input_norm.weight", {(uint64_t) H});
-            if (have({a + "indexer.q_input_norm.bias"}) && !p.native.recipes.count(dest + "idx_q_norm_b"))
+            }
+            if (have({a + "indexer.q_input_norm.bias"}) && !p.native.recipes.count(dest + "idx_q_norm_b")) {
+                if (!require_float_src(p, a + "indexer.q_input_norm.bias", err)) return false;
                 add_f32(p, dest + "idx_q_norm_b", a + "indexer.q_input_norm.bias", {(uint64_t) H});
-            if (have({a + "indexer.k_norm.weight"}) && !p.native.recipes.count(dest + "idx_k_norm"))
+            }
+            if (have({a + "indexer.k_norm.weight"}) && !p.native.recipes.count(dest + "idx_k_norm")) {
+                if (!require_float_src(p, a + "indexer.k_norm.weight", err)) return false;
                 add_f32(p, dest + "idx_k_norm", a + "indexer.k_norm.weight", {(uint64_t) g.idx_dim});
-            if (have({a + "indexer.k_norm.bias"}) && !p.native.recipes.count(dest + "idx_k_norm_b"))
+            }
+            if (have({a + "indexer.k_norm.bias"}) && !p.native.recipes.count(dest + "idx_k_norm_b")) {
+                if (!require_float_src(p, a + "indexer.k_norm.bias", err)) return false;
                 add_f32(p, dest + "idx_k_norm_b", a + "indexer.k_norm.bias", {(uint64_t) g.idx_dim});
+            }
             return true;
         };
         for (const Block& blk : g.blocks) {
             const std::string pref = "layers." + std::to_string(blk.layer) + ".";
             const std::string b = "blk." + std::to_string(blk.layer) + ".";
             if (blk.kind == Kind::Mlp) {
-                if (have({pref + "ffn_norm.weight"}) && !p.native.recipes.count(b + "ffn_norm"))
+                if (have({pref + "ffn_norm.weight"}) && !p.native.recipes.count(b + "ffn_norm")) {
+                    if (!require_float_src(p, pref + "ffn_norm.weight", err)) return false;
                     add_f32(p, b + "ffn_norm", pref + "ffn_norm.weight", {(uint64_t) H});
-                bind_port(b + "ffn", pref + "ffn_connection");
+                }
+                if (!bind_port(b + "ffn", pref + "ffn_connection")) return false;
                 const std::vector<std::string> dense = {pref + "ffn.ffn.w1.weight", pref + "ffn.ffn.w2.weight"};
                 if (have_restore(dense) && !p.native.recipes.count(b + "ffn_up")) {
                     if (!bind_restore(dense)) return false;
@@ -524,9 +582,11 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
                     add_restore(p, b + "ffn_down", dense[1], H, g.n_ff);
                 }
             } else {
-                if (have({pref + "attention_norm.weight"}) && !p.native.recipes.count(b + "attn_norm"))
+                if (have({pref + "attention_norm.weight"}) && !p.native.recipes.count(b + "attn_norm")) {
+                    if (!require_float_src(p, pref + "attention_norm.weight", err)) return false;
                     add_f32(p, b + "attn_norm", pref + "attention_norm.weight", {(uint64_t) H});
-                bind_port(b + "attn", pref + "attention_connection");
+                }
+                if (!bind_port(b + "attn", pref + "attention_connection")) return false;
                 if (blk.kind == Kind::Gdp) {
                     const std::vector<std::string> gdp_in = {
                         pref + "attention.wq.weight", pref + "attention.wk.weight", pref + "attention.wv.weight",
@@ -546,14 +606,23 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
                     const std::vector<std::string> conv = {pref + "attention.q_conv1d.weight",
                                                            pref + "attention.k_conv1d.weight",
                                                            pref + "attention.v_conv1d.weight"};
-                    if (have_all(conv) && !p.native.recipes.count(b + "gdp_conv"))
+                    if (have_all(conv) && !p.native.recipes.count(b + "gdp_conv")) {
+                        for (const std::string& src : conv)
+                            if (!require_float_src(p, src, err)) return false;
                         add_conv(p, b + "gdp_conv", conv, {conv_q, conv_k, conv_v}, g.gdp.conv);
-                    if (have({pref + "attention.decay.A_log"}) && !p.native.recipes.count(b + "gdp_a_log"))
+                    }
+                    if (have({pref + "attention.decay.A_log"}) && !p.native.recipes.count(b + "gdp_a_log")) {
+                        if (!require_float_src(p, pref + "attention.decay.A_log", err)) return false;
                         add_f32(p, b + "gdp_a_log", pref + "attention.decay.A_log", {(uint64_t) g.gdp.heads});
-                    if (have({pref + "attention.decay.dt_bias"}) && !p.native.recipes.count(b + "gdp_dt_bias"))
+                    }
+                    if (have({pref + "attention.decay.dt_bias"}) && !p.native.recipes.count(b + "gdp_dt_bias")) {
+                        if (!require_float_src(p, pref + "attention.decay.dt_bias", err)) return false;
                         add_f32(p, b + "gdp_dt_bias", pref + "attention.decay.dt_bias", {(uint64_t) g.gdp.heads});
-                    if (have({pref + "attention.o_norm.weight"}) && !p.native.recipes.count(b + "gdp_norm"))
+                    }
+                    if (have({pref + "attention.o_norm.weight"}) && !p.native.recipes.count(b + "gdp_norm")) {
+                        if (!require_float_src(p, pref + "attention.o_norm.weight", err)) return false;
                         add_f32(p, b + "gdp_norm", pref + "attention.o_norm.weight", {(uint64_t) gdp_out});
+                    }
                     if (have({pref + "attention.wo.weight"}) && !p.native.recipes.count(b + "gdp_out")) {
                         if (!require_format(p, pref + "attention.wo.weight", "BF16", err)) return false;
                         add_bf16(p, b + "gdp_out", pref + "attention.wo.weight", {(uint64_t) gdp_out, (uint64_t) H});
@@ -565,18 +634,26 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
             if (blk.moe >= 0 && !bind_moe(b, pref, true)) return false;
         }
         if (g.mtp_layers > 0) {
-            if (have({"mtp_norm_e.weight"}) && !p.native.recipes.count("mtp.enorm"))
+            if (have({"mtp_norm_e.weight"}) && !p.native.recipes.count("mtp.enorm")) {
+                if (!require_float_src(p, "mtp_norm_e.weight", err)) return false;
                 add_f32(p, "mtp.enorm", "mtp_norm_e.weight", {(uint64_t) H});
-            if (have({"mtp_norm_h.weight"}) && !p.native.recipes.count("mtp.hnorm"))
+            }
+            if (have({"mtp_norm_h.weight"}) && !p.native.recipes.count("mtp.hnorm")) {
+                if (!require_float_src(p, "mtp_norm_h.weight", err)) return false;
                 add_f32(p, "mtp.hnorm", "mtp_norm_h.weight", {(uint64_t) H});
-            if (have({"mtp_norm.weight"}) && !p.native.recipes.count("mtp.norm"))
+            }
+            if (have({"mtp_norm.weight"}) && !p.native.recipes.count("mtp.norm")) {
+                if (!require_float_src(p, "mtp_norm.weight", err)) return false;
                 add_f32(p, "mtp.norm", "mtp_norm.weight", {(uint64_t) H});
+            }
             if (have_restore({"mtp_linear.weight"}) && !p.native.recipes.count("mtp.eh_proj")) {
                 if (!bind_restore({"mtp_linear.weight"})) return false;
                 add_restore(p, "mtp.eh_proj", "mtp_linear.weight", H, 2 * H);
             }
-            if (have({"mtp_layers.0.attention_norm.weight"}) && !p.native.recipes.count("mtp.attn_norm"))
+            if (have({"mtp_layers.0.attention_norm.weight"}) && !p.native.recipes.count("mtp.attn_norm")) {
+                if (!require_float_src(p, "mtp_layers.0.attention_norm.weight", err)) return false;
                 add_f32(p, "mtp.attn_norm", "mtp_layers.0.attention_norm.weight", {(uint64_t) H});
+            }
             if (!bind_sdsa("mtp.", "mtp_layers.0.")) return false;
             if (!bind_moe("mtp.", "mtp_layers.0.", false)) return false;
         }
@@ -591,11 +668,42 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
         seen.insert(name);
         if (!bind_ready()) return false;
     }
-    if (!p.native.recipes.count("token_embd") || !p.native.recipes.count("output") ||
-        !p.native.recipes.count("output_norm") || p.native.recipes.empty()) {
-        err = "layout identity mismatch: load_order did not bind text tensors";
+    auto need_dest = [&](const std::string& name) {
+        if (p.native.recipes.count(name)) return true;
+        err = "layout identity mismatch: load_order did not bind " + name;
         return false;
+    };
+    if (!need_dest("token_embd") || !need_dest("output") || !need_dest("output_norm") || !need_dest("readout"))
+        return false;
+    for (const Block& blk : g.blocks) {
+        const std::string b = "blk." + std::to_string(blk.layer) + ".";
+        if (blk.kind == Kind::Mlp) {
+            if (!need_dest(b + "ffn_norm") || !need_dest(b + "ffn_read") || !need_dest(b + "ffn_up") ||
+                !need_dest(b + "ffn_down"))
+                return false;
+        } else {
+            if (!need_dest(b + "attn_norm") || !need_dest(b + "attn_read")) return false;
+            if (blk.kind == Kind::Gdp) {
+                if (!need_dest(b + "gdp_in") || !need_dest(b + "gdp_ab") || !need_dest(b + "gdp_conv") ||
+                    !need_dest(b + "gdp_a_log") || !need_dest(b + "gdp_dt_bias") || !need_dest(b + "gdp_norm") ||
+                    !need_dest(b + "gdp_out"))
+                    return false;
+            } else if (!need_dest(b + "attn_qkv") || !need_dest(b + "attn_out") || !need_dest(b + "idx_q") ||
+                       !need_dest(b + "idx_kw") || !need_dest(b + "idx_q_norm") || !need_dest(b + "idx_k_norm")) {
+                return false;
+            }
+        }
+        if (blk.moe >= 0 &&
+            (!need_dest(b + "ffn_norm") || !need_dest(b + "moe_norm") || !need_dest(b + "moe_router") ||
+             !need_dest(b + "moe_lat_down") || !need_dest(b + "moe_lat_up") || !need_dest(b + "shexp_up") ||
+             !need_dest(b + "shexp_down")))
+            return false;
     }
+    if (g.mtp_layers > 0 &&
+        (!need_dest("mtp.enorm") || !need_dest("mtp.hnorm") || !need_dest("mtp.norm") ||
+         !need_dest("mtp.eh_proj") || !need_dest("mtp.attn_norm") || !need_dest("mtp.attn_qkv") ||
+         !need_dest("mtp.moe_router") || !need_dest("mtp.shexp_up")))
+        return false;
     return true;
 }
 
@@ -724,6 +832,8 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     p.native.kernel = selected.kernel;
     p.native.experts_kernel = selected.kernels["experts"];
     p.native.projections_kernel = selected.kernels["projections"];
+    p.native.gdp_kernel = selected.kernels["gdp"];
+    p.native.output_kernel = selected.kernels["output"];
     p.native.restore_kernel = selected.kernels["restore"];
     p.native.mapping = mapping.name;
     p.native.nibble_pairing = mapping.nibble_pairing;
@@ -1077,8 +1187,17 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
                     err = "layout identity mismatch: expert packing for " + wn;
                     return false;
                 }
+                const std::string expect_w = p.native.nibble_pairing == "high-nibble-even"
+                    ? "mxfp4-adjacent-sidecar-high-nibble" : "mxfp4-adjacent-sidecar";
+                if (w->second.layout_path != expect_w || s->second.layout_path != "ue8m0-sidecar") {
+                    ::close(fd);
+                    err = "layout identity mismatch: expert layout path for " + wn;
+                    return false;
+                }
                 if (std::find(p.native.load_order.begin(), p.native.load_order.end(), wn) ==
-                    p.native.load_order.end()) {
+                        p.native.load_order.end() ||
+                    std::find(p.native.load_order.begin(), p.native.load_order.end(), sn) ==
+                        p.native.load_order.end()) {
                     ::close(fd);
                     err = "layout identity mismatch: load_order missing " + wn;
                     return false;

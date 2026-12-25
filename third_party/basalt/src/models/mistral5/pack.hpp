@@ -46,6 +46,8 @@ struct NativeIndex {
     std::string kernel;
     std::string experts_kernel;
     std::string projections_kernel;
+    std::string gdp_kernel;
+    std::string output_kernel;
     std::string restore_kernel;
 };
 
@@ -124,6 +126,8 @@ struct Pack {
 
     bool native_bf16_kernel() const {
         return native_mode && native.projections_kernel == "basalt.mistral5.bf16" &&
+               native.gdp_kernel == "basalt.mistral5.bf16" &&
+               native.output_kernel == "basalt.mistral5.bf16" &&
                native.experts_kernel == "basalt.mistral5.mxfp4";
     }
 

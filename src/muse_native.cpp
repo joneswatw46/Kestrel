@@ -104,6 +104,8 @@ void add_recipe(NativeIndex& ix, const std::string& name, Recipe rec) {
 bool add_copy(NativeIndex& ix, const std::string& dest, const std::string& src, int type, std::string& err) {
     const KirTensor* rec = nullptr;
     if (!need_kir(ix, src, rec, err)) return false;
+    if (rec->format != "BF16" || rec->layout_path != "bf16-native")
+        return fail(err, "layout identity mismatch: " + src + " is not BF16");
     Recipe r;
     r.kind = Recipe::Kind::Copy;
     r.srcs = {src};
@@ -119,6 +121,12 @@ bool add_scalar(NativeIndex& ix, const std::string& dest, const std::string& src
     if (!need_kir(ix, src, rec, err)) return false;
     if (rec->dtype != "F32" || rec->size != 4)
         return fail(err, "layout identity mismatch: " + src + " is not one F32");
+    const std::string expect_path =
+        rec->format == "NVFP4" ? "nvfp4-e2m1-block16" :
+        rec->format == "W4A16_NVFP4" ? "w4a16-nvfp4-block16" :
+        rec->format == "F32" ? "f32-native" : "";
+    if (expect_path.empty() || rec->layout_path != expect_path)
+        return fail(err, "layout identity mismatch: " + src + " layout path does not match format " + rec->format);
     Recipe r;
     r.kind = Recipe::Kind::Scalar;
     r.srcs = {src};
@@ -432,9 +440,22 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
         seen.insert(name);
         if (!bind_ready()) return false;
     }
-    if (!ix.recipes.count("token_embd.weight") || !ix.recipes.count("output.weight") ||
-        !ix.recipes.count("blk.0.attn_qgkv.weight"))
-        return fail(err, "layout identity mismatch: load_order did not bind text tensors");
+    auto need_dest = [&](const std::string& name) {
+        return ix.recipes.count(name) ? true
+                                      : fail(err, "layout identity mismatch: load_order did not bind " + name);
+    };
+    if (!need_dest("token_embd.weight") || !need_dest("output.weight") || !need_dest("output_norm.weight"))
+        return false;
+    for (int l = 0; l < n_layers; ++l) {
+        const std::string b = "blk." + std::to_string(l) + ".";
+        if (!need_dest(b + "attn_norm.weight") || !need_dest(b + "attn_qgkv.weight") ||
+            !need_dest(b + "attn_output.weight") || !need_dest(b + "post_attention_norm.weight") ||
+            !need_dest(b + "ffn_norm.weight") || !need_dest(b + "ffn_gate.weight") ||
+            !need_dest(b + "ffn_up.weight") || !need_dest(b + "ffn_down.weight") ||
+            !need_dest(b + "ffn_gate.input_scale") || !need_dest(b + "ffn_up.input_scale") ||
+            !need_dest(b + "ffn_down.input_scale") || !need_dest(b + "post_ffw_norm.weight"))
+            return false;
+    }
     return true;
 }
 

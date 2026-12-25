@@ -184,6 +184,8 @@ int main(int argc, char** argv) try {
     if (!kestrel::load_kplan_defaults(root, cache_dir, defaults, plan_err)) refuse(plan_err);
     kestrel::SelectedKernel selected;
     if (!kestrel::select_kplan_kernel(defaults, selected, plan_err)) refuse(plan_err);
+    if (is_muse_nvfp4_dir(root) ? selected.family != "museglimmer" : selected.family != "mistral5")
+        refuse("unimplemented kernel default: " + selected.kernel);
     if (!cache_dir.empty()) {
         const std::string cache_abs = fs::absolute(cache_dir).string();
         if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)

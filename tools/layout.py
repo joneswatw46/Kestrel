@@ -765,12 +765,18 @@ def select_kplan_kernel(defaults: dict) -> dict:
     if kernel == "kestrel-basalt/mistral5/bf16-mxfp4":
         _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.mxfp4"
                  and kernels.get("projections") == "basalt.mistral5.bf16"
+                 and kernels.get("gdp") == "basalt.mistral5.bf16"
+                 and kernels.get("output") == "basalt.mistral5.bf16"
                  and kernels.get("restore") == "official.qscale_weight",
                  "unimplemented kernel default: " + str(kernel))
         return {"family": "mistral5", "kernel": kernel, "kernels": dict(kernels)}
     if kernel == "kestrel-basalt/museglimmer/nvfp4-mixed":
         _require(isinstance(kernels, dict) and kernels.get("mlp") == "basalt.museglimmer.nvfp4"
                  and kernels.get("attention") == "basalt.museglimmer.w4a16-nvfp4"
+                 and kernels.get("embed") == "basalt.museglimmer.w4a16-nvfp4"
+                 and kernels.get("output") == "basalt.museglimmer.w4a16-nvfp4"
+                 and kernels.get("vision_mxfp8") == "basalt.museglimmer.mxfp8"
+                 and kernels.get("vision_w4a16") == "basalt.museglimmer.w4a16-nvfp4"
                  and kernels.get("rewrite") == "none",
                  "unimplemented kernel default: " + str(kernel))
         return {"family": "museglimmer", "kernel": kernel, "kernels": dict(kernels)}
@@ -793,6 +799,8 @@ def read_kplan_defaults(plan: dict) -> dict:
     kernels = defaults.get("kernels")
     _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.mxfp4"
              and kernels.get("projections") == "basalt.mistral5.bf16"
+             and kernels.get("gdp") == "basalt.mistral5.bf16"
+             and kernels.get("output") == "basalt.mistral5.bf16"
              and kernels.get("restore") == "official.qscale_weight",
              "execution.kplan kernel defaults are not the native mixed path")
     mapping = plan.get("mapping")
