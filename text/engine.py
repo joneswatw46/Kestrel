@@ -181,26 +181,30 @@ class ProcessEngine:
         self._stderr_lock = threading.Lock()
         self._stdout_q: queue.Queue[str | None] = queue.Queue()
         self._stdout_eof = False
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
         self._start()
 
-    def _drain_stderr(self) -> None:
-        if self.proc is None or self.proc.stderr is None:
+    def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stderr is None:
             return
-        for line in self.proc.stderr:
+        for line in proc.stderr:
+            if proc is not self.proc:
+                return
             with self._stderr_lock:
                 self._stderr_tail.append(line)
                 if len(self._stderr_tail) > 200:
                     self._stderr_tail.pop(0)
 
-    def _drain_stdout(self) -> None:
-        if self.proc is None or self.proc.stdout is None:
-            self._stdout_q.put(None)
+    def _drain_stdout(self, proc: subprocess.Popen[str], out_q: queue.Queue[str | None]) -> None:
+        if proc.stdout is None:
+            out_q.put(None)
             return
         try:
-            for line in self.proc.stdout:
-                self._stdout_q.put(line)
+            for line in proc.stdout:
+                out_q.put(line)
         finally:
-            self._stdout_q.put(None)
+            out_q.put(None)
 
     def _stderr_text(self) -> str:
         with self._stderr_lock:
@@ -228,8 +232,14 @@ class ProcessEngine:
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, env=env)
-        threading.Thread(target=self._drain_stderr, daemon=True).start()
-        threading.Thread(target=self._drain_stdout, daemon=True).start()
+        self._stdout_q = queue.Queue()
+        self._stdout_eof = False
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr, args=(self.proc,), daemon=True)
+        self._stdout_thread = threading.Thread(
+            target=self._drain_stdout, args=(self.proc, self._stdout_q), daemon=True)
+        self._stderr_thread.start()
+        self._stdout_thread.start()
         deadline = time.time() + self.ready_timeout
         while time.time() < deadline:
             remaining = max(0.0, deadline - time.time())
@@ -338,6 +348,10 @@ class ProcessEngine:
                         pipe.close()
                     except OSError:
                         pass
+            if self._stdout_thread is not None:
+                self._stdout_thread.join(timeout=2)
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=2)
         self.proc = None
         self._stdout_q = queue.Queue()
         self._stdout_eof = False

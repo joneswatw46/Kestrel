@@ -998,6 +998,50 @@ for line in sys.stdin:
             raise SystemExit(f"hung encode must restart the engine for later text: {tokens}")
         engine.close()
 
+        restarted = Path(tmp) / "restart-enc"
+        marker = Path(tmp) / "restarted"
+        write_fake_engine(restarted, f"""
+import sys, time
+from pathlib import Path
+flag = Path({str(marker)!r})
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        if not flag.exists():
+            flag.write_text("1")
+            time.sleep(30)
+            continue
+        out = line.split()[2]
+        open(out, "wb").write(b"ok")
+        sys.stdout.write("ENC OK 3\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("GEN ") or line.startswith("GENI "):
+        sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(restarted), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, encode_timeout=0.3)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "timed out" not in str(e):
+                raise SystemExit(f"restart encode must time out: {e}")
+        else:
+            raise SystemExit("restart encode should time out")
+        engine.encode_timeout = 5
+        rows, _path = engine.encode_images([PNG])
+        if rows != [3]:
+            raise SystemExit(f"restarted engine must encode on the new stdout queue: {rows}")
+        tokens = list(engine.generate([1, 2, 3], 4, threading.Event()))
+        if tokens != [1000]:
+            raise SystemExit(f"restarted engine must generate after encode: {tokens}")
+        engine.close()
+
 
 if __name__ == "__main__":
     main()
