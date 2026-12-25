@@ -55,6 +55,12 @@ int main(int argc, char** argv) {
     check(planes.size() == rec.bytes, "realized embed size matches the NVFP4_PLANES recipe");
     check(rec.bytes == kestrel::muse::planes_bytes(kestrel::muse::pad128(128), 256),
           "embed pads to 128-row NVFP4_PLANES tiles");
+    check(!ix.content_id.empty(), "native index records model.kir content_id");
+    auto short_ix = ix;
+    short_ix.live["model.language_model.embed_tokens.weight"].size = 1;
+    check(!kestrel::muse::realize(short_ix, "token_embd.weight", planes, err),
+          "short NVFP4 tensor size fails realize");
+    check(err.find("size does not match") != std::string::npos, "short tensor names the size mismatch");
 
     auto broken = ix.kir;
     broken["lm_head.weight"].size = 1;

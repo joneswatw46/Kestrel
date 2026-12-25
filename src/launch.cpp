@@ -188,9 +188,14 @@ int main(int argc, char** argv) try {
             refuse("cannot export KESTREL_CACHE for the engine");
     }
     if (check_only) {
-        std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
+        if (is_muse_nvfp4_dir(root))
+            std::cout << "accepted official Muse directory; intermediate plan verified\n";
+        else
+            std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
         return 0;
     }
+    if (is_muse_nvfp4_dir(root))
+        refuse("Muse text service is not the Nano Tekken path; native GPU load uses the museglimmer engine");
 
     const std::string service = find_service();
     std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),

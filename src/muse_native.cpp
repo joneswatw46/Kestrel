@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -382,12 +383,17 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
         const LiveTensor* sc = live(rec.srcs[i * 2 + 1]);
         if (!w || !sc) return fail(err, "missing NVFP4 source for " + name);
         const std::int64_t part = rec.rows[i];
+        const std::uint64_t code_bytes = (std::uint64_t)part * (std::uint64_t)(K / 2);
+        const std::uint64_t scale_bytes = (std::uint64_t)part * (std::uint64_t)(K / 16);
+        if (w->size != code_bytes)
+            return fail(err, rec.srcs[i * 2] + " size does not match the NVFP4 code plane");
+        if (sc->size != scale_bytes)
+            return fail(err, rec.srcs[i * 2 + 1] + " size does not match the NVFP4 scale plane");
         if (!pread_all((fs::path(ix.root) / w->shard).string(), w->offset, codes + at * (K / 2),
-                       (std::uint64_t)part * (std::uint64_t)(K / 2), err))
+                       code_bytes, err))
             return false;
         if (!pread_all((fs::path(ix.root) / sc->shard).string(), sc->offset,
-                       scales.data() + at * (K / 16),
-                       (std::uint64_t)part * (std::uint64_t)(K / 16), err))
+                       scales.data() + at * (K / 16), scale_bytes, err))
             return false;
         at += part;
     }
@@ -411,6 +417,20 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     if (ix.mapping.name != "official-muse-nvfp4-mixed")
         return fail(err, "layout identity mismatch: no native Muse mapping");
     ix.root = root.string();
+    fs::path kir_path = root / "model.kir";
+    if (!fs::is_regular_file(kir_path)) kir_path = cache_dir / "model.kir";
+    std::ifstream kir_in(kir_path);
+    if (!kir_in) return fail(err, "cannot read model.kir");
+    std::string kir_raw((std::istreambuf_iterator<char>(kir_in)), std::istreambuf_iterator<char>());
+    simdjson::dom::parser parser;
+    simdjson::dom::element kir_json;
+    if (parser.parse(kir_raw).get(kir_json) || !kir_json.is_object())
+        return fail(err, "model.kir is not an object");
+    auto content = kir_json["content_id"];
+    if (content.error() || !content.value().is_string())
+        return fail(err, "model.kir missing content_id");
+    ix.content_id = std::string(content.value().get_string().value());
+    if (ix.content_id.size() != 64) return fail(err, "model.kir content_id is not a SHA-256");
     if (!index_shards(root, ix.live, err)) return false;
     if (!load_kir_tensors(root, cache_dir, ix.kir, err)) return false;
     if (!match_kir(ix.live, ix.kir, err)) return false;

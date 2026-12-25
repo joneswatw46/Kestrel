@@ -133,26 +133,35 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
     struct stat st {};
     std::ifstream idx(idx_path);
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && idx) {
-        std::string name;
-        uint64_t off = 0, bytes = 0;
-        size_t seen = 0;
-        while (idx >> name >> off >> bytes) {
-            auto it = p.tensors.find(name);
-            if (it == p.tensors.end() || it->second.bytes != bytes || off + bytes > expect) {
-                err = "native dense index does not match " + name;
-                return false;
-            }
-            it->second.offset = off;
-            ++seen;
-        }
-        if (seen == p.tensors.size()) {
-            basalt::log::info("basalt museglimmer", "native dense image reused, %llu bytes",
-                              (unsigned long long) expect);
-            return true;
-        }
-        err = "native dense index is short";
+    const std::string identity = p.native.content_id;
+    if (identity.size() != 64) {
+        err = "native Muse content_id is missing";
         return false;
+    }
+    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && idx) {
+        std::string tag, recorded;
+        if (!(idx >> tag >> recorded) || tag != "identity" || recorded != identity) {
+            basalt::log::info("basalt museglimmer", "native dense image identity changed; rewriting");
+        } else {
+            std::string name;
+            uint64_t off = 0, bytes = 0;
+            size_t seen = 0;
+            bool match = true;
+            while (idx >> name >> off >> bytes) {
+                auto it = p.tensors.find(name);
+                if (it == p.tensors.end() || it->second.bytes != bytes || off + bytes > expect) {
+                    match = false;
+                    break;
+                }
+                it->second.offset = off;
+                ++seen;
+            }
+            if (match && seen == p.tensors.size()) {
+                basalt::log::info("basalt museglimmer", "native dense image reused, %llu bytes",
+                                  (unsigned long long) expect);
+                return true;
+            }
+        }
     }
     basalt::log::info("basalt museglimmer", "native dense image: writing %llu bytes once",
                       (unsigned long long) expect);
@@ -169,6 +178,7 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         err = "cannot write native dense index";
         return false;
     }
+    out_idx << "identity " << identity << '\n';
     for (auto& [name, t] : p.tensors) {
         std::vector<uint8_t> host;
         if (!native_realize(p, name, host, err) || host.size() != t.bytes) {

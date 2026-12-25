@@ -38,12 +38,19 @@ MUSE_OFFICIAL = (
     "tokenizer_config.json",
 )
 
-# Metadata pins measured from the official revision. Shard pins come later.
-MUSE_META_SHA256 = {
+# Official revision 10be8b0abc62ea899ac715f7d9ad29517b203604 file pins.
+MUSE_OFFICIAL_SHA256 = {
     "config.json": "9d3946613433099a0ef754071e75d04ffec69cc844d839bd2c91602bc9fa869e",
     "hf_quant_config.json": "40ee23b2b9371dd31100261f0e070316a8b95f3e7675224fc7716bebe1fc87d8",
     "qat_quantization_spec.json": "aac15dad631f6ffce224498f9621789baa22209c10be31049cac835bb39d32bf",
     "model.safetensors.index.json": "a2fa2095e1b2ee844f0f03075c9672191a03893433689fe7b1b77197707e309a",
+    "model-00001-of-00005.safetensors": "577b775ce43d7b3d25bc5e4ee0e7d816ec7ad5c0c9228e1381c6c8bb4c426ebc",
+    "model-00002-of-00005.safetensors": "902df414111bb503977d1f9b37543d4bd4e97790344dfe4729e61f0952cb383d",
+    "model-00003-of-00005.safetensors": "e7f1b594a42bf44e5777fd34736b5825ce87b7625dbc70d1577d95623d8dfddd",
+    "model-00004-of-00005.safetensors": "8d18a0b35eaf0d2d4a0cb6d1bc4a5b5642e4659ae7e1e5b275006110d1aa8b4b",
+    "model-00005-of-00005.safetensors": "331a47e37b049a1bc10e1c37bcc30ae8558046618ec048a491d5fac7f3fad32b",
+    "tokenizer.json": "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d",
+    "tokenizer_config.json": "69a5398d64dd4b539c8dda2cd66a36397950241d6846acd3e24c75ef3586137f",
 }
 
 IMPLEMENTED_FORMATS = {
@@ -406,8 +413,8 @@ def hash_muse_files(root: Path) -> dict[str, str]:
     return hashes
 
 
-def pin_muse_metadata(hashes: dict[str, str]) -> None:
-    for name, expected in MUSE_META_SHA256.items():
+def pin_muse_official(hashes: dict[str, str]) -> None:
+    for name, expected in MUSE_OFFICIAL_SHA256.items():
         _require(hashes.get(name) == expected, f"unverified copy: SHA-256 mismatch: {name}")
 
 
@@ -428,7 +435,7 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     refuse_basalt(dest)
     hashes = hash_muse_files(root)
     if pin_official:
-        pin_muse_metadata(hashes)
+        pin_muse_official(hashes)
     try:
         layout, tensors = bind_muse_formats(root)
         identity = digest(encode(layout))
@@ -478,7 +485,7 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     refuse_basalt(plan_dir)
     hashes = hash_muse_files(root)
     if pin_official:
-        pin_muse_metadata(hashes)
+        pin_muse_official(hashes)
     lock_raw, lock = _load(plan_dir / "model.lock")
     kir_raw, kir = _load(plan_dir / "model.kir")
     plan_raw, plan = _load(plan_dir / "execution.kplan")

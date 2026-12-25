@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
-from text.official import OfficialDirError, require_official_dir  # noqa: E402
+from text.official import OfficialDirError, muse_nvfp4, require_official_dir  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
 
 _TOOLS = ROOT / "tools"
@@ -322,6 +322,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         model_dir = require_official_dir(args.model_dir)
+        if muse_nvfp4.looks_like_muse_dir(model_dir):
+            print("kestrel-text: Muse text service is not the Nano Tekken path", file=sys.stderr)
+            return 2
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
         plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
         # Identity/layout already verified. Runtime then reads kplan defaults.

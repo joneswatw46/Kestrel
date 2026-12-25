@@ -130,9 +130,59 @@ void official_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
 }
 
 // What the flags left unset: each id is the pack's own token.
+bool muse_special_id(const core::Json& tok, const std::string& name, int64_t& id) {
+    if (const core::Json* added = tok.get("added_tokens"); added && added->is_array()) {
+        for (const core::Json& item : added->items) {
+            const core::Json* content = item.get("content");
+            const core::Json* tid = item.get("id");
+            if (content && content->is_string() && content->s == name && tid && tid->is_number()) {
+                id = (int64_t) tid->num();
+                return id >= 0;
+            }
+        }
+    }
+    const core::Json* model = tok.get("model");
+    const core::Json* vocab = model ? model->get("vocab") : nullptr;
+    const core::Json* found = vocab ? vocab->get(name) : nullptr;
+    if (found && found->is_number()) {
+        id = (int64_t) found->num();
+        return id >= 0;
+    }
+    return false;
+}
+
+void muse_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
+    std::ifstream in(o.model + "/tokenizer.json", std::ios::binary);
+    if (!in) {
+        basalt::log::warn("basalt", "tokenizer.json cannot be read: no end-of-turn or turn token");
+        return;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    core::Json tok;
+    std::string err;
+    if (!core::parse_json(text.data(), text.size(), tok, err) || !tok.is_object()) {
+        basalt::log::warn("basalt", "tokenizer.json cannot be parsed: no end-of-turn or turn token");
+        return;
+    }
+    const model::TokenNames names = adapter.token_names();
+    if (o.eos_ids.empty())
+        for (const std::string& name : names.eos) {
+            int64_t id = -1;
+            if (muse_special_id(tok, name, id)) o.eos_ids.push_back(id);
+        }
+    if (!o.turn_token_given) {
+        int64_t id = -1;
+        if (muse_special_id(tok, names.turn, id)) o.turn_token = id;
+    }
+}
+
 void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
     if (basalt::models::mistral5::is_official_dir(o.model)) {
         official_tokens(adapter, o);
+        return;
+    }
+    if (basalt::models::museglimmer::is_official_dir(o.model)) {
+        muse_tokens(adapter, o);
         return;
     }
     basalt::core::ModelFile file;

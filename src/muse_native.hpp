@@ -38,6 +38,7 @@ struct NativeIndex {
     std::map<std::string, KirTensor> kir;
     std::map<std::string, Recipe> recipes;
     LayoutMapping mapping;
+    std::string content_id;
 };
 
 bool is_official_dir(const std::filesystem::path& path);
