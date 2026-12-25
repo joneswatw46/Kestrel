@@ -61,7 +61,7 @@ Muse `--spec` 接受整數 0..16。
 
 ## 4. 支援聲明
 
-Mac CPU：`ctest --test-dir build/cpu` 含 `muse-nvfp4`、`muse-native`、`muse-http`、`muse-dflash`、`text-service`。覆蓋 153 張量索引、官方 5-tap `fc` realize 成 `dflash.fc.0..4`、雙來源第一次／之後載入、缺／錯 assistant、未知格式、tap 不符、目標目錄 stray `dflash.*`、`.basalt`、計畫記錄 drafter 但目錄消失、HTTP／launcher 在雙目錄省略 `--spec` 時預設 16、HTTP 露出 drafter-load 證據、目標-only Muse 回歸、Nano spec 回歸。
+Mac CPU：`ctest --test-dir build/cpu` 含 `muse-nvfp4`、`muse-native`、`muse-http`、`muse-dflash`、`text-service`。覆蓋 153 張量索引、官方 5-tap `fc` realize 成 `dflash.fc.0..4`、雙來源第一次／之後載入、缺／錯 assistant、未知格式、tap 不符、目標目錄 stray `dflash.*`、`.basalt`、計畫記錄 drafter 但目錄消失、HTTP／launcher 在雙目錄省略 `--spec` 時預設 16、HTTP 在載入進度洗掉診斷尾之後仍露出引擎 `drafter-load:` 行、缺 drafter-load 證據時不得報 `spec=16 dflash=assistant`、目標-only Muse 回歸、Nano spec 回歸。
 
 RTX5000、Basalt pin `v0.11.0` / `14a54d72362ff3c92d15acc19fd3054cf20bc3b6`，維護鎖窗口內：
 
@@ -73,7 +73,7 @@ RTX5000、Basalt pin `v0.11.0` / `14a54d72362ff3c92d15acc19fd3054cf20bc3b6`，�
 - 產品 spec 16 accept：`windows 6 of 2.50 tokens: 9 of 90 drafts accepted; draft 2.40 ms, verify 14.35 ms per window`。Pack spec 16 accept：`9 of 90`，draft 2.94 ms，verify 14.40 ms。
 - 對照用 pack 由未改 Basalt 0.11.0 `convert.py --drafter` 產生，只作比較，不是產品載入格式。
 - 複核窗口再次確認缺／錯 assistant 與改過的 `model.kir` 非零退出，GPU 維持 17 MiB；之後 `--check` 0.064 s。
-- HTTP serve：省略 `--spec` 且 assistant 已核過時 ready 行列出 `spec=16`；`--spec 0` 列出 `spec=0`；`--spec 2` 且沒有 assistant 在載入前失敗。同一則 `Hi`、temperature 0、max_tokens 128 的 greedy 回覆在 spec 16 與 spec 0 相同。Muse 先寫 reasoning，128 token 內 `content` 仍可為空。
+- HTTP serve：省略 `--spec` 且 assistant 已核過時 ready 行列出 `spec=16`；`--spec 0` 列出 `spec=0`；`--spec 2` 且沒有 assistant 在載入前失敗。已核 assistant 且 `spec >= 2` 時，ready 之後必須印出引擎 `drafter-load:` 行；引擎 READY 但沒有這項證據則拒絕啟動，不得只報 `spec=16 dflash=assistant`。同一則 `Hi`、temperature 0、max_tokens 128 的 greedy 回覆在 spec 16 與 spec 0 相同。Muse 先寫 reasoning，128 token 內 `content` 仍可為空。
 - HTTP spec 16 占用 18094 MiB，spec 0 占用 15990 MiB，差額 2104 MiB，對應已載入的 drafter。
 - 產品雙來源 `--spec 8` greedy 16 個 ID 與 spec 0 相同；accept `windows 7 of 2.14 tokens: 8 of 49 drafts accepted`。
 - `--vision` 加省略 `--spec`（即 16）的 HTTP 圖像請求通過，reasoning 判定 1×1 紅圖為紅；其後文字請求仍可用。

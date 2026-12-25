@@ -572,10 +572,13 @@ n = 0
 if stamp is not None:
     n = int(stamp.read_text()) if stamp.exists() else 0
     stamp.write_text(str(n + 1))
-sys.stderr.write("native assistant: DFlash 2, 5 layers, blocks of 16\\n")
+sys.stderr.write("basalt museglimmer: native assistant: DFlash 2, 5 layers, blocks of 16\\n")
 sys.stderr.flush()
 time.sleep(0.06)
-sys.stderr.write("drafter: DFlash 2, 5 layers, blocks of 16, start %d\\n" % n)
+sys.stderr.write("basalt museglimmer: drafter: DFlash 2, 5 layers, blocks of 16, start %d\\n" % n)
+sys.stderr.flush()
+for i in range(400):
+    sys.stderr.write("basalt load: weights %d 400\\n" % i)
 sys.stderr.flush()
 sys.stdout.write("READY 4096\\n")
 sys.stdout.flush()
@@ -673,8 +676,71 @@ def test_engine_drafter_load_evidence(base: Path, model_dir: Path, assistant: Pa
         live = svc.drafter_lines()
         if live == ["drafter: stale"] or "start 1" not in "\n".join(live):
             raise SystemExit(f"health must read live engine drafter evidence after restart: {live}")
+        from text.server import startup_drafter_lines
+        lines = startup_drafter_lines(engine, "assistant", mock_engine=False)
+        joined_http = "\n".join(f"drafter-load: {line}" for line in lines)
+        if "drafter-load:" not in joined_http or "drafter: DFlash 2" not in joined_http:
+            raise SystemExit(
+                f"HTTP startup must surface engine drafter-load lines after load progress: {lines}")
+        mock_lines = startup_drafter_lines(engine, "assistant", mock_engine=True)
+        if not mock_lines or "dflash=assistant" not in mock_lines[0]:
+            raise SystemExit(f"mock HTTP must keep synthetic drafter-load evidence: {mock_lines}")
     finally:
         engine.close()
+
+
+def write_ready_engine(path: Path) -> None:
+    path.write_text("""#!/usr/bin/env python3
+import sys
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("QUIT"):
+        break
+    if line.startswith("GEN ") or line.startswith("GENI "):
+        sys.stdout.write("T 1\\nDONE 1 1 0 0 stop\\n")
+        sys.stdout.flush()
+""")
+    path.chmod(0o755)
+
+
+def test_http_refuses_spec16_without_drafter_evidence(base: Path, model_dir: Path, assistant: Path) -> None:
+    from text.engine import EngineError
+    from text.server import startup_drafter_lines
+
+    engine_bin = base / "ready-no-drafter"
+    write_ready_engine(engine_bin)
+    engine = None
+    try:
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=16, ready_timeout=3,
+                               assistant_dir=str(assistant))
+        raise SystemExit("ProcessEngine must refuse READY without drafter-load evidence")
+    except EngineError as e:
+        if "drafter-load evidence" not in str(e):
+            raise SystemExit(f"missing drafter-load evidence must fail closed: {e}")
+    finally:
+        if engine is not None:
+            engine.close()
+
+    class EmptyEngine:
+        drafter_load: list[str] = []
+
+    try:
+        startup_drafter_lines(EmptyEngine(), "assistant", mock_engine=False)
+        raise SystemExit("HTTP startup must refuse spec 16 without drafter-load evidence")
+    except EngineError as e:
+        if "drafter-load evidence" not in str(e):
+            raise SystemExit(f"HTTP startup missing evidence must fail closed: {e}")
+    ready = "kestrel text service on http://127.0.0.1:9 spec=16 dflash=assistant temperature=0"
+    try:
+        lines = startup_drafter_lines(EmptyEngine(), "assistant", mock_engine=False)
+    except EngineError:
+        lines = None
+    if lines is not None:
+        printed = ready + "\n" + "\n".join(f"drafter-load: {line}" for line in lines)
+        if "spec=16" in printed and "dflash=assistant" in printed and "drafter-load:" not in printed:
+            raise SystemExit(f"HTTP must not report spec=16 dflash=assistant without drafter-load: {printed!r}")
+        raise SystemExit("HTTP startup must not accept empty drafter-load evidence")
 
 
 def test_spec_stays_off(model_dir: Path) -> None:
@@ -838,6 +904,7 @@ def main() -> None:
         test_spec_stays_off(muse)
         test_dual_directory_default_spec(dual, assistant)
         test_engine_drafter_load_evidence(base, dual, assistant)
+        test_http_refuses_spec16_without_drafter_evidence(base, dual, assistant)
         test_launcher_starts_mock(muse)
         test_tools(muse)
         test_vision(muse)

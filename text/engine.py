@@ -185,19 +185,26 @@ class ProcessEngine:
         self._stdout_eof = False
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
+        self._drafter_evidence: list[str] = []
         self.drafter_load: list[str] = []
         self._start()
 
     def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
         if proc.stderr is None:
             return
+        keys = ("drafter", "dflash", "native assistant")
         for line in proc.stderr:
             if proc is not self.proc:
                 return
+            stripped = line.strip()
             with self._stderr_lock:
                 self._stderr_tail.append(line)
                 if len(self._stderr_tail) > 200:
                     self._stderr_tail.pop(0)
+                # Load progress prints hundreds of later stderr lines. Keep
+                # drafter evidence off the rolling diagnostic tail.
+                if stripped and any(key in stripped.lower() for key in keys):
+                    self._drafter_evidence.append(stripped)
 
     def _drain_stdout(self, proc: subprocess.Popen[str], out_q: queue.Queue[str | None]) -> None:
         if proc.stdout is None:
@@ -215,20 +222,21 @@ class ProcessEngine:
 
     def drafter_load_evidence(self) -> list[str]:
         """Engine lines that show the Muse DFlash2 drafter was bound or loaded."""
-        keys = ("drafter", "dflash", "native assistant")
         with self._stderr_lock:
-            lines = list(self._stderr_tail)
-        return [line.strip() for line in lines if any(key in line.lower() for key in keys)]
+            return list(self._drafter_evidence)
 
     def _drafter_evidence_complete(self, evidence: list[str]) -> bool:
         if not self.assistant_dir or self.spec < 2:
             return True
         return any("drafter" in line.lower() for line in evidence)
 
+    def _needs_drafter_evidence(self) -> bool:
+        return bool(self.assistant_dir) and self.spec >= 2
+
     def _capture_drafter_load(self) -> None:
-        # READY is on stdout. Drafter logs arrive on stderr, and native assistant
-        # is printed before the later drafter-load line. Wait until that evidence
-        # stops changing, and for spec>=2 keep waiting for the drafter line.
+        # READY is on stdout. Drafter logs arrive on stderr during plan, then
+        # load-progress lines follow. Keep waiting until the later drafter line
+        # is in the dedicated evidence list, not the 200-line diagnostic tail.
         deadline = time.time() + 0.5
         last: list[str] | None = None
         stable_at = time.time()
@@ -243,6 +251,8 @@ class ProcessEngine:
                 return
             time.sleep(0.01)
         self.drafter_load = self.drafter_load_evidence()
+        if self._needs_drafter_evidence() and not self._drafter_evidence_complete(self.drafter_load):
+            raise EngineError("engine READY without drafter-load evidence")
 
     def _readline(self, timeout: float | None = None) -> str | None:
         if self._stdout_eof:
@@ -427,6 +437,7 @@ class ProcessEngine:
         self._stdout_eof = False
         with self._stderr_lock:
             self._stderr_tail = []
+            self._drafter_evidence = []
         self.drafter_load = []
         self._start()
 

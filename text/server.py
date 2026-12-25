@@ -124,6 +124,17 @@ class Service:
         return {self.tokenizer.eos}
 
 
+def startup_drafter_lines(engine, dflash: str, mock_engine: bool = False) -> list[str]:
+    """Return drafter-load lines for HTTP ready. spec>=2 assistant needs evidence."""
+    drafter = list(getattr(engine, "drafter_load", []) or [])
+    if mock_engine and dflash == "assistant":
+        drafter = ["mock: verified assistant plan, dflash=assistant"]
+    if (dflash == "assistant" and not mock_engine
+            and not any("drafter" in line.lower() for line in drafter)):
+        raise EngineError("verified assistant --spec >= 2 requires drafter-load evidence")
+    return drafter
+
+
 def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, list[dict] | None, bool]:
     if not isinstance(body, dict):
         raise ValueError("request must be a JSON object")
@@ -473,15 +484,24 @@ def main(argv: list[str] | None = None) -> int:
         if not args.engine_bin:
             print("kestrel-text: need --engine-bin for the official engine", file=sys.stderr)
             return 2
-        engine = ProcessEngine(args.engine_bin, str(model_dir), spec=spec,
-                               cache_dir=str(cache_dir) if cache_dir is not None else None,
-                               max_context=args.max_context, vision=args.vision,
-                               encode_timeout=args.encode_timeout,
-                               assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None)
+        try:
+            engine = ProcessEngine(args.engine_bin, str(model_dir), spec=spec,
+                                   cache_dir=str(cache_dir) if cache_dir is not None else None,
+                                   max_context=args.max_context, vision=args.vision,
+                                   encode_timeout=args.encode_timeout,
+                                   assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None)
+        except EngineError as e:
+            print(f"kestrel-text: {e}", file=sys.stderr)
+            return 2
     dflash = "assistant" if family == "muse" and spec >= 2 else "off"
-    drafter = list(getattr(engine, "drafter_load", []) or [])
-    if args.mock_engine and dflash == "assistant":
-        drafter = ["mock: verified assistant plan, dflash=assistant"]
+    try:
+        drafter = startup_drafter_lines(engine, dflash, mock_engine=args.mock_engine)
+    except EngineError as e:
+        closer = getattr(engine, "close", None)
+        if closer:
+            closer()
+        print(f"kestrel-text: {e}", file=sys.stderr)
+        return 2
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
                   vision=args.vision, spec=spec, dflash=dflash, drafter=drafter)
     httpd = TextServer((args.host, args.port), svc)
