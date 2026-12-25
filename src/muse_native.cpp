@@ -838,8 +838,8 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
     std::uint8_t* codes = out.data();
     std::vector<std::uint8_t> scales((size_t)padded * (size_t)(K / 16), 0);
     if (rec.slice >= 0) {
-        const LiveTensor* w = live(rec.srcs[0]);
-        const LiveTensor* sc = live(rec.srcs[1]);
+        const KirTensor* w = kir(rec.srcs[0]);
+        const KirTensor* sc = kir(rec.srcs[1]);
         if (!w || !sc) return fail(err, "missing NVFP4 source for " + name);
         const std::int64_t full_k = rec.full_k;
         if (full_k <= 0 || rec.slices <= 0 || full_k != K * rec.slices)
