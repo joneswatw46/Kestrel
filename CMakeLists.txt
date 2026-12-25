@@ -37,7 +37,7 @@ if(KESTREL_BASALT)
   set(BUILD_TESTING ${_kestrel_build_testing} CACHE BOOL "Build the testing tree." FORCE)
   if(TARGET model_mistral5)
     target_compile_definitions(model_mistral5 PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    target_include_directories(model_mistral5 PRIVATE ${KESTREL_OPENSSL_INCLUDES})
+    target_include_directories(model_mistral5 PRIVATE ${KESTREL_OPENSSL_INCLUDES} ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(model_mistral5 PRIVATE OpenSSL::Crypto)
   endif()
   if(TARGET model_museglimmer)
@@ -256,6 +256,16 @@ if(BUILD_TESTING)
   add_test(NAME muse-native COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_native.py $<TARGET_FILE:kestrel-muse-native-test>)
   set_tests_properties(muse-native PROPERTIES LABELS "tp1")
+  add_executable(kestrel-load-order-kplan-test tests/load_order_kplan.cpp src/plan.cpp)
+  target_include_directories(kestrel-load-order-kplan-test PRIVATE src ${KESTREL_OPENSSL_INCLUDES})
+  target_compile_features(kestrel-load-order-kplan-test PRIVATE cxx_std_20)
+  target_compile_definitions(kestrel-load-order-kplan-test PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(kestrel-load-order-kplan-test PRIVATE OpenSSL::Crypto)
+  add_test(NAME load-order-kplan COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_load_order_kplan.py
+           $<TARGET_FILE:kestrel-load-order-kplan-test>
+           $<TARGET_FILE:kestrel-muse-native-test>)
+  set_tests_properties(load-order-kplan PROPERTIES LABELS "tp1")
   add_test(NAME muse-http COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_http.py $<TARGET_FILE:kestrel-run>)
   set_tests_properties(muse-http PROPERTIES LABELS "tp1" TIMEOUT 60)

@@ -18,6 +18,8 @@ struct NativeTensor {
     std::vector<uint64_t> shape;
     uint64_t offset = 0;
     uint64_t bytes = 0;
+    std::string format;
+    std::string layout_path;
 };
 
 struct NativeRecipe {
@@ -41,6 +43,12 @@ struct NativeIndex {
     std::vector<std::string> source_order;
     std::vector<std::string> expert_roles;
     std::vector<std::vector<std::string>> concat_sources;
+    std::string kernel;
+    std::string experts_kernel;
+    std::string projections_kernel;
+    std::string gdp_kernel;
+    std::string output_kernel;
+    std::string restore_kernel;
 };
 
 }  // namespace basalt::models::mistral5
@@ -115,6 +123,13 @@ struct Pack {
     core::FileRange experts_range;
     bool native_mode = false;
     NativeIndex native;
+
+    bool native_bf16_kernel() const {
+        return native_mode && native.projections_kernel == "basalt.mistral5.bf16" &&
+               native.gdp_kernel == "basalt.mistral5.bf16" &&
+               native.output_kernel == "basalt.mistral5.bf16" &&
+               native.experts_kernel == "basalt.mistral5.mxfp4";
+    }
 
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);

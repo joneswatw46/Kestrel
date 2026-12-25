@@ -125,7 +125,7 @@ void Session::mx8(Work& w, const Mx8& m, const float* x, int rows, float* y) {
         bf16(w, m.bf16, m.rows, m.K, x, rows, y, m.rows);
         return;
     }
-    if (m_.pack().native_mode)
+    if (m_.pack().native_bf16_kernel())
         throw std::runtime_error("mistral5 native official product keeps restored BF16 projections");
     if (w.prompt_rows(rows)) {   // a prompt chunk: the tensor cores
         prompt_->mx8(m, x, rows, y, stream_);
@@ -169,7 +169,7 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
     float* ab = window && !batch ? rec_ab_ + (size_t) b.state * stride * abw : w.ab;
     const int64_t lab = window ? abw : abw + (int64_t) s.heads * s.rec_n();   // a prompt slice's rows keep their inner products after the decays
     if (w.prompt_rows(rows) && !b.gdp.in.bf16) {
-        if (m_.pack().native_mode)
+        if (m_.pack().native_bf16_kernel())
             throw std::runtime_error("mistral5 native official prompt GDP stays on restored BF16 projections");
         prompt_->gdp_input(b.gdp, reinterpret_cast<const uint16_t*>(w.xa), rows, w.proj, ab, lab, stream_);
     } else {

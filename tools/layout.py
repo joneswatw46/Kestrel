@@ -143,14 +143,21 @@ def official_fixture_tensors() -> dict:
         "output.weight": ("BF16", "BF16", {"rewrite": "none"}),
     }
     tensors = {}
+    offset = 128
     for name, (fmt, dtype, layout) in rows.items():
+        size = 16 if dtype != "BF16" else 32
         tensors[name] = {
+            "shard": "consolidated-00001-of-00004.safetensors",
             "dtype": dtype,
+            "shape": [8] if dtype != "BF16" else [4, 4],
+            "offset": offset,
+            "size": size,
             "encoding": fmt,
             "format": fmt,
             "layout_path": IMPLEMENTED_FORMATS[fmt],
             "layout": dict(layout),
         }
+        offset += size
     return tensors
 
 
@@ -749,6 +756,33 @@ def require_tensor_formats(kir: dict, plan: dict) -> None:
                  "mixed checkpoint is missing BF16 tensors")
 
 
+def select_kplan_kernel(defaults: dict) -> dict:
+    """Select the implemented kernel path named by kplan defaults. No autotuner."""
+    _require(isinstance(defaults, dict), "execution.kplan missing kernel/layout/context defaults")
+    kernel = defaults.get("kernel")
+    kernels = defaults.get("kernels")
+    _require(defaults.get("rewrite") == "none", "execution.kplan defaults refuse MXFP8 rewrite")
+    if kernel == "kestrel-basalt/mistral5/bf16-mxfp4":
+        _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.mxfp4"
+                 and kernels.get("projections") == "basalt.mistral5.bf16"
+                 and kernels.get("gdp") == "basalt.mistral5.bf16"
+                 and kernels.get("output") == "basalt.mistral5.bf16"
+                 and kernels.get("restore") == "official.qscale_weight",
+                 "unimplemented kernel default: " + str(kernel))
+        return {"family": "mistral5", "kernel": kernel, "kernels": dict(kernels)}
+    if kernel == "kestrel-basalt/museglimmer/nvfp4-mixed":
+        _require(isinstance(kernels, dict) and kernels.get("mlp") == "basalt.museglimmer.nvfp4"
+                 and kernels.get("attention") == "basalt.museglimmer.w4a16-nvfp4"
+                 and kernels.get("embed") == "basalt.museglimmer.w4a16-nvfp4"
+                 and kernels.get("output") == "basalt.museglimmer.w4a16-nvfp4"
+                 and kernels.get("vision_mxfp8") == "basalt.museglimmer.mxfp8"
+                 and kernels.get("vision_w4a16") == "basalt.museglimmer.w4a16-nvfp4"
+                 and kernels.get("rewrite") == "none",
+                 "unimplemented kernel default: " + str(kernel))
+        return {"family": "museglimmer", "kernel": kernel, "kernels": dict(kernels)}
+    raise LayoutError("unimplemented kernel default: " + str(kernel))
+
+
 def read_kplan_defaults(plan: dict) -> dict:
     """Read kernel/layout/context defaults from execution.kplan. No autotuner."""
     _require(isinstance(plan, dict), "execution.kplan is not an object")
@@ -765,6 +799,8 @@ def read_kplan_defaults(plan: dict) -> dict:
     kernels = defaults.get("kernels")
     _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.mxfp4"
              and kernels.get("projections") == "basalt.mistral5.bf16"
+             and kernels.get("gdp") == "basalt.mistral5.bf16"
+             and kernels.get("output") == "basalt.mistral5.bf16"
              and kernels.get("restore") == "official.qscale_weight",
              "execution.kplan kernel defaults are not the native mixed path")
     mapping = plan.get("mapping")
@@ -776,6 +812,7 @@ def read_kplan_defaults(plan: dict) -> dict:
              "execution.kplan layout default does not match the plan")
     _require("mxfp8" not in str(defaults.get("kernel", "")),
              "execution.kplan defaults refuse MXFP8 rewrite")
+    select_kplan_kernel(defaults)
     return defaults
 
 
