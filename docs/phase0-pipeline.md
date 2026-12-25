@@ -2,17 +2,17 @@
 
 本文件是現行三端流水線。雲端不得取得權重、SSH 金鑰或 GPU 憑證。Phase 2 日常驗收是 GPU-only 短前綴；正式生成與速度收據屬 Phase 3，且須等 Phase 2 通過。
 
-**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置，以及會改鎖定 GPU 建置或派送路徑的變更，需要實機 GPU 工作；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標與 `tests/*.cu`。雲端不能完成 Basalt 引擎建置。文件或規則變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。Bugbot 略過、尚未完成、或 auto-mode skip，都不算乾淨審查。
+**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標與 `tests/*.cu`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。Bugbot 略過、尚未完成、或 auto-mode skip，都不算乾淨審查。
 
-**文件修改例外：** 只改規則、說明文件與流程文字不需要驗證。純文件變更沒有 CPU 單元測試門檻、不做 Mac 整合重測、不需要 RTX5000 GPU 收據，也不取獨占 GPU 鎖。測試或工具會讀的檔案不算純文件，即使放在 `docs/`。`docs/results/t37-sm120.csv` 由 `weight-plan` 與 `weight-benchmark` 讀取，改它仍要跑 CPU 單元測試。程式碼變更仍走雲端單元測試、Mac 整合、RTX5000 GPU 的正常流程。文件 PR 上的 Bugbot 評論仍要讀；文件問題可以在文件裡修好，不需要程式碼或測試證據。
+**文件修改例外：** 只改說明文字、規則與流程文字不需要驗證。這類變更沒有 CPU 單元測試門檻、不做 Mac 整合重測、不需要 RTX5000 GPU 收據，也不取獨占 GPU 鎖。`docs/` 底下的測試夾具、測試會讀的收據，或機器可讀輸入不算純文件；這類檔案變更仍要跑 CPU 套件。`docs/results/t37-sm120.csv` 由 `weight-plan` 與 `weight-benchmark` 讀取，改它仍要跑 CPU 單元測試。程式碼變更仍走雲端單元測試、Mac 整合、RTX5000 GPU 的正常流程。文件 PR 上的 Bugbot 評論仍要讀；文件問題可以在文件裡修好，不需要程式碼或測試證據。
 
 ## 1. 三端分工
 
 | 端 | 做什麼 | 不做什麼 |
 | --- | --- | --- |
 | 雲端 | 開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則、交 PR | 不拿權重、`.basalt` 包、SSH、GPU；不派送；不取 RTX5000 鎖；不宣稱 C1–C4 或 V1 完成 |
-| Mac | 讀完並處理 Bugbot 評論後整合；產品、kernel、引擎建置，或 CMake／派送工具／GPU 對標／CUDA 測試變更才打包、派送、收收據 | 不改產品或 kernel 碼，包括 `third_party/basalt`；不代替 RTX5000 跑 GPU 推論；純文件變更不做 Mac 整合重測，也不取 RTX5000 鎖 |
-| RTX5000 | 取鎖後做 GPU 建置、載入、生成、服務、對標，並留收據 | 不恢復舊服務，不跑未取鎖工作；不為純文件或規則變更取鎖 |
+| Mac | 讀完並處理 Bugbot 評論後整合；產品、kernel、引擎建置，或能影響 RTX5000 建置、打包、派送、GPU 測試的變更才打包、派送、收收據 | 不改產品或 kernel 碼，包括 `third_party/basalt`；不代替 RTX5000 跑 GPU 推論；純說明文字、規則或流程文字變更不做 Mac 整合重測，也不取 RTX5000 鎖 |
+| RTX5000 | 取鎖後做 GPU 建置、載入、生成、服務、對標，並留收據 | 不恢復舊服務，不跑未取鎖工作；不為純說明文字、規則或流程文字變更取鎖 |
 
 ## 2. 雲端 CPU 環境
 
@@ -36,7 +36,7 @@ python3 -B tools/basalt_bench.py --self-test
 python3 -B tools/source_pack.py --self-test
 ```
 
-產品、kernel、測試、CMake、`tools/`，或測試會讀的 `docs/` 資料變更都要跑上述 CPU 命令。只有規則、說明文件與流程文字可以不跑。
+產品、kernel、測試、CMake、`tools/`，或 `docs/` 底下的測試夾具、測試會讀的收據、機器可讀輸入，都要跑上述 CPU 命令。只有說明文字、規則或流程文字變更可以不跑。
 
 Basalt 0.11.0 的 configure 會查 `nvcc`。雲端沒有 CUDA 時，只改碼與跑 Kestrel CPU 測試，不在雲端假裝完成引擎建置。有 CUDA 編譯器也只能編，不能跑 GPU 測試。
 

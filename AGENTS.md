@@ -4,7 +4,7 @@ This repository uses a frozen three-end pipeline. Agents that do not read `.curs
 
 ## Documentation-only exception
 
-Documentation-only changes are rules, prose docs, and process text. They do not require verification: no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock. Files that tests or tools read are not documentation-only, even under `docs/`. A change to `docs/results/t37-sm120.csv` still runs `ctest -L tp1` because `weight-plan` and `weight-benchmark` read it. Code changes still follow the normal cloud unit-test / Mac integration / RTX5000 GPU flow. Bugbot comments on a docs PR still get read; a docs finding can be fixed in docs without code or test evidence.
+Documentation-only changes are prose, rules, and process text. They do not require verification: no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock. Files under `docs/` that are test fixtures, receipts used by tests, or machine-readable inputs are not documentation-only. Those files still run the CPU suite. A change to `docs/results/t37-sm120.csv` still runs `ctest -L tp1` because `weight-plan` and `weight-benchmark` read it. Code changes still follow the normal cloud unit-test / Mac integration / RTX5000 GPU flow. Bugbot comments on a docs PR still get read; a docs finding can be fixed in docs without code or test evidence.
 
 ## Cloud agents
 
@@ -25,9 +25,9 @@ Do not print IPs, SSH users, key paths, or full weight paths.
 
 ## Mac
 
-After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate. Documentation-only changes do not require Mac integration retest.
+After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate. Documentation-only prose, rules, and process text do not require Mac integration retest.
 
-Real-machine GPU work includes product, kernel, and engine-build changes, including `third_party/basalt`, and changes to the locked GPU build or deploy path: `CMakeLists.txt`, `tools/source_pack.py`, `tools/rtx5000_deploy.py`, GPU benches, and `tests/*.cu`. For those changes Mac packs weight-free source, deploys to RTX5000, and collects receipts. Cloud cannot finish the Basalt engine build. Documentation-only changes do not take the exclusive RTX5000 lock and do not need GPU receipts.
+Real-machine GPU work includes product, kernel, and engine-build changes, including `third_party/basalt`. If a change can affect the RTX5000 build, pack, deploy, or GPU tests, it also needs that work. That includes `CMakeLists.txt`, `tools/source_pack.py`, `tools/rtx5000_deploy.py`, GPU benches, and `tests/*.cu`. For those changes Mac packs weight-free source, deploys to RTX5000, and collects receipts. Cloud cannot finish the Basalt engine build. Documentation-only prose, rules, and process text do not take the exclusive RTX5000 lock and do not need GPU receipts.
 
 Mac does not edit product or kernel code, including `third_party/basalt`.
 
@@ -37,14 +37,14 @@ RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts a
 
 ## Gates
 
-- Cloud or Mac green tests do not replace RTX5000 receipts for product, kernel, or other real-machine GPU work.
-- Run the CPU suite unless the change is documentation-only. Changes to tests, CMake, tools, or docs fixtures that tests read still run `ctest -L tp1`.
+- Cloud or Mac green tests do not replace RTX5000 receipts for product, kernel, build, pack, deploy, GPU tests, or other real-machine GPU work.
+- Run the CPU suite unless the change is documentation-only prose, rules, or process text. Changes to tests, CMake, tools, or docs fixtures, receipts used by tests, and machine-readable inputs still run `ctest -L tp1`.
 - Read every Bugbot bug comment, one by one, before Mac integration or GPU tests. Bugbot comments on a docs PR still get read.
 - Fix a code finding with code and test evidence. Fix a docs, rule, or process finding in the docs or rules. A docs finding can be fixed in docs without code or test evidence.
 - Decline a finding only when it is wrong, and write the reason on the PR. A decline is not a fix.
-- Re-run the checks that match the change. Documentation-only changes do not require verification, so they have no CPU unit-test gate and no Mac integration retest. Re-check Bugbot on the new HEAD.
+- Re-run the checks that match the change. Documentation-only prose, rules, and process text do not require verification, so they have no CPU unit-test gate and no Mac integration retest. Docs fixtures, receipts used by tests, and machine-readable inputs still run the CPU suite. Re-check Bugbot on the new HEAD.
 - A Bugbot skip, pending review, or auto-mode skip is not a clean review.
-- Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. Documentation-only changes do not require the CPU unit-test gate.
+- Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. Documentation-only prose, rules, and process text do not require the CPU unit-test gate.
 - Do not claim GPU re-verification from the cloud.
 
 ## Cloud limits
