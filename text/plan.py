@@ -33,6 +33,7 @@ KERNELS = {
     "restore": "official.qscale_weight",
 }
 PLAN_FILES = ("model.lock", "model.kir", "execution.kplan")
+HASH_RECEIPT = "hash.receipt"
 MANIFEST = Path(__file__).resolve().parents[1] / "tests" / "sm120.sha256"
 
 
@@ -61,6 +62,90 @@ def hash_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(8 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def file_identity(path: Path) -> dict[str, int]:
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise PlanError(f"not a regular file: {path.name}")
+    return dict(dev=info.st_dev, ino=info.st_ino, size=info.st_size,
+                mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+
+def _receipt_row_matches(row, identity: dict[str, int]) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    for key, value in identity.items():
+        if row.get(key) != value:
+            return None
+    sha = row.get("sha256")
+    if not isinstance(sha, str) or len(sha) != 64:
+        return None
+    return sha
+
+
+def read_hash_receipt(plan_dir: Path, root: Path) -> dict | None:
+    path = plan_dir / HASH_RECEIPT
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    except (OSError, ValueError, PlanError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict) or obj.get("schema") != 1:
+        return None
+    if obj.get("root") != str(root.resolve()):
+        return None
+    files = obj.get("files")
+    if not isinstance(files, dict) or set(files) != set(OFFICIAL):
+        return None
+    return files
+
+
+def hash_official_files(root: Path) -> tuple[dict[str, str], dict[str, dict[str, int]]]:
+    """Hash the seven official files once and record source identity."""
+    root = Path(root)
+    identities = {name: file_identity(root / name) for name in OFFICIAL}
+    hashes = {name: hash_file(root / name) for name in OFFICIAL}
+    after = {name: file_identity(root / name) for name in OFFICIAL}
+    if after != identities:
+        raise PlanError("source changed during hash")
+    return hashes, identities
+
+
+def official_digests(root: Path, plan_dir: Path | None = None,
+                     known_hashes: dict[str, str] | None = None,
+                     known_identities: dict[str, dict[str, int]] | None = None
+                     ) -> tuple[dict[str, str], bool]:
+    """Reuse a same-pass digest or a later-load receipt when identity is unchanged."""
+    root = Path(root)
+    identities = {name: file_identity(root / name) for name in OFFICIAL}
+    if (known_hashes is not None and known_identities is not None
+            and identities == known_identities and set(known_hashes) == set(OFFICIAL)):
+        return dict(known_hashes), True
+    if plan_dir is not None:
+        recorded = read_hash_receipt(Path(plan_dir), root)
+        if recorded is not None:
+            hashes = {}
+            reused = True
+            for name in OFFICIAL:
+                sha = _receipt_row_matches(recorded.get(name), identities[name])
+                if sha is None:
+                    reused = False
+                    break
+                hashes[name] = sha
+            if reused:
+                return hashes, True
+    hashes, _identities = hash_official_files(root)
+    return hashes, False
+
+
+def write_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str]) -> None:
+    root = Path(root).resolve()
+    files = {}
+    for name in OFFICIAL:
+        files[name] = dict(file_identity(root / name), sha256=hashes[name])
+    _publish(Path(plan_dir) / HASH_RECEIPT, encode(dict(schema=1, root=str(root), files=files)))
 
 
 def official_hashes() -> dict[str, str]:
@@ -300,16 +385,15 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
 
     cache = Path(cache_dir) if cache_dir else default_cache()
-    actual = {name: hash_file(root / name) for name in OFFICIAL}
+    dest = plan_write_dir(root, cache)
+    refuse_basalt(dest)
+    inspector = find_inspect(inspect)
+    actual, identities = hash_official_files(root)
     if pin_official:
         expected = official_hashes()
         for name, sha in actual.items():
             if sha != expected[name]:
                 raise PlanError(f"unverified copy: SHA-256 mismatch: {name}")
-
-    inspector = find_inspect(inspect)
-    dest = plan_write_dir(root, cache)
-    refuse_basalt(dest)
 
     try:
         with ExitStack() as stack:
@@ -342,7 +426,8 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
 
     with _plan_lock(dest):
         if any((dest / name).is_file() for name in PLAN_FILES) or any_plan_file(root, cache):
-            return verify_startup_plan(root, cache, pin_official=pin_official)
+            return verify_startup_plan(root, cache, pin_official=pin_official,
+                                       known_hashes=actual, known_identities=identities)
         published: list[str] = []
         try:
             published = _publish_plan_set(dest, {
@@ -350,9 +435,11 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
                 "model.lock": lock_raw,
                 "execution.kplan": encode(plan),
             })
-            return verify_startup_plan(root, cache, pin_official=pin_official)
+            return verify_startup_plan(root, cache, pin_official=pin_official,
+                                       known_hashes=actual, known_identities=identities)
         except BaseException:
             _remove_plan_files(dest, published)
+            (dest / HASH_RECEIPT).unlink(missing_ok=True)
             raise
 
 
@@ -387,7 +474,10 @@ def _load(path: Path) -> tuple[bytes, dict]:
 
 
 def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                        *, pin_official: bool = True) -> Path:
+                        *, pin_official: bool = True,
+                        known_hashes: dict[str, str] | None = None,
+                        known_identities: dict[str, dict[str, int]] | None = None
+                        ) -> Path:
     root = Path(model_dir)
     refuse_basalt(root)
     if not root.is_dir():
@@ -401,7 +491,7 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     plan_dir = find_plan_dir(root, cache)
     refuse_basalt(plan_dir)
 
-    actual = {name: hash_file(root / name) for name in OFFICIAL}
+    actual, reused = official_digests(root, plan_dir, known_hashes, known_identities)
     if pin_official:
         expected = official_hashes()
         for name, sha in actual.items():
@@ -455,6 +545,8 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         raise PlanError(f"layout identity mismatch: {exc}") from exc
     if mapping["rewrite"] != "none" or defaults.get("rewrite") != "none":
         raise PlanError("layout identity refuses MXFP8 rewrite")
+    if not reused or not (plan_dir / HASH_RECEIPT).is_file():
+        write_hash_receipt(plan_dir, root, actual)
     return plan_dir
 
 
