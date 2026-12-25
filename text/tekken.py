@@ -282,6 +282,8 @@ class Tekken:
         self.unk = self.specials.get("<unk>", 0)
         self.think = self.specials.get("[THINK]", 34)
         self.think_end = self.specials.get("[/THINK]", 35)
+        self.tool_calls = self.specials.get("[TOOL_CALLS]")
+        self.tool_args = self.specials.get("[ARGS]")
 
     def special_id(self, name: str) -> int:
         if name not in self.specials:

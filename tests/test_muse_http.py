@@ -219,6 +219,35 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
         raise SystemExit("Muse assistant tool_calls must stay refused")
     except ValueError:
         pass
+    tools = [{"type": "function", "function": {
+        "name": "get_capital",
+        "description": "capital city",
+        "parameters": {"type": "object", "properties": {"country": {"type": "string"}}},
+    }}]
+    rendered = render_chat([
+        {"role": "user", "content": "Italy?"},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_0", "type": "function",
+            "function": {"name": "get_capital", "arguments": "{\"country\": \"Italy\"}"},
+        }]},
+        {"role": "tool", "name": "get_capital", "content": "Rome", "tool_call_id": "call_0"},
+    ], when=DATE, tools=tools)
+    if "atem:function_calls" not in rendered or "to=get_capital" not in rendered:
+        raise SystemExit(f"Muse tool render missed official markers: {rendered!r}")
+    if '<tool_output name="get_capital">' not in rendered or "Rome" not in rendered:
+        raise SystemExit(f"Muse tool result missed official markers: {rendered!r}")
+    assembler = ReplyAssembler(tok, tools=tools)
+    framed = tok.encode_prompt(
+        " to=get_capital" + MESSAGE
+        + '<atem:function_calls>\n<atem:invoke name="get_capital">\n'
+        + '<atem:parameter name="country">Italy</atem:parameter>\n'
+        + "</atem:invoke>\n</atem:function_calls>" + EOT)
+    for token in framed:
+        assembler.push(token)
+    assembler.finish()
+    if (len(assembler.tool_calls) != 1
+            or assembler.tool_calls[0]["function"]["name"] != "get_capital"):
+        raise SystemExit(f"Muse tool assembler missed the call: {assembler.tool_calls}")
     mixed = render_chat([
         {"role": "system", "content": "REASONING effort: keep this."},
         {"role": "user", "content": "hi"},
@@ -444,6 +473,42 @@ def test_launcher_starts_mock(model_dir: Path) -> None:
         stop_server(proc)
 
 
+def test_tools(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, '[TOOL_CALL]get_capital[ARGS]{"country": "Italy"}')
+    tools = [{"type": "function", "function": {
+        "name": "get_capital",
+        "description": "capital city",
+        "parameters": {"type": "object", "properties": {"country": {"type": "string"}}},
+    }}]
+    try:
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "capital of Italy?"}],
+            "tools": tools,
+            "temperature": 0,
+            "max_tokens": 512,
+        })
+        calls = body["choices"][0]["message"].get("tool_calls") or []
+        if (status != 200 or body["choices"][0]["finish_reason"] != "tool_calls"
+                or not calls or calls[0]["function"]["name"] != "get_capital"):
+            raise SystemExit(f"Muse tool call mismatch: {body}")
+        try:
+            post(port, {
+                "messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}]},
+                    {"role": "user", "content": "again"},
+                ],
+                "temperature": 0,
+            })
+            raise SystemExit("Muse tool_calls without tools must stay HTTP 400")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Muse tool_calls without tools must be HTTP 400: {e.code}")
+    finally:
+        stop_server(proc)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
@@ -453,6 +518,7 @@ def main() -> None:
         test_http_chat_sse_cancel(muse)
         test_refuse_and_nano(base, muse)
         test_launcher_starts_mock(muse)
+        test_tools(muse)
         checked = subprocess.run(
             [str(LAUNCH), "--model-dir", str(muse), "--mock-engine", "--check"],
             text=True, capture_output=True)

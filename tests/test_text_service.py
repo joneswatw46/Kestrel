@@ -46,6 +46,9 @@ def write_tekken(path: Path) -> None:
     names = {
         0: "<unk>", 1: "<s>", 2: "</s>", 3: "[INST]", 4: "[/INST]",
         5: "[SYSTEM_PROMPT]", 6: "[/SYSTEM_PROMPT]",
+        7: "[AVAILABLE_TOOLS]", 8: "[/AVAILABLE_TOOLS]",
+        9: "[TOOL_RESULTS]", 10: "[/TOOL_RESULTS]",
+        11: "[TOOL_CALLS]", 12: "[ARGS]",
         34: "[THINK]", 35: "[/THINK]",
         36: "[MODEL_SETTINGS]", 37: "[/MODEL_SETTINGS]",
     }
@@ -197,6 +200,35 @@ def test_tekken_template(model_dir: Path) -> None:
         raise SystemExit("Nano assistant tool_calls must stay refused")
     except ValueError:
         pass
+    tools = [{"type": "function", "function": {
+        "name": "get_capital",
+        "description": "capital city",
+        "parameters": {"type": "object", "properties": {"country": {"type": "string"}}},
+    }}]
+    rendered = render_chat([
+        {"role": "user", "content": "Italy?"},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_0", "type": "function",
+            "function": {"name": "get_capital", "arguments": "{\"country\": \"Italy\"}"},
+        }]},
+        {"role": "tool", "content": "Rome", "tool_call_id": "call_0"},
+    ], tools=tools)
+    if "[AVAILABLE_TOOLS]" not in rendered or "[TOOL_CALLS]get_capital[ARGS]" not in rendered:
+        raise SystemExit(f"Nano tool render missed official markers: {rendered!r}")
+    if "[TOOL_RESULTS]Rome[/TOOL_RESULTS]" not in rendered:
+        raise SystemExit(f"Nano tool result missed official markers: {rendered!r}")
+    from text.template import ReplyAssembler
+    assembler = ReplyAssembler(tok, tools=tools)
+    ids = [tok.tool_calls]
+    ids.extend(tok.encode_text("get_capital"))
+    ids.append(tok.tool_args)
+    ids.extend(tok.encode_text('{"country": "Italy"}'))
+    for token in ids:
+        assembler.push(token)
+    assembler.finish()
+    if (len(assembler.tool_calls) != 1
+            or assembler.tool_calls[0]["function"]["name"] != "get_capital"):
+        raise SystemExit(f"Nano tool assembler missed the call: {assembler.tool_calls}")
 
 
 def test_openai_and_sse(model_dir: Path) -> None:
@@ -648,7 +680,79 @@ def main() -> None:
         test_process_engine_ready_and_stderr(model_dir)
         test_max_context_limit(model_dir)
         test_launcher_starts_mock(model_dir)
+        test_tools(model_dir)
     print("PASS text service")
+
+
+def test_tools(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, '[TOOL_CALL]get_capital[ARGS]{"country": "Italy"}')
+    tools = [{"type": "function", "function": {
+        "name": "get_capital",
+        "description": "capital city",
+        "parameters": {"type": "object", "properties": {"country": {"type": "string"}}},
+    }}]
+    try:
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "capital of Italy?"}],
+            "tools": tools,
+            "temperature": 0,
+            "max_tokens": 128,
+        })
+        calls = body["choices"][0]["message"].get("tool_calls") or []
+        if (status != 200 or body["choices"][0]["finish_reason"] != "tool_calls"
+                or not calls or calls[0]["function"]["name"] != "get_capital"):
+            raise SystemExit(f"Nano tool call mismatch: {body}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "tools": tools,
+                "tool_choice": "required",
+                "temperature": 0,
+            })
+            raise SystemExit("unsupported tool_choice must fail")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"unsupported tool_choice must be HTTP 400: {e.code}")
+    finally:
+        stop_server(proc)
+    port = free_port()
+    proc = start_server(model_dir, port, "hello")
+    try:
+        try:
+            status, body = post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "tools": tools,
+                "tool_choice": "none",
+                "temperature": 0,
+                "max_tokens": 16,
+            })
+        except urllib.error.HTTPError as e:
+            raise SystemExit(f"tool_choice none must keep text replies: {e}")
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"tool_choice none must keep text replies: {body}")
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Nano text path broke after tools work: {body}")
+        try:
+            post(port, {
+                "messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}]},
+                    {"role": "user", "content": "again"},
+                ],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano tool_calls without tools must stay HTTP 400")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Nano tool_calls without tools must be HTTP 400: {e.code}")
+    finally:
+        stop_server(proc)
 
 
 if __name__ == "__main__":
