@@ -14,6 +14,7 @@ namespace kestrel::muse {
 inline constexpr int kTypeF32 = 0;
 inline constexpr int kTypeBF16 = 30;
 inline constexpr int kTypeNvfp4Planes = 45;
+inline constexpr int kTypeMxfp8 = 46;
 
 struct LiveTensor {
     std::string shard;
@@ -24,7 +25,7 @@ struct LiveTensor {
 };
 
 struct Recipe {
-    enum class Kind { Copy, Nvfp4Planes, Scalar } kind = Kind::Copy;
+    enum class Kind { Copy, Nvfp4Planes, Scalar, Mxfp8Blocks, Cat } kind = Kind::Copy;
     std::vector<std::string> srcs;
     std::vector<std::int64_t> rows;
     std::int64_t cols = 0;
@@ -55,6 +56,7 @@ bool open_native_index(const std::filesystem::path& root, const std::filesystem:
 
 std::int64_t pad128(std::int64_t n);
 std::uint64_t planes_bytes(std::int64_t rows, std::int64_t K);
+std::uint64_t mx8_bytes(std::int64_t rows, std::int64_t K);
 
 struct DenseSlot {
     std::uint64_t bytes = 0;

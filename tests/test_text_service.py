@@ -49,6 +49,7 @@ def write_tekken(path: Path) -> None:
         7: "[AVAILABLE_TOOLS]", 8: "[/AVAILABLE_TOOLS]",
         9: "[TOOL_RESULTS]", 10: "[/TOOL_RESULTS]",
         11: "[TOOL_CALLS]", 12: "[ARGS]",
+        13: "[IMG]",
         34: "[THINK]", 35: "[/THINK]",
         36: "[MODEL_SETTINGS]", 37: "[/MODEL_SETTINGS]",
     }
@@ -107,14 +108,20 @@ def post(port: int, payload: dict, timeout: float = 5.0):
         return resp.status, json.loads(resp.read().decode())
 
 
-def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0):
+PNG = ("data:image/png;base64,"
+       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/"
+       "pLvAAAAAElFTkSuQmCC")
+
+
+def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, vision: bool = False):
     env = os.environ.copy()
     env["KESTREL_TEXT_SERVICE"] = str(ROOT / "text" / "server.py")
-    proc = subprocess.Popen(
-        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
-         "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
-         "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    cmd = [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+           "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+           "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"]
+    if vision:
+        cmd.append("--vision")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         wait_health(port)
     except Exception:
@@ -733,6 +740,7 @@ def main() -> None:
         test_max_context_limit(model_dir)
         test_launcher_starts_mock(model_dir)
         test_tools(model_dir)
+        test_vision(model_dir)
     print("PASS text service")
 
 
@@ -820,6 +828,72 @@ def test_tools(model_dir: Path) -> None:
         except urllib.error.HTTPError as e:
             if e.code != 400:
                 raise SystemExit(f"Nano tool_calls without tools must be HTTP 400: {e.code}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,aaaa"}},
+                ]}],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano image parts must stay HTTP 400 while vision is off")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Nano image parts must be HTTP 400: {e.code}")
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Nano text path broke after image refusal: {body}")
+    finally:
+        stop_server(proc)
+
+
+def test_vision(model_dir: Path) -> None:
+    from text.vision import expand_image_pads
+    tok = Tekken(model_dir / "tekken.json")
+    ids = encode_chat(tok, [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": PNG}},
+        {"type": "text", "text": "What color?"},
+    ]}], allow_images=True)
+    pad = tok.special_id("[IMG]")
+    if ids.count(pad) != 1:
+        raise SystemExit(f"Nano vision template must place one [IMG] placeholder: {ids}")
+    expanded = expand_image_pads(ids, pad, [4])
+    if expanded.count(pad) != 4:
+        raise SystemExit(f"Nano vision must expand one [IMG] to encoder rows: {expanded}")
+    port = free_port()
+    proc = start_server(model_dir, port, "red", vision=True)
+    try:
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": PNG}},
+                {"type": "text", "text": "What color is this image?"},
+            ]}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "red":
+            raise SystemExit(f"Nano vision HTTP must accept image parts: {body}")
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "red":
+            raise SystemExit(f"Nano text path broke after vision: {body}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "https://example.invalid/x.png"}},
+                ]}],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano remote image URLs must stay HTTP 400")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Nano remote image URLs must be HTTP 400: {e.code}")
     finally:
         stop_server(proc)
 

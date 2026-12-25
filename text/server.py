@@ -22,6 +22,9 @@ from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
 from text.muse_tok import MuseTokenizer, MuseTokenizerError  # noqa: E402
 from text.official import OfficialDirError, muse_nvfp4, require_official_dir  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
+from text.vision import (  # noqa: E402
+    MUSE_IMAGE_END, MUSE_IMAGE_START, MUSE_PATCH, NANO_IMAGE, collect_images, expand_image_pads,
+)
 
 _TOOLS = ROOT / "tools"
 if str(_TOOLS) not in sys.path:
@@ -68,7 +71,7 @@ MIN_CONTEXT = 1024
 
 class Service:
     def __init__(self, model_dir: Path, tokenizer, engine, max_tokens: int,
-                 max_context: int = 8192, family: str = "nano"):
+                 max_context: int = 8192, family: str = "nano", vision: bool = False):
         self.model_dir = model_dir
         self.tokenizer = tokenizer
         self.engine = engine
@@ -76,13 +79,27 @@ class Service:
         self.max_context = max_context
         self.slot = Slot(engine)
         self.family = family
+        self.vision = vision
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
 
     def encode_chat(self, messages: list[dict], tools: list[dict] | None = None,
-                    offer_tools: bool = True) -> list[int]:
+                    offer_tools: bool = True, image_rows: list[int] | None = None) -> list[int]:
+        allow_images = bool(self.vision and image_rows is not None)
         if self.family == "muse":
-            return encode_muse_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools)
-        return encode_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools)
+            ids = encode_muse_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools,
+                                   allow_images=allow_images)
+        else:
+            ids = encode_chat(self.tokenizer, messages, tools=tools, offer_tools=offer_tools,
+                              allow_images=allow_images)
+        if not allow_images:
+            return ids
+        if self.family == "muse":
+            pad = self.tokenizer.special_id(MUSE_PATCH)
+            start = self.tokenizer.special_id(MUSE_IMAGE_START)
+            end = self.tokenizer.special_id(MUSE_IMAGE_END)
+            return expand_image_pads(ids, pad, image_rows or [], start, end)
+        pad = self.tokenizer.special_id(NANO_IMAGE)
+        return expand_image_pads(ids, pad, image_rows or [])
 
     def assembler(self, tools: list[dict] | None = None, messages: list[dict] | None = None):
         if self.family == "muse":
@@ -224,10 +241,13 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json()
             messages, stream, max_tokens, tools, offer_tools = parse_chat(
                 body, self.server.svc.max_tokens)
-            prompt = self.server.svc.encode_chat(messages, tools=tools, offer_tools=offer_tools)
-            if len(prompt) > self.server.svc.max_context:
-                raise ValueError(
-                    f"prompt has {len(prompt)} tokens, max context is {self.server.svc.max_context}")
+            images = collect_images(messages, allow_images=self.server.svc.vision)
+            prompt = None
+            if not images:
+                prompt = self.server.svc.encode_chat(messages, tools=tools, offer_tools=offer_tools)
+                if len(prompt) > self.server.svc.max_context:
+                    raise ValueError(
+                        f"prompt has {len(prompt)} tokens, max context is {self.server.svc.max_context}")
         except (ValueError, json.JSONDecodeError, OfficialDirError, MuseTokenizerError) as e:
             self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             return
@@ -236,11 +256,22 @@ class Handler(BaseHTTPRequestHandler):
         cancelled = False
         stream_started = False
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
+        embeddings = None
         try:
             tokens: list[int] = []
             try:
                 assembler = self.server.svc.assembler(tools if offer_tools else None, messages)
+                if images:
+                    rows, embeddings = self.server.svc.engine.encode_images(images)
+                    prompt = self.server.svc.encode_chat(
+                        messages, tools=tools, offer_tools=offer_tools, image_rows=rows)
+                    if len(prompt) > self.server.svc.max_context:
+                        raise ValueError(
+                            f"prompt has {len(prompt)} tokens, max context is {self.server.svc.max_context}")
             except ValueError as e:
+                self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
+                return
+            except EngineError as e:
                 self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
                 return
             stop_ids = self.server.svc.stop_ids()
@@ -252,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                 stream_started = True
                 self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"role": "assistant"})))
                 self.wfile.flush()
-            generated = self.server.svc.engine.generate(prompt, max_tokens, cancel)
+            generated = self.server.svc.engine.generate(prompt, max_tokens, cancel, embeddings)
             try:
                 for token in generated:
                     if self._client_gone():
@@ -359,6 +390,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--spec", type=int, default=0)
     ap.add_argument("--max-tokens", type=int, default=128)
     ap.add_argument("--max-context", type=int, default=8192)
+    ap.add_argument("--vision", action="store_true")
     return ap
 
 
@@ -397,15 +429,17 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["KESTREL_CACHE"] = str(cache_dir)
     if args.mock_engine:
         scripts = [s for s in args.script.split("|") if s] or ["hello"]
-        engine = MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=args.max_context)
+        engine = MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=args.max_context,
+                            vision=args.vision)
     else:
         if not args.engine_bin:
             print("kestrel-text: need --engine-bin for the official engine", file=sys.stderr)
             return 2
         engine = ProcessEngine(args.engine_bin, str(model_dir), spec=args.spec,
                                cache_dir=str(cache_dir) if cache_dir is not None else None,
-                               max_context=args.max_context)
-    svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family)
+                               max_context=args.max_context, vision=args.vision)
+    svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
+                  vision=args.vision)
     httpd = TextServer((args.host, args.port), svc)
     print(f"kestrel text service on http://{args.host}:{args.port} spec=0 temperature=0", flush=True)
     try:

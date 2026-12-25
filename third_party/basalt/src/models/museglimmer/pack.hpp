@@ -76,10 +76,15 @@ struct Pack {
     bool mx8 = false;                ///< an 8-bit pack: the text matrices are MXFP8 (text_table, from the embedding's type)
     bool native_mode = false;        ///< official Muse directory, not a .basalt pack
     kestrel::muse::NativeIndex native;
+    core::Json native_kv;            ///< synthesized meta.gguf_kv for a native official directory
 
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);
         return it == tensors.end() ? nullptr : &it->second;
+    }
+    const core::Json* gguf_kv() const {
+        if (native_mode) return native_kv.get("gguf_kv");
+        return file.meta().get("gguf_kv");
     }
 };
 

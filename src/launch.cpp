@@ -113,13 +113,13 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 int main(int argc, char** argv) try {
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec = "0";
     std::string max_tokens = "128", max_context = "8192", script, cache;
-    bool check_only = false, mock_engine = false;
+    bool check_only = false, mock_engine = false, vision = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         check_token(arg);
         if (arg == "--help") {
             std::cout << "kestrel --model-dir DIR [--cache DIR] [--host H] [--port P] [--spec 0] [--check]\n"
-                         "         [--max-context N] [--max-tokens N] [--mock-engine]\n"
+                         "         [--max-context N] [--max-tokens N] [--mock-engine] [--vision]\n"
                          "         [--engine-bin BIN] [--python PY]\n";
             return 0;
         }
@@ -129,6 +129,10 @@ int main(int argc, char** argv) try {
         }
         if (arg == "--mock-engine") {
             mock_engine = true;
+            continue;
+        }
+        if (arg == "--vision") {
+            vision = true;
             continue;
         }
         if (arg == "--serve") continue;
@@ -199,6 +203,7 @@ int main(int argc, char** argv) try {
     std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),
                                      "--host", host, "--port", port, "--spec", spec,
                                      "--max-tokens", max_tokens, "--max-context", max_context};
+    if (vision) args.push_back("--vision");
     if (!cache_dir.empty()) {
         args.push_back("--cache");
         args.push_back(fs::absolute(cache_dir).string());

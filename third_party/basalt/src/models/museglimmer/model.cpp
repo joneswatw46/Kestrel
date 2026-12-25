@@ -322,9 +322,10 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     const std::string& path = req.paths.front();
     const bool native = is_official_dir(path);
     if (native) {
-        if (req.vision) return {model::Status::Error, "museglimmer: native Muse load keeps vision off"};
         if (req.draft) return {model::Status::Error, "museglimmer: native Muse load keeps DFlash off"};
         if (!open_native(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
+        if (req.vision && !pack_.find("v.patch_embd"))
+            return {model::Status::Error, "museglimmer: --vision: the native Muse directory has no image encoder"};
         basalt::log::info("basalt museglimmer",
                           "native official directory: NVFP4 MLP, W4A16_NVFP4 attention/embed/head, no rewrite");
     } else if (!open_pack(path, pack_, err)) {
@@ -455,7 +456,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     uint64_t vision_extra = 0, vision_modules = 0;
     if (req.vision) {
         vision::Geometry vg;
-        const core::Json* kv = pack_.file.meta().get("gguf_kv");
+        const core::Json* kv = pack_.gguf_kv();
         if (!kv || !vision::read_geometry(*kv, g.n_embd, g.rms_eps, vg, err)) return fail("--vision: the pack has no image encoder: " + err);
         const vision::TensorFind find = [this](const std::string& n, int& type, uint64_t& off, uint64_t& bytes) {
             const TensorRef* t = pack_.find(n);
@@ -596,7 +597,7 @@ uint64_t vision_room(const Pack& pack, bool vision, bool drafter, int64_t stage_
     if (!vision) return 0;
     vision::Geometry vg;
     std::string err;
-    const core::Json* kv = pack.file.meta().get("gguf_kv");
+    const core::Json* kv = pack.gguf_kv();
     if (!kv || !vision::read_geometry(*kv, pack.geo.n_embd, pack.geo.rms_eps, vg, err)) return 0;
     const uint64_t region = vision::region_bytes(vg);
     const uint64_t lent = PromptPath::bytes(pack.geo, drafter, pack.has_stq, stage_cells, pack.mx8);

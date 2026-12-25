@@ -21,6 +21,7 @@ from text.muse_tok import (
 )
 from text.tekken import Utf8Stream
 from text.template import next_call_index
+from text.vision import MUSE_PATCH, content_parts
 
 CUTOFF = "2026-02-28"
 DEFAULT_EFFORT = "xhigh"
@@ -320,9 +321,10 @@ def encode_single_user(tokenizer: MuseTokenizer, content: str, *, when: str | No
 
 def encode_chat(tokenizer: MuseTokenizer, messages: list[dict], *, when: str | None = None,
                 reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None,
-                offer_tools: bool = True) -> list[int]:
+                offer_tools: bool = True, allow_images: bool = False) -> list[int]:
     return tokenizer.encode_prompt(render_chat(messages, when=when, reasoning_effort=reasoning_effort,
-                                               tools=tools, offer_tools=offer_tools))
+                                               tools=tools, offer_tools=offer_tools,
+                                               allow_images=allow_images))
 
 
 def user_text(messages: list[dict]) -> str:
@@ -332,9 +334,18 @@ def user_text(messages: list[dict]) -> str:
     return text_content(messages[0].get("content"))
 
 
+def _user_body(content, allow_images: bool) -> str:
+    if not allow_images:
+        return escape_text(text_content(content))
+    pieces = []
+    for kind, value in content_parts(content, allow_images=True):
+        pieces.append(MUSE_PATCH if kind == "image" else escape_text(value))
+    return "".join(pieces)
+
+
 def render_chat(messages: list[dict], *, when: str | None = None,
                 reasoning_effort: str = DEFAULT_EFFORT, tools: list[dict] | None = None,
-                offer_tools: bool = True) -> str:
+                offer_tools: bool = True, allow_images: bool = False) -> str:
     _require_chat(messages, tools)
     rest = list(messages)
     instructions = None
@@ -355,7 +366,7 @@ def render_chat(messages: list[dict], *, when: str | None = None,
         if role in ("system", "developer"):
             out.extend((START, role, MESSAGE, escape_text(text_content(message.get("content"))), EOT))
         elif role == "user":
-            out.extend((START, "user", MESSAGE, escape_text(text_content(message.get("content"))), EOT))
+            out.extend((START, "user", MESSAGE, _user_body(message.get("content"), allow_images), EOT))
         elif role == "assistant":
             reasoning = message.get("reasoning_content") or message.get("reasoning")
             body = escape_text(text_content(message.get("content")))

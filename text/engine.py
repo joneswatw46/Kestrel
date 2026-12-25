@@ -9,10 +9,13 @@ import json
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 from text.muse_template import render_atem
+from text.vision import concat_embeddings, decode_data_url, parse_enc_ok
 
 
 class EngineError(RuntimeError):
@@ -74,24 +77,36 @@ class MockEngine:
     """Scripted token engine. After cancel, reset() must run before reuse."""
 
     def __init__(self, tokenizer, scripts: list[str] | None = None, delay_s: float = 0.0,
-                 max_context: int = 8192):
+                 max_context: int = 8192, vision: bool = False):
         self.tok = tokenizer
         self.scripts = scripts or ["hello"]
         self.delay = delay_s
         self.max_context = max_context
+        self.vision = vision
         self.turns = 0
         self.dirty = False
         self.cancelled_tail: list[int] = []
         self.last_prompt: list[int] = []
+        self.last_images: list[str] = []
         self.last_finish = "stop"
         self.eos = tokenizer.eos
+        self.mock_image_rows = 4
 
     def reset(self) -> None:
         self.dirty = False
         self.cancelled_tail = []
         self.last_finish = "stop"
 
-    def generate(self, ids: list[int], max_new: int, cancel: threading.Event):
+    def encode_images(self, urls: list[str]) -> tuple[list[int], str | None]:
+        if not self.vision:
+            raise EngineError("vision is off")
+        for url in urls:
+            decode_data_url(url)
+        self.last_images = list(urls)
+        return [self.mock_image_rows] * len(urls), None
+
+    def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
+                 embeddings: str | None = None):
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         if self.dirty:
@@ -143,7 +158,7 @@ class ProcessEngine:
     """One resident `basalt --model DIR --serve --spec 0` process."""
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
-                 cache_dir: str | None = None, max_context: int = 8192):
+                 cache_dir: str | None = None, max_context: int = 8192, vision: bool = False):
         if spec != 0:
             raise EngineError("Phase 4 text service requires --spec 0")
         if max_context < 1024 or max_context > 1048576:
@@ -153,6 +168,8 @@ class ProcessEngine:
         self.cache_dir = cache_dir
         self.max_context = max_context
         self.ready_timeout = ready_timeout
+        self.vision = vision
+        self._vision_dir: tempfile.TemporaryDirectory[str] | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
         self.last_finish = "stop"
@@ -199,6 +216,8 @@ class ProcessEngine:
     def _start(self) -> None:
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0",
                "--max-context", str(self.max_context)]
+        if self.vision:
+            cmd.append("--vision")
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
@@ -226,7 +245,58 @@ class ProcessEngine:
         # STOP/DONE already returned the solo session to a fresh request.
         self.last_finish = "stop"
 
+    def encode_images(self, urls: list[str]) -> tuple[list[int], str | None]:
+        if not self.vision:
+            raise EngineError("vision is off")
+        if self.proc is None or self.proc.stdin is None:
+            raise EngineError("engine is not running")
+        if self._vision_dir is not None:
+            self._vision_dir.cleanup()
+        self._vision_dir = tempfile.TemporaryDirectory(prefix="kestrel-vision-")
+        root = Path(self._vision_dir.name)
+        rows: list[int] = []
+        parts: list[Path] = []
+        with self.lock:
+            for index, url in enumerate(urls):
+                suffix, raw = decode_data_url(url)
+                image = root / f"img{index}{suffix}"
+                out = root / f"img{index}.sve"
+                image.write_bytes(raw)
+                try:
+                    self.proc.stdin.write(f"ENC {image} {out}\n")
+                    self.proc.stdin.flush()
+                except OSError as e:
+                    raise EngineError(f"engine closed during image encode: {e}") from e
+                deadline = time.time() + 300
+                while True:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        raise EngineError("image encode timed out")
+                    try:
+                        line = self._readline(timeout=min(1.0, remaining))
+                    except TimeoutError:
+                        if self.proc.poll() is not None:
+                            raise EngineError(f"engine exited during image encode: {self._stderr_text()}")
+                        continue
+                    if not line:
+                        raise EngineError("engine closed during image encode")
+                    line = line.strip()
+                    if line.startswith("ENC OK "):
+                        rows.append(parse_enc_ok(line))
+                        parts.append(out)
+                        break
+                    if line.startswith("ENC ERR "):
+                        raise EngineError(line[8:])
+                    if line.startswith("ERR "):
+                        raise EngineError(line[4:])
+        dest = root / "rows.sve"
+        concat_embeddings(parts, dest)
+        return rows, str(dest)
+
     def close(self) -> None:
+        if self._vision_dir is not None:
+            self._vision_dir.cleanup()
+            self._vision_dir = None
         if self.proc and self.proc.poll() is None and self.proc.stdin:
             try:
                 self.proc.stdin.write("QUIT\n")
@@ -235,12 +305,17 @@ class ProcessEngine:
                 pass
             self.proc.terminate()
 
-    def generate(self, ids: list[int], max_new: int, cancel: threading.Event):
+    def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
+                 embeddings: str | None = None):
         if self.proc is None or self.proc.stdin is None or self.proc.stdout is None:
             raise EngineError("engine is not running")
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
-        payload = f"GEN {int(max_new)} " + ",".join(str(int(t)) for t in ids) + "\n"
+        ids_text = ",".join(str(int(t)) for t in ids)
+        if embeddings:
+            payload = f"GENI {int(max_new)} {embeddings} {ids_text}\n"
+        else:
+            payload = f"GEN {int(max_new)} " + ids_text + "\n"
         with self.lock:
             try:
                 self.proc.stdin.write(payload)

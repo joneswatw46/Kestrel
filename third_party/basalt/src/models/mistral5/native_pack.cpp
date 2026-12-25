@@ -178,6 +178,12 @@ bool fill_geometry(const core::Json& prm, Geometry& g, std::string& err) {
         g.img_token = (int) num(vis->get("image_token_id"), 10);
         g.img_break = (int) num(vis->get("image_break_token_id"), 12);
         g.img_end = (int) num(vis->get("image_end_token_id"), 13);
+        g.v_theta = (float) num(vis->get("rope_theta"), 10000);
+        if (g.v_layers < 1 || g.v_width % 256 || g.v_heads <= 0 || g.v_width / g.v_heads != 128 ||
+            g.v_merge != 2 || g.v_patch <= 0 || g.v_ff <= 0 || g.v_image <= 0) {
+            err = "official Nano vision geometry is not the mistral5 image encoder shape";
+            return false;
+        }
     }
     int n_moe = 0;
     if (!parse_pattern(g.pattern, g.blocks, n_moe, err)) return false;
@@ -383,6 +389,30 @@ void add_sdsa(Pack& p, const std::string& b, const std::string& prefix, const Ge
     add_f32(p, b + "idx_q_norm_b", a + "indexer.q_input_norm.bias", {(uint64_t) H});
     add_f32(p, b + "idx_k_norm", a + "indexer.k_norm.weight", {(uint64_t) g.idx_dim});
     add_f32(p, b + "idx_k_norm_b", a + "indexer.k_norm.bias", {(uint64_t) g.idx_dim});
+}
+
+void add_vision(Pack& p, const Geometry& g) {
+    const int64_t W = g.v_width, F = g.v_ff, E = g.n_embd, patch = g.v_patch, merge = g.v_merge;
+    add_bf16(p, "v.patch_embd", "vision_encoder.patch_conv.weight",
+             {(uint64_t) W, 3, (uint64_t) patch, (uint64_t) patch});
+    add_f32(p, "v.ln_pre", "vision_encoder.ln_pre.weight", {(uint64_t) W});
+    for (int l = 0; l < g.v_layers; ++l) {
+        const std::string pref = "vision_encoder.transformer.layers." + std::to_string(l) + ".";
+        const std::string b = "v.blk." + std::to_string(l) + ".";
+        add_f32(p, b + "attn_norm", pref + "attention_norm.weight", {(uint64_t) W});
+        add_f32(p, b + "ffn_norm", pref + "ffn_norm.weight", {(uint64_t) W});
+        add_bf16_raw_cat(p, b + "attn_qkv",
+                         {pref + "attention.wq.weight", pref + "attention.wk.weight", pref + "attention.wv.weight"},
+                         {W, W, W}, W);
+        add_bf16(p, b + "attn_out", pref + "attention.wo.weight", {(uint64_t) W, (uint64_t) W});
+        add_bf16_raw_cat(p, b + "ffn_gate_up",
+                         {pref + "feed_forward.w1.weight", pref + "feed_forward.w3.weight"}, {F, F}, W);
+        add_bf16(p, b + "ffn_down", pref + "feed_forward.w2.weight", {(uint64_t) W, (uint64_t) F});
+    }
+    add_f32(p, "v.pre_proj_norm", "pre_mm_projector_norm.weight", {(uint64_t) W});
+    add_bf16(p, "v.merger", "patch_merger.merging_layer.weight", {(uint64_t) W, (uint64_t) (W * merge * merge)});
+    add_bf16(p, "v.adapter_in", "vision_language_adapter.w_in.weight", {(uint64_t) E, (uint64_t) W});
+    add_bf16(p, "v.adapter_out", "vision_language_adapter.w_out.weight", {(uint64_t) E, (uint64_t) E});
 }
 
 void add_moe(Pack& p, const std::string& b, const std::string& prefix, const Geometry& g, bool wide) {
@@ -601,6 +631,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         add_sdsa(p, "mtp.", "mtp_layers.0.", g);
         add_moe(p, "mtp.", "mtp_layers.0.", g, false);
     }
+    if (g.vision) add_vision(p, g);
     auto in_order = [](const std::vector<std::string>& order, const std::string& name) {
         return std::find(order.begin(), order.end(), name) != order.end();
     };
@@ -612,7 +643,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
                 return false;
             }
         }
-        if (rec.srcs.size() > 1 && !p.native.concat_sources.empty()) {
+        if (rec.srcs.size() > 1 && !p.native.concat_sources.empty() && name.rfind("v.", 0) != 0) {
             bool matched = false;
             for (const auto& sources : p.native.concat_sources)
                 if (sources == rec.srcs) matched = true;

@@ -127,6 +127,10 @@ void official_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
         int64_t id = -1;
         if (official_special_id(text, names.turn, id)) o.turn_token = id;
     }
+    if (!o.image_pad_given && !names.image_pad.empty()) {
+        int64_t id = -1;
+        if (official_special_id(text, names.image_pad, id)) o.image_pad_id = id;
+    }
 }
 
 // What the flags left unset: each id is the pack's own token.
@@ -173,6 +177,14 @@ void muse_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
     if (!o.turn_token_given) {
         int64_t id = -1;
         if (muse_special_id(tok, names.turn, id)) o.turn_token = id;
+    }
+    if (!o.image_pad_given && !names.image_pad.empty()) {
+        int64_t id = -1;
+        if (muse_special_id(tok, names.image_pad, id)) o.image_pad_id = id;
+    }
+    if (!names.video_pad.empty()) {
+        int64_t id = -1;
+        if (muse_special_id(tok, names.video_pad, id)) o.video_pad_id = id;
     }
 }
 

@@ -124,6 +124,22 @@ int main(int argc, char** argv) {
     check(planes.size() == rec.bytes, "realized embed size matches the NVFP4_PLANES recipe");
     check(rec.bytes == kestrel::muse::planes_bytes(kestrel::muse::pad128(128), 256),
           "embed pads to 128-row NVFP4_PLANES tiles");
+    if (ix.kir.count("model.vision_tower.patch_embedder.patch_embedding.weight")) {
+        check(ix.recipes.count("v.patch_embd") == 1, "vision patch embedder binds from KIR names");
+        check(ix.recipes.count("v.blk.0.attn_qkv.weight") == 1, "vision qkv binds as one MXFP8 matrix");
+        check(ix.recipes.at("v.blk.0.attn_qkv.weight").type == kestrel::muse::kTypeMxfp8,
+              "vision qkv stays MXFP8");
+        std::vector<std::uint8_t> qkv;
+        if (!kestrel::muse::realize(ix, "v.blk.0.attn_qkv.weight", qkv, err)) {
+            std::fprintf(stderr, "muse native contract: vision realize failed: %s\n", err.c_str());
+            return 1;
+        }
+        check(qkv.size() == kestrel::muse::mx8_bytes(384, 128),
+              "stacked vision qkv uses type-46 MXFP8 blocks");
+        check(ix.recipes.count("blk.0.attn_qgkv.weight") == 1, "text recipes stay bound beside vision");
+    } else {
+        check(ix.recipes.count("v.patch_embd") == 0, "partial vision tensors do not invent a tower");
+    }
     check(!ix.content_id.empty(), "native index records model.kir content_id");
     const std::string content_id = ix.content_id;
     auto short_ix = ix;
