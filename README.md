@@ -8,6 +8,8 @@ Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 �
 
 雲端工程改碼，本機 Mac 整合，RTX5000 取 `~/.kestrel/rtx5000.lock` 後測試。執行核心改 Basalt v0.11.0，舊 Native CUDA 路徑停用。舊的從零路線、四鎖、停測窗口與 `strata-qwen27` 已退役。人員編制見 [AI Lab 編制](docs/lab-staff.md)：Jones 只提需求，按工作開 bot，做完即收。舊八人名單與 Mira 窗口已退役。
 
+**三端流水線已凍結。** 雲端只寫產品碼與 CPU 單元測試，不拿權重、SSH 或 GPU。Mac 負責整合、打包、派送、收收據，不改產品或 kernel 碼。RTX5000 跑取鎖後的 GPU 測試。雲端或 Mac 綠燈不能代替 RTX5000 收據。Mac 整合或 GPU 測試前，必須逐條讀完 Bugbot 的 bug 評論。
+
 ## V1 範圍
 
 - 官方模型：`mistralai/NemoChonk-Nano-95B-A7B-Preview` revision `8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07`

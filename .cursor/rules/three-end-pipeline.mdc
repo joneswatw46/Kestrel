@@ -1,0 +1,14 @@
+---
+description: Freeze the cloud / Mac / RTX5000 three-end pipeline
+alwaysApply: true
+---
+
+# Three-end pipeline (frozen)
+
+Cloud writes product code and CPU unit tests only. Mac integrates, packs, deploys, collects receipts, and does not edit product or kernel code. RTX5000 runs locked GPU tests.
+
+Cloud gets no weights, SSH, or GPU. Cloud or Mac green does not replace RTX5000 receipts.
+
+Every Bugbot bug comment must be read before Mac integration or GPU tests. A Bugbot skip, pending review, or auto-mode skip is not a clean review.
+
+Merge product work to main only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. GPU receipts stay a Mac and RTX5000 job.
