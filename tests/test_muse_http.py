@@ -53,9 +53,10 @@ def write_http_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: boo
             "vocab": vocab,
             "merges": [["!", "\""], ["#", "$"]],
         },
-        "added_tokens": [
-            {"id": idx, "content": name, "special": True} for name, idx in specials.items()
-        ],
+        "added_tokens": (
+            [{"id": 300 + i, "content": f"<|reserved_{i}|>", "special": True} for i in range(80)]
+            + [{"id": idx, "content": name, "special": True} for name, idx in specials.items()]
+        ),
         "pre_tokenizer": {
             "type": "Sequence",
             "pretokenizers": [
@@ -562,6 +563,14 @@ def test_tools(model_dir: Path) -> None:
         stop_server(proc)
 
 
+def test_muse_pad_lookup() -> None:
+    startup = (ROOT / "third_party/basalt/src/program/cli/startup.cpp").read_text()
+    if "muse_special_id_text" not in startup:
+        raise SystemExit("Muse startup must scan tokenizer.json text for specials past the JSON array keep")
+    if "kJsonArrayKeep" in startup:
+        raise SystemExit("Muse startup must not depend on the truncated JSON array view")
+
+
 def test_vision(model_dir: Path) -> None:
     from text.muse_tok import MuseTokenizer
     from text.vision import expand_image_pads
@@ -606,6 +615,7 @@ def main() -> None:
         base = Path(tmp)
         muse = base / "muse"
         write_muse_http(muse)
+        test_muse_pad_lookup()
         test_template_and_tokenizer(muse)
         test_http_chat_sse_cancel(muse)
         test_refuse_and_nano(base, muse)

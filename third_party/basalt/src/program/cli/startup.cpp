@@ -133,9 +133,32 @@ void official_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
     }
 }
 
+// Official Muse tokenizer.json keeps 2,048 added tokens. The pack JSON reader
+// stores only the first 64 array items, so <|patch|> (index 92) never appears
+// in that view. Scan the file text for the added-token object instead.
+bool muse_special_id_text(const std::string& text, const std::string& name, int64_t& id) {
+    const std::string keys[] = {"\"content\": \"" + name + "\"", "\"content\":\"" + name + "\""};
+    size_t pos = std::string::npos;
+    for (const std::string& key : keys) {
+        pos = text.find(key);
+        if (pos != std::string::npos) break;
+    }
+    if (pos == std::string::npos) return false;
+    const size_t start = pos > 96 ? pos - 96 : 0;
+    const std::string window = text.substr(start, pos - start);
+    const size_t id_at = window.rfind("\"id\"");
+    if (id_at == std::string::npos) return false;
+    const size_t colon = window.find(':', id_at);
+    if (colon == std::string::npos) return false;
+    id = std::strtoll(window.c_str() + colon + 1, nullptr, 10);
+    return id >= 0;
+}
+
 // What the flags left unset: each id is the pack's own token.
-bool muse_special_id(const core::Json& tok, const std::string& name, int64_t& id) {
-    if (const core::Json* added = tok.get("added_tokens"); added && added->is_array()) {
+bool muse_special_id(const std::string& text, const core::Json* tok, const std::string& name, int64_t& id) {
+    if (muse_special_id_text(text, name, id)) return true;
+    if (tok == nullptr) return false;
+    if (const core::Json* added = tok->get("added_tokens"); added && added->is_array()) {
         for (const core::Json& item : added->items) {
             const core::Json* content = item.get("content");
             const core::Json* tid = item.get("id");
@@ -145,7 +168,7 @@ bool muse_special_id(const core::Json& tok, const std::string& name, int64_t& id
             }
         }
     }
-    const core::Json* model = tok.get("model");
+    const core::Json* model = tok->get("model");
     const core::Json* vocab = model ? model->get("vocab") : nullptr;
     const core::Json* found = vocab ? vocab->get(name) : nullptr;
     if (found && found->is_number()) {
@@ -164,27 +187,27 @@ void muse_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     core::Json tok;
     std::string err;
-    if (!core::parse_json(text.data(), text.size(), tok, err) || !tok.is_object()) {
-        basalt::log::warn("basalt", "tokenizer.json cannot be parsed: no end-of-turn or turn token");
-        return;
-    }
+    const bool parsed = core::parse_json(text.data(), text.size(), tok, err) && tok.is_object();
+    if (!parsed)
+        basalt::log::warn("basalt", "tokenizer.json cannot be parsed: scanning added-token text");
+    const core::Json* parsed_tok = parsed ? &tok : nullptr;
     const model::TokenNames names = adapter.token_names();
     if (o.eos_ids.empty())
         for (const std::string& name : names.eos) {
             int64_t id = -1;
-            if (muse_special_id(tok, name, id)) o.eos_ids.push_back(id);
+            if (muse_special_id(text, parsed_tok, name, id)) o.eos_ids.push_back(id);
         }
     if (!o.turn_token_given) {
         int64_t id = -1;
-        if (muse_special_id(tok, names.turn, id)) o.turn_token = id;
+        if (muse_special_id(text, parsed_tok, names.turn, id)) o.turn_token = id;
     }
     if (!o.image_pad_given && !names.image_pad.empty()) {
         int64_t id = -1;
-        if (muse_special_id(tok, names.image_pad, id)) o.image_pad_id = id;
+        if (muse_special_id(text, parsed_tok, names.image_pad, id)) o.image_pad_id = id;
     }
     if (!names.video_pad.empty()) {
         int64_t id = -1;
-        if (muse_special_id(tok, names.video_pad, id)) o.video_pad_id = id;
+        if (muse_special_id(text, parsed_tok, names.video_pad, id)) o.video_pad_id = id;
     }
 }
 
