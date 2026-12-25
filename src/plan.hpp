@@ -15,9 +15,17 @@ struct PlanDefaults {
     std::string layout_id;
     std::string context;
     std::string rewrite;
+    std::map<std::string, std::string> kernels;
     int sm = 0;
     int tp = 0;
     int rank = 0;
+};
+
+// Implemented kernel path selected from execution.kplan defaults.
+struct SelectedKernel {
+    std::string family;
+    std::string kernel;
+    std::map<std::string, std::string> kernels;
 };
 
 // One model.kir tensor record. Runtime load maps live shards from these fields.
@@ -29,6 +37,7 @@ struct KirTensor {
     std::uint64_t size = 0;
     std::string encoding;
     std::string format;
+    std::string layout_path;
     std::string source;
 };
 
@@ -85,6 +94,20 @@ bool load_kplan_defaults(const std::filesystem::path& model_dir,
                          const std::filesystem::path& cache_dir,
                          PlanDefaults& defaults,
                          std::string& err);
+
+// Select the implemented kernel path named by kplan defaults. An unimplemented
+// default fails closed before GPU.
+bool select_kplan_kernel(const PlanDefaults& defaults,
+                         SelectedKernel& selected,
+                         std::string& err);
+
+// Walk model.kir load_order and require every tensor's format and layout path.
+// Swapped or incomplete order fails before GPU. visited is the load sequence.
+bool follow_kir_load_order(const std::filesystem::path& model_dir,
+                           const LayoutMapping& mapping,
+                           const std::map<std::string, KirTensor>& tensors,
+                           std::vector<std::string>& visited,
+                           std::string& err);
 
 std::filesystem::path default_plan_cache();
 

@@ -445,10 +445,12 @@ def main(argv: list[str] | None = None) -> int:
             if (plan.get("kernel") != muse_nvfp4.KERNEL or defaults.get("kernel") != muse_nvfp4.KERNEL
                     or defaults.get("mapping") != muse_nvfp4.MAPPING or defaults.get("rewrite") != "none"):
                 raise ValueError("execution.kplan kernel defaults are not the Muse NVFP4 mixed path")
+            layout_id.select_kplan_kernel(defaults)
             tokenizer = MuseTokenizer(model_dir / "tokenizer.json", model_dir / "config.json")
             family = "muse"
         else:
-            layout_id.read_kplan_defaults(plan)
+            defaults = layout_id.read_kplan_defaults(plan)
+            layout_id.select_kplan_kernel(defaults)
             tokenizer = Tekken(model_dir / "tekken.json")
             family = "nano"
     except (OfficialDirError, PlanError, ValueError, layout_id.LayoutError, MuseTokenizerError) as e:

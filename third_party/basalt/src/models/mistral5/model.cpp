@@ -343,7 +343,7 @@ float* Mistral5Model::small(const std::string& name, uint64_t floats, core::Load
 
 bool Mistral5Model::mx8(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mx8& m,
                         std::string& err) {
-    if (pack_.native_mode) {
+    if (pack_.native_bf16_kernel()) {
         const TensorRef* t = pack_.find(name);
         if (!t || t->type != kTypeBF16 || t->bytes != (uint64_t) rows * (uint64_t) K * 2) {
             err = name + (t ? " is not native BF16 [" + std::to_string(rows) + "][" + std::to_string(K) + "]" : " is missing");
@@ -455,9 +455,12 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     const bool native = is_official_dir(path);
     if (native) {
         if (!open_native(path, pack_, err)) return {model::Status::Error, "mistral5: " + err};
+        if (!pack_.native_bf16_kernel())
+            return {model::Status::Error, "mistral5: kplan kernel is not the native BF16/MXFP4 path"};
         basalt::log::info("basalt mistral5",
                           "native official directory: restored BF16 projections, MXFP4 experts, no MXFP8 rewrite; "
-                          "compute uses BF16 GEMM, FP8 KV, q8_1 window experts, W4A8 prompt experts");
+                          "kplan kernel %s; compute uses BF16 GEMM, FP8 KV, q8_1 window experts, W4A8 prompt experts",
+                          pack_.native.kernel.c_str());
     } else if (!open_pack(path, pack_, err)) {
         return {model::Status::Error, "mistral5: " + err};
     }

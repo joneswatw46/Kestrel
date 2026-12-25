@@ -108,8 +108,9 @@ def main() -> None:
             verify_startup_plan(muse, pin_official=False, assistant_dir=assistant)
         finally:
             plan_mod.hash_file = real_hash
-        if hashes["n"] != 0:
-            raise SystemExit(f"later dual-source load must reuse hash.receipt, hashed {hashes['n']} files")
+        expect = len(muse_nvfp4.MUSE_OFFICIAL) + len(muse_nvfp4.ASSISTANT_OFFICIAL)
+        if hashes["n"] != expect:
+            raise SystemExit(f"later dual-source load must rehash official files, hashed {hashes['n']} files")
         later = ensure_startup_plan(muse, pin_official=False, assistant_dir=assistant)
         if later != dest:
             raise SystemExit("later dual-source load must reuse the first-load plan")

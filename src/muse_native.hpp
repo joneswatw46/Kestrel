@@ -46,6 +46,8 @@ struct NativeIndex {
     std::map<std::string, KirTensor> kir;
     std::map<std::string, Recipe> recipes;
     LayoutMapping mapping;
+    SelectedKernel selected;
+    std::vector<std::string> load_order;
     std::string content_id;
     bool dflash = false;
 };

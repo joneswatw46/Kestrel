@@ -23,6 +23,7 @@ namespace kestrel::muse {
 namespace fs = std::filesystem;
 
 std::string tensor_file(const NativeIndex& ix, const LiveTensor& t);
+std::string tensor_file(const NativeIndex& ix, const KirTensor& t);
 bool read_f32(const NativeIndex& ix, const std::string& name, float& value, std::string& err);
 
 namespace {
@@ -109,6 +110,8 @@ bool add_copy(NativeIndex& ix, const std::string& dest, const std::string& src, 
               bool reverse_2d = false) {
     const KirTensor* rec = nullptr;
     if (!need_kir(ix, src, rec, err)) return false;
+    if (rec->format != "BF16" || rec->layout_path != "bf16-native")
+        return fail(err, "layout identity mismatch: " + src + " is not BF16");
     Recipe r;
     r.kind = Recipe::Kind::Copy;
     r.srcs = {src};
@@ -126,6 +129,12 @@ bool add_scalar(NativeIndex& ix, const std::string& dest, const std::string& src
     if (!need_kir(ix, src, rec, err)) return false;
     if (rec->dtype != "F32" || rec->size != 4)
         return fail(err, "layout identity mismatch: " + src + " is not one F32");
+    const std::string expect_path =
+        rec->format == "NVFP4" ? "nvfp4-e2m1-block16" :
+        rec->format == "W4A16_NVFP4" ? "w4a16-nvfp4-block16" :
+        rec->format == "F32" ? "f32-native" : "";
+    if (expect_path.empty() || rec->layout_path != expect_path)
+        return fail(err, "layout identity mismatch: " + src + " layout path does not match format " + rec->format);
     Recipe r;
     r.kind = Recipe::Kind::Scalar;
     r.srcs = {src};
@@ -420,6 +429,12 @@ std::string tensor_file(const NativeIndex& ix, const LiveTensor& t) {
     return (fs::path(root) / t.shard).string();
 }
 
+std::string tensor_file(const NativeIndex& ix, const KirTensor& t) {
+    const std::string& root = t.source == "assistant" && !ix.assistant_root.empty()
+        ? ix.assistant_root : ix.root;
+    return (fs::path(root) / t.shard).string();
+}
+
 bool read_f32(const NativeIndex& ix, const std::string& name, float& value, std::string& err) {
     auto it = ix.live.find(name);
     if (it == ix.live.end() || it->second.size != 4)
@@ -583,6 +598,14 @@ bool match_kir(const std::map<std::string, LiveTensor>& live, const std::map<std
         if (rec.format != "NVFP4" && rec.format != "W4A16_NVFP4" && rec.format != "MXFP8" &&
             rec.format != "BF16" && rec.format != "F32")
             return fail(err, "unknown format on KIR tensor " + name);
+        const std::string expect_path =
+            rec.format == "NVFP4" ? "nvfp4-e2m1-block16" :
+            rec.format == "W4A16_NVFP4" ? "w4a16-nvfp4-block16" :
+            rec.format == "MXFP8" ? "mxfp8-e4m3-block32" :
+            rec.format == "BF16" ? "bf16-native" : "f32-native";
+        if (rec.layout_path != expect_path)
+            return fail(err, "layout identity mismatch: tensor " + name +
+                        " layout path does not match format " + rec.format);
     }
     for (const auto& [name, _] : live) {
         if (!kir.count(name)) return fail(err, "official tensor missing from model.kir: " + name);
@@ -592,6 +615,8 @@ bool match_kir(const std::map<std::string, LiveTensor>& live, const std::map<std
 
 bool bind_text_recipes(NativeIndex& ix, std::string& err) {
     ix.recipes.clear();
+    if (ix.load_order.empty()) ix.load_order = ix.mapping.load_order;
+    if (ix.load_order.empty()) return fail(err, "layout identity mismatch: missing load_order");
     int n_layers = 0;
     for (const auto& [name, _] : ix.kir) {
         const std::string prefix = "model.language_model.layers.";
@@ -602,48 +627,128 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
         n_layers = std::max(n_layers, std::stoi(rest.substr(0, dot)) + 1);
     }
     if (n_layers <= 0) return fail(err, "model.kir has no Muse language layers");
-    if (!add_fp4(ix, "token_embd", {"model.language_model.embed_tokens"}, err)) return false;
-    if (!add_fp4(ix, "output", {"lm_head"}, err)) return false;
-    if (!add_copy(ix, "output_norm.weight", "model.language_model.norm.weight", kTypeBF16, err))
+
+    std::set<std::string> seen;
+    auto ready_fp4 = [&](const std::vector<std::string>& bases) {
+        for (const std::string& base : bases) {
+            if (!seen.count(base + ".weight") || !seen.count(base + ".weight_scale") ||
+                !seen.count(base + ".weight_scale_2"))
+                return false;
+        }
+        return true;
+    };
+    auto bind_ready = [&]() -> bool {
+        if (ready_fp4({"model.language_model.embed_tokens"}) && !ix.recipes.count("token_embd.weight")) {
+            if (!add_fp4(ix, "token_embd", {"model.language_model.embed_tokens"}, err)) return false;
+        }
+        if (ready_fp4({"lm_head"}) && !ix.recipes.count("output.weight")) {
+            if (!add_fp4(ix, "output", {"lm_head"}, err)) return false;
+        }
+        if (seen.count("model.language_model.norm.weight") && !ix.recipes.count("output_norm.weight")) {
+            if (!add_copy(ix, "output_norm.weight", "model.language_model.norm.weight", kTypeBF16, err))
+                return false;
+        }
+        for (int l = 0; l < n_layers; ++l) {
+            const std::string L = "model.language_model.layers." + std::to_string(l) + ".";
+            const std::string b = "blk." + std::to_string(l) + ".";
+            if (seen.count(L + "input_layernorm.weight") && !ix.recipes.count(b + "attn_norm.weight")) {
+                if (!add_copy(ix, b + "attn_norm.weight", L + "input_layernorm.weight", kTypeBF16, err))
+                    return false;
+            }
+            const std::vector<std::string> qgkv = {
+                L + "self_attn.q_proj", L + "self_attn.gate_proj", L + "self_attn.k_proj",
+                L + "self_attn.v_proj"};
+            if (ready_fp4(qgkv) && !ix.recipes.count(b + "attn_qgkv.weight")) {
+                if (!add_fp4(ix, b + "attn_qgkv", qgkv, err)) return false;
+            }
+            if (ready_fp4({L + "self_attn.o_proj"}) && !ix.recipes.count(b + "attn_output.weight")) {
+                if (!add_fp4(ix, b + "attn_output", {L + "self_attn.o_proj"}, err)) return false;
+            }
+            if (seen.count(L + "post_attention_layernorm.weight") &&
+                !ix.recipes.count(b + "post_attention_norm.weight")) {
+                if (!add_copy(ix, b + "post_attention_norm.weight", L + "post_attention_layernorm.weight",
+                              kTypeBF16, err))
+                    return false;
+            }
+            if (seen.count(L + "pre_feedforward_layernorm.weight") &&
+                !ix.recipes.count(b + "ffn_norm.weight")) {
+                if (!add_copy(ix, b + "ffn_norm.weight", L + "pre_feedforward_layernorm.weight", kTypeBF16,
+                              err))
+                    return false;
+            }
+            if (ready_fp4({L + "mlp.gate_proj"}) && !ix.recipes.count(b + "ffn_gate.weight")) {
+                if (!add_fp4(ix, b + "ffn_gate", {L + "mlp.gate_proj"}, err)) return false;
+            }
+            if (ready_fp4({L + "mlp.up_proj"}) && !ix.recipes.count(b + "ffn_up.weight")) {
+                if (!add_fp4(ix, b + "ffn_up", {L + "mlp.up_proj"}, err)) return false;
+            }
+            if (ready_fp4({L + "mlp.down_proj"}) && !ix.recipes.count(b + "ffn_down.weight")) {
+                if (!add_fp4(ix, b + "ffn_down", {L + "mlp.down_proj"}, err)) return false;
+            }
+            if (seen.count(L + "mlp.gate_proj.input_scale") &&
+                !ix.recipes.count(b + "ffn_gate.input_scale")) {
+                if (!add_scalar(ix, b + "ffn_gate.input_scale", L + "mlp.gate_proj.input_scale", err))
+                    return false;
+            }
+            if (seen.count(L + "mlp.up_proj.input_scale") && !ix.recipes.count(b + "ffn_up.input_scale")) {
+                if (!add_scalar(ix, b + "ffn_up.input_scale", L + "mlp.up_proj.input_scale", err))
+                    return false;
+            }
+            if (seen.count(L + "mlp.down_proj.input_scale") &&
+                !ix.recipes.count(b + "ffn_down.input_scale")) {
+                if (!add_scalar(ix, b + "ffn_down.input_scale", L + "mlp.down_proj.input_scale", err))
+                    return false;
+            }
+            if (seen.count(L + "post_feedforward_layernorm.weight") &&
+                !ix.recipes.count(b + "post_ffw_norm.weight")) {
+                if (!add_copy(ix, b + "post_ffw_norm.weight", L + "post_feedforward_layernorm.weight",
+                              kTypeBF16, err))
+                    return false;
+            }
+            if (ix.recipes.count(b + "ffn_gate.weight") && ix.recipes.count(b + "ffn_up.weight")) {
+                const KirTensor *gate = nullptr, *up = nullptr;
+                if (!need_kir(ix, L + "mlp.gate_proj.weight", gate, err) ||
+                    !need_kir(ix, L + "mlp.up_proj.weight", up, err))
+                    return false;
+                if (gate->format != "NVFP4" || up->format != "NVFP4")
+                    return fail(err, "layout identity mismatch: MLP tensors must stay NVFP4");
+                float gate_in = 0, up_in = 0;
+                if (!read_f32(ix, L + "mlp.gate_proj.input_scale", gate_in, err) ||
+                    !read_f32(ix, L + "mlp.up_proj.input_scale", up_in, err))
+                    return false;
+                if (gate_in != up_in)
+                    return fail(err, "layout identity mismatch: MLP gate and up input scales differ");
+            }
+            if (ix.recipes.count(b + "attn_qgkv.weight")) {
+                const KirTensor* q = nullptr;
+                if (!need_kir(ix, L + "self_attn.q_proj.weight", q, err)) return false;
+                if (q->format != "W4A16_NVFP4")
+                    return fail(err, "layout identity mismatch: attention tensors must stay W4A16_NVFP4");
+            }
+        }
+        return true;
+    };
+
+    for (const std::string& name : ix.load_order) {
+        if (!ix.kir.count(name)) return fail(err, "KIR tensor missing: " + name);
+        seen.insert(name);
+        if (!bind_ready()) return false;
+    }
+    auto need_dest = [&](const std::string& name) {
+        return ix.recipes.count(name) ? true
+                                      : fail(err, "layout identity mismatch: load_order did not bind " + name);
+    };
+    if (!need_dest("token_embd.weight") || !need_dest("output.weight") || !need_dest("output_norm.weight"))
         return false;
     for (int l = 0; l < n_layers; ++l) {
-        const std::string L = "model.language_model.layers." + std::to_string(l) + ".";
         const std::string b = "blk." + std::to_string(l) + ".";
-        if (!add_copy(ix, b + "attn_norm.weight", L + "input_layernorm.weight", kTypeBF16, err) ||
-            !add_fp4(ix, b + "attn_qgkv",
-                     {L + "self_attn.q_proj", L + "self_attn.gate_proj", L + "self_attn.k_proj",
-                      L + "self_attn.v_proj"},
-                     err) ||
-            !add_fp4(ix, b + "attn_output", {L + "self_attn.o_proj"}, err) ||
-            !add_copy(ix, b + "post_attention_norm.weight", L + "post_attention_layernorm.weight",
-                      kTypeBF16, err) ||
-            !add_copy(ix, b + "ffn_norm.weight", L + "pre_feedforward_layernorm.weight", kTypeBF16,
-                      err) ||
-            !add_fp4(ix, b + "ffn_gate", {L + "mlp.gate_proj"}, err) ||
-            !add_fp4(ix, b + "ffn_up", {L + "mlp.up_proj"}, err) ||
-            !add_fp4(ix, b + "ffn_down", {L + "mlp.down_proj"}, err) ||
-            !add_scalar(ix, b + "ffn_gate.input_scale", L + "mlp.gate_proj.input_scale", err) ||
-            !add_scalar(ix, b + "ffn_up.input_scale", L + "mlp.up_proj.input_scale", err) ||
-            !add_scalar(ix, b + "ffn_down.input_scale", L + "mlp.down_proj.input_scale", err) ||
-            !add_copy(ix, b + "post_ffw_norm.weight", L + "post_feedforward_layernorm.weight",
-                      kTypeBF16, err))
+        if (!need_dest(b + "attn_norm.weight") || !need_dest(b + "attn_qgkv.weight") ||
+            !need_dest(b + "attn_output.weight") || !need_dest(b + "post_attention_norm.weight") ||
+            !need_dest(b + "ffn_norm.weight") || !need_dest(b + "ffn_gate.weight") ||
+            !need_dest(b + "ffn_up.weight") || !need_dest(b + "ffn_down.weight") ||
+            !need_dest(b + "ffn_gate.input_scale") || !need_dest(b + "ffn_up.input_scale") ||
+            !need_dest(b + "ffn_down.input_scale") || !need_dest(b + "post_ffw_norm.weight"))
             return false;
-        const KirTensor *gate = nullptr, *up = nullptr;
-        if (!need_kir(ix, L + "mlp.gate_proj.weight", gate, err) ||
-            !need_kir(ix, L + "mlp.up_proj.weight", up, err))
-            return false;
-        if (gate->format != "NVFP4" || up->format != "NVFP4")
-            return fail(err, "layout identity mismatch: MLP tensors must stay NVFP4");
-        float gate_in = 0, up_in = 0;
-        if (!read_f32(ix, L + "mlp.gate_proj.input_scale", gate_in, err) ||
-            !read_f32(ix, L + "mlp.up_proj.input_scale", up_in, err))
-            return false;
-        if (gate_in != up_in)
-            return fail(err, "layout identity mismatch: MLP gate and up input scales differ");
-        const KirTensor* q = nullptr;
-        if (!need_kir(ix, L + "self_attn.q_proj.weight", q, err)) return false;
-        if (q->format != "W4A16_NVFP4")
-            return fail(err, "layout identity mismatch: attention tensors must stay W4A16_NVFP4");
     }
     if (!bind_vision_recipes(ix, err)) return false;
     return bind_dflash_recipes(ix, err);
@@ -654,12 +759,12 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
     auto it = ix.recipes.find(name);
     if (it == ix.recipes.end()) return fail(err, name + " is missing from the official Muse recipe");
     const Recipe& rec = it->second;
-    auto live = [&](const std::string& n) -> const LiveTensor* {
-        auto s = ix.live.find(n);
-        return s == ix.live.end() ? nullptr : &s->second;
+    auto kir = [&](const std::string& n) -> const KirTensor* {
+        auto s = ix.kir.find(n);
+        return s == ix.kir.end() ? nullptr : &s->second;
     };
     if (rec.kind == Recipe::Kind::Copy || rec.kind == Recipe::Kind::Scalar) {
-        const LiveTensor* t = live(rec.srcs[0]);
+        const KirTensor* t = kir(rec.srcs[0]);
         if (!t) return fail(err, "missing " + rec.srcs[0]);
         out.resize(t->size);
         return pread_all(tensor_file(ix, *t), t->offset, out.data(), t->size, err);
@@ -667,7 +772,7 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
     if (rec.kind == Recipe::Kind::Cat) {
         out.clear();
         for (const std::string& src : rec.srcs) {
-            const LiveTensor* t = live(src);
+            const KirTensor* t = kir(src);
             if (!t) return fail(err, "missing " + src);
             const size_t at = out.size();
             out.resize(at + t->size);
@@ -687,8 +792,8 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
         std::vector<std::uint8_t> codes;
         std::vector<std::uint8_t> scales;
         for (size_t i = 0; i < rec.rows.size(); ++i) {
-            const LiveTensor* w = live(rec.srcs[i * 2]);
-            const LiveTensor* sc = live(rec.srcs[i * 2 + 1]);
+            const KirTensor* w = kir(rec.srcs[i * 2]);
+            const KirTensor* sc = kir(rec.srcs[i * 2 + 1]);
             if (!w || !sc) return fail(err, "missing MXFP8 source for " + name);
             const std::int64_t part = rec.rows[i];
             const std::uint64_t code_bytes = (std::uint64_t)part * (std::uint64_t)K;
@@ -762,8 +867,8 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
     }
     std::int64_t at = 0;
     for (size_t i = 0; i < rec.rows.size(); ++i) {
-        const LiveTensor* w = live(rec.srcs[i * 2]);
-        const LiveTensor* sc = live(rec.srcs[i * 2 + 1]);
+        const KirTensor* w = kir(rec.srcs[i * 2]);
+        const KirTensor* sc = kir(rec.srcs[i * 2 + 1]);
         if (!w || !sc) return fail(err, "missing NVFP4 source for " + name);
         const std::int64_t part = rec.rows[i];
         const std::uint64_t code_bytes = (std::uint64_t)part * (std::uint64_t)(K / 2);
@@ -795,6 +900,9 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     if (!load_kplan_defaults(root, cache_dir, defaults, err)) return false;
     if (defaults.mapping != ix.mapping.name || defaults.rewrite != "none")
         return fail(err, "layout identity mismatch: kplan defaults do not match the recorded mapping");
+    if (!select_kplan_kernel(defaults, ix.selected, err)) return false;
+    if (ix.selected.family != "museglimmer")
+        return fail(err, "unimplemented kernel default: " + ix.selected.kernel);
     if (ix.mapping.name != "official-muse-nvfp4-mixed")
         return fail(err, "layout identity mismatch: no native Muse mapping");
     ix.root = root.string();
@@ -829,6 +937,7 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     }
     if (!load_kir_tensors(root, cache_dir, ix.kir, err)) return false;
     if (!match_kir(ix.live, ix.kir, err)) return false;
+    if (!follow_kir_load_order(root, ix.mapping, ix.kir, ix.load_order, err)) return false;
     if (!bind_text_recipes(ix, err)) return false;
     bool kir_has_assistant = false;
     for (const auto& [_, rec] : ix.kir) {

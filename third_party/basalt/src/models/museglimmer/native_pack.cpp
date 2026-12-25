@@ -252,6 +252,14 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     }
     p.native_mode = true;
     p.native = std::move(ix);
+    if (p.native.selected.family != "museglimmer" ||
+        p.native.selected.kernels["mlp"] != "basalt.museglimmer.nvfp4" ||
+        p.native.selected.kernels["attention"] != "basalt.museglimmer.w4a16-nvfp4" ||
+        p.native.selected.kernels["embed"] != "basalt.museglimmer.w4a16-nvfp4" ||
+        p.native.selected.kernels["output"] != "basalt.museglimmer.w4a16-nvfp4") {
+        err = "unimplemented kernel default: " + p.native.selected.kernel;
+        return false;
+    }
     p.mx8 = false;
     p.has_stq = false;
     for (const auto& [name, rec] : p.native.recipes) {

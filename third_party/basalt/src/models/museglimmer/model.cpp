@@ -327,8 +327,12 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
             return {model::Status::Error, "museglimmer: --spec >= 2 needs a verified assistant directory"};
         if (req.vision && !pack_.find("v.patch_embd"))
             return {model::Status::Error, "museglimmer: --vision: the native Muse directory has no image encoder"};
+        if (pack_.native.selected.family != "museglimmer")
+            return {model::Status::Error, "museglimmer: kplan kernel is not the Muse NVFP4 mixed path"};
         basalt::log::info("basalt museglimmer",
-                          "native official directory: NVFP4 MLP, W4A16_NVFP4 attention/embed/head, no rewrite");
+                          "native official directory: NVFP4 MLP, W4A16_NVFP4 attention/embed/head, no rewrite; "
+                          "kplan kernel %s",
+                          pack_.native.selected.kernel.c_str());
     } else if (!open_pack(path, pack_, err)) {
         return {model::Status::Error, "museglimmer: " + err};
     }
@@ -358,6 +362,13 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
         const std::string root = std::string(home ? home : ".") + "/.kestrel";
         std::filesystem::create_directories(root);
         load_path = root + "/muse-native-dense-" + pack_.native.content_id + ".bin";
+        basalt::log::info("basalt museglimmer",
+                          "native load: KIR load_order %zu tensors, first %s; kplan kernel %s mlp=%s attention=%s",
+                          pack_.native.load_order.size(),
+                          pack_.native.load_order.empty() ? "-" : pack_.native.load_order.front().c_str(),
+                          pack_.native.selected.kernel.c_str(),
+                          pack_.native.selected.kernels["mlp"].c_str(),
+                          pack_.native.selected.kernels["attention"].c_str());
         basalt::log::info("basalt museglimmer", "native load: materialize once, then Basalt museglimmer kernels");
         if (!native_materialize_dense(pack_, load_path, err))
             return {model::Status::Error, "museglimmer: " + err};

@@ -211,6 +211,10 @@ int main(int argc, char** argv) try {
     if (!kestrel::verify_startup_plan(root, cache_dir, !mock_engine, plan_err)) refuse(plan_err);
     kestrel::PlanDefaults defaults;
     if (!kestrel::load_kplan_defaults(root, cache_dir, defaults, plan_err)) refuse(plan_err);
+    kestrel::SelectedKernel selected;
+    if (!kestrel::select_kplan_kernel(defaults, selected, plan_err)) refuse(plan_err);
+    if (is_muse_nvfp4_dir(root) ? selected.family != "museglimmer" : selected.family != "mistral5")
+        refuse("unimplemented kernel default: " + selected.kernel);
     if (spec_given && is_muse_nvfp4_dir(root) && spec_value >= 2 && assistant.empty())
         refuse("Muse --spec >= 2 needs a verified assistant directory");
     if (!cache_dir.empty()) {

@@ -1,20 +1,31 @@
 # Kestrel Inference Engine
 
-[現行開發計畫](docs/dev-plan.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.11.0 盤點](docs/basalt-011.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [Native dump 檔名](docs/native-dump.md) · [Muse DFlash2](docs/muse-dflash.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
+[現行開發計畫](docs/dev-plan.md) · [V1 架構](docs/v1-architecture.md) · [中間層](docs/intermediate-layer.md) · [V1 支援聲明](docs/v1-support.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.11.0 盤點](docs/basalt-011.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [Native dump 檔名](docs/native-dump.md) · [Muse DFlash2](docs/muse-dflash.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
 
 [舊 Native 規劃](docs/engine-plan.md) · [舊 Roadmap](docs/ai-lab-roadmap.md) · [工程知識庫與失敗案例](docs/knowledge-base.md) · [六個參考推論引擎與來源版本](docs/reference-engines.md)
 
-Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 以 Basalt v0.11.0 為執行核心**，在 RTX PRO 5000 72GB（SM120 TP1）直接載入官方原生 Nano 權重，並使用自己的 `model.lock`／`model.kir`／`execution.kplan`。不用 Basalt 轉換的 `.basalt` 包，也不在載入時改成 MXFP8。詳見 [開發計畫](docs/dev-plan.md)。
+Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 以 Basalt v0.11.0 為執行核心**，在 RTX PRO 5000 72GB（SM120 TP1）直接載入官方原生 Nano 權重。不用 Basalt 轉換的 `.basalt` 包，也不在載入時改成 MXFP8。設計見 [V1 架構](docs/v1-architecture.md)，計畫見 [開發計畫](docs/dev-plan.md)。
 
-雲端工程改碼，本機 Mac 整合，RTX5000 取 `~/.kestrel/rtx5000.lock` 後測試。執行核心改 Basalt v0.11.0，舊 Native CUDA 路徑停用。舊的從零路線、四鎖、停測窗口與 `strata-qwen27` 已退役。人員編制見 [AI Lab 編制](docs/lab-staff.md)：Jones 只提需求，按工作開 bot，做完即收。舊八人名單與 Mira 窗口已退役。
+已合併的產品樹是 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。從官方 Nano 起，產品啟動必須在 GPU 載入前具備並核對自己的中間層：`model.lock`、`model.kir`、`execution.kplan`。第一次載入若這三檔都不存在，引擎量測 checkpoint，寫入三檔，核對通過後才上 GPU；正常第一次載入不必先跑 `tools/weights.py prepare`。之後載入只核對既有三檔，不符則失敗且不靜默改寫。未知格式或布局不符，在 GPU 前失敗，且不寫出可通過的計畫。中間層與自適應最佳化設定是一對：先核身分與逐張量布局，再由 kplan 選執行設定。官方 Nano 本身是混合量化；之後不同人做的 NVFP4／EXL3 等 checkpoint 也可能混合。引擎只走已實作格式與相符布局，未知或不符就整份拒絕。同名量化但布局不同，不是等價。契約、必記欄位與現況見 [中間層](docs/intermediate-layer.md)。
+
+`c416726` 已落地第一次載入自動產生中間層，啟動閘會重讀布局身分與逐張量格式，並依 KIR／kplan 選擇映射。執行期依 `model.kir` 紀錄映射張量；未知格式或 KIR 與分片不符，在 GPU 前拒絕。配方組裝仍按官方 Nano 張量名。完整「只靠 KIR 張量名、不依賴官方 Nano 名稱」的通用映射尚未完成。文字服務在預設 Python 3.14 上可跑官方 Tekken，不必安裝第三方 `regex`。
+
+雲端工程改碼。任何 PR 開出或更新後，先逐條讀完該 PR 上每一則 Bugbot bug comment：記下 PR、嚴重度、檔案／行號、主張、是否屬實、後續提交是否真的修好。每一則都要用證據修好，或寫明理由婉拒。修補提交後再核一次 Bugbot。雲端工程說「已修好」不夠，必須讀 PR 評論與修補本身。本機 Mac 整合與 RTX5000 測試只在這次審核之後進行。RTX5000 取 `~/.kestrel/rtx5000.lock` 後測試。執行核心改 Basalt v0.11.0，舊 Native CUDA 路徑停用。舊的從零路線、四鎖、停測窗口與 `strata-qwen27` 已退役。人員編制見 [AI Lab 編制](docs/lab-staff.md)：Jones 只提需求，按工作開 bot，做完即收。舊八人名單與 Mira 窗口已退役。詳見 [開發計畫](docs/dev-plan.md) §5.1。
+
+**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源，例如 `tests/vision_weights.cpp`、`tests/vision_patch.cpp`、`tests/vision_text.cpp`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。
+
+**文件修改例外：** 只改說明文字、規則與流程文字不需要驗證。這類變更沒有 CPU 單元測試門檻、不做 Mac 整合重測、不需要 RTX5000 GPU 收據，也不取獨占 GPU 鎖。`docs/` 底下的測試夾具、測試會讀的收據，或機器可讀輸入不算純文件；這類檔案變更仍要跑 CPU 套件。`docs/results/t37-sm120.csv` 由 `weight-plan` 與 `weight-benchmark` 讀取，改它仍要跑 CPU 單元測試。程式碼變更仍走雲端單元測試、Mac 整合、RTX5000 GPU 的正常流程。文件 PR 上的 Bugbot 評論仍要讀；文件問題可以在文件裡修好，不需要程式碼或測試證據。
 
 ## V1 範圍
 
 - 官方模型：`mistralai/NemoChonk-Nano-95B-A7B-Preview` revision `8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07`
 - 硬體：RTX PRO 5000 72GB，Linux x86_64，SM120，單卡
 - 保留 Basalt 量化核心，作為後續模型與自適應最佳化的基礎
+- 第一次載入自動產生中間層；之後先核身分與布局，kplan 再選執行設定；執行期依 KIR 紀錄映射張量；官方 Nano 仍是原生官方權重
 - 拿掉 Basalt 多餘硬體支援
 - 速度對標同一張 RTX PRO 5000 上的 Basalt，第一版就要量 TTFT、Prefill、Decode
+
+**V1 尚未完成。** `c416726` 同窗實測產品 decode 約 138 tok/s，同卡 Basalt 0.11.0 約 217 tok/s。產品路徑保持官方原生 BF16／MXFP4。先前口徑寫過：官方 BF16 路徑不必在量化格式不同時對上 Basalt MXFP8 包速度。同卡對標數字仍照實記錄。產品 decode 約 138 對 217 之前，不得宣稱 V1 完成。收據見 [V1 支援聲明](docs/v1-support.md)。
 
 雙 DGX Spark 與 Windows RTX 5090 留到後續版本。
 
