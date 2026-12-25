@@ -161,7 +161,7 @@ class ProcessEngine:
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
-                 encode_timeout: float = 300):
+                 encode_timeout: float = 300, assistant_dir: str | None = None):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
@@ -174,6 +174,7 @@ class ProcessEngine:
         self.ready_timeout = ready_timeout
         self.vision = vision
         self.encode_timeout = encode_timeout
+        self.assistant_dir = assistant_dir
         self._vision_dir: tempfile.TemporaryDirectory[str] | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
@@ -184,6 +185,7 @@ class ProcessEngine:
         self._stdout_eof = False
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
+        self.drafter_load: list[str] = []
         self._start()
 
     def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
@@ -211,6 +213,37 @@ class ProcessEngine:
         with self._stderr_lock:
             return "".join(self._stderr_tail).strip()
 
+    def drafter_load_evidence(self) -> list[str]:
+        """Engine lines that show the Muse DFlash2 drafter was bound or loaded."""
+        keys = ("drafter", "dflash", "native assistant")
+        with self._stderr_lock:
+            lines = list(self._stderr_tail)
+        return [line.strip() for line in lines if any(key in line.lower() for key in keys)]
+
+    def _drafter_evidence_complete(self, evidence: list[str]) -> bool:
+        if not self.assistant_dir or self.spec < 2:
+            return True
+        return any("drafter" in line.lower() for line in evidence)
+
+    def _capture_drafter_load(self) -> None:
+        # READY is on stdout. Drafter logs arrive on stderr, and native assistant
+        # is printed before the later drafter-load line. Wait until that evidence
+        # stops changing, and for spec>=2 keep waiting for the drafter line.
+        deadline = time.time() + 0.5
+        last: list[str] | None = None
+        stable_at = time.time()
+        while time.time() < deadline:
+            evidence = self.drafter_load_evidence()
+            now = time.time()
+            if evidence != last:
+                last = evidence
+                stable_at = now
+            elif (now - stable_at) >= 0.05 and self._drafter_evidence_complete(evidence):
+                self.drafter_load = evidence
+                return
+            time.sleep(0.01)
+        self.drafter_load = self.drafter_load_evidence()
+
     def _readline(self, timeout: float | None = None) -> str | None:
         if self._stdout_eof:
             return None
@@ -230,6 +263,10 @@ class ProcessEngine:
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
+        if self.assistant_dir:
+            env["KESTREL_ASSISTANT"] = self.assistant_dir
+        else:
+            env.pop("KESTREL_ASSISTANT", None)
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, env=env)
@@ -254,6 +291,7 @@ class ProcessEngine:
                 if line is None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
                 if line.startswith("READY "):
+                    self._capture_drafter_load()
                     return
             raise EngineError("engine did not become READY")
         except Exception:
@@ -389,6 +427,7 @@ class ProcessEngine:
         self._stdout_eof = False
         with self._stderr_lock:
             self._stderr_tail = []
+        self.drafter_load = []
         self._start()
 
     def close(self) -> None:

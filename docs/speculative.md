@@ -1,5 +1,7 @@
 # 跨模型推測解碼
 
+Muse 產品推測解碼使用官方 DFlash2 assistant 目錄，不再維持 spec-off。啟動要顯式 `--assistant`。已核 assistant 時省略 `--spec` 為 16，`--spec` 接受 0..16，`--spec >= 2` 沒有已核 assistant 則失敗。目標-only Muse 仍可載入。Nano MTP 仍是 0..4，下文 Nano 收據與啟用條件不變。契約見 [Muse DFlash2](muse-dflash.md)。
+
 ## 1. 決策與相依
 
 先驗單請求一條候選序列。單一路徑能用一般逐步解碼作為確定的對照，且每次只有一個分歧點要回復。先用官方 NemoChonk Nano 95B MTP，另用最小 KV 替身檢查可攜性。樹狀方案會多出分支遮罩、位置、狀態副本與回收成本。等線性方案的正確性及端到端收益可重現，再評估這些成本。

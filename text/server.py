@@ -72,7 +72,8 @@ MIN_CONTEXT = 1024
 
 class Service:
     def __init__(self, model_dir: Path, tokenizer, engine, max_tokens: int,
-                 max_context: int = 8192, family: str = "nano", vision: bool = False):
+                 max_context: int = 8192, family: str = "nano", vision: bool = False,
+                 spec: int = 0, dflash: str = "off", drafter: list[str] | None = None):
         self.model_dir = model_dir
         self.tokenizer = tokenizer
         self.engine = engine
@@ -81,7 +82,16 @@ class Service:
         self.slot = Slot(engine)
         self.family = family
         self.vision = vision
+        self.spec = spec
+        self.dflash = dflash
+        self.drafter = list(drafter or [])
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
+
+    def drafter_lines(self) -> list[str]:
+        live = getattr(self.engine, "drafter_load", None)
+        if live is not None:
+            return list(live)
+        return list(self.drafter)
 
     def encode_chat(self, messages: list[dict], tools: list[dict] | None = None,
                     offer_tools: bool = True, image_rows: list[int] | None = None) -> list[int]:
@@ -221,7 +231,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         if path in ("/health", "/v1/health"):
-            self._json(200, {"status": "ok", "slot": "busy" if self.server.svc.slot.busy else "idle"})
+            svc = self.server.svc
+            payload = {
+                "status": "ok",
+                "slot": "busy" if svc.slot.busy else "idle",
+                "spec": svc.spec,
+                "dflash": svc.dflash,
+            }
+            drafter = svc.drafter_lines()
+            if drafter:
+                payload["drafter"] = drafter
+            self._json(200, payload)
             return
         if path == "/v1/models":
             self._json(200, {"object": "list", "data": [{
@@ -385,6 +405,7 @@ class TextServer(ThreadingHTTPServer):
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kestrel-text")
     ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--assistant")
     ap.add_argument("--cache")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
@@ -408,8 +429,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         model_dir = require_official_dir(args.model_dir)
         muse = muse_nvfp4.looks_like_muse_dir(model_dir)
+        if args.assistant:
+            if not muse:
+                raise ValueError("--assistant is only valid with an official Muse directory")
+            os.environ["KESTREL_ASSISTANT"] = str(Path(args.assistant).resolve())
+        elif muse:
+            os.environ.pop("KESTREL_ASSISTANT", None)
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
-        plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
+        plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine,
+                                       assistant_dir=args.assistant)
         # Identity/layout already verified. Runtime then reads kplan defaults.
         plan = json.loads((plan_dir / "execution.kplan").read_bytes())
         if muse:
@@ -429,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     try:
-        spec = resolve_spec(family, model_dir, args.spec, mock_engine=args.mock_engine)
+        spec = resolve_spec(family, model_dir, args.spec, mock_engine=args.mock_engine, plan=plan)
     except SpecError as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
@@ -448,11 +476,19 @@ def main(argv: list[str] | None = None) -> int:
         engine = ProcessEngine(args.engine_bin, str(model_dir), spec=spec,
                                cache_dir=str(cache_dir) if cache_dir is not None else None,
                                max_context=args.max_context, vision=args.vision,
-                               encode_timeout=args.encode_timeout)
+                               encode_timeout=args.encode_timeout,
+                               assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None)
+    dflash = "assistant" if family == "muse" and spec >= 2 else "off"
+    drafter = list(getattr(engine, "drafter_load", []) or [])
+    if args.mock_engine and dflash == "assistant":
+        drafter = ["mock: verified assistant plan, dflash=assistant"]
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
-                  vision=args.vision)
+                  vision=args.vision, spec=spec, dflash=dflash, drafter=drafter)
     httpd = TextServer((args.host, args.port), svc)
-    print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} temperature=0", flush=True)
+    print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} dflash={dflash} temperature=0",
+          flush=True)
+    for line in drafter:
+        print(f"drafter-load: {line}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

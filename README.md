@@ -1,6 +1,6 @@
 # Kestrel Inference Engine
 
-[現行開發計畫](docs/dev-plan.md) · [V1 架構](docs/v1-architecture.md) · [中間層](docs/intermediate-layer.md) · [V1 支援聲明](docs/v1-support.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.11.0 盤點](docs/basalt-011.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [Native dump 檔名](docs/native-dump.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
+[現行開發計畫](docs/dev-plan.md) · [V1 架構](docs/v1-architecture.md) · [中間層](docs/intermediate-layer.md) · [V1 支援聲明](docs/v1-support.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.11.0 盤點](docs/basalt-011.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [Native dump 檔名](docs/native-dump.md) · [Muse DFlash2](docs/muse-dflash.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
 
 [舊 Native 規劃](docs/engine-plan.md) · [舊 Roadmap](docs/ai-lab-roadmap.md) · [工程知識庫與失敗案例](docs/knowledge-base.md) · [六個參考推論引擎與來源版本](docs/reference-engines.md)
 
@@ -28,6 +28,10 @@ Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 �
 **V1 尚未完成。** `c416726` 同窗實測產品 decode 約 138 tok/s，同卡 Basalt 0.11.0 約 217 tok/s。產品路徑保持官方原生 BF16／MXFP4。先前口徑寫過：官方 BF16 路徑不必在量化格式不同時對上 Basalt MXFP8 包速度。同卡對標數字仍照實記錄。產品 decode 約 138 對 217 之前，不得宣稱 V1 完成。收據見 [V1 支援聲明](docs/v1-support.md)。
 
 雙 DGX Spark 與 Windows RTX 5090 留到後續版本。
+
+## Muse DFlash2
+
+Muse 產品路徑載入官方目標目錄與官方 assistant 目錄，啟動使用顯式 `--assistant`。不讀產品 `.basalt`，不把 drafter 寫進目標 checkpoint，也不在載入時轉換。第一次載入記錄兩份身分，之後載入重核，失敗即關閉。目標-only Muse 仍可載入。Muse `--spec` 為 0..16；省略且 assistant 已核過時為 16，沒有 assistant 時為 0；`--spec >= 2` 且沒有已核 assistant 則失敗。Nano MTP 仍維持 0..4。契約與既有收據見 [Muse DFlash2 雙目錄中間層](docs/muse-dflash.md)。Nano V1 聲明不變。
 
 ## 歷史 Native 證據
 

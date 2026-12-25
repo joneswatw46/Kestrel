@@ -24,6 +24,47 @@ KERNELS = {
     "vision_w4a16": "basalt.museglimmer.w4a16-nvfp4",
     "rewrite": "none",
 }
+DFLASH_KERNEL = "basalt.museglimmer.dflash2"
+ASSISTANT_REPO = "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"
+ASSISTANT_REV = "29586efd3008f8df8f0c6fd573ec283e3cd85e43"
+ASSISTANT_OFFICIAL = (
+    "config.json",
+    "hf_quant_config.json",
+    "model.safetensors",
+    "model.safetensors.index.json",
+)
+ASSISTANT_TENSOR_COUNT = 153
+ASSISTANT_PREFIXES = ("candidate_selector", "fc", "hidden_norm", "layers", "norm")
+ASSISTANT_LAYERS = 5
+ASSISTANT_HIDDEN = 6656
+ASSISTANT_VOCAB = 202048
+ASSISTANT_BLOCK = 16
+ASSISTANT_TAPS = (1, 13, 25, 37, 49)
+ASSISTANT_WEIGHT_BYTES = 1870223840
+# Official assistant revision 29586efd3008f8df8f0c6fd573ec283e3cd85e43.
+# Recomputed on the machine that already holds the official assistant copy.
+ASSISTANT_OFFICIAL_SHA256 = {
+    "config.json": "f9fc7c8777e92da5c9802b34b0940f57500080cb78f413ac59a867b2c6e45b53",
+    "hf_quant_config.json": "fcb7a7553b54ad019a26b22b97ec0adac44c7144d0504f1f1ff124e17acfb397",
+    "model.safetensors": "afc273ea55477d3a64e32082ad3b06f4b55004146d4f7e96e4f990eef0a07cfe",
+    "model.safetensors.index.json": "0d7703c703be551e4c570f26189fc97e44ab3d14f13a5d4ec10f80feb0c37bc2",
+}
+ASSISTANT_FP4 = (
+    "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+    "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+)
+ASSISTANT_LAYER_BF16 = (
+    "input_layernorm.weight", "post_attention_layernorm.weight",
+    "self_attn.q_norm.weight", "self_attn.k_norm.weight",
+    "attention_conv.base_kernel", "attention_conv.kernel_projection.weight",
+    "mlp_conv.base_kernel", "mlp_conv.kernel_projection.weight",
+)
+ASSISTANT_GLOBAL_BF16 = (
+    "hidden_norm.weight", "norm.weight",
+    "candidate_selector.hidden_projection.weight",
+    "candidate_selector.predecessor_codebook",
+    "candidate_selector.successor_codebook",
+)
 
 MUSE_OFFICIAL = (
     "config.json",
@@ -258,6 +299,7 @@ def bind_muse_formats(root: Path) -> tuple[dict, dict]:
             "size": rec["size"],
             "layout_path": IMPLEMENTED_FORMATS[fmt],
             "layout": dict(layout),
+            "source": "target",
         }
         seen.add(fmt)
 
@@ -358,6 +400,8 @@ def require_muse_tensor_formats(kir: dict, plan: dict) -> None:
         path = row.get("layout_path")
         _require(path == IMPLEMENTED_FORMATS[fmt],
                  f"tensor {name} layout path does not match format {fmt}")
+        source = row.get("source") or "target"
+        _require(source in ("target", "assistant"), f"tensor {name} source role is not target|assistant")
         ident = recorded.get(name) or {}
         _require(ident.get("format") == fmt and ident.get("layout_path") == path,
                  f"tensor {name} format record disagrees with layout identity")
@@ -386,13 +430,15 @@ def require_muse_tensor_formats(kir: dict, plan: dict) -> None:
 
 
 def make_kplan_defaults(plan: dict) -> dict:
+    kernels = dict(plan["kernels"])
+    dflash = kernels.get("dflash") == DFLASH_KERNEL
     return {
         "sm": 120,
         "tp": 1,
         "rank": 0,
         "context": "sm120-tp1-rank0",
         "kernel": plan["kernel"],
-        "kernels": dict(plan["kernels"]),
+        "kernels": kernels,
         "mapping": plan["mapping"],
         "layout_id": plan["layout_id"],
         "values": "native",
@@ -400,8 +446,242 @@ def make_kplan_defaults(plan: dict) -> dict:
         "mode": plan["mode"],
         "vision": False,
         "tools": False,
-        "dflash": False,
+        "dflash": dflash,
+        "spec": 16 if dflash else 0,
     }
+
+
+def assistant_dir_from(given: str | Path | None = None) -> Path | None:
+    if given:
+        return Path(given)
+    env = __import__("os").environ.get("KESTREL_ASSISTANT")
+    return Path(env) if env else None
+
+
+def looks_like_assistant_dir(path: str | Path) -> bool:
+    root = Path(path)
+    return root.is_dir() and (root / "config.json").is_file() and (
+        root / "model.safetensors").is_file()
+
+
+def require_assistant_dir(path: str | Path) -> Path:
+    from text.official import OfficialDirError, refuse_basalt
+
+    root = Path(path)
+    if not root.is_dir():
+        raise MuseError("assistant directory missing")
+    try:
+        refuse_basalt(root)
+    except OfficialDirError as exc:
+        raise MuseError(str(exc)) from exc
+    if (root / "model.basalt").is_file() or root.name.endswith(".basalt"):
+        raise MuseError("refusing .basalt pack")
+    for name in ASSISTANT_OFFICIAL:
+        if not (root / name).is_file():
+            raise MuseError(f"missing official Muse assistant file: {name}")
+    try:
+        refuse_basalt(root)
+    except OfficialDirError as exc:
+        raise MuseError(str(exc)) from exc
+    return root
+
+
+def _assistant_tensor_ok(name: str) -> bool:
+    return name.split(".", 1)[0] in ASSISTANT_PREFIXES
+
+
+def read_assistant_config(root: Path) -> dict:
+    config = _load_json(root / "config.json")
+    _require(config.get("architectures") == ["DFlash2DraftModel"],
+             "assistant config.json is not a DFlash2DraftModel")
+    _require(config.get("model_type") == "qwen3", "assistant config.json model_type is not qwen3")
+    quant = config.get("quantization_config") or {}
+    _require(quant.get("quant_method") == "modelopt" and quant.get("quant_algo") == "W4A16_NVFP4"
+             and int(quant.get("group_size") or 0) == 16,
+             "assistant is not Model Optimizer W4A16_NVFP4 group 16")
+    hf = _load_json(root / "hf_quant_config.json")
+    hf_quant = hf.get("quantization") if isinstance(hf.get("quantization"), dict) else hf
+    algo = (hf_quant or {}).get("quant_algo") or quant.get("quant_algo")
+    _require(algo == "W4A16_NVFP4", f"unknown format {algo}")
+    dflash = config.get("dflash_config") or {}
+    layers = int(config.get("num_hidden_layers") or 0)
+    hidden = int(config.get("hidden_size") or 0)
+    vocab = int(config.get("vocab_size") or 0)
+    block = int(dflash.get("block_size") or 0)
+    taps = [int(t) for t in (dflash.get("target_layer_ids") or [])]
+    _require(layers > 0 and hidden > 0 and vocab > 0 and block > 0 and taps,
+             "assistant geometry is incomplete")
+    return {
+        "config": config,
+        "layers": layers,
+        "hidden": hidden,
+        "vocab": vocab,
+        "block": block,
+        "taps": taps,
+        "intermediate": int(config.get("intermediate_size") or 0),
+        "n_head": int(config.get("num_attention_heads") or 0),
+        "n_kv": int(config.get("num_key_value_heads") or 0),
+        "head_dim": int(config.get("head_dim") or 0),
+        "window": int(config.get("sliding_window") or 0),
+        "eps": float(config.get("rms_norm_eps") or 1e-5),
+        "theta": float((config.get("rope_parameters") or {}).get("rope_theta") or 0),
+        "mask": int(dflash.get("mask_token_id") or -1),
+        "conv_kernel": int(dflash.get("conv_kernel_size") or 0),
+        "conv_group": int(dflash.get("conv_group_size") or 0),
+        "rank": int(dflash.get("selector_rank") or 0),
+        "top_k": int(dflash.get("selector_top_k") or 0),
+        "target_layers": int(config.get("num_target_layers") or 0),
+    }
+
+
+def index_assistant_shard(root: Path) -> tuple[dict[str, dict], list[str]]:
+    live = _read_safetensors_header(root / "model.safetensors")
+    _require(live, "official Muse assistant shard contains no tensors")
+    return live, list(live)
+
+
+def bind_assistant_formats(root: Path, target_root: Path, *, pin_official: bool
+                           ) -> tuple[dict, dict, dict]:
+    """Return assistant layout fragment, per-tensor records, and geometry."""
+    geo = read_assistant_config(root)
+    target_cfg = _load_json(target_root / "config.json")
+    text = target_cfg.get("text_config") or target_cfg
+    target_layers = int(text.get("num_hidden_layers") or 0)
+    target_hidden = int(text.get("hidden_size") or 0)
+    target_vocab = int(text.get("vocab_size") or 0)
+    _require(geo["hidden"] == target_hidden and geo["vocab"] == target_vocab,
+             "assistant width or vocabulary differs from the target")
+    if geo["target_layers"]:
+        _require(geo["target_layers"] == target_layers,
+                 "assistant is drafted for a different target layer count")
+    _require(geo["taps"] and all(0 <= t < target_layers for t in geo["taps"]),
+             "assistant tap mismatch")
+    if pin_official:
+        _require(geo["layers"] == ASSISTANT_LAYERS, "assistant layer count is not 5")
+        _require(geo["hidden"] == ASSISTANT_HIDDEN, "assistant hidden size is not 6656")
+        _require(geo["vocab"] == ASSISTANT_VOCAB, "assistant vocab is not 202048")
+        _require(geo["block"] == ASSISTANT_BLOCK, "assistant block size is not 16")
+        _require(tuple(geo["taps"]) == ASSISTANT_TAPS, "assistant tap mismatch")
+
+    index = _load_json(root / "model.safetensors.index.json")
+    weight_map = index.get("weight_map")
+    _require(isinstance(weight_map, dict) and weight_map,
+             "assistant model.safetensors.index.json missing weight_map")
+    live, source_order = index_assistant_shard(root)
+    _require(set(live) == set(weight_map), "assistant safetensors inventory does not match the index")
+    _require(len(live) == ASSISTANT_TENSOR_COUNT,
+             f"assistant tensor count is {len(live)}, expected {ASSISTANT_TENSOR_COUNT}")
+    for name in live:
+        _require(_assistant_tensor_ok(name), f"assistant tensor {name} is not an official drafter name")
+        _require(not name.startswith("dflash."), "assistant tensors must keep official names")
+        _require(not name.endswith(".input_scale") and ".input_scale" not in name,
+                 "assistant has no input_scale tensors")
+        _require(live[name]["shard"] == "model.safetensors",
+                 f"layout identity mismatch: assistant {name} shard")
+        _require(weight_map[name] == "model.safetensors",
+                 f"layout identity mismatch: assistant {name} index shard")
+
+    tensors: dict[str, dict] = {}
+    seen = set()
+
+    def add_tensor(name: str, fmt: str, dtype: str, layout: dict) -> None:
+        _require(fmt in IMPLEMENTED_FORMATS, f"unknown format {fmt} on assistant {name}")
+        rec = live.get(name)
+        _require(rec is not None, f"missing official assistant tensor: {name}")
+        _require(rec["dtype"] == dtype,
+                 f"layout identity mismatch: assistant {name} dtype is {rec['dtype']}, expected {dtype}")
+        tensors[name] = {
+            "format": fmt,
+            "encoding": fmt,
+            "dtype": rec["dtype"],
+            "shard": rec["shard"],
+            "shape": list(rec["shape"]),
+            "offset": rec["offset"],
+            "size": rec["size"],
+            "layout_path": IMPLEMENTED_FORMATS[fmt],
+            "layout": dict(layout),
+            "source": "assistant",
+        }
+        seen.add(fmt)
+
+    def add_fp4(module: str) -> None:
+        add_tensor(module + ".weight", "W4A16_NVFP4", "U8", W4A16_LAYOUT)
+        add_tensor(module + ".weight_scale", "W4A16_NVFP4", "F8_E4M3",
+                   {"scale_placement": "sidecar", "role": "block_scale"})
+        add_tensor(module + ".weight_scale_2", "W4A16_NVFP4", "F32",
+                   {"scale_placement": "sidecar", "role": "global_scale"})
+
+    add_fp4("fc")
+    fc = tensors["fc.weight"]
+    _require(fc["shape"] == [geo["hidden"], geo["hidden"] * len(geo["taps"]) // 2],
+             "assistant fc must stay one [H][5H] tensor")
+    for name in ASSISTANT_GLOBAL_BF16:
+        add_tensor(name, "BF16", "BF16", {"rewrite": "none"})
+    for layer in range(geo["layers"]):
+        prefix = f"layers.{layer}."
+        for module in ASSISTANT_FP4:
+            add_fp4(prefix + module)
+        for suffix in ASSISTANT_LAYER_BF16:
+            add_tensor(prefix + suffix, "BF16", "BF16", {"rewrite": "none"})
+
+    missing = [name for name in live if name not in tensors]
+    _require(not missing, "assistant tensors with no KIR record: " + ", ".join(missing[:8]))
+    extra = [name for name in tensors if name not in live]
+    _require(not extra, "KIR assistant tensors missing from the shard: " + ", ".join(extra[:8]))
+    _require("W4A16_NVFP4" in seen and "BF16" in seen,
+             "assistant checkpoint is missing W4A16_NVFP4 or BF16 tensors")
+
+    realize = {
+        "fc": {
+            "source": "fc",
+            "dest": [f"dflash.fc.{j}" for j in range(len(geo["taps"]))],
+            "split": "64-value-groups",
+            "kept": "one [H][5H] tensor",
+        }
+    }
+    fragment = {
+        "repo": ASSISTANT_REPO,
+        "revision": ASSISTANT_REV,
+        "tensor_count": len(live),
+        "geometry": {
+            "layers": geo["layers"],
+            "hidden": geo["hidden"],
+            "vocab": geo["vocab"],
+            "block": geo["block"],
+            "taps": list(geo["taps"]),
+        },
+        "formats": sorted(seen),
+        "source_order": source_order,
+        "realize": realize,
+    }
+    return fragment, tensors, geo
+
+
+def hash_assistant_files(root: Path) -> dict[str, str]:
+    hashes, _identities = hash_assistant_files_with_identity(root)
+    return hashes
+
+
+def hash_assistant_files_with_identity(root: Path) -> tuple[dict[str, str], dict[str, dict[str, int]]]:
+    from text.plan import file_identity, hash_file
+
+    identities = {name: file_identity(root / name) for name in ASSISTANT_OFFICIAL}
+    hashes = {name: hash_file(root / name) for name in ASSISTANT_OFFICIAL}
+    after = {name: file_identity(root / name) for name in ASSISTANT_OFFICIAL}
+    _require(after == identities, "assistant source changed during hash")
+    return hashes, identities
+
+
+def pin_assistant_official(hashes: dict[str, str], root: Path) -> None:
+    weight = root / "model.safetensors"
+    _require(weight.stat().st_size == ASSISTANT_WEIGHT_BYTES,
+             "unverified copy: assistant model.safetensors size mismatch")
+    for name, expected in ASSISTANT_OFFICIAL_SHA256.items():
+        if not expected:
+            continue
+        _require(hashes.get(name) == expected, f"unverified copy: SHA-256 mismatch: assistant {name}")
+    missing = [name for name in ASSISTANT_OFFICIAL if not ASSISTANT_OFFICIAL_SHA256.get(name)]
+    _require(not missing, "assistant official pin is incomplete")
 
 
 def hash_muse_files(root: Path) -> dict[str, str]:
@@ -419,16 +699,24 @@ def hash_muse_files_with_identity(root: Path) -> tuple[dict[str, str], dict[str,
     return hashes, identities
 
 
-def muse_digests(root: Path, plan_dir: Path | None = None
-                 ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
+def muse_digests(root: Path, plan_dir: Path | None = None, assistant: Path | None = None
+                 ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]],
+                            dict[str, str] | None, dict[str, dict[str, int]] | None]:
     """Hash official Muse files on later-load. File identity is not enough."""
     root = Path(root)
     hashes, hashed_identities = hash_muse_files_with_identity(root)
-    return hashes, False, hashed_identities
+    assistant_hashes = None
+    hashed_assistant_identities = None
+    if assistant is not None:
+        assistant_hashes, hashed_assistant_identities = hash_assistant_files_with_identity(assistant)
+    return hashes, False, hashed_identities, assistant_hashes, hashed_assistant_identities
 
 
 def store_muse_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str],
-                            identities: dict[str, dict[str, int]]) -> None:
+                            identities: dict[str, dict[str, int]],
+                            assistant: Path | None = None,
+                            assistant_hashes: dict[str, str] | None = None,
+                            assistant_identities: dict[str, dict[str, int]] | None = None) -> None:
     from text.plan import PlanError, _publish, encode, file_identity
 
     root = Path(root).resolve()
@@ -436,8 +724,19 @@ def store_muse_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str],
     if current != identities:
         raise PlanError("source changed during hash")
     files = {name: dict(identities[name], sha256=hashes[name]) for name in MUSE_OFFICIAL}
+    payload = dict(schema=1, root=str(root), files=files)
+    if assistant is not None:
+        assistant = Path(assistant).resolve()
+        current_assistant = {name: file_identity(assistant / name) for name in ASSISTANT_OFFICIAL}
+        if current_assistant != assistant_identities:
+            raise PlanError("assistant source changed during hash")
+        payload["assistant"] = dict(
+            root=str(assistant),
+            files={name: dict(assistant_identities[name], sha256=assistant_hashes[name])
+                   for name in ASSISTANT_OFFICIAL},
+        )
     try:
-        _publish(Path(plan_dir) / HASH_RECEIPT, encode(dict(schema=1, root=str(root), files=files)))
+        _publish(Path(plan_dir) / HASH_RECEIPT, encode(payload))
     except OSError:
         current = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
         if current != identities:
@@ -450,8 +749,15 @@ def pin_muse_official(hashes: dict[str, str]) -> None:
         _require(hashes.get(name) == expected, f"unverified copy: SHA-256 mismatch: {name}")
 
 
+def _plan_has_assistant(lock: dict, kir: dict, plan: dict) -> bool:
+    return bool(lock.get("assistant") or (kir.get("layout") or {}).get("assistant")
+                or (plan.get("kernels") or {}).get("dflash")
+                or (plan.get("defaults") or {}).get("dflash"))
+
+
 def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                     *, pin_official: bool = True, mode: str = "A"):
+                     *, pin_official: bool = True, mode: str = "A",
+                     assistant_dir: str | Path | None = None):
     from text.official import refuse_basalt
     from text.plan import (
         PLAN_FILES, PlanError, _plan_lock, _publish_plan_set, _remove_plan_files,
@@ -462,17 +768,44 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     refuse_basalt(root)
     require_muse_nvfp4_dir(root)
     refuse_basalt(root)
+    assistant = assistant_dir_from(assistant_dir)
     cache = Path(cache_dir) if cache_dir else default_cache()
     dest = plan_write_dir(root, cache)
     refuse_basalt(dest)
     hashes = hash_muse_files(root)
     if pin_official:
         pin_muse_official(hashes)
+    assistant_hashes = None
     try:
         layout, tensors = bind_muse_formats(root)
-        identity = digest(encode(layout))
+        kernels = dict(KERNELS)
+        content = hashes
         source = dict(schema=1, repo=REPO, revision=REV, sha256=hashes, recipe=RECIPE)
-        ir = encode(dict(schema=1, recipe=RECIPE, content_id=digest(encode(hashes)),
+        if assistant is not None:
+            assistant = require_assistant_dir(assistant)
+            assistant_hashes = hash_assistant_files(assistant)
+            if pin_official:
+                pin_assistant_official(assistant_hashes, assistant)
+            fragment, assistant_tensors, _geo = bind_assistant_formats(
+                assistant, root, pin_official=pin_official)
+            overlap = set(tensors) & set(assistant_tensors)
+            _require(not overlap, "assistant tensor names collide with the target")
+            tensors.update(assistant_tensors)
+            layout = dict(layout)
+            layout["assistant"] = fragment
+            layout["source_order"] = list(layout["source_order"]) + list(fragment["source_order"])
+            layout["load_order"] = list(layout["load_order"]) + list(fragment["source_order"])
+            layout["tensor_formats"] = {
+                name: {"format": row["format"], "layout_path": row["layout_path"],
+                       "layout": row["layout"], "source": row["source"]}
+                for name, row in tensors.items()
+            }
+            kernels["dflash"] = DFLASH_KERNEL
+            content = {"target": hashes, "assistant": assistant_hashes}
+            source["assistant"] = dict(repo=ASSISTANT_REPO, revision=ASSISTANT_REV,
+                                       sha256=assistant_hashes)
+        identity = digest(encode(layout))
+        ir = encode(dict(schema=1, recipe=RECIPE, content_id=digest(encode(content)),
                          layout=layout, layout_id=identity,
                          load_order=layout["load_order"], source_order=layout["source_order"],
                          tensors=tensors))
@@ -480,8 +813,10 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         lock_raw = encode(lock)
         plan = dict(schema=1, lock_sha256=digest(lock_raw), sm=120, tp=1, rank=0,
                     revision=REV, repo=REPO, recipe=RECIPE, kernel=KERNEL,
-                    kernels=dict(KERNELS), mode=mode, values="native", rewrite="none",
+                    kernels=kernels, mode=mode, values="native", rewrite="none",
                     layout=layout, layout_id=identity, mapping=MAPPING)
+        if assistant is not None:
+            plan["assistant"] = dict(repo=ASSISTANT_REPO, revision=ASSISTANT_REV)
         plan["defaults"] = make_kplan_defaults(plan)
         require_muse_tensor_formats(json.loads(ir), plan)
     except MuseError as exc:
@@ -489,7 +824,7 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
 
     with _plan_lock(dest):
         if any((dest / name).is_file() for name in PLAN_FILES) or any_plan_file(root, cache):
-            return verify_muse_plan(root, cache, pin_official=pin_official)
+            return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)
         published: list[str] = []
         try:
             published = _publish_plan_set(dest, {
@@ -497,14 +832,14 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
                 "model.lock": lock_raw,
                 "execution.kplan": encode(plan),
             })
-            return verify_muse_plan(root, cache, pin_official=pin_official)
+            return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)
         except BaseException:
             _remove_plan_files(dest, published)
             raise
 
 
 def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                     *, pin_official: bool = True):
+                     *, pin_official: bool = True, assistant_dir: str | Path | None = None):
     from text.official import refuse_basalt
     from text.plan import PlanError, _load, default_cache, digest, encode, find_plan_dir
 
@@ -512,15 +847,29 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     refuse_basalt(root)
     require_muse_nvfp4_dir(root)
     refuse_basalt(root)
+    assistant = assistant_dir_from(assistant_dir)
     cache = Path(cache_dir) if cache_dir else default_cache()
     plan_dir = find_plan_dir(root, cache)
     refuse_basalt(plan_dir)
-    hashes, reused, identities = muse_digests(root, plan_dir)
-    if pin_official:
-        pin_muse_official(hashes)
     lock_raw, lock = _load(plan_dir / "model.lock")
     kir_raw, kir = _load(plan_dir / "model.kir")
     plan_raw, plan = _load(plan_dir / "execution.kplan")
+    recorded_assistant = _plan_has_assistant(lock, kir, plan)
+    if recorded_assistant and assistant is None:
+        raise PlanError("plan records a drafter but the assistant directory is missing")
+    if assistant is not None and not recorded_assistant:
+        raise PlanError("target-only plan cannot silently upgrade to an assistant")
+    if assistant is not None:
+        try:
+            assistant = require_assistant_dir(assistant)
+        except MuseError as exc:
+            raise PlanError(str(exc)) from exc
+    hashes, reused, identities, assistant_hashes, assistant_identities = muse_digests(
+        root, plan_dir, assistant)
+    if pin_official:
+        pin_muse_official(hashes)
+        if assistant is not None:
+            pin_assistant_official(assistant_hashes, assistant)
     if lock.get("revision") != REV or lock.get("repo") != REPO:
         raise PlanError("wrong revision")
     if lock.get("ir_sha256") != digest(kir_raw):
@@ -531,7 +880,42 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     for name, sha in hashes.items():
         if locked.get(name) != sha:
             raise PlanError(f"hash mismatch: {name}")
-    if kir.get("content_id") != digest(encode(hashes)):
+    content = hashes
+    if assistant is not None:
+        locked_assistant = (lock.get("assistant") or {})
+        if locked_assistant.get("repo") != ASSISTANT_REPO or locked_assistant.get("revision") != ASSISTANT_REV:
+            raise PlanError("wrong assistant revision")
+        locked_assistant_sha = locked_assistant.get("sha256")
+        if not isinstance(locked_assistant_sha, dict) or set(locked_assistant_sha) != set(ASSISTANT_OFFICIAL):
+            raise PlanError("model.lock sha256 must name the official Muse assistant files")
+        for name, sha in assistant_hashes.items():
+            if locked_assistant_sha.get(name) != sha:
+                raise PlanError(f"hash mismatch: assistant {name}")
+        content = {"target": hashes, "assistant": assistant_hashes}
+        try:
+            fragment, assistant_tensors, _geo = bind_assistant_formats(
+                assistant, root, pin_official=pin_official)
+        except MuseError as exc:
+            raise PlanError(str(exc)) from exc
+        recorded_fragment = (kir.get("layout") or {}).get("assistant") or {}
+        if recorded_fragment.get("geometry") != fragment.get("geometry"):
+            raise PlanError("assistant tap mismatch")
+        kir_tensors = kir.get("tensors") or {}
+        for name, row in assistant_tensors.items():
+            got = kir_tensors.get(name) or {}
+            if (got.get("shard") != row["shard"] or got.get("dtype") != row["dtype"]
+                    or got.get("shape") != row["shape"] or got.get("offset") != row["offset"]
+                    or got.get("size") != row["size"] or got.get("source") != "assistant"):
+                raise PlanError(f"KIR tensor mismatch: assistant {name}")
+        defaults = plan.get("defaults") or {}
+        kernels = plan.get("kernels") or {}
+        if kernels.get("dflash") != DFLASH_KERNEL or defaults.get("dflash") is not True:
+            raise PlanError("execution.kplan kernel defaults are not the Muse DFlash2 path")
+        if defaults.get("spec") != 16:
+            raise PlanError("execution.kplan defaults.spec is not 16")
+    elif (plan.get("defaults") or {}).get("dflash"):
+        raise PlanError("target-only plan must keep DFlash off")
+    if kir.get("content_id") != digest(encode(content)):
         raise PlanError("hash mismatch: model.kir content_id")
     layout = kir.get("layout")
     if not isinstance(layout, dict) or kir.get("layout_id") != digest(encode(layout)):
@@ -575,13 +959,18 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     current = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
     if current != identities:
         raise PlanError("source changed during hash")
+    if assistant is not None:
+        current_assistant = {name: file_identity(assistant / name) for name in ASSISTANT_OFFICIAL}
+        if current_assistant != assistant_identities:
+            raise PlanError("assistant source changed during hash")
     if not reused:
-        store_muse_hash_receipt(plan_dir, root, hashes, identities)
+        store_muse_hash_receipt(plan_dir, root, hashes, identities, assistant,
+                                assistant_hashes, assistant_identities)
     return plan_dir
 
 
 def ensure_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                     *, pin_official: bool = True):
+                     *, pin_official: bool = True, assistant_dir: str | Path | None = None):
     from text.official import refuse_basalt
     from text.plan import any_plan_file, default_cache, plan_complete
 
@@ -590,6 +979,7 @@ def ensure_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     require_muse_nvfp4_dir(root)
     refuse_basalt(root)
     cache = Path(cache_dir) if cache_dir else default_cache()
+    assistant = assistant_dir_from(assistant_dir)
     if plan_complete(root, cache) or any_plan_file(root, cache):
-        return verify_muse_plan(root, cache, pin_official=pin_official)
-    return create_muse_plan(root, cache, pin_official=pin_official)
+        return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)
+    return create_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)

@@ -21,6 +21,11 @@
 
 namespace kestrel::muse {
 namespace fs = std::filesystem;
+
+std::string tensor_file(const NativeIndex& ix, const LiveTensor& t);
+std::string tensor_file(const NativeIndex& ix, const KirTensor& t);
+bool read_f32(const NativeIndex& ix, const std::string& name, float& value, std::string& err);
+
 namespace {
 
 constexpr const char* kOfficial[] = {
@@ -101,7 +106,8 @@ void add_recipe(NativeIndex& ix, const std::string& name, Recipe rec) {
     ix.recipes.emplace(name, std::move(rec));
 }
 
-bool add_copy(NativeIndex& ix, const std::string& dest, const std::string& src, int type, std::string& err) {
+bool add_copy(NativeIndex& ix, const std::string& dest, const std::string& src, int type, std::string& err,
+              bool reverse_2d = false) {
     const KirTensor* rec = nullptr;
     if (!need_kir(ix, src, rec, err)) return false;
     if (rec->format != "BF16" || rec->layout_path != "bf16-native")
@@ -112,6 +118,8 @@ bool add_copy(NativeIndex& ix, const std::string& dest, const std::string& src, 
     r.type = type;
     r.bytes = rec->size;
     r.shape = rec->shape;
+    // Engine BF16 matrices use GGUF order: shape[0] is columns, shape[1] is rows.
+    if (reverse_2d && r.shape.size() == 2) std::reverse(r.shape.begin(), r.shape.end());
     add_recipe(ix, dest, std::move(r));
     return true;
 }
@@ -134,17 +142,6 @@ bool add_scalar(NativeIndex& ix, const std::string& dest, const std::string& src
     r.bytes = 4;
     r.shape = {1};
     add_recipe(ix, dest, std::move(r));
-    return true;
-}
-
-bool read_f32(const NativeIndex& ix, const std::string& name, float& value, std::string& err) {
-    auto it = ix.live.find(name);
-    if (it == ix.live.end() || it->second.size != 4)
-        return fail(err, "layout identity mismatch: " + name + " is not one F32");
-    std::uint32_t bits = 0;
-    if (!pread_all((fs::path(ix.root) / it->second.shard).string(), it->second.offset, &bits, 4, err))
-        return false;
-    std::memcpy(&value, &bits, 4);
     return true;
 }
 
@@ -322,7 +319,132 @@ bool bind_vision_recipes(NativeIndex& ix, std::string& err) {
     return true;
 }
 
+bool add_fp4_slice(NativeIndex& ix, const std::string& dest, const std::string& src, int slice, int slices,
+                   std::string& err) {
+    const KirTensor *w = nullptr, *sc = nullptr, *s2 = nullptr;
+    if (!need_kir(ix, src + ".weight", w, err) || !need_kir(ix, src + ".weight_scale", sc, err) ||
+        !need_kir(ix, src + ".weight_scale_2", s2, err))
+        return false;
+    if (!is_nvfp4_weight(*w) || w->format != "W4A16_NVFP4")
+        return fail(err, "layout identity mismatch: " + src + ".weight is not W4A16_NVFP4");
+    const std::int64_t rows = rows_of(*w);
+    const std::int64_t full_k = cols_of(*w) * 2;
+    if (slices <= 0 || full_k % slices || (full_k / slices) % 64)
+        return fail(err, "layout identity mismatch: " + src + " cannot split by 64-value groups");
+    const std::int64_t K = full_k / slices;
+    if (rows_of(*sc) != rows || cols_of(*sc) != full_k / 16)
+        return fail(err, "layout identity mismatch: " + src + " scale shape");
+    float scale = 0;
+    if (!read_f32(ix, src + ".weight_scale_2", scale, err)) return false;
+    if (!std::isfinite(scale) || scale <= 0.f)
+        return fail(err, "layout identity mismatch: " + src + ".weight_scale_2 is not a positive scale");
+    Recipe r;
+    r.kind = Recipe::Kind::Nvfp4Planes;
+    r.type = kTypeNvfp4Planes;
+    r.srcs = {src + ".weight", src + ".weight_scale"};
+    r.rows = {rows};
+    r.cols = K;
+    r.slice = slice;
+    r.slices = slices;
+    r.full_k = full_k;
+    const std::int64_t padded = pad128(rows);
+    r.bytes = planes_bytes(padded, K);
+    r.shape = {(std::uint64_t)K, (std::uint64_t)padded};
+    add_recipe(ix, dest + ".weight", r);
+    return add_scalar(ix, dest + ".scale", src + ".weight_scale_2", err);
+}
+
+bool bind_dflash_recipes(NativeIndex& ix, std::string& err) {
+    if (!ix.kir.count("fc.weight")) {
+        ix.dflash = false;
+        return true;
+    }
+    int n_layers = 0;
+    for (const auto& [name, _] : ix.kir) {
+        if (name.rfind("layers.", 0) != 0) continue;
+        const auto rest = name.substr(7);
+        const auto dot = rest.find('.');
+        if (dot == std::string::npos) continue;
+        n_layers = std::max(n_layers, std::stoi(rest.substr(0, dot)) + 1);
+    }
+    if (n_layers <= 0) return fail(err, "model.kir has assistant fc and no drafter layers");
+    const KirTensor* fc = nullptr;
+    if (!need_kir(ix, "fc.weight", fc, err)) return false;
+    if (fc->shape.size() != 2) return fail(err, "assistant fc must stay one [H][5H] tensor");
+    const std::int64_t hidden = rows_of(*fc);
+    const std::int64_t full_k = cols_of(*fc) * 2;
+    if (hidden <= 0 || full_k % hidden)
+        return fail(err, "assistant fc must stay one [H][nH] tensor");
+    const int slices = (int)(full_k / hidden);
+    if (slices < 1) return fail(err, "assistant fc has no target-layer slices");
+    for (int j = 0; j < slices; ++j) {
+        if (!add_fp4_slice(ix, "dflash.fc." + std::to_string(j), "fc", j, slices, err)) return false;
+    }
+    if (!add_copy(ix, "dflash.hidden_norm.weight", "hidden_norm.weight", kTypeBF16, err) ||
+        !add_copy(ix, "dflash.norm.weight", "norm.weight", kTypeBF16, err) ||
+        !add_copy(ix, "dflash.selector.hidden.weight", "candidate_selector.hidden_projection.weight",
+                  kTypeBF16, err, true) ||
+        !add_copy(ix, "dflash.selector.pred", "candidate_selector.predecessor_codebook", kTypeBF16, err,
+                  true) ||
+        !add_copy(ix, "dflash.selector.succ", "candidate_selector.successor_codebook", kTypeBF16, err, true))
+        return false;
+    static const char* fp4[][2] = {
+        {"attn_q", "self_attn.q_proj"}, {"attn_k", "self_attn.k_proj"}, {"attn_v", "self_attn.v_proj"},
+        {"attn_output", "self_attn.o_proj"}, {"ffn_gate", "mlp.gate_proj"}, {"ffn_up", "mlp.up_proj"},
+        {"ffn_down", "mlp.down_proj"},
+    };
+    static const char* bf16[][2] = {
+        {"attn_norm.weight", "input_layernorm.weight"},
+        {"post_attention_norm.weight", "post_attention_layernorm.weight"},
+        {"attn_q_norm.weight", "self_attn.q_norm.weight"},
+        {"attn_k_norm.weight", "self_attn.k_norm.weight"},
+        {"attn_conv.base", "attention_conv.base_kernel"},
+        {"attn_conv.weight", "attention_conv.kernel_projection.weight"},
+        {"ffn_conv.base", "mlp_conv.base_kernel"},
+        {"ffn_conv.weight", "mlp_conv.kernel_projection.weight"},
+    };
+    for (int l = 0; l < n_layers; ++l) {
+        const std::string L = "layers." + std::to_string(l) + ".";
+        const std::string b = "dflash.blk." + std::to_string(l) + ".";
+        for (const auto& pair : fp4) {
+            if (!add_fp4(ix, b + pair[0], {L + pair[1]}, err)) return false;
+            const KirTensor* w = nullptr;
+            if (!need_kir(ix, L + pair[1] + ".weight", w, err)) return false;
+            if (w->format != "W4A16_NVFP4")
+                return fail(err, "layout identity mismatch: assistant projections must stay W4A16_NVFP4");
+        }
+        for (const auto& pair : bf16) {
+            const bool matrix = std::string(pair[0]).find("conv.weight") != std::string::npos;
+            if (!add_copy(ix, b + pair[0], L + pair[1], kTypeBF16, err, matrix)) return false;
+        }
+    }
+    ix.dflash = true;
+    return true;
+}
+
 }  // namespace
+
+std::string tensor_file(const NativeIndex& ix, const LiveTensor& t) {
+    const std::string& root = t.root.empty() ? ix.root : t.root;
+    return (fs::path(root) / t.shard).string();
+}
+
+std::string tensor_file(const NativeIndex& ix, const KirTensor& t) {
+    const std::string& root = t.source == "assistant" && !ix.assistant_root.empty()
+        ? ix.assistant_root : ix.root;
+    return (fs::path(root) / t.shard).string();
+}
+
+bool read_f32(const NativeIndex& ix, const std::string& name, float& value, std::string& err) {
+    auto it = ix.live.find(name);
+    if (it == ix.live.end() || it->second.size != 4)
+        return fail(err, "layout identity mismatch: " + name + " is not one F32");
+    std::uint32_t bits = 0;
+    if (!pread_all(tensor_file(ix, it->second), it->second.offset, &bits, 4, err))
+        return false;
+    std::memcpy(&value, &bits, 4);
+    return true;
+}
 
 std::int64_t pad128(std::int64_t n) { return (n + 127) / 128 * 128; }
 
@@ -394,11 +516,69 @@ bool index_shards(const fs::path& root, std::map<std::string, LiveTensor>& live,
             if (n != 2 || bounds[1] < bounds[0]) return fail(err, "invalid data_offsets: " + key);
             t.offset = base + bounds[0];
             t.size = bounds[1] - bounds[0];
+            t.root = root.string();
+            t.source = "target";
             if (!live.emplace(key, std::move(t)).second)
                 return fail(err, "duplicate official tensor: " + key);
         }
     }
     if (live.empty()) return fail(err, "official Muse shards contain no tensors");
+    return true;
+}
+
+bool index_assistant_shard(const fs::path& root, std::map<std::string, LiveTensor>& live, std::string& err) {
+    const fs::path path = root / "model.safetensors";
+    std::uint8_t prefix[8];
+    if (!pread_all(path.string(), 0, prefix, 8, err)) return false;
+    std::uint64_t header = 0;
+    for (int b = 7; b >= 0; --b) header = (header << 8) | prefix[b];
+    if (header == 0 || header > 100000000ull)
+        return fail(err, "invalid safetensors header: model.safetensors");
+    std::string text(header, '\0');
+    if (!pread_all(path.string(), 8, text.data(), header, err)) return false;
+    simdjson::dom::parser parser;
+    simdjson::dom::element json;
+    if (parser.parse(text).get(json) || !json.is_object())
+        return fail(err, "safetensors JSON: model.safetensors");
+    const std::uint64_t base = 8 + header;
+    int count = 0;
+    for (auto field : json.get_object()) {
+        const std::string key(field.key);
+        if (key == "__metadata__") continue;
+        if (!field.value.is_object()) return fail(err, "safetensors tensor is not an object: " + key);
+        LiveTensor t;
+        t.shard = "model.safetensors";
+        t.root = root.string();
+        t.source = "assistant";
+        auto dtype = field.value["dtype"];
+        auto shape = field.value["shape"];
+        auto offs = field.value["data_offsets"];
+        if (dtype.error() || !dtype.value().is_string())
+            return fail(err, "missing dtype: " + key);
+        t.dtype = std::string(dtype.value().get_string().value());
+        if (shape.error() || !shape.value().is_array())
+            return fail(err, "missing shape: " + key);
+        for (auto dim : shape.value().get_array()) {
+            std::uint64_t v = 0;
+            if (dim.get(v)) return fail(err, "invalid shape: " + key);
+            t.shape.push_back(v);
+        }
+        if (offs.error() || !offs.value().is_array())
+            return fail(err, "missing data_offsets: " + key);
+        std::uint64_t bounds[2] = {0, 0};
+        int n = 0;
+        for (auto item : offs.value().get_array()) {
+            if (n >= 2 || item.get(bounds[n])) return fail(err, "invalid data_offsets: " + key);
+            ++n;
+        }
+        if (n != 2 || bounds[1] < bounds[0]) return fail(err, "invalid data_offsets: " + key);
+        t.offset = base + bounds[0];
+        t.size = bounds[1] - bounds[0];
+        if (!live.emplace(key, std::move(t)).second)
+            return fail(err, "duplicate official tensor: " + key);
+        ++count;
+    }
+    if (count != 153) return fail(err, "assistant tensor count is not 153");
     return true;
 }
 
@@ -413,6 +593,8 @@ bool match_kir(const std::map<std::string, LiveTensor>& live, const std::map<std
         if (got.shard != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape ||
             got.offset != rec.offset || got.size != rec.size)
             return fail(err, "KIR tensor mismatch: " + name);
+        if (!rec.source.empty() && !got.source.empty() && rec.source != got.source)
+            return fail(err, "KIR tensor source mismatch: " + name);
         if (rec.format != "NVFP4" && rec.format != "W4A16_NVFP4" && rec.format != "MXFP8" &&
             rec.format != "BF16" && rec.format != "F32")
             return fail(err, "unknown format on KIR tensor " + name);
@@ -568,7 +750,8 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
             !need_dest(b + "ffn_down.input_scale") || !need_dest(b + "post_ffw_norm.weight"))
             return false;
     }
-    return bind_vision_recipes(ix, err);
+    if (!bind_vision_recipes(ix, err)) return false;
+    return bind_dflash_recipes(ix, err);
 }
 
 bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::uint8_t>& out,
@@ -584,7 +767,7 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
         const KirTensor* t = kir(rec.srcs[0]);
         if (!t) return fail(err, "missing " + rec.srcs[0]);
         out.resize(t->size);
-        return pread_all((fs::path(ix.root) / t->shard).string(), t->offset, out.data(), t->size, err);
+        return pread_all(tensor_file(ix, *t), t->offset, out.data(), t->size, err);
     }
     if (rec.kind == Recipe::Kind::Cat) {
         out.clear();
@@ -593,7 +776,7 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
             if (!t) return fail(err, "missing " + src);
             const size_t at = out.size();
             out.resize(at + t->size);
-            if (!pread_all((fs::path(ix.root) / t->shard).string(), t->offset, out.data() + at, t->size, err))
+            if (!pread_all(tensor_file(ix, *t), t->offset, out.data() + at, t->size, err))
                 return false;
         }
         if (out.size() != rec.bytes) return fail(err, name + " concat size mismatch");
@@ -621,8 +804,8 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
                 return fail(err, rec.srcs[i * 2 + 1] + " size does not match the MXFP8 scales");
             codes.resize((size_t)code_bytes);
             scales.resize((size_t)scale_bytes);
-            if (!pread_all((fs::path(ix.root) / w->shard).string(), w->offset, codes.data(), code_bytes, err) ||
-                !pread_all((fs::path(ix.root) / sc->shard).string(), sc->offset, scales.data(), scale_bytes, err))
+            if (!pread_all(tensor_file(ix, *w), w->offset, codes.data(), code_bytes, err) ||
+                !pread_all(tensor_file(ix, *sc), sc->offset, scales.data(), scale_bytes, err))
                 return false;
             for (std::int64_t r = 0; r < part; ++r) {
                 const std::uint8_t* rc = codes.data() + (size_t)r * (size_t)K;
@@ -654,6 +837,34 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
     out.assign((size_t)planes_bytes(padded, K), 0);
     std::uint8_t* codes = out.data();
     std::vector<std::uint8_t> scales((size_t)padded * (size_t)(K / 16), 0);
+    if (rec.slice >= 0) {
+        const KirTensor* w = kir(rec.srcs[0]);
+        const KirTensor* sc = kir(rec.srcs[1]);
+        if (!w || !sc) return fail(err, "missing NVFP4 source for " + name);
+        const std::int64_t full_k = rec.full_k;
+        if (full_k <= 0 || rec.slices <= 0 || full_k != K * rec.slices)
+            return fail(err, name + " fc slice geometry is invalid");
+        const std::uint64_t full_code = (std::uint64_t)rows * (std::uint64_t)(full_k / 2);
+        const std::uint64_t full_scale = (std::uint64_t)rows * (std::uint64_t)(full_k / 16);
+        if (w->size != full_code)
+            return fail(err, rec.srcs[0] + " size does not match the NVFP4 code plane");
+        if (sc->size != full_scale)
+            return fail(err, rec.srcs[1] + " size does not match the NVFP4 scale plane");
+        std::vector<std::uint8_t> full_codes((size_t)full_code);
+        std::vector<std::uint8_t> full_scales((size_t)full_scale);
+        if (!pread_all(tensor_file(ix, *w), w->offset, full_codes.data(), full_code, err) ||
+            !pread_all(tensor_file(ix, *sc), sc->offset, full_scales.data(), full_scale, err))
+            return false;
+        for (std::int64_t r = 0; r < rows; ++r) {
+            std::memcpy(codes + r * (K / 2),
+                        full_codes.data() + r * (full_k / 2) + rec.slice * (K / 2), (size_t)(K / 2));
+            std::memcpy(scales.data() + r * (K / 16),
+                        full_scales.data() + r * (full_k / 16) + rec.slice * (K / 16),
+                        (size_t)(K / 16));
+        }
+        tile_scales(scales.data(), padded, K, out.data() + padded * K / 2);
+        return true;
+    }
     std::int64_t at = 0;
     for (size_t i = 0; i < rec.rows.size(); ++i) {
         const KirTensor* w = kir(rec.srcs[i * 2]);
@@ -666,11 +877,9 @@ bool realize(const NativeIndex& ix, const std::string& name, std::vector<std::ui
             return fail(err, rec.srcs[i * 2] + " size does not match the NVFP4 code plane");
         if (sc->size != scale_bytes)
             return fail(err, rec.srcs[i * 2 + 1] + " size does not match the NVFP4 scale plane");
-        if (!pread_all((fs::path(ix.root) / w->shard).string(), w->offset, codes + at * (K / 2),
-                       code_bytes, err))
+        if (!pread_all(tensor_file(ix, *w), w->offset, codes + at * (K / 2), code_bytes, err))
             return false;
-        if (!pread_all((fs::path(ix.root) / sc->shard).string(), sc->offset,
-                       scales.data() + at * (K / 16), scale_bytes, err))
+        if (!pread_all(tensor_file(ix, *sc), sc->offset, scales.data() + at * (K / 16), scale_bytes, err))
             return false;
         at += part;
     }
@@ -720,10 +929,30 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     ix.content_id = std::string(content.value().get_string().value());
     if (ix.content_id.size() != 64) return fail(err, "model.kir content_id is not a SHA-256");
     if (!index_shards(root, ix.live, err)) return false;
+    if (const char* assistant = std::getenv("KESTREL_ASSISTANT"); assistant && *assistant) {
+        const fs::path assistant_root = assistant;
+        if (!refuse_basalt(assistant_root, err)) return false;
+        if (!index_assistant_shard(assistant_root, ix.live, err)) return false;
+        ix.assistant_root = assistant_root.string();
+    }
     if (!load_kir_tensors(root, cache_dir, ix.kir, err)) return false;
     if (!match_kir(ix.live, ix.kir, err)) return false;
     if (!follow_kir_load_order(root, ix.mapping, ix.kir, ix.load_order, err)) return false;
-    return bind_text_recipes(ix, err);
+    if (!bind_text_recipes(ix, err)) return false;
+    bool kir_has_assistant = false;
+    for (const auto& [_, rec] : ix.kir) {
+        if (rec.source == "assistant") {
+            kir_has_assistant = true;
+            break;
+        }
+    }
+    if (kir_has_assistant && ix.assistant_root.empty())
+        return fail(err, "plan records a drafter but the assistant directory is missing");
+    if (!kir_has_assistant && !ix.assistant_root.empty())
+        return fail(err, "target-only plan cannot silently upgrade to an assistant");
+    if (kir_has_assistant && !ix.dflash)
+        return fail(err, "assistant tensors did not bind to dflash recipes");
+    return true;
 }
 
 bool reuse_dense_index(std::istream& idx, const std::string& identity,

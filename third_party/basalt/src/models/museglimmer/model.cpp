@@ -322,8 +322,9 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     const std::string& path = req.paths.front();
     const bool native = is_official_dir(path);
     if (native) {
-        if (req.draft) return {model::Status::Error, "museglimmer: native Muse load keeps DFlash off"};
         if (!open_native(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
+        if (req.draft && pack_.geo.draft.layers <= 0)
+            return {model::Status::Error, "museglimmer: --spec >= 2 needs a verified assistant directory"};
         if (req.vision && !pack_.find("v.patch_embd"))
             return {model::Status::Error, "museglimmer: --vision: the native Muse directory has no image encoder"};
         if (pack_.native.selected.family != "museglimmer")

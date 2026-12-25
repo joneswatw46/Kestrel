@@ -2,6 +2,7 @@
 // move into NVFP4_PLANES tiles and short matrices pad to 128-row tiles, matching the museglimmer kernels.
 #include "models/museglimmer/native_pack.hpp"
 #include "models/museglimmer/native_plan.hpp"
+#include "models/museglimmer/model.hpp"
 #include "muse_native.hpp"
 #include "muse_tokenizer.hpp"
 #include "plan.hpp"
@@ -199,6 +200,56 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     if (!fill_geometry(cfg, p.geo, err)) return false;
+    if (ix.dflash) {
+        const char* assistant = std::getenv("KESTREL_ASSISTANT");
+        if (!assistant || !*assistant) {
+            err = "plan records a drafter but the assistant directory is missing";
+            return false;
+        }
+        std::string assistant_text;
+        if (!read_file(fs::path(assistant) / "config.json", assistant_text, err)) {
+            err = "cannot read assistant config.json";
+            return false;
+        }
+        core::Json acfg;
+        if (!core::parse_json(assistant_text.data(), assistant_text.size(), acfg, err) || !acfg.is_object()) {
+            err = "assistant config.json: " + err;
+            return false;
+        }
+        DraftGeometry& d = p.geo.draft;
+        const core::Json* dc = acfg.get("dflash_config");
+        d.layers = (int) num(acfg.get("num_hidden_layers"));
+        d.block = (int) num(dc ? dc->get("block_size") : nullptr);
+        d.mask_id = (int) num(dc ? dc->get("mask_token_id") : nullptr);
+        d.targets.clear();
+        if (dc && dc->get("target_layer_ids") && dc->get("target_layer_ids")->is_array()) {
+            for (const core::Json& item : dc->get("target_layer_ids")->items)
+                d.targets.push_back((int) num(&item));
+        }
+        d.conv_kernel = (int) num(dc ? dc->get("conv_kernel_size") : nullptr);
+        d.conv_group = (int) num(dc ? dc->get("conv_group_size") : nullptr);
+        d.rank = (int) num(dc ? dc->get("selector_rank") : nullptr);
+        d.top_k = (int) num(dc ? dc->get("selector_top_k") : nullptr);
+        d.window = (int) num(acfg.get("sliding_window"));
+        d.n_head = (int) num(acfg.get("num_attention_heads"));
+        d.n_kv = (int) num(acfg.get("num_key_value_heads"));
+        d.hd = (int) num(acfg.get("head_dim"));
+        d.n_ff = (int) num(acfg.get("intermediate_size"));
+        const core::Json* rope = acfg.get("rope_parameters");
+        d.rope_base = (float) num(rope ? rope->get("rope_theta") : acfg.get("rope_theta"), 5e5);
+        d.eps = (float) num(acfg.get("rms_norm_eps"), 1e-5);
+        bool targets_ok = (int) d.targets.size() == kTaps;
+        for (int j = 0; targets_ok && j < kTaps; ++j) targets_ok = d.targets[(size_t) j] == kTapLayers[j];
+        if (d.layers < 1 || d.block < 2 || d.block > 16 || d.mask_id < 0 || d.mask_id >= p.geo.n_vocab ||
+            !targets_ok || d.conv_kernel != 2 || d.conv_group < 1 || p.geo.n_embd % d.conv_group ||
+            d.hd != 128 || d.n_kv < 1 || d.n_head % d.n_kv || d.rank % 32 || d.rank < 32 ||
+            d.top_k < 1 || d.top_k > 64 || d.window < 1 || d.rope_base <= 0.f || d.eps <= 0.f) {
+            err = "official Muse assistant geometry is not the museglimmer DFlash2 shape";
+            return false;
+        }
+        basalt::log::info("basalt museglimmer",
+                          "native assistant: DFlash 2, %d layers, blocks of %d", d.layers, d.block);
+    }
     p.native_mode = true;
     p.native = std::move(ix);
     if (p.native.selected.family != "museglimmer" ||

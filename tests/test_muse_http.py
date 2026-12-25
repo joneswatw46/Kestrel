@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -17,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture  # noqa: E402
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from test_text_service import write_official  # noqa: E402
+from text.engine import ProcessEngine  # noqa: E402
 from text.muse_template import (  # noqa: E402
     ReplyAssembler, encode_chat, encode_single_user, render_chat, render_single_user,
 )
@@ -70,6 +73,7 @@ def write_http_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: boo
     cfg = json.loads((root / "config.json").read_text())
     cfg["text_config"]["vocab_size"] = 512
     (root / "config.json").write_text(json.dumps(cfg))
+    return 512
     (root / "tokenizer_config.json").write_text(json.dumps({
         "bos_token": BOS,
         "eos_token": END_TEXT,
@@ -80,6 +84,13 @@ def write_muse_http(root: Path) -> None:
     write_muse_fixture(root)
     write_http_tokenizer(root)
     ensure_startup_plan(root, pin_official=False)
+
+
+def write_muse_http_dflash(root: Path, assistant: Path) -> None:
+    write_muse_fixture(root, layers=DFLASH_TARGET_LAYERS)
+    vocab = write_http_tokenizer(root)
+    write_assistant_fixture(assistant, vocab=vocab, target_layers=DFLASH_TARGET_LAYERS)
+    ensure_startup_plan(root, pin_official=False, assistant_dir=assistant)
 
 
 def free_port() -> int:
@@ -119,26 +130,47 @@ PNG = ("data:image/png;base64,"
 
 
 def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, launcher: bool = False,
-                 vision: bool = False):
+                 vision: bool = False, assistant: Path | None = None, spec: int | None = 0,
+                 engine_bin: Path | None = None):
     env = os.environ.copy()
     env["KESTREL_TEXT_SERVICE"] = str(ROOT / "text" / "server.py")
     env["KESTREL_MUSE_DATE"] = DATE
     if launcher:
         cmd = [str(LAUNCH), "--model-dir", str(model_dir), "--mock-engine",
-               "--host", "127.0.0.1", "--port", str(port), "--script", script, "--spec", "0"]
+               "--host", "127.0.0.1", "--port", str(port), "--script", script]
+    elif engine_bin is not None:
+        cmd = [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+               "--model-dir", str(model_dir), "--engine-bin", str(engine_bin),
+               "--host", "127.0.0.1", "--port", str(port)]
     else:
         cmd = [sys.executable, "-B", str(ROOT / "text" / "server.py"),
                "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
-               "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"]
+               "--port", str(port), "--script", script, "--delay", str(delay)]
+    if spec is not None:
+        cmd.extend(["--spec", str(spec)])
+    if assistant is not None:
+        cmd.extend(["--assistant", str(assistant)])
     if vision:
         cmd.append("--vision")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    proc.stdout_lines = []
+    proc.stderr_lines = []
+
+    def drain(pipe, bucket):
+        if pipe is None:
+            return
+        for line in pipe:
+            bucket.append(line)
+
+    threading.Thread(target=drain, args=(proc.stdout, proc.stdout_lines), daemon=True).start()
+    threading.Thread(target=drain, args=(proc.stderr, proc.stderr_lines), daemon=True).start()
     try:
         wait_health(port)
     except BaseException:
         proc.kill()
-        out, err = proc.communicate(timeout=2)
-        raise SystemExit(f"Muse server failed to start:\n{out}\n{err}")
+        proc.wait(timeout=2)
+        raise SystemExit(
+            f"Muse server failed to start:\n{''.join(proc.stdout_lines)}\n{''.join(proc.stderr_lines)}")
     return proc
 
 
@@ -529,12 +561,128 @@ def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
         raise SystemExit(f"Muse HTTP without engine must not load Tekken: {no_bin}")
 
 
+def write_drafter_engine(path: Path, stamp: Path | None = None) -> None:
+    stamp_path = str(stamp) if stamp is not None else ""
+    path.write_text(f"""#!/usr/bin/env python3
+import sys
+import time
+from pathlib import Path
+stamp = Path({stamp_path!r}) if {stamp_path!r} else None
+n = 0
+if stamp is not None:
+    n = int(stamp.read_text()) if stamp.exists() else 0
+    stamp.write_text(str(n + 1))
+sys.stderr.write("native assistant: DFlash 2, 5 layers, blocks of 16\\n")
+sys.stderr.flush()
+time.sleep(0.06)
+sys.stderr.write("drafter: DFlash 2, 5 layers, blocks of 16, start %d\\n" % n)
+sys.stderr.flush()
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("QUIT"):
+        break
+    if line.startswith("GEN ") or line.startswith("GENI "):
+        sys.stdout.write("T 1\\nDONE 1 1 0 0 stop\\n")
+        sys.stdout.flush()
+""")
+    path.chmod(0o755)
+
+
+def wait_ready_text(proc, needle: str, timeout: float = 3.0) -> str:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        text = "".join(getattr(proc, "stdout_lines", []))
+        if needle in text:
+            return text
+        time.sleep(0.05)
+    return "".join(getattr(proc, "stdout_lines", []))
+
+
+def test_dual_directory_default_spec(model_dir: Path, assistant: Path) -> None:
+    plan = json.loads((model_dir / "execution.kplan").read_text())
+    if resolve_spec("muse", model_dir, None, mock_engine=True, plan=plan) != 16:
+        raise SystemExit("dual-directory Muse omitted --spec must default to 16")
+    port = free_port()
+    proc = start_server(model_dir, port, "hello", assistant=assistant, spec=None)
+    try:
+        ready = wait_ready_text(proc, "spec=16")
+        if "spec=16" not in ready or "dflash=assistant" not in ready:
+            raise SystemExit(f"dual-directory HTTP default must report spec=16 dflash=assistant: {ready!r}")
+        if "drafter-load:" not in ready or "dflash=assistant" not in ready:
+            raise SystemExit(f"dual-directory HTTP must surface drafter-load evidence: {ready!r}")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as resp:
+            health = json.loads(resp.read().decode())
+        if health.get("spec") != 16 or health.get("dflash") != "assistant":
+            raise SystemExit(f"dual-directory health must report spec 16 and assistant dflash: {health}")
+        if not health.get("drafter"):
+            raise SystemExit(f"dual-directory health must surface drafter evidence: {health}")
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"dual-directory default spec 16 chat mismatch: {body}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "hello", launcher=True, assistant=assistant, spec=None)
+    try:
+        ready = wait_ready_text(proc, "spec=16")
+        if "spec=16" not in ready:
+            raise SystemExit(f"launcher dual-directory HTTP omitted --spec must default to 16: {ready!r}")
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"launcher dual-directory default spec 16 chat mismatch: {body}")
+    finally:
+        stop_server(proc)
+
+
+def test_engine_drafter_load_evidence(base: Path, model_dir: Path, assistant: Path) -> None:
+    engine_bin = base / "drafter-engine"
+    stamp = base / "drafter-engine.stamp"
+    write_drafter_engine(engine_bin, stamp)
+    engine = ProcessEngine(str(engine_bin), str(model_dir), spec=16, ready_timeout=3,
+                           assistant_dir=str(assistant))
+    try:
+        evidence = engine.drafter_load_evidence()
+        joined = "\n".join(evidence)
+        if "native assistant: DFlash 2" not in joined or "drafter: DFlash 2" not in joined:
+            raise SystemExit(f"ProcessEngine must capture drafter-load stderr: {evidence}")
+        if "start 0" not in joined:
+            raise SystemExit(f"ProcessEngine must wait for the later drafter line: {evidence}")
+        if engine.drafter_load != evidence:
+            raise SystemExit(f"ProcessEngine must keep drafter-load evidence after READY: {engine.drafter_load}")
+        if engine.proc is None:
+            raise SystemExit("drafter engine must stay alive after READY")
+        engine.proc.kill()
+        engine.proc.wait(timeout=2)
+        list(engine.generate([1], 1, threading.Event()))
+        restarted = "\n".join(engine.drafter_load)
+        if "start 1" not in restarted:
+            raise SystemExit(f"ProcessEngine restart must recapture drafter-load evidence: {engine.drafter_load}")
+        from text.server import Service
+        svc = Service(model_dir, tokenizer=None, engine=engine, max_tokens=8, spec=16,
+                      dflash="assistant", drafter=["drafter: stale"])
+        live = svc.drafter_lines()
+        if live == ["drafter: stale"] or "start 1" not in "\n".join(live):
+            raise SystemExit(f"health must read live engine drafter evidence after restart: {live}")
+    finally:
+        engine.close()
+
+
 def test_spec_stays_off(model_dir: Path) -> None:
     if resolve_spec("muse", model_dir, None) != 0 or resolve_spec("muse", model_dir, 0) != 0:
-        raise SystemExit("Muse must stay --spec 0 without a dflash pack")
+        raise SystemExit("Muse must stay --spec 0 without a verified assistant")
     try:
         resolve_spec("muse", model_dir, 2)
-        raise SystemExit("Muse --spec 2 must be refused without a dflash pack")
+        raise SystemExit("Muse --spec 2 must be refused without a verified assistant")
     except SpecError:
         pass
     stray = model_dir / "dflash.stub"
@@ -551,13 +699,13 @@ def test_spec_stays_off(model_dir: Path) -> None:
          "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
          "--port", "9", "--spec", "2"],
         text=True, capture_output=True)
-    if refused.returncode == 0 or "dflash" not in (refused.stderr + refused.stdout):
-        raise SystemExit(f"Muse HTTP must refuse --spec 2 without a dflash pack: {refused}")
+    if refused.returncode == 0 or "assistant" not in (refused.stderr + refused.stdout):
+        raise SystemExit(f"Muse HTTP must refuse --spec 2 without a verified assistant: {refused}")
     launched = subprocess.run(
         [str(LAUNCH), "--model-dir", str(model_dir), "--mock-engine", "--spec", "2"],
         text=True, capture_output=True)
-    if launched.returncode == 0 or "dflash" not in (launched.stderr + launched.stdout):
-        raise SystemExit(f"Muse launcher must refuse --spec 2 without a dflash pack: {launched}")
+    if launched.returncode == 0 or "assistant" not in (launched.stderr + launched.stdout):
+        raise SystemExit(f"Muse launcher must refuse --spec 2 without a verified assistant: {launched}")
 
 
 def test_launcher_starts_mock(model_dir: Path) -> None:
@@ -680,11 +828,16 @@ def main() -> None:
         base = Path(tmp)
         muse = base / "muse"
         write_muse_http(muse)
+        dual = base / "muse-dflash"
+        assistant = base / "assistant"
+        write_muse_http_dflash(dual, assistant)
         test_muse_pad_lookup()
         test_template_and_tokenizer(muse)
         test_http_chat_sse_cancel(muse)
         test_refuse_and_nano(base, muse)
         test_spec_stays_off(muse)
+        test_dual_directory_default_spec(dual, assistant)
+        test_engine_drafter_load_evidence(base, dual, assistant)
         test_launcher_starts_mock(muse)
         test_tools(muse)
         test_vision(muse)

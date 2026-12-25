@@ -71,7 +71,7 @@ static constexpr int kOfficialMaxContext = 1048576;
 static bool flag_takes_value(std::string_view arg) {
     return arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
            arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--max-context" ||
-           arg == "--script" || arg == "--cache";
+           arg == "--script" || arg == "--cache" || arg == "--assistant";
 }
 
 static int parse_max_context(const std::string& value) {
@@ -111,18 +111,19 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 }
 
 int main(int argc, char** argv) try {
-    std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec;
+    std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec, assistant;
     std::string max_tokens = "128", max_context = "8192", script, cache;
     bool check_only = false, mock_engine = false, vision = false, spec_given = false;
+    long spec_value = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         check_token(arg);
         if (arg == "--help") {
-            std::cout << "kestrel --model-dir DIR [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
+            std::cout << "kestrel --model-dir DIR [--assistant DIR] [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
                          "         [--max-context N] [--max-tokens N] [--mock-engine] [--vision]\n"
                          "         [--engine-bin BIN] [--python PY]\n"
                          "         Nano enables --spec 2 when the native MTP head is present; --spec 0 turns it off.\n"
-                         "         Muse stays --spec 0 until a dflash pack exists.\n";
+                         "         Muse --spec is 0..16. Omitted is 16 with a verified --assistant, else 0.\n";
             return 0;
         }
         if (arg == "--check") {
@@ -158,6 +159,7 @@ int main(int argc, char** argv) try {
             }
             else if (arg == "--script") script = value;
             else if (arg == "--cache") cache = value;
+            else if (arg == "--assistant") assistant = value;
             continue;
         }
         refuse(std::string("unknown argument: ") + std::string(arg));
@@ -189,6 +191,17 @@ int main(int argc, char** argv) try {
         const long parsed = std::strtol(spec.c_str(), &end, 10);
         if (errno != 0 || end == spec.c_str() || *end != '\0' || parsed < 0)
             refuse("--spec must be a non-negative integer");
+        if (is_muse_nvfp4_dir(root) && parsed > 16)
+            refuse("--spec is outside 0 .. 16");
+        spec_value = parsed;
+    }
+    if (!assistant.empty()) {
+        if (!is_muse_nvfp4_dir(root)) refuse("--assistant is only valid with an official Muse directory");
+        if (!fs::is_directory(assistant)) refuse("assistant directory missing");
+        if (setenv("KESTREL_ASSISTANT", fs::absolute(assistant).string().c_str(), 1) != 0)
+            refuse("cannot export KESTREL_ASSISTANT");
+    } else {
+        unsetenv("KESTREL_ASSISTANT");
     }
     const fs::path cache_dir = cache.empty() ? kestrel::default_plan_cache() : fs::path(cache);
     const std::string py = find_python(python);
@@ -202,6 +215,8 @@ int main(int argc, char** argv) try {
     if (!kestrel::select_kplan_kernel(defaults, selected, plan_err)) refuse(plan_err);
     if (is_muse_nvfp4_dir(root) ? selected.family != "museglimmer" : selected.family != "mistral5")
         refuse("unimplemented kernel default: " + selected.kernel);
+    if (spec_given && is_muse_nvfp4_dir(root) && spec_value >= 2 && assistant.empty())
+        refuse("Muse --spec >= 2 needs a verified assistant directory");
     if (!cache_dir.empty()) {
         const std::string cache_abs = fs::absolute(cache_dir).string();
         if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)
@@ -222,6 +237,10 @@ int main(int argc, char** argv) try {
     if (spec_given) {
         args.push_back("--spec");
         args.push_back(spec);
+    }
+    if (!assistant.empty()) {
+        args.push_back("--assistant");
+        args.push_back(fs::absolute(assistant).string());
     }
     if (vision) args.push_back("--vision");
     if (!cache_dir.empty()) {
