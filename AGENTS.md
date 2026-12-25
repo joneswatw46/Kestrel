@@ -27,7 +27,7 @@ Do not print IPs, SSH users, key paths, or full weight paths.
 
 After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate. Documentation-only changes do not require Mac integration retest.
 
-Mac packs weight-free source, deploys to RTX5000, and collects receipts only when the change needs real-machine GPU work. Docs-only and rules-only changes do not take the exclusive RTX5000 lock and do not need GPU receipts.
+Product, kernel, and engine-build changes, including `third_party/basalt`, need real-machine GPU work. For those changes Mac packs weight-free source, deploys to RTX5000, and collects receipts. Cloud cannot finish the Basalt engine build. Docs-only and rules-only changes do not take the exclusive RTX5000 lock and do not need GPU receipts.
 
 Mac does not edit product or kernel code, including `third_party/basalt`.
 
@@ -37,7 +37,8 @@ RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts a
 
 ## Gates
 
-- Cloud or Mac green tests do not replace RTX5000 receipts when GPU work is required.
+- Cloud or Mac green tests do not replace RTX5000 receipts for product, kernel, or other real-machine GPU work.
+- Run the CPU suite unless the change is documentation-only. Changes to tests, CMake, or tools still run `ctest -L tp1`.
 - Read every Bugbot bug comment, one by one, before Mac integration or GPU tests. Bugbot comments on a docs PR still get read.
 - Fix a code finding with code and test evidence. Fix a docs, rule, or process finding in the docs or rules. A docs finding can be fixed in docs without code or test evidence.
 - Decline a finding only when it is wrong, and write the reason on the PR. A decline is not a fix.

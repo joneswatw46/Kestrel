@@ -19,13 +19,13 @@ Documentation-only changes, including rules, docs, and process text, do not requ
 
 - [ ] Cloud changed product/kernel code, CPU unit tests, or secret-free docs/rules only
 - [ ] If this change is code, it follows the normal cloud unit-test / Mac integration / RTX5000 GPU flow
-- [ ] If this change needs real-machine GPU work, Mac pack, deploy, and RTX5000 receipts are still required after merge
+- [ ] Product, kernel, or engine-build changes still require Mac pack, deploy, and RTX5000 receipts after merge
 - [ ] If this change is documentation-only, it does not require verification: no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock
-- [ ] Cloud or Mac green does not replace RTX5000 receipts when GPU work is required
+- [ ] Cloud or Mac green does not replace RTX5000 receipts for product, kernel, or other real-machine GPU work
 
 ## Test plan
 
-- [ ] CPU: `ctest --test-dir build -L tp1 --output-on-failure` unless this PR is documentation-only
+- [ ] CPU: `ctest --test-dir build -L tp1 --output-on-failure` unless this PR is documentation-only. Changes to tests, CMake, or tools still run this suite
 - [ ] Remaining Mac / RTX5000 work listed below
 
 ## Remaining Mac / RTX5000 work
