@@ -326,7 +326,10 @@ class ReplyAssembler:
         self.seen_think = False
         self.skip_answer_prefix = False
         self.answer = Utf8Stream()
+        self.reason = Utf8Stream()
         self.parts: list[str] = []
+        self.reasoning_parts: list[str] = []
+        self.emit_field = "content"
         self.tool_calls: list[dict] = []
         self._call_name = bytearray()
         self._call_args = bytearray()
@@ -342,9 +345,13 @@ class ReplyAssembler:
             self.seen_think = True
             return ""
         if token == self.tok.think_end:
+            leftover = self.reason.finish()
+            if leftover:
+                self.reasoning_parts.append(leftover)
             self.thinking = False
             self.skip_answer_prefix = True
-            return ""
+            self.emit_field = "reasoning_content"
+            return leftover
         if self.tools and token == self.tok.tool_calls:
             self._close_call()
             self._in_call = True
@@ -358,7 +365,11 @@ class ReplyAssembler:
         if token < 1000:
             return ""
         if self.thinking:
-            return ""
+            piece = self.reason.push(self.tok.token_bytes(token))
+            if piece:
+                self.reasoning_parts.append(piece)
+            self.emit_field = "reasoning_content"
+            return piece
         piece = self.tok.token_bytes(token)
         if self._in_call:
             if self._in_args:
@@ -399,11 +410,21 @@ class ReplyAssembler:
                 return ""
             self.skip_answer_prefix = False
         self.parts.append(piece)
+        self.emit_field = "content"
         return piece
+
+    @property
+    def reasoning_content(self) -> str:
+        return "".join(self.reasoning_parts)
 
     def finish(self) -> str:
         self._close_call()
         if self.thinking:
+            leftover = self.reason.finish()
+            if leftover:
+                self.reasoning_parts.append(leftover)
             self.answer.finish()
-            return ""
+            self.emit_field = "reasoning_content"
+            return leftover
+        self.emit_field = "content"
         return self._emit(self.answer.finish())

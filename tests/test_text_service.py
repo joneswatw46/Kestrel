@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, ProcessEngine  # noqa: E402
 from text.plan import write_fixture_plan  # noqa: E402
+from text.spec import SpecError, resolve_spec  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import encode_chat, encode_single_user, render_chat, render_single_user  # noqa: E402
 
@@ -381,8 +382,11 @@ def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
             "max_tokens": 64,
         })
         content = body["choices"][0]["message"]["content"]
+        reasoning = body["choices"][0]["message"].get("reasoning_content")
         if content != "hello" or "secret" in content or "[THINK]" in content:
             raise SystemExit(f"thinking tokens leaked into the reply: {body}")
+        if reasoning != "secret":
+            raise SystemExit(f"Nano HTTP must return reasoning_content: {body}")
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",
             data=json.dumps({
@@ -397,6 +401,7 @@ def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
         with urllib.request.urlopen(req, timeout=5) as resp:
             raw = resp.read().decode()
         pieces = []
+        reasoned = []
         for line in raw.splitlines():
             if not line.startswith("data: "):
                 continue
@@ -407,9 +412,31 @@ def test_thinking_and_length_and_utf8(model_dir: Path) -> None:
             delta = chunk["choices"][0]["delta"]
             if "content" in delta:
                 pieces.append(delta["content"])
+            if "reasoning_content" in delta:
+                reasoned.append(delta["reasoning_content"])
         streamed = "".join(pieces)
-        if streamed != "hello":
+        if streamed != "hello" or "secret" in streamed:
             raise SystemExit(f"stream reply after thinking mismatch: {raw!r}")
+        if "".join(reasoned) != "secret":
+            raise SystemExit(f"stream must emit reasoning_content: {raw!r}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "[THINK]secret[/THINK]\nhello")
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 3,
+        })
+        message = body["choices"][0]["message"]
+        if message.get("content"):
+            raise SystemExit(f"truncated thinking must not look like an answer: {body}")
+        if not message.get("reasoning_content"):
+            raise SystemExit(f"truncated thinking must still return reasoning_content: {body}")
+        if body["choices"][0]["finish_reason"] != "length":
+            raise SystemExit(f"truncated thinking must be length: {body}")
     finally:
         stop_server(proc)
 
@@ -708,6 +735,56 @@ def test_max_context_limit(model_dir: Path) -> None:
         raise SystemExit(f"text service must refuse --max-context above 1M: {bad}")
 
 
+def test_spec_policy(model_dir: Path) -> None:
+    if resolve_spec("nano", model_dir, None, mock_engine=True) != 0:
+        raise SystemExit("mock Nano without an MTP head must stay --spec 0")
+    if resolve_spec("nano", model_dir, 0) != 0:
+        raise SystemExit("--spec 0 must stay the explicit off switch")
+    (model_dir / "params.json").write_text(json.dumps({"mtp": {"n_layers": 1, "depth": 3}}))
+    try:
+        if resolve_spec("nano", model_dir, None) != 2:
+            raise SystemExit("Nano must default to --spec 2 when the native MTP head is present")
+        if resolve_spec("nano", model_dir, 0) != 0:
+            raise SystemExit("Nano --spec 0 must turn speculative decoding off")
+        if resolve_spec("nano", model_dir, 2) != 2:
+            raise SystemExit("Nano --spec 2 must stay on when the MTP head is present")
+        try:
+            resolve_spec("nano", model_dir, 5)
+            raise SystemExit("Nano --spec above 4 must be refused")
+        except SpecError:
+            pass
+    finally:
+        (model_dir / "params.json").write_bytes(b"x")
+    try:
+        resolve_spec("nano", model_dir, 2)
+        raise SystemExit("Nano --spec 2 without an MTP head must be refused")
+    except SpecError:
+        pass
+
+    port = free_port()
+    proc = subprocess.Popen(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+         "--port", str(port), "--script", "hello", "--spec", "2"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_health(port)
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Nano mock --spec 2 HTTP mismatch: {body}")
+    finally:
+        stop_server(proc)
+
+    launched = subprocess.run(
+        [str(BIN), "--model-dir", str(model_dir), "--mock-engine", "--spec", "-1"],
+        text=True, capture_output=True)
+    if launched.returncode == 0 or "non-negative" not in (launched.stderr + launched.stdout):
+        raise SystemExit(f"launcher must refuse a negative --spec: {launched}")
+
+
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
     proc = subprocess.Popen(
@@ -738,6 +815,7 @@ def main() -> None:
         test_stream_engine_error(model_dir)
         test_process_engine_ready_and_stderr(model_dir)
         test_max_context_limit(model_dir)
+        test_spec_policy(model_dir)
         test_launcher_starts_mock(model_dir)
         test_tools(model_dir)
         test_vision(model_dir)

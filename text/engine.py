@@ -157,17 +157,18 @@ class MockEngine:
 
 
 class ProcessEngine:
-    """One resident `basalt --model DIR --serve --spec 0` process."""
+    """One resident `basalt --model DIR --serve --spec N` process."""
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
                  encode_timeout: float = 300):
-        if spec != 0:
-            raise EngineError("Phase 4 text service requires --spec 0")
+        if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
+            raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
             raise EngineError("--max-context is outside 1,024 .. 1,048,576")
         self.engine_bin = engine_bin
         self.model_dir = model_dir
+        self.spec = spec
         self.cache_dir = cache_dir
         self.max_context = max_context
         self.ready_timeout = ready_timeout
@@ -222,7 +223,7 @@ class ProcessEngine:
         return line
 
     def _start(self) -> None:
-        cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", "0",
+        cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", str(self.spec),
                "--max-context", str(self.max_context)]
         if self.vision:
             cmd.append("--vision")

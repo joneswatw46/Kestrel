@@ -26,6 +26,7 @@ from text.muse_tok import (  # noqa: E402
     BOS, BYTE_TO_UNICODE, END_TEXT, EOM, EOT, MESSAGE, MUSE_SPLIT, START, MuseTokenizer,
 )
 from text.plan import ensure_startup_plan  # noqa: E402
+from text.spec import SpecError, resolve_spec  # noqa: E402
 
 LAUNCH = Path(sys.argv[1]).resolve()
 DATE = "2026-01-02"
@@ -184,9 +185,13 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
         + MESSAGE + "working" + EOM + START + "assistant to=user" + MESSAGE + "hello" + EOT)
     pieces = [assembler.push(token) for token in framed]
     tail = assembler.finish()
-    visible = "".join(pieces) + tail
+    visible = "".join(assembler.parts)
+    if tail and assembler.emit_field == "content":
+        visible += tail
     if visible != "hello" or "secret" in visible or "working" in visible:
         raise SystemExit(f"non-user Muse recipients leaked into content: {visible!r}")
+    if assembler.reasoning_content != "secret" or "working" in assembler.reasoning_content:
+        raise SystemExit(f"Muse assembler must keep self reasoning: {assembler.reasoning_content!r}")
 
     rendered = render_chat([
         {"role": "system", "content": "Answer briefly."},
@@ -383,8 +388,37 @@ def test_http_chat_sse_cancel(model_dir: Path) -> None:
             "max_tokens": 64,
         })
         content = body["choices"][0]["message"]["content"]
+        reasoning = body["choices"][0]["message"].get("reasoning_content")
         if content != "hello" or "secret" in content:
             raise SystemExit(f"Muse reasoning leaked into the reply: {body}")
+        if reasoning != "secret":
+            raise SystemExit(f"Muse HTTP must return reasoning_content: {body}")
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "[THINK]" + ("plan " * 40) + "[/THINK]\nhello")
+    try:
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 32,
+        })
+        message = body["choices"][0]["message"]
+        if message.get("content"):
+            raise SystemExit(f"Muse thinking must consume max_tokens before content: {body}")
+        if not message.get("reasoning_content"):
+            raise SystemExit(f"truncated Muse thinking must return reasoning_content: {body}")
+        if body["choices"][0]["finish_reason"] != "length":
+            raise SystemExit(f"truncated Muse thinking must be length: {body}")
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 512,
+        })
+        message = body["choices"][0]["message"]
+        if message.get("content") != "hello" or "plan" not in (message.get("reasoning_content") or ""):
+            raise SystemExit(f"Muse needs enough max_tokens for thinking plus content: {body}")
     finally:
         stop_server(proc)
 
@@ -493,6 +527,28 @@ def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
         raise SystemExit(f"Muse HTTP without mock or engine must refuse: {no_bin}")
     if "tekken.json" in no_bin_out:
         raise SystemExit(f"Muse HTTP without engine must not load Tekken: {no_bin}")
+
+
+def test_spec_stays_off(model_dir: Path) -> None:
+    if resolve_spec("muse", model_dir, None) != 0 or resolve_spec("muse", model_dir, 0) != 0:
+        raise SystemExit("Muse must stay --spec 0 without a dflash pack")
+    try:
+        resolve_spec("muse", model_dir, 2)
+        raise SystemExit("Muse --spec 2 must be refused without a dflash pack")
+    except SpecError:
+        pass
+    refused = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
+         "--port", "9", "--spec", "2"],
+        text=True, capture_output=True)
+    if refused.returncode == 0 or "dflash" not in (refused.stderr + refused.stdout):
+        raise SystemExit(f"Muse HTTP must refuse --spec 2 without a dflash pack: {refused}")
+    launched = subprocess.run(
+        [str(LAUNCH), "--model-dir", str(model_dir), "--mock-engine", "--spec", "2"],
+        text=True, capture_output=True)
+    if launched.returncode == 0 or "dflash" not in (launched.stderr + launched.stdout):
+        raise SystemExit(f"Muse launcher must refuse --spec 2 without a dflash pack: {launched}")
 
 
 def test_launcher_starts_mock(model_dir: Path) -> None:
@@ -619,6 +675,7 @@ def main() -> None:
         test_template_and_tokenizer(muse)
         test_http_chat_sse_cancel(muse)
         test_refuse_and_nano(base, muse)
+        test_spec_stays_off(muse)
         test_launcher_starts_mock(muse)
         test_tools(muse)
         test_vision(muse)

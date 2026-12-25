@@ -22,6 +22,7 @@ from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
 from text.muse_tok import MuseTokenizer, MuseTokenizerError  # noqa: E402
 from text.official import OfficialDirError, muse_nvfp4, require_official_dir  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
+from text.spec import SpecError, resolve_spec  # noqa: E402
 from text.vision import (  # noqa: E402
     MUSE_IMAGE_END, MUSE_IMAGE_START, MUSE_PATCH, NANO_IMAGE, collect_images, expand_image_pads,
 )
@@ -156,8 +157,11 @@ def chunk(cid: str, model: str, delta: dict, finish=None) -> dict:
 
 
 def completion(cid: str, model: str, content: str, finish: str,
-               tool_calls: list[dict] | None = None) -> dict:
+               tool_calls: list[dict] | None = None,
+               reasoning_content: str | None = None) -> dict:
     message = {"role": "assistant", "content": content}
+    if reasoning_content:
+        message["reasoning_content"] = reasoning_content
     if tool_calls:
         message["tool_calls"] = tool_calls
         if not content:
@@ -294,7 +298,8 @@ class Handler(BaseHTTPRequestHandler):
                     tokens.append(token)
                     piece = assembler.push(token)
                     if stream and piece:
-                        self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"content": piece})))
+                        field = getattr(assembler, "emit_field", "content")
+                        self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {field: piece})))
                         self.wfile.flush()
             finally:
                 # Closing drains STOP/DONE so the slot is not reused while
@@ -304,11 +309,13 @@ class Handler(BaseHTTPRequestHandler):
                 cancelled = True
             tail = assembler.finish()
             if stream and tail and not cancelled:
-                self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"content": tail})))
+                field = getattr(assembler, "emit_field", "content")
+                self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {field: tail})))
                 self.wfile.flush()
             text = "".join(assembler.parts)
             if assembler.seen_think:
                 text = text.lstrip("\n")
+            reasoning = getattr(assembler, "reasoning_content", "") or ""
             finish = reply_finish(
                 self.server.svc.engine, tokens, stop_ids, cancelled)
             tool_calls = list(getattr(assembler, "tool_calls", []) or [])
@@ -334,7 +341,8 @@ class Handler(BaseHTTPRequestHandler):
             elif cancelled:
                 self._json(409, {"error": {"message": "cancelled", "type": "cancelled"}})
             else:
-                self._json(200, completion(cid, self.server.svc.model_name, text, finish, tool_calls))
+                self._json(200, completion(
+                    cid, self.server.svc.model_name, text, finish, tool_calls, reasoning))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             cancelled = True
             cancel.set()
@@ -384,7 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mock-engine", action="store_true")
     ap.add_argument("--script", default="hello")
     ap.add_argument("--delay", type=float, default=0.0)
-    ap.add_argument("--spec", type=int, default=0)
+    ap.add_argument("--spec", type=int, default=None)
     ap.add_argument("--max-tokens", type=int, default=128)
     ap.add_argument("--max-context", type=int, default=8192)
     ap.add_argument("--vision", action="store_true")
@@ -394,9 +402,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.spec != 0:
-        print("kestrel-text: Phase 4 text service requires --spec 0", file=sys.stderr)
-        return 2
     if args.max_context < MIN_CONTEXT or args.max_context > OFFICIAL_MAX_CONTEXT:
         print("kestrel-text: --max-context is outside 1,024 .. 1,048,576", file=sys.stderr)
         return 2
@@ -421,6 +426,11 @@ def main(argv: list[str] | None = None) -> int:
     except (OfficialDirError, PlanError, ValueError, layout_id.LayoutError, MuseTokenizerError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
+    try:
+        spec = resolve_spec(family, model_dir, args.spec, mock_engine=args.mock_engine)
+    except SpecError as e:
+        print(f"kestrel-text: {e}", file=sys.stderr)
+        return 2
     cache_dir = Path(args.cache).resolve() if args.cache else (
         plan_dir.resolve() if plan_dir.resolve() != model_dir else None)
     if cache_dir is not None:
@@ -433,14 +443,14 @@ def main(argv: list[str] | None = None) -> int:
         if not args.engine_bin:
             print("kestrel-text: need --engine-bin for the official engine", file=sys.stderr)
             return 2
-        engine = ProcessEngine(args.engine_bin, str(model_dir), spec=args.spec,
+        engine = ProcessEngine(args.engine_bin, str(model_dir), spec=spec,
                                cache_dir=str(cache_dir) if cache_dir is not None else None,
                                max_context=args.max_context, vision=args.vision,
                                encode_timeout=args.encode_timeout)
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
                   vision=args.vision)
     httpd = TextServer((args.host, args.port), svc)
-    print(f"kestrel text service on http://{args.host}:{args.port} spec=0 temperature=0", flush=True)
+    print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} temperature=0", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
