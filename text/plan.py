@@ -63,6 +63,33 @@ def hash_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def file_identity(path: Path) -> tuple[int, int, int, int, int]:
+    info = path.stat()
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def hash_official_files(root: Path) -> tuple[dict[str, str], dict[str, tuple[int, int, int, int, int]]]:
+    """Hash the seven official files once and record source identity."""
+    identities = {name: file_identity(root / name) for name in OFFICIAL}
+    hashes = {name: hash_file(root / name) for name in OFFICIAL}
+    after = {name: file_identity(root / name) for name in OFFICIAL}
+    if after != identities:
+        raise PlanError("source changed during hash")
+    return hashes, identities
+
+
+def official_digests(root: Path, known_hashes: dict[str, str] | None = None,
+                     known_identities: dict[str, tuple[int, int, int, int, int]] | None = None
+                     ) -> dict[str, str]:
+    """Reuse a same-pass digest when inode/mtime/ctime/size are unchanged."""
+    if known_hashes is not None and known_identities is not None:
+        current = {name: file_identity(root / name) for name in OFFICIAL}
+        if current == known_identities and set(known_hashes) == set(OFFICIAL):
+            return dict(known_hashes)
+    hashes, _identities = hash_official_files(root)
+    return hashes
+
+
 def official_hashes() -> dict[str, str]:
     rows = {}
     for line in MANIFEST.read_text().splitlines():
@@ -300,16 +327,15 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
 
     cache = Path(cache_dir) if cache_dir else default_cache()
-    actual = {name: hash_file(root / name) for name in OFFICIAL}
+    dest = plan_write_dir(root, cache)
+    refuse_basalt(dest)
+    inspector = find_inspect(inspect)
+    actual, identities = hash_official_files(root)
     if pin_official:
         expected = official_hashes()
         for name, sha in actual.items():
             if sha != expected[name]:
                 raise PlanError(f"unverified copy: SHA-256 mismatch: {name}")
-
-    inspector = find_inspect(inspect)
-    dest = plan_write_dir(root, cache)
-    refuse_basalt(dest)
 
     try:
         with ExitStack() as stack:
@@ -342,7 +368,8 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
 
     with _plan_lock(dest):
         if any((dest / name).is_file() for name in PLAN_FILES) or any_plan_file(root, cache):
-            return verify_startup_plan(root, cache, pin_official=pin_official)
+            return verify_startup_plan(root, cache, pin_official=pin_official,
+                                       known_hashes=actual, known_identities=identities)
         published: list[str] = []
         try:
             published = _publish_plan_set(dest, {
@@ -350,7 +377,8 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
                 "model.lock": lock_raw,
                 "execution.kplan": encode(plan),
             })
-            return verify_startup_plan(root, cache, pin_official=pin_official)
+            return verify_startup_plan(root, cache, pin_official=pin_official,
+                                       known_hashes=actual, known_identities=identities)
         except BaseException:
             _remove_plan_files(dest, published)
             raise
@@ -387,7 +415,10 @@ def _load(path: Path) -> tuple[bytes, dict]:
 
 
 def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                        *, pin_official: bool = True) -> Path:
+                        *, pin_official: bool = True,
+                        known_hashes: dict[str, str] | None = None,
+                        known_identities: dict[str, tuple[int, int, int, int, int]] | None = None
+                        ) -> Path:
     root = Path(model_dir)
     refuse_basalt(root)
     if not root.is_dir():
@@ -401,7 +432,7 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     plan_dir = find_plan_dir(root, cache)
     refuse_basalt(plan_dir)
 
-    actual = {name: hash_file(root / name) for name in OFFICIAL}
+    actual = official_digests(root, known_hashes, known_identities)
     if pin_official:
         expected = official_hashes()
         for name, sha in actual.items():
