@@ -943,6 +943,35 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         off += blob * (uint64_t) g.n_expert;
     }
     p.experts_range = core::FileRange();
+    std::vector<int> moe_layers;
+    for (const Block& b : g.blocks)
+        if (b.moe >= 0) moe_layers.push_back(b.layer);
+    if (g.mtp_layers > 0) moe_layers.push_back(-1);
+    const std::string expect_w = p.native.nibble_pairing == "high-nibble-even"
+        ? "mxfp4-adjacent-sidecar-high-nibble" : "mxfp4-adjacent-sidecar";
+    for (int layer : moe_layers) {
+        const std::string pref = layer < 0 ? "mtp_layers.0." : "layers." + std::to_string(layer) + ".";
+        for (int e = 0; e < g.n_expert; ++e) {
+            for (const std::string& role_name : p.native.expert_roles) {
+                const std::string wn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight";
+                const std::string sn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight_scale";
+                const auto w = p.native.src.find(wn), s = p.native.src.find(sn);
+                if (w == p.native.src.end() || s == p.native.src.end()) {
+                    err = "missing expert tensor " + wn;
+                    return false;
+                }
+                if (w->second.format != "MXFP4-E2M1" || s->second.format != "UE8M0" ||
+                    w->second.layout_path != expect_w || s->second.layout_path != "ue8m0-sidecar") {
+                    err = "layout identity mismatch: expert packing for " + wn;
+                    return false;
+                }
+                if (!in_order(p.native.load_order, wn) || !in_order(p.native.load_order, sn)) {
+                    err = "layout identity mismatch: load_order missing " + wn;
+                    return false;
+                }
+            }
+        }
+    }
     return true;
 }
 
