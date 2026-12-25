@@ -30,38 +30,18 @@ def nano_mtp_present(model_dir: Path) -> bool:
         return False
 
 
-def muse_dflash_present(model_dir: Path) -> bool:
-    """True when the Muse directory carries a real dflash.* drafter pack."""
-    root = Path(model_dir)
-    index = root / "model.safetensors.index.json"
-    try:
-        data = json.loads(index.read_text())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = None
-    if isinstance(data, dict):
-        weight_map = data.get("weight_map")
-        keys = weight_map if isinstance(weight_map, dict) else data
-        if any(str(name).startswith("dflash.") for name in keys):
-            return True
-    try:
-        return any(path.name.startswith("dflash.") for path in root.iterdir())
-    except OSError:
-        return False
-
-
 def resolve_spec(family: str, model_dir: Path, spec: int | None, mock_engine: bool = False) -> int:
     """Return the engine --spec value.
 
     `--spec 0` is the explicit off switch. Nano defaults to 2 when the native
-    MTP head is present. Muse stays off until a dflash.* pack exists.
+    MTP head is present. Muse stays off: official directories have no drafter,
+    and native Muse serve turns --spec off without pack metadata.
     """
     if spec is not None and (not isinstance(spec, int) or isinstance(spec, bool) or spec < 0):
         raise SpecError("--spec must be a non-negative integer")
     if family == "muse":
         if spec in (None, 0, 1):
             return 0
-        if muse_dflash_present(model_dir):
-            return spec
         raise SpecError("Muse speculative decoding stays off until a dflash pack exists")
     has_mtp = nano_mtp_present(model_dir)
     if spec is None:

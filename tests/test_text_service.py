@@ -1046,6 +1046,31 @@ for line in sys.stdin:
             raise SystemExit(f"late ENC reply leaked into the next encode: {rows}")
         engine.close()
 
+        failed = Path(tmp) / "err-enc"
+        write_fake_engine(failed, """
+import sys
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        sys.stdout.write("ENC ERR encoder oom\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(failed), str(model_dir), spec=0, ready_timeout=3, vision=True)
+        try:
+            engine.encode_images([PNG])
+        except EngineError as e:
+            if "encoder oom" not in str(e):
+                raise SystemExit(f"ENC ERR must stay an engine failure: {e}")
+        except ValueError as e:
+            raise SystemExit(f"ENC ERR must not look like a client error: {e}")
+        else:
+            raise SystemExit("ENC ERR should fail encode")
+        engine.close()
+
         hung = Path(tmp) / "hung-enc"
         write_fake_engine(hung, """
 import sys, time

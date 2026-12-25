@@ -537,6 +537,15 @@ def test_spec_stays_off(model_dir: Path) -> None:
         raise SystemExit("Muse --spec 2 must be refused without a dflash pack")
     except SpecError:
         pass
+    stray = model_dir / "dflash.stub"
+    stray.write_text("not a drafter")
+    try:
+        resolve_spec("muse", model_dir, 2)
+        raise SystemExit("a stray dflash name must not enable Muse --spec")
+    except SpecError:
+        pass
+    finally:
+        stray.unlink()
     refused = subprocess.run(
         [sys.executable, "-B", str(ROOT / "text" / "server.py"),
          "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",

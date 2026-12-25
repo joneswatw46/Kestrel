@@ -300,11 +300,14 @@ class ProcessEngine:
                         raise EngineError("engine closed during image encode")
                     line = line.strip()
                     if line.startswith("ENC OK "):
-                        rows.append(parse_enc_ok(line))
+                        try:
+                            rows.append(parse_enc_ok(line))
+                        except ValueError as e:
+                            raise EngineError(str(e) or "image encode failed") from e
                         parts.append(out)
                         break
                     if line.startswith("ENC ERR "):
-                        raise ValueError(line[8:] or "image encode failed")
+                        raise EngineError(line[8:] or "image encode failed")
                     if line.startswith("ERR "):
                         raise EngineError(line[4:])
         dest = root / "rows.sve"
