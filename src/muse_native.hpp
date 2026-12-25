@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <istream>
 #include <map>
 #include <string>
 #include <vector>
@@ -54,5 +55,15 @@ bool open_native_index(const std::filesystem::path& root, const std::filesystem:
 
 std::int64_t pad128(std::int64_t n);
 std::uint64_t planes_bytes(std::int64_t rows, std::int64_t K);
+
+struct DenseSlot {
+    std::uint64_t bytes = 0;
+    std::uint64_t offset = 0;
+};
+
+// Reuse a materialized dense image only when the index names every tensor once.
+bool reuse_dense_index(std::istream& idx, const std::string& identity,
+                       std::map<std::string, DenseSlot>& tensors, std::uint64_t expect,
+                       std::string& err);
 
 }  // namespace kestrel::muse

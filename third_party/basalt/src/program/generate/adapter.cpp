@@ -495,6 +495,8 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
     const bool native_nano = basalt::models::mistral5::is_official_dir(o.model);
     const bool native_muse = basalt::models::museglimmer::is_official_dir(o.model);
     const bool native = native_nano || native_muse;
+    if (native_muse && o.serve)
+        return fatal_start_error("--serve: native Muse official directories keep pack tokenizer tables off; use --tokens generate");
     {
         std::string merr;
         if (!native && (!model_file.open(o.model, merr, true) || !model_file.load_meta(merr) || !model_file.register_gguf_view(merr)))

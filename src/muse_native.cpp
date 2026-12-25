@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -449,6 +450,28 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     if (!load_kir_tensors(root, cache_dir, ix.kir, err)) return false;
     if (!match_kir(ix.live, ix.kir, err)) return false;
     return bind_text_recipes(ix, err);
+}
+
+bool reuse_dense_index(std::istream& idx, const std::string& identity,
+                       std::map<std::string, DenseSlot>& tensors, std::uint64_t expect,
+                       std::string& err) {
+    std::string tag, recorded;
+    if (!(idx >> tag >> recorded) || tag != "identity" || recorded != identity)
+        return fail(err, "native dense index identity mismatch");
+    std::set<std::string> seen;
+    std::string name;
+    std::uint64_t off = 0, bytes = 0;
+    while (idx >> name >> off >> bytes) {
+        auto it = tensors.find(name);
+        if (it == tensors.end() || it->second.bytes != bytes || off + bytes > expect)
+            return fail(err, "native dense index does not match " + name);
+        if (!seen.insert(name).second)
+            return fail(err, "native dense index repeats " + name);
+        it->second.offset = off;
+    }
+    if (seen.size() != tensors.size())
+        return fail(err, "native dense index is short");
+    return true;
 }
 
 }  // namespace kestrel::muse

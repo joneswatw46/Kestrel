@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <sstream>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -56,6 +58,7 @@ int main(int argc, char** argv) {
     check(rec.bytes == kestrel::muse::planes_bytes(kestrel::muse::pad128(128), 256),
           "embed pads to 128-row NVFP4_PLANES tiles");
     check(!ix.content_id.empty(), "native index records model.kir content_id");
+    const std::string content_id = ix.content_id;
     auto short_ix = ix;
     short_ix.live["model.language_model.embed_tokens.weight"].size = 1;
     check(!kestrel::muse::realize(short_ix, "token_embd.weight", planes, err),
@@ -74,6 +77,24 @@ int main(int argc, char** argv) {
     check(!kestrel::muse::open_native_index(packed, cache, ix, err, false),
           "directory with .basalt fails before GPU");
     check(err.find(".basalt") != std::string::npos, "refuse message names .basalt");
+
+    std::map<std::string, kestrel::muse::DenseSlot> slots{
+        {"token_embd.weight", {16, 0}},
+        {"output.weight", {16, 0}},
+    };
+    std::istringstream good("identity " + content_id + "\n"
+                            "token_embd.weight 0 16\n"
+                            "output.weight 16 16\n");
+    check(kestrel::muse::reuse_dense_index(good, content_id, slots, 32, err),
+          "complete unique dense index reuses");
+    check(slots["output.weight"].offset == 16, "dense index records the second tensor offset");
+
+    std::istringstream dup("identity " + content_id + "\n"
+                           "token_embd.weight 0 16\n"
+                           "token_embd.weight 0 16\n");
+    check(!kestrel::muse::reuse_dense_index(dup, content_id, slots, 32, err),
+          "duplicate dense index names fail reuse");
+    check(err.find("repeats") != std::string::npos, "duplicate dense index names the repeated tensor");
 
     std::printf("muse native cpu checks passed\n");
     return 0;

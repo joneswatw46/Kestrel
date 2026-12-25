@@ -13,11 +13,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -155,7 +157,8 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         err = "cannot lock native dense image";
         return false;
     }
-    if (::flock(lock_fd, LOCK_EX) != 0) {
+    while (::flock(lock_fd, LOCK_EX) != 0) {
+        if (errno == EINTR) continue;
         ::close(lock_fd);
         err = "cannot lock native dense image";
         return false;
@@ -168,29 +171,30 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         }
     } unlock{lock_fd};
 
+    const fs::path dest_path(dest);
+    const fs::path cache_dir = dest_path.parent_path();
+    const std::string dest_name = dest_path.filename().string();
+    std::error_code clean_ec;
+    if (fs::is_directory(cache_dir, clean_ec)) {
+        for (const auto& entry : fs::directory_iterator(cache_dir, clean_ec)) {
+            const std::string name = entry.path().filename().string();
+            if (name.size() > dest_name.size() + 4 && name.compare(0, dest_name.size(), dest_name) == 0 &&
+                name.compare(name.size() - 4, 4, ".tmp") == 0)
+                fs::remove(entry.path(), clean_ec);
+        }
+    }
+
     struct stat st {};
     std::ifstream idx(idx_path);
     if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && idx) {
-        std::string tag, recorded;
-        if ((idx >> tag >> recorded) && tag == "identity" && recorded == identity) {
-            std::string name;
-            uint64_t off = 0, bytes = 0;
-            size_t seen = 0;
-            bool match = true;
-            while (idx >> name >> off >> bytes) {
-                auto it = p.tensors.find(name);
-                if (it == p.tensors.end() || it->second.bytes != bytes || off + bytes > expect) {
-                    match = false;
-                    break;
-                }
-                it->second.offset = off;
-                ++seen;
-            }
-            if (match && seen == p.tensors.size()) {
-                basalt::log::info("basalt museglimmer", "native dense image reused, %llu bytes",
-                                  (unsigned long long) expect);
-                return true;
-            }
+        std::map<std::string, kestrel::muse::DenseSlot> slots;
+        for (const auto& [name, t] : p.tensors) slots[name] = {t.bytes, t.offset};
+        std::string reuse_err;
+        if (kestrel::muse::reuse_dense_index(idx, identity, slots, expect, reuse_err)) {
+            for (auto& [name, t] : p.tensors) t.offset = slots[name].offset;
+            basalt::log::info("basalt museglimmer", "native dense image reused, %llu bytes",
+                              (unsigned long long) expect);
+            return true;
         }
         basalt::log::info("basalt museglimmer", "native dense image cache is stale; rewriting");
     }
@@ -198,15 +202,28 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
                       (unsigned long long) expect);
     const std::string tmp = dest + "." + std::to_string(::getpid()) + ".tmp";
     const std::string idx_tmp = idx_path + "." + std::to_string(::getpid()) + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
-    if (fd < 0) {
+    struct TempGuard {
+        std::string tmp;
+        std::string idx_tmp;
+        int fd = -1;
+        bool published = false;
+        ~TempGuard() {
+            if (fd >= 0) ::close(fd);
+            if (!published) {
+                std::error_code ec;
+                if (!tmp.empty()) fs::remove(tmp, ec);
+                if (!idx_tmp.empty()) fs::remove(idx_tmp, ec);
+            }
+        }
+    } temps{tmp, idx_tmp};
+    temps.fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (temps.fd < 0) {
         err = "cannot write native dense image";
         return false;
     }
     uint64_t off = 0;
     std::ofstream out_idx(idx_tmp);
     if (!out_idx) {
-        ::close(fd);
         err = "cannot write native dense index";
         return false;
     }
@@ -214,19 +231,16 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     for (auto& [name, t] : p.tensors) {
         std::vector<uint8_t> host;
         if (!native_realize(p, name, host, err) || host.size() != t.bytes) {
-            ::close(fd);
             if (err.empty()) err = name + " native realize size mismatch";
             return false;
         }
-        if (!pwrite_all(fd, host.data(), host.size(), off, err)) {
-            ::close(fd);
-            return false;
-        }
+        if (!pwrite_all(temps.fd, host.data(), host.size(), off, err)) return false;
         t.offset = off;
         out_idx << name << ' ' << off << ' ' << t.bytes << '\n';
         off += t.bytes;
     }
-    ::close(fd);
+    ::close(temps.fd);
+    temps.fd = -1;
     out_idx.flush();
     if (!out_idx) {
         err = "cannot write native dense index";
@@ -244,6 +258,7 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         err = "cannot publish native dense index";
         return false;
     }
+    temps.published = true;
     return true;
 }
 
