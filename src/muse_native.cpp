@@ -417,8 +417,16 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     if (ix.mapping.name != "official-muse-nvfp4-mixed")
         return fail(err, "layout identity mismatch: no native Muse mapping");
     ix.root = root.string();
-    fs::path kir_path = root / "model.kir";
-    if (!fs::is_regular_file(kir_path)) kir_path = cache_dir / "model.kir";
+    const bool plan_in_model = fs::is_regular_file(root / "model.lock") &&
+                               fs::is_regular_file(root / "model.kir") &&
+                               fs::is_regular_file(root / "execution.kplan");
+    const bool plan_in_cache = !cache_dir.empty() && fs::is_regular_file(cache_dir / "model.lock") &&
+                               fs::is_regular_file(cache_dir / "model.kir") &&
+                               fs::is_regular_file(cache_dir / "execution.kplan");
+    fs::path kir_path;
+    if (plan_in_model) kir_path = root / "model.kir";
+    else if (plan_in_cache) kir_path = cache_dir / "model.kir";
+    else return fail(err, "missing model.lock, model.kir, or execution.kplan");
     std::ifstream kir_in(kir_path);
     if (!kir_in) return fail(err, "cannot read model.kir");
     std::string kir_raw((std::istreambuf_iterator<char>(kir_in)), std::istreambuf_iterator<char>());

@@ -501,6 +501,11 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
             raise PlanError(f"hash mismatch: {name}")
     if kir.get("content_id") != digest(encode(hashes)):
         raise PlanError("hash mismatch: model.kir content_id")
+    layout = kir.get("layout")
+    if not isinstance(layout, dict) or kir.get("layout_id") != digest(encode(layout)):
+        raise PlanError("layout identity mismatch: model.kir layout_id")
+    if plan.get("layout_id") != kir.get("layout_id") or plan.get("layout") != layout:
+        raise PlanError("layout identity mismatch: execution.kplan layout does not match model.kir")
     if plan.get("revision") != REV:
         raise PlanError("wrong revision")
     if plan.get("sm") != 120 or plan.get("rank") != 0 or plan.get("tp") != 1:

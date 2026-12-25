@@ -9,6 +9,7 @@
 #include "basalt/log.hpp"
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -127,22 +128,51 @@ bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>
     return kestrel::muse::realize(p.native, name, out, err);
 }
 
+bool pwrite_all(int fd, const uint8_t* data, size_t n, uint64_t off, std::string& err) {
+    size_t wrote = 0;
+    while (wrote < n) {
+        const ssize_t chunk = ::pwrite(fd, data + wrote, n - wrote, (off_t) (off + wrote));
+        if (chunk <= 0) {
+            err = "short write of native dense image";
+            return false;
+        }
+        wrote += (size_t) chunk;
+    }
+    return true;
+}
+
 bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err) {
     const std::string idx_path = dest + ".idx";
     uint64_t expect = 0;
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
-    struct stat st {};
-    std::ifstream idx(idx_path);
     const std::string identity = p.native.content_id;
     if (identity.size() != 64) {
         err = "native Muse content_id is missing";
         return false;
     }
+    const int lock_fd = ::open((dest + ".lock").c_str(), O_CREAT | O_RDWR, 0600);
+    if (lock_fd < 0) {
+        err = "cannot lock native dense image";
+        return false;
+    }
+    if (::flock(lock_fd, LOCK_EX) != 0) {
+        ::close(lock_fd);
+        err = "cannot lock native dense image";
+        return false;
+    }
+    struct Unlock {
+        int fd;
+        ~Unlock() {
+            ::flock(fd, LOCK_UN);
+            ::close(fd);
+        }
+    } unlock{lock_fd};
+
+    struct stat st {};
+    std::ifstream idx(idx_path);
     if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && idx) {
         std::string tag, recorded;
-        if (!(idx >> tag >> recorded) || tag != "identity" || recorded != identity) {
-            basalt::log::info("basalt museglimmer", "native dense image identity changed; rewriting");
-        } else {
+        if ((idx >> tag >> recorded) && tag == "identity" && recorded == identity) {
             std::string name;
             uint64_t off = 0, bytes = 0;
             size_t seen = 0;
@@ -162,17 +192,19 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
                 return true;
             }
         }
+        basalt::log::info("basalt museglimmer", "native dense image cache is stale; rewriting");
     }
     basalt::log::info("basalt museglimmer", "native dense image: writing %llu bytes once",
                       (unsigned long long) expect);
-    const std::string tmp = dest + ".tmp";
+    const std::string tmp = dest + "." + std::to_string(::getpid()) + ".tmp";
+    const std::string idx_tmp = idx_path + "." + std::to_string(::getpid()) + ".tmp";
     const int fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd < 0) {
         err = "cannot write native dense image";
         return false;
     }
     uint64_t off = 0;
-    std::ofstream out_idx(idx_path + ".tmp");
+    std::ofstream out_idx(idx_tmp);
     if (!out_idx) {
         ::close(fd);
         err = "cannot write native dense index";
@@ -186,9 +218,8 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
             if (err.empty()) err = name + " native realize size mismatch";
             return false;
         }
-        if (::pwrite(fd, host.data(), host.size(), (off_t) off) != (ssize_t) host.size()) {
+        if (!pwrite_all(fd, host.data(), host.size(), off, err)) {
             ::close(fd);
-            err = "short write of native dense image";
             return false;
         }
         t.offset = off;
@@ -196,6 +227,11 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         off += t.bytes;
     }
     ::close(fd);
+    out_idx.flush();
+    if (!out_idx) {
+        err = "cannot write native dense index";
+        return false;
+    }
     out_idx.close();
     std::error_code ec;
     fs::rename(tmp, dest, ec);
@@ -203,7 +239,7 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         err = "cannot publish native dense image";
         return false;
     }
-    fs::rename(idx_path + ".tmp", idx_path, ec);
+    fs::rename(idx_tmp, idx_path, ec);
     if (ec) {
         err = "cannot publish native dense index";
         return false;

@@ -361,7 +361,9 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
             return {model::Status::Error, "museglimmer: " + err};
     }
     fd_ = platform::open_fd_utf8(load_path);
-    if (fd_ < 0) return {model::Status::Error, "museglimmer: cannot open native load image"};
+    if (fd_ < 0)
+        return {model::Status::Error, pack_.native_mode ? "museglimmer: cannot open native load image"
+                                                        : "museglimmer: cannot open " + path};
     const int file = reads.file_fd(fd_);
     auto fail = [&](const std::string& e) { return model::Result{model::Status::Error, "museglimmer: " + e}; };
     const int64_t E = g.n_embd, Vr = g.vocab_rows();

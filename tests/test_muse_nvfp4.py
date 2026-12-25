@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import muse_nvfp4  # noqa: E402
 from text.official import OfficialDirError, refuse_basalt, require_official_dir  # noqa: E402
-from text.plan import PLAN_FILES, PlanError, ensure_startup_plan, verify_startup_plan  # noqa: E402
+from text.plan import PLAN_FILES, PlanError, digest, encode, ensure_startup_plan, verify_startup_plan  # noqa: E402
 
 LAUNCH = Path(sys.argv[1]).resolve()
 
@@ -237,6 +237,26 @@ def main() -> None:
         kir_path.write_text(json.dumps(kir_obj))
         expect_fail(lambda: verify_startup_plan(broken, pin_official=False),
                     "hash mismatch: model.kir", "tampered KIR must fail before GPU")
+
+        layout_dir = base / "broken-layout"
+        write_muse_fixture(layout_dir)
+        layout_dest = ensure_startup_plan(layout_dir, pin_official=False)
+        kir_obj = json.loads((layout_dest / "model.kir").read_text())
+        kir_obj["layout_id"] = "0" * 64
+        kir_raw = encode(kir_obj)
+        (layout_dest / "model.kir").write_bytes(kir_raw)
+        lock_obj = json.loads((layout_dest / "model.lock").read_text())
+        lock_obj["ir_sha256"] = digest(kir_raw)
+        lock_raw = encode(lock_obj)
+        (layout_dest / "model.lock").write_bytes(lock_raw)
+        plan_obj = json.loads((layout_dest / "execution.kplan").read_text())
+        plan_obj["lock_sha256"] = digest(lock_raw)
+        plan_obj["layout_id"] = "0" * 64
+        if isinstance(plan_obj.get("defaults"), dict):
+            plan_obj["defaults"]["layout_id"] = "0" * 64
+        (layout_dest / "execution.kplan").write_bytes(encode(plan_obj))
+        expect_fail(lambda: verify_startup_plan(layout_dir, pin_official=False),
+                    "layout identity mismatch", "tampered layout_id must fail before GPU")
 
         packed = base / "packed"
         write_muse_fixture(packed)
