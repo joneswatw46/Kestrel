@@ -239,6 +239,10 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         out_idx << name << ' ' << off << ' ' << t.bytes << '\n';
         off += t.bytes;
     }
+    if (::fsync(temps.fd) != 0) {
+        err = "cannot sync native dense image";
+        return false;
+    }
     ::close(temps.fd);
     temps.fd = -1;
     out_idx.flush();
@@ -247,6 +251,13 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         return false;
     }
     out_idx.close();
+    const int idx_fd = ::open(idx_tmp.c_str(), O_RDONLY);
+    if (idx_fd < 0 || ::fsync(idx_fd) != 0) {
+        if (idx_fd >= 0) ::close(idx_fd);
+        err = "cannot sync native dense index";
+        return false;
+    }
+    ::close(idx_fd);
     std::error_code ec;
     fs::rename(tmp, dest, ec);
     if (ec) {
@@ -257,6 +268,11 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     if (ec) {
         err = "cannot publish native dense index";
         return false;
+    }
+    const int dir_fd = ::open(cache_dir.c_str(), O_RDONLY);
+    if (dir_fd >= 0) {
+        ::fsync(dir_fd);
+        ::close(dir_fd);
     }
     temps.published = true;
     return true;

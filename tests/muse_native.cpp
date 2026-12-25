@@ -83,11 +83,11 @@ int main(int argc, char** argv) {
         {"output.weight", {16, 0}},
     };
     std::istringstream good("identity " + content_id + "\n"
-                            "token_embd.weight 0 16\n"
-                            "output.weight 16 16\n");
+                            "output.weight 0 16\n"
+                            "token_embd.weight 16 16\n");
     check(kestrel::muse::reuse_dense_index(good, content_id, slots, 32, err),
           "complete unique dense index reuses");
-    check(slots["output.weight"].offset == 16, "dense index records the second tensor offset");
+    check(slots["token_embd.weight"].offset == 16, "dense index records the second tensor offset");
 
     std::istringstream dup("identity " + content_id + "\n"
                            "token_embd.weight 0 16\n"
@@ -95,6 +95,15 @@ int main(int argc, char** argv) {
     check(!kestrel::muse::reuse_dense_index(dup, content_id, slots, 32, err),
           "duplicate dense index names fail reuse");
     check(err.find("repeats") != std::string::npos, "duplicate dense index names the repeated tensor");
+
+    slots["token_embd.weight"].offset = 0;
+    slots["output.weight"].offset = 0;
+    std::istringstream swapped("identity " + content_id + "\n"
+                               "output.weight 16 16\n"
+                               "token_embd.weight 0 16\n");
+    check(!kestrel::muse::reuse_dense_index(swapped, content_id, slots, 32, err),
+          "swapped equal-size dense offsets fail reuse");
+    check(err.find("layout mismatch") != std::string::npos, "swapped offsets name the layout mismatch");
 
     std::printf("muse native cpu checks passed\n");
     return 0;

@@ -471,6 +471,13 @@ bool reuse_dense_index(std::istream& idx, const std::string& identity,
     }
     if (seen.size() != tensors.size())
         return fail(err, "native dense index is short");
+    std::uint64_t at = 0;
+    for (const auto& [slot_name, slot] : tensors) {
+        if (slot.offset != at)
+            return fail(err, "native dense index layout mismatch: " + slot_name);
+        at += slot.bytes;
+    }
+    if (at != expect) return fail(err, "native dense index does not cover the dense image");
     return true;
 }
 
