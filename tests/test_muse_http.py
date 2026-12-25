@@ -223,8 +223,14 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
         {"role": "system", "content": "REASONING effort: keep this."},
         {"role": "user", "content": "hi"},
     ], when=DATE)
-    if mixed.lower().count("reasoning strength:") != 1:
+    if mixed.lower().count("reasoning strength:") != 1 or "REASONING strength:" not in mixed:
         raise SystemExit(f"Muse mixed-case reasoning effort must not duplicate strength: {mixed!r}")
+    titled = render_chat([
+        {"role": "system", "content": "Reasoning effort: keep this."},
+        {"role": "user", "content": "hi"},
+    ], when=DATE)
+    if "Reasoning strength:" not in titled or "reasoning strength:" in titled:
+        raise SystemExit(f"Muse official Reasoning effort casing must stay titled: {titled!r}")
 
 
 def test_http_chat_sse_cancel(model_dir: Path) -> None:

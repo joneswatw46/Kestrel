@@ -26,6 +26,18 @@ EFFORTS = {"low": 8, "medium": 32, "high": 256, "xhigh": 512}
 SYSTEM_LEAD = "You are an open source large language model trained by Meta Superintelligence Labs"
 _RECIPIENT = re.compile(r"[A-Za-z_][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*")
 _EFFORT_WORD = re.compile(r"reasoning effort", re.IGNORECASE)
+
+
+def _rewrite_effort(match: re.Match[str]) -> str:
+    words = []
+    for src, dst in zip(match.group(0).split(), ("reasoning", "strength")):
+        if src.isupper():
+            words.append(dst.upper())
+        elif src[:1].isupper():
+            words.append(dst.capitalize())
+        else:
+            words.append(dst)
+    return " ".join(words)
 RECIPIENTS = (
     "Use the appropriate recipient for each message:\n\n"
     '- "self": private reasoning and tool planning.\n'
@@ -127,7 +139,7 @@ def render_chat(messages: list[dict], *, when: str | None = None,
     instructions = None
     first = rest[0]
     if isinstance(first, dict) and first.get("role") in ("system", "developer"):
-        instructions = _EFFORT_WORD.sub("reasoning strength",
+        instructions = _EFFORT_WORD.sub(_rewrite_effort,
                                         escape_text(text_content(first.get("content"))))
         rest = rest[1:]
     out = [BOS, START, "system", MESSAGE, _system_block(instructions, when=when,
