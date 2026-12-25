@@ -220,11 +220,25 @@ class ProcessEngine:
             lines = list(self._stderr_tail)
         return [line.strip() for line in lines if any(key in line.lower() for key in keys)]
 
+    def _drafter_evidence_complete(self, evidence: list[str]) -> bool:
+        if not self.assistant_dir or self.spec < 2:
+            return True
+        return any("drafter" in line.lower() for line in evidence)
+
     def _capture_drafter_load(self) -> None:
+        # READY is on stdout. Drafter logs arrive on stderr, and native assistant
+        # is printed before the later drafter-load line. Wait until that evidence
+        # stops changing, and for spec>=2 keep waiting for the drafter line.
         deadline = time.time() + 0.5
+        last: list[str] | None = None
+        stable_at = time.time()
         while time.time() < deadline:
             evidence = self.drafter_load_evidence()
-            if evidence or not self.assistant_dir:
+            now = time.time()
+            if evidence != last:
+                last = evidence
+                stable_at = now
+            elif (now - stable_at) >= 0.05 and self._drafter_evidence_complete(evidence):
                 self.drafter_load = evidence
                 return
             time.sleep(0.01)

@@ -561,11 +561,21 @@ def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
         raise SystemExit(f"Muse HTTP without engine must not load Tekken: {no_bin}")
 
 
-def write_drafter_engine(path: Path) -> None:
-    path.write_text("""#!/usr/bin/env python3
+def write_drafter_engine(path: Path, stamp: Path | None = None) -> None:
+    stamp_path = str(stamp) if stamp is not None else ""
+    path.write_text(f"""#!/usr/bin/env python3
 import sys
+import time
+from pathlib import Path
+stamp = Path({stamp_path!r}) if {stamp_path!r} else None
+n = 0
+if stamp is not None:
+    n = int(stamp.read_text()) if stamp.exists() else 0
+    stamp.write_text(str(n + 1))
 sys.stderr.write("native assistant: DFlash 2, 5 layers, blocks of 16\\n")
-sys.stderr.write("drafter: DFlash 2, 5 layers, blocks of 16, 0.00 GiB on the card as the release stores it\\n")
+sys.stderr.flush()
+time.sleep(0.06)
+sys.stderr.write("drafter: DFlash 2, 5 layers, blocks of 16, start %d\\n" % n)
 sys.stderr.flush()
 sys.stdout.write("READY 4096\\n")
 sys.stdout.flush()
@@ -636,7 +646,8 @@ def test_dual_directory_default_spec(model_dir: Path, assistant: Path) -> None:
 
 def test_engine_drafter_load_evidence(base: Path, model_dir: Path, assistant: Path) -> None:
     engine_bin = base / "drafter-engine"
-    write_drafter_engine(engine_bin)
+    stamp = base / "drafter-engine.stamp"
+    write_drafter_engine(engine_bin, stamp)
     engine = ProcessEngine(str(engine_bin), str(model_dir), spec=16, ready_timeout=3,
                            assistant_dir=str(assistant))
     try:
@@ -644,8 +655,24 @@ def test_engine_drafter_load_evidence(base: Path, model_dir: Path, assistant: Pa
         joined = "\n".join(evidence)
         if "native assistant: DFlash 2" not in joined or "drafter: DFlash 2" not in joined:
             raise SystemExit(f"ProcessEngine must capture drafter-load stderr: {evidence}")
+        if "start 0" not in joined:
+            raise SystemExit(f"ProcessEngine must wait for the later drafter line: {evidence}")
         if engine.drafter_load != evidence:
             raise SystemExit(f"ProcessEngine must keep drafter-load evidence after READY: {engine.drafter_load}")
+        if engine.proc is None:
+            raise SystemExit("drafter engine must stay alive after READY")
+        engine.proc.kill()
+        engine.proc.wait(timeout=2)
+        list(engine.generate([1], 1, threading.Event()))
+        restarted = "\n".join(engine.drafter_load)
+        if "start 1" not in restarted:
+            raise SystemExit(f"ProcessEngine restart must recapture drafter-load evidence: {engine.drafter_load}")
+        from text.server import Service
+        svc = Service(model_dir, tokenizer=None, engine=engine, max_tokens=8, spec=16,
+                      dflash="assistant", drafter=["drafter: stale"])
+        live = svc.drafter_lines()
+        if live == ["drafter: stale"] or "start 1" not in "\n".join(live):
+            raise SystemExit(f"health must read live engine drafter evidence after restart: {live}")
     finally:
         engine.close()
 

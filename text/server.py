@@ -87,6 +87,12 @@ class Service:
         self.drafter = list(drafter or [])
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
 
+    def drafter_lines(self) -> list[str]:
+        live = getattr(self.engine, "drafter_load", None)
+        if live is not None:
+            return list(live)
+        return list(self.drafter)
+
     def encode_chat(self, messages: list[dict], tools: list[dict] | None = None,
                     offer_tools: bool = True, image_rows: list[int] | None = None) -> list[int]:
         allow_images = bool(self.vision and image_rows is not None)
@@ -232,8 +238,9 @@ class Handler(BaseHTTPRequestHandler):
                 "spec": svc.spec,
                 "dflash": svc.dflash,
             }
-            if svc.drafter:
-                payload["drafter"] = list(svc.drafter)
+            drafter = svc.drafter_lines()
+            if drafter:
+                payload["drafter"] = drafter
             self._json(200, payload)
             return
         if path == "/v1/models":
