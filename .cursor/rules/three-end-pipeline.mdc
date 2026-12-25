@@ -7,6 +7,10 @@ alwaysApply: true
 
 This flow is frozen. Follow it on every task.
 
+## Documentation-only exception
+
+Documentation-only changes, including rules, docs, and process text, do not require verification. Docs-only changes have no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock. Code changes still follow the normal cloud unit-test / Mac integration / RTX5000 GPU flow. Bugbot comments on a docs PR still get read; a docs finding can be fixed in docs without code or test evidence.
+
 ## Cloud agents
 
 Cloud agents develop product and kernel code, write CPU unit tests, and write secret-free docs and rules. Hand off a pull request.
@@ -17,7 +21,7 @@ Official weights stay off Git and off cloud agents.
 
 ## Mac
 
-After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate.
+After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate. Documentation-only changes do not require Mac integration retest.
 
 Mac packs weight-free source, deploys to RTX5000, and collects receipts only when the change needs real-machine GPU work. Docs-only and rules-only changes do not take the exclusive RTX5000 lock and do not need GPU receipts.
 
@@ -30,8 +34,8 @@ RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts a
 ## Gates
 
 - Cloud or Mac green tests do not replace RTX5000 receipts when GPU work is required.
-- Read every Bugbot bug comment before Mac integration or GPU tests.
-- Fix a code finding with code and test evidence. Fix a docs, rule, or process finding in the docs or rules. A decline is not a fix.
+- Read every Bugbot bug comment before Mac integration or GPU tests. Bugbot comments on a docs PR still get read.
+- Fix a code finding with code and test evidence. Fix a docs, rule, or process finding in the docs or rules. A docs finding can be fixed in docs without code or test evidence. A decline is not a fix.
 - A Bugbot skip, pending review, or auto-mode skip is not a clean review.
 - Do not print IPs, SSH users, key paths, or full weight paths.
-- Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree.
+- Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. Documentation-only changes do not require the CPU unit-test gate.

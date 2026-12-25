@@ -2,6 +2,10 @@
 
 This repository uses a frozen three-end pipeline. Agents that do not read `.cursor/rules` must still follow this file.
 
+## Documentation-only exception
+
+Documentation-only changes, including rules, docs, and process text, do not require verification. Docs-only changes have no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock. Code changes still follow the normal cloud unit-test / Mac integration / RTX5000 GPU flow. Bugbot comments on a docs PR still get read; a docs finding can be fixed in docs without code or test evidence.
+
 ## Cloud agents
 
 Cloud agents develop product and kernel code, write CPU unit tests, and write secret-free docs and rules. Hand off a pull request.
@@ -21,7 +25,7 @@ Do not print IPs, SSH users, key paths, or full weight paths.
 
 ## Mac
 
-After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate.
+After every Bugbot bug comment is read and either fixed with matching evidence or declined with a written reason, Mac integrates the candidate. Documentation-only changes do not require Mac integration retest.
 
 Mac packs weight-free source, deploys to RTX5000, and collects receipts only when the change needs real-machine GPU work. Docs-only and rules-only changes do not take the exclusive RTX5000 lock and do not need GPU receipts.
 
@@ -34,12 +38,12 @@ RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts a
 ## Gates
 
 - Cloud or Mac green tests do not replace RTX5000 receipts when GPU work is required.
-- Read every Bugbot bug comment, one by one, before Mac integration or GPU tests.
-- Fix a code finding with code and test evidence. Fix a docs, rule, or process finding in the docs or rules.
+- Read every Bugbot bug comment, one by one, before Mac integration or GPU tests. Bugbot comments on a docs PR still get read.
+- Fix a code finding with code and test evidence. Fix a docs, rule, or process finding in the docs or rules. A docs finding can be fixed in docs without code or test evidence.
 - Decline a finding only when it is wrong, and write the reason on the PR. A decline is not a fix.
-- Re-run the checks that match the change. Re-check Bugbot on the new HEAD.
+- Re-run the checks that match the change. Documentation-only changes do not require verification, so they have no CPU unit-test gate and no Mac integration retest. Re-check Bugbot on the new HEAD.
 - A Bugbot skip, pending review, or auto-mode skip is not a clean review.
-- Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree.
+- Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. Documentation-only changes do not require the CPU unit-test gate.
 - Do not claim GPU re-verification from the cloud.
 
 ## Cloud limits
