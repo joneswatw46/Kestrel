@@ -673,36 +673,48 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
         err = "layout identity mismatch: load_order did not bind " + name;
         return false;
     };
+    auto need_port = [&](const std::string& dest) {
+        return need_dest(dest + "_read") && need_dest(dest + "_write") && need_dest(dest + "_retain");
+    };
+    auto need_sdsa = [&](const std::string& b) {
+        return need_dest(b + "attn_qkv") && need_dest(b + "attn_out") && need_dest(b + "idx_q") &&
+               need_dest(b + "idx_kw") && need_dest(b + "idx_q_norm") && need_dest(b + "idx_q_norm_b") &&
+               need_dest(b + "idx_k_norm") && need_dest(b + "idx_k_norm_b");
+    };
+    auto need_moe = [&](const std::string& b, bool wide) {
+        if (!need_dest(b + "ffn_norm") || !need_dest(b + "moe_norm") || !need_dest(b + "moe_router") ||
+            !need_dest(b + "moe_router_bias") || !need_dest(b + "moe_lat_down") ||
+            !need_dest(b + "moe_lat_norm") || !need_dest(b + "moe_lat_up") || !need_dest(b + "shexp_up") ||
+            !need_dest(b + "shexp_down"))
+            return false;
+        if (wide && (!need_port(b + "ffn") || !need_dest(b + "moe_read"))) return false;
+        return true;
+    };
     if (!need_dest("token_embd") || !need_dest("output") || !need_dest("output_norm") || !need_dest("readout"))
         return false;
     for (const Block& blk : g.blocks) {
         const std::string b = "blk." + std::to_string(blk.layer) + ".";
         if (blk.kind == Kind::Mlp) {
-            if (!need_dest(b + "ffn_norm") || !need_dest(b + "ffn_read") || !need_dest(b + "ffn_up") ||
+            if (!need_dest(b + "ffn_norm") || !need_port(b + "ffn") || !need_dest(b + "ffn_up") ||
                 !need_dest(b + "ffn_down"))
                 return false;
         } else {
-            if (!need_dest(b + "attn_norm") || !need_dest(b + "attn_read")) return false;
+            if (!need_dest(b + "attn_norm") || !need_port(b + "attn")) return false;
             if (blk.kind == Kind::Gdp) {
                 if (!need_dest(b + "gdp_in") || !need_dest(b + "gdp_ab") || !need_dest(b + "gdp_conv") ||
                     !need_dest(b + "gdp_a_log") || !need_dest(b + "gdp_dt_bias") || !need_dest(b + "gdp_norm") ||
                     !need_dest(b + "gdp_out"))
                     return false;
-            } else if (!need_dest(b + "attn_qkv") || !need_dest(b + "attn_out") || !need_dest(b + "idx_q") ||
-                       !need_dest(b + "idx_kw") || !need_dest(b + "idx_q_norm") || !need_dest(b + "idx_k_norm")) {
+            } else if (!need_sdsa(b)) {
                 return false;
             }
         }
-        if (blk.moe >= 0 &&
-            (!need_dest(b + "ffn_norm") || !need_dest(b + "moe_norm") || !need_dest(b + "moe_router") ||
-             !need_dest(b + "moe_lat_down") || !need_dest(b + "moe_lat_up") || !need_dest(b + "shexp_up") ||
-             !need_dest(b + "shexp_down")))
-            return false;
+        if (blk.moe >= 0 && !need_moe(b, true)) return false;
     }
     if (g.mtp_layers > 0 &&
         (!need_dest("mtp.enorm") || !need_dest("mtp.hnorm") || !need_dest("mtp.norm") ||
-         !need_dest("mtp.eh_proj") || !need_dest("mtp.attn_norm") || !need_dest("mtp.attn_qkv") ||
-         !need_dest("mtp.moe_router") || !need_dest("mtp.shexp_up")))
+         !need_dest("mtp.eh_proj") || !need_dest("mtp.attn_norm") || !need_sdsa("mtp.") ||
+         !need_moe("mtp.", false)))
         return false;
     return true;
 }
