@@ -147,6 +147,11 @@ class ReplyAssembler:
             self.seen_think = True
             self.state = "reasoning"
             return
+        if recipient not in ("", "user"):
+            # commentary, tools, and any other recipient stay out of HTTP content.
+            self.thinking = True
+            self.state = "reasoning"
+            return
         self.thinking = False
         self.skip_answer_prefix = True
         self.state = "content"

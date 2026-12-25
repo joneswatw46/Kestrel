@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from test_text_service import write_official  # noqa: E402
-from text.muse_template import encode_single_user, render_single_user  # noqa: E402
+from text.muse_template import ReplyAssembler, encode_single_user, render_single_user  # noqa: E402
 from text.muse_tok import (  # noqa: E402
     BOS, BYTE_TO_UNICODE, END_TEXT, EOM, EOT, MESSAGE, MUSE_SPLIT, START, MuseTokenizer,
 )
@@ -163,6 +163,15 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
         raise SystemExit("Muse encode must be deterministic")
     if b"".join(tok.token_bytes(i) for i in tok.encode_text("hello")).decode() != "hello":
         raise SystemExit("Muse byte-level decode must round-trip hello")
+    assembler = ReplyAssembler(tok)
+    framed = tok.encode_prompt(
+        " to=self" + MESSAGE + "secret" + EOM + START + "assistant to=commentary"
+        + MESSAGE + "working" + EOM + START + "assistant to=user" + MESSAGE + "hello" + EOT)
+    pieces = [assembler.push(token) for token in framed]
+    tail = assembler.finish()
+    visible = "".join(pieces) + tail
+    if visible != "hello" or "secret" in visible or "working" in visible:
+        raise SystemExit(f"non-user Muse recipients leaked into content: {visible!r}")
 
 
 def test_http_chat_sse_cancel(model_dir: Path) -> None:
