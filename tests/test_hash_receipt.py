@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU checks for later-load hash receipt reuse. No GPU or official weights."""
+"""CPU checks for later-load hashing and hash receipts. No GPU or official weights."""
 from __future__ import annotations
 
 import json
@@ -71,8 +71,8 @@ def main() -> None:
 
             hashes["n"] = 0
             verify_startup_plan(official, pin_official=False)
-            if hashes["n"] != 0:
-                raise SystemExit(f"unchanged snapshot must reuse the receipt: {hashes['n']}")
+            if hashes["n"] != len(OFFICIAL):
+                raise SystemExit(f"later load must rehash official files: {hashes['n']}")
         finally:
             plan_mod.hash_file = real_hash
 
@@ -85,9 +85,9 @@ def main() -> None:
         receipt = json.loads((official / HASH_RECEIPT).read_text())
         receipt["files"][OFFICIAL[0]]["sha256"] = "0" * 64
         (official / HASH_RECEIPT).write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
-        reused = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
-        expect_fail(reused, "hash mismatch",
-                    "unchanged snapshot must use the receipt instead of rehashing")
+        tampered = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
+        if tampered.returncode != 0:
+            raise SystemExit(f"tampered receipt must not replace a real later-load hash: {tampered}")
 
         (official / HASH_RECEIPT).unlink()
         missing = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
