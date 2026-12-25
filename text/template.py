@@ -39,10 +39,14 @@ def text_content(content) -> str:
 def _require_chat(messages: list[dict]) -> None:
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty array")
-    if not any(isinstance(m, dict) and m.get("role") == "user" for m in messages):
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("each message must be an object")
+        if message.get("tool_calls"):
+            raise ValueError("tools stay out of V1 Phase 4")
+    if not any(m.get("role") == "user" for m in messages):
         raise ValueError("chat must include a user message")
-    last = messages[-1]
-    if not isinstance(last, dict) or last.get("role") != "user":
+    if messages[-1].get("role") != "user":
         raise ValueError("chat must end with a user message")
 
 
@@ -90,11 +94,10 @@ def _chat_spans(messages: list[dict]) -> list[tuple[str, bool]]:
     i = 0
     while i < len(messages):
         message = messages[i]
-        if not isinstance(message, dict):
-            raise ValueError("each message must be an object")
         role = message.get("role")
         end = i + 1
-        while role in ("user", "assistant") and end < len(messages) and messages[end].get("role") == role:
+        while (role in ("user", "assistant") and end < len(messages)
+               and messages[end].get("role") == role):
             end += 1
         run = messages[i:end]
         i = end

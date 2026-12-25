@@ -7,6 +7,7 @@ Message text is escaped so a spelling such as `<|start|>` cannot open a turn.
 from __future__ import annotations
 
 import os
+import re
 from datetime import date
 
 from text.muse_tok import (
@@ -23,6 +24,8 @@ CUTOFF = "2026-02-28"
 DEFAULT_EFFORT = "xhigh"
 EFFORTS = {"low": 8, "medium": 32, "high": 256, "xhigh": 512}
 SYSTEM_LEAD = "You are an open source large language model trained by Meta Superintelligence Labs"
+_RECIPIENT = re.compile(r"[A-Za-z_][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*")
+_EFFORT_WORD = re.compile(r"reasoning effort", re.IGNORECASE)
 RECIPIENTS = (
     "Use the appropriate recipient for each message:\n\n"
     '- "self": private reasoning and tool planning.\n'
@@ -66,10 +69,14 @@ def text_content(content) -> str:
 def _require_chat(messages: list[dict]) -> None:
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty array")
-    if not any(isinstance(m, dict) and m.get("role") == "user" for m in messages):
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("each message must be an object")
+        if message.get("tool_calls"):
+            raise ValueError("tools stay out of V1 Phase 4")
+    if not any(m.get("role") == "user" for m in messages):
         raise ValueError("chat must include a user message")
-    last = messages[-1]
-    if not isinstance(last, dict) or last.get("role") != "user":
+    if messages[-1].get("role") != "user":
         raise ValueError("chat must end with a user message")
 
 
@@ -120,11 +127,8 @@ def render_chat(messages: list[dict], *, when: str | None = None,
     instructions = None
     first = rest[0]
     if isinstance(first, dict) and first.get("role") in ("system", "developer"):
-        instructions = (escape_text(text_content(first.get("content")))
-                        .replace("Reasoning effort", "Reasoning strength")
-                        .replace("Reasoning Effort", "Reasoning Strength")
-                        .replace("reasoning effort", "reasoning strength")
-                        .replace("REASONING EFFORT", "REASONING STRENGTH"))
+        instructions = _EFFORT_WORD.sub("reasoning strength",
+                                        escape_text(text_content(first.get("content"))))
         rest = rest[1:]
     out = [BOS, START, "system", MESSAGE, _system_block(instructions, when=when,
                                                        reasoning_effort=reasoning_effort), EOT]
@@ -145,8 +149,8 @@ def render_chat(messages: list[dict], *, when: str | None = None,
                 out.extend((START, "assistant to=self", MESSAGE, escape_text(reasoning), EOM))
             if body or not reasoning:
                 recipient = message.get("recipient") or "user"
-                if not isinstance(recipient, str) or not recipient:
-                    raise ValueError("assistant recipient must be text")
+                if not isinstance(recipient, str) or not _RECIPIENT.fullmatch(recipient):
+                    raise ValueError("assistant recipient must be a name")
                 turn_end = EOT if recipient == "user" else EOM
                 out.extend((START, f"assistant to={recipient}", MESSAGE, body, turn_end))
         elif role == "tool":

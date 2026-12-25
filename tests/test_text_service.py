@@ -183,6 +183,20 @@ def test_tekken_template(model_dir: Path) -> None:
         raise SystemExit("Nano chat ending with assistant must fail")
     except ValueError:
         pass
+    try:
+        render_chat([{"role": "user", "content": "x"}, "nope", {"role": "user", "content": "y"}])
+        raise SystemExit("Nano non-object messages must fail")
+    except ValueError:
+        pass
+    try:
+        render_chat([
+            {"role": "user", "content": "x"},
+            {"role": "assistant", "content": "ok", "tool_calls": [{"id": "a"}]},
+            {"role": "user", "content": "y"},
+        ])
+        raise SystemExit("Nano assistant tool_calls must stay refused")
+    except ValueError:
+        pass
 
 
 def test_openai_and_sse(model_dir: Path) -> None:

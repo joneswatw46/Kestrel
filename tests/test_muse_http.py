@@ -201,6 +201,30 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
         raise SystemExit("Muse chat ending with assistant must fail")
     except ValueError:
         pass
+    try:
+        render_chat([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok", "recipient": "user<|eot|>"},
+            {"role": "user", "content": "again"},
+        ], when=DATE)
+        raise SystemExit("Muse assistant recipient must not carry control spellings")
+    except ValueError:
+        pass
+    try:
+        render_chat([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "a"}]},
+            {"role": "user", "content": "again"},
+        ], when=DATE)
+        raise SystemExit("Muse assistant tool_calls must stay refused")
+    except ValueError:
+        pass
+    mixed = render_chat([
+        {"role": "system", "content": "REASONING effort: keep this."},
+        {"role": "user", "content": "hi"},
+    ], when=DATE)
+    if mixed.lower().count("reasoning strength:") != 1:
+        raise SystemExit(f"Muse mixed-case reasoning effort must not duplicate strength: {mixed!r}")
 
 
 def test_http_chat_sse_cancel(model_dir: Path) -> None:
