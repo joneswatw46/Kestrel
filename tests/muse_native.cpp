@@ -143,13 +143,30 @@ int main(int argc, char** argv) {
     if (const char* assistant = std::getenv("KESTREL_ASSISTANT"); assistant && *assistant) {
         check(ix.dflash, "verified assistant binds dflash recipes");
         check(ix.recipes.count("dflash.fc.0.weight") == 1, "fc splits into dflash.fc.0");
+        check(ix.recipes.count("dflash.fc.4.weight") == 1, "official 5-tap fc splits into dflash.fc.4");
+        check(ix.recipes.count("dflash.fc.5.weight") == 0, "5-tap fc does not invent dflash.fc.5");
         check(ix.recipes.count("dflash.blk.0.attn_q.weight") == 1, "assistant q_proj binds to dflash.blk.0.attn_q");
         check(ix.recipes.count("dflash.selector.pred") == 1, "selector codebook binds as BF16");
         check(ix.kir.at("fc.weight").source == "assistant", "KIR keeps official fc on the assistant source");
-        std::vector<std::uint8_t> fc, q, norm;
-        if (!kestrel::muse::realize(ix, "dflash.fc.0.weight", fc, err)) {
-            std::fprintf(stderr, "muse native contract: dflash fc realize failed: %s\n", err.c_str());
+        std::vector<std::uint8_t> fc0, fc4, q, norm;
+        if (!kestrel::muse::realize(ix, "dflash.fc.0.weight", fc0, err)) {
+            std::fprintf(stderr, "muse native contract: dflash fc.0 realize failed: %s\n", err.c_str());
             return 1;
+        }
+        if (!kestrel::muse::realize(ix, "dflash.fc.4.weight", fc4, err)) {
+            std::fprintf(stderr, "muse native contract: dflash fc.4 realize failed: %s\n", err.c_str());
+            return 1;
+        }
+        for (int j = 1; j < 4; ++j) {
+            std::vector<std::uint8_t> slice;
+            const std::string name = "dflash.fc." + std::to_string(j) + ".weight";
+            check(ix.recipes.count(name) == 1, "official 5-tap fc binds every dflash.fc slice");
+            if (!kestrel::muse::realize(ix, name, slice, err)) {
+                std::fprintf(stderr, "muse native contract: %s realize failed: %s\n", name.c_str(), err.c_str());
+                return 1;
+            }
+            check(slice.size() == ix.recipes.at(name).bytes, "realized fc slice matches NVFP4_PLANES");
+            check(!slice.empty() && slice[0] != 0, "fc slice realize copies official codes");
         }
         if (!kestrel::muse::realize(ix, "dflash.blk.0.attn_q.weight", q, err)) {
             std::fprintf(stderr, "muse native contract: dflash q realize failed: %s\n", err.c_str());
@@ -159,16 +176,19 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "muse native contract: dflash norm realize failed: %s\n", err.c_str());
             return 1;
         }
-        check(fc.size() == ix.recipes.at("dflash.fc.0.weight").bytes, "realized fc slice matches NVFP4_PLANES");
+        check(fc0.size() == ix.recipes.at("dflash.fc.0.weight").bytes, "realized fc.0 slice matches NVFP4_PLANES");
+        check(fc4.size() == ix.recipes.at("dflash.fc.4.weight").bytes, "realized fc.4 slice matches NVFP4_PLANES");
         check(q.size() == ix.recipes.at("dflash.blk.0.attn_q.weight").bytes, "realized assistant q matches NVFP4_PLANES");
         check(norm.size() == ix.kir.at("norm.weight").size, "selector/norm keep BF16 bytes");
         const auto& live_fc = ix.live.at("fc.weight");
         check(live_fc.source == "assistant", "live fc stays on the assistant shard");
-        check(!fc.empty() && fc[0] == 1, "fc realize copies official codes");
+        check(!fc0.empty() && fc0[0] == 1, "fc.0 realize copies official codes");
+        check(fc4 != fc0, "fc.4 realize copies a later 64-value group slice");
         check(!q.empty() && q[0] == 1, "assistant projection realize copies official codes");
     } else {
         check(!ix.dflash, "target-only native load keeps DFlash unbound");
         check(ix.recipes.count("dflash.fc.0.weight") == 0, "target-only load does not invent dflash recipes");
+        check(ix.recipes.count("dflash.fc.4.weight") == 0, "target-only load does not invent later fc slices");
     }
     check(!ix.content_id.empty(), "native index records model.kir content_id");
     const std::string content_id = ix.content_id;

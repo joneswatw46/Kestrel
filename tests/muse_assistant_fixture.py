@@ -14,15 +14,19 @@ HEADS = 2
 KV_HEADS = 1
 HEAD_DIM = 128
 BLOCK = 16
+# Official DFlash2 taps. CPU target fixtures raise config layers so these IDs fit.
+OFFICIAL_TAPS = [1, 13, 25, 37, 49]
+DFLASH_TARGET_LAYERS = 50
 
 
 def assistant_tensors(hidden: int = 256, vocab: int = 128, ff: int = 256,
                       taps: list[int] | None = None) -> dict[str, tuple[str, list[int], bytes]]:
-    taps = list(taps or [0])
+    taps = list(taps or OFFICIAL_TAPS)
     tensors: dict[str, tuple[str, list[int], bytes]] = {}
 
     def fp4(module: str, rows: int, k: int) -> None:
-        codes = bytes((i * 17 + 1) & 0xFF for i in range(rows * (k // 2)))
+        # Mix in i>>8 so 5-tap fc slices are not identical under a 256-byte period.
+        codes = bytes((i + (i >> 8) + 1) & 0xFF for i in range(rows * (k // 2)))
         tensors[module + ".weight"] = ("U8", [rows, k // 2], codes)
         tensors[module + ".weight_scale"] = ("F8_E4M3", [rows, k // 16], bytes([0x38]) * (rows * (k // 16)))
         tensors[module + ".weight_scale_2"] = ("F32", [], struct.pack("<f", 1.0))
@@ -64,9 +68,9 @@ def assistant_tensors(hidden: int = 256, vocab: int = 128, ff: int = 256,
 
 
 def write_assistant_fixture(root: Path, *, hidden: int = 256, vocab: int = 128, ff: int = 256,
-                            taps: list[int] | None = None, mutate=None) -> None:
+                            taps: list[int] | None = None, target_layers: int = 1, mutate=None) -> None:
     root.mkdir()
-    taps = list(taps or [0])
+    taps = list(taps or OFFICIAL_TAPS)
     payload = assistant_tensors(hidden, vocab, ff, taps)
     config = {
         "architectures": ["DFlash2DraftModel"],
@@ -83,7 +87,7 @@ def write_assistant_fixture(root: Path, *, hidden: int = 256, vocab: int = 128, 
         "hidden_act": "silu",
         "attention_bias": False,
         "is_causal": False,
-        "num_target_layers": 1,
+        "num_target_layers": target_layers,
         "sliding_window": 2048,
         "use_sliding_window": True,
         "layer_types": ["sliding_attention"] * ASSISTANT_LAYERS,

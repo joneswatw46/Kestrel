@@ -41,6 +41,8 @@ SPEC-015／DES-017。保留上層與高精度 Reference，明示選擇 Native；
 
 推測解碼沿用上述執行邊界。模型宣告支援的草稿來源、目標批次與可回復狀態，排程依請求的解碼策略、餘額和實測收益選路。共用層只處理候選前綴與提交範圍。見[單路批次與回退契約](speculative.md)。
 
+Muse DFlash2 走雙目錄原生載入：官方目標目錄加官方 assistant 目錄，顯式 `--assistant`。中間層第一次記錄兩份身分，之後重核。官方 `fc` 在 realize 時切成 `dflash.fc.0..4`，不寫產品 `.basalt`，不把 drafter 烤進目標，也不在載入時轉換。目標-only Muse 仍可載入。Muse `--spec` 0..16；`--spec >= 2` 需要已核 assistant。Nano MTP 範圍不變。見 [Muse DFlash2](muse-dflash.md)。
+
 ## 3. 權重載入與準備產物
 
 啟動時先讀來源與 adapter 描述，核對版本、投影、形狀與精度，再依裝置和可用記憶體篩除不可行配置。手動值優先，未指定的參數才採用相容設定或執行短測。每次啟動重查容量。[前五層上傳分塊原型](startup-lora.md)只覆蓋局部，V1 必須完成 [SPEC-014 整模驗收](validation-plan.md#v1-聯合最佳化)。

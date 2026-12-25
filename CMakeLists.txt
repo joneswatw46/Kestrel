@@ -258,7 +258,7 @@ if(BUILD_TESTING)
   set_tests_properties(muse-native PROPERTIES LABELS "tp1")
   add_test(NAME muse-http COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_http.py $<TARGET_FILE:kestrel-run>)
-  set_tests_properties(muse-http PROPERTIES LABELS "tp1" TIMEOUT 90)
+  set_tests_properties(muse-http PROPERTIES LABELS "tp1" TIMEOUT 120)
   add_test(NAME muse-dflash COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_dflash.py $<TARGET_FILE:kestrel-run>
            $<TARGET_FILE:kestrel-muse-native-test>)

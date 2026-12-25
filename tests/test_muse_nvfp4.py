@@ -73,8 +73,10 @@ def fixture_tensors() -> dict[str, tuple[str, list[int], bytes]]:
     return tensors
 
 
-def write_muse_fixture(root: Path, *, mutate=None) -> None:
+def write_muse_fixture(root: Path, *, mutate=None, layers: int = 1) -> None:
     root.mkdir()
+    if layers < 1:
+        raise ValueError("Muse fixture needs at least one language layer")
     quantized = {
         "model.language_model.layers.0.mlp.gate_proj": {"quant_algo": "NVFP4", "group_size": 16},
         "model.language_model.layers.0.mlp.up_proj": {"quant_algo": "NVFP4", "group_size": 16},
@@ -102,7 +104,7 @@ def write_muse_fixture(root: Path, *, mutate=None) -> None:
         "image_token_id": 1,
         "text_config": {
             "model_type": "muse_glimmer_text",
-            "num_hidden_layers": 1,
+            "num_hidden_layers": layers,
             "hidden_size": 256,
             "intermediate_size": 256,
             "vocab_size": 128,
@@ -110,7 +112,7 @@ def write_muse_fixture(root: Path, *, mutate=None) -> None:
             "num_key_value_heads": 1,
             "head_dim": 128,
             "sliding_window": 16,
-            "layer_types": ["sliding_attention"],
+            "layer_types": ["sliding_attention"] * layers,
             "rms_norm_eps": 1e-5,
             "post_norm_eps": 1e-8,
             "qk_scale_factor": 1.0,

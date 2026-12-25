@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import muse_nvfp4  # noqa: E402
-from muse_assistant_fixture import assistant_tensors, write_assistant_fixture  # noqa: E402
+from muse_assistant_fixture import (  # noqa: E402
+    DFLASH_TARGET_LAYERS, OFFICIAL_TAPS, assistant_tensors, write_assistant_fixture,
+)
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from text.official import OfficialDirError  # noqa: E402
 from text.plan import PLAN_FILES, PlanError, ensure_startup_plan, hash_file, verify_startup_plan  # noqa: E402
@@ -58,8 +60,8 @@ def main() -> None:
         base = Path(tmp)
         muse = base / "muse"
         assistant = base / "assistant"
-        write_muse_fixture(muse)
-        write_assistant_fixture(assistant)
+        write_muse_fixture(muse, layers=DFLASH_TARGET_LAYERS)
+        write_assistant_fixture(assistant, target_layers=DFLASH_TARGET_LAYERS)
 
         dest = ensure_startup_plan(muse, pin_official=False, assistant_dir=assistant)
         lock = json.loads((dest / "model.lock").read_text())
@@ -70,13 +72,15 @@ def main() -> None:
         assistant_rows = [row for row in kir["tensors"].values() if row.get("source") == "assistant"]
         if len(assistant_rows) != 153:
             raise SystemExit(f"KIR must record 153 assistant tensors, got {len(assistant_rows)}")
-        if kir["tensors"]["fc.weight"]["shape"] != [256, 128]:
-            raise SystemExit(f"KIR must keep official fc as one tensor: {kir['tensors']['fc.weight']}")
+        if kir["tensors"]["fc.weight"]["shape"] != [256, 640]:
+            raise SystemExit(f"KIR must keep official 5-tap fc as one tensor: {kir['tensors']['fc.weight']}")
         if kir["tensors"]["fc.weight"].get("source") != "assistant":
             raise SystemExit("KIR fc must record source assistant")
         realize = kir["layout"]["assistant"]["realize"]["fc"]
-        if realize["dest"] != ["dflash.fc.0"] or realize["kept"] != "one [H][5H] tensor":
-            raise SystemExit(f"KIR must record the fc realize mapping: {realize}")
+        if realize["dest"] != [f"dflash.fc.{j}" for j in range(5)] or realize["kept"] != "one [H][5H] tensor":
+            raise SystemExit(f"KIR must record the 5-tap fc realize mapping: {realize}")
+        if kir["layout"]["assistant"]["geometry"]["taps"] != OFFICIAL_TAPS:
+            raise SystemExit(f"assistant geometry must keep official taps: {kir['layout']['assistant']['geometry']}")
         target_order = [name for name in kir["source_order"] if kir["tensors"][name].get("source") != "assistant"]
         assistant_order = [name for name in kir["source_order"] if kir["tensors"][name].get("source") == "assistant"]
         if kir["load_order"] != target_order + assistant_order:
@@ -139,8 +143,8 @@ def main() -> None:
             raise SystemExit("wrong assistant must not write a passing plan")
 
         taps = base / "tap-assistant"
-        write_muse_fixture(base / "tap-target")
-        write_assistant_fixture(taps, taps=[9])
+        write_muse_fixture(base / "tap-target", layers=DFLASH_TARGET_LAYERS)
+        write_assistant_fixture(taps, taps=[99], target_layers=DFLASH_TARGET_LAYERS)
         expect_fail(lambda: ensure_startup_plan(base / "tap-target", pin_official=False,
                                                 assistant_dir=taps),
                     "tap mismatch", "tap mismatch must fail")

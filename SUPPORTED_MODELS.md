@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [Mistral NemoChonk Nano 95B A7B Preview 固定版](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07)，單張 RTX PRO 5000 72GB，SM120 TP1 | 部分驗證 | 原生全載、全量回讀、三個矩陣解碼已實測。另一提交驗過普通首答。新管理工具仍待同版實機驗收。 |
 | 衍生重打包、其他 revision、非對稱 Gate/Up 位寬、DeepSeek EXL3、SM121、TP2 | 本配方不支援 | 不推測量化方式、不套用融合 kernel、不改寫原檔。 |
+| Muse Glimmer 1.5 NVFP4 目標目錄加官方 assistant 目錄，顯式 `--assistant` | 雙目錄 DFlash2 | 中間層記錄兩份身分；realize 把官方 5-tap `fc` 切成 `dflash.fc.0..4`。Muse `--spec` 0..16。目標-only 仍可載入。細節與收據見 [muse-dflash.md](docs/muse-dflash.md)。不改上一列 Nano 聲明。 |
 
 此處「已驗證」限同版通過完整適用範圍的組合，目前沒有這一級。「部分驗證」只承認列出的實驗。「相容待驗」只代表辨識成功，不能當成數值或生成通過。新配方需附來源、SHA、執行條件、命令、版本、原始結果與未驗邊界。權重和私有快取依[上游授權](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07/LICENSE.md)另行取得和保管，倉庫不含模型副本。
 

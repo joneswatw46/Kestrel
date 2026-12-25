@@ -185,6 +185,7 @@ class ProcessEngine:
         self._stdout_eof = False
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
+        self.drafter_load: list[str] = []
         self._start()
 
     def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
@@ -211,6 +212,23 @@ class ProcessEngine:
     def _stderr_text(self) -> str:
         with self._stderr_lock:
             return "".join(self._stderr_tail).strip()
+
+    def drafter_load_evidence(self) -> list[str]:
+        """Engine lines that show the Muse DFlash2 drafter was bound or loaded."""
+        keys = ("drafter", "dflash", "native assistant")
+        with self._stderr_lock:
+            lines = list(self._stderr_tail)
+        return [line.strip() for line in lines if any(key in line.lower() for key in keys)]
+
+    def _capture_drafter_load(self) -> None:
+        deadline = time.time() + 0.5
+        while time.time() < deadline:
+            evidence = self.drafter_load_evidence()
+            if evidence or not self.assistant_dir:
+                self.drafter_load = evidence
+                return
+            time.sleep(0.01)
+        self.drafter_load = self.drafter_load_evidence()
 
     def _readline(self, timeout: float | None = None) -> str | None:
         if self._stdout_eof:
@@ -259,6 +277,7 @@ class ProcessEngine:
                 if line is None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
                 if line.startswith("READY "):
+                    self._capture_drafter_load()
                     return
             raise EngineError("engine did not become READY")
         except Exception:
@@ -394,6 +413,7 @@ class ProcessEngine:
         self._stdout_eof = False
         with self._stderr_lock:
             self._stderr_tail = []
+        self.drafter_load = []
         self._start()
 
     def close(self) -> None:

@@ -72,7 +72,8 @@ MIN_CONTEXT = 1024
 
 class Service:
     def __init__(self, model_dir: Path, tokenizer, engine, max_tokens: int,
-                 max_context: int = 8192, family: str = "nano", vision: bool = False):
+                 max_context: int = 8192, family: str = "nano", vision: bool = False,
+                 spec: int = 0, dflash: str = "off", drafter: list[str] | None = None):
         self.model_dir = model_dir
         self.tokenizer = tokenizer
         self.engine = engine
@@ -81,6 +82,9 @@ class Service:
         self.slot = Slot(engine)
         self.family = family
         self.vision = vision
+        self.spec = spec
+        self.dflash = dflash
+        self.drafter = list(drafter or [])
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
 
     def encode_chat(self, messages: list[dict], tools: list[dict] | None = None,
@@ -221,7 +225,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         if path in ("/health", "/v1/health"):
-            self._json(200, {"status": "ok", "slot": "busy" if self.server.svc.slot.busy else "idle"})
+            svc = self.server.svc
+            payload = {
+                "status": "ok",
+                "slot": "busy" if svc.slot.busy else "idle",
+                "spec": svc.spec,
+                "dflash": svc.dflash,
+            }
+            if svc.drafter:
+                payload["drafter"] = list(svc.drafter)
+            self._json(200, payload)
             return
         if path == "/v1/models":
             self._json(200, {"object": "list", "data": [{
@@ -456,10 +469,17 @@ def main(argv: list[str] | None = None) -> int:
                                max_context=args.max_context, vision=args.vision,
                                encode_timeout=args.encode_timeout,
                                assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None)
+    dflash = "assistant" if family == "muse" and spec >= 2 else "off"
+    drafter = list(getattr(engine, "drafter_load", []) or [])
+    if args.mock_engine and dflash == "assistant":
+        drafter = ["mock: verified assistant plan, dflash=assistant"]
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
-                  vision=args.vision)
+                  vision=args.vision, spec=spec, dflash=dflash, drafter=drafter)
     httpd = TextServer((args.host, args.port), svc)
-    print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} temperature=0", flush=True)
+    print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} dflash={dflash} temperature=0",
+          flush=True)
+    for line in drafter:
+        print(f"drafter-load: {line}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

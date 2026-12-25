@@ -61,7 +61,7 @@ Muse `--spec` 接受整數 0..16。
 
 ## 4. 支援聲明
 
-Mac CPU：`ctest --test-dir build/cpu` 74/74 通過，含 `muse-nvfp4`、`muse-native`、`muse-http`、`muse-dflash`、`text-service`。覆蓋 153 張量索引、雙來源第一次／之後載入、缺／錯 assistant、未知格式、tap 不符、目標目錄 stray `dflash.*`、`.basalt`、計畫記錄 drafter 但目錄消失、HTTP／launcher spec 規則、目標-only Muse 回歸、Nano spec 回歸。
+Mac CPU：`ctest --test-dir build/cpu` 含 `muse-nvfp4`、`muse-native`、`muse-http`、`muse-dflash`、`text-service`。覆蓋 153 張量索引、官方 5-tap `fc` realize 成 `dflash.fc.0..4`、雙來源第一次／之後載入、缺／錯 assistant、未知格式、tap 不符、目標目錄 stray `dflash.*`、`.basalt`、計畫記錄 drafter 但目錄消失、HTTP／launcher 在雙目錄省略 `--spec` 時預設 16、HTTP 露出 drafter-load 證據、目標-only Muse 回歸、Nano spec 回歸。
 
 RTX5000、Basalt pin `v0.11.0` / `14a54d72362ff3c92d15acc19fd3054cf20bc3b6`，維護鎖窗口內：
 
