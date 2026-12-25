@@ -184,6 +184,37 @@ def main() -> None:
             if needed not in formats:
                 raise SystemExit(f"KIR missing mixed format {needed}: {formats}")
         verify_startup_plan(muse, pin_official=False)
+        if not (dest / "hash.receipt").is_file():
+            raise SystemExit("Muse first load must write hash.receipt")
+        import text.plan as plan_mod
+        hash_calls: list[str] = []
+        original_hash = plan_mod.hash_file
+
+        def wrapped_hash(path):
+            hash_calls.append(Path(path).name)
+            return original_hash(path)
+
+        plan_mod.hash_file = wrapped_hash
+        try:
+            verify_startup_plan(muse, pin_official=False)
+        finally:
+            plan_mod.hash_file = original_hash
+        if hash_calls:
+            raise SystemExit(f"later Muse verify must reuse hash.receipt: {hash_calls}")
+        tok_cfg = muse / "tokenizer_config.json"
+        original_cfg = tok_cfg.read_text()
+        tok_cfg.write_text(original_cfg + "\n")
+        hash_calls.clear()
+        plan_mod.hash_file = wrapped_hash
+        try:
+            expect_fail(lambda: verify_startup_plan(muse, pin_official=False),
+                        "hash mismatch", "changed Muse file must fail before GPU")
+        finally:
+            plan_mod.hash_file = original_hash
+            tok_cfg.write_text(original_cfg)
+        if "tokenizer_config.json" not in hash_calls:
+            raise SystemExit(f"changed Muse identity must rehash: {hash_calls}")
+        verify_startup_plan(muse, pin_official=False)
         launched = run_launch(["--model-dir", str(muse), "--mock-engine", "--check"])
         if launched.returncode != 0 or "intermediate plan verified" not in launched.stdout:
             raise SystemExit(f"launcher must accept Muse fixture after first load: {launched}")

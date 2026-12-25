@@ -14,6 +14,7 @@ REV = "10be8b0abc62ea899ac715f7d9ad29517b203604"
 KERNEL = "kestrel-basalt/museglimmer/nvfp4-mixed"
 MAPPING = "official-muse-nvfp4-mixed"
 RECIPE = "muse-glimmer-nvfp4"
+HASH_RECEIPT = "hash.receipt"
 KERNELS = {
     "mlp": "basalt.museglimmer.nvfp4",
     "attention": "basalt.museglimmer.w4a16-nvfp4",
@@ -404,13 +405,92 @@ def make_kplan_defaults(plan: dict) -> dict:
 
 
 def hash_muse_files(root: Path) -> dict[str, str]:
+    hashes, _identities = hash_muse_files_with_identity(root)
+    return hashes
+
+
+def hash_muse_files_with_identity(root: Path) -> tuple[dict[str, str], dict[str, dict[str, int]]]:
     from text.plan import file_identity, hash_file
 
     identities = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
     hashes = {name: hash_file(root / name) for name in MUSE_OFFICIAL}
     after = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
     _require(after == identities, "source changed during hash")
-    return hashes
+    return hashes, identities
+
+
+def _receipt_row_matches(row, identity: dict[str, int]) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    for key, value in identity.items():
+        if row.get(key) != value:
+            return None
+    sha = row.get("sha256")
+    if not isinstance(sha, str) or len(sha) != 64:
+        return None
+    return sha
+
+
+def read_muse_hash_receipt(plan_dir: Path, root: Path) -> dict | None:
+    from text.plan import unique_fields
+
+    path = Path(plan_dir) / HASH_RECEIPT
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict) or obj.get("schema") != 1:
+        return None
+    if obj.get("root") != str(Path(root).resolve()):
+        return None
+    files = obj.get("files")
+    if not isinstance(files, dict) or set(files) != set(MUSE_OFFICIAL):
+        return None
+    return files
+
+
+def muse_digests(root: Path, plan_dir: Path | None = None
+                 ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
+    """Reuse a later-load receipt when the official Muse file identity is unchanged."""
+    from text.plan import file_identity
+
+    root = Path(root)
+    identities = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
+    if plan_dir is not None:
+        recorded = read_muse_hash_receipt(Path(plan_dir), root)
+        if recorded is not None:
+            hashes = {}
+            reused = True
+            for name in MUSE_OFFICIAL:
+                sha = _receipt_row_matches(recorded.get(name), identities[name])
+                if sha is None:
+                    reused = False
+                    break
+                hashes[name] = sha
+            if reused:
+                return hashes, True, identities
+    hashes, hashed_identities = hash_muse_files_with_identity(root)
+    return hashes, False, hashed_identities
+
+
+def store_muse_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str],
+                            identities: dict[str, dict[str, int]]) -> None:
+    from text.plan import PlanError, _publish, encode, file_identity
+
+    root = Path(root).resolve()
+    current = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
+    if current != identities:
+        raise PlanError("source changed during hash")
+    files = {name: dict(identities[name], sha256=hashes[name]) for name in MUSE_OFFICIAL}
+    try:
+        _publish(Path(plan_dir) / HASH_RECEIPT, encode(dict(schema=1, root=str(root), files=files)))
+    except OSError:
+        current = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
+        if current != identities:
+            raise PlanError("source changed during hash")
+        return
 
 
 def pin_muse_official(hashes: dict[str, str]) -> None:
@@ -483,7 +563,7 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     cache = Path(cache_dir) if cache_dir else default_cache()
     plan_dir = find_plan_dir(root, cache)
     refuse_basalt(plan_dir)
-    hashes = hash_muse_files(root)
+    hashes, reused, identities = muse_digests(root, plan_dir)
     if pin_official:
         pin_muse_official(hashes)
     lock_raw, lock = _load(plan_dir / "model.lock")
@@ -518,6 +598,12 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         require_muse_tensor_formats(kir, plan)
     except MuseError as exc:
         raise PlanError(f"layout identity mismatch: {exc}") from exc
+    from text.plan import file_identity
+    current = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
+    if current != identities:
+        raise PlanError("source changed during hash")
+    if not reused:
+        store_muse_hash_receipt(plan_dir, root, hashes, identities)
     return plan_dir
 
 
