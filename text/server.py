@@ -385,6 +385,7 @@ class TextServer(ThreadingHTTPServer):
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kestrel-text")
     ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--assistant")
     ap.add_argument("--cache")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
@@ -408,8 +409,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         model_dir = require_official_dir(args.model_dir)
         muse = muse_nvfp4.looks_like_muse_dir(model_dir)
+        if args.assistant:
+            if not muse:
+                raise ValueError("--assistant is only valid with an official Muse directory")
+            os.environ["KESTREL_ASSISTANT"] = str(Path(args.assistant).resolve())
+        elif muse:
+            os.environ.pop("KESTREL_ASSISTANT", None)
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
-        plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine)
+        plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine,
+                                       assistant_dir=args.assistant)
         # Identity/layout already verified. Runtime then reads kplan defaults.
         plan = json.loads((plan_dir / "execution.kplan").read_bytes())
         if muse:
@@ -427,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     try:
-        spec = resolve_spec(family, model_dir, args.spec, mock_engine=args.mock_engine)
+        spec = resolve_spec(family, model_dir, args.spec, mock_engine=args.mock_engine, plan=plan)
     except SpecError as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
@@ -446,7 +454,8 @@ def main(argv: list[str] | None = None) -> int:
         engine = ProcessEngine(args.engine_bin, str(model_dir), spec=spec,
                                cache_dir=str(cache_dir) if cache_dir is not None else None,
                                max_context=args.max_context, vision=args.vision,
-                               encode_timeout=args.encode_timeout)
+                               encode_timeout=args.encode_timeout,
+                               assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None)
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
                   vision=args.vision)
     httpd = TextServer((args.host, args.port), svc)

@@ -29,6 +29,7 @@ struct KirTensor {
     std::uint64_t size = 0;
     std::string encoding;
     std::string format;
+    std::string source;
 };
 
 // Mapping selected from model.kir / execution.kplan layout identity.

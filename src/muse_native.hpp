@@ -22,6 +22,8 @@ struct LiveTensor {
     std::vector<std::uint64_t> shape;
     std::uint64_t offset = 0;
     std::uint64_t size = 0;
+    std::string root;
+    std::string source;
 };
 
 struct Recipe {
@@ -32,20 +34,27 @@ struct Recipe {
     int type = 0;
     std::uint64_t bytes = 0;
     std::vector<std::uint64_t> shape;
+    int slice = -1;
+    int slices = 0;
+    std::int64_t full_k = 0;
 };
 
 struct NativeIndex {
     std::string root;
+    std::string assistant_root;
     std::map<std::string, LiveTensor> live;
     std::map<std::string, KirTensor> kir;
     std::map<std::string, Recipe> recipes;
     LayoutMapping mapping;
     std::string content_id;
+    bool dflash = false;
 };
 
 bool is_official_dir(const std::filesystem::path& path);
 bool index_shards(const std::filesystem::path& root, std::map<std::string, LiveTensor>& live,
                   std::string& err);
+bool index_assistant_shard(const std::filesystem::path& root, std::map<std::string, LiveTensor>& live,
+                           std::string& err);
 bool match_kir(const std::map<std::string, LiveTensor>& live,
                const std::map<std::string, KirTensor>& kir, std::string& err);
 bool bind_text_recipes(NativeIndex& ix, std::string& err);

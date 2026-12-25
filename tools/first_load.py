@@ -20,14 +20,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--inspect")
     parser.add_argument("--pin-official", action="store_true")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--assistant")
     args = parser.parse_args(argv)
     try:
         if args.verify:
             from text.plan import verify_startup_plan
-            verify_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official)
+            verify_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official,
+                                assistant_dir=args.assistant)
         else:
             ensure_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official,
-                                inspect=args.inspect)
+                                inspect=args.inspect, assistant_dir=args.assistant)
     except (OfficialDirError, PlanError, ValueError) as exc:
         print(f"first-load: {exc}", file=sys.stderr)
         return 2

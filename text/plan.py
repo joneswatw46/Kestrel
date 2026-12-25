@@ -405,8 +405,9 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         raise PlanError("model directory missing")
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
-            return muse_nvfp4.create_muse_plan(root, cache_dir, pin_official=pin_official, mode=mode)
-        except muse_nvfp4.MuseError as exc:
+            return muse_nvfp4.create_muse_plan(root, cache_dir, pin_official=pin_official, mode=mode,
+                                               assistant_dir=muse_nvfp4.assistant_dir_from())
+        except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
     for name in OFFICIAL:
         if not (root / name).is_file():
@@ -473,7 +474,8 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
 
 
 def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                        *, pin_official: bool = True, inspect: str | Path | None = None) -> Path:
+                        *, pin_official: bool = True, inspect: str | Path | None = None,
+                        assistant_dir: str | Path | None = None) -> Path:
     """Create the intermediate layer on first load, otherwise verify only."""
     root = Path(model_dir)
     refuse_basalt(root)
@@ -481,9 +483,12 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         raise PlanError("model directory missing")
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
-            return muse_nvfp4.ensure_muse_plan(root, cache_dir, pin_official=pin_official)
-        except muse_nvfp4.MuseError as exc:
+            return muse_nvfp4.ensure_muse_plan(root, cache_dir, pin_official=pin_official,
+                                               assistant_dir=assistant_dir)
+        except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
+    if assistant_dir:
+        raise PlanError("--assistant is only valid with an official Muse directory")
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise PlanError(f"missing official file: {name}")
@@ -510,7 +515,8 @@ def _load(path: Path) -> tuple[bytes, dict]:
 def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
                         *, pin_official: bool = True,
                         known_hashes: dict[str, str] | None = None,
-                        known_identities: dict[str, dict[str, int]] | None = None
+                        known_identities: dict[str, dict[str, int]] | None = None,
+                        assistant_dir: str | Path | None = None
                         ) -> Path:
     root = Path(model_dir)
     refuse_basalt(root)
@@ -518,9 +524,12 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         raise PlanError("model directory missing")
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
-            return muse_nvfp4.verify_muse_plan(root, cache_dir, pin_official=pin_official)
-        except muse_nvfp4.MuseError as exc:
+            return muse_nvfp4.verify_muse_plan(root, cache_dir, pin_official=pin_official,
+                                               assistant_dir=assistant_dir)
+        except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
+    if assistant_dir:
+        raise PlanError("--assistant is only valid with an official Muse directory")
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise PlanError(f"missing official file: {name}")

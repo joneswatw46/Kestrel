@@ -559,6 +559,10 @@ bool run_first_load(const fs::path& model_dir, const fs::path& cache_dir, bool p
     }
     if (pin_official) args.push_back("--pin-official");
     if (verify_only) args.push_back("--verify");
+    if (const char* assistant = std::getenv("KESTREL_ASSISTANT"); assistant && *assistant) {
+        args.push_back("--assistant");
+        args.push_back(assistant);
+    }
 
     int pipefd[2];
     if (pipe(pipefd) != 0) return fail(err, "cannot start first-load helper");
@@ -1383,6 +1387,10 @@ bool load_kir_tensors(const fs::path& model_dir, const fs::path& cache_dir,
             return fail(err, "KIR tensor " + name + " is missing a size");
         as_string(field(row, "encoding"), rec.encoding);
         as_string(field(row, "format"), rec.format);
+        as_string(field(row, "source"), rec.source);
+        if (muse && rec.source.empty()) rec.source = "target";
+        if (muse && rec.source != "target" && rec.source != "assistant")
+            return fail(err, "KIR tensor " + name + " source role is not target|assistant");
         const std::string& fmt = !rec.format.empty() ? rec.format : rec.encoding;
         if (fmt.empty() || !(muse ? muse_implemented_format(fmt) : implemented_format(fmt)))
             return fail(err, "unknown format on KIR tensor " + name);

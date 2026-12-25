@@ -531,10 +531,10 @@ def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
 
 def test_spec_stays_off(model_dir: Path) -> None:
     if resolve_spec("muse", model_dir, None) != 0 or resolve_spec("muse", model_dir, 0) != 0:
-        raise SystemExit("Muse must stay --spec 0 without a dflash pack")
+        raise SystemExit("Muse must stay --spec 0 without a verified assistant")
     try:
         resolve_spec("muse", model_dir, 2)
-        raise SystemExit("Muse --spec 2 must be refused without a dflash pack")
+        raise SystemExit("Muse --spec 2 must be refused without a verified assistant")
     except SpecError:
         pass
     stray = model_dir / "dflash.stub"
@@ -551,13 +551,13 @@ def test_spec_stays_off(model_dir: Path) -> None:
          "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
          "--port", "9", "--spec", "2"],
         text=True, capture_output=True)
-    if refused.returncode == 0 or "dflash" not in (refused.stderr + refused.stdout):
-        raise SystemExit(f"Muse HTTP must refuse --spec 2 without a dflash pack: {refused}")
+    if refused.returncode == 0 or "assistant" not in (refused.stderr + refused.stdout):
+        raise SystemExit(f"Muse HTTP must refuse --spec 2 without a verified assistant: {refused}")
     launched = subprocess.run(
         [str(LAUNCH), "--model-dir", str(model_dir), "--mock-engine", "--spec", "2"],
         text=True, capture_output=True)
-    if launched.returncode == 0 or "dflash" not in (launched.stderr + launched.stdout):
-        raise SystemExit(f"Muse launcher must refuse --spec 2 without a dflash pack: {launched}")
+    if launched.returncode == 0 or "assistant" not in (launched.stderr + launched.stdout):
+        raise SystemExit(f"Muse launcher must refuse --spec 2 without a verified assistant: {launched}")
 
 
 def test_launcher_starts_mock(model_dir: Path) -> None:

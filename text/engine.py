@@ -161,7 +161,7 @@ class ProcessEngine:
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
-                 encode_timeout: float = 300):
+                 encode_timeout: float = 300, assistant_dir: str | None = None):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
@@ -174,6 +174,7 @@ class ProcessEngine:
         self.ready_timeout = ready_timeout
         self.vision = vision
         self.encode_timeout = encode_timeout
+        self.assistant_dir = assistant_dir
         self._vision_dir: tempfile.TemporaryDirectory[str] | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
@@ -230,6 +231,10 @@ class ProcessEngine:
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
+        if self.assistant_dir:
+            env["KESTREL_ASSISTANT"] = self.assistant_dir
+        else:
+            env.pop("KESTREL_ASSISTANT", None)
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, env=env)

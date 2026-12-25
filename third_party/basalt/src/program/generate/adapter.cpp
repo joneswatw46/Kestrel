@@ -500,7 +500,6 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
     if (native_muse && o.serve) {
         if (o.grammar)
             return fatal_start_error("--serve: native Muse keeps tools and grammar off");
-        o.spec = 0;
         std::map<std::string, std::vector<uint8_t>> tables;
         std::string terr;
         if (!basalt::models::museglimmer::native_tokenizer_tables(o.model, tables, terr))

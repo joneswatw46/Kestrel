@@ -140,6 +140,36 @@ int main(int argc, char** argv) {
     } else {
         check(ix.recipes.count("v.patch_embd") == 0, "partial vision tensors do not invent a tower");
     }
+    if (const char* assistant = std::getenv("KESTREL_ASSISTANT"); assistant && *assistant) {
+        check(ix.dflash, "verified assistant binds dflash recipes");
+        check(ix.recipes.count("dflash.fc.0.weight") == 1, "fc splits into dflash.fc.0");
+        check(ix.recipes.count("dflash.blk.0.attn_q.weight") == 1, "assistant q_proj binds to dflash.blk.0.attn_q");
+        check(ix.recipes.count("dflash.selector.pred") == 1, "selector codebook binds as BF16");
+        check(ix.kir.at("fc.weight").source == "assistant", "KIR keeps official fc on the assistant source");
+        std::vector<std::uint8_t> fc, q, norm;
+        if (!kestrel::muse::realize(ix, "dflash.fc.0.weight", fc, err)) {
+            std::fprintf(stderr, "muse native contract: dflash fc realize failed: %s\n", err.c_str());
+            return 1;
+        }
+        if (!kestrel::muse::realize(ix, "dflash.blk.0.attn_q.weight", q, err)) {
+            std::fprintf(stderr, "muse native contract: dflash q realize failed: %s\n", err.c_str());
+            return 1;
+        }
+        if (!kestrel::muse::realize(ix, "dflash.norm.weight", norm, err)) {
+            std::fprintf(stderr, "muse native contract: dflash norm realize failed: %s\n", err.c_str());
+            return 1;
+        }
+        check(fc.size() == ix.recipes.at("dflash.fc.0.weight").bytes, "realized fc slice matches NVFP4_PLANES");
+        check(q.size() == ix.recipes.at("dflash.blk.0.attn_q.weight").bytes, "realized assistant q matches NVFP4_PLANES");
+        check(norm.size() == ix.kir.at("norm.weight").size, "selector/norm keep BF16 bytes");
+        const auto& live_fc = ix.live.at("fc.weight");
+        check(live_fc.source == "assistant", "live fc stays on the assistant shard");
+        check(!fc.empty() && fc[0] == 1, "fc realize copies official codes");
+        check(!q.empty() && q[0] == 1, "assistant projection realize copies official codes");
+    } else {
+        check(!ix.dflash, "target-only native load keeps DFlash unbound");
+        check(ix.recipes.count("dflash.fc.0.weight") == 0, "target-only load does not invent dflash recipes");
+    }
     check(!ix.content_id.empty(), "native index records model.kir content_id");
     const std::string content_id = ix.content_id;
     auto short_ix = ix;

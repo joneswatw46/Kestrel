@@ -9,8 +9,13 @@
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/meta.hpp"
 #include "models/museglimmer/model.hpp"
+#include "models/museglimmer/native_pack.hpp"
 #include "models/museglimmer/split.hpp"
 #include "pretok_cased.hpp"
+
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 
 namespace basalt::models::museglimmer {
 namespace {
@@ -82,6 +87,10 @@ public:
         }
         if (!o.spec_given) o.spec = block;
         if (o.spec >= 2 && block == 0) {
+            if (is_official_dir(o.model)) {
+                basalt::log::error("basalt museglimmer", "--spec %d needs a verified assistant directory", o.spec);
+                return 2;
+            }
             basalt::log::warn("basalt museglimmer", "--spec %d off: the pack has no drafter", o.spec);
             o.spec = 0;
         }
@@ -98,6 +107,19 @@ private:
     static constexpr int kMaxSlots = 64;
     // the drafter's block (its widest window) when the pack holds one, else 0
     static int draft_block(const std::string& path) {
+        if (is_official_dir(path)) {
+            const char* assistant = std::getenv("KESTREL_ASSISTANT");
+            if (!assistant || !*assistant) return 0;
+            std::ifstream in(std::string(assistant) + "/config.json");
+            if (!in) return 0;
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            core::Json cfg;
+            std::string err;
+            if (!core::parse_json(text.data(), text.size(), cfg, err) || !cfg.is_object()) return 0;
+            const core::Json* dc = cfg.get("dflash_config");
+            const core::Json* n = dc ? dc->get("block_size") : nullptr;
+            return n ? std::min(kRows, (int) n->num()) : 0;
+        }
         core::ModelFile file;
         std::string err;
         const core::Json* kv = !path.empty() && file.open(path, err) && file.load_meta(err) ? file.meta().get("gguf_kv") : nullptr;
