@@ -76,6 +76,55 @@ def main() -> None:
         if bad.returncode == 0 or "load_order" not in (bad.stderr + bad.stdout):
             raise SystemExit(f"reversed Nano load_order must fail: {bad}")
 
+        measured = Path(tmp) / "nano-measured"
+        write_official_stub(measured)
+        write_fixture_plan(measured)
+        params = {
+            "n_layers": 2,
+            "hybrid_layer_pattern": "M*",
+            "norm_eps": 1e-05,
+            "rope_theta": 10000.0,
+            "routed_scale": 3.16,
+            "moe": {"num_experts": 1},
+        }
+        (measured / "params.json").write_text(json.dumps(params))
+        tensors = layout_id.official_fixture_tensors()
+        source_order = list(tensors)
+        measured_order = layout_id.measure_load_order(params, tensors, source_order)
+        if measured_order == source_order:
+            raise SystemExit("measured Nano load_order must differ from source_order")
+        rewrite_layout(measured, lambda kir, plan: kir["layout"].__setitem__(
+            "load_order", list(measured_order)))
+        measured_ok = run_native(measured)
+        if measured_ok.returncode != 0:
+            raise SystemExit(
+                f"Nano load must accept measured assembly order with float params: "
+                f"{measured_ok.stdout}{measured_ok.stderr}")
+
+        source_fallback = Path(tmp) / "nano-source-fallback"
+        write_official_stub(source_fallback)
+        write_fixture_plan(source_fallback)
+        (source_fallback / "params.json").write_text(json.dumps(params))
+        source_bad = run_native(source_fallback)
+        if source_bad.returncode == 0 or "load_order" not in (source_bad.stderr + source_bad.stdout):
+            raise SystemExit(
+                f"official-like params must reject source_order as load_order: {source_bad}")
+
+        swapped_roles = Path(tmp) / "nano-expert-roles"
+        write_official_stub(swapped_roles)
+        write_fixture_plan(swapped_roles)
+        (swapped_roles / "params.json").write_text(json.dumps(params))
+        role_order = list(measured_order)
+        w1 = "layers.0.experts.0.w1.weight"
+        w2 = "layers.0.experts.0.w2.weight"
+        i1, i2 = role_order.index(w1), role_order.index(w2)
+        role_order[i1], role_order[i2] = role_order[i2], role_order[i1]
+        rewrite_layout(swapped_roles, lambda kir, plan: kir["layout"].__setitem__(
+            "load_order", list(role_order)))
+        role_bad = run_native(swapped_roles)
+        if role_bad.returncode == 0 or "load_order" not in (role_bad.stderr + role_bad.stdout):
+            raise SystemExit(f"w2-before-w1 expert load_order must fail: {role_bad}")
+
         nano2 = Path(tmp) / "nano-kernel"
         write_official_stub(nano2)
         write_fixture_plan(nano2)

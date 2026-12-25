@@ -202,6 +202,7 @@ struct Parser {
     const char* p;
     const char* end;
     std::string err;
+    bool allow_floats = false;
 
     void ws() {
         while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p;
@@ -258,9 +259,28 @@ struct Parser {
             if (*p == '0') ++p;
             else
                 while (p < end && *p >= '0' && *p <= '9') ++p;
-            if (p < end && *p == '.') {
+            const bool fraction = p < end && *p == '.';
+            const bool exponent = p < end && (*p == 'e' || *p == 'E');
+            if ((fraction || exponent) && !allow_floats) {
                 err = "JSON floats are not used in the execution plan";
                 return false;
+            }
+            if (fraction) {
+                ++p;
+                if (p >= end || *p < '0' || *p > '9') {
+                    err = "invalid JSON number";
+                    return false;
+                }
+                while (p < end && *p >= '0' && *p <= '9') ++p;
+            }
+            if (p < end && (*p == 'e' || *p == 'E')) {
+                ++p;
+                if (p < end && (*p == '+' || *p == '-')) ++p;
+                if (p >= end || *p < '0' || *p > '9') {
+                    err = "invalid JSON number";
+                    return false;
+                }
+                while (p < end && *p >= '0' && *p <= '9') ++p;
             }
             out.s.assign(start, p);
             return true;
@@ -1044,7 +1064,10 @@ int load_order_index(const std::vector<std::string>& order, const std::string& n
 bool parse_params_json(const fs::path& model_dir, Json& params) {
     std::string text, err;
     if (!read_file(model_dir / "params.json", text, err)) return false;
-    return parse_json(text, params, err) && params.type == Json::OBJ;
+    Parser ps{text.data(), text.data() + text.size(), {}, true};
+    if (!ps.value(params, 0)) return false;
+    ps.ws();
+    return ps.p == ps.end && params.type == Json::OBJ;
 }
 
 bool measure_nano_load_order(const Json& params, const std::map<std::string, KirTensor>& tensors,
@@ -1620,13 +1643,13 @@ bool follow_kir_load_order(const fs::path& model_dir, const LayoutMapping& mappi
             const auto experts = name.find(".experts.");
             if (experts == std::string::npos) continue;
             std::string role;
-            if (name.size() > 9 && name.compare(name.size() - 9, 9, ".w1.weight") == 0) role = "w1";
-            else if (name.size() > 9 && name.compare(name.size() - 9, 9, ".w2.weight") == 0) role = "w2";
+            if (name.size() > 10 && name.compare(name.size() - 10, 10, ".w1.weight") == 0) role = "w1";
+            else if (name.size() > 10 && name.compare(name.size() - 10, 10, ".w2.weight") == 0) role = "w2";
             else continue;
             const auto role_it = role_at.find(role);
             if (role_it == role_at.end())
                 return fail(err, "layout identity mismatch: expert blob roles");
-            const std::string key = name.substr(0, name.size() - 9);
+            const std::string key = name.substr(0, name.size() - 10);
             const int prev = last_role.count(key) ? last_role[key] : -1;
             if (role_it->second < prev)
                 return fail(err, "layout identity mismatch: load_order expert role order");
