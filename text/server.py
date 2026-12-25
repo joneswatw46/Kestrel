@@ -18,8 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
 from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
-from text.muse_template import encode_single_user as encode_muse_user  # noqa: E402
-from text.muse_template import user_text as muse_user_text  # noqa: E402
+from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
 from text.muse_tok import MuseTokenizer, MuseTokenizerError  # noqa: E402
 from text.official import OfficialDirError, muse_nvfp4, require_official_dir  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
@@ -29,7 +28,7 @@ if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 import layout as layout_id  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
-from text.template import ReplyAssembler, encode_single_user, user_text  # noqa: E402
+from text.template import ReplyAssembler, encode_chat  # noqa: E402
 
 
 class Slot:
@@ -81,8 +80,8 @@ class Service:
 
     def encode_chat(self, messages: list[dict]) -> list[int]:
         if self.family == "muse":
-            return encode_muse_user(self.tokenizer, muse_user_text(messages))
-        return encode_single_user(self.tokenizer, user_text(messages))
+            return encode_muse_chat(self.tokenizer, messages)
+        return encode_chat(self.tokenizer, messages)
 
     def assembler(self):
         if self.family == "muse":

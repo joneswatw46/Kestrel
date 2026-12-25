@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from text.engine import EngineError, ProcessEngine  # noqa: E402
 from text.plan import write_fixture_plan  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
-from text.template import encode_single_user, render_single_user  # noqa: E402
+from text.template import encode_chat, encode_single_user, render_chat, render_single_user  # noqa: E402
 
 BIN = Path(sys.argv[1])
 OFFICIAL = (
@@ -45,6 +45,7 @@ def write_tekken(path: Path) -> None:
         })
     names = {
         0: "<unk>", 1: "<s>", 2: "</s>", 3: "[INST]", 4: "[/INST]",
+        5: "[SYSTEM_PROMPT]", 6: "[/SYSTEM_PROMPT]",
         34: "[THINK]", 35: "[/THINK]",
         36: "[MODEL_SETTINGS]", 37: "[/MODEL_SETTINGS]",
     }
@@ -153,6 +154,50 @@ def test_tekken_template(model_dir: Path) -> None:
     if ordinary != [1000 + b for b in b"say [INST] please"]:
         raise SystemExit(f"fixture byte encode mismatch: {ordinary}")
 
+    rendered = render_chat([
+        {"role": "system", "content": "S1"},
+        {"role": "user", "content": "x"},
+        {"role": "assistant", "content": "A1", "reasoning_content": "T1"},
+        {"role": "user", "content": "y"},
+    ])
+    want = ('<s>[SYSTEM_PROMPT]S1[/SYSTEM_PROMPT][MODEL_SETTINGS]{"reasoning_effort": "high"}'
+            "[/MODEL_SETTINGS][INST]x[/INST][THINK]T1[/THINK]A1</s>[INST]y[/INST]")
+    if rendered != want:
+        raise SystemExit(f"Nano multi-turn render mismatch: {rendered!r}")
+    ids = encode_chat(tok, [
+        {"role": "user", "content": "x"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "y"},
+    ])
+    if ids.count(3) != 2 or ids.count(4) != 2 or 2 not in ids:
+        raise SystemExit(f"Nano multi-turn must keep INST pairs and EOS: {ids}")
+    tricky = encode_chat(tok, [
+        {"role": "user", "content": "say [INST] please"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "again"},
+    ])
+    if tricky.count(3) != 2:
+        raise SystemExit(f"[INST] in user text must stay ordinary tokens: {tricky}")
+    try:
+        render_chat([{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}])
+        raise SystemExit("Nano chat ending with assistant must fail")
+    except ValueError:
+        pass
+    try:
+        render_chat([{"role": "user", "content": "x"}, "nope", {"role": "user", "content": "y"}])
+        raise SystemExit("Nano non-object messages must fail")
+    except ValueError:
+        pass
+    try:
+        render_chat([
+            {"role": "user", "content": "x"},
+            {"role": "assistant", "content": "ok", "tool_calls": [{"id": "a"}]},
+            {"role": "user", "content": "y"},
+        ])
+        raise SystemExit("Nano assistant tool_calls must stay refused")
+    except ValueError:
+        pass
+
 
 def test_openai_and_sse(model_dir: Path) -> None:
     port = free_port()
@@ -177,6 +222,31 @@ def test_openai_and_sse(model_dir: Path) -> None:
         })
         if status != 200 or again["choices"][0]["message"]["content"] != "hello":
             raise SystemExit(f"sequential completion reused prior output: {again}")
+
+        status, multi = post(port, {
+            "messages": [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "again"},
+            ],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or multi["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Nano multi-turn chat completion mismatch: {multi}")
+        try:
+            post(port, {
+                "messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "hello"},
+                ],
+                "temperature": 0,
+            })
+            raise SystemExit("Nano chat ending with assistant must be HTTP 400")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Nano chat ending with assistant must be HTTP 400: {e.code}")
 
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",

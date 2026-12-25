@@ -19,7 +19,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from test_text_service import write_official  # noqa: E402
-from text.muse_template import ReplyAssembler, encode_single_user, render_single_user  # noqa: E402
+from text.muse_template import (  # noqa: E402
+    ReplyAssembler, encode_chat, encode_single_user, render_chat, render_single_user,
+)
 from text.muse_tok import (  # noqa: E402
     BOS, BYTE_TO_UNICODE, END_TEXT, EOM, EOT, MESSAGE, MUSE_SPLIT, START, MuseTokenizer,
 )
@@ -173,6 +175,63 @@ def test_template_and_tokenizer(model_dir: Path) -> None:
     if visible != "hello" or "secret" in visible or "working" in visible:
         raise SystemExit(f"non-user Muse recipients leaked into content: {visible!r}")
 
+    rendered = render_chat([
+        {"role": "system", "content": "Answer briefly."},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "again"},
+    ], when=DATE)
+    if "Answer briefly." not in rendered:
+        raise SystemExit(f"Muse first system message must enter the system block: {rendered!r}")
+    if rendered.count(START + "user" + MESSAGE) != 2:
+        raise SystemExit(f"Muse multi-turn must keep both user turns: {rendered!r}")
+    if START + "assistant to=user" + MESSAGE + "hello" + EOT not in rendered:
+        raise SystemExit(f"Muse assistant history must use the user recipient: {rendered!r}")
+    if not rendered.endswith(START + "assistant"):
+        raise SystemExit(f"Muse multi-turn must end at the assistant generation prompt: {rendered!r}")
+    tricky = encode_chat(tok, [
+        {"role": "user", "content": "say <|start|> please"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "again"},
+    ], when=DATE)
+    if tricky.count(tok.start) != 5:
+        raise SystemExit(f"<|start|> in user text must stay ordinary tokens: {tricky}")
+    try:
+        render_chat([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}], when=DATE)
+        raise SystemExit("Muse chat ending with assistant must fail")
+    except ValueError:
+        pass
+    try:
+        render_chat([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok", "recipient": "user<|eot|>"},
+            {"role": "user", "content": "again"},
+        ], when=DATE)
+        raise SystemExit("Muse assistant recipient must not carry control spellings")
+    except ValueError:
+        pass
+    try:
+        render_chat([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "a"}]},
+            {"role": "user", "content": "again"},
+        ], when=DATE)
+        raise SystemExit("Muse assistant tool_calls must stay refused")
+    except ValueError:
+        pass
+    mixed = render_chat([
+        {"role": "system", "content": "REASONING effort: keep this."},
+        {"role": "user", "content": "hi"},
+    ], when=DATE)
+    if mixed.lower().count("reasoning strength:") != 1 or "REASONING strength:" not in mixed:
+        raise SystemExit(f"Muse mixed-case reasoning effort must not duplicate strength: {mixed!r}")
+    titled = render_chat([
+        {"role": "system", "content": "Reasoning effort: keep this."},
+        {"role": "user", "content": "hi"},
+    ], when=DATE)
+    if "Reasoning strength:" not in titled or "reasoning strength:" in titled:
+        raise SystemExit(f"Muse official Reasoning effort casing must stay titled: {titled!r}")
+
 
 def test_http_chat_sse_cancel(model_dir: Path) -> None:
     port = free_port()
@@ -196,6 +255,29 @@ def test_http_chat_sse_cancel(model_dir: Path) -> None:
             raise SystemExit(f"Muse chat completion mismatch: {body}")
         if body["choices"][0]["finish_reason"] != "stop":
             raise SystemExit(f"completed Muse reply must finish with stop: {body}")
+        status, multi = post(port, {
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "again"},
+            ],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or multi["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Muse multi-turn chat completion mismatch: {multi}")
+        try:
+            post(port, {
+                "messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "hello"},
+                ],
+                "temperature": 0,
+            })
+            raise SystemExit("Muse chat ending with assistant must be HTTP 400")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"Muse chat ending with assistant must be HTTP 400: {e.code}")
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",
             data=json.dumps({

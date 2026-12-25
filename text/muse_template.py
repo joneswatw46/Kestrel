@@ -1,17 +1,17 @@
-"""Official Muse Glimmer chat template for default single-user text.
+"""Official Muse Glimmer chat template for text conversations.
 
 The rendered prompt starts with `<|begin_of_text|>` and ends with
 `<|start|>assistant`. Control IDs come only from those template markers.
-User text is escaped so a spelling such as `<|start|>` cannot open a turn.
+Message text is escaped so a spelling such as `<|start|>` cannot open a turn.
 """
 from __future__ import annotations
 
 import os
+import re
 from datetime import date
 
 from text.muse_tok import (
     BOS,
-    END_TEXT,
     EOM,
     EOT,
     MESSAGE,
@@ -24,6 +24,20 @@ CUTOFF = "2026-02-28"
 DEFAULT_EFFORT = "xhigh"
 EFFORTS = {"low": 8, "medium": 32, "high": 256, "xhigh": 512}
 SYSTEM_LEAD = "You are an open source large language model trained by Meta Superintelligence Labs"
+_RECIPIENT = re.compile(r"[A-Za-z_][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*")
+_EFFORT_WORD = re.compile(r"reasoning effort", re.IGNORECASE)
+
+
+def _rewrite_effort(match: re.Match[str]) -> str:
+    words = []
+    for src, dst in zip(match.group(0).split(), ("reasoning", "strength")):
+        if src.isupper():
+            words.append(dst.upper())
+        elif src[:1].isupper():
+            words.append(dst.capitalize())
+        else:
+            words.append(dst)
+    return " ".join(words)
 RECIPIENTS = (
     "Use the appropriate recipient for each message:\n\n"
     '- "self": private reasoning and tool planning.\n'
@@ -49,44 +63,115 @@ def escape_text(value: str) -> str:
             .replace("<video>", "< video>"))
 
 
-def render_single_user(content: str, *, when: str | None = None,
-                       reasoning_effort: str = DEFAULT_EFFORT) -> str:
-    if reasoning_effort not in EFFORTS:
-        raise ValueError(f"Unsupported reasoning_effort: {reasoning_effort}")
-    day = when or current_date()
-    system = "\n\n".join((
-        SYSTEM_LEAD,
-        f"Knowledge cutoff: {CUTOFF}.",
-        f"Current date: {day}.",
-        f"Reasoning strength: {EFFORTS[reasoning_effort]}.",
-        RECIPIENTS,
-    ))
-    user = escape_text(content)
-    return (
-        f"{BOS}{START}system{MESSAGE}{system}{EOT}"
-        f"{START}user{MESSAGE}{user}{EOT}"
-        f"{START}assistant"
-    )
-
-
-def encode_single_user(tokenizer: MuseTokenizer, content: str, *, when: str | None = None) -> list[int]:
-    return tokenizer.encode_prompt(render_single_user(content, when=when))
-
-
-def user_text(messages: list[dict]) -> str:
-    if len(messages) != 1 or messages[0].get("role") != "user":
-        raise ValueError("Phase 4 accepts one user text message")
-    content = messages[0].get("content")
+def text_content(content) -> str:
+    if content is None:
+        return ""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
         parts = []
         for part in content:
             if not isinstance(part, dict) or part.get("type") != "text" or not isinstance(part.get("text"), str):
-                raise ValueError("Phase 4 accepts text content only")
+                raise ValueError("text content only")
             parts.append(part["text"])
         return "".join(parts)
-    raise ValueError("user content must be text")
+    raise ValueError("message content must be text")
+
+
+def _require_chat(messages: list[dict]) -> None:
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages must be a non-empty array")
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("each message must be an object")
+        if message.get("tool_calls"):
+            raise ValueError("tools stay out of V1 Phase 4")
+    if not any(m.get("role") == "user" for m in messages):
+        raise ValueError("chat must include a user message")
+    if messages[-1].get("role") != "user":
+        raise ValueError("chat must end with a user message")
+
+
+def _system_block(instructions: str | None, *, when: str | None,
+                  reasoning_effort: str) -> str:
+    if reasoning_effort not in EFFORTS:
+        raise ValueError(f"Unsupported reasoning_effort: {reasoning_effort}")
+    day = when or current_date()
+    parts = [
+        SYSTEM_LEAD,
+        f"Knowledge cutoff: {CUTOFF}.",
+        f"Current date: {day}.",
+    ]
+    if instructions:
+        parts.append(instructions)
+    if "reasoning strength:" not in (instructions or "").lower():
+        parts.append(f"Reasoning strength: {EFFORTS[reasoning_effort]}.")
+    parts.append(RECIPIENTS)
+    return "\n\n".join(parts)
+
+
+def render_single_user(content: str, *, when: str | None = None,
+                       reasoning_effort: str = DEFAULT_EFFORT) -> str:
+    return render_chat([{"role": "user", "content": content}], when=when,
+                       reasoning_effort=reasoning_effort)
+
+
+def encode_single_user(tokenizer: MuseTokenizer, content: str, *, when: str | None = None) -> list[int]:
+    return encode_chat(tokenizer, [{"role": "user", "content": content}], when=when)
+
+
+def encode_chat(tokenizer: MuseTokenizer, messages: list[dict], *, when: str | None = None,
+                reasoning_effort: str = DEFAULT_EFFORT) -> list[int]:
+    return tokenizer.encode_prompt(render_chat(messages, when=when, reasoning_effort=reasoning_effort))
+
+
+def user_text(messages: list[dict]) -> str:
+    _require_chat(messages)
+    if len(messages) != 1:
+        raise ValueError("user_text expects one user text message")
+    return text_content(messages[0].get("content"))
+
+
+def render_chat(messages: list[dict], *, when: str | None = None,
+                reasoning_effort: str = DEFAULT_EFFORT) -> str:
+    _require_chat(messages)
+    rest = list(messages)
+    instructions = None
+    first = rest[0]
+    if isinstance(first, dict) and first.get("role") in ("system", "developer"):
+        instructions = _EFFORT_WORD.sub(_rewrite_effort,
+                                        escape_text(text_content(first.get("content"))))
+        rest = rest[1:]
+    out = [BOS, START, "system", MESSAGE, _system_block(instructions, when=when,
+                                                       reasoning_effort=reasoning_effort), EOT]
+    i = 0
+    while i < len(rest):
+        message = rest[i]
+        if not isinstance(message, dict):
+            raise ValueError("each message must be an object")
+        role = message.get("role")
+        if role in ("system", "developer"):
+            out.extend((START, role, MESSAGE, escape_text(text_content(message.get("content"))), EOT))
+        elif role == "user":
+            out.extend((START, "user", MESSAGE, escape_text(text_content(message.get("content"))), EOT))
+        elif role == "assistant":
+            reasoning = message.get("reasoning_content") or message.get("reasoning")
+            body = escape_text(text_content(message.get("content")))
+            if isinstance(reasoning, str) and reasoning:
+                out.extend((START, "assistant to=self", MESSAGE, escape_text(reasoning), EOM))
+            if body or not reasoning:
+                recipient = message.get("recipient") or "user"
+                if not isinstance(recipient, str) or not _RECIPIENT.fullmatch(recipient):
+                    raise ValueError("assistant recipient must be a name")
+                turn_end = EOT if recipient == "user" else EOM
+                out.extend((START, f"assistant to={recipient}", MESSAGE, body, turn_end))
+        elif role == "tool":
+            raise ValueError("tools stay out of V1 Phase 4")
+        else:
+            raise ValueError(f"unknown role {role!r}")
+        i += 1
+    out.extend((START, "assistant"))
+    return "".join(out)
 
 
 class ReplyAssembler:
