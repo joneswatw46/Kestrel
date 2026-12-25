@@ -596,8 +596,17 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         raise PlanError("execution.kplan refuses load-time rewrite")
     try:
         require_muse_tensor_formats(kir, plan)
+        import layout as layout_id
+        defaults = plan.get("defaults") or {}
+        if defaults.get("kernel") != plan.get("kernel"):
+            raise layout_id.LayoutError("execution.kplan kernel default does not match the plan")
+        selected = layout_id.select_kplan_kernel(defaults)
+        if selected.get("family") != "museglimmer":
+            raise layout_id.LayoutError("unimplemented kernel default: " + str(defaults.get("kernel")))
     except MuseError as exc:
         raise PlanError(f"layout identity mismatch: {exc}") from exc
+    except ValueError as exc:
+        raise PlanError(str(exc)) from exc
     from text.plan import file_identity
     current = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
     if current != identities:
