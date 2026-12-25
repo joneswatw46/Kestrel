@@ -1,6 +1,7 @@
 // Official Nano native loader. Projection weights keep official BF16 bits and FP32 qscale_weight;
 // restore follows Kestrel scaled() (divide, E4M3 round, multiply) and then stores BF16 for the BF16 GEMM.
 #include "models/mistral5/native_pack.hpp"
+#include "models/mistral5/native_plan.hpp"
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
@@ -464,6 +465,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         err = path + ": not an official Nano directory";
         return false;
     }
+    if (!verify_native_plan(path, err)) return false;
     for (const auto& entry : fs::directory_iterator(path)) {
         if (entry.path().extension() == ".basalt") {
             err = "refusing .basalt pack";

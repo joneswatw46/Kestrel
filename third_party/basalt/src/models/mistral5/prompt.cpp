@@ -11,10 +11,12 @@
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/router.hpp"
+#include "basalt/kernels/window_gemm.hpp"
 #include "basalt/log.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/native_prefill.hpp"
 #include "models/mistral5/pass_plan.hpp"
 #include "models/mistral5/session_internal.hpp"
 
@@ -149,6 +151,13 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows) 
     sum += 16 + bk::moe_sort_scratch((int) P, g.n_expert) + 2 * (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4 + 6 * 256;
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
     sum += kBlasWorkspace;
+    // Native small-prompt BF16 window GEMM: split-K workspace for at most 64 slices of 64 rows.
+    const int64_t max_out = std::max<int64_t>(
+        {(int64_t) g.n_embd, (int64_t) g.n_ff, (int64_t) g.n_expert, (int64_t) g.n_latent,
+         (int64_t) g.n_head * g.head_dim + 2 * g.head_dim, (int64_t) g.gdp.conv_cols() + g.gdp.out_cols(),
+         (int64_t) g.idx_heads * g.idx_dim, wide_k});
+    sum += 64ull * 64ull * (uint64_t) max_out * sizeof(float);
+    sum += ((uint64_t) max_out + 63ull) / 64ull * sizeof(int32_t);
     return sum + 32 * kMiB;   // the allocations' granules
 }
 
@@ -208,6 +217,23 @@ cudaError_t PromptPath::alloc_all() {
     up_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     dn_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     blas_ws_ = a(kBlasWorkspace);
+    if (m_.pack().native_mode) {
+        const int64_t max_out = std::max<int64_t>(
+            {(int64_t) g.n_embd, (int64_t) g.n_ff, (int64_t) g.n_expert, (int64_t) g.n_latent,
+             (int64_t) g.n_head * g.head_dim + 2 * g.head_dim, (int64_t) g.gdp.conv_cols() + g.gdp.out_cols(),
+             (int64_t) g.idx_heads * g.idx_dim, (int64_t) g.n_ff_exp, 2 * (int64_t) g.n_embd,
+             (int64_t) g.gdp.out_cols()});
+        wg_partial_floats_ = 64ull * 64ull * (size_t) max_out;
+        wg_tickets_n_ = ((size_t) max_out + 63u) / 64u;
+        wg_partial_ = (float*) a(wg_partial_floats_ * sizeof(float));
+        wg_tickets_ = (int32_t*) a(wg_tickets_n_ * sizeof(int32_t));
+        if (ok && wg_tickets_) ok = cudaMemsetAsync(wg_tickets_, 0, wg_tickets_n_ * sizeof(int32_t), copy_) == cudaSuccess;
+    } else {
+        wg_partial_ = nullptr;
+        wg_tickets_ = nullptr;
+        wg_partial_floats_ = 0;
+        wg_tickets_n_ = 0;
+    }
     if (!ok) {
         const cudaError_t status = cudaGetLastError();
         return status == cudaSuccess ? cudaErrorUnknown : status;
@@ -225,6 +251,10 @@ void PromptPath::free_all() {
     bufs_.left = 0;
     staging_ = nullptr;
     stage_n_ = 0;
+    wg_partial_ = nullptr;
+    wg_tickets_ = nullptr;
+    wg_partial_floats_ = 0;
+    wg_tickets_n_ = 0;
     *w_ = Work{};
     eb_ = ExpertBufs{};
     pass_streams_.clear();
@@ -660,6 +690,8 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
 }
 
 void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st) {
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official prompt does not quantize MXFP8 activations");
     void* planes = y == w_->upd ? out_act_ : act_;
     if (x) mx::quantize_tokens(x, rows, m.K, m.K, planes, st);
     mx8_planes(m, planes, rows, y, st);
@@ -667,6 +699,8 @@ void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStrea
 
 void PromptPath::gdp_input(const GdpWeights& g, const uint16_t* xa, int rows, float* proj, float* ab, int64_t ld,
                            cudaStream_t st) {
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official prompt GDP stays on restored BF16 projections");
     // The decay records can reuse the MXFP8 planes once the input projection has read them.
     mx8_planes(g.in, xa + rows * g.in.K, rows, proj, st);
     gemm_xb(g.ab.w, g.ab.rows, g.ab.K, xa, rows, ab, ld, false, st);
@@ -692,6 +726,8 @@ void PromptPath::mx8_planes(const Mx8& m, const void* planes, int rows, float* y
 }
 
 void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStream_t st) {
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official prompt MLP stays on restored BF16 projections");
     if (!up.paired && mx::dense_relu2_fits(up.K, up.w, up.rows, eb_.xq_h)) {
         mx::dense_relu2_mxfp8(up.w, up.rows, up.K, input_planes(), rows, m_.geo().clamp, eb_.xq_h, st);
     } else {
@@ -731,6 +767,26 @@ void PromptPath::bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* 
 // y [rows][ld_y] (+)= x [rows][K] . w^T on the BF16 tensor cores, FP32 accumulation.
 void PromptPath::gemm_xb(const uint16_t* w, int64_t n_out, int64_t K, const uint16_t* x, int rows, float* y, int64_t ld_y,
                          bool accumulate, cudaStream_t st) {
+    namespace wg = basalt::kernels::wgemm;
+    if (!accumulate && native_prompt_uses_small_bf16_gemm(m_.pack().native_mode, rows) && wg_partial_ && wg_tickets_ &&
+        K > 0 && K % wg::k_chunk(wg::Format::Bf16) == 0 && w && x && y && ((reinterpret_cast<uintptr_t>(w) & 15u) == 0)) {
+        wg::Call c;
+        c.fmt = wg::Format::Bf16;
+        c.K = K;
+        c.n = 1;
+        c.epi = wg::Epilogue::Store;
+        c.m[0].w = reinterpret_cast<const uint8_t*>(w);
+        c.m[0].rows = n_out;
+        c.m[0].y = y;
+        c.m[0].ld_y = ld_y;
+        wg::Workspace ws;
+        ws.partial = wg_partial_;
+        ws.tickets = wg_tickets_;
+        ws.partial_floats = wg_partial_floats_;
+        ws.tickets_n = wg_tickets_n_;
+        wg::gemm(c, x, rows, ws, st);
+        return;
+    }
     const cublasHandle_t h = (cublasHandle_t) blas_;
     cublasSetStream(h, st);
     cublasSetWorkspace(h, blas_ws_, kBlasWorkspace);
@@ -819,6 +875,29 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     if (staging_ && !hold_) {
         cudaEventRecord(done_[l & 1], st);   // only the last chunk releases the layer's staging
         // Let the first sort and products launch before another transfer can block their first use.
+        if (l + 1 < g.n_moe) issue(l + 1, rows);
+    }
+}
+
+void PromptPath::experts_fp32(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+    const Geometry& g = m_.geo();
+    const int NE = g.n_expert, LT = g.n_latent, k = g.n_used;
+    const int pairs = rows * k;
+    if (native_prefill_uses_mxfp8(true, rows))
+        throw std::runtime_error("mistral5 native official prompt selected the MXFP8 projection path");
+    if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
+    bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+    Work& w = *w_;
+    const int32_t n_groups = NE;
+    cudaMemcpyAsync(w.ex_ng, &n_groups, sizeof n_groups, cudaMemcpyHostToDevice, st);
+    bk::NativeExpertLayout L = bk::native_expert_layout(kTypeMxfp4, kTypeMxfp4, LT, g.n_ff_exp);
+    bk::native_expert_gateless(L, g.clamp);
+    L.colmajor_down = m_.tier() && m_.tier()->sparse_down();
+    L.down_sectors = m_.tier() && m_.tier()->fmt(l).down_sectors;
+    native_expert_grouped_fp32(L, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE), eb_.bounds,
+                               w.ex_ng, eb_.dst, eb_.tok, NE, pairs, lat, w.ex_scr, out, st);
+    if (staging_ && !hold_) {
+        cudaEventRecord(done_[l & 1], st);
         if (l + 1 < g.n_moe) issue(l + 1, rows);
     }
 }

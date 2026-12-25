@@ -21,6 +21,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 namespace basalt::program::cli {
 
@@ -77,9 +80,50 @@ std::optional<int> find_model(int argc, char** argv, const model::ModelAdapter*&
     return resolve_adapter(path, adapter, identity, saw_help);
 }
 
+bool official_special_id(const std::string& text, const std::string& name, int64_t& id) {
+    const std::string keys[] = {"\"token_str\": \"" + name + "\"", "\"token_str\":\"" + name + "\""};
+    size_t pos = std::string::npos;
+    for (const std::string& key : keys) {
+        pos = text.find(key);
+        if (pos != std::string::npos) break;
+    }
+    if (pos == std::string::npos) return false;
+    const size_t start = pos > 96 ? pos - 96 : 0;
+    const std::string window = text.substr(start, pos - start);
+    const size_t rank_at = window.rfind("\"rank\"");
+    if (rank_at == std::string::npos) return false;
+    const size_t colon = window.find(':', rank_at);
+    if (colon == std::string::npos) return false;
+    id = std::strtoll(window.c_str() + colon + 1, nullptr, 10);
+    return id >= 0;
+}
+
+// Official Nano directories keep Tekken specials in tekken.json, not a pack vocab.
+void official_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
+    std::ifstream in(o.model + "/tekken.json", std::ios::binary);
+    if (!in) {
+        basalt::log::warn("basalt", "tekken.json cannot be read: no end-of-turn or turn token");
+        return;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const model::TokenNames names = adapter.token_names();
+    if (o.eos_ids.empty())
+        for (const std::string& name : names.eos) {
+            int64_t id = -1;
+            if (official_special_id(text, name, id)) o.eos_ids.push_back(id);
+        }
+    if (!o.turn_token_given) {
+        int64_t id = -1;
+        if (official_special_id(text, names.turn, id)) o.turn_token = id;
+    }
+}
+
 // What the flags left unset: each id is the pack's own token.
 void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
-    if (basalt::models::mistral5::is_official_dir(o.model)) return;
+    if (basalt::models::mistral5::is_official_dir(o.model)) {
+        official_tokens(adapter, o);
+        return;
+    }
     basalt::core::ModelFile file;
     std::string err;
     std::vector<uint8_t> text;

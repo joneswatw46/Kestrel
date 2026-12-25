@@ -19,6 +19,7 @@
 #include "basalt/core/tier_policy.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/mx_screen.hpp"
+#include "basalt/kernels/bf16_vhead.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -421,7 +422,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     const bool native = is_official_dir(path);
     if (native) {
         if (!open_native(path, pack_, err)) return {model::Status::Error, "mistral5: " + err};
-        basalt::log::info("basalt mistral5", "native official directory: restored BF16 projections, MXFP4 experts, no MXFP8 rewrite");
+        basalt::log::info("basalt mistral5",
+                          "native official directory: restored BF16 projections, MXFP4 experts, no MXFP8 rewrite; "
+                          "compute uses BF16 GEMM, FP8 KV, q8_1 window experts, W4A8 prompt experts");
     } else if (!open_pack(path, pack_, err)) {
         return {model::Status::Error, "mistral5: " + err};
     }
@@ -588,13 +591,21 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
                                                             " MiB, " + std::to_string(free_b >> 20) +
                                                             " MiB available; lower --max-context or use --kv int8")};
     ctx_ = want;
-    // the verify head's 2-bit copy (mx_vhead), before the tier takes the card
-    if (!pack_.native_mode && vhead_bytes(g, pack_.experts, sz, want, req.expert_cache, free_b, (uint64_t) reserve.mib * kMiB) > 0) {
-        const size_t pb = basalt::kernels::mx_vproxy_bytes((int) E, V);
+    // the verify head's 2-bit copy, before the tier takes the card. Native official
+    // packs that copy from restored BF16 head rows; the pack path still packs MXFP8.
+    if (vhead_bytes(g, pack_.experts, sz, want, req.expert_cache, free_b, (uint64_t) reserve.mib * kMiB) > 0) {
+        const size_t pb = pack_.native_mode ? basalt::kernels::bf16_vproxy_bytes((int) E, V)
+                                            : basalt::kernels::mx_vproxy_bytes((int) E, V);
         vproxy_[0] = static_cast<uint8_t*>(device_buf(pb));
         vhead_scr_ = vproxy_[0] ? device_buf(basalt::kernels::mx_vhead_scratch_bytes()) : nullptr;
         if (!vhead_scr_) return fail("the verify head's 2-bit copy: " + std::to_string(pb >> 20) + " MiB");
-        basalt::log::info("basalt mistral5", "verify head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) V, (double) pb / (double) kMiB);
+        if (pack_.native_mode)
+            basalt::log::info("basalt mistral5",
+                              "native verify head: a 2-bit copy of its %lld BF16 rows, %.0f MiB", (long long) V,
+                              (double) pb / (double) kMiB);
+        else
+            basalt::log::info("basalt mistral5", "verify head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) V,
+                              (double) pb / (double) kMiB);
     }
     if (!open_tier(req, sz, reads, err)) return fail(err);
     uint64_t on_card = 0;
@@ -773,7 +784,12 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
     }
     if (vproxy_[0]) {
         const bool zeroed = cudaMemset(vhead_scr_, 0, basalt::kernels::mx_vhead_scratch_bytes()) == cudaSuccess;
-        basalt::kernels::mx_vproxy_pack(head_[0].w, (int) pack_.geo.n_embd, head_[0].rows, vproxy_[0], nullptr);
+        if (pack_.native_mode) {
+            if (!head_[0].bf16) return {model::Status::Error, "mistral5: native verify head needs restored BF16 output-head weights"};
+            basalt::kernels::bf16_vproxy_pack(head_[0].bf16, (int) pack_.geo.n_embd, head_[0].rows, vproxy_[0], nullptr);
+        } else {
+            basalt::kernels::mx_vproxy_pack(head_[0].w, (int) pack_.geo.n_embd, head_[0].rows, vproxy_[0], nullptr);
+        }
         if (cudaDeviceSynchronize() != cudaSuccess || !zeroed) return {model::Status::Error, "mistral5: the verify head's copy failed"};
     }
     if (!shared_init(err)) return {model::Status::Error, "mistral5: " + err};

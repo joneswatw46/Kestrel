@@ -20,10 +20,10 @@ Nano / V1 geometry: `E=3072`, `n_head=16`, `head_dim=256`, `qd=4096`, `qkv.rows=
 | `t{t}_sdsa{L}_kw.f32` | FP32 | 144 | 576 | indexer key proj `w.kw` |
 | `t{t}_sdsa{L}_qf.f32` | FP32 | 512 | 2048 | prepared indexer query `w.qf` |
 | `t{t}_sdsa{L}_qw.f32` | FP32 | 4 | 16 | indexer head weights `w.qw` |
-| `t{t}_sdsa{L}_kv.fp8` | raw | KV row | 528 | pack `--kv fp8` cache row at `t`: 256+256 E4M3 then 4 FP32 scales |
+| `t{t}_sdsa{L}_kv.fp8` | raw | KV row | 528 | native official and pack `--kv fp8` cache row at `t`: 256+256 E4M3 then 4 FP32 scales |
 | `t{t}_sdsa{L}_kv.i8` | raw | KV row | 528 | pack `--kv int8` cache row at `t`: 256+256 int8 then 4 FP32 absmax scales |
 | `t{t}_sdsa{L}_kv.bf16` | raw | KV row | 1024 | MTP cache row at `t`: 256+256 BF16, no scales |
-| `t{t}_sdsa{L}_kv.f32` | raw | KV row | 2048 | native official cache row at `t`: 256+256 FP32, no scales |
+| `t{t}_sdsa{L}_kv.f32` | raw | KV row | 2048 | dump/debug of the old native FP32 cache row at `t`: 256+256 FP32, no scales |
 | `t{t}_sdsa{L}_idx.fp8` | raw | indexer row | 132 | 128 E4M3 then 1 FP32 scale |
 | `t{t}_sdsa{L}_sel.i32` | INT32 | 2048 | 8192 | keys attention used: `w.sel` when `pos+1>top_k`, else `0..pos` then `-1` |
 | `t{t}_sdsa{L}_att.f32` | FP32 | 4096 | 16384 | attention output `w.att` |
@@ -41,10 +41,10 @@ Nano / V1 MoE geometry: `E=3072`, `n_expert=512`, `n_used=10`, `n_latent=768`, `
 | `t{t}_moe{L}_rlog.f32` | FP32 | 512 | 2048 | router logits `w.rlog` |
 | `t{t}_moe{L}_rw.f32` | FP32 | 10 | 40 | router weights `w.rw` |
 | `t{t}_moe{L}_lat.f32` | FP32 | 768 | 3072 | latent down `w.lat` |
-| `t{t}_moe{L}_latq.f32` | FP32 | 768 | 3072 | production q8_1 latent `w.exq` decoded to FP32 |
+| `t{t}_moe{L}_latq.f32` | FP32 | 768 | 3072 | native official and pack: production q8_1 latent `w.exq` decoded to FP32 |
 | `t{t}_moe{L}_w1.f32` | FP32 | 10×4096 | 163840 | per-slot expert w1 / up GEMM, slot-major in router id order |
 | `t{t}_moe{L}_act.f32` | FP32 | 10×4096 | 163840 | per-slot FP32 squared-ReLU `relu(16*tanh(w1/16))^2` |
-| `t{t}_moe{L}_actq.f32` | FP32 | 10×4096 | 163840 | production q8_1 activation `hq` decoded to FP32, slot-major |
+| `t{t}_moe{L}_actq.f32` | FP32 | 10×4096 | 163840 | native official and pack: production q8_1 activation `hq` decoded to FP32, slot-major |
 | `t{t}_moe{L}_w2.f32` | FP32 | 10×768 | 30720 | per-slot w2/output rows; copy of production `w.ex_rows` |
 | `t{t}_moe{L}_ex.f32` | FP32 | 10×768 | 30720 | expert rows `w.ex_rows`, expert-major in router id order |
 | `t{t}_moe{L}_latn.f32` | FP32 | 768 | 3072 | combined+normed latent `w.latn` |
@@ -55,8 +55,10 @@ Nano / V1 MoE geometry: `E=3072`, `n_expert=512`, `n_used=10`, `n_latent=768`, `
 
 Required Phase 2 names are the layer-32 set, for example `t0_moe32_xr.f32`, `t0_moe32_w1.f32`, and `t1_moe32_sh.f32`. Residual `t{t}_moe{L}.f32` remains the 36,864-byte post-combine dump. Existing `t{t}_ids{L}.i32` stays.
 
-The production fused expert kernel writes q8_1 `hq` and does not leave FP32 w1. Dump-only reconstruction re-runs the same grouped expert math into separate dump buffers with `native_grouped_set_relu2_fused(false)`, then restores the previous fused flag. Unfused gateless halves reconstruct slot-major w1 as `c < 2048 ? gate[e*2048+c] : up[e*2048+c-2048]`, scattered with `ex_dst`. FP32 act is `relu(16*tanh(w1/16))^2`. `_latq` and `_actq` decode production `w.exq` and production scratch `hq` (`ex_scr + 3*fa`); `_actq` is never the dump-only recompute. `_w2` and `_ex` both come from production `w.ex_rows`. The new files are written when the serial plan pointers exist and `ex_dst` covers every `n_used` slot. `off_card()` is the doorbell/handoff flag and stays true even when every expert is in VRAM, so it is not a skip condition. If a selected expert is missing from the card, the plan is incomplete and the new files are skipped rather than written as zeros.
+Native official decode keeps latent and hidden activations in FP32 into the MXFP4 expert GEMM. Production scratch then holds FP32 act at offset 0 and FP32 w1 at `2*fa`. `_latq` copies `w.lat`. `_w1`, `_act`, and `_actq` copy those production FP32 planes and scatter with `ex_dst`. `_actq` matches `_act` on that path.
 
-`tests/moe_internal_dump.py` writes the same MoE internal filenames from official weights, a layer, a 3×3072 shortcut residual, and a 3×3072 mixer-after residual, including `_w1`, `_act`, and `_w2` from MoE7 / `matrix()` math. It does not write `_latq` or `_actq` (those are GPU q8_1 views). It uses MoE7 / `scaled()` math, does not run the trunk, and does not write full-vocab logits.
+The pack / Basalt fused expert kernel still writes q8_1 `hq` and does not leave FP32 w1. Dump-only reconstruction re-runs the same grouped expert math into separate dump buffers with `native_grouped_set_relu2_fused(false)`, then restores the previous fused flag. Unfused gateless halves reconstruct slot-major w1 as `c < 2048 ? gate[e*2048+c] : up[e*2048+c-2048]`, scattered with `ex_dst`. FP32 act is `relu(16*tanh(w1/16))^2`. Pack `_latq` and `_actq` decode production `w.exq` and production scratch `hq` (`ex_scr + 3*fa`); pack `_actq` is never the dump-only recompute. `_w2` and `_ex` both come from production `w.ex_rows`. The new files are written when the serial plan pointers exist and `ex_dst` covers every `n_used` slot. `off_card()` is the doorbell/handoff flag and stays true even when every expert is in VRAM, so it is not a skip condition. If a selected expert is missing from the card, the plan is incomplete and the new files are skipped rather than written as zeros.
+
+`tests/moe_internal_dump.py` writes the same MoE internal filenames from official weights, a layer, a 3×3072 shortcut residual, and a 3×3072 mixer-after residual, including `_w1`, `_act`, and `_w2` from MoE7 / `matrix()` math. It does not write `_latq` or `_actq`. It uses MoE7 / `scaled()` math, does not run the trunk, and does not write full-vocab logits.
 
 The host dump writer rejects a null or short buffer and does not leave a partial file. Host FP8 decode is for a later comparison only.

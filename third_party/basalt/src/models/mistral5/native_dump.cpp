@@ -66,8 +66,10 @@ float native_dump_fp16_to_fp32(std::uint16_t bits) {
         if (mant == 0) {
             out = sign << 31;
         } else {
+            // Subnormal half: value = mant * 2^-24. Normalize until the leading 1 sits in bit 10,
+            // starting from the unbiased min-normal exponent -14 (biased FP32 113).
             std::uint32_t m = mant;
-            std::uint32_t e = 127 - 15;
+            std::uint32_t e = 127 - 14;
             while ((m & 0x400u) == 0) {
                 m <<= 1;
                 --e;

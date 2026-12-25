@@ -114,6 +114,7 @@ public:
     /// Prepare the staging buffers for a pass.
     void start(cudaStream_t st);
     /// y [rows][m.rows] = x [rows][m.K] . m^T on the FP8 tensor cores. Null x uses input_planes().
+    /// Native official projections stay BF16 and do not enter this MXFP8 product.
     void mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st);
     /// A GDP read leaves both products' inputs in xa, each rounded from the same normed value.
     void gdp_input(const GdpWeights& g, const uint16_t* xa, int rows, float* proj, float* ab, int64_t ld, cudaStream_t st);
@@ -123,6 +124,7 @@ public:
     /// product's epilogue to MXFP8 planes, never to FP32 rows.
     void mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStream_t st);
     /// y [rows][ld_y] = x [rows][K] . w^T (w BF16 [n_out][K], K at most the model width) on the BF16 tensor cores.
+    /// Native official prompt chunks of 17..64 rows use the small BF16 window GEMM over restored BF16 weights.
     void bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* x, int rows, float* y, int64_t ld_y, cudaStream_t st);
     /// The router and the latent projection of the rows' normed inputs `x` [rows][n_embd]: x rounded to BF16 once for
     /// both products (lat [rows][n_latent] = x . lat_down^T); the router's scores from x's BF16 split hi + lo (two
@@ -131,7 +133,10 @@ public:
                const uint16_t* lat_down, float* rlog, int32_t* ids, float* rw, float* lat, cudaStream_t st);
     /// Round the latent rows `lat` [rows][n_latent] to MXFP8 input planes and run MoE layer `l` for choices `ids` [rows][k] into
     /// `out` [rows * k][n_latent] (row r * k + slot); then the layer's staging is free for the layer two after it.
+    /// Native official directories keep MXFP4 expert weights and run this W4A8 product path.
     void experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
+    /// Dump/debug only: moe_sort, FP32 latent, MXFP4 weights, FP32 squared-ReLU hidden.
+    void experts_fp32(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     /// Pack paired-head SDSA indexer key and query panels into dead w_->go scratch (zero extra VRAM).
     bool prepare_idx_panels(const SdsaCache& c, int64_t pos_end, const float* qf, int rows, int heads,
                             uint32_t*& k_panels, float*& q_panels, cudaStream_t st);
@@ -164,6 +169,9 @@ private:
     uint16_t *route_act_ = nullptr, *act_ = nullptr, *out_act_ = nullptr, *bf16_wide_ = nullptr;
     void* blas_ = nullptr;                           // cublasHandle_t
     void* blas_ws_ = nullptr;
+    float* wg_partial_ = nullptr;                    // native small-prompt BF16 window GEMM split-K sums
+    int32_t* wg_tickets_ = nullptr;
+    size_t wg_partial_floats_ = 0, wg_tickets_n_ = 0;
     ExpertBufs eb_;
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card
     const void** up_ptrs_ = nullptr;

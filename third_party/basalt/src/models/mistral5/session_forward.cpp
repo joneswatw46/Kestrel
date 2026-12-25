@@ -6,6 +6,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/bf16_vhead.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -15,6 +16,7 @@
 #include "basalt/kernels/sampler_compact.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/native_dump.hpp"
+#include "models/mistral5/native_expert_act.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/residency.hpp"
 
@@ -123,6 +125,8 @@ void Session::mx8(Work& w, const Mx8& m, const float* x, int rows, float* y) {
         bf16(w, m.bf16, m.rows, m.K, x, rows, y, m.rows);
         return;
     }
+    if (m_.pack().native_mode)
+        throw std::runtime_error("mistral5 native official product keeps restored BF16 projections");
     if (w.prompt_rows(rows)) {   // a prompt chunk: the tensor cores
         prompt_->mx8(m, x, rows, y, stream_);
         return;
@@ -165,6 +169,8 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
     float* ab = window && !batch ? rec_ab_ + (size_t) b.state * stride * abw : w.ab;
     const int64_t lab = window ? abw : abw + (int64_t) s.heads * s.rec_n();   // a prompt slice's rows keep their inner products after the decays
     if (w.prompt_rows(rows) && !b.gdp.in.bf16) {
+        if (m_.pack().native_mode)
+            throw std::runtime_error("mistral5 native official prompt GDP stays on restored BF16 projections");
         prompt_->gdp_input(b.gdp, reinterpret_cast<const uint16_t*>(w.xa), rows, w.proj, ab, lab, stream_);
     } else {
         mx8(w, b.gdp.in, (xq && !b.gdp.in.bf16) ? nullptr : w.xa, rows, w.proj);
@@ -194,8 +200,8 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
     }
     const bool chunk = w.prompt_rows(rows);
     if (b.gdp.out.bf16) {
-        gdp_gate_norm(w.go, w.proj + cc, P, b.gdp.norm, g_.rms_eps, rows, s, w.gn,
-                      chunk ? prompt_->input_planes() : w.xq, chunk ? GdpCodes::MXFP8 : GdpCodes::Q8_1, stream_);
+        // Native official GDP keeps the float rows for the restored BF16 output projection.
+        gdp_gate_norm(w.go, w.proj + cc, P, b.gdp.norm, g_.rms_eps, rows, s, w.gn, nullptr, GdpCodes::Q8_1, stream_);
         bf16(w, b.gdp.out.bf16, b.gdp.out.rows, b.gdp.out.K, w.gn, rows, w.upd, b.gdp.out.rows);
     } else {
         gdp_gate_norm(w.go, w.proj + cc, P, b.gdp.norm, g_.rms_eps, rows, s, nullptr,
@@ -478,7 +484,10 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     // Expert internals. Skip rather than write zeros when the serial plan is missing or cannot cover every slot.
     // Do not consult off_card(): that flag is the doorbell/handoff, and stays true even when every expert is in VRAM.
     if (n_used <= 0 || n_latent <= 0 || n_ff <= 0 || n_latent % 32 != 0 || n_ff % 32 != 0) return;
-    if (!w.exq || !w.ex_scr || !w.ex_dst || !w.ex_rows || !w.ex_ptr || !w.ex_start || !w.ex_ng || !w.ex_tok) return;
+    const bool fp32_act = native_expert_act_fmt(m_.pack().native_mode) == kExpertActFp32;
+    if (!w.ex_scr || !w.ex_dst || !w.ex_rows || !w.ex_ptr || !w.ex_start || !w.ex_ng || !w.ex_tok) return;
+    if (!fp32_act && !w.exq) return;
+    if (fp32_act && !w.lat) return;
 
     const int pairs = rows * n_used;
     int32_t n_groups = 0;
@@ -492,9 +501,31 @@ void Session::dump_moe_internals(Work& w, const BlockWeights& b, int rows) {
     if (cudaMemcpy(dst.data(), w.ex_dst, dst.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) != cudaSuccess) return;
     if (!native_dump_plan_covers_slots(dst.data(), n_entries, n_used)) return;
 
-    const size_t lat_q8 = (size_t) (n_latent / 32) * kNativeDumpQ8BlockBytes;
     const size_t f = (size_t) pairs * (size_t) n_ff * sizeof(float);
     const size_t fa = (f + 255) & ~(size_t) 255;
+
+    if (fp32_act) {
+        // Native official decode keeps the GEMM inputs in FP32. Dump those values under the existing names.
+        dump_f32("latq", w.lat, (std::size_t) n_latent);
+        std::vector<float> w1_ent((std::size_t) n_entries * (std::size_t) n_ff);
+        std::vector<float> act_ent((std::size_t) n_entries * (std::size_t) n_ff);
+        std::vector<float> w1((std::size_t) n_used * (std::size_t) n_ff);
+        std::vector<float> act((std::size_t) n_used * (std::size_t) n_ff);
+        const float* w1_dev = reinterpret_cast<const float*>(static_cast<const uint8_t*>(w.ex_scr) + 2 * fa);
+        const float* act_dev = static_cast<const float*>(w.ex_scr);
+        if (cudaMemcpy(w1_ent.data(), w1_dev, w1_ent.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+        if (cudaMemcpy(act_ent.data(), act_dev, act_ent.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
+            return;
+        if (!native_dump_scatter_slots(w1_ent.data(), dst.data(), n_entries, n_used, n_ff, w1.data())) return;
+        if (!native_dump_scatter_slots(act_ent.data(), dst.data(), n_entries, n_used, n_ff, act.data())) return;
+        write_named("w1", w1.data(), w1.size() * sizeof(float), w1.size() * sizeof(float));
+        write_named("act", act.data(), act.size() * sizeof(float), act.size() * sizeof(float));
+        write_named("actq", act.data(), act.size() * sizeof(float), act.size() * sizeof(float));
+        dump_f32("w2", w.ex_rows, (std::size_t) n_used * (std::size_t) n_latent);
+        return;
+    }
+
+    const size_t lat_q8 = (size_t) (n_latent / 32) * kNativeDumpQ8BlockBytes;
     const size_t hq_bytes = (size_t) n_entries * (size_t) (n_ff / 32) * kNativeDumpQ8BlockBytes;
     const uint8_t* hq_dev = static_cast<const uint8_t*>(w.ex_scr) + 3 * fa;
 
@@ -563,7 +594,7 @@ void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows,
     const int E = g_.n_embd, k = g_.n_used;
     bk::RouterArgs ra;
     ra.n_expert = g_.n_expert, ra.n_embd = E, ra.k = k, ra.weight_scale = g_.routed_scale, ra.gate = bk::RouterGate::Sigmoid;
-    if (w.prompt_rows(rows)) {   // a prompt chunk: the products on the tensor cores, every expert on the card or staged
+    if (w.prompt_rows(rows)) {   // a prompt chunk: batched products, every expert on the card or staged
         prompt_->route(x, rows, mw.router.w, mw.bias, ra, mw.lat_down.w, w.rlog, w.ids, w.rw, w.lat, stream_);
         prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
     } else {
@@ -620,7 +651,12 @@ void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t*
     const int LT = g_.n_latent, k = g_.n_used;
     TierExperts& ex = *m_.experts();
     const int pairs = rows * k;
-    if (rows <= kSoloRows && k == 10 && g_.n_expert == 512 && LT == 768) {
+    const bool fp32_act = native_expert_act_fmt(m_.pack().native_mode) == kExpertActFp32;
+    if (fp32_act) {
+        // Official MoE keeps FP32 latent into the MXFP4 expert GEMM. Plan without q8_1.
+        bk::moe_plan(ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok,
+                     stream_);
+    } else if (rows <= kSoloRows && k == 10 && g_.n_expert == 512 && LT == 768) {
         moe_plan_q8(ids, rows, ex.tab(mw.layer), w.lat, w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
     } else {
         bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);   // the card's own: after the doorbell, which the CPU waits on
@@ -630,6 +666,11 @@ void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t*
     bk::native_expert_gateless(L, g_.clamp);
     L.colmajor_down = m_.tier() && m_.tier()->sparse_down();
     L.down_sectors = m_.tier() && m_.tier()->fmt(mw.layer).down_sectors;
+    if (fp32_act) {
+        native_expert_grouped_fp32(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g_.n_expert),
+                                   pairs, w.lat, w.ex_scr, w.ex_rows, stream_);
+        return;
+    }
     bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g_.n_expert), pairs, w.exq,
                               w.ex_scr, w.ex_rows, stream_);
 }
@@ -685,6 +726,8 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             step({b.ffn.read, b.ffn_norm, w.xf, xq}, {}, 1);
             window_mlp(w, up, down, rows, true);
         } else {
+            if (m_.pack().native_mode)
+                throw std::runtime_error("mistral5 native official prompt MLP stays on restored BF16 projections");
             step({b.ffn.read, b.ffn_norm, nullptr, nullptr, prompt_->input_planes()}, {}, 1);
             prompt_->mlp(up, down, rows, w.upd, stream_);
         }
@@ -836,6 +879,12 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         return;
     }
     bk::native_quantize_q8_1(x, w.xq, E, head, stream_);
+    if (m_.pack().native_mode) {
+        if (!m_.head().bf16) throw std::runtime_error("mistral5 native official verify head needs restored BF16 output-head weights");
+        bk::bf16_vhead(m_.vproxy(), m_.head().bf16, x, w.xq, logits_, E, (int) m_.head().rows, head, m_.vhead_scratch(),
+                       stream_, vhead > 1 ? kVheadDepth : 0.0f);
+        return;
+    }
     bk::mx_vhead(m_.vproxy(), m_.head().w, w.xq, logits_, E, (int) m_.head().rows, head, m_.vhead_scratch(), stream_,
                  nullptr, 0, vhead > 1 ? kVheadDepth : 0.0f);
 }

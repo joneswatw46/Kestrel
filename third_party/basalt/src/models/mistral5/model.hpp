@@ -126,7 +126,7 @@ public:
     const Mx8& draft_head(int rank = 0) const { return dmap_[rank] ? dhead_[rank] : head_[rank]; }
     const int32_t* draft_map(int rank = 0) const { return dmap_[rank]; }
     const uint8_t* head_screen(int rank = 0) const { return head_screen_[rank]; }
-    /// The main head's 2-bit verify proxy (mx_vhead; null: none).
+    /// The main head's 2-bit verify proxy (pack: mx_vhead over MXFP8 rows; native official: bf16_vhead over restored BF16 rows; null: none).
     const uint8_t* vproxy(int rank = 0) const { return vproxy_[rank]; }
     /// mx_vhead's scratch on one card, which the slots' windows share (the tensor pair's sessions hold their own).
     void* vhead_scratch() const { return vhead_scr_; }
@@ -274,7 +274,7 @@ private:
     Mx8 dhead_[2];
     int32_t* dmap_[2] = {};
     uint8_t* head_screen_[2] = {};       // the draft head's 2-bit copy (mx_screen)
-    uint8_t* vproxy_[2] = {};            // the main head's 2-bit verify proxy (mx_vhead)
+    uint8_t* vproxy_[2] = {};            // the main head's 2-bit verify proxy (pack mx_vhead, native bf16_vhead)
     void* vhead_scr_ = nullptr;          // its scratch on one card
     spec::DraftCtx dctx_;                // the subset head's spare rows: after its dbase_ own
     int64_t dbase_ = 0;

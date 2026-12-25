@@ -1,6 +1,6 @@
 # src/models/mistral5/mistral5.cmake - the Mistral 5 model: its kernels, its library and its tests.
 add_library(mistral5_kernels STATIC src/models/mistral5/kernels/ops.cu src/models/mistral5/kernels/moe_ring.cu src/models/mistral5/kernels/peer.cu
-  src/models/mistral5/kernels/sdsa.cu
+  src/models/mistral5/kernels/sdsa.cu src/models/mistral5/kernels/native_expert_fp32.cu
   src/models/mistral5/kernels/streams.cu src/models/mistral5/kernels/vision.cu
   src/models/mistral5/kernels/tp_ops.cu src/models/mistral5/kernels/prefill_tp2_ops.cu
   src/models/mistral5/kernels/gdp_scan_tc.cu)
@@ -8,7 +8,7 @@ target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/i
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mistral5_kernels PUBLIC kernels ${_gpu_runtime_target})
 set_target_properties(mistral5_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})   # the indexer's block-scaled mma
-add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mistral5/pack.cpp src/models/mistral5/native_pack.cpp src/models/mistral5/model.cpp
+add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mistral5/pack.cpp src/models/mistral5/native_pack.cpp src/models/mistral5/native_plan.cpp ${CMAKE_SOURCE_DIR}/src/plan.cpp src/models/mistral5/model.cpp
   src/models/mistral5/model_tp2.cpp src/models/mistral5/prompt.cpp src/models/mistral5/prompt_tp2.cpp
   src/models/mistral5/experts.cpp src/models/mistral5/tp_experts.cpp src/models/mistral5/peer_direct.cpp src/models/mistral5/session.cpp src/models/mistral5/session_decode.cpp
   src/models/mistral5/session_tp2.cpp src/models/mistral5/session_tp2_draft.cpp
@@ -16,9 +16,9 @@ add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mis
   src/models/mistral5/session_prompt.cpp src/models/mistral5/memory_plan.cpp
   src/models/mistral5/vision.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-  PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
+  PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(model_mistral5 PUBLIC model tokenizer spec engine_session mistral5_kernels expert_tier tiers session_core kernels
-  kernels_cpu prefill_mxfp8 core vision_core cublas_library ${_gpu_runtime_target})
+  kernels_cpu prefill_mxfp8 window_gemm core vision_core cublas_library ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
   add_executable(mistral5_kernels_parity src/models/mistral5/kernels/kernels_parity.cpp

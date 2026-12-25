@@ -14,6 +14,7 @@
 
 namespace basalt::kernels {
 struct TpSync;
+struct NativeExpertLayout;
 }
 
 namespace basalt::models::mistral5 {
@@ -165,6 +166,13 @@ void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* ta
 /// to native_quantize_q8_1 followed by moe_plan.
 void moe_plan_q8(const int32_t* ids, int rows, const unsigned long long* tab, const float* lat, void* q8,
                  unsigned long long* ptr, int32_t* start, int32_t* ng, int32_t* dst, int32_t* tok, void* stream);
+/// Native official decode: grouped MXFP4 experts with FP32 latent and FP32 squared-ReLU hidden.
+/// `lat` is [rows][n_embd] FP32. Scratch holds FP32 act at offset 0 and FP32 w1 at 2*fa, fa the
+/// aligned cap_entries * n_ff plane. Pack / Basalt decode still uses native_expert_grouped + q8_1.
+void native_expert_grouped_fp32(const basalt::kernels::NativeExpertLayout& L, const unsigned long long* grp_ptr,
+                                const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
+                                const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const float* lat,
+                                void* scratch, float* out, void* stream);
 
 // ---- the gated DeltaProduct ---------------------------------------------------------------------------------------------
 
@@ -251,7 +259,7 @@ void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w
 // ---- the sparse MQA ---------------------------------------------------------------------------------------------------
 
 /// A cache row's format: the release's FP8 (E4M3 codes, a power-of-two scale per 128 values), int8 (an absmax/127 scale per
-/// 128 values), BF16 (the MTP block's), or FP32 (the native official SDSA cache, matching official Attention12 K/V lists).
+/// 128 values), BF16 (the MTP block's), or FP32 (dump/debug of the old native official SDSA cache).
 enum class KvFmt : int { Fp8 = 0, Int8 = 1, Bf16 = 2, Fp32 = 3 };
 /// Bytes of one cached position: key then value, 256 values each. FP32 and BF16 have no scales; FP8/int8 append 4 fp32 scales.
 #ifdef __CUDACC__

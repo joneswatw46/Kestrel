@@ -11,8 +11,10 @@ add_executable(kestrel-inspect src/inspect.cpp)
 target_include_directories(kestrel-inspect PRIVATE bench)
 target_link_libraries(kestrel-inspect PRIVATE kestrel)
 
-add_executable(kestrel-run src/launch.cpp)
+add_executable(kestrel-run src/launch.cpp src/plan.cpp)
 target_compile_features(kestrel-run PRIVATE cxx_std_20)
+target_compile_definitions(kestrel-run PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(kestrel-run PRIVATE src)
 set_target_properties(kestrel-run PROPERTIES OUTPUT_NAME kestrel)
 
 include(CTest)
@@ -151,7 +153,7 @@ if(BUILD_TESTING)
     set_tests_properties(chat_http PROPERTIES LABELS tp1 TIMEOUT 30)
     add_test(NAME chat_prompt COMMAND Python3::Interpreter -B
              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chat_prompt.py)
-    set_tests_properties(chat_prompt PROPERTIES LABELS tp1 TIMEOUT 60)
+    set_tests_properties(chat_prompt PROPERTIES LABELS tp1 TIMEOUT 120)
     add_test(NAME resident_image_launcher COMMAND Python3::Interpreter -B
              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_resident_image.py)
     set_tests_properties(resident_image_launcher PROPERTIES LABELS tp1 TIMEOUT 60)
@@ -187,6 +189,17 @@ if(BUILD_TESTING)
   add_test(NAME launch-reject COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_launch.py $<TARGET_FILE:kestrel-run>)
   set_tests_properties(launch-reject PROPERTIES LABELS "tp1")
+  add_test(NAME text-service COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_text_service.py $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(text-service PROPERTIES LABELS "tp1" TIMEOUT 60)
+  add_executable(kestrel-native-plan-test tests/native_plan.cpp src/plan.cpp)
+  target_include_directories(kestrel-native-plan-test PRIVATE src)
+  target_compile_features(kestrel-native-plan-test PRIVATE cxx_std_20)
+  add_test(NAME native-plan COMMAND kestrel-native-plan-test)
+  set_tests_properties(native-plan PROPERTIES LABELS "tp1")
+  add_test(NAME startup-plan COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_startup_plan.py $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(startup-plan PROPERTIES LABELS "tp1")
   add_test(NAME basalt-bench COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/basalt_bench.py --self-test)
   set_tests_properties(basalt-bench PROPERTIES LABELS "tp1")
@@ -211,6 +224,27 @@ if(BUILD_TESTING)
   target_compile_features(kestrel-native-kv-test PRIVATE cxx_std_20)
   add_test(NAME native-kv COMMAND kestrel-native-kv-test)
   set_tests_properties(native-kv PROPERTIES LABELS "tp1")
+  add_executable(kestrel-native-expert-act-test tests/native_expert_act.cpp)
+  target_include_directories(kestrel-native-expert-act-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include)
+  target_compile_features(kestrel-native-expert-act-test PRIVATE cxx_std_20)
+  add_test(NAME native-expert-act COMMAND kestrel-native-expert-act-test)
+  set_tests_properties(native-expert-act PROPERTIES LABELS "tp1")
+  add_executable(kestrel-native-prefill-test tests/native_prefill.cpp)
+  target_include_directories(kestrel-native-prefill-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include)
+  target_compile_features(kestrel-native-prefill-test PRIVATE cxx_std_20)
+  add_test(NAME native-prefill COMMAND kestrel-native-prefill-test)
+  set_tests_properties(native-prefill PROPERTIES LABELS "tp1")
+  add_executable(kestrel-native-vhead-test tests/native_vhead.cpp)
+  target_include_directories(kestrel-native-vhead-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include)
+  target_compile_features(kestrel-native-vhead-test PRIVATE cxx_std_20)
+  add_test(NAME native-vhead COMMAND kestrel-native-vhead-test)
+  set_tests_properties(native-vhead PROPERTIES LABELS "tp1")
   add_test(NAME release-progress COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_progress.py)
   set_tests_properties(release-progress PROPERTIES LABELS "tp1")

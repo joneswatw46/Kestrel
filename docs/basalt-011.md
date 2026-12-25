@@ -71,7 +71,7 @@ V1 預設：
 
 專家維持 MXFP4，位元保持，允許無損重排。
 
-啟動改為：讀官方目錄 → 核七檔與 KIR → 拒絕 `.basalt` → 依 `execution.kplan` 配置 SM120 → 載入 → 生成。`basalt --model FILE.basalt --tokens ...` 只留在量測窗口。
+啟動改為：讀官方目錄 → 拒絕 `.basalt` → 讀並核對 `model.lock`、`model.kir`、`execution.kplan` → 先核身分與布局 → 再依 kplan 配置 SM120 → 載入 → 生成。契約見 [中間層](intermediate-layer.md)。`basalt --model FILE.basalt --tokens ...` 只留在量測窗口。
 
 ## 5. 要關的執行面
 

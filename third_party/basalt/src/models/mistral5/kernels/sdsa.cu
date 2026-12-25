@@ -732,10 +732,10 @@ void launch_sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const 
         const int64_t cs = kv_stride(c);
         const size_t smem = attend_fp32_smem_bytes(top_k);
         if constexpr (Q8)
-            bk::launch_pdl(attend_fp32_kernel<true>, dim3((unsigned) rows), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos,
+            bk::launch_pdl(attend_fp32_kernel<true>, attend_fp32_grid(rows, heads), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos,
                            sel, heads, top_k, scale, c.kv, row_kv, cs, nullptr, out_q8, 0);
         else
-            bk::launch_pdl(attend_fp32_kernel<false>, dim3((unsigned) rows), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos,
+            bk::launch_pdl(attend_fp32_kernel<false>, attend_fp32_grid(rows, heads), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos,
                            sel, heads, top_k, scale, c.kv, row_kv, cs, out, nullptr, 0);
         check(Q8 ? "sdsa_attend_q8_1" : "sdsa_attend");
         return;
@@ -977,7 +977,7 @@ void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const in
     const int64_t cs = kv_stride(c);
     if (c.fmt == KvFmt::Fp32) {
         const size_t smem = attend_fp32_smem_bytes(top_k);
-        bk::launch_pdl(attend_fp32_kernel<false>, dim3((unsigned) rows), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos, sel,
+        bk::launch_pdl(attend_fp32_kernel<false>, attend_fp32_grid(rows, heads), dim3(kFp32AttnThreads), smem, st, q, ld_q, pos, sel,
                        heads, top_k, scale, c.kv, nullptr, cs, out, nullptr, 0);
         check("sdsa_attend_rows");
         return;

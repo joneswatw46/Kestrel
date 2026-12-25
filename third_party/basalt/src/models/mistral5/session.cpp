@@ -90,7 +90,8 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.att = chunk ? scratch : f(att);
     const int64_t wide = std::max<int64_t>({g.n_ff, g.n_ff_exp, (int64_t) g.n_head * g.head_dim, 2 * E});
     const int64_t RW = batch ? R : std::min(R, kRows);   // a window's rows
-    w.ffh = f(RW * wide);
+    // Native official prompt MLPs keep BF16 products in ffh for every chunk row.
+    w.ffh = f((chunk ? (int64_t) R : (int64_t) RW) * wide);
     w.xq = a(q8_bytes(RW, wide));
     w.xp = batch && R > kRows ? a(bk::native_mxfp8_packed_bytes((int) ((wide + 127) / 128 * 128), R)) : nullptr;
     // The router and latent projection finish before the expert rows arrive. If those rows
@@ -110,7 +111,8 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     {
         bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, g.n_latent, g.n_ff_exp);
         bk::native_expert_gateless(L, g.clamp);
-        w.ex_scr = a(bk::native_expert_scratch_bytes(L, RW * g.n_used));   // a window's
+        // A prompt chunk runs every (row, slot) pair; native official uses W4A8, dump may still size FP32 planes.
+        w.ex_scr = a(bk::native_expert_scratch_bytes(L, (chunk ? (int64_t) R : (int64_t) RW) * g.n_used));
     }
     w.ex_rows = share ? scratch : f(pairs);
     // a window's passes are its rows; a prompt slice's as many rows as 64 MiB of scores hold (up to 1,024)
