@@ -71,7 +71,7 @@ V1 預設：
 
 專家維持 MXFP4，位元保持，允許無損重排。
 
-啟動改為：讀官方目錄 → 核七檔與 KIR → 拒絕 `.basalt` → 依 `execution.kplan` 配置 SM120 → 載入 → 生成。`basalt --model FILE.basalt --tokens ...` 只留在量測窗口。
+啟動改為：讀官方目錄 → 拒絕 `.basalt` → 讀並核對 `model.lock`、`model.kir`、`execution.kplan` → 先核身分與布局 → 再依 kplan 配置 SM120 → 載入 → 生成。契約見 [中間層](intermediate-layer.md)。`basalt --model FILE.basalt --tokens ...` 只留在量測窗口。
 
 ## 5. 要關的執行面
 
@@ -93,6 +93,6 @@ V1 預設：
 4. 固定 token 的短前綴 logits／輸出 ID 對這份參考。日常只讀已凍結的官方來源檔，不重跑 CPU full-trunk。
 5. Basalt `tools/mistral5_reference.py` 只作旁證，因為它會把投影收成 MXFP8。
 
-## 7. 下一步
+## 7. 現況
 
-0.11.0 核心已在 Kestrel 樹。Phase 2 在 RTX5000 取鎖後做 GPU 短前綴對照；通過條件見 [開發計畫](dev-plan.md) Phase 2。Phase 3 正式生成仍等 Phase 2 通過。
+0.11.0 核心已在 Kestrel 樹，並隨 `c416726` 合併。產品路徑讀官方目錄，不讀 `.basalt`，保持官方原生 BF16／MXFP4。同卡對標仍可在量測窗口另跑未改 0.11.0。`c416726` 同窗產品 decode 約 138 tok/s，未改 0.11.0 約 217 tok/s。先前口徑寫過：官方 BF16 路徑不必在量化格式不同時對上 Basalt MXFP8 包速度。同卡對標數字仍照實記錄。V1 尚未完成。歷史：2026-12-24 本節曾寫 Phase 3 仍等 Phase 2 通過。
