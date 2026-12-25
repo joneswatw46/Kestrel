@@ -40,6 +40,7 @@ def run_tokenizer(model: Path):
 def write_mini_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: bool = True) -> None:
     vocab = {chr(33 + i): i for i in range(90)}
     vocab["<|end_of_text|>"] = 100
+    vocab["<|begin_of_text|>"] = 101
     tok = {
         "model": {
             "type": "BPE",
@@ -49,6 +50,7 @@ def write_mini_tokenizer(root: Path, split: str = MUSE_SPLIT, ignore_merges: boo
         },
         "added_tokens": [
             {"id": 100, "content": "<|end_of_text|>", "special": True},
+            {"id": 101, "content": "<|begin_of_text|>", "special": True},
         ],
         "pre_tokenizer": {
             "type": "Sequence",
@@ -129,6 +131,19 @@ def main() -> None:
         converted = run_tokenizer(tok)
         if converted.returncode != 0:
             raise SystemExit(f"official-style tokenizer.json must convert: {converted.stdout}{converted.stderr}")
+        if "bos 101" not in converted.stdout:
+            raise SystemExit(f"converted tables must keep BOS as a control token: {converted.stdout}")
+
+        nobos = base / "nobos"
+        write_muse_fixture(nobos)
+        write_mini_tokenizer(nobos)
+        tok_json = json.loads((nobos / "tokenizer.json").read_text())
+        tok_json["added_tokens"] = [row for row in tok_json["added_tokens"] if row["content"] != "<|begin_of_text|>"]
+        tok_json["model"]["vocab"].pop("<|begin_of_text|>", None)
+        (nobos / "tokenizer.json").write_text(json.dumps(tok_json))
+        missing_bos = run_tokenizer(nobos)
+        if missing_bos.returncode == 0 or "begin_of_text" not in (missing_bos.stdout + missing_bos.stderr):
+            raise SystemExit(f"tokenizer without BOS must fail closed: {missing_bos}")
 
         nosplit = base / "nosplit"
         write_muse_fixture(nosplit)

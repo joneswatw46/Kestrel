@@ -173,6 +173,12 @@ bool tokenizer_tables(const std::string& official_dir,
     if (max_id >= n_vocab)
         return fail(err, "tokenizer.json: id " + std::to_string(max_id) + " is beyond the vocabulary of " +
                              std::to_string(n_vocab));
+    bool have_bos = false;
+    for (const auto& [id, token] : added) {
+        (void) id;
+        if (token.content == "<|begin_of_text|>") have_bos = true;
+    }
+    if (!have_bos) return fail(err, "tokenizer.json is missing <|begin_of_text|>");
 
     auto merges_el = model.value()["merges"];
     if (merges_el.error() || !merges_el.value().is_array())

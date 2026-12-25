@@ -46,9 +46,46 @@ int tokenizer_main(const fs::path& root) {
         std::fprintf(stderr, "muse tokenizer: pack tokenizer.json does not name museglimmer\n");
         return 1;
     }
-    std::printf("muse tokenizer tables vocab %zu merges %zu types %zu\n",
+    // Pack / unmodified Basalt GENT tokenizes the given text as-is. BOS is a
+    // control token when the prompt already contains it; the converter must not
+    // ask the engine to prepend BOS.
+    if (cfg.find("\"add_bos_token\": true") != std::string::npos ||
+        cfg.find("\"add_bos_token\":true") != std::string::npos) {
+        std::fprintf(stderr, "muse tokenizer: pack tokenizer.json must not prepend BOS\n");
+        return 1;
+    }
+    const std::string vocab(tables["tokenizer/vocab.json"].begin(), tables["tokenizer/vocab.json"].end());
+    const std::string types(tables["tokenizer/token_type.json"].begin(), tables["tokenizer/token_type.json"].end());
+    const std::string bos_key = "\"<|begin_of_text|>\":";
+    const auto bos_at = vocab.find(bos_key);
+    if (bos_at == std::string::npos) {
+        std::fprintf(stderr, "muse tokenizer: vocab is missing <|begin_of_text|>\n");
+        return 1;
+    }
+    const int bos_id = std::atoi(vocab.c_str() + bos_at + bos_key.size());
+    int index = 0;
+    int kind = -1;
+    for (size_t i = 0; i < types.size(); ++i) {
+        if (types[i] < '0' || types[i] > '9') continue;
+        int value = 0;
+        while (i < types.size() && types[i] >= '0' && types[i] <= '9') {
+            value = value * 10 + (types[i] - '0');
+            ++i;
+        }
+        if (index == bos_id) {
+            kind = value;
+            break;
+        }
+        ++index;
+        if (i < types.size() && types[i] != ',') --i;
+    }
+    if (kind != 3) {
+        std::fprintf(stderr, "muse tokenizer: <|begin_of_text|> must be a control token\n");
+        return 1;
+    }
+    std::printf("muse tokenizer tables vocab %zu merges %zu types %zu bos %d\n",
                 tables["tokenizer/vocab.json"].size(), tables["tokenizer/merges.txt"].size(),
-                tables["tokenizer/token_type.json"].size());
+                tables["tokenizer/token_type.json"].size(), bos_id);
     return 0;
 }
 
