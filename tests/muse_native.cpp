@@ -107,6 +107,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     check(ix.mapping.name == "official-muse-nvfp4-mixed", "mapping comes from model.kir");
+    check(ix.load_order == ix.mapping.load_order, "native bind follows KIR load_order");
+    check(ix.selected.kernel == "kestrel-basalt/museglimmer/nvfp4-mixed",
+          "kplan default selects the Muse NVFP4 kernel");
+    check(ix.selected.kernels["mlp"] == "basalt.museglimmer.nvfp4",
+          "kplan default selects the Muse MLP kernel");
     check(ix.recipes.count("token_embd.weight") == 1, "embed binds from KIR names");
     check(ix.recipes.count("blk.0.attn_qgkv.weight") == 1, "attention binds from KIR names");
     check(ix.recipes.count("blk.0.ffn_gate.weight") == 1, "MLP binds from KIR names");
@@ -127,7 +132,7 @@ int main(int argc, char** argv) {
     check(!ix.content_id.empty(), "native index records model.kir content_id");
     const std::string content_id = ix.content_id;
     auto short_ix = ix;
-    short_ix.live["model.language_model.embed_tokens.weight"].size = 1;
+    short_ix.kir["model.language_model.embed_tokens.weight"].size = 1;
     check(!kestrel::muse::realize(short_ix, "token_embd.weight", planes, err),
           "short NVFP4 tensor size fails realize");
     check(err.find("size does not match") != std::string::npos, "short tensor names the size mismatch");

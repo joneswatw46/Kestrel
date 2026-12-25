@@ -109,6 +109,12 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     if (!fill_geometry(cfg, p.geo, err)) return false;
     p.native_mode = true;
     p.native = std::move(ix);
+    if (p.native.selected.family != "museglimmer" ||
+        p.native.selected.kernels["mlp"] != "basalt.museglimmer.nvfp4" ||
+        p.native.selected.kernels["attention"] != "basalt.museglimmer.w4a16-nvfp4") {
+        err = "unimplemented kernel default: " + p.native.selected.kernel;
+        return false;
+    }
     p.mx8 = false;
     p.has_stq = false;
     for (const auto& [name, rec] : p.native.recipes) {

@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -261,6 +262,8 @@ bool map_kir_tensors(const fs::path& root, NativeIndex& ix, const std::map<std::
         mapped_rec.shape = rec.shape;
         mapped_rec.offset = rec.offset;
         mapped_rec.bytes = rec.size;
+        mapped_rec.format = rec.format;
+        mapped_rec.layout_path = rec.layout_path;
         mapped.emplace(name, std::move(mapped_rec));
     }
     for (const auto& [name, _] : ix.src) {
@@ -370,42 +373,230 @@ void add_port(Pack& p, const std::string& b, const std::string& prefix) {
     add_f32(p, b + "_retain", prefix + ".writer.discount.retention_logit", {3});
 }
 
-void add_sdsa(Pack& p, const std::string& b, const std::string& prefix, const Geometry& g) {
-    const int64_t H = g.n_embd, q_rows = (int64_t) g.n_head * g.head_dim;
-    const std::string a = prefix + "attention.";
-    add_restore_cat(p, b + "attn_qkv", {a + "wq.weight", a + "wk.weight", a + "wv.weight"},
-                    {q_rows, g.head_dim, g.head_dim}, H);
-    add_restore(p, b + "attn_out", a + "wo.weight", H, q_rows);
-    add_restore(p, b + "idx_q", a + "indexer.wq_b.weight", (int64_t) g.idx_heads * g.idx_dim, H);
-    add_pad_cat(p, b + "idx_kw", {a + "indexer.wk.weight", a + "indexer.weights_proj.weight"},
-                {g.idx_dim, g.idx_heads}, H, 16);
-    add_f32(p, b + "idx_q_norm", a + "indexer.q_input_norm.weight", {(uint64_t) H});
-    add_f32(p, b + "idx_q_norm_b", a + "indexer.q_input_norm.bias", {(uint64_t) H});
-    add_f32(p, b + "idx_k_norm", a + "indexer.k_norm.weight", {(uint64_t) g.idx_dim});
-    add_f32(p, b + "idx_k_norm_b", a + "indexer.k_norm.bias", {(uint64_t) g.idx_dim});
-}
-
-void add_moe(Pack& p, const std::string& b, const std::string& prefix, const Geometry& g, bool wide) {
-    const int64_t H = g.n_embd;
-    add_f32(p, b + "ffn_norm", prefix + "ffn_norm.weight", {(uint64_t) H});
-    if (wide) {
-        add_port(p, b + "ffn", prefix + "ffn_connection");
-        add_f32(p, b + "moe_read", prefix + "shortcut_moe_reader.read_logit", {3});
-    }
-    add_f32(p, b + "moe_norm", prefix + "shortcut_moe_pre_norm.weight", {(uint64_t) H});
-    add_bf16(p, b + "moe_router", prefix + "gate.weight", {(uint64_t) H, (uint64_t) g.n_expert});
-    add_f32(p, b + "moe_router_bias", prefix + "router_biases", {(uint64_t) g.n_expert});
-    add_bf16(p, b + "moe_lat_down", prefix + "routed_expert_down_proj.weight", {(uint64_t) H, (uint64_t) g.n_latent});
-    add_f32(p, b + "moe_lat_norm", prefix + "routed_expert_norm.weight", {(uint64_t) g.n_latent});
-    add_bf16(p, b + "moe_lat_up", prefix + "routed_expert_up_proj.weight", {(uint64_t) g.n_latent, (uint64_t) H});
-    add_restore(p, b + "shexp_up", prefix + "shared_experts.w1.weight", g.n_ff_exp, H);
-    add_restore(p, b + "shexp_down", prefix + "shared_experts.w2.weight", H, g.n_ff_exp);
-}
-
 bool need_src(const Pack& p, const std::string& name, std::string& err) {
     if (p.native.src.count(name)) return true;
     err = "missing official tensor " + name;
     return false;
+}
+
+std::string qscale_name(const std::string& weight) {
+    if (weight.size() < 6 || weight.compare(weight.size() - 6, 6, "weight") != 0) return {};
+    return weight.substr(0, weight.size() - 6) + "qscale_weight";
+}
+
+bool require_format(const Pack& p, const std::string& name, const std::string& fmt, std::string& err) {
+    const auto it = p.native.src.find(name);
+    if (it == p.native.src.end()) {
+        err = "KIR tensor missing: " + name;
+        return false;
+    }
+    if (it->second.format != fmt) {
+        err = "layout identity mismatch: " + name + " format is not " + fmt;
+        return false;
+    }
+    return true;
+}
+
+bool assemble_from_load_order(Pack& p, std::string& err) {
+    const Geometry& g = p.geo;
+    const int64_t H = g.n_embd;
+    const int64_t conv_q = g.gdp.q_cols(), conv_k = g.gdp.k_cols(), conv_v = g.gdp.v_cols(), gdp_out = g.gdp.out_cols();
+    std::set<std::string> seen;
+    auto have = [&](const std::string& name) { return seen.count(name) != 0; };
+    auto have_all = [&](const std::vector<std::string>& names) {
+        for (const std::string& name : names)
+            if (!have(name)) return false;
+        return true;
+    };
+    auto have_restore = [&](const std::vector<std::string>& weights) {
+        for (const std::string& weight : weights) {
+            const std::string scale = qscale_name(weight);
+            if (scale.empty() || !have(weight) || !have(scale)) return false;
+        }
+        return true;
+    };
+    auto bind_restore = [&](const std::vector<std::string>& weights) {
+        for (const std::string& weight : weights) {
+            if (!require_format(p, weight, "BF16+FP8-qscale", err)) return false;
+            const std::string scale = qscale_name(weight);
+            if (!require_format(p, scale, "F32-pow2", err)) return false;
+        }
+        return true;
+    };
+    auto bind_ready = [&]() -> bool {
+        if (have({"norm.weight"}) && !p.native.recipes.count("output_norm"))
+            add_f32(p, "output_norm", "norm.weight", {(uint64_t) H});
+        if (have({"wide_residual_readout.read_logit"}) && !p.native.recipes.count("readout"))
+            add_f32(p, "readout", "wide_residual_readout.read_logit", {3});
+        if (have({"tok_embeddings.weight"}) && !p.native.recipes.count("token_embd")) {
+            if (!require_format(p, "tok_embeddings.weight", "BF16", err)) return false;
+            add_bf16(p, "token_embd", "tok_embeddings.weight", {(uint64_t) H, (uint64_t) g.n_vocab});
+        }
+        if (have({"output.weight"}) && !p.native.recipes.count("output")) {
+            if (!require_format(p, "output.weight", "BF16", err)) return false;
+            add_bf16(p, "output", "output.weight", {(uint64_t) H, (uint64_t) g.n_vocab});
+        }
+        auto bind_port = [&](const std::string& dest, const std::string& prefix) {
+            const std::vector<std::string> srcs = {
+                prefix + ".reader.read_logit", prefix + ".writer.write_logit",
+                prefix + ".writer.discount.retention_logit"};
+            if (have_all(srcs) && !p.native.recipes.count(dest + "_read")) add_port(p, dest, prefix);
+        };
+        auto bind_moe = [&](const std::string& dest, const std::string& prefix, bool wide) -> bool {
+            if (have({prefix + "ffn_norm.weight"}) && !p.native.recipes.count(dest + "ffn_norm"))
+                add_f32(p, dest + "ffn_norm", prefix + "ffn_norm.weight", {(uint64_t) H});
+            if (wide) {
+                bind_port(dest + "ffn", prefix + "ffn_connection");
+                if (have({prefix + "shortcut_moe_reader.read_logit"}) && !p.native.recipes.count(dest + "moe_read"))
+                    add_f32(p, dest + "moe_read", prefix + "shortcut_moe_reader.read_logit", {3});
+            }
+            if (have({prefix + "shortcut_moe_pre_norm.weight"}) && !p.native.recipes.count(dest + "moe_norm"))
+                add_f32(p, dest + "moe_norm", prefix + "shortcut_moe_pre_norm.weight", {(uint64_t) H});
+            if (have({prefix + "gate.weight"}) && !p.native.recipes.count(dest + "moe_router")) {
+                if (!require_format(p, prefix + "gate.weight", "BF16", err)) return false;
+                add_bf16(p, dest + "moe_router", prefix + "gate.weight", {(uint64_t) H, (uint64_t) g.n_expert});
+            }
+            if (have({prefix + "router_biases"}) && !p.native.recipes.count(dest + "moe_router_bias"))
+                add_f32(p, dest + "moe_router_bias", prefix + "router_biases", {(uint64_t) g.n_expert});
+            if (have({prefix + "routed_expert_down_proj.weight"}) && !p.native.recipes.count(dest + "moe_lat_down")) {
+                if (!require_format(p, prefix + "routed_expert_down_proj.weight", "BF16", err)) return false;
+                add_bf16(p, dest + "moe_lat_down", prefix + "routed_expert_down_proj.weight",
+                         {(uint64_t) H, (uint64_t) g.n_latent});
+            }
+            if (have({prefix + "routed_expert_norm.weight"}) && !p.native.recipes.count(dest + "moe_lat_norm"))
+                add_f32(p, dest + "moe_lat_norm", prefix + "routed_expert_norm.weight", {(uint64_t) g.n_latent});
+            if (have({prefix + "routed_expert_up_proj.weight"}) && !p.native.recipes.count(dest + "moe_lat_up")) {
+                if (!require_format(p, prefix + "routed_expert_up_proj.weight", "BF16", err)) return false;
+                add_bf16(p, dest + "moe_lat_up", prefix + "routed_expert_up_proj.weight",
+                         {(uint64_t) g.n_latent, (uint64_t) H});
+            }
+            const std::vector<std::string> shared = {prefix + "shared_experts.w1.weight",
+                                                     prefix + "shared_experts.w2.weight"};
+            if (have_restore(shared) && !p.native.recipes.count(dest + "shexp_up")) {
+                if (!bind_restore(shared)) return false;
+                add_restore(p, dest + "shexp_up", shared[0], g.n_ff_exp, H);
+                add_restore(p, dest + "shexp_down", shared[1], H, g.n_ff_exp);
+            }
+            return true;
+        };
+        auto bind_sdsa = [&](const std::string& dest, const std::string& prefix) -> bool {
+            const int64_t q_rows = (int64_t) g.n_head * g.head_dim;
+            const std::string a = prefix + "attention.";
+            const std::vector<std::string> qkv = {a + "wq.weight", a + "wk.weight", a + "wv.weight"};
+            if (have_restore(qkv) && !p.native.recipes.count(dest + "attn_qkv")) {
+                if (!bind_restore(qkv)) return false;
+                add_restore_cat(p, dest + "attn_qkv", qkv, {q_rows, g.head_dim, g.head_dim}, H);
+            }
+            if (have_restore({a + "wo.weight"}) && !p.native.recipes.count(dest + "attn_out")) {
+                if (!bind_restore({a + "wo.weight"})) return false;
+                add_restore(p, dest + "attn_out", a + "wo.weight", H, q_rows);
+            }
+            if (have_restore({a + "indexer.wq_b.weight"}) && !p.native.recipes.count(dest + "idx_q")) {
+                if (!bind_restore({a + "indexer.wq_b.weight"})) return false;
+                add_restore(p, dest + "idx_q", a + "indexer.wq_b.weight", (int64_t) g.idx_heads * g.idx_dim, H);
+            }
+            const std::vector<std::string> kw = {a + "indexer.wk.weight", a + "indexer.weights_proj.weight"};
+            if (have_all(kw) && !p.native.recipes.count(dest + "idx_kw")) {
+                if (!require_format(p, kw[0], "BF16", err) || !require_format(p, kw[1], "BF16", err)) return false;
+                add_pad_cat(p, dest + "idx_kw", kw, {g.idx_dim, g.idx_heads}, H, 16);
+            }
+            if (have({a + "indexer.q_input_norm.weight"}) && !p.native.recipes.count(dest + "idx_q_norm"))
+                add_f32(p, dest + "idx_q_norm", a + "indexer.q_input_norm.weight", {(uint64_t) H});
+            if (have({a + "indexer.q_input_norm.bias"}) && !p.native.recipes.count(dest + "idx_q_norm_b"))
+                add_f32(p, dest + "idx_q_norm_b", a + "indexer.q_input_norm.bias", {(uint64_t) H});
+            if (have({a + "indexer.k_norm.weight"}) && !p.native.recipes.count(dest + "idx_k_norm"))
+                add_f32(p, dest + "idx_k_norm", a + "indexer.k_norm.weight", {(uint64_t) g.idx_dim});
+            if (have({a + "indexer.k_norm.bias"}) && !p.native.recipes.count(dest + "idx_k_norm_b"))
+                add_f32(p, dest + "idx_k_norm_b", a + "indexer.k_norm.bias", {(uint64_t) g.idx_dim});
+            return true;
+        };
+        for (const Block& blk : g.blocks) {
+            const std::string pref = "layers." + std::to_string(blk.layer) + ".";
+            const std::string b = "blk." + std::to_string(blk.layer) + ".";
+            if (blk.kind == Kind::Mlp) {
+                if (have({pref + "ffn_norm.weight"}) && !p.native.recipes.count(b + "ffn_norm"))
+                    add_f32(p, b + "ffn_norm", pref + "ffn_norm.weight", {(uint64_t) H});
+                bind_port(b + "ffn", pref + "ffn_connection");
+                const std::vector<std::string> dense = {pref + "ffn.ffn.w1.weight", pref + "ffn.ffn.w2.weight"};
+                if (have_restore(dense) && !p.native.recipes.count(b + "ffn_up")) {
+                    if (!bind_restore(dense)) return false;
+                    add_restore(p, b + "ffn_up", dense[0], g.n_ff, H);
+                    add_restore(p, b + "ffn_down", dense[1], H, g.n_ff);
+                }
+            } else {
+                if (have({pref + "attention_norm.weight"}) && !p.native.recipes.count(b + "attn_norm"))
+                    add_f32(p, b + "attn_norm", pref + "attention_norm.weight", {(uint64_t) H});
+                bind_port(b + "attn", pref + "attention_connection");
+                if (blk.kind == Kind::Gdp) {
+                    const std::vector<std::string> gdp_in = {
+                        pref + "attention.wq.weight", pref + "attention.wk.weight", pref + "attention.wv.weight",
+                        pref + "attention.wo_gate.weight"};
+                    if (have_all(gdp_in) && !p.native.recipes.count(b + "gdp_in")) {
+                        for (const std::string& src : gdp_in)
+                            if (!require_format(p, src, "BF16", err)) return false;
+                        add_bf16_raw_cat(p, b + "gdp_in", gdp_in, {conv_q, conv_k, conv_v, gdp_out}, H);
+                    }
+                    const std::vector<std::string> gdp_ab = {pref + "attention.w_decay.weight",
+                                                             pref + "attention.w_beta.weight"};
+                    if (have_all(gdp_ab) && !p.native.recipes.count(b + "gdp_ab")) {
+                        for (const std::string& src : gdp_ab)
+                            if (!require_format(p, src, "BF16", err)) return false;
+                        add_pad_cat(p, b + "gdp_ab", gdp_ab, {g.gdp.heads, g.gdp.heads * g.gdp.n}, H, 0);
+                    }
+                    const std::vector<std::string> conv = {pref + "attention.q_conv1d.weight",
+                                                           pref + "attention.k_conv1d.weight",
+                                                           pref + "attention.v_conv1d.weight"};
+                    if (have_all(conv) && !p.native.recipes.count(b + "gdp_conv"))
+                        add_conv(p, b + "gdp_conv", conv, {conv_q, conv_k, conv_v}, g.gdp.conv);
+                    if (have({pref + "attention.decay.A_log"}) && !p.native.recipes.count(b + "gdp_a_log"))
+                        add_f32(p, b + "gdp_a_log", pref + "attention.decay.A_log", {(uint64_t) g.gdp.heads});
+                    if (have({pref + "attention.decay.dt_bias"}) && !p.native.recipes.count(b + "gdp_dt_bias"))
+                        add_f32(p, b + "gdp_dt_bias", pref + "attention.decay.dt_bias", {(uint64_t) g.gdp.heads});
+                    if (have({pref + "attention.o_norm.weight"}) && !p.native.recipes.count(b + "gdp_norm"))
+                        add_f32(p, b + "gdp_norm", pref + "attention.o_norm.weight", {(uint64_t) gdp_out});
+                    if (have({pref + "attention.wo.weight"}) && !p.native.recipes.count(b + "gdp_out")) {
+                        if (!require_format(p, pref + "attention.wo.weight", "BF16", err)) return false;
+                        add_bf16(p, b + "gdp_out", pref + "attention.wo.weight", {(uint64_t) gdp_out, (uint64_t) H});
+                    }
+                } else if (!bind_sdsa(b, pref)) {
+                    return false;
+                }
+            }
+            if (blk.moe >= 0 && !bind_moe(b, pref, true)) return false;
+        }
+        if (g.mtp_layers > 0) {
+            if (have({"mtp_norm_e.weight"}) && !p.native.recipes.count("mtp.enorm"))
+                add_f32(p, "mtp.enorm", "mtp_norm_e.weight", {(uint64_t) H});
+            if (have({"mtp_norm_h.weight"}) && !p.native.recipes.count("mtp.hnorm"))
+                add_f32(p, "mtp.hnorm", "mtp_norm_h.weight", {(uint64_t) H});
+            if (have({"mtp_norm.weight"}) && !p.native.recipes.count("mtp.norm"))
+                add_f32(p, "mtp.norm", "mtp_norm.weight", {(uint64_t) H});
+            if (have_restore({"mtp_linear.weight"}) && !p.native.recipes.count("mtp.eh_proj")) {
+                if (!bind_restore({"mtp_linear.weight"})) return false;
+                add_restore(p, "mtp.eh_proj", "mtp_linear.weight", H, 2 * H);
+            }
+            if (have({"mtp_layers.0.attention_norm.weight"}) && !p.native.recipes.count("mtp.attn_norm"))
+                add_f32(p, "mtp.attn_norm", "mtp_layers.0.attention_norm.weight", {(uint64_t) H});
+            if (!bind_sdsa("mtp.", "mtp_layers.0.")) return false;
+            if (!bind_moe("mtp.", "mtp_layers.0.", false)) return false;
+        }
+        return true;
+    };
+
+    for (const std::string& name : p.native.load_order) {
+        if (!p.native.src.count(name)) {
+            err = "KIR tensor missing: " + name;
+            return false;
+        }
+        seen.insert(name);
+        if (!bind_ready()) return false;
+    }
+    if (!p.native.recipes.count("token_embd") || !p.native.recipes.count("output") ||
+        !p.native.recipes.count("output_norm") || p.native.recipes.empty()) {
+        err = "layout identity mismatch: load_order did not bind text tensors";
+        return false;
+    }
+    return true;
 }
 
 bool restore_matrix(const NativeTensor& w, const NativeTensor& s, int64_t rows, int64_t cols, int64_t group,
@@ -524,6 +715,16 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         err = "layout identity mismatch: kplan defaults do not match the recorded mapping";
         return false;
     }
+    kestrel::SelectedKernel selected;
+    if (!kestrel::select_kplan_kernel(defaults, selected, err)) return false;
+    if (selected.family != "mistral5") {
+        err = "unimplemented kernel default: " + selected.kernel;
+        return false;
+    }
+    p.native.kernel = selected.kernel;
+    p.native.experts_kernel = selected.kernels["experts"];
+    p.native.projections_kernel = selected.kernels["projections"];
+    p.native.restore_kernel = selected.kernels["restore"];
     p.native.mapping = mapping.name;
     p.native.nibble_pairing = mapping.nibble_pairing;
     p.native.remap_nibbles = mapping.remap_nibbles;
@@ -552,71 +753,47 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     std::map<std::string, kestrel::KirTensor> kir_tensors;
     if (!kestrel::load_kir_tensors(path, cache, kir_tensors, err)) return false;
     if (!map_kir_tensors(path, p.native, kir_tensors, err)) return false;
+    std::vector<std::string> visited;
+    if (!kestrel::follow_kir_load_order(path, mapping, kir_tensors, visited, err)) return false;
+    p.native.load_order = visited;
+    basalt::log::info("basalt mistral5", "native load: KIR load_order %zu tensors, first %s",
+                      visited.size(), visited.front().c_str());
+    basalt::log::info("basalt mistral5", "native kernel: %s experts=%s projections=%s restore=%s",
+                      p.native.kernel.c_str(), p.native.experts_kernel.c_str(),
+                      p.native.projections_kernel.c_str(), p.native.restore_kernel.c_str());
 
     const Geometry& g = p.geo;
-    const int64_t H = g.n_embd;
-    const int64_t conv_q = g.gdp.q_cols(), conv_k = g.gdp.k_cols(), conv_v = g.gdp.v_cols(), gdp_out = g.gdp.out_cols();
-    for (const Block& blk : g.blocks) {
-        const std::string pref = "layers." + std::to_string(blk.layer) + ".";
-        const std::string b = "blk." + std::to_string(blk.layer) + ".";
-        if (blk.kind == Kind::Mlp) {
-            add_f32(p, b + "ffn_norm", pref + "ffn_norm.weight", {(uint64_t) H});
-            add_port(p, b + "ffn", pref + "ffn_connection");
-            add_restore(p, b + "ffn_up", pref + "ffn.ffn.w1.weight", g.n_ff, H);
-            add_restore(p, b + "ffn_down", pref + "ffn.ffn.w2.weight", H, g.n_ff);
-        } else {
-            add_f32(p, b + "attn_norm", pref + "attention_norm.weight", {(uint64_t) H});
-            add_port(p, b + "attn", pref + "attention_connection");
-            if (blk.kind == Kind::Gdp) {
-                add_bf16_raw_cat(p, b + "gdp_in",
-                                 {pref + "attention.wq.weight", pref + "attention.wk.weight", pref + "attention.wv.weight",
-                                  pref + "attention.wo_gate.weight"},
-                                 {conv_q, conv_k, conv_v, gdp_out}, H);
-                add_pad_cat(p, b + "gdp_ab", {pref + "attention.w_decay.weight", pref + "attention.w_beta.weight"},
-                            {g.gdp.heads, g.gdp.heads * g.gdp.n}, H, 0);
-                add_conv(p, b + "gdp_conv",
-                         {pref + "attention.q_conv1d.weight", pref + "attention.k_conv1d.weight",
-                          pref + "attention.v_conv1d.weight"},
-                         {conv_q, conv_k, conv_v}, g.gdp.conv);
-                add_f32(p, b + "gdp_a_log", pref + "attention.decay.A_log", {(uint64_t) g.gdp.heads});
-                add_f32(p, b + "gdp_dt_bias", pref + "attention.decay.dt_bias", {(uint64_t) g.gdp.heads});
-                add_f32(p, b + "gdp_norm", pref + "attention.o_norm.weight", {(uint64_t) gdp_out});
-                add_bf16(p, b + "gdp_out", pref + "attention.wo.weight", {(uint64_t) gdp_out, (uint64_t) H});
-            } else {
-                add_sdsa(p, b, pref, g);
-            }
-        }
-        if (blk.moe >= 0) add_moe(p, b, pref, g, true);
-    }
-    add_f32(p, "output_norm", "norm.weight", {(uint64_t) H});
-    add_f32(p, "readout", "wide_residual_readout.read_logit", {3});
-    add_bf16(p, "token_embd", "tok_embeddings.weight", {(uint64_t) H, (uint64_t) g.n_vocab});
-    add_bf16(p, "output", "output.weight", {(uint64_t) H, (uint64_t) g.n_vocab});
-    if (g.mtp_layers > 0) {
-        add_f32(p, "mtp.enorm", "mtp_norm_e.weight", {(uint64_t) H});
-        add_f32(p, "mtp.hnorm", "mtp_norm_h.weight", {(uint64_t) H});
-        add_f32(p, "mtp.norm", "mtp_norm.weight", {(uint64_t) H});
-        add_restore(p, "mtp.eh_proj", "mtp_linear.weight", H, 2 * H);
-        add_f32(p, "mtp.attn_norm", "mtp_layers.0.attention_norm.weight", {(uint64_t) H});
-        add_sdsa(p, "mtp.", "mtp_layers.0.", g);
-        add_moe(p, "mtp.", "mtp_layers.0.", g, false);
-    }
+    if (!assemble_from_load_order(p, err)) return false;
+    basalt::log::info("basalt mistral5", "native assemble: bound dest tensors from KIR load_order");
     auto in_order = [](const std::vector<std::string>& order, const std::string& name) {
         return std::find(order.begin(), order.end(), name) != order.end();
     };
     for (const auto& [name, rec] : p.native.recipes) {
         for (const std::string& src : rec.srcs) {
             if (!need_src(p, src, err)) return false;
-            if (!p.native.source_order.empty() && !in_order(p.native.source_order, src)) {
-                err = "layout identity mismatch: source order missing " + src;
+            if (!p.native.load_order.empty() && !in_order(p.native.load_order, src)) {
+                err = "layout identity mismatch: load_order missing " + src;
+                return false;
+            }
+            const auto src_it = p.native.src.find(src);
+            if (src_it == p.native.src.end()) {
+                err = "KIR tensor missing: " + src;
+                return false;
+            }
+            if (rec.kind == NativeRecipe::Kind::Restore && src_it->second.format != "BF16+FP8-qscale") {
+                err = "layout identity mismatch: " + src + " is not BF16+FP8-qscale";
                 return false;
             }
         }
         if (rec.srcs.size() > 1 && !p.native.concat_sources.empty()) {
+            std::vector<std::string> from_load;
+            for (const std::string& src : p.native.load_order)
+                if (std::find(rec.srcs.begin(), rec.srcs.end(), src) != rec.srcs.end())
+                    from_load.push_back(src);
             bool matched = false;
             for (const auto& sources : p.native.concat_sources)
-                if (sources == rec.srcs) matched = true;
-            if (!matched) {
+                if (sources == from_load) matched = true;
+            if (!matched || from_load != rec.srcs) {
                 err = "layout identity mismatch: concat order for " + name;
                 return false;
             }
@@ -626,6 +803,11 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
                 const std::string scale = src.substr(0, src.size() - 6) + "qscale_weight";
                 if (src.size() < 6 || src.substr(src.size() - 6) != "weight" || !need_src(p, scale, err)) {
                     if (err.empty()) err = "missing qscale for " + src;
+                    return false;
+                }
+                const auto scale_it = p.native.src.find(scale);
+                if (scale_it == p.native.src.end() || scale_it->second.format != "F32-pow2") {
+                    err = "layout identity mismatch: " + scale + " is not F32-pow2 sidecar";
                     return false;
                 }
             }
@@ -888,6 +1070,17 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
                 if (w == p.native.src.end() || s == p.native.src.end()) {
                     ::close(fd);
                     err = "missing expert tensor " + wn;
+                    return false;
+                }
+                if (w->second.format != "MXFP4-E2M1" || s->second.format != "UE8M0") {
+                    ::close(fd);
+                    err = "layout identity mismatch: expert packing for " + wn;
+                    return false;
+                }
+                if (std::find(p.native.load_order.begin(), p.native.load_order.end(), wn) ==
+                    p.native.load_order.end()) {
+                    ::close(fd);
+                    err = "layout identity mismatch: load_order missing " + wn;
                     return false;
                 }
                 codes.resize(w->second.bytes);

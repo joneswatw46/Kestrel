@@ -35,7 +35,8 @@ int main() {
 
     write(root / "model.kir",
           "{\"tensors\":{\"norm.weight\":{\"shard\":\"consolidated-00001-of-00004.safetensors\","
-          "\"dtype\":\"F32\",\"shape\":[4],\"offset\":128,\"size\":16,\"encoding\":\"F32\",\"format\":\"F32\"}}}");
+          "\"dtype\":\"F32\",\"shape\":[4],\"offset\":128,\"size\":16,\"encoding\":\"F32\",\"format\":\"F32\","
+          "\"layout_path\":\"f32-native\"}}}");
     std::map<std::string, kestrel::KirTensor> tensors;
     std::string err;
     check(kestrel::load_kir_tensors(root, {}, tensors, err), "complete KIR records must load");
@@ -51,7 +52,8 @@ int main() {
 
     write(root / "model.kir",
           "{\"tensors\":{\"norm.weight\":{\"shard\":\"consolidated-00001-of-00004.safetensors\","
-          "\"dtype\":\"F32\",\"shape\":[4],\"offset\":128,\"size\":16,\"encoding\":\"MXFP8\",\"format\":\"MXFP8\"}}}");
+          "\"dtype\":\"F32\",\"shape\":[4],\"offset\":128,\"size\":16,\"encoding\":\"MXFP8\",\"format\":\"MXFP8\","
+          "\"layout_path\":\"mxfp8\"}}}");
     check(!kestrel::load_kir_tensors(root, {}, tensors, err), "unknown format must fail");
     check(err.find("unknown format") != std::string::npos, "unknown format is named");
 

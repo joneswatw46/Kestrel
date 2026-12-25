@@ -6,7 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <algorithm>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <vector>
@@ -1024,6 +1026,98 @@ std::string layout_path_for(const std::string& fmt, const std::string& pairing) 
     return {};
 }
 
+std::string muse_layout_path_for(const std::string& fmt) {
+    if (fmt == "NVFP4") return "nvfp4-e2m1-block16";
+    if (fmt == "W4A16_NVFP4") return "w4a16-nvfp4-block16";
+    if (fmt == "MXFP8") return "mxfp8-e4m3-block32";
+    if (fmt == "BF16") return "bf16-native";
+    if (fmt == "F32") return "f32-native";
+    return {};
+}
+
+int load_order_index(const std::vector<std::string>& order, const std::string& name) {
+    const auto it = std::find(order.begin(), order.end(), name);
+    if (it == order.end()) return -1;
+    return (int)(it - order.begin());
+}
+
+bool parse_params_json(const fs::path& model_dir, Json& params) {
+    std::string text, err;
+    if (!read_file(model_dir / "params.json", text, err)) return false;
+    return parse_json(text, params, err) && params.type == Json::OBJ;
+}
+
+bool measure_nano_load_order(const Json& params, const std::map<std::string, KirTensor>& tensors,
+                             const std::vector<std::string>& source_order,
+                             std::vector<std::string>& load) {
+    load.clear();
+    std::string pattern;
+    long long n_layers = 0;
+    if (!as_string(field(params, "hybrid_layer_pattern"), pattern) ||
+        !as_int(field(params, "n_layers"), n_layers) || n_layers <= 0 ||
+        (long long)pattern.size() != n_layers)
+        return false;
+    auto add = [&](const std::string& name) {
+        if (tensors.count(name) &&
+            std::find(load.begin(), load.end(), name) == load.end())
+            load.push_back(name);
+    };
+    static const char* sdsa_qkv[] = {
+        "attention.wq.weight", "attention.wk.weight", "attention.wv.weight"};
+    static const char* sdsa_kw[] = {
+        "attention.indexer.wk.weight", "attention.indexer.weights_proj.weight"};
+    static const char* gdp_in[] = {
+        "attention.wq.weight", "attention.wk.weight", "attention.wv.weight",
+        "attention.wo_gate.weight"};
+    static const char* gdp_ab[] = {
+        "attention.w_decay.weight", "attention.w_beta.weight"};
+    static const char* gdp_conv[] = {
+        "attention.q_conv1d.weight", "attention.k_conv1d.weight",
+        "attention.v_conv1d.weight"};
+    auto add_layer = [&](const std::string& prefix, char letter) {
+        if (letter == '-') {
+            add(prefix + "ffn_norm.weight");
+            add(prefix + "ffn.ffn.w1.weight");
+            add(prefix + "ffn.ffn.w2.weight");
+        } else {
+            add(prefix + "attention_norm.weight");
+            if (letter == 'M') {
+                for (const char* src : gdp_in) add(prefix + src);
+                for (const char* src : gdp_ab) add(prefix + src);
+                for (const char* src : gdp_conv) add(prefix + src);
+                add(prefix + "attention.wo.weight");
+            } else if (letter == '*') {
+                for (const char* src : sdsa_qkv) add(prefix + src);
+                add(prefix + "attention.wo.weight");
+                add(prefix + "attention.indexer.wq_b.weight");
+                for (const char* src : sdsa_kw) add(prefix + src);
+            }
+        }
+        if (letter == 'M' || letter == 'E' || letter == '*') {
+            add(prefix + "gate.weight");
+            long long n_expert = 0;
+            const Json* moe = field(params, "moe");
+            if (moe && as_int(field(*moe, "num_experts"), n_expert) && n_expert > 0) {
+                for (long long expert = 0; expert < n_expert; ++expert) {
+                    add(prefix + "experts." + std::to_string(expert) + ".w1.weight");
+                    add(prefix + "experts." + std::to_string(expert) + ".w2.weight");
+                }
+            }
+        }
+    };
+    for (long long i = 0; i < n_layers; ++i)
+        add_layer("layers." + std::to_string(i) + ".", pattern[(size_t)i]);
+    const Json* mtp = field(params, "mtp");
+    long long mtp_layers = 0;
+    if (mtp && mtp->type == Json::OBJ && as_int(field(*mtp, "n_layers"), mtp_layers) && mtp_layers > 0)
+        add_layer("mtp_layers.0.", '*');
+    add("norm.weight");
+    add("tok_embeddings.weight");
+    add("output.weight");
+    for (const std::string& name : source_order) add(name);
+    return !load.empty();
+}
+
 bool require_tensor_formats(const Json& kir, const Json& plan, const LayoutMapping& mapping,
                             std::string& err) {
     const Json* tensors = field(kir, "tensors");
@@ -1133,23 +1227,32 @@ bool read_kplan_defaults(const Json& plan, PlanDefaults& defaults, std::string& 
         return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
     if (!as_string(field(*raw, "context"), context) || context != "sm120-tp1-rank0")
         return fail(err, "execution.kplan context default is not sm120-tp1-rank0");
-    if (!as_string(field(*raw, "kernel"), kernel) || (kernel != kKernel && kernel != kMuseKernel))
-        return fail(err, "execution.kplan kernel default is not the native BF16/MXFP4 path");
+    if (!as_string(field(*raw, "kernel"), kernel) || kernel.empty())
+        return fail(err, "execution.kplan missing kernel default");
     if (kernel.find("mxfp8") != std::string::npos)
-        return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
+        return fail(err, "execution.kplan kernel default refuses MXFP8 rewrite");
+    if (kernel != kKernel && kernel != kMuseKernel)
+        return fail(err, "unimplemented kernel default: " + kernel);
     const Json* kernels = field(*raw, "kernels");
+    defaults.kernels.clear();
+    if (!kernels || kernels->type != Json::OBJ)
+        return fail(err, "execution.kplan kernel defaults are not the native mixed path");
+    for (const auto& [key, value] : kernels->o) {
+        std::string name;
+        if (!as_string(&value, name) || name.empty())
+            return fail(err, "execution.kplan kernel defaults are not the native mixed path");
+        defaults.kernels[key] = name;
+    }
     if (kernel == kMuseKernel) {
         std::string mlp, attention, rewrite_kernel;
-        if (!kernels || kernels->type != Json::OBJ ||
-            !as_string(field(*kernels, "mlp"), mlp) || mlp != "basalt.museglimmer.nvfp4" ||
+        if (!as_string(field(*kernels, "mlp"), mlp) || mlp != "basalt.museglimmer.nvfp4" ||
             !as_string(field(*kernels, "attention"), attention) ||
             attention != "basalt.museglimmer.w4a16-nvfp4" ||
             !as_string(field(*kernels, "rewrite"), rewrite_kernel) || rewrite_kernel != "none")
             return fail(err, "execution.kplan kernel defaults are not the Muse NVFP4 mixed path");
     } else {
         std::string experts, projections, restore;
-        if (!kernels || kernels->type != Json::OBJ ||
-            !as_string(field(*kernels, "experts"), experts) || experts != "basalt.mistral5.mxfp4" ||
+        if (!as_string(field(*kernels, "experts"), experts) || experts != "basalt.mistral5.mxfp4" ||
             !as_string(field(*kernels, "projections"), projections) || projections != "basalt.mistral5.bf16" ||
             !as_string(field(*kernels, "restore"), restore) || restore != "official.qscale_weight")
             return fail(err, "execution.kplan kernel defaults are not the native mixed path");
@@ -1383,11 +1486,14 @@ bool load_kir_tensors(const fs::path& model_dir, const fs::path& cache_dir,
             return fail(err, "KIR tensor " + name + " is missing a size");
         as_string(field(row, "encoding"), rec.encoding);
         as_string(field(row, "format"), rec.format);
+        as_string(field(row, "layout_path"), rec.layout_path);
         const std::string& fmt = !rec.format.empty() ? rec.format : rec.encoding;
         if (fmt.empty() || !(muse ? muse_implemented_format(fmt) : implemented_format(fmt)))
             return fail(err, "unknown format on KIR tensor " + name);
         if (!rec.encoding.empty() && rec.encoding != fmt)
             return fail(err, "KIR tensor " + name + " encoding does not match format");
+        if (rec.layout_path.empty())
+            return fail(err, "KIR tensor " + name + " is missing a layout path");
         tensors.emplace(name, std::move(rec));
     }
     return true;
@@ -1404,6 +1510,118 @@ bool load_kplan_defaults(const fs::path& model_dir, const fs::path& cache_dir,
     Json plan;
     if (!parse_json(plan_raw, plan, err)) return fail(err, "execution.kplan: " + err);
     return read_kplan_defaults(plan, defaults, err);
+}
+
+bool select_kplan_kernel(const PlanDefaults& defaults, SelectedKernel& selected, std::string& err) {
+    err.clear();
+    selected = SelectedKernel{};
+    if (defaults.rewrite != "none")
+        return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
+    if (defaults.kernel == kKernel) {
+        const auto experts = defaults.kernels.find("experts");
+        const auto projections = defaults.kernels.find("projections");
+        const auto restore = defaults.kernels.find("restore");
+        if (experts == defaults.kernels.end() || experts->second != "basalt.mistral5.mxfp4" ||
+            projections == defaults.kernels.end() || projections->second != "basalt.mistral5.bf16" ||
+            restore == defaults.kernels.end() || restore->second != "official.qscale_weight")
+            return fail(err, "unimplemented kernel default: " + defaults.kernel);
+        selected.family = "mistral5";
+        selected.kernel = defaults.kernel;
+        selected.kernels = defaults.kernels;
+        return true;
+    }
+    if (defaults.kernel == kMuseKernel) {
+        const auto mlp = defaults.kernels.find("mlp");
+        const auto attention = defaults.kernels.find("attention");
+        const auto rewrite = defaults.kernels.find("rewrite");
+        if (mlp == defaults.kernels.end() || mlp->second != "basalt.museglimmer.nvfp4" ||
+            attention == defaults.kernels.end() ||
+            attention->second != "basalt.museglimmer.w4a16-nvfp4" ||
+            rewrite == defaults.kernels.end() || rewrite->second != "none")
+            return fail(err, "unimplemented kernel default: " + defaults.kernel);
+        selected.family = "museglimmer";
+        selected.kernel = defaults.kernel;
+        selected.kernels = defaults.kernels;
+        return true;
+    }
+    return fail(err, "unimplemented kernel default: " + defaults.kernel);
+}
+
+bool follow_kir_load_order(const fs::path& model_dir, const LayoutMapping& mapping,
+                           const std::map<std::string, KirTensor>& tensors,
+                           std::vector<std::string>& visited, std::string& err) {
+    err.clear();
+    visited.clear();
+    if (mapping.load_order.empty())
+        return fail(err, "layout identity mismatch: missing load_order");
+    const bool muse = mapping.name == "official-muse-nvfp4-mixed";
+    std::set<std::string> seen;
+    for (const std::string& name : mapping.load_order) {
+        if (!seen.insert(name).second)
+            return fail(err, "layout identity mismatch: load_order repeats " + name);
+        const auto it = tensors.find(name);
+        if (it == tensors.end())
+            return fail(err, "layout identity mismatch: load_order names missing tensor " + name);
+        const KirTensor& rec = it->second;
+        const std::string& fmt = !rec.format.empty() ? rec.format : rec.encoding;
+        if (fmt.empty() || !(muse ? muse_implemented_format(fmt) : implemented_format(fmt)))
+            return fail(err, "unknown format on KIR tensor " + name);
+        const std::string expect = muse ? muse_layout_path_for(fmt)
+                                        : layout_path_for(fmt, mapping.nibble_pairing);
+        if (expect.empty() || rec.layout_path != expect)
+            return fail(err, "layout identity mismatch: tensor " + name +
+                        " layout path does not match format " + fmt);
+        visited.push_back(name);
+    }
+    if (visited.size() != tensors.size())
+        return fail(err, "layout identity mismatch: load_order does not name every KIR tensor");
+    for (const auto& sources : mapping.concat_sources) {
+        bool present = false;
+        for (const std::string& src : sources)
+            if (tensors.count(src)) present = true;
+        if (!present) continue;
+        int last = -1;
+        for (const std::string& src : sources) {
+            const int at = load_order_index(visited, src);
+            if (at < 0)
+                return fail(err, "layout identity mismatch: load_order missing concat source " + src);
+            if (at < last)
+                return fail(err, "layout identity mismatch: load_order concat order");
+            last = at;
+        }
+    }
+    if (!mapping.expert_roles.empty()) {
+        std::map<std::string, int> role_at;
+        for (size_t i = 0; i < mapping.expert_roles.size(); ++i)
+            role_at[mapping.expert_roles[i]] = (int)i;
+        std::map<std::string, int> last_role;
+        for (const std::string& name : visited) {
+            const auto experts = name.find(".experts.");
+            if (experts == std::string::npos) continue;
+            std::string role;
+            if (name.size() > 9 && name.compare(name.size() - 9, 9, ".w1.weight") == 0) role = "w1";
+            else if (name.size() > 9 && name.compare(name.size() - 9, 9, ".w2.weight") == 0) role = "w2";
+            else continue;
+            const auto role_it = role_at.find(role);
+            if (role_it == role_at.end())
+                return fail(err, "layout identity mismatch: expert blob roles");
+            const std::string key = name.substr(0, name.size() - 9);
+            const int prev = last_role.count(key) ? last_role[key] : -1;
+            if (role_it->second < prev)
+                return fail(err, "layout identity mismatch: load_order expert role order");
+            last_role[key] = role_it->second;
+        }
+    }
+    Json params;
+    std::vector<std::string> expect;
+    if (!muse && parse_params_json(model_dir, params) &&
+        measure_nano_load_order(params, tensors, mapping.source_order, expect)) {
+        if (visited != expect)
+            return fail(err, "layout identity mismatch: load_order does not match the measured assembly order");
+    } else if (visited != mapping.source_order) {
+        return fail(err, "layout identity mismatch: load_order does not match source_order");
+    }
+    return true;
 }
 
 }  // namespace kestrel
