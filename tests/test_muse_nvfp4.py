@@ -16,7 +16,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import muse_nvfp4  # noqa: E402
 from text.official import OfficialDirError, refuse_basalt, require_official_dir  # noqa: E402
-from text.plan import PLAN_FILES, PlanError, digest, encode, ensure_startup_plan, verify_startup_plan  # noqa: E402
+from text.plan import (  # noqa: E402
+    PLAN_FILES, PlanError, digest, encode, ensure_startup_plan, reset_process_verify_cache,
+    verify_startup_plan,
+)
 
 LAUNCH = Path(sys.argv[1]).resolve()
 
@@ -196,13 +199,23 @@ def main() -> None:
             hash_calls.append(Path(path).name)
             return original_hash(path)
 
+        hash_calls.clear()
         plan_mod.hash_file = wrapped_hash
         try:
             verify_startup_plan(muse, pin_official=False)
         finally:
             plan_mod.hash_file = original_hash
-        if not hash_calls:
-            raise SystemExit("later Muse verify must rehash official files")
+        if hash_calls:
+            raise SystemExit(f"same process must skip a second Muse verify: {hash_calls}")
+        reset_process_verify_cache()
+        hash_calls.clear()
+        plan_mod.hash_file = wrapped_hash
+        try:
+            verify_startup_plan(muse, pin_official=False)
+        finally:
+            plan_mod.hash_file = original_hash
+        if hash_calls:
+            raise SystemExit(f"later Muse verify must reuse hash.receipt: {hash_calls}")
         tok_cfg = muse / "tokenizer_config.json"
         original_cfg = tok_cfg.read_text()
         tok_cfg.write_text(original_cfg + "\n")

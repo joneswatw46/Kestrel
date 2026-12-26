@@ -699,16 +699,109 @@ def hash_muse_files_with_identity(root: Path) -> tuple[dict[str, str], dict[str,
     return hashes, identities
 
 
-def muse_digests(root: Path, plan_dir: Path | None = None, assistant: Path | None = None
+def _receipt_row_matches(row, identity: dict[str, int]) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    for key, value in identity.items():
+        if row.get(key) != value:
+            return None
+    sha = row.get("sha256")
+    if not isinstance(sha, str) or len(sha) != 64:
+        return None
+    return sha
+
+
+def read_muse_hash_receipt(plan_dir: Path, root: Path, assistant: Path | None = None) -> dict | None:
+    from text.plan import unique_fields
+
+    path = Path(plan_dir) / HASH_RECEIPT
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict) or obj.get("schema") != 1:
+        return None
+    if obj.get("root") != str(Path(root).resolve()):
+        return None
+    files = obj.get("files")
+    if not isinstance(files, dict) or set(files) != set(MUSE_OFFICIAL):
+        return None
+    recorded_assistant = obj.get("assistant")
+    if assistant is None:
+        if recorded_assistant:
+            return None
+        return {"files": files}
+    if not isinstance(recorded_assistant, dict):
+        return None
+    if recorded_assistant.get("root") != str(Path(assistant).resolve()):
+        return None
+    assistant_files = recorded_assistant.get("files")
+    if not isinstance(assistant_files, dict) or set(assistant_files) != set(ASSISTANT_OFFICIAL):
+        return None
+    return {"files": files, "assistant": assistant_files}
+
+
+def muse_digests(root: Path, plan_dir: Path | None = None, assistant: Path | None = None,
+                 known_hashes: dict[str, str] | None = None,
+                 known_identities: dict[str, dict[str, int]] | None = None,
+                 known_assistant_hashes: dict[str, str] | None = None,
+                 known_assistant_identities: dict[str, dict[str, int]] | None = None
                  ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]],
                             dict[str, str] | None, dict[str, dict[str, int]] | None]:
-    """Hash official Muse files on later-load. File identity is not enough."""
+    """Reuse a later-load receipt when official Muse file identity is unchanged."""
+    from text.plan import file_identity, log_plan_phase, timestamps_are_coarse
+    import time
+
     root = Path(root)
+    identities = {name: file_identity(root / name) for name in MUSE_OFFICIAL}
+    assistant_identities = None
+    if assistant is not None:
+        assistant = Path(assistant)
+        assistant_identities = {name: file_identity(assistant / name) for name in ASSISTANT_OFFICIAL}
+    if (known_hashes is not None and known_identities is not None
+            and identities == known_identities and set(known_hashes) == set(MUSE_OFFICIAL)
+            and (assistant is None or (
+                known_assistant_hashes is not None and known_assistant_identities is not None
+                and assistant_identities == known_assistant_identities
+                and set(known_assistant_hashes) == set(ASSISTANT_OFFICIAL)))):
+        return (dict(known_hashes), False, identities,
+                dict(known_assistant_hashes) if assistant is not None else None,
+                assistant_identities)
+    started = time.perf_counter()
+    coarse = timestamps_are_coarse(identities) or (
+        assistant_identities is not None and timestamps_are_coarse(assistant_identities))
+    if plan_dir is not None and not coarse:
+        recorded = read_muse_hash_receipt(Path(plan_dir), root, assistant)
+        if recorded is not None:
+            hashes = {}
+            reused = True
+            for name in MUSE_OFFICIAL:
+                sha = _receipt_row_matches(recorded["files"].get(name), identities[name])
+                if sha is None:
+                    reused = False
+                    break
+                hashes[name] = sha
+            assistant_hashes = None
+            if reused and assistant is not None:
+                assistant_hashes = {}
+                for name in ASSISTANT_OFFICIAL:
+                    sha = _receipt_row_matches(recorded["assistant"].get(name),
+                                               assistant_identities[name])
+                    if sha is None:
+                        reused = False
+                        break
+                    assistant_hashes[name] = sha
+            if reused:
+                log_plan_phase(f"receipt reused {(time.perf_counter() - started) * 1000:.3f} ms")
+                return hashes, True, identities, assistant_hashes, assistant_identities
     hashes, hashed_identities = hash_muse_files_with_identity(root)
     assistant_hashes = None
     hashed_assistant_identities = None
     if assistant is not None:
         assistant_hashes, hashed_assistant_identities = hash_assistant_files_with_identity(assistant)
+    log_plan_phase(f"rehashed {(time.perf_counter() - started) * 1000:.3f} ms")
     return hashes, False, hashed_identities, assistant_hashes, hashed_assistant_identities
 
 
@@ -841,14 +934,40 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
 def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
                      *, pin_official: bool = True, assistant_dir: str | Path | None = None):
     from text.official import refuse_basalt
-    from text.plan import PlanError, _load, default_cache, digest, encode, find_plan_dir
+    from text.plan import (
+        PlanError, _load, collect_named_identities, default_cache, digest, encode,
+        file_identity, find_plan_dir, log_plan_phase, remember_process_verify,
+        try_reuse_process_verify,
+    )
+    import time
 
+    started = time.perf_counter()
     root = Path(model_dir)
     refuse_basalt(root)
     require_muse_nvfp4_dir(root)
     refuse_basalt(root)
     assistant = assistant_dir_from(assistant_dir)
     cache = Path(cache_dir) if cache_dir else default_cache()
+    identities_now = None
+    try:
+        identities_now = collect_named_identities(root, MUSE_OFFICIAL)
+        if assistant is not None:
+            assistant_root = Path(assistant)
+            if not assistant_root.is_dir() or not all(
+                    (assistant_root / name).is_file() for name in ASSISTANT_OFFICIAL):
+                identities_now = None
+            else:
+                identities_now.update({
+                    f"assistant:{name}": file_identity(assistant_root / name)
+                    for name in ASSISTANT_OFFICIAL
+                })
+    except (OSError, PlanError):
+        identities_now = None
+    cached = None
+    if identities_now is not None:
+        cached = try_reuse_process_verify(root, cache, pin_official, assistant, identities_now)
+        if cached is not None:
+            log_plan_phase(f"process verify reused {(time.perf_counter() - started) * 1000:.3f} ms")
     plan_dir = find_plan_dir(root, cache)
     refuse_basalt(plan_dir)
     lock_raw, lock = _load(plan_dir / "model.lock")
@@ -864,8 +983,21 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
             assistant = require_assistant_dir(assistant)
         except MuseError as exc:
             raise PlanError(str(exc)) from exc
+    known_hashes = None
+    known_identities = None
+    known_assistant_hashes = None
+    known_assistant_identities = None
+    if cached is not None and cached.get("hashes"):
+        known_hashes = cached["hashes"]
+        known_identities = {name: identities_now[name] for name in MUSE_OFFICIAL}
+        if assistant is not None:
+            known_assistant_hashes = cached.get("assistant_hashes")
+            known_assistant_identities = {
+                name: identities_now[f"assistant:{name}"] for name in ASSISTANT_OFFICIAL
+            }
     hashes, reused, identities, assistant_hashes, assistant_identities = muse_digests(
-        root, plan_dir, assistant)
+        root, plan_dir, assistant, known_hashes, known_identities,
+        known_assistant_hashes, known_assistant_identities)
     if pin_official:
         pin_muse_official(hashes)
         if assistant is not None:
@@ -966,6 +1098,12 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     if not reused:
         store_muse_hash_receipt(plan_dir, root, hashes, identities, assistant,
                                 assistant_hashes, assistant_identities)
+    remembered = dict(identities)
+    if assistant is not None and assistant_identities is not None:
+        remembered.update({f"assistant:{name}": assistant_identities[name]
+                           for name in ASSISTANT_OFFICIAL})
+    remember_process_verify(root, cache, pin_official, assistant, plan_dir, remembered,
+                            hashes, assistant_hashes)
     return plan_dir
 
 

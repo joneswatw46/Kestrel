@@ -11,6 +11,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -36,6 +38,8 @@ KERNELS = {
 PLAN_FILES = ("model.lock", "model.kir", "execution.kplan")
 HASH_RECEIPT = "hash.receipt"
 MANIFEST = Path(__file__).resolve().parents[1] / "tests" / "sm120.sha256"
+_PROCESS_VERIFY_LOCK = threading.Lock()
+_PROCESS_VERIFIED: dict[tuple, dict] = {}
 
 
 class PlanError(OfficialDirError):
@@ -73,6 +77,77 @@ def file_identity(path: Path) -> dict[str, int]:
                 mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
 
 
+def log_plan_phase(message: str) -> None:
+    print(f"kestrel-plan: {message}", file=sys.stderr)
+
+
+def timestamps_are_coarse(identities: dict[str, dict[str, int]]) -> bool:
+    """Second-or-worse ticks cannot prove a same-size rewrite left identity unchanged."""
+    for row in identities.values():
+        mtime_ns = int(row["mtime_ns"])
+        ctime_ns = int(row["ctime_ns"])
+        if mtime_ns % 1_000_000_000 == 0 and ctime_ns % 1_000_000_000 == 0:
+            return True
+    return False
+
+
+def reset_process_verify_cache() -> None:
+    with _PROCESS_VERIFY_LOCK:
+        _PROCESS_VERIFIED.clear()
+
+
+def _process_verify_key(root: Path, cache: Path | None, pin_official: bool,
+                        assistant: Path | None) -> tuple:
+    return (
+        str(Path(root).resolve()),
+        str(Path(cache).resolve()) if cache else "",
+        bool(pin_official),
+        str(Path(assistant).resolve()) if assistant else "",
+    )
+
+
+def collect_named_identities(root: Path, names: tuple[str, ...] | list[str]
+                             ) -> dict[str, dict[str, int]]:
+    root = Path(root)
+    return {name: file_identity(root / name) for name in names}
+
+
+def try_reuse_process_verify(root: Path, cache: Path | None, pin_official: bool,
+                             assistant: Path | None,
+                             identities: dict[str, dict[str, int]]) -> dict | None:
+    key = _process_verify_key(root, cache, pin_official, assistant)
+    with _PROCESS_VERIFY_LOCK:
+        cached = _PROCESS_VERIFIED.get(key)
+        if cached is None:
+            return None
+        if cached["identities"] != identities:
+            _PROCESS_VERIFIED.pop(key, None)
+            return None
+        return dict(cached)
+
+
+def remember_process_verify(root: Path, cache: Path | None, pin_official: bool,
+                            assistant: Path | None, plan_dir: Path,
+                            identities: dict[str, dict[str, int]],
+                            hashes: dict[str, str] | None = None,
+                            assistant_hashes: dict[str, str] | None = None) -> None:
+    key = _process_verify_key(root, cache, pin_official, assistant)
+    with _PROCESS_VERIFY_LOCK:
+        _PROCESS_VERIFIED[key] = dict(
+            plan_dir=str(plan_dir),
+            identities=dict(identities),
+            hashes=dict(hashes) if hashes is not None else None,
+            assistant_hashes=dict(assistant_hashes) if assistant_hashes is not None else None,
+        )
+
+
+def forget_process_verify(root: Path, cache: Path | None, pin_official: bool,
+                          assistant: Path | None) -> None:
+    key = _process_verify_key(root, cache, pin_official, assistant)
+    with _PROCESS_VERIFY_LOCK:
+        _PROCESS_VERIFIED.pop(key, None)
+
+
 def hash_official_files(root: Path) -> tuple[dict[str, str], dict[str, dict[str, int]]]:
     """Hash the seven official files once and record source identity."""
     root = Path(root)
@@ -84,22 +159,64 @@ def hash_official_files(root: Path) -> tuple[dict[str, str], dict[str, dict[str,
     return hashes, identities
 
 
+def _receipt_row_matches(row, identity: dict[str, int]) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    for key, value in identity.items():
+        if row.get(key) != value:
+            return None
+    sha = row.get("sha256")
+    if not isinstance(sha, str) or len(sha) != 64:
+        return None
+    return sha
+
+
+def read_hash_receipt(plan_dir: Path, root: Path) -> dict | None:
+    path = Path(plan_dir) / HASH_RECEIPT
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    except (OSError, ValueError, PlanError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict) or obj.get("schema") != 1:
+        return None
+    if obj.get("root") != str(Path(root).resolve()):
+        return None
+    files = obj.get("files")
+    if not isinstance(files, dict) or set(files) != set(OFFICIAL):
+        return None
+    return files
+
+
 def official_digests(root: Path, plan_dir: Path | None = None,
                      known_hashes: dict[str, str] | None = None,
                      known_identities: dict[str, dict[str, int]] | None = None
                      ) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
-    """Reuse a same-pass digest. Later-load always hashes official file bytes.
-
-    File identity is not enough for later-load: a same-size rewrite can leave
-    dev, inode, size, mtime, and ctime unchanged on coarse-timestamp filesystems.
-    """
+    """Reuse a same-pass digest or a later-load receipt when identity is unchanged."""
     root = Path(root)
     identities = {name: file_identity(root / name) for name in OFFICIAL}
     if (known_hashes is not None and known_identities is not None
             and identities == known_identities and set(known_hashes) == set(OFFICIAL)):
         # Same-pass reuse skips a second hash, but it is not a stored receipt.
         return dict(known_hashes), False, identities
+    started = time.perf_counter()
+    if plan_dir is not None and not timestamps_are_coarse(identities):
+        recorded = read_hash_receipt(Path(plan_dir), root)
+        if recorded is not None:
+            hashes = {}
+            reused = True
+            for name in OFFICIAL:
+                sha = _receipt_row_matches(recorded.get(name), identities[name])
+                if sha is None:
+                    reused = False
+                    break
+                hashes[name] = sha
+            if reused:
+                log_plan_phase(f"receipt reused {(time.perf_counter() - started) * 1000:.3f} ms")
+                return hashes, True, identities
     hashes, hashed_identities = hash_official_files(root)
+    log_plan_phase(f"rehashed {(time.perf_counter() - started) * 1000:.3f} ms")
     return hashes, False, hashed_identities
 
 
@@ -479,14 +596,17 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
                         known_identities: dict[str, dict[str, int]] | None = None,
                         assistant_dir: str | Path | None = None
                         ) -> Path:
+    started = time.perf_counter()
     root = Path(model_dir)
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
-            return muse_nvfp4.verify_muse_plan(root, cache_dir, pin_official=pin_official,
-                                               assistant_dir=assistant_dir)
+            plan_dir = muse_nvfp4.verify_muse_plan(root, cache_dir, pin_official=pin_official,
+                                                   assistant_dir=assistant_dir)
+            log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
+            return plan_dir
         except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
     if assistant_dir:
@@ -497,6 +617,12 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
 
     cache = Path(cache_dir) if cache_dir else default_cache()
+    identities_now = collect_named_identities(root, OFFICIAL)
+    cached = try_reuse_process_verify(root, cache, pin_official, None, identities_now)
+    if cached is not None and cached.get("hashes") and known_hashes is None:
+        known_hashes = cached["hashes"]
+        known_identities = {name: identities_now[name] for name in OFFICIAL}
+        log_plan_phase(f"process verify reused {(time.perf_counter() - started) * 1000:.3f} ms")
     plan_dir = find_plan_dir(root, cache)
     refuse_basalt(plan_dir)
 
@@ -557,6 +683,8 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     require_identities(root, identities)
     if not reused:
         store_hash_receipt(plan_dir, root, actual, identities)
+    remember_process_verify(root, cache, pin_official, None, plan_dir, identities, actual)
+    log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
     return plan_dir
 
 

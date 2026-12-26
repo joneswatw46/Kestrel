@@ -1,13 +1,16 @@
 #include "plan.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <algorithm>
+#include <iostream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -53,6 +56,13 @@ constexpr const char* kMuseOfficial[] = {
     "model-00005-of-00005.safetensors",
     "tokenizer.json",
     "tokenizer_config.json",
+};
+
+constexpr const char* kMuseAssistantOfficial[] = {
+    "config.json",
+    "hf_quant_config.json",
+    "model.safetensors",
+    "model.safetensors.index.json",
 };
 
 constexpr const char* kMuseKernel = "kestrel-basalt/museglimmer/nvfp4-mixed";
@@ -175,6 +185,130 @@ bool file_identity(const fs::path& path, FileIdentity& out, std::string& err) {
 bool same_identity(const FileIdentity& a, const FileIdentity& b) {
     return a.dev == b.dev && a.ino == b.ino && a.size == b.size &&
            a.mtime_ns == b.mtime_ns && a.ctime_ns == b.ctime_ns;
+}
+
+bool timestamps_are_coarse(const FileIdentity& identity) {
+    return identity.mtime_ns % 1000000000LL == 0 && identity.ctime_ns % 1000000000LL == 0;
+}
+
+void log_plan_phase(const std::string& message) {
+    std::cerr << "kestrel-plan: " << message << '\n';
+}
+
+double elapsed_ms(const std::chrono::steady_clock::time_point& started) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+}
+
+struct ProcessVerifyState {
+    std::string model;
+    std::string cache;
+    bool pin_official = false;
+    std::string assistant;
+    std::vector<FileIdentity> identities;
+    std::vector<FileIdentity> plan_identities;
+    std::map<std::string, std::string> hashes;
+    bool valid = false;
+};
+
+std::mutex g_process_verify_mu;
+ProcessVerifyState g_process_verify;
+
+std::string resolved_root(const fs::path& model_dir);
+
+std::string process_assistant_key() {
+    if (const char* assistant = std::getenv("KESTREL_ASSISTANT"); assistant && *assistant)
+        return resolved_root(assistant);
+    return {};
+}
+
+bool collect_process_identities(const fs::path& model_dir, std::vector<FileIdentity>& out, std::string& err) {
+    out.clear();
+    std::error_code ec;
+    if (is_muse_nvfp4_dir(model_dir)) {
+        for (const char* name : kMuseOfficial) {
+            FileIdentity identity;
+            if (!file_identity(model_dir / name, identity, err)) return false;
+            out.push_back(identity);
+        }
+        const std::string assistant = process_assistant_key();
+        if (!assistant.empty()) {
+            for (const char* name : kMuseAssistantOfficial) {
+                FileIdentity identity;
+                if (!file_identity(fs::path(assistant) / name, identity, err)) return false;
+                out.push_back(identity);
+            }
+        }
+        return true;
+    }
+    for (const char* name : kOfficial) {
+        if (!fs::is_regular_file(model_dir / name, ec))
+            return fail(err, std::string("missing official file: ") + name);
+        FileIdentity identity;
+        if (!file_identity(model_dir / name, identity, err)) return false;
+        out.push_back(identity);
+    }
+    return true;
+}
+
+bool same_identity_list(const std::vector<FileIdentity>& a, const std::vector<FileIdentity>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!same_identity(a[i], b[i])) return false;
+    return true;
+}
+
+bool try_reuse_process_verify(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
+                              const std::vector<FileIdentity>& identities,
+                              std::map<std::string, std::string>* hashes = nullptr) {
+    std::lock_guard<std::mutex> lock(g_process_verify_mu);
+    if (!g_process_verify.valid) return false;
+    if (g_process_verify.model != resolved_root(model_dir)) return false;
+    if (g_process_verify.cache != (cache_dir.empty() ? std::string() : resolved_root(cache_dir)))
+        return false;
+    if (g_process_verify.pin_official != pin_official) return false;
+    if (g_process_verify.assistant != process_assistant_key()) return false;
+    if (!same_identity_list(g_process_verify.identities, identities)) {
+        g_process_verify.valid = false;
+        return false;
+    }
+    if (hashes) *hashes = g_process_verify.hashes;
+    return true;
+}
+
+void remember_process_verify(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
+                             const std::vector<FileIdentity>& identities,
+                             const std::map<std::string, std::string>& hashes = {},
+                             const std::vector<FileIdentity>& plan_identities = {}) {
+    std::lock_guard<std::mutex> lock(g_process_verify_mu);
+    g_process_verify.model = resolved_root(model_dir);
+    g_process_verify.cache = cache_dir.empty() ? std::string() : resolved_root(cache_dir);
+    g_process_verify.pin_official = pin_official;
+    g_process_verify.assistant = process_assistant_key();
+    g_process_verify.identities = identities;
+    g_process_verify.plan_identities = plan_identities;
+    g_process_verify.hashes = hashes;
+    g_process_verify.valid = true;
+}
+
+fs::path find_plan_dir(const fs::path& model_dir, const fs::path& cache_dir, std::string& err);
+
+bool collect_plan_identities(const fs::path& plan_dir, std::vector<FileIdentity>& out, std::string& err) {
+    for (const char* name : kPlanFiles) {
+        FileIdentity identity;
+        if (!file_identity(plan_dir / name, identity, err)) return false;
+        out.push_back(identity);
+    }
+    return true;
+}
+
+bool process_plan_identities_match(const fs::path& model_dir, const fs::path& cache_dir) {
+    std::string err;
+    const fs::path plan_dir = find_plan_dir(model_dir, cache_dir, err);
+    if (plan_dir.empty()) return false;
+    std::vector<FileIdentity> current;
+    if (!collect_plan_identities(plan_dir, current, err)) return false;
+    std::lock_guard<std::mutex> lock(g_process_verify_mu);
+    return g_process_verify.valid && same_identity_list(g_process_verify.plan_identities, current);
 }
 
 std::string resolved_root(const fs::path& model_dir) {
@@ -720,6 +854,43 @@ Json json_str(const std::string& value) {
     return out;
 }
 
+bool receipt_row_matches(const Json& row, const FileIdentity& identity, std::string& sha) {
+    if (row.type != Json::OBJ) return false;
+    long long dev = 0, ino = 0, size = 0, mtime_ns = 0, ctime_ns = 0;
+    if (!as_int(field(row, "dev"), dev) || (unsigned long long)dev != identity.dev) return false;
+    if (!as_int(field(row, "ino"), ino) || (unsigned long long)ino != identity.ino) return false;
+    if (!as_int(field(row, "size"), size) || (unsigned long long)size != identity.size) return false;
+    if (!as_int(field(row, "mtime_ns"), mtime_ns) || mtime_ns != identity.mtime_ns) return false;
+    if (!as_int(field(row, "ctime_ns"), ctime_ns) || ctime_ns != identity.ctime_ns) return false;
+    return as_string(field(row, "sha256"), sha) && sha.size() == 64;
+}
+
+bool try_reuse_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
+                            const FileIdentity identities[7],
+                            std::map<std::string, std::string>& actual) {
+    for (size_t i = 0; i < 7; ++i) {
+        if (timestamps_are_coarse(identities[i])) return false;
+    }
+    std::string raw, err;
+    if (!read_file(plan_dir / kHashReceipt, raw, err)) return false;
+    Json receipt;
+    if (!parse_json(raw, receipt, err) || receipt.type != Json::OBJ) return false;
+    long long schema = 0;
+    std::string root;
+    if (!as_int(field(receipt, "schema"), schema) || schema != 1) return false;
+    if (!as_string(field(receipt, "root"), root) || root != resolved_root(model_dir)) return false;
+    const Json* files = field(receipt, "files");
+    if (!files || files->type != Json::OBJ || files->o.size() != 7) return false;
+    actual.clear();
+    for (size_t i = 0; i < 7; ++i) {
+        const Json* row = field(*files, kOfficial[i]);
+        std::string sha;
+        if (!row || !receipt_row_matches(*row, identities[i], sha)) return false;
+        actual[kOfficial[i]] = sha;
+    }
+    return true;
+}
+
 bool write_hash_receipt(const fs::path& plan_dir, const fs::path& model_dir,
                         const std::map<std::string, std::string>& hashes,
                         const FileIdentity identities[7], std::string& err) {
@@ -785,10 +956,28 @@ bool official_digests(const fs::path& model_dir, const fs::path& plan_dir,
     for (size_t i = 0; i < 7; ++i) {
         if (!file_identity(model_dir / kOfficial[i], identities[i], err)) return false;
     }
-    // Later-load always hashes. File identity can stay unchanged after a
-    // same-size rewrite when the filesystem timestamp tick is coarse.
-    (void)plan_dir;
-    reused = false;
+    const auto started = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(g_process_verify_mu);
+        std::vector<FileIdentity> process_ids(identities, identities + 7);
+        if (g_process_verify.valid && g_process_verify.model == resolved_root(model_dir) &&
+            same_identity_list(g_process_verify.identities, process_ids) &&
+            g_process_verify.hashes.size() == 7) {
+            actual = g_process_verify.hashes;
+            reused = true;
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "process hash reused %.3f ms", elapsed_ms(started));
+            log_plan_phase(buf);
+            return true;
+        }
+    }
+    reused = try_reuse_hash_receipt(plan_dir, model_dir, identities, actual);
+    if (reused) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "receipt reused %.3f ms", elapsed_ms(started));
+        log_plan_phase(buf);
+        return true;
+    }
     actual.clear();
     for (size_t i = 0; i < 7; ++i) {
         std::string hex;
@@ -798,6 +987,9 @@ bool official_digests(const fs::path& model_dir, const fs::path& plan_dir,
         if (!file_identity(model_dir / kOfficial[i], after, err)) return false;
         if (!same_identity(identities[i], after)) return fail(err, "source changed during hash");
     }
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "rehashed %.3f ms", elapsed_ms(started));
+    log_plan_phase(buf);
     return true;
 }
 
@@ -1309,13 +1501,46 @@ bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
 bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
                          std::string& err) {
     err.clear();
+    const auto started = std::chrono::steady_clock::now();
     if (!refuse_basalt(model_dir, err)) return false;
     std::error_code ec;
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
+    std::vector<FileIdentity> process_identities;
+    std::string identity_err;
+    const bool have_identities = collect_process_identities(model_dir, process_identities, identity_err);
+    const bool process_hit = have_identities &&
+        try_reuse_process_verify(model_dir, cache_dir, pin_official, process_identities);
+    if (process_hit) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "process verify reused %.3f ms", elapsed_ms(started));
+        log_plan_phase(buf);
+    }
     if (is_muse_nvfp4_dir(model_dir)) {
         if (!require_muse_files(model_dir, err)) return false;
         if (!refuse_basalt(model_dir, err)) return false;
-        return run_first_load(model_dir, cache_dir, pin_official, {}, err, true);
+        if (process_hit && process_plan_identities_match(model_dir, cache_dir)) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
+            log_plan_phase(buf);
+            return true;
+        }
+        if (!run_first_load(model_dir, cache_dir, pin_official, {}, err, true)) return false;
+        if (have_identities) {
+            std::vector<FileIdentity> after;
+            std::string after_err;
+            if (!collect_process_identities(model_dir, after, after_err) ||
+                !same_identity_list(process_identities, after))
+                return fail(err, "source changed during hash");
+            std::string plan_err;
+            const fs::path plan_dir = find_plan_dir(model_dir, cache_dir, plan_err);
+            std::vector<FileIdentity> plan_identities;
+            if (!plan_dir.empty()) collect_plan_identities(plan_dir, plan_identities, plan_err);
+            remember_process_verify(model_dir, cache_dir, pin_official, after, {}, plan_identities);
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
+        log_plan_phase(buf);
+        return true;
     }
     for (const char* name : kOfficial) {
         if (!fs::is_regular_file(model_dir / name, ec))
@@ -1422,6 +1647,14 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
             receipt_err != "cannot publish hash receipt")
             return fail(err, receipt_err);
     }
+    std::vector<FileIdentity> remembered(identities, identities + 7);
+    std::vector<FileIdentity> plan_identities;
+    std::string plan_ident_err;
+    collect_plan_identities(plan_dir, plan_identities, plan_ident_err);
+    remember_process_verify(model_dir, cache_dir, pin_official, remembered, actual, plan_identities);
+    char verify_buf[96];
+    std::snprintf(verify_buf, sizeof(verify_buf), "verify %.3f ms", elapsed_ms(started));
+    log_plan_phase(verify_buf);
     return true;
 }
 

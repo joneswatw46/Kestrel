@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU checks for later-load hashing and hash receipts. No GPU or official weights."""
+"""CPU checks for later-load hash receipt reuse. No GPU or official weights."""
 from __future__ import annotations
 
 import json
@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT))
 import text.plan as plan_mod  # noqa: E402
 from text.official import OFFICIAL  # noqa: E402
 from text.plan import (  # noqa: E402
-    HASH_RECEIPT, PlanError, hash_official_files, verify_startup_plan,
-    write_fixture_plan, write_hash_receipt,
+    HASH_RECEIPT, PlanError, hash_official_files, reset_process_verify_cache,
+    verify_startup_plan, write_fixture_plan, write_hash_receipt,
 )
 
 BIN = Path(sys.argv[1])
@@ -71,8 +71,22 @@ def main() -> None:
 
             hashes["n"] = 0
             verify_startup_plan(official, pin_official=False)
-            if hashes["n"] != len(OFFICIAL):
-                raise SystemExit(f"later load must rehash official files: {hashes['n']}")
+            if hashes["n"] != 0:
+                raise SystemExit(f"same process must skip a second verify: {hashes['n']}")
+
+            reset_process_verify_cache()
+            hashes["n"] = 0
+            verify_startup_plan(official, pin_official=False)
+            if hashes["n"] != 0:
+                raise SystemExit(f"unchanged snapshot must reuse the receipt: {hashes['n']}")
+
+            receipt_bytes = (official / HASH_RECEIPT).read_bytes()
+            (official / HASH_RECEIPT).unlink()
+            hashes["n"] = 0
+            verify_startup_plan(official, pin_official=False)
+            if hashes["n"] != 0:
+                raise SystemExit(f"same process must skip verify after receipt removal: {hashes['n']}")
+            (official / HASH_RECEIPT).write_bytes(receipt_bytes)
         finally:
             plan_mod.hash_file = real_hash
 
@@ -86,8 +100,16 @@ def main() -> None:
         receipt["files"][OFFICIAL[0]]["sha256"] = "0" * 64
         (official / HASH_RECEIPT).write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
         tampered = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
-        if tampered.returncode != 0:
-            raise SystemExit(f"tampered receipt must not replace a real later-load hash: {tampered}")
+        expect_fail(tampered, "hash mismatch",
+                    "tampered receipt must not override model.lock")
+        reset_process_verify_cache()
+        try:
+            verify_startup_plan(official, pin_official=False)
+        except PlanError as exc:
+            if "hash mismatch" not in str(exc):
+                raise SystemExit(f"tampered receipt Python gate must fail: {exc}")
+        else:
+            raise SystemExit("tampered receipt must fail closed")
 
         (official / HASH_RECEIPT).unlink()
         missing = run_launch(["--model-dir", str(official), "--mock-engine", "--check"])
@@ -169,6 +191,53 @@ def main() -> None:
                 raise SystemExit(f"read-only plan dir must still verify: {readonly_cpp}")
         finally:
             os.chmod(readonly, 0o755)
+
+        write_official(base / "coarse")
+        coarse = base / "coarse"
+        write_fixture_plan(coarse)
+        real_ident = plan_mod.file_identity
+
+        def coarse_ident(path):
+            row = dict(real_ident(path))
+            row["mtime_ns"] -= row["mtime_ns"] % 1_000_000_000
+            row["ctime_ns"] -= row["ctime_ns"] % 1_000_000_000
+            return row
+
+        hashes = {"n": 0}
+        real_hash = plan_mod.hash_file
+
+        def counting_hash(path):
+            hashes["n"] += 1
+            return real_hash(path)
+
+        plan_mod.file_identity = coarse_ident
+        plan_mod.hash_file = counting_hash
+        try:
+            reset_process_verify_cache()
+            verify_startup_plan(coarse, pin_official=False)
+            reset_process_verify_cache()
+            hashes["n"] = 0
+            verify_startup_plan(coarse, pin_official=False)
+            if hashes["n"] != len(OFFICIAL):
+                raise SystemExit(f"coarse timestamps must skip receipt reuse: {hashes['n']}")
+        finally:
+            plan_mod.file_identity = real_ident
+            plan_mod.hash_file = real_hash
+
+        write_official(base / "identity-change")
+        changed = base / "identity-change"
+        write_fixture_plan(changed)
+        reset_process_verify_cache()
+        verify_startup_plan(changed, pin_official=False)
+        victim = changed / OFFICIAL[0]
+        victim.write_bytes(victim.read_bytes() + b"changed")
+        try:
+            verify_startup_plan(changed, pin_official=False)
+        except PlanError as exc:
+            if "hash mismatch" not in str(exc) and "SHA-256 mismatch" not in str(exc):
+                raise SystemExit(f"identity change must fail closed: {exc}")
+        else:
+            raise SystemExit("identity change must not keep a process verify")
 
         if not stat.S_ISREG((mtime_dir / "tekken.json").stat().st_mode):
             raise SystemExit("fixture files must stay regular")
