@@ -447,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         elif muse:
             os.environ.pop("KESTREL_ASSISTANT", None)
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
+        # Verify once in this process. Later HTTP calls re-stat and skip verify while identity is unchanged.
         plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine,
                                        assistant_dir=args.assistant)
         # Identity/layout already verified. Runtime then reads kplan defaults.

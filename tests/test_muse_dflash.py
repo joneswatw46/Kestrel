@@ -20,7 +20,10 @@ from muse_assistant_fixture import (  # noqa: E402
 )
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from text.official import OfficialDirError  # noqa: E402
-from text.plan import PLAN_FILES, PlanError, ensure_startup_plan, hash_file, verify_startup_plan  # noqa: E402
+from text.plan import (  # noqa: E402
+    PLAN_FILES, PlanError, ensure_startup_plan, hash_file, reset_process_verify_cache,
+    verify_startup_plan,
+)
 from text.spec import SpecError, resolve_spec  # noqa: E402
 
 LAUNCH = Path(sys.argv[1]).resolve()
@@ -108,12 +111,29 @@ def main() -> None:
             verify_startup_plan(muse, pin_official=False, assistant_dir=assistant)
         finally:
             plan_mod.hash_file = real_hash
-        expect = len(muse_nvfp4.MUSE_OFFICIAL) + len(muse_nvfp4.ASSISTANT_OFFICIAL)
-        if hashes["n"] != expect:
-            raise SystemExit(f"later dual-source load must rehash official files, hashed {hashes['n']} files")
+        if hashes["n"] != 0:
+            raise SystemExit(f"same process must skip a second dual-source verify, hashed {hashes['n']} files")
+        reset_process_verify_cache()
+        hashes["n"] = 0
+        plan_mod.hash_file = counted
+        try:
+            verify_startup_plan(muse, pin_official=False, assistant_dir=assistant)
+        finally:
+            plan_mod.hash_file = real_hash
+        if hashes["n"] != 0:
+            raise SystemExit(f"later dual-source load must reuse hash.receipt, hashed {hashes['n']} files")
         later = ensure_startup_plan(muse, pin_official=False, assistant_dir=assistant)
         if later != dest:
             raise SystemExit("later dual-source load must reuse the first-load plan")
+
+        assistant_cfg = assistant / "hf_quant_config.json"
+        original_assistant_cfg = assistant_cfg.read_text()
+        assistant_cfg.write_text(original_assistant_cfg + "\n")
+        expect_fail(lambda: verify_startup_plan(muse, pin_official=False, assistant_dir=assistant),
+                    "hash mismatch", "changed assistant identity must fail before GPU")
+        assistant_cfg.write_text(original_assistant_cfg)
+        reset_process_verify_cache()
+        verify_startup_plan(muse, pin_official=False, assistant_dir=assistant)
 
         expect_fail(lambda: verify_startup_plan(muse, pin_official=False),
                     "assistant directory is missing",

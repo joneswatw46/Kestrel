@@ -17,7 +17,7 @@ import text.plan as plan_mod  # noqa: E402
 from text.official import OFFICIAL  # noqa: E402
 from text.plan import (  # noqa: E402
     HASH_RECEIPT, PlanError, create_startup_plan, hash_official_files, official_digests,
-    verify_startup_plan, write_fixture_plan,
+    reset_process_verify_cache, verify_startup_plan, write_fixture_plan,
 )
 
 INSPECT = Path(sys.argv[1]).resolve()
@@ -51,7 +51,21 @@ def main() -> None:
             raise SystemExit(f"first-load pass must hash the seven files once: {calls}")
         if not (reuse_dir / HASH_RECEIPT).is_file():
             raise SystemExit("first load must write hash.receipt")
-        verify_startup_plan(reuse_dir, pin_official=False)
+        calls, original = count_hashes()
+        try:
+            verify_startup_plan(reuse_dir, pin_official=False)
+        finally:
+            plan_mod.hash_file = original
+        if calls:
+            raise SystemExit(f"same process must skip a second later-load verify: {calls}")
+        reset_process_verify_cache()
+        calls, original = count_hashes()
+        try:
+            verify_startup_plan(reuse_dir, pin_official=False)
+        finally:
+            plan_mod.hash_file = original
+        if calls:
+            raise SystemExit(f"later load must reuse hash.receipt: {calls}")
 
         identity_dir = base / "identity"
         fixture.write(identity_dir)
