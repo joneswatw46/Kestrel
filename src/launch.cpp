@@ -71,7 +71,7 @@ static constexpr int kOfficialMaxContext = 1048576;
 static bool flag_takes_value(std::string_view arg) {
     return arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
            arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--max-context" ||
-           arg == "--script" || arg == "--cache" || arg == "--assistant";
+           arg == "--slots" || arg == "--script" || arg == "--cache" || arg == "--assistant";
 }
 
 static int parse_max_context(const std::string& value) {
@@ -112,7 +112,7 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 
 int main(int argc, char** argv) try {
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec, assistant;
-    std::string max_tokens = "128", max_context = "8192", script, cache;
+    std::string max_tokens = "128", max_context = "8192", slots, script, cache;
     bool check_only = false, mock_engine = false, vision = false, spec_given = false;
     long spec_value = 0;
     for (int i = 1; i < argc; ++i) {
@@ -120,10 +120,11 @@ int main(int argc, char** argv) try {
         check_token(arg);
         if (arg == "--help") {
             std::cout << "kestrel --model-dir DIR [--assistant DIR] [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
-                         "         [--max-context N] [--max-tokens N] [--mock-engine] [--vision]\n"
+                         "         [--max-context N] [--max-tokens N] [--slots N] [--mock-engine] [--vision]\n"
                          "         [--engine-bin BIN] [--python PY]\n"
                          "         Nano enables --spec 2 when the native MTP head is present; --spec 0 turns it off.\n"
-                         "         Muse --spec is 0..16. Omitted is 16 with a verified --assistant, else 0.\n";
+                         "         Muse --spec is 0..16. Omitted is 16 with a verified --assistant, else 0.\n"
+                         "         --slots is 1..64. Default 1 keeps single-slot serve; --slots 6 runs 6 concurrent requests.\n";
             return 0;
         }
         if (arg == "--check") {
@@ -157,6 +158,7 @@ int main(int argc, char** argv) try {
                 parse_max_context(value);
                 max_context = value;
             }
+            else if (arg == "--slots") slots = value;
             else if (arg == "--script") script = value;
             else if (arg == "--cache") cache = value;
             else if (arg == "--assistant") assistant = value;
@@ -183,6 +185,13 @@ int main(int argc, char** argv) try {
     for (const auto& entry : fs::directory_iterator(root)) {
         if (ends_with(entry.path().filename().string(), ".basalt"))
             refuse("refusing .basalt pack");
+    }
+    if (!slots.empty()) {
+        char* end = nullptr;
+        errno = 0;
+        const long parsed = std::strtol(slots.c_str(), &end, 10);
+        if (errno != 0 || end == slots.c_str() || *end != '\0' || parsed < 1 || parsed > 64)
+            refuse("--slots must be an integer 1 .. 64");
     }
     if (spec_given) {
         if (spec.empty()) refuse("--spec needs an integer");
@@ -238,6 +247,10 @@ int main(int argc, char** argv) try {
     if (spec_given) {
         args.push_back("--spec");
         args.push_back(spec);
+    }
+    if (!slots.empty()) {
+        args.push_back("--slots");
+        args.push_back(slots);
     }
     if (!assistant.empty()) {
         args.push_back("--assistant");

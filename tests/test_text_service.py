@@ -18,8 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from text.engine import EngineError, ProcessEngine  # noqa: E402
+from text.engine import EngineError, ProcessEngine, sampling_keys  # noqa: E402
 from text.plan import write_fixture_plan  # noqa: E402
+from text.server import parse_sampling  # noqa: E402
 from text.spec import SpecError, resolve_spec  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import encode_chat, encode_single_user, render_chat, render_single_user  # noqa: E402
@@ -114,14 +115,19 @@ PNG = ("data:image/png;base64,"
        "pLvAAAAAElFTkSuQmCC")
 
 
-def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, vision: bool = False):
+def start_server(model_dir: Path, port: int, script: str, delay: float = 0.0, vision: bool = False,
+                 slots: int | None = None, max_context: int | None = None, spec: int = 0):
     env = os.environ.copy()
     env["KESTREL_TEXT_SERVICE"] = str(ROOT / "text" / "server.py")
     cmd = [sys.executable, "-B", str(ROOT / "text" / "server.py"),
            "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1",
-           "--port", str(port), "--script", script, "--delay", str(delay), "--spec", "0"]
+           "--port", str(port), "--script", script, "--delay", str(delay), "--spec", str(spec)]
     if vision:
         cmd.append("--vision")
+    if slots is not None:
+        cmd.extend(["--slots", str(slots)])
+    if max_context is not None:
+        cmd.extend(["--max-context", str(max_context)])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         wait_health(port)
@@ -847,7 +853,303 @@ def main() -> None:
         test_tools(model_dir)
         test_vision(model_dir)
         test_encode_timeout_drains(model_dir)
+        test_sampling_defaults_and_overrides(model_dir)
+        test_concurrent_slots(model_dir)
+        test_engine_applies_sampling_and_slots(model_dir)
     print("PASS text service")
+
+
+def expect_http_400(port: int, payload: dict) -> str:
+    try:
+        post(port, payload)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode()
+        if e.code != 400:
+            raise SystemExit(f"invalid sampling must be HTTP 400, got {e.code}: {body}")
+        return body
+    raise SystemExit(f"invalid sampling must fail closed: {payload}")
+
+
+def test_sampling_defaults_and_overrides(model_dir: Path) -> None:
+    omitted = parse_sampling({})
+    if omitted != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
+        raise SystemExit(f"omitted sampling must use official Nano defaults: {omitted}")
+    greedy = parse_sampling({"temperature": 0})
+    if greedy["temperature"] != 0.0 or greedy["top_p"] != 1.0 or greedy["min_p"] != 0.005:
+        raise SystemExit(f"temperature 0 must stay valid and keep omitted defaults: {greedy}")
+    override = parse_sampling({
+        "temperature": 0.7, "top_p": 0.9, "min_p": 0.02, "top_k": 20, "seed": 7,
+    })
+    if override != {"temperature": 0.7, "top_p": 0.9, "min_p": 0.02, "top_k": 20, "seed": 7}:
+        raise SystemExit(f"client sampling must override defaults: {override}")
+    official = parse_sampling({"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
+    if official != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
+        raise SystemExit(f"official Nano sampling must be accepted: {official}")
+    keys = sampling_keys(omitted)
+    if "temperature=1.0" not in keys or "top_p=1.0" not in keys or "min_p=0.005" not in keys:
+        raise SystemExit(f"engine keys must carry official defaults: {keys}")
+    if "temperature=0.0" not in sampling_keys({"temperature": 0}):
+        raise SystemExit("temperature 0 must still travel to the engine")
+
+    for bad in (
+        {"temperature": -0.1},
+        {"temperature": True},
+        {"temperature": "hot"},
+        {"top_p": 0},
+        {"top_p": 1.1},
+        {"min_p": -0.01},
+        {"min_p": 1.1},
+        {"top_k": -2},
+        {"seed": 1.5},
+    ):
+        try:
+            parse_sampling(bad)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit(f"invalid sampling must fail closed: {bad}")
+
+    port = free_port()
+    proc = start_server(model_dir, port, "hello")
+    try:
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"temperature 0 must still work: {body}")
+
+        status, omitted_http = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 16,
+        })
+        if status != 200 or omitted_http["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"omitted sampling must use Nano defaults and succeed: {omitted_http}")
+
+        status, official_http = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "min_p": 0.005,
+            "max_tokens": 16,
+        })
+        if status != 200 or official_http["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"official Nano sampling must not be rejected: {official_http}")
+
+        status, override_http = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "min_p": 0.02,
+            "max_tokens": 16,
+        })
+        if status != 200 or override_http["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"client sampling override must be accepted: {override_http}")
+
+        rejected = expect_http_400(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 1.0,
+            "top_p": 0,
+        })
+        if "Phase 4 replay uses temperature 0" in rejected:
+            raise SystemExit("serve must stop rejecting temperature other than 0")
+        expect_http_400(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": -1,
+        })
+        expect_http_400(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "min_p": 2,
+        })
+    finally:
+        stop_server(proc)
+
+    port = free_port()
+    proc = start_server(model_dir, port, "hello", max_context=262144, spec=2)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
+            health = json.loads(resp.read().decode())
+        if health.get("slots") != 1 or health.get("spec") != 2:
+            raise SystemExit(f"default serve must keep one slot and --spec 2: {health}")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=2) as resp:
+            models = json.loads(resp.read().decode())
+        if models["data"][0].get("max_context") != 262144:
+            raise SystemExit(f"--max-context 262144 must stay available: {models}")
+        _, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+        })
+        if body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"256k context and --spec 2 must keep serving: {body}")
+    finally:
+        stop_server(proc)
+
+
+def test_concurrent_slots(model_dir: Path) -> None:
+    bad = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+         "--model-dir", str(model_dir), "--mock-engine", "--slots", "0"],
+        text=True, capture_output=True)
+    if bad.returncode == 0 or "--slots" not in bad.stderr:
+        raise SystemExit(f"text service must refuse --slots 0: {bad}")
+
+    launched = subprocess.run(
+        [str(BIN), "--model-dir", str(model_dir), "--mock-engine", "--slots", "6", "--check"],
+        text=True, capture_output=True)
+    if launched.returncode != 0:
+        raise SystemExit(f"launcher must accept --slots 6: {launched}")
+    refused = subprocess.run(
+        [str(BIN), "--model-dir", str(model_dir), "--mock-engine", "--slots", "0", "--check"],
+        text=True, capture_output=True)
+    if refused.returncode == 0 or "--slots" not in (refused.stderr + refused.stdout):
+        raise SystemExit(f"launcher must refuse --slots 0: {refused}")
+
+    port = free_port()
+    proc = start_server(model_dir, port, "hello", delay=0.12, slots=6)
+    results: list = []
+    errors: list = []
+
+    def run_one() -> None:
+        try:
+            results.append(post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "temperature": 1.0,
+                "top_p": 1.0,
+                "min_p": 0.005,
+                "max_tokens": 16,
+            }, timeout=8))
+        except Exception as e:
+            errors.append(e)
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
+            health = json.loads(resp.read().decode())
+        if health.get("slots") != 6:
+            raise SystemExit(f"--slots 6 must be reported: {health}")
+        workers = [threading.Thread(target=run_one) for _ in range(6)]
+        started = time.time()
+        for worker in workers:
+            worker.start()
+        peak = 0
+        deadline = time.time() + 3
+        while time.time() < deadline and any(worker.is_alive() for worker in workers):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
+                health = json.loads(resp.read().decode())
+            peak = max(peak, int(health.get("busy_slots") or 0))
+            if peak >= 6:
+                break
+            time.sleep(0.02)
+        for worker in workers:
+            worker.join(timeout=8)
+        elapsed = time.time() - started
+        if errors:
+            raise SystemExit(f"6 concurrent requests failed: {errors}")
+        if len(results) != 6 or any(item[1]["choices"][0]["message"]["content"] != "hello" for item in results):
+            raise SystemExit(f"6 concurrent replies mismatch: {results}")
+        if peak < 6:
+            raise SystemExit(f"--slots 6 must run 6 requests together, peak busy_slots={peak}")
+        if elapsed > 2.5:
+            raise SystemExit(f"6 concurrent slots serialized: {elapsed:.2f}s")
+    finally:
+        stop_server(proc)
+
+
+def test_engine_applies_sampling_and_slots(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "engine.log"
+        engine_bin = Path(tmp) / "sample-engine"
+        write_fake_engine(engine_bin, f"""
+import sys
+from pathlib import Path
+log = Path({str(log)!r})
+log.write_text("argv " + " ".join(sys.argv[1:]) + "\\n")
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    log.write_text(log.read_text() + line)
+    if line.startswith("GEN ") or line.startswith("GENI "):
+        sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3)
+        tokens = list(engine.generate([1, 2, 3], 4, threading.Event(), sampling={
+            "temperature": 1.0, "top_p": 1.0, "min_p": 0.005,
+        }))
+        engine.close()
+        recorded = log.read_text()
+        if tokens != [1000]:
+            raise SystemExit(f"sampled GEN must still yield tokens: {tokens}")
+        if "temperature=1.0" not in recorded or "top_p=1.0" not in recorded or "min_p=0.005" not in recorded:
+            raise SystemExit(f"ProcessEngine must apply official sampling keys: {recorded}")
+        if "--max-running" in recorded.splitlines()[0]:
+            raise SystemExit(f"single-slot engine must not require --max-running: {recorded}")
+
+        greedy_log = Path(tmp) / "greedy.log"
+        greedy_bin = Path(tmp) / "greedy-engine"
+        write_fake_engine(greedy_bin, f"""
+import sys
+from pathlib import Path
+log = Path({str(greedy_log)!r})
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    log.write_text(line)
+    if line.startswith("GEN "):
+        sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(greedy_bin), str(model_dir), spec=0, ready_timeout=3)
+        list(engine.generate([1, 2, 3], 4, threading.Event(), sampling={"temperature": 0}))
+        engine.close()
+        greedy_line = greedy_log.read_text()
+        if "temperature=0.0" not in greedy_line:
+            raise SystemExit(f"temperature 0 must still be applied: {greedy_line}")
+
+        batch_log = Path(tmp) / "batch.log"
+        batch_bin = Path(tmp) / "batch-engine"
+        write_fake_engine(batch_bin, f"""
+import sys
+from pathlib import Path
+log = Path({str(batch_log)!r})
+log.write_text("argv " + " ".join(sys.argv[1:]) + "\\n")
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    log.write_text(log.read_text() + line)
+    if line.startswith("BGEN "):
+        slot = line.split()[1]
+        sys.stdout.write("T 1000\\nDONE 1 3 1 0 length\\n")
+        sys.stdout.write(f"BADM {{slot}} 1\\n")
+        sys.stdout.write(f"BT {{slot}} 1001\\n")
+        sys.stdout.write(f"BDONE {{slot}} 2 stop 1.0\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(batch_bin), str(model_dir), spec=2, ready_timeout=3,
+                               max_context=262144, slots=6)
+        tokens = list(engine.generate([1, 2, 3], 4, threading.Event(), sampling={
+            "temperature": 0.7, "top_p": 0.9, "min_p": 0.02,
+        }, slot=3))
+        engine.close()
+        batch = batch_log.read_text()
+        if tokens != [1000, 1001]:
+            raise SystemExit(f"slot generate must read admission and batch tokens: {tokens}")
+        if "--max-running 6" not in batch.splitlines()[0]:
+            raise SystemExit(f"--slots 6 must start the engine with --max-running 6: {batch}")
+        if "BGEN 3 4 temperature=0.7 top_p=0.9 min_p=0.02" not in batch:
+            raise SystemExit(f"client sampling override must reach BGEN: {batch}")
+        if "--max-context 262144" not in batch.splitlines()[0] or "--spec 2" not in batch.splitlines()[0]:
+            raise SystemExit(f"slots path must keep 256k context and --spec 2: {batch}")
+
 
 
 def test_tools(model_dir: Path) -> None:
