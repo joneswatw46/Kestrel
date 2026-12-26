@@ -45,6 +45,7 @@ RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts a
 - Re-run the checks that match the change. Documentation-only prose, rules, and process text do not require verification, so they have no CPU unit-test gate and no Mac integration retest. Docs fixtures, receipts used by tests, and machine-readable inputs still run the CPU suite. Re-check Bugbot on the new HEAD.
 - A Bugbot skip, pending review, or auto-mode skip is not a clean review.
 - Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. Documentation-only prose, rules, and process text do not require the CPU unit-test gate.
+- After a PR is merged, delete that PR branch locally and on the remote. Keep `main`. Never delete `main`. Do not delete a branch that still has an open PR or unmerged unique work. After merge, local checkout should return to `main` and sync with `origin/main`.
 - Do not claim GPU re-verification from the cloud.
 
 ## Cloud limits
@@ -55,5 +56,9 @@ RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts a
 - Do not force-push `main`.
 - Do not skip git hooks.
 - Do not commit directly to `main`.
+
+## After merge
+
+After a PR is merged, delete that PR branch locally and on the remote. Keep `main`. Never delete `main`. Do not delete a branch that still has an open PR or unmerged unique work. After merge, local checkout should return to `main` and sync with `origin/main`.
 
 Pipeline steps: [docs/phase0-pipeline.md](docs/phase0-pipeline.md).

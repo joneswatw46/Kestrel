@@ -16,6 +16,8 @@
 
 任何 PR 開出或更新後，先逐條讀完每一則 Bugbot bug comment。Mac 整合與 RTX5000 測試只在這次審核之後進行。見 [開發計畫](dev-plan.md) §5.1。
 
+PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永不刪除 `main`。仍有未關閉 PR 或未合併獨有工作的分支不要刪。合併後本機 checkout 應回到 `main`，並與 `origin/main` 同步。
+
 ## 2. 雲端 CPU 環境
 
 雲端機器按 Linux x86_64、無 GPU 準備。
