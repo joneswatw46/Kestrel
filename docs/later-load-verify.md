@@ -17,7 +17,7 @@ After a receipt reuse, pin, `model.lock`, layout, KIR, and assistant checks stil
 
 ## One verify per process
 
-The launcher, `text/server.py`, and Basalt each verify once in their own process. A later call in that same process re-stats the official files. If identity is unchanged, it does not hash and does not fork verify again. If identity changed, the process runs a full verify and fails closed. A verified flag is not shared across processes.
+The launcher, `text/server.py`, and Basalt each verify once in their own process. A later call in that same process re-stats the official files. If identity is unchanged and timestamps are fine-grained, it does not hash and does not fork verify again. Coarse timestamps refuse same-process reuse and rehash or full-verify. If identity changed, the process runs a full verify and fails closed. A verified flag is not shared across processes. Later Muse verify still refuses a `.basalt` pack in the plan directory, including a separate cache.
 
 After load-time verification, same-process generate, HTTP, and `open_native` do not re-verify while identity is unchanged.
 

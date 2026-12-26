@@ -345,6 +345,48 @@ def main() -> None:
         if packed_run.returncode == 0 or "refusing .basalt pack" not in packed_run.stderr:
             raise SystemExit(f"launcher must reject Muse directory with .basalt: {packed_run}")
 
+        cached = base / "cached-muse"
+        cache = base / "cached-plan"
+        write_muse_fixture(cached)
+        cache.mkdir()
+        reset_process_verify_cache()
+        ensure_startup_plan(cached, cache, pin_official=False)
+        verify_startup_plan(cached, cache, pin_official=False)
+        (cache / "extra.basalt").write_bytes(b"pack")
+        expect_fail(lambda: verify_startup_plan(cached, cache, pin_official=False),
+                    ".basalt", "later Muse verify must refuse a .basalt pack in the cache")
+        cached_run = run_launch(["--model-dir", str(cached), "--cache", str(cache),
+                                 "--mock-engine", "--check"])
+        if cached_run.returncode == 0 or "refusing .basalt pack" not in cached_run.stderr:
+            raise SystemExit(f"launcher must reject a Muse cache with .basalt: {cached_run}")
+        (cache / "extra.basalt").unlink()
+
+        coarse = base / "coarse-muse"
+        write_muse_fixture(coarse)
+        reset_process_verify_cache()
+        ensure_startup_plan(coarse, pin_official=False)
+        real_ident = plan_mod.file_identity
+
+        def coarse_ident(path):
+            row = dict(real_ident(path))
+            row["mtime_ns"] -= row["mtime_ns"] % 1_000_000_000
+            row["ctime_ns"] -= row["ctime_ns"] % 1_000_000_000
+            return row
+
+        hash_calls.clear()
+        plan_mod.file_identity = coarse_ident
+        plan_mod.hash_file = wrapped_hash
+        try:
+            reset_process_verify_cache()
+            verify_startup_plan(coarse, pin_official=False)
+            hash_calls.clear()
+            verify_startup_plan(coarse, pin_official=False)
+            if not hash_calls:
+                raise SystemExit("coarse timestamps must skip same-process Muse reuse")
+        finally:
+            plan_mod.file_identity = real_ident
+            plan_mod.hash_file = original_hash
+
         pack = base / "muse.basalt"
         pack.write_bytes(b"pack")
         pack_run = run_launch(["--model-dir", str(pack), "--check"])

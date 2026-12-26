@@ -271,6 +271,9 @@ bool try_reuse_process_verify(const fs::path& model_dir, const fs::path& cache_d
         g_process_verify.valid = false;
         return false;
     }
+    for (const FileIdentity& identity : identities) {
+        if (timestamps_are_coarse(identity)) return false;
+    }
     if (hashes) *hashes = g_process_verify.hashes;
     return true;
 }
@@ -963,12 +966,18 @@ bool official_digests(const fs::path& model_dir, const fs::path& plan_dir,
         if (g_process_verify.valid && g_process_verify.model == resolved_root(model_dir) &&
             same_identity_list(g_process_verify.identities, process_ids) &&
             g_process_verify.hashes.size() == 7) {
-            actual = g_process_verify.hashes;
-            reused = true;
-            char buf[96];
-            std::snprintf(buf, sizeof(buf), "process hash reused %.3f ms", elapsed_ms(started));
-            log_plan_phase(buf);
-            return true;
+            bool coarse = false;
+            for (const FileIdentity& identity : process_ids) {
+                if (timestamps_are_coarse(identity)) coarse = true;
+            }
+            if (!coarse) {
+                actual = g_process_verify.hashes;
+                reused = true;
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "process hash reused %.3f ms", elapsed_ms(started));
+                log_plan_phase(buf);
+                return true;
+            }
         }
     }
     reused = try_reuse_hash_receipt(plan_dir, model_dir, identities, actual);
@@ -1519,6 +1528,12 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
         if (!require_muse_files(model_dir, err)) return false;
         if (!refuse_basalt(model_dir, err)) return false;
         if (process_hit && process_plan_identities_match(model_dir, cache_dir)) {
+            std::string plan_err;
+            const fs::path plan_dir = find_plan_dir(model_dir, cache_dir, plan_err);
+            if (plan_dir.empty())
+                return fail(err, plan_err.empty() ? "missing model.lock, model.kir, or execution.kplan"
+                                                  : plan_err);
+            if (!refuse_basalt(plan_dir, err)) return false;
             char buf[96];
             std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
             log_plan_phase(buf);

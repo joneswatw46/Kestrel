@@ -46,6 +46,14 @@ def restore_modes(root: Path) -> None:
             path.chmod(0o644)
 
 
+def ensure_identity_change(path: Path, before) -> None:
+    """Same-size rewrites can land inside one filesystem timestamp tick."""
+    now = path.stat()
+    if now.st_mtime_ns != before.st_mtime_ns or now.st_ctime_ns != before.st_ctime_ns:
+        return
+    os.utime(path, ns=(now.st_atime_ns, before.st_mtime_ns + 1_000_000))
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
@@ -152,9 +160,11 @@ def main() -> None:
         write_fixture_plan(content_dir)
         verify_startup_plan(content_dir, pin_official=False)
         victim = content_dir / "params.json"
+        before = victim.stat()
         data = bytearray(victim.read_bytes())
         data[0] ^= 1
         victim.write_bytes(data)
+        ensure_identity_change(victim, before)
         content_fail = run_launch(["--model-dir", str(content_dir), "--mock-engine", "--check"])
         expect_fail(content_fail, "hash mismatch", "changed content must fail before GPU")
 
@@ -215,11 +225,62 @@ def main() -> None:
         try:
             reset_process_verify_cache()
             verify_startup_plan(coarse, pin_official=False)
+            hashes["n"] = 0
+            verify_startup_plan(coarse, pin_official=False)
+            if hashes["n"] != len(OFFICIAL):
+                raise SystemExit(
+                    f"coarse timestamps must skip same-process reuse: {hashes['n']}")
             reset_process_verify_cache()
             hashes["n"] = 0
             verify_startup_plan(coarse, pin_official=False)
             if hashes["n"] != len(OFFICIAL):
                 raise SystemExit(f"coarse timestamps must skip receipt reuse: {hashes['n']}")
+        finally:
+            plan_mod.file_identity = real_ident
+            plan_mod.hash_file = real_hash
+
+        write_official(base / "coarse-rewrite")
+        coarse_rewrite = base / "coarse-rewrite"
+        write_fixture_plan(coarse_rewrite)
+        frozen: dict[str, tuple[int, int]] = {}
+
+        def frozen_coarse_ident(path):
+            row = dict(real_ident(path))
+            key = str(Path(path).resolve())
+            if key not in frozen:
+                frozen[key] = (
+                    row["mtime_ns"] - row["mtime_ns"] % 1_000_000_000,
+                    row["ctime_ns"] - row["ctime_ns"] % 1_000_000_000,
+                )
+            row["mtime_ns"], row["ctime_ns"] = frozen[key]
+            return row
+
+        hashes = {"n": 0}
+        real_hash = plan_mod.hash_file
+
+        def counting_rewrite_hash(path):
+            hashes["n"] += 1
+            return real_hash(path)
+
+        plan_mod.file_identity = frozen_coarse_ident
+        plan_mod.hash_file = counting_rewrite_hash
+        try:
+            reset_process_verify_cache()
+            verify_startup_plan(coarse_rewrite, pin_official=False)
+            victim = coarse_rewrite / "params.json"
+            original = victim.read_bytes()
+            victim.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            hashes["n"] = 0
+            try:
+                verify_startup_plan(coarse_rewrite, pin_official=False)
+            except PlanError as exc:
+                if "hash mismatch" not in str(exc) and "SHA-256 mismatch" not in str(exc):
+                    raise SystemExit(f"coarse same-size rewrite must fail closed: {exc}")
+            else:
+                raise SystemExit("coarse same-size rewrite must not keep a process verify")
+            if hashes["n"] != len(OFFICIAL):
+                raise SystemExit(
+                    f"coarse same-size rewrite must rehash before GPU: {hashes['n']}")
         finally:
             plan_mod.file_identity = real_ident
             plan_mod.hash_file = real_hash

@@ -129,6 +129,18 @@ def main() -> None:
         if opened.returncode != 0:
             raise SystemExit(f"native loader must bind the fixture: {opened.stdout}{opened.stderr}")
 
+        cached = base / "cached-muse"
+        cache = base / "cached-plan"
+        write_muse_fixture(cached)
+        cache.mkdir()
+        ensure_startup_plan(cached, cache, pin_official=False)
+        cached_open = run_native(cached, cache)
+        if cached_open.returncode != 0:
+            raise SystemExit(
+                f"native loader must bind a plan in --cache: {cached_open.stdout}{cached_open.stderr}")
+        if "later Muse verify must refuse" in (cached_open.stdout + cached_open.stderr):
+            raise SystemExit(f"cache .basalt check must run after a successful later open: {cached_open}")
+
         vision = base / "vision"
         write_complete_vision_fixture(vision)
         ensure_startup_plan(vision, pin_official=False)

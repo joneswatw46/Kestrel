@@ -123,6 +123,9 @@ def try_reuse_process_verify(root: Path, cache: Path | None, pin_official: bool,
         if cached["identities"] != identities:
             _PROCESS_VERIFIED.pop(key, None)
             return None
+        # Coarse ticks cannot prove a same-size rewrite left identity unchanged.
+        if timestamps_are_coarse(identities):
+            return None
         return dict(cached)
 
 

@@ -197,6 +197,22 @@ int main(int argc, char** argv) {
     }
     check(!ix.content_id.empty(), "native index records model.kir content_id");
     const std::string content_id = ix.content_id;
+    kestrel::muse::NativeIndex later;
+    if (!kestrel::muse::open_native_index(root, cache, later, err, false)) {
+        std::fprintf(stderr, "muse native contract: later open failed: %s\n", err.c_str());
+        return 1;
+    }
+    check(later.content_id == content_id, "same process later open keeps the verified content_id");
+    if (!cache.empty()) {
+        std::ofstream(cache / "extra.basalt") << "pack";
+        check(!kestrel::verify_startup_plan(root, cache, false, err),
+              "later Muse verify must refuse a .basalt pack in the cache");
+        check(err.find(".basalt") != std::string::npos, "cache .basalt refuse names .basalt");
+        check(!kestrel::muse::open_native_index(root, cache, later, err, false),
+              "later open must refuse a .basalt pack in the cache");
+        check(err.find(".basalt") != std::string::npos, "later open refuse names .basalt");
+        fs::remove(cache / "extra.basalt");
+    }
     auto short_ix = ix;
     short_ix.kir["model.language_model.embed_tokens.weight"].size = 1;
     check(!kestrel::muse::realize(short_ix, "token_embd.weight", planes, err),
