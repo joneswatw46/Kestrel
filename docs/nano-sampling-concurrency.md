@@ -26,4 +26,4 @@ Keep 256k context (`--max-context 262144`), vision, and Nano MTP `--spec 2`. Kes
 
 ## Pipeline
 
-CPU tests cover client override, omitted-field defaults, temperature 0, invalid sampling, `--slots 6`, Muse greedy omitted sampling, concurrent vision embeddings, engine restart, encode and slot errors, per-request cancel, granted `batch_slots`, and admission that does not hold its lock across token yields. GPU verification stays on RTX5000 after Bugbot is clean. Cloud does not claim C1–C4 or V1 complete.
+CPU tests cover client override, omitted-field defaults, temperature 0, invalid sampling, `--slots 6`, Muse greedy omitted sampling, concurrent vision embeddings, engine restart, encode and slot errors, per-request cancel, granted `batch_slots`, admission that does not hold its lock across token yields, deferred admission close that BSTOPs only the admitted slot, cancel that does not stop a reused slot, and admission cancel that BSTOPs a continued slot. GPU verification stays on RTX5000 after Bugbot is clean. Cloud does not claim C1–C4 or V1 complete.

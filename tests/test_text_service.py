@@ -18,9 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from text.engine import EngineError, ProcessEngine, sampling_keys  # noqa: E402
+from text.engine import EngineError, MockEngine, ProcessEngine, sampling_keys  # noqa: E402
 from text.plan import write_fixture_plan  # noqa: E402
-from text.server import parse_chat, parse_sampling  # noqa: E402
+from text.server import Service, parse_chat, parse_sampling  # noqa: E402
 from text.spec import SpecError, resolve_spec  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import encode_chat, encode_single_user, render_chat, render_single_user  # noqa: E402
@@ -864,6 +864,9 @@ def main() -> None:
         test_granted_engine_slots(model_dir)
         test_admission_lock_not_held_across_yield(model_dir)
         test_muse_omitted_sampling_stays_greedy(model_dir)
+        test_deferred_admission_close_does_not_stop_other_slot(model_dir)
+        test_cancel_does_not_stop_reused_slot(model_dir)
+        test_admission_cancel_bstops_continued_slot(model_dir)
     print("PASS text service")
 
 
@@ -1105,7 +1108,8 @@ log = Path({str(greedy_log)!r})
 sys.stdout.write("READY 4096\\n")
 sys.stdout.flush()
 for line in sys.stdin:
-    log.write_text(line)
+    with log.open("a") as fh:
+        fh.write(line)
     if line.startswith("GEN "):
         sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
         sys.stdout.flush()
@@ -1880,7 +1884,8 @@ log = Path({str(log)!r})
 sys.stdout.write("READY 4096\\n")
 sys.stdout.flush()
 for line in sys.stdin:
-    log.write_text(line)
+    with log.open("a") as fh:
+        fh.write(line)
     if line.startswith("GEN "):
         sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
         sys.stdout.flush()
@@ -1897,6 +1902,275 @@ for line in sys.stdin:
             raise SystemExit(f"Muse omitted sampling must stay greedy on GEN: {recorded}")
         if "min_p=0.005" in recorded or "temperature=1.0" in recorded:
             raise SystemExit(f"Muse omitted sampling inherited Nano defaults: {recorded}")
+
+
+def test_deferred_admission_close_does_not_stop_other_slot(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "close-admit.log"
+        engine_bin = Path(tmp) / "close-admit-engine"
+        write_fake_engine(engine_bin, f"""
+import queue
+import sys
+import threading
+from pathlib import Path
+log = Path({str(log)!r})
+log.write_text("")
+cmds = queue.Queue()
+
+def reader():
+    for line in sys.stdin:
+        cmds.put(line)
+    cmds.put(None)
+
+threading.Thread(target=reader, daemon=True).start()
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+slot0_running = False
+slot1_pending = False
+
+def emit(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+def finish_slot1():
+    emit("T 2000\\nDONE 1 3 1 0 length\\n")
+    emit("BADM 1 1\\n")
+    emit("BT 1 2001\\n")
+    emit("BDONE 1 2 stop 1.0\\n")
+
+while True:
+    line = cmds.get()
+    if line is None:
+        break
+    with log.open("a") as fh:
+        fh.write(line)
+    if line.startswith("BGEN "):
+        slot = line.split()[1]
+        if slot == "0":
+            emit("T 1000\\nDONE 1 3 1 0 length\\n")
+            emit("BADM 0 1\\n")
+            slot0_running = True
+        else:
+            slot1_pending = True
+        continue
+    if line.strip() == "STOP":
+        with log.open("a") as fh:
+            fh.write("GLOBAL_STOP\\n")
+        if slot1_pending:
+            emit("DONE 1 3 1 0 cancel\\n")
+            emit("BADM 1 0\\n")
+            slot1_pending = False
+        continue
+    if line.startswith("BSTOP "):
+        slot = line.split()[1]
+        if slot == "0" and slot0_running:
+            emit("BDONE 0 1 cancel 0.0\\n")
+            slot0_running = False
+            if slot1_pending:
+                finish_slot1()
+                slot1_pending = False
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3, slots=2)
+        slot1_tokens: list = []
+        slot1_err: list = []
+        gen0 = None
+        worker = None
+        try:
+            gen0 = engine.generate([1, 2, 3], 4, threading.Event(), slot=0)
+            first = next(gen0)
+            if first != 1000:
+                raise SystemExit(f"slot 0 admission token mismatch: {first}")
+
+            def run_slot1() -> None:
+                try:
+                    slot1_tokens.extend(list(engine.generate([4, 5, 6], 4, threading.Event(), slot=1)))
+                except Exception as e:
+                    slot1_err.append(e)
+
+            worker = threading.Thread(target=run_slot1)
+            worker.start()
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                if log.exists() and "BGEN 1 " in log.read_text():
+                    break
+                time.sleep(0.02)
+            if "BGEN 1 " not in log.read_text():
+                raise SystemExit("slot 1 never entered admission while slot 0 was paused")
+            gen0.close()
+            worker.join(timeout=5)
+            recorded = log.read_text()
+            if worker.is_alive():
+                raise SystemExit("slot 1 hung after slot 0 closed during deferred admission yields")
+            if slot1_err:
+                raise SystemExit(f"slot 1 failed after slot 0 admission close: {slot1_err}")
+            if slot1_tokens != [2000, 2001]:
+                raise SystemExit(f"closing slot 0 during admission yields cancelled slot 1: {slot1_tokens}")
+            if "GLOBAL_STOP" in recorded or any(line.strip() == "STOP" for line in recorded.splitlines()):
+                raise SystemExit(f"deferred admission close sent unscoped STOP: {recorded}")
+            if "BSTOP 0" not in recorded:
+                raise SystemExit(f"admitted slot close must BSTOP that slot: {recorded}")
+        finally:
+            if gen0 is not None:
+                try:
+                    gen0.close()
+                except Exception:
+                    pass
+            if worker is not None:
+                worker.join(timeout=2)
+            engine.close()
+
+
+def test_cancel_does_not_stop_reused_slot(model_dir: Path) -> None:
+    tok = Tekken(model_dir / "tekken.json")
+    engine = MockEngine(tok)
+    svc = Service(model_dir, tok, engine, max_tokens=16, slots=2)
+    cancel_a = threading.Event()
+    slot = svc.acquire_slot(cancel_a, request_id="req-a")
+    acquired_a = slot.acquired_at
+    svc.release_slot(slot, False)
+    cancel_b = threading.Event()
+    slot_b = svc.acquire_slot(cancel_b, request_id="req-b")
+    if slot_b is not slot:
+        raise SystemExit("reuse fixture expected the same slot")
+    if svc.request_cancel("req-a"):
+        raise SystemExit("cancel of a finished request succeeded after slot reuse")
+    if cancel_b.is_set():
+        raise SystemExit("cancel of a finished request stopped the replacement")
+    if slot.request_cancel(request_id="req-a", acquired_at=acquired_a):
+        raise SystemExit("stale slot cancel matched the replacement request")
+    if cancel_b.is_set() or cancel_a.is_set():
+        raise SystemExit("stale slot cancel set a finished or replacement event")
+    if not svc.request_cancel("req-b"):
+        raise SystemExit("cancel must still stop the live replacement request")
+    if not cancel_b.is_set():
+        raise SystemExit("live replacement cancel event was not set")
+    svc.release_slot(slot_b, True)
+
+    cancel_live = threading.Event()
+    live = svc.acquire_slot(cancel_live, request_id="req-live")
+    stop_race = threading.Event()
+    leaked: list[str] = []
+
+    def cancel_finished() -> None:
+        while not stop_race.is_set():
+            svc.request_cancel("req-race-a")
+
+    racer = threading.Thread(target=cancel_finished)
+    racer.start()
+    try:
+        for i in range(200):
+            cancel_a = threading.Event()
+            slot_a = svc.acquire_slot(cancel_a, request_id="req-race-a")
+            svc.release_slot(slot_a, False)
+            cancel_b = threading.Event()
+            slot_b = svc.acquire_slot(cancel_b, request_id="req-race-b")
+            time.sleep(0.001)
+            if cancel_b.is_set():
+                leaked.append(f"replacement cancelled on reuse {i}")
+                svc.release_slot(slot_b, True)
+                break
+            svc.release_slot(slot_b, False)
+        if leaked:
+            raise SystemExit(leaked[0])
+        if cancel_live.is_set():
+            raise SystemExit("cancel of a finished request stopped a different live slot")
+    finally:
+        stop_race.set()
+        racer.join(timeout=2)
+        svc.release_slot(live, False)
+
+
+def test_admission_cancel_bstops_continued_slot(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "admit-cancel.log"
+        engine_bin = Path(tmp) / "admit-cancel-engine"
+        write_fake_engine(engine_bin, f"""
+import queue
+import sys
+import threading
+from pathlib import Path
+log = Path({str(log)!r})
+log.write_text("")
+cmds = queue.Queue()
+
+def reader():
+    for line in sys.stdin:
+        cmds.put(line)
+    cmds.put(None)
+
+threading.Thread(target=reader, daemon=True).start()
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+pending = False
+continued = False
+
+def emit(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+while True:
+    line = cmds.get()
+    if line is None:
+        break
+    with log.open("a") as fh:
+        fh.write(line)
+    if line.startswith("BGEN "):
+        pending = True
+        emit("T 1000\\n")
+        continue
+    if line.strip() == "STOP":
+        if pending and not continued:
+            emit("DONE 1 3 1 0 cancel\\n")
+            emit("BADM 0 1\\n")
+            continued = True
+            pending = False
+        continue
+    if line.startswith("BSTOP "):
+        emit("BDONE 0 1 cancel 0.0\\n")
+        continued = False
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3, slots=2)
+        cancel = threading.Event()
+        tokens: list[int] = []
+        err: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                tokens.extend(list(engine.generate([1, 2, 3], 4, cancel, slot=0)))
+            except BaseException as e:
+                err.append(e)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        try:
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                if log.exists() and "BGEN 0 " in log.read_text():
+                    break
+                time.sleep(0.02)
+            if "BGEN 0 " not in log.read_text():
+                raise SystemExit("admission cancel fixture never sent BGEN")
+            cancel.set()
+            worker.join(timeout=5)
+            recorded = log.read_text()
+            if worker.is_alive():
+                raise SystemExit(f"admission cancel hung waiting for BSTOP: {recorded}")
+            if err:
+                raise SystemExit(f"admission cancel failed: {err}")
+            if "STOP" not in recorded:
+                raise SystemExit(f"admission cancel must STOP while admitting: {recorded}")
+            if "BSTOP 0" not in recorded:
+                raise SystemExit(f"continued slot after admission STOP must BSTOP: {recorded}")
+        finally:
+            cancel.set()
+            worker.join(timeout=2)
+            engine.close()
 
 
 if __name__ == "__main__":

@@ -777,6 +777,45 @@ class ProcessEngine:
             self.slot_finish[slot] = finish
         self.last_finish = finish
 
+    def _drain_generation(self, slot: int, slot_q: queue.Queue, admitted: bool) -> bool:
+        """Drain this request to DONE, ERR, BADM, or BDONE. Returns admitted."""
+        drain_q = slot_q if admitted else self._admit_q
+        while True:
+            try:
+                line = self._queue_line(drain_q, timeout=0.05)
+            except TimeoutError:
+                if self.proc is not None and self.proc.poll() is not None:
+                    break
+                continue
+            if not line:
+                break
+            if line.startswith("BDONE ") or line.startswith("DONE ") or line.startswith("ERR "):
+                if line.startswith("BDONE "):
+                    fields = line.split()
+                    if len(fields) >= 4:
+                        self._set_slot_finish(slot, fields[3])
+                elif line.startswith("DONE "):
+                    fields = line.split()
+                    if len(fields) >= 6:
+                        self._set_slot_finish(slot, fields[5])
+                if admitted or line.startswith("DONE ") or line.startswith("ERR "):
+                    if not admitted and line.startswith("DONE "):
+                        # Admission still owes BADM after DONE.
+                        continue
+                    break
+            if line.startswith("BADM "):
+                parts = line.split()
+                if len(parts) >= 3 and parts[2] != "0":
+                    admitted = True
+                    drain_q = slot_q
+                    try:
+                        self._write_stdin(f"BSTOP {int(slot)}\n")
+                    except EngineError:
+                        pass
+                else:
+                    break
+        return admitted
+
     def _generate_slot(self, ids: list[int], max_new: int, cancel: threading.Event,
                        embeddings: str | None, sampling: dict | None, slot: int):
         if slot < 0 or slot >= self.slots:
@@ -788,10 +827,11 @@ class ProcessEngine:
         else:
             payload = f"BGEN {int(slot)} {int(max_new)}{keys} {ids_text}\n"
         stopped = False
+        slot_stopped = False
         finished = False
         admitted = False
+        admission_done = False
         admission_tokens: list[int] = []
-        continue_slot = 0
         self._set_slot_finish(slot, "stop")
         slot_q = self._slot_q[slot]
         try:
@@ -838,11 +878,30 @@ class ProcessEngine:
                         if line.startswith("BADM "):
                             parts = line.split()
                             continue_slot = int(parts[2]) if len(parts) >= 3 else 0
+                            admission_done = True
                             if continue_slot != 0:
+                                # Basalt sets phase "slot" at BADM, before later
+                                # token yields. Close after that must BSTOP this
+                                # slot, not send a global STOP.
+                                admitted = True
                                 with self._waiter_lock:
                                     self._active_slots.add(slot)
+                            else:
+                                finished = True
                             break
                 finally:
+                    # Abort an unfinished admission while this request still
+                    # owns the admit lock. Unscoped STOP is only safe here.
+                    if not admission_done and self.proc is not None and self.proc.stdin:
+                        if not stopped:
+                            try:
+                                self._write_stdin("STOP\n")
+                            except EngineError:
+                                pass
+                            stopped = True
+                        admitted = self._drain_generation(slot, slot_q, admitted=False)
+                        admission_done = True
+                        finished = True
                     self._admitting = None
             # Yield admission tokens only after the admit lock is released so a
             # paused consumer cannot block other slots from starting.
@@ -851,19 +910,26 @@ class ProcessEngine:
                     stopped = True
                     break
                 yield token
-            if continue_slot == 0:
+            if finished or not admitted:
                 finished = True
                 if stopped:
                     self._set_slot_finish(slot, "cancel")
                 return
-            admitted = True
+            # Basalt: STOP ends admission; after BADM continue the slot still
+            # needs BSTOP. An admission STOP must not skip that slot stop.
+            if (cancel.is_set() or stopped) and not slot_stopped:
+                try:
+                    self._write_stdin(f"BSTOP {int(slot)}\n")
+                except EngineError:
+                    pass
+                slot_stopped = True
             while True:
-                if cancel.is_set() and not stopped:
+                if cancel.is_set() and not slot_stopped:
                     try:
                         self._write_stdin(f"BSTOP {int(slot)}\n")
                     except EngineError:
                         pass
-                    stopped = True
+                    slot_stopped = True
                 try:
                     line = self._queue_line(slot_q, timeout=0.05)
                 except TimeoutError:
@@ -875,7 +941,7 @@ class ProcessEngine:
                 if line.startswith("BP "):
                     continue
                 if line.startswith("BT "):
-                    if not stopped:
+                    if not slot_stopped:
                         for token in line.split()[2:]:
                             yield int(token)
                     continue
@@ -887,53 +953,18 @@ class ProcessEngine:
                     fields = line.split()
                     if len(fields) >= 4:
                         self._set_slot_finish(slot, fields[3])
-                    elif stopped:
+                    elif slot_stopped or stopped:
                         self._set_slot_finish(slot, "cancel")
                     return
         finally:
             with self._waiter_lock:
                 self._active_slots.discard(slot)
-            if not finished and self.proc is not None and self.proc.stdin:
-                if not stopped:
+            # After the admit lock is released, stop only this slot. A global
+            # STOP or _admit_q drain would hit the next request in admission.
+            if admitted and not finished and self.proc is not None and self.proc.stdin:
+                if not slot_stopped:
                     try:
-                        if admitted:
-                            self._write_stdin(f"BSTOP {int(slot)}\n")
-                        else:
-                            self._write_stdin("STOP\n")
+                        self._write_stdin(f"BSTOP {int(slot)}\n")
                     except EngineError:
                         pass
-                drain_q = slot_q if admitted else self._admit_q
-                while True:
-                    try:
-                        line = self._queue_line(drain_q, timeout=0.05)
-                    except TimeoutError:
-                        if self.proc is not None and self.proc.poll() is not None:
-                            break
-                        continue
-                    if not line:
-                        break
-                    if line.startswith("BDONE ") or line.startswith("DONE ") or line.startswith("ERR "):
-                        if line.startswith("BDONE "):
-                            fields = line.split()
-                            if len(fields) >= 4:
-                                self._set_slot_finish(slot, fields[3])
-                        elif line.startswith("DONE "):
-                            fields = line.split()
-                            if len(fields) >= 6:
-                                self._set_slot_finish(slot, fields[5])
-                        if admitted or line.startswith("DONE ") or line.startswith("ERR "):
-                            if not admitted and line.startswith("DONE "):
-                                # Admission still owes BADM after DONE.
-                                continue
-                            break
-                    if line.startswith("BADM "):
-                        parts = line.split()
-                        if len(parts) >= 3 and parts[2] != "0":
-                            admitted = True
-                            drain_q = slot_q
-                            try:
-                                self._write_stdin(f"BSTOP {int(slot)}\n")
-                            except EngineError:
-                                pass
-                        else:
-                            break
+                self._drain_generation(slot, slot_q, admitted=True)

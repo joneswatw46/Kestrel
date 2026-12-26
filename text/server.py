@@ -69,8 +69,17 @@ class Slot:
             self.cleanup_done = True
             self.cv.notify_all()
 
-    def request_cancel(self) -> None:
-        self.cancel.set()
+    def request_cancel(self, request_id: str | None = None,
+                       acquired_at: float | None = None) -> bool:
+        with self.cv:
+            if not self.busy:
+                return False
+            if request_id is not None and self.request_id != request_id:
+                return False
+            if acquired_at is not None and self.acquired_at != acquired_at:
+                return False
+            self.cancel.set()
+            return True
 
 
 OFFICIAL_MAX_CONTEXT = 1048576
@@ -107,6 +116,10 @@ class Service:
         self.slot = self.slots[0]
         self._pool_cv = threading.Condition()
         self._acquire_seq = 0
+        # Live cancel Events by request id, matching Basalt LiveRequests: a
+        # finished id is gone, so cancel cannot land on the slot's next occupant.
+        self._live_cancel: dict[str, threading.Event] = {}
+        self._live_lock = threading.Lock()
         self.family = family
         self.vision = vision
         self.spec = spec
@@ -131,28 +144,47 @@ class Service:
                         slot.request_id = request_id
                         self._acquire_seq += 1
                         slot.acquired_at = float(self._acquire_seq)
+                        if request_id:
+                            with self._live_lock:
+                                self._live_cancel[request_id] = cancel
                         return slot
                 self._pool_cv.wait(timeout=0.05)
 
     def release_slot(self, slot: Slot, cancelled: bool) -> None:
+        request_id = slot.request_id
+        cancel = slot.cancel
         slot.release(cancelled)
+        if request_id:
+            with self._live_lock:
+                if self._live_cancel.get(request_id) is cancel:
+                    del self._live_cancel[request_id]
         with self._pool_cv:
             self._pool_cv.notify_all()
 
     def request_cancel(self, request_id: str | None = None) -> bool:
         """Cancel one in-flight request. Never abort every concurrent slot."""
-        busy = [slot for slot in self.slots if slot.busy]
         if request_id:
-            for slot in busy:
-                if slot.request_id == request_id:
-                    slot.request_cancel()
-                    return True
-            return False
-        if not busy:
-            return False
-        oldest = min(busy, key=lambda slot: slot.acquired_at)
-        oldest.request_cancel()
-        return True
+            with self._live_lock:
+                cancel = self._live_cancel.get(request_id)
+            if cancel is None:
+                return False
+            cancel.set()
+            return True
+        for _attempt in range(3):
+            chosen_id = None
+            chosen_at = None
+            for slot in self.slots:
+                with slot.cv:
+                    if not slot.busy or not slot.request_id:
+                        continue
+                    if chosen_at is None or slot.acquired_at < chosen_at:
+                        chosen_at = slot.acquired_at
+                        chosen_id = slot.request_id
+            if not chosen_id:
+                return False
+            if self.request_cancel(chosen_id):
+                return True
+        return False
 
     def drafter_lines(self) -> list[str]:
         live = getattr(self.engine, "drafter_load", None)
