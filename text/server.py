@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 import threading
@@ -19,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import (  # noqa: E402
     MAX_SERVE_SLOTS, EngineError, MockEngine, ProcessEngine, default_sampling,
+    format_sampling, load_startup_sampling, validate_sampling_field,
 )
 from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
 from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
@@ -99,7 +99,8 @@ class Service:
     def __init__(self, model_dir: Path, tokenizer, engine, max_tokens: int,
                  max_context: int = 8192, family: str = "nano", vision: bool = False,
                  spec: int = 0, dflash: str = "off", drafter: list[str] | None = None,
-                 slots: int = DEFAULT_SLOTS, engines: list | None = None):
+                 slots: int = DEFAULT_SLOTS, engines: list | None = None,
+                 sampling: dict | None = None):
         self.model_dir = model_dir
         self.tokenizer = tokenizer
         self.engine = engine
@@ -126,6 +127,8 @@ class Service:
         self.dflash = dflash
         self.drafter = list(drafter or [])
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
+        self.sampling = dict(sampling) if sampling is not None else load_startup_sampling(
+            model_dir, family)
 
     def busy_slots(self) -> int:
         return sum(1 for slot in self.slots if slot.busy)
@@ -234,57 +237,23 @@ def startup_drafter_lines(engine, dflash: str, mock_engine: bool = False) -> lis
     return drafter
 
 
-def _finite_number(value, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{name} must be a finite number")
-    return number
+def parse_sampling(body: dict, family: str = "nano", defaults: dict | None = None) -> dict:
+    """Client sampling overrides startup defaults. Invalid values fail closed.
 
-
-def _whole_int(value, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be an integer")
-    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
-        raise ValueError(f"{name} must be an integer")
-    return int(value)
-
-
-def parse_sampling(body: dict, family: str = "nano") -> dict:
-    """Client sampling overrides family defaults. Invalid values fail closed.
-
-    Nano omitted fields use temperature 1.0, top_p 1.0, min_p 0.005. Muse
-    omitted fields keep the previous greedy temperature 0 default. Temperature 0
-    remains greedy when the client sends it. top_k and seed travel when sent.
+    Omitted request fields keep the server's resolved startup defaults. Those
+    start from the model family's official recommended values and may be
+    overlaid by model_dir/generation_config.json. Temperature 0 remains greedy
+    when the client sends it. top_k and seed travel when sent.
     """
-    sampling = default_sampling(family)
-    if "temperature" in body and body.get("temperature") is not None:
-        temperature = _finite_number(body.get("temperature"), "temperature")
-        if temperature < 0:
-            raise ValueError("temperature must be a number >= 0")
-        sampling["temperature"] = temperature
-    if "top_p" in body and body.get("top_p") is not None:
-        top_p = _finite_number(body.get("top_p"), "top_p")
-        if not (0.0 < top_p <= 1.0):
-            raise ValueError("top_p must satisfy 0 < top_p <= 1")
-        sampling["top_p"] = top_p
-    if "min_p" in body and body.get("min_p") is not None:
-        min_p = _finite_number(body.get("min_p"), "min_p")
-        if not (0.0 <= min_p <= 1.0):
-            raise ValueError("min_p must satisfy 0 <= min_p <= 1")
-        sampling["min_p"] = min_p
-    if "top_k" in body and body.get("top_k") is not None:
-        top_k = _whole_int(body.get("top_k"), "top_k")
-        if top_k < -1:
-            raise ValueError("top_k must be an integer >= -1")
-        sampling["top_k"] = top_k
-    if "seed" in body and body.get("seed") is not None:
-        sampling["seed"] = _whole_int(body.get("seed"), "seed")
+    sampling = dict(defaults) if defaults is not None else default_sampling(family)
+    for key in ("temperature", "top_p", "min_p", "top_k", "seed"):
+        if key in body and body.get(key) is not None:
+            sampling[key] = validate_sampling_field(key, body.get(key))
     return sampling
 
 
-def parse_chat(body: dict, default_max: int, family: str = "nano") -> tuple[list[dict], bool, int, list[dict] | None, bool, dict]:
+def parse_chat(body: dict, default_max: int, family: str = "nano",
+               defaults: dict | None = None) -> tuple[list[dict], bool, int, list[dict] | None, bool, dict]:
     if not isinstance(body, dict):
         raise ValueError("request must be a JSON object")
     messages = body.get("messages")
@@ -304,7 +273,7 @@ def parse_chat(body: dict, default_max: int, family: str = "nano") -> tuple[list
         raise ValueError("tool_choice must be auto or none")
     if tools == []:
         tools = None
-    sampling = parse_sampling(body, family)
+    sampling = parse_sampling(body, family, defaults=defaults)
     return messages, stream, max_tokens, tools, choice != "none", sampling
 
 
@@ -398,6 +367,7 @@ class Handler(BaseHTTPRequestHandler):
                 "busy_slots": busy,
                 "spec": svc.spec,
                 "dflash": svc.dflash,
+                "sampling": dict(svc.sampling),
             }
             drafter = svc.drafter_lines()
             if drafter:
@@ -434,7 +404,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
             messages, stream, max_tokens, tools, offer_tools, sampling = parse_chat(
-                body, self.server.svc.max_tokens, family=self.server.svc.family)
+                body, self.server.svc.max_tokens, family=self.server.svc.family,
+                defaults=self.server.svc.sampling)
             images = collect_images(messages, allow_images=self.server.svc.vision)
             prompt = None
             if not images:
@@ -677,12 +648,20 @@ def main(argv: list[str] | None = None) -> int:
             closer()
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
+    try:
+        sampling = load_startup_sampling(model_dir, family)
+    except ValueError as e:
+        closer = getattr(engine, "close", None)
+        if closer:
+            closer()
+        print(f"kestrel-text: {e}", file=sys.stderr)
+        return 2
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
                   vision=args.vision, spec=spec, dflash=dflash, drafter=drafter, slots=slots,
-                  engines=engines)
+                  engines=engines, sampling=sampling)
     httpd = TextServer((args.host, args.port), svc)
     print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} dflash={dflash} "
-          f"slots={slots} sampling=request",
+          f"slots={slots} sampling {format_sampling(sampling)}",
           flush=True)
     for line in drafter:
         print(f"drafter-load: {line}", flush=True)

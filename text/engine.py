@@ -6,6 +6,7 @@ Basalt `--serve` line protocol against an official directory.
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import subprocess
@@ -19,17 +20,111 @@ from text.vision import concat_embeddings, decode_data_url, parse_enc_ok
 
 # Official NemoChonk Nano recommended sampling. Clients may override any field.
 DEFAULT_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}
-# Muse keeps the previous greedy default unless the client sends sampling.
-MUSE_DEFAULT_SAMPLING = {"temperature": 0.0}
+# Official Meta Muse Glimmer 1.5 sampling. Clients may override any field.
+MUSE_DEFAULT_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 64}
 MAX_SERVE_SLOTS = 64
 OPTIONAL_SAMPLING = ("top_k", "seed")
 SAMPLING_FLOATS = ("temperature", "top_p", "min_p")
+GENERATION_CONFIG_NAME = "generation_config.json"
 
 
 def default_sampling(family: str = "nano") -> dict:
     if family == "muse":
         return dict(MUSE_DEFAULT_SAMPLING)
     return dict(DEFAULT_SAMPLING)
+
+
+def finite_number(value, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
+
+
+def whole_int(value, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be an integer")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    return int(value)
+
+
+def validate_sampling_field(name: str, value):
+    """Validate one sampling field. Invalid values fail closed."""
+    if name == "temperature":
+        temperature = finite_number(value, "temperature")
+        if temperature < 0:
+            raise ValueError("temperature must be a number >= 0")
+        return temperature
+    if name == "top_p":
+        top_p = finite_number(value, "top_p")
+        if not (0.0 < top_p <= 1.0):
+            raise ValueError("top_p must satisfy 0 < top_p <= 1")
+        return top_p
+    if name == "min_p":
+        min_p = finite_number(value, "min_p")
+        if not (0.0 <= min_p <= 1.0):
+            raise ValueError("min_p must satisfy 0 <= min_p <= 1")
+        return min_p
+    if name == "top_k":
+        top_k = whole_int(value, "top_k")
+        if top_k < -1:
+            raise ValueError("top_k must be an integer >= -1")
+        return top_k
+    if name == "seed":
+        return whole_int(value, "seed")
+    raise ValueError(f"unsupported sampling field: {name}")
+
+
+def sampling_from_generation_config(config) -> dict:
+    """Extract supported sampling fields from a generation_config object.
+
+    Unrelated Hugging Face keys such as bos_token_id are ignored. Explicit
+    do_sample false is greedy temperature 0.
+    """
+    if not isinstance(config, dict):
+        raise ValueError("generation_config.json must be a JSON object")
+    extracted: dict = {}
+    if "do_sample" in config and config.get("do_sample") is not None:
+        do_sample = config.get("do_sample")
+        if not isinstance(do_sample, bool):
+            raise ValueError("do_sample must be a boolean")
+    for key in SAMPLING_FLOATS + OPTIONAL_SAMPLING:
+        if key in config and config.get(key) is not None:
+            extracted[key] = validate_sampling_field(key, config.get(key))
+    if config.get("do_sample") is False:
+        extracted["temperature"] = 0.0
+    return extracted
+
+
+def load_startup_sampling(model_dir, family: str = "nano") -> dict:
+    """Family official defaults, overlaid by model_dir/generation_config.json."""
+    sampling = default_sampling(family)
+    path = Path(model_dir) / GENERATION_CONFIG_NAME
+    if not path.is_file():
+        return sampling
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise ValueError(f"cannot read {GENERATION_CONFIG_NAME}: {e}") from e
+    try:
+        config = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{GENERATION_CONFIG_NAME} is not valid JSON: {e}") from e
+    sampling.update(sampling_from_generation_config(config))
+    return sampling
+
+
+def format_sampling(sampling: dict | None) -> str:
+    """Stable banner text for the resolved startup sampling dict."""
+    values = sampling or {}
+    parts = []
+    for key in SAMPLING_FLOATS + OPTIONAL_SAMPLING:
+        if key in values and values[key] is not None:
+            parts.append(f"{key}={values[key]}")
+    return " ".join(parts) if parts else "none"
 
 
 def normalize_sampling(sampling: dict | None, family: str = "nano") -> dict:
