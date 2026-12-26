@@ -24,6 +24,7 @@ Documentation-only changes are prose, rules, and process text. They do not requi
 - [ ] If this change is documentation-only prose, rules, or process text, it does not require verification: no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock
 - [ ] Docs fixtures, receipts used by tests, and machine-readable inputs under `docs/` still run the CPU suite
 - [ ] Cloud or Mac green does not replace RTX5000 receipts for product, kernel, build, pack, deploy, GPU tests, or other real-machine GPU work
+- [ ] After a PR is merged, delete that PR branch locally and on the remote. Keep `main`. Never delete `main`. Do not delete a branch that still has an open PR or unmerged unique work. After merge, local checkout should return to `main` and sync with `origin/main`
 
 ## Test plan
 

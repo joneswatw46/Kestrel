@@ -102,6 +102,7 @@ V3 以後的多模型調度、自適應最佳化、模型協同設計仍按舊 R
 3. 產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要，包括 CMake、派送工具、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源。這時 Mac 才重跑 CPU／整合檢查、做不含權重的來源包，並送到 RTX5000 的隔離目錄。已合併的 `c416726` 含 `third_party/basalt`。Mac 整合只在 §5.1 審核通過後進行。
 4. `~/.kestrel/with-lock` 內建置。Phase 2 起在鎖內做 GPU 載入與短前綴對照；Phase 3 起才做正式生成與速度。RTX5000 測試只在 §5.1 審核通過後進行。
 5. 收據回到 Mac。失敗保留現場，不自動重跑成長測。
+6. PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永不刪除 `main`。仍有未關閉 PR 或未合併獨有工作的分支不要刪。合併後本機 checkout 應回到 `main`，並與 `origin/main` 同步。
 
 Mac 不代替 RTX5000 跑 GPU 推論。雲端環境只提供編譯器與 CPU 測試。雲端或 Mac 綠燈不能代替 RTX5000 收據。官方權重永遠留在 RTX5000 與本機私有位置，不進 Git，也不交給雲端。步驟見 [Phase 0 流水線](phase0-pipeline.md)。
 

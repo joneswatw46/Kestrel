@@ -40,3 +40,7 @@ RTX5000 runs locked GPU build, load, generate, serve, and bench only. Receipts a
 - A Bugbot skip, pending review, or auto-mode skip is not a clean review.
 - Do not print IPs, SSH users, key paths, or full weight paths.
 - Merge product work only after Bugbot is clean on the HEAD under review and CPU unit tests pass on that tree. Documentation-only prose, rules, and process text do not require the CPU unit-test gate.
+
+## After merge
+
+After a PR is merged, delete that PR branch locally and on the remote. Keep `main`. Never delete `main`. Do not delete a branch that still has an open PR or unmerged unique work. After merge, local checkout should return to `main` and sync with `origin/main`.
