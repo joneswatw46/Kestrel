@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import EngineError, ProcessEngine, sampling_keys  # noqa: E402
 from text.plan import write_fixture_plan  # noqa: E402
-from text.server import parse_sampling  # noqa: E402
+from text.server import parse_chat, parse_sampling  # noqa: E402
 from text.spec import SpecError, resolve_spec  # noqa: E402
 from text.tekken import Tekken  # noqa: E402
 from text.template import encode_chat, encode_single_user, render_chat, render_single_user  # noqa: E402
@@ -856,6 +856,14 @@ def main() -> None:
         test_sampling_defaults_and_overrides(model_dir)
         test_concurrent_slots(model_dir)
         test_engine_applies_sampling_and_slots(model_dir)
+        test_concurrent_vision_keeps_embeddings(model_dir)
+        test_concurrent_engine_restart(model_dir)
+        test_encode_error_during_admission(model_dir)
+        test_slot_error_after_admission(model_dir)
+        test_cancel_one_concurrent_request(model_dir)
+        test_granted_engine_slots(model_dir)
+        test_admission_lock_not_held_across_yield(model_dir)
+        test_muse_omitted_sampling_stays_greedy(model_dir)
     print("PASS text service")
 
 
@@ -1473,6 +1481,422 @@ for line in sys.stdin:
         if tokens != [1000]:
             raise SystemExit(f"restarted engine must generate after encode: {tokens}")
         engine.close()
+
+
+def test_concurrent_vision_keeps_embeddings(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        engine_bin = Path(tmp) / "vision-engine"
+        write_fake_engine(engine_bin, """
+import sys
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+n = 0
+for line in sys.stdin:
+    if line.startswith("ENC "):
+        n += 1
+        out = line.split()[2]
+        open(out, "wb").write(f"emb{n}".encode())
+        sys.stdout.write("ENC OK 4\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, slots=2)
+        paths: list[str] = []
+        errors: list = []
+
+        def encode_one() -> None:
+            try:
+                _rows, path = engine.encode_images([PNG])
+                if path is None:
+                    raise RuntimeError("encode returned no embeddings path")
+                paths.append(path)
+            except Exception as e:
+                errors.append(e)
+
+        workers = [threading.Thread(target=encode_one) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=5)
+        try:
+            if errors:
+                raise SystemExit(f"concurrent vision encode failed: {errors}")
+            if len(paths) != 2:
+                raise SystemExit(f"concurrent vision encode missing paths: {paths}")
+            if paths[0] == paths[1]:
+                raise SystemExit(f"concurrent vision encodes shared one embeddings path: {paths}")
+            missing = [path for path in paths if not Path(path).is_file()]
+            if missing:
+                raise SystemExit(f"later encode deleted earlier embeddings: {missing}")
+            engine.release_embeddings(paths[0])
+            engine.release_embeddings(paths[1])
+        finally:
+            engine.close()
+
+
+def test_concurrent_engine_restart(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "starts.log"
+        engine_bin = Path(tmp) / "restart-engine"
+        write_fake_engine(engine_bin, f"""
+import os, sys, time
+from pathlib import Path
+log = Path({str(log)!r})
+with log.open("a") as fh:
+    fh.write(str(os.getpid()) + "\\n")
+time.sleep(0.2)
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("BGEN "):
+        slot = line.split()[1]
+        sys.stdout.write("T 1000\\nDONE 1 3 1 0 length\\n")
+        sys.stdout.write(f"BADM {{slot}} 1\\n")
+        sys.stdout.write(f"BT {{slot}} 1001\\n")
+        sys.stdout.write(f"BDONE {{slot}} 2 stop 1.0\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3, slots=2)
+        engine.proc.kill()
+        engine.proc.wait(timeout=2)
+        errors: list = []
+        tokens: list = []
+
+        def run_slot(slot: int) -> None:
+            try:
+                tokens.append(list(engine.generate([1, 2, 3], 4, threading.Event(), slot=slot)))
+            except Exception as e:
+                errors.append(e)
+
+        workers = [threading.Thread(target=run_slot, args=(slot,)) for slot in (0, 1)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=8)
+        try:
+            starts = [line for line in log.read_text().splitlines() if line.strip()]
+            if errors:
+                raise SystemExit(f"concurrent restart generate failed: {errors}")
+            if len(starts) != 2:
+                raise SystemExit(f"concurrent restart must start the engine once: {starts}")
+            if len(tokens) != 2 or any(item != [1000, 1001] for item in tokens):
+                raise SystemExit(f"restarted slots must generate: {tokens}")
+        finally:
+            engine.close()
+
+
+def test_encode_error_during_admission(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "admit.log"
+        engine_bin = Path(tmp) / "admit-enc-engine"
+        write_fake_engine(engine_bin, f"""
+import sys
+from pathlib import Path
+log = Path({str(log)!r})
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+pending = None
+log.write_text("")
+for line in sys.stdin:
+    log.write_text(log.read_text() + line)
+    if line.startswith("BGEN "):
+        pending = line.split()[1]
+        continue
+    if line.startswith("ENC "):
+        sys.stdout.write("ERR encode-blocked\\n")
+        sys.stdout.flush()
+        if pending is not None:
+            slot = pending
+            sys.stdout.write("T 1000\\nDONE 1 3 1 0 length\\n")
+            sys.stdout.write(f"BADM {{slot}} 1\\n")
+            sys.stdout.write(f"BT {{slot}} 1001\\n")
+            sys.stdout.write(f"BDONE {{slot}} 2 stop 1.0\\n")
+            sys.stdout.flush()
+            pending = None
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3,
+                               vision=True, slots=2, encode_timeout=1.0)
+        gen_err: list = []
+
+        def admit() -> None:
+            try:
+                list(engine.generate([1, 2, 3], 4, threading.Event(), slot=0))
+            except Exception as e:
+                gen_err.append(e)
+
+        worker = threading.Thread(target=admit)
+        worker.start()
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            if log.exists() and "BGEN " in log.read_text():
+                break
+            time.sleep(0.02)
+        started = time.time()
+        try:
+            engine.encode_images([PNG])
+            raise SystemExit("encode during admission must fail closed")
+        except EngineError as e:
+            if "encode-blocked" not in str(e):
+                raise SystemExit(f"encode error must reach the encoder, not time out: {e}")
+            if time.time() - started > 0.8:
+                raise SystemExit("encode error during admission waited for the encode timeout")
+        worker.join(timeout=5)
+        engine.close()
+        if worker.is_alive():
+            raise SystemExit("admission did not finish after the encode error")
+
+
+def test_slot_error_after_admission(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        engine_bin = Path(tmp) / "slot-err-engine"
+        write_fake_engine(engine_bin, """
+import sys
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("BGEN "):
+        slot = line.split()[1]
+        sys.stdout.write("T 1000\\nDONE 1 3 1 0 length\\n")
+        sys.stdout.write(f"BADM {slot} 1\\n")
+        sys.stdout.write("ERR slot-broke\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3, slots=2)
+        started = time.time()
+        try:
+            list(engine.generate([1, 2, 3], 4, threading.Event(), slot=0))
+            raise SystemExit("slot error after admission must fail closed")
+        except EngineError as e:
+            if "slot-broke" not in str(e):
+                raise SystemExit(f"slot error after admission was dropped: {e}")
+            if time.time() - started > 1.5:
+                raise SystemExit("slot error after admission hung waiting for BDONE")
+        engine.close()
+
+
+def test_cancel_one_concurrent_request(model_dir: Path) -> None:
+    port = free_port()
+    proc = start_server(model_dir, port, "hello", delay=0.2, slots=6)
+    results: list = []
+    errors: list = []
+
+    def run_one() -> None:
+        try:
+            results.append(("ok", post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "temperature": 0,
+                "max_tokens": 16,
+            }, timeout=8)))
+        except urllib.error.HTTPError as e:
+            results.append(("http", e.code))
+        except Exception as e:
+            errors.append(e)
+
+    try:
+        workers = [threading.Thread(target=run_one) for _ in range(6)]
+        for worker in workers:
+            worker.start()
+        deadline = time.time() + 3
+        peak = 0
+        while time.time() < deadline:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
+                health = json.loads(resp.read().decode())
+            peak = max(peak, int(health.get("busy_slots") or 0))
+            if peak >= 6:
+                break
+            time.sleep(0.02)
+        if peak < 6:
+            raise SystemExit(f"cancel fixture never reached 6 busy slots: {peak}")
+        cancel_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/cancel", data=b"{}", method="POST")
+        with urllib.request.urlopen(cancel_req, timeout=2) as resp:
+            if resp.status != 200:
+                raise SystemExit("cancel endpoint failed")
+        for worker in workers:
+            worker.join(timeout=8)
+        if errors:
+            raise SystemExit(f"concurrent cancel requests failed: {errors}")
+        cancelled = [item for item in results if item[0] == "http" and item[1] == 409]
+        succeeded = [item for item in results if item[0] == "ok"]
+        if len(cancelled) != 1 or len(succeeded) != 5:
+            raise SystemExit(
+                f"cancel must stop one concurrent request, cancelled={len(cancelled)} "
+                f"succeeded={len(succeeded)} results={results}")
+        if any(item[1][1]["choices"][0]["message"]["content"] != "hello" for item in succeeded):
+            raise SystemExit(f"uncancelled concurrent replies mismatch: {succeeded}")
+    finally:
+        stop_server(proc)
+
+
+def test_granted_engine_slots(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "grant.log"
+        engine_bin = Path(tmp) / "grant-engine"
+        write_fake_engine(engine_bin, f"""
+import sys
+from pathlib import Path
+log = Path({str(log)!r})
+log.write_text("argv " + " ".join(sys.argv[1:]) + "\\n")
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    log.write_text(log.read_text() + line)
+    if line.startswith("BGEN "):
+        slot = int(line.split()[1])
+        if slot >= 2:
+            sys.stdout.write("ERR BGEN: no such free slot (2 slots) or a bad max_new\\n")
+            sys.stdout.flush()
+            continue
+        sys.stdout.write("T 1000\\nDONE 1 3 1 0 length\\n")
+        sys.stdout.write(f"BADM {{slot}} 1\\n")
+        sys.stdout.write(f"BT {{slot}} 1001\\n")
+        sys.stdout.write(f"BDONE {{slot}} 2 stop 1.0\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3, slots=6)
+        try:
+            if engine.slots != 2:
+                raise SystemExit(f"granted batch_slots must replace asked slots: {engine.slots}")
+            tokens = list(engine.generate([1, 2, 3], 4, threading.Event(), slot=1))
+            if tokens != [1000, 1001]:
+                raise SystemExit(f"granted slot generate mismatch: {tokens}")
+            try:
+                list(engine.generate([1, 2, 3], 4, threading.Event(), slot=3))
+                raise SystemExit("slot beyond the granted count must fail closed")
+            except EngineError as e:
+                if "outside" not in str(e):
+                    raise SystemExit(f"ungranted slot must be refused before BGEN: {e}")
+            recorded = log.read_text()
+            if "BGEN 3 " in recorded:
+                raise SystemExit(f"serve must not send BGEN to an ungranted slot: {recorded}")
+        finally:
+            engine.close()
+
+
+def test_admission_lock_not_held_across_yield(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        engine_bin = Path(tmp) / "admit-lock-engine"
+        write_fake_engine(engine_bin, """
+import sys, time
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.startswith("BGEN "):
+        slot = line.split()[1]
+        sys.stdout.write("T 1000\\n")
+        sys.stdout.flush()
+        if slot == "0":
+            time.sleep(0.4)
+        sys.stdout.write("DONE 1 3 1 0 length\\n")
+        sys.stdout.write(f"BADM {slot} 1\\n")
+        sys.stdout.write(f"BT {slot} 1001\\n")
+        sys.stdout.write(f"BDONE {slot} 2 stop 1.0\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3, slots=2)
+        got_token = threading.Event()
+        resume = threading.Event()
+        slot0_tokens: list = []
+        slot0_err: list = []
+
+        def consume_slot0() -> None:
+            try:
+                gen = engine.generate([1, 2, 3], 4, threading.Event(), slot=0)
+                slot0_tokens.append(next(gen))
+                got_token.set()
+                resume.wait(timeout=3)
+                slot0_tokens.extend(list(gen))
+            except Exception as e:
+                slot0_err.append(e)
+                got_token.set()
+
+        worker = threading.Thread(target=consume_slot0)
+        worker.start()
+        if not got_token.wait(timeout=3):
+            engine.close()
+            raise SystemExit("slot 0 never yielded its first token")
+        started = time.time()
+        try:
+            tokens = list(engine.generate([4, 5, 6], 4, threading.Event(), slot=1))
+        finally:
+            resume.set()
+            worker.join(timeout=5)
+            engine.close()
+        elapsed = time.time() - started
+        if slot0_err:
+            raise SystemExit(f"paused slot 0 failed: {slot0_err}")
+        if tokens != [1000, 1001]:
+            raise SystemExit(f"slot 1 must admit while slot 0 is paused: {tokens}")
+        if elapsed > 0.35:
+            raise SystemExit(f"admission lock stayed held across token yield: {elapsed:.2f}s")
+        if slot0_tokens != [1000, 1001]:
+            raise SystemExit(f"paused slot 0 tokens mismatch: {slot0_tokens}")
+
+
+def test_muse_omitted_sampling_stays_greedy(model_dir: Path) -> None:
+    omitted = parse_sampling({}, family="muse")
+    if omitted != {"temperature": 0.0}:
+        raise SystemExit(f"Muse omitted sampling must stay greedy: {omitted}")
+    nano = parse_sampling({}, family="nano")
+    if nano != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
+        raise SystemExit(f"Nano omitted sampling must keep official defaults: {nano}")
+    parsed = parse_chat({
+        "messages": [{"role": "user", "content": "hello"}],
+    }, 16, family="muse")
+    if parsed[-1] != {"temperature": 0.0}:
+        raise SystemExit(f"Muse parse_chat must keep greedy omitted sampling: {parsed[-1]}")
+    keys = sampling_keys(omitted, family="muse")
+    if "temperature=0.0" not in keys or "min_p=" in keys or "top_p=" in keys:
+        raise SystemExit(f"Muse omitted sampling must not inherit Nano keys: {keys}")
+    client = parse_sampling({"temperature": 0.7, "top_p": 0.9}, family="muse")
+    if client["temperature"] != 0.7 or client["top_p"] != 0.9:
+        raise SystemExit(f"Muse client sampling must still override: {client}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "muse.log"
+        engine_bin = Path(tmp) / "muse-engine"
+        write_fake_engine(engine_bin, f"""
+import sys
+from pathlib import Path
+log = Path({str(log)!r})
+sys.stdout.write("READY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    log.write_text(line)
+    if line.startswith("GEN "):
+        sys.stdout.write("T 1000\\nDONE 1 1 1 0 stop\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3,
+                               family="muse")
+        list(engine.generate([1, 2, 3], 4, threading.Event(), sampling=omitted))
+        engine.close()
+        recorded = log.read_text()
+        if "temperature=0.0" not in recorded:
+            raise SystemExit(f"Muse omitted sampling must stay greedy on GEN: {recorded}")
+        if "min_p=0.005" in recorded or "temperature=1.0" in recorded:
+            raise SystemExit(f"Muse omitted sampling inherited Nano defaults: {recorded}")
 
 
 if __name__ == "__main__":

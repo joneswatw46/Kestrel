@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from text.engine import (  # noqa: E402
-    DEFAULT_SAMPLING, MAX_SERVE_SLOTS, EngineError, MockEngine, ProcessEngine,
+    MAX_SERVE_SLOTS, EngineError, MockEngine, ProcessEngine, default_sampling,
 )
 from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
 from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
@@ -49,6 +49,8 @@ class Slot:
         self.cancel = threading.Event()
         self.cleanup_done = True
         self.last_finish = "stop"
+        self.request_id: str | None = None
+        self.acquired_at = 0.0
 
     def acquire(self, cancel: threading.Event) -> None:
         with self.cv:
@@ -95,12 +97,16 @@ class Service:
         self.max_tokens = max_tokens
         self.max_context = max_context
         self.slots_n = parse_slots(slots)
+        granted = getattr(engine, "slots", self.slots_n)
+        if engines is None and isinstance(granted, int) and granted >= 1:
+            self.slots_n = min(self.slots_n, granted)
         pool = list(engines) if engines is not None else [engine] * self.slots_n
         if len(pool) != self.slots_n:
             raise ValueError("slot engines must match --slots")
         self.slots = [Slot(pool[i], i) for i in range(self.slots_n)]
         self.slot = self.slots[0]
         self._pool_cv = threading.Condition()
+        self._acquire_seq = 0
         self.family = family
         self.vision = vision
         self.spec = spec
@@ -111,7 +117,7 @@ class Service:
     def busy_slots(self) -> int:
         return sum(1 for slot in self.slots if slot.busy)
 
-    def acquire_slot(self, cancel: threading.Event) -> Slot:
+    def acquire_slot(self, cancel: threading.Event, request_id: str | None = None) -> Slot:
         with self._pool_cv:
             while True:
                 for slot in self.slots:
@@ -122,6 +128,9 @@ class Service:
                         slot.cleanup_done = False
                         slot.cancel = cancel
                         slot.last_finish = "stop"
+                        slot.request_id = request_id
+                        self._acquire_seq += 1
+                        slot.acquired_at = float(self._acquire_seq)
                         return slot
                 self._pool_cv.wait(timeout=0.05)
 
@@ -130,10 +139,20 @@ class Service:
         with self._pool_cv:
             self._pool_cv.notify_all()
 
-    def request_cancel(self) -> None:
-        for slot in self.slots:
-            if slot.busy:
-                slot.request_cancel()
+    def request_cancel(self, request_id: str | None = None) -> bool:
+        """Cancel one in-flight request. Never abort every concurrent slot."""
+        busy = [slot for slot in self.slots if slot.busy]
+        if request_id:
+            for slot in busy:
+                if slot.request_id == request_id:
+                    slot.request_cancel()
+                    return True
+            return False
+        if not busy:
+            return False
+        oldest = min(busy, key=lambda slot: slot.acquired_at)
+        oldest.request_cancel()
+        return True
 
     def drafter_lines(self) -> list[str]:
         live = getattr(self.engine, "drafter_load", None)
@@ -200,13 +219,14 @@ def _whole_int(value, name: str) -> int:
     return int(value)
 
 
-def parse_sampling(body: dict) -> dict:
-    """Client sampling overrides official Nano defaults. Invalid values fail closed.
+def parse_sampling(body: dict, family: str = "nano") -> dict:
+    """Client sampling overrides family defaults. Invalid values fail closed.
 
-    Omitted fields use temperature 1.0, top_p 1.0, min_p 0.005. Temperature 0
+    Nano omitted fields use temperature 1.0, top_p 1.0, min_p 0.005. Muse
+    omitted fields keep the previous greedy temperature 0 default. Temperature 0
     remains greedy when the client sends it. top_k and seed travel when sent.
     """
-    sampling = dict(DEFAULT_SAMPLING)
+    sampling = default_sampling(family)
     if "temperature" in body and body.get("temperature") is not None:
         temperature = _finite_number(body.get("temperature"), "temperature")
         if temperature < 0:
@@ -232,7 +252,7 @@ def parse_sampling(body: dict) -> dict:
     return sampling
 
 
-def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, list[dict] | None, bool, dict]:
+def parse_chat(body: dict, default_max: int, family: str = "nano") -> tuple[list[dict], bool, int, list[dict] | None, bool, dict]:
     if not isinstance(body, dict):
         raise ValueError("request must be a JSON object")
     messages = body.get("messages")
@@ -252,7 +272,7 @@ def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, lis
         raise ValueError("tool_choice must be auto or none")
     if tools == []:
         tools = None
-    sampling = parse_sampling(body)
+    sampling = parse_sampling(body, family)
     return messages, stream, max_tokens, tools, choice != "none", sampling
 
 
@@ -364,7 +384,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         if path == "/v1/cancel":
-            self.server.svc.request_cancel()
+            request_id = None
+            try:
+                body = self._read_json()
+                if isinstance(body, dict):
+                    raw_id = body.get("id", body.get("request_id"))
+                    if isinstance(raw_id, str) and raw_id:
+                        request_id = raw_id
+            except (ValueError, json.JSONDecodeError):
+                request_id = None
+            self.server.svc.request_cancel(request_id)
             self._json(200, {"status": "cancelling"})
             return
         if path != "/v1/chat/completions":
@@ -373,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
             messages, stream, max_tokens, tools, offer_tools, sampling = parse_chat(
-                body, self.server.svc.max_tokens)
+                body, self.server.svc.max_tokens, family=self.server.svc.family)
             images = collect_images(messages, allow_images=self.server.svc.vision)
             prompt = None
             if not images:
@@ -385,10 +414,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             return
         cancel = threading.Event()
-        slot = self.server.svc.acquire_slot(cancel)
+        cid = "chatcmpl-" + uuid.uuid4().hex[:24]
+        slot = self.server.svc.acquire_slot(cancel, request_id=cid)
         cancelled = False
         stream_started = False
-        cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         embeddings = None
         engine = slot.engine
         try:
@@ -492,6 +521,9 @@ class Handler(BaseHTTPRequestHandler):
             # cannot reuse leftover cancelled output.
             if cancelled:
                 cancel.set()
+            releaser = getattr(engine, "release_embeddings", None)
+            if releaser is not None:
+                releaser(embeddings)
             self.server.svc.release_slot(slot, cancelled)
 
     def _client_gone(self) -> bool:
@@ -600,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
                                    max_context=args.max_context, vision=args.vision,
                                    encode_timeout=args.encode_timeout,
                                    assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None,
-                                   slots=slots)
+                                   slots=slots, family=family)
         except EngineError as e:
             print(f"kestrel-text: {e}", file=sys.stderr)
             return 2

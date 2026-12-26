@@ -22,6 +22,7 @@ from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from test_text_service import write_official  # noqa: E402
 from text.engine import ProcessEngine  # noqa: E402
+from text.server import parse_sampling  # noqa: E402
 from text.muse_template import (  # noqa: E402
     ReplyAssembler, encode_chat, encode_single_user, render_chat, render_single_user,
 )
@@ -499,6 +500,42 @@ def test_http_chat_sse_cancel(model_dir: Path) -> None:
         stop_server(proc)
 
 
+def test_muse_omitted_sampling(model_dir: Path) -> None:
+    omitted = parse_sampling({}, family="muse")
+    if omitted != {"temperature": 0.0}:
+        raise SystemExit(f"Muse omitted sampling must stay greedy: {omitted}")
+    nano = parse_sampling({})
+    if nano != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
+        raise SystemExit(f"Nano omitted sampling must keep official defaults: {nano}")
+    port = free_port()
+    proc = start_server(model_dir, port, "hello")
+    try:
+        status, body = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 16,
+        })
+        if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Muse omitted sampling must keep serving: {body}")
+        status, greedy = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0,
+            "max_tokens": 16,
+        })
+        if status != 200 or greedy["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Muse temperature 0 must stay valid: {greedy}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "top_p": 0,
+            })
+            raise SystemExit("invalid Muse sampling must fail closed")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"invalid Muse sampling must be HTTP 400: {e.code}")
+    finally:
+        stop_server(proc)
+
+
 def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
     broken = base / "broken-tok"
     write_muse_fixture(broken)
@@ -900,6 +937,7 @@ def main() -> None:
         test_muse_pad_lookup()
         test_template_and_tokenizer(muse)
         test_http_chat_sse_cancel(muse)
+        test_muse_omitted_sampling(muse)
         test_refuse_and_nano(base, muse)
         test_spec_stays_off(muse)
         test_dual_directory_default_spec(dual, assistant)
