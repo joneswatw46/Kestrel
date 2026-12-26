@@ -778,7 +778,11 @@ class ProcessEngine:
         self.last_finish = finish
 
     def _drain_generation(self, slot: int, slot_q: queue.Queue, admitted: bool) -> bool:
-        """Drain this request to DONE, ERR, BADM, or BDONE. Returns admitted."""
+        """Drain this request to DONE, ERR, BADM, or BDONE. Returns admitted.
+
+        Basalt ends an admission on ERR with no DONE or BADM, so ERR is a
+        terminator here as well.
+        """
         drain_q = slot_q if admitted else self._admit_q
         while True:
             try:
@@ -867,6 +871,11 @@ class ProcessEngine:
                                 admission_tokens.append(int(line.split()[1]))
                             continue
                         if line.startswith("ERR "):
+                            # Basalt: the engine refused it and is idle; no DONE
+                            # or BADM follows. End admission here so cleanup
+                            # does not wait under _admit_lock.
+                            admission_done = True
+                            finished = True
                             raise EngineError(line[4:])
                         if line.startswith("DONE "):
                             fields = line.split()

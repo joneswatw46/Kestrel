@@ -867,6 +867,7 @@ def main() -> None:
         test_deferred_admission_close_does_not_stop_other_slot(model_dir)
         test_cancel_does_not_stop_reused_slot(model_dir)
         test_admission_cancel_bstops_continued_slot(model_dir)
+        test_admission_err_ends_without_done_and_later_slot_admits(model_dir)
     print("PASS text service")
 
 
@@ -2169,6 +2170,74 @@ while True:
                 raise SystemExit(f"continued slot after admission STOP must BSTOP: {recorded}")
         finally:
             cancel.set()
+            worker.join(timeout=2)
+            engine.close()
+
+
+def test_admission_err_ends_without_done_and_later_slot_admits(model_dir: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "admit-err.log"
+        engine_bin = Path(tmp) / "admit-err-engine"
+        write_fake_engine(engine_bin, f"""
+import sys
+from pathlib import Path
+log = Path({str(log)!r})
+log.write_text("")
+sys.stdout.write("INFO batch_slots=2\\nREADY 4096\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    with log.open("a") as fh:
+        fh.write(line)
+    if line.startswith("BGEN "):
+        slot = line.split()[1]
+        if slot == "0":
+            sys.stdout.write("ERR refused-admit\\n")
+            sys.stdout.flush()
+            continue
+        sys.stdout.write("T 2000\\nDONE 1 3 1 0 length\\n")
+        sys.stdout.write(f"BADM {{slot}} 1\\n")
+        sys.stdout.write(f"BT {{slot}} 2001\\n")
+        sys.stdout.write(f"BDONE {{slot}} 2 stop 1.0\\n")
+        sys.stdout.flush()
+        continue
+    if line.startswith("QUIT"):
+        break
+""")
+        engine = ProcessEngine(str(engine_bin), str(model_dir), spec=0, ready_timeout=3, slots=2)
+        started = time.time()
+        try:
+            list(engine.generate([1, 2, 3], 4, threading.Event(), slot=0))
+            raise SystemExit("admission ERR must fail closed")
+        except EngineError as e:
+            if "refused-admit" not in str(e):
+                raise SystemExit(f"admission ERR was dropped: {e}")
+            if time.time() - started > 1.5:
+                raise SystemExit("admission ERR hung waiting for DONE or BADM")
+        if engine.proc is None or engine.proc.poll() is not None:
+            raise SystemExit("admission ERR must leave the engine running")
+        later_err: list = []
+        later_tokens: list = []
+
+        def admit_later() -> None:
+            try:
+                later_tokens.extend(list(engine.generate([4, 5, 6], 4, threading.Event(), slot=1)))
+            except Exception as e:
+                later_err.append(e)
+
+        worker = threading.Thread(target=admit_later)
+        worker.start()
+        worker.join(timeout=5)
+        try:
+            if worker.is_alive():
+                raise SystemExit("later slot hung after admission ERR")
+            if later_err:
+                raise SystemExit(f"later slot failed after admission ERR: {later_err}")
+            if later_tokens != [2000, 2001]:
+                raise SystemExit(f"later slot did not admit after admission ERR: {later_tokens}")
+            recorded = log.read_text()
+            if "BGEN 1 " not in recorded:
+                raise SystemExit(f"later slot never sent BGEN after admission ERR: {recorded}")
+        finally:
             worker.join(timeout=2)
             engine.close()
 
