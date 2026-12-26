@@ -1,4 +1,4 @@
-"""Single-slot engines for the Kestrel text service.
+"""Engines for the Kestrel text service.
 
 MockEngine is deterministic and needs no GPU. ProcessEngine talks to the
 Basalt `--serve` line protocol against an official directory.
@@ -16,6 +16,48 @@ from pathlib import Path
 
 from text.muse_template import render_atem
 from text.vision import concat_embeddings, decode_data_url, parse_enc_ok
+
+# Official NemoChonk Nano recommended sampling. Clients may override any field.
+DEFAULT_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}
+# Muse keeps the previous greedy default unless the client sends sampling.
+MUSE_DEFAULT_SAMPLING = {"temperature": 0.0}
+MAX_SERVE_SLOTS = 64
+OPTIONAL_SAMPLING = ("top_k", "seed")
+SAMPLING_FLOATS = ("temperature", "top_p", "min_p")
+
+
+def default_sampling(family: str = "nano") -> dict:
+    if family == "muse":
+        return dict(MUSE_DEFAULT_SAMPLING)
+    return dict(DEFAULT_SAMPLING)
+
+
+def normalize_sampling(sampling: dict | None, family: str = "nano") -> dict:
+    """Fill omitted family sampling keys. Callers already fail closed on bad values."""
+    out = default_sampling(family)
+    if sampling:
+        for key in SAMPLING_FLOATS:
+            if key in sampling and sampling[key] is not None:
+                out[key] = float(sampling[key])
+        for key in OPTIONAL_SAMPLING:
+            if key in sampling and sampling[key] is not None:
+                out[key] = int(sampling[key])
+    return out
+
+
+def sampling_keys(sampling: dict | None, family: str = "nano") -> str:
+    """GEN/BGEN sampling keys. Temperature 0 stays greedy; other fields still travel."""
+    values = normalize_sampling(sampling, family)
+    keys = f" temperature={values['temperature']!r}"
+    if "top_p" in values:
+        keys += f" top_p={values['top_p']!r}"
+    if "min_p" in values:
+        keys += f" min_p={values['min_p']!r}"
+    if "top_k" in values:
+        keys += f" top_k={int(values['top_k'])}"
+    if "seed" in values:
+        keys += f" seed={int(values['seed'])}"
+    return keys
 
 
 class EngineError(RuntimeError):
@@ -89,6 +131,8 @@ class MockEngine:
         self.last_prompt: list[int] = []
         self.last_images: list[str] = []
         self.last_finish = "stop"
+        self.family = getattr(tokenizer, "family", "nano") or "nano"
+        self.last_sampling = default_sampling(self.family)
         self.eos = tokenizer.eos
         self.mock_image_rows = 4
 
@@ -108,7 +152,9 @@ class MockEngine:
         return [self.mock_image_rows] * len(urls), None
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
-                 embeddings: str | None = None):
+                 embeddings: str | None = None, sampling: dict | None = None, slot: int = 0):
+        del slot
+        self.last_sampling = normalize_sampling(sampling, self.family)
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         if self.dirty:
@@ -161,11 +207,14 @@ class ProcessEngine:
 
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
-                 encode_timeout: float = 300, assistant_dir: str | None = None):
+                 encode_timeout: float = 300, assistant_dir: str | None = None, slots: int = 1,
+                 family: str = "nano"):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
             raise EngineError("--max-context is outside 1,024 .. 1,048,576")
+        if not isinstance(slots, int) or isinstance(slots, bool) or slots < 1 or slots > MAX_SERVE_SLOTS:
+            raise EngineError(f"--slots must be an integer 1 .. {MAX_SERVE_SLOTS}")
         self.engine_bin = engine_bin
         self.model_dir = model_dir
         self.spec = spec
@@ -175,10 +224,29 @@ class ProcessEngine:
         self.vision = vision
         self.encode_timeout = encode_timeout
         self.assistant_dir = assistant_dir
-        self._vision_dir: tempfile.TemporaryDirectory[str] | None = None
+        self.slots = slots
+        self.asked_slots = slots
+        self.family = family if family in ("nano", "muse") else "nano"
+        self._vision_dirs: dict[str, tempfile.TemporaryDirectory[str]] = {}
+        self._vision_lock = threading.Lock()
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
+        self.stdin_lock = threading.Lock()
+        self._life_lock = threading.RLock()
         self.last_finish = "stop"
+        self.last_sampling = default_sampling(self.family)
+        self.slot_finish = ["stop"] * slots
+        self._encode_q: queue.Queue[str | None] = queue.Queue()
+        self._admit_q: queue.Queue[str | None] = queue.Queue()
+        self._slot_q = [queue.Queue() for _ in range(slots)]
+        self._admit_lock = threading.Lock()
+        self._admitting: int | None = None
+        self._encoding = 0
+        self._active_slots: set[int] = set()
+        self._waiter_lock = threading.Lock()
+        self._granted_slots: int | None = None
+        self._dispatch_thread: threading.Thread | None = None
+        self._dispatch_stop = threading.Event()
         self._stderr_tail: list[str] = []
         self._stderr_lock = threading.Lock()
         self._stdout_q: queue.Queue[str | None] = queue.Queue()
@@ -265,9 +333,117 @@ class ProcessEngine:
             self._stdout_eof = True
         return line
 
+    def _queue_line(self, q: queue.Queue, timeout: float | None = None) -> str | None:
+        try:
+            line = q.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError("engine stdout timed out")
+        return line
+
+    def _route_err(self, stripped: str) -> None:
+        """Deliver a bare ERR to the waiter that can still fail closed.
+
+        Encode wins while an encode is in flight so admission cannot steal it.
+        After admission, active slots win over a later unrelated admission.
+        """
+        with self._waiter_lock:
+            encoding = self._encoding > 0
+            admitting = self._admitting
+            active = sorted(self._active_slots)
+        if encoding:
+            self._encode_q.put(stripped)
+            return
+        if active:
+            for index in active:
+                if 0 <= index < len(self._slot_q):
+                    self._slot_q[index].put(stripped)
+            return
+        if admitting is not None:
+            self._admit_q.put(stripped)
+            return
+        self._encode_q.put(stripped)
+        self._admit_q.put(stripped)
+
+    def _start_dispatcher(self) -> None:
+        self._stop_dispatcher()
+        self._encode_q = queue.Queue()
+        self._admit_q = queue.Queue()
+        self._slot_q = [queue.Queue() for _ in range(self.slots)]
+        self._admitting = None
+        self._encoding = 0
+        self._active_slots = set()
+        self._dispatch_stop = threading.Event()
+        self._dispatch_thread = threading.Thread(target=self._dispatch_loop, daemon=True)
+        self._dispatch_thread.start()
+
+    def _stop_dispatcher(self) -> None:
+        self._dispatch_stop.set()
+        thread = self._dispatch_thread
+        self._dispatch_thread = None
+        if thread is not None:
+            thread.join(timeout=2)
+
+    def _dispatch_loop(self) -> None:
+        while not self._dispatch_stop.is_set():
+            try:
+                line = self._stdout_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if line is None:
+                self._stdout_eof = True
+                self._encode_q.put(None)
+                self._admit_q.put(None)
+                for slot_q in self._slot_q:
+                    slot_q.put(None)
+                return
+            stripped = line.strip()
+            if stripped.startswith("ENC OK ") or stripped.startswith("ENC ERR "):
+                self._encode_q.put(stripped)
+                continue
+            if stripped.startswith("BT ") or stripped.startswith("BDONE ") or stripped.startswith("BP "):
+                parts = stripped.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    index = int(parts[1])
+                    if 0 <= index < len(self._slot_q):
+                        self._slot_q[index].put(stripped)
+                        continue
+            if stripped.startswith("BADM "):
+                parts = stripped.split()
+                if len(parts) >= 3 and parts[1].isdigit() and parts[2] != "0":
+                    index = int(parts[1])
+                    if 0 <= index < len(self._slot_q):
+                        with self._waiter_lock:
+                            self._active_slots.add(index)
+                self._admit_q.put(stripped)
+                continue
+            if stripped.startswith("BWAIT "):
+                self._admit_q.put(stripped)
+                continue
+            if self._admitting is not None and (
+                    stripped.startswith("T ") or stripped.startswith("DONE ")):
+                self._admit_q.put(stripped)
+                continue
+            if stripped.startswith("ERR "):
+                self._route_err(stripped)
+                continue
+            # Progress and other serve lines stay off the request queues.
+
+    def _write_stdin(self, payload: str) -> None:
+        if self.proc is None or self.proc.stdin is None:
+            raise EngineError("engine is not running")
+        with self.stdin_lock:
+            try:
+                self.proc.stdin.write(payload)
+                self.proc.stdin.flush()
+            except OSError as e:
+                raise EngineError(f"engine closed during generation: {e}") from e
+
     def _start(self) -> None:
+        self.slots = self.asked_slots
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", str(self.spec),
                "--max-context", str(self.max_context)]
+        if self.asked_slots > 1:
+            cmd.extend(["--max-running", str(self.asked_slots)])
         if self.vision:
             cmd.append("--vision")
         env = os.environ.copy()
@@ -282,6 +458,7 @@ class ProcessEngine:
             text=True, bufsize=1, env=env)
         self._stdout_q = queue.Queue()
         self._stdout_eof = False
+        self._granted_slots = None
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr, args=(self.proc,), daemon=True)
         self._stdout_thread = threading.Thread(
@@ -300,8 +477,14 @@ class ProcessEngine:
                     continue
                 if line is None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+                if line.startswith("INFO "):
+                    self._capture_info(line)
+                    continue
                 if line.startswith("READY "):
+                    self._apply_granted_slots()
                     self._capture_drafter_load()
+                    if self.slots > 1:
+                        self._start_dispatcher()
                     return
             raise EngineError("engine did not become READY")
         except Exception:
@@ -336,59 +519,114 @@ class ProcessEngine:
         # STOP/DONE already returned the solo session to a fresh request.
         self.last_finish = "stop"
 
+    def _capture_info(self, line: str) -> None:
+        for part in line.split()[1:]:
+            if "=" not in part:
+                continue
+            key, value = part.split("=", 1)
+            if key == "batch_slots" and value.isdigit():
+                self._granted_slots = int(value)
+
+    def _apply_granted_slots(self) -> None:
+        asked = self.asked_slots
+        granted = self._granted_slots
+        if asked > 1 and granted is not None:
+            self.slots = max(1, min(asked, granted))
+        else:
+            self.slots = asked
+        self.slot_finish = ["stop"] * self.slots
+        self._slot_q = [queue.Queue() for _ in range(self.slots)]
+
+    def _engine_running(self) -> bool:
+        return (self.proc is not None and self.proc.stdin is not None
+                and self.proc.stdout is not None and self.proc.poll() is None)
+
+    def _ensure_engine(self) -> None:
+        with self._life_lock:
+            if not self._engine_running():
+                self._restart_engine()
+            if not self._engine_running():
+                raise EngineError("engine is not running")
+
+    def release_embeddings(self, embeddings: str | None) -> None:
+        if not embeddings:
+            return
+        with self._vision_lock:
+            holder = self._vision_dirs.pop(embeddings, None)
+        if holder is not None:
+            holder.cleanup()
+
+    def _drop_vision_dirs(self) -> None:
+        with self._vision_lock:
+            holders = list(self._vision_dirs.values())
+            self._vision_dirs.clear()
+        for holder in holders:
+            holder.cleanup()
+
     def encode_images(self, urls: list[str]) -> tuple[list[int], str | None]:
         if not self.vision:
             raise EngineError("vision is off")
-        if self.proc is None or self.proc.stdin is None or self.proc.poll() is not None:
-            self._restart_engine()
-        if self.proc is None or self.proc.stdin is None:
-            raise EngineError("engine is not running")
-        if self._vision_dir is not None:
-            self._vision_dir.cleanup()
-        self._vision_dir = tempfile.TemporaryDirectory(prefix="kestrel-vision-")
-        root = Path(self._vision_dir.name)
+        self._ensure_engine()
+        holder = tempfile.TemporaryDirectory(prefix="kestrel-vision-")
+        root = Path(holder.name)
+        dest = root / "rows.sve"
         rows: list[int] = []
         parts: list[Path] = []
-        with self.lock:
-            for index, url in enumerate(urls):
-                suffix, raw = decode_data_url(url)
-                image = root / f"img{index}{suffix}"
-                out = root / f"img{index}.sve"
-                image.write_bytes(raw)
+        try:
+            with self.lock:
+                with self._waiter_lock:
+                    self._encoding += 1
                 try:
-                    self.proc.stdin.write(f"ENC {image} {out}\n")
-                    self.proc.stdin.flush()
-                except OSError as e:
-                    raise EngineError(f"engine closed during image encode: {e}") from e
-                deadline = time.time() + self.encode_timeout
-                while True:
-                    remaining = deadline - time.time()
-                    if remaining <= 0:
-                        self._drain_encode_reply()
-                        raise EngineError("image encode timed out")
-                    try:
-                        line = self._readline(timeout=min(1.0, remaining))
-                    except TimeoutError:
-                        if self.proc.poll() is not None:
-                            raise EngineError(f"engine exited during image encode: {self._stderr_text()}")
-                        continue
-                    if not line:
-                        raise EngineError("engine closed during image encode")
-                    line = line.strip()
-                    if line.startswith("ENC OK "):
+                    for index, url in enumerate(urls):
+                        suffix, raw = decode_data_url(url)
+                        image = root / f"img{index}{suffix}"
+                        out = root / f"img{index}.sve"
+                        image.write_bytes(raw)
                         try:
-                            rows.append(parse_enc_ok(line))
-                        except ValueError as e:
-                            raise EngineError(str(e) or "image encode failed") from e
-                        parts.append(out)
-                        break
-                    if line.startswith("ENC ERR "):
-                        raise EngineError(line[8:] or "image encode failed")
-                    if line.startswith("ERR "):
-                        raise EngineError(line[4:])
-        dest = root / "rows.sve"
-        concat_embeddings(parts, dest)
-        return rows, str(dest)
+                            self._write_stdin(f"ENC {image} {out}\n")
+                        except EngineError as e:
+                            raise EngineError(f"engine closed during image encode: {e}") from e
+                        deadline = time.time() + self.encode_timeout
+                        while True:
+                            remaining = deadline - time.time()
+                            if remaining <= 0:
+                                self._drain_encode_reply()
+                                raise EngineError("image encode timed out")
+                            try:
+                                if self.slots > 1:
+                                    line = self._queue_line(self._encode_q, timeout=min(1.0, remaining))
+                                else:
+                                    line = self._readline(timeout=min(1.0, remaining))
+                            except TimeoutError:
+                                if self.proc is not None and self.proc.poll() is not None:
+                                    raise EngineError(
+                                        f"engine exited during image encode: {self._stderr_text()}")
+                                continue
+                            if not line:
+                                raise EngineError("engine closed during image encode")
+                            line = line.strip()
+                            if line.startswith("ENC OK "):
+                                try:
+                                    rows.append(parse_enc_ok(line))
+                                except ValueError as e:
+                                    raise EngineError(str(e) or "image encode failed") from e
+                                parts.append(out)
+                                break
+                            if line.startswith("ENC ERR "):
+                                raise EngineError(line[8:] or "image encode failed")
+                            if line.startswith("ERR "):
+                                raise EngineError(line[4:])
+                finally:
+                    with self._waiter_lock:
+                        self._encoding = max(0, self._encoding - 1)
+            concat_embeddings(parts, dest)
+        except Exception:
+            holder.cleanup()
+            raise
+        path = str(dest)
+        with self._vision_lock:
+            self._vision_dirs[path] = holder
+        return rows, path
 
     def _drain_encode_reply(self) -> None:
         """Consume the late ENC reply so the next request cannot reuse it."""
@@ -399,7 +637,10 @@ class ProcessEngine:
                 self._stop_desynced_engine()
                 return
             try:
-                line = self._readline(timeout=min(1.0, remaining))
+                if self.slots > 1:
+                    line = self._queue_line(self._encode_q, timeout=min(1.0, remaining))
+                else:
+                    line = self._readline(timeout=min(1.0, remaining))
             except TimeoutError:
                 if self.proc is not None and self.proc.poll() is not None:
                     return
@@ -411,9 +652,15 @@ class ProcessEngine:
                 return
 
     def _stop_desynced_engine(self) -> None:
-        self._restart_engine()
+        with self._life_lock:
+            self._restart_engine()
 
     def _restart_engine(self) -> None:
+        with self._life_lock:
+            self._restart_locked()
+
+    def _restart_locked(self) -> None:
+        self._stop_dispatcher()
         if self.proc is not None:
             if self.proc.poll() is None:
                 self.proc.terminate()
@@ -442,9 +689,8 @@ class ProcessEngine:
         self._start()
 
     def close(self) -> None:
-        if self._vision_dir is not None:
-            self._vision_dir.cleanup()
-            self._vision_dir = None
+        self._stop_dispatcher()
+        self._drop_vision_dirs()
         if self.proc and self.proc.poll() is None and self.proc.stdin:
             try:
                 self.proc.stdin.write("QUIT\n")
@@ -454,24 +700,25 @@ class ProcessEngine:
             self.proc.terminate()
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
-                 embeddings: str | None = None):
-        if self.proc is None or self.proc.stdin is None or self.proc.stdout is None or self.proc.poll() is not None:
-            self._restart_engine()
-        if self.proc is None or self.proc.stdin is None or self.proc.stdout is None:
-            raise EngineError("engine is not running")
+                 embeddings: str | None = None, sampling: dict | None = None, slot: int = 0):
+        self._ensure_engine()
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
+        self.last_sampling = normalize_sampling(sampling, self.family)
+        if self.slots > 1:
+            yield from self._generate_slot(ids, max_new, cancel, embeddings, sampling, slot)
+            return
         ids_text = ",".join(str(int(t)) for t in ids)
+        keys = sampling_keys(sampling, self.family)
         if embeddings:
-            payload = f"GENI {int(max_new)} {embeddings} {ids_text}\n"
+            payload = f"GENI {int(max_new)}{keys} {embeddings} {ids_text}\n"
         else:
-            payload = f"GEN {int(max_new)} " + ids_text + "\n"
+            payload = f"GEN {int(max_new)}{keys} " + ids_text + "\n"
         with self.lock:
             try:
-                self.proc.stdin.write(payload)
-                self.proc.stdin.flush()
-            except OSError as e:
-                raise EngineError(f"engine closed during generation: {e}") from e
+                self._write_stdin(payload)
+            except EngineError:
+                raise
             stopped = False
             finished = False
             self.last_finish = "stop"
@@ -479,9 +726,8 @@ class ProcessEngine:
                 while True:
                     if cancel.is_set() and not stopped:
                         try:
-                            self.proc.stdin.write("STOP\n")
-                            self.proc.stdin.flush()
-                        except OSError:
+                            self._write_stdin("STOP\n")
+                        except EngineError:
                             pass
                         stopped = True
                     try:
@@ -509,9 +755,8 @@ class ProcessEngine:
                 if not finished and self.proc.stdin:
                     if not stopped:
                         try:
-                            self.proc.stdin.write("STOP\n")
-                            self.proc.stdin.flush()
-                        except OSError:
+                            self._write_stdin("STOP\n")
+                        except EngineError:
                             pass
                     while True:
                         try:
@@ -526,3 +771,209 @@ class ProcessEngine:
                                 if len(fields) >= 6:
                                     self.last_finish = fields[5]
                             break
+
+    def _set_slot_finish(self, slot: int, finish: str) -> None:
+        if 0 <= slot < len(self.slot_finish):
+            self.slot_finish[slot] = finish
+        self.last_finish = finish
+
+    def _drain_generation(self, slot: int, slot_q: queue.Queue, admitted: bool) -> bool:
+        """Drain this request to DONE, ERR, BADM, or BDONE. Returns admitted.
+
+        Basalt ends an admission on ERR with no DONE or BADM, so ERR is a
+        terminator here as well.
+        """
+        drain_q = slot_q if admitted else self._admit_q
+        while True:
+            try:
+                line = self._queue_line(drain_q, timeout=0.05)
+            except TimeoutError:
+                if self.proc is not None and self.proc.poll() is not None:
+                    break
+                continue
+            if not line:
+                break
+            if line.startswith("BDONE ") or line.startswith("DONE ") or line.startswith("ERR "):
+                if line.startswith("BDONE "):
+                    fields = line.split()
+                    if len(fields) >= 4:
+                        self._set_slot_finish(slot, fields[3])
+                elif line.startswith("DONE "):
+                    fields = line.split()
+                    if len(fields) >= 6:
+                        self._set_slot_finish(slot, fields[5])
+                if admitted or line.startswith("DONE ") or line.startswith("ERR "):
+                    if not admitted and line.startswith("DONE "):
+                        # Admission still owes BADM after DONE.
+                        continue
+                    break
+            if line.startswith("BADM "):
+                parts = line.split()
+                if len(parts) >= 3 and parts[2] != "0":
+                    admitted = True
+                    drain_q = slot_q
+                    try:
+                        self._write_stdin(f"BSTOP {int(slot)}\n")
+                    except EngineError:
+                        pass
+                else:
+                    break
+        return admitted
+
+    def _generate_slot(self, ids: list[int], max_new: int, cancel: threading.Event,
+                       embeddings: str | None, sampling: dict | None, slot: int):
+        if slot < 0 or slot >= self.slots:
+            raise EngineError(f"slot {slot} is outside 0 .. {self.slots - 1}")
+        ids_text = ",".join(str(int(t)) for t in ids)
+        keys = sampling_keys(sampling, self.family)
+        if embeddings:
+            payload = f"BGENI {int(slot)} {int(max_new)}{keys} {embeddings} {ids_text}\n"
+        else:
+            payload = f"BGEN {int(slot)} {int(max_new)}{keys} {ids_text}\n"
+        stopped = False
+        slot_stopped = False
+        finished = False
+        admitted = False
+        admission_done = False
+        admission_tokens: list[int] = []
+        self._set_slot_finish(slot, "stop")
+        slot_q = self._slot_q[slot]
+        try:
+            with self._admit_lock:
+                self._admitting = slot
+                while True:
+                    try:
+                        self._admit_q.get_nowait()
+                    except queue.Empty:
+                        break
+                self._write_stdin(payload)
+                try:
+                    while True:
+                        if cancel.is_set() and not stopped:
+                            try:
+                                self._write_stdin("STOP\n")
+                            except EngineError:
+                                pass
+                            stopped = True
+                        try:
+                            line = self._queue_line(self._admit_q, timeout=0.05)
+                        except TimeoutError:
+                            if self.proc is not None and self.proc.poll() is not None:
+                                raise EngineError("engine closed during generation")
+                            continue
+                        if not line:
+                            raise EngineError("engine closed during generation")
+                        if line.startswith("BWAIT "):
+                            self._write_stdin(payload)
+                            continue
+                        if line.startswith("T "):
+                            if not stopped:
+                                admission_tokens.append(int(line.split()[1]))
+                            continue
+                        if line.startswith("ERR "):
+                            # Basalt: the engine refused it and is idle; no DONE
+                            # or BADM follows. End admission here so cleanup
+                            # does not wait under _admit_lock.
+                            admission_done = True
+                            finished = True
+                            raise EngineError(line[4:])
+                        if line.startswith("DONE "):
+                            fields = line.split()
+                            if len(fields) >= 6:
+                                self._set_slot_finish(slot, fields[5])
+                            elif stopped:
+                                self._set_slot_finish(slot, "cancel")
+                            continue
+                        if line.startswith("BADM "):
+                            parts = line.split()
+                            continue_slot = int(parts[2]) if len(parts) >= 3 else 0
+                            admission_done = True
+                            if continue_slot != 0:
+                                # Basalt sets phase "slot" at BADM, before later
+                                # token yields. Close after that must BSTOP this
+                                # slot, not send a global STOP.
+                                admitted = True
+                                with self._waiter_lock:
+                                    self._active_slots.add(slot)
+                            else:
+                                finished = True
+                            break
+                finally:
+                    # Abort an unfinished admission while this request still
+                    # owns the admit lock. Unscoped STOP is only safe here.
+                    if not admission_done and self.proc is not None and self.proc.stdin:
+                        if not stopped:
+                            try:
+                                self._write_stdin("STOP\n")
+                            except EngineError:
+                                pass
+                            stopped = True
+                        admitted = self._drain_generation(slot, slot_q, admitted=False)
+                        admission_done = True
+                        finished = True
+                    self._admitting = None
+            # Yield admission tokens only after the admit lock is released so a
+            # paused consumer cannot block other slots from starting.
+            for token in admission_tokens:
+                if cancel.is_set():
+                    stopped = True
+                    break
+                yield token
+            if finished or not admitted:
+                finished = True
+                if stopped:
+                    self._set_slot_finish(slot, "cancel")
+                return
+            # Basalt: STOP ends admission; after BADM continue the slot still
+            # needs BSTOP. An admission STOP must not skip that slot stop.
+            if (cancel.is_set() or stopped) and not slot_stopped:
+                try:
+                    self._write_stdin(f"BSTOP {int(slot)}\n")
+                except EngineError:
+                    pass
+                slot_stopped = True
+            while True:
+                if cancel.is_set() and not slot_stopped:
+                    try:
+                        self._write_stdin(f"BSTOP {int(slot)}\n")
+                    except EngineError:
+                        pass
+                    slot_stopped = True
+                try:
+                    line = self._queue_line(slot_q, timeout=0.05)
+                except TimeoutError:
+                    if self.proc is not None and self.proc.poll() is not None:
+                        raise EngineError("engine closed during generation")
+                    continue
+                if not line:
+                    raise EngineError("engine closed during generation")
+                if line.startswith("BP "):
+                    continue
+                if line.startswith("BT "):
+                    if not slot_stopped:
+                        for token in line.split()[2:]:
+                            yield int(token)
+                    continue
+                if line.startswith("ERR "):
+                    finished = True
+                    raise EngineError(line[4:])
+                if line.startswith("BDONE "):
+                    finished = True
+                    fields = line.split()
+                    if len(fields) >= 4:
+                        self._set_slot_finish(slot, fields[3])
+                    elif slot_stopped or stopped:
+                        self._set_slot_finish(slot, "cancel")
+                    return
+        finally:
+            with self._waiter_lock:
+                self._active_slots.discard(slot)
+            # After the admit lock is released, stop only this slot. A global
+            # STOP or _admit_q drain would hit the next request in admission.
+            if admitted and not finished and self.proc is not None and self.proc.stdin:
+                if not slot_stopped:
+                    try:
+                        self._write_stdin(f"BSTOP {int(slot)}\n")
+                    except EngineError:
+                        pass
+                self._drain_generation(slot, slot_q, admitted=True)

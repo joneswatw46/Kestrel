@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Single-slot OpenAI-compatible text server for official Nano or Muse directories."""
+"""OpenAI-compatible text server for official Nano or Muse directories."""
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import threading
@@ -16,7 +17,9 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from text.engine import EngineError, MockEngine, ProcessEngine  # noqa: E402
+from text.engine import (  # noqa: E402
+    MAX_SERVE_SLOTS, EngineError, MockEngine, ProcessEngine, default_sampling,
+)
 from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
 from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
 from text.muse_tok import MuseTokenizer, MuseTokenizerError  # noqa: E402
@@ -38,12 +41,16 @@ from text.template import ReplyAssembler, encode_chat  # noqa: E402
 class Slot:
     """One generation slot. It is reused only after cancel cleanup finishes."""
 
-    def __init__(self, engine):
+    def __init__(self, engine, index: int = 0):
         self.engine = engine
+        self.index = index
         self.cv = threading.Condition()
         self.busy = False
         self.cancel = threading.Event()
         self.cleanup_done = True
+        self.last_finish = "stop"
+        self.request_id: str | None = None
+        self.acquired_at = 0.0
 
     def acquire(self, cancel: threading.Event) -> None:
         with self.cv:
@@ -62,30 +69,122 @@ class Slot:
             self.cleanup_done = True
             self.cv.notify_all()
 
-    def request_cancel(self) -> None:
-        self.cancel.set()
+    def request_cancel(self, request_id: str | None = None,
+                       acquired_at: float | None = None) -> bool:
+        with self.cv:
+            if not self.busy:
+                return False
+            if request_id is not None and self.request_id != request_id:
+                return False
+            if acquired_at is not None and self.acquired_at != acquired_at:
+                return False
+            self.cancel.set()
+            return True
 
 
 OFFICIAL_MAX_CONTEXT = 1048576
 MIN_CONTEXT = 1024
+DEFAULT_SLOTS = 1
+
+
+def parse_slots(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"--slots must be an integer 1 .. {MAX_SERVE_SLOTS}")
+    if value < 1 or value > MAX_SERVE_SLOTS:
+        raise ValueError(f"--slots must be an integer 1 .. {MAX_SERVE_SLOTS}")
+    return value
 
 
 class Service:
     def __init__(self, model_dir: Path, tokenizer, engine, max_tokens: int,
                  max_context: int = 8192, family: str = "nano", vision: bool = False,
-                 spec: int = 0, dflash: str = "off", drafter: list[str] | None = None):
+                 spec: int = 0, dflash: str = "off", drafter: list[str] | None = None,
+                 slots: int = DEFAULT_SLOTS, engines: list | None = None):
         self.model_dir = model_dir
         self.tokenizer = tokenizer
         self.engine = engine
         self.max_tokens = max_tokens
         self.max_context = max_context
-        self.slot = Slot(engine)
+        self.slots_n = parse_slots(slots)
+        granted = getattr(engine, "slots", self.slots_n)
+        if engines is None and isinstance(granted, int) and granted >= 1:
+            self.slots_n = min(self.slots_n, granted)
+        pool = list(engines) if engines is not None else [engine] * self.slots_n
+        if len(pool) != self.slots_n:
+            raise ValueError("slot engines must match --slots")
+        self.slots = [Slot(pool[i], i) for i in range(self.slots_n)]
+        self.slot = self.slots[0]
+        self._pool_cv = threading.Condition()
+        self._acquire_seq = 0
+        # Live cancel Events by request id, matching Basalt LiveRequests: a
+        # finished id is gone, so cancel cannot land on the slot's next occupant.
+        self._live_cancel: dict[str, threading.Event] = {}
+        self._live_lock = threading.Lock()
         self.family = family
         self.vision = vision
         self.spec = spec
         self.dflash = dflash
         self.drafter = list(drafter or [])
         self.model_name = "kestrel-muse" if family == "muse" else "kestrel-nano"
+
+    def busy_slots(self) -> int:
+        return sum(1 for slot in self.slots if slot.busy)
+
+    def acquire_slot(self, cancel: threading.Event, request_id: str | None = None) -> Slot:
+        with self._pool_cv:
+            while True:
+                for slot in self.slots:
+                    with slot.cv:
+                        if slot.busy or not slot.cleanup_done:
+                            continue
+                        slot.busy = True
+                        slot.cleanup_done = False
+                        slot.cancel = cancel
+                        slot.last_finish = "stop"
+                        slot.request_id = request_id
+                        self._acquire_seq += 1
+                        slot.acquired_at = float(self._acquire_seq)
+                        if request_id:
+                            with self._live_lock:
+                                self._live_cancel[request_id] = cancel
+                        return slot
+                self._pool_cv.wait(timeout=0.05)
+
+    def release_slot(self, slot: Slot, cancelled: bool) -> None:
+        request_id = slot.request_id
+        cancel = slot.cancel
+        slot.release(cancelled)
+        if request_id:
+            with self._live_lock:
+                if self._live_cancel.get(request_id) is cancel:
+                    del self._live_cancel[request_id]
+        with self._pool_cv:
+            self._pool_cv.notify_all()
+
+    def request_cancel(self, request_id: str | None = None) -> bool:
+        """Cancel one in-flight request. Never abort every concurrent slot."""
+        if request_id:
+            with self._live_lock:
+                cancel = self._live_cancel.get(request_id)
+            if cancel is None:
+                return False
+            cancel.set()
+            return True
+        for _attempt in range(3):
+            chosen_id = None
+            chosen_at = None
+            for slot in self.slots:
+                with slot.cv:
+                    if not slot.busy or not slot.request_id:
+                        continue
+                    if chosen_at is None or slot.acquired_at < chosen_at:
+                        chosen_at = slot.acquired_at
+                        chosen_id = slot.request_id
+            if not chosen_id:
+                return False
+            if self.request_cancel(chosen_id):
+                return True
+        return False
 
     def drafter_lines(self) -> list[str]:
         live = getattr(self.engine, "drafter_load", None)
@@ -135,7 +234,57 @@ def startup_drafter_lines(engine, dflash: str, mock_engine: bool = False) -> lis
     return drafter
 
 
-def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, list[dict] | None, bool]:
+def _finite_number(value, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
+
+
+def _whole_int(value, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be an integer")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    return int(value)
+
+
+def parse_sampling(body: dict, family: str = "nano") -> dict:
+    """Client sampling overrides family defaults. Invalid values fail closed.
+
+    Nano omitted fields use temperature 1.0, top_p 1.0, min_p 0.005. Muse
+    omitted fields keep the previous greedy temperature 0 default. Temperature 0
+    remains greedy when the client sends it. top_k and seed travel when sent.
+    """
+    sampling = default_sampling(family)
+    if "temperature" in body and body.get("temperature") is not None:
+        temperature = _finite_number(body.get("temperature"), "temperature")
+        if temperature < 0:
+            raise ValueError("temperature must be a number >= 0")
+        sampling["temperature"] = temperature
+    if "top_p" in body and body.get("top_p") is not None:
+        top_p = _finite_number(body.get("top_p"), "top_p")
+        if not (0.0 < top_p <= 1.0):
+            raise ValueError("top_p must satisfy 0 < top_p <= 1")
+        sampling["top_p"] = top_p
+    if "min_p" in body and body.get("min_p") is not None:
+        min_p = _finite_number(body.get("min_p"), "min_p")
+        if not (0.0 <= min_p <= 1.0):
+            raise ValueError("min_p must satisfy 0 <= min_p <= 1")
+        sampling["min_p"] = min_p
+    if "top_k" in body and body.get("top_k") is not None:
+        top_k = _whole_int(body.get("top_k"), "top_k")
+        if top_k < -1:
+            raise ValueError("top_k must be an integer >= -1")
+        sampling["top_k"] = top_k
+    if "seed" in body and body.get("seed") is not None:
+        sampling["seed"] = _whole_int(body.get("seed"), "seed")
+    return sampling
+
+
+def parse_chat(body: dict, default_max: int, family: str = "nano") -> tuple[list[dict], bool, int, list[dict] | None, bool, dict]:
     if not isinstance(body, dict):
         raise ValueError("request must be a JSON object")
     messages = body.get("messages")
@@ -155,10 +304,8 @@ def parse_chat(body: dict, default_max: int) -> tuple[list[dict], bool, int, lis
         raise ValueError("tool_choice must be auto or none")
     if tools == []:
         tools = None
-    temperature = body.get("temperature", 0)
-    if temperature not in (0, 0.0, None):
-        raise ValueError("Phase 4 replay uses temperature 0")
-    return messages, stream, max_tokens, tools, choice != "none"
+    sampling = parse_sampling(body, family)
+    return messages, stream, max_tokens, tools, choice != "none", sampling
 
 
 def sse(data) -> bytes:
@@ -243,9 +390,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path in ("/health", "/v1/health"):
             svc = self.server.svc
+            busy = svc.busy_slots()
             payload = {
                 "status": "ok",
-                "slot": "busy" if svc.slot.busy else "idle",
+                "slot": "busy" if busy else "idle",
+                "slots": svc.slots_n,
+                "busy_slots": busy,
                 "spec": svc.spec,
                 "dflash": svc.dflash,
             }
@@ -266,7 +416,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         if path == "/v1/cancel":
-            self.server.svc.slot.request_cancel()
+            request_id = None
+            try:
+                body = self._read_json()
+                if isinstance(body, dict):
+                    raw_id = body.get("id", body.get("request_id"))
+                    if isinstance(raw_id, str) and raw_id:
+                        request_id = raw_id
+            except (ValueError, json.JSONDecodeError):
+                request_id = None
+            self.server.svc.request_cancel(request_id)
             self._json(200, {"status": "cancelling"})
             return
         if path != "/v1/chat/completions":
@@ -274,8 +433,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json()
-            messages, stream, max_tokens, tools, offer_tools = parse_chat(
-                body, self.server.svc.max_tokens)
+            messages, stream, max_tokens, tools, offer_tools, sampling = parse_chat(
+                body, self.server.svc.max_tokens, family=self.server.svc.family)
             images = collect_images(messages, allow_images=self.server.svc.vision)
             prompt = None
             if not images:
@@ -287,17 +446,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             return
         cancel = threading.Event()
-        self.server.svc.slot.acquire(cancel)
+        cid = "chatcmpl-" + uuid.uuid4().hex[:24]
+        slot = self.server.svc.acquire_slot(cancel, request_id=cid)
         cancelled = False
         stream_started = False
-        cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         embeddings = None
+        engine = slot.engine
         try:
             tokens: list[int] = []
             try:
                 assembler = self.server.svc.assembler(tools if offer_tools else None, messages)
                 if images:
-                    rows, embeddings = self.server.svc.engine.encode_images(images)
+                    rows, embeddings = engine.encode_images(images)
                     prompt = self.server.svc.encode_chat(
                         messages, tools=tools, offer_tools=offer_tools, image_rows=rows)
                     if len(prompt) > self.server.svc.max_context:
@@ -315,7 +475,8 @@ class Handler(BaseHTTPRequestHandler):
                 stream_started = True
                 self.wfile.write(sse(chunk(cid, self.server.svc.model_name, {"role": "assistant"})))
                 self.wfile.flush()
-            generated = self.server.svc.engine.generate(prompt, max_tokens, cancel, embeddings)
+            generated = engine.generate(
+                prompt, max_tokens, cancel, embeddings, sampling=sampling, slot=slot.index)
             try:
                 for token in generated:
                     if self._client_gone():
@@ -347,8 +508,9 @@ class Handler(BaseHTTPRequestHandler):
             if assembler.seen_think:
                 text = text.lstrip("\n")
             reasoning = getattr(assembler, "reasoning_content", "") or ""
-            finish = reply_finish(
-                self.server.svc.engine, tokens, stop_ids, cancelled)
+            slot.last_finish = getattr(engine, "slot_finish", [None] * (slot.index + 1))[slot.index] \
+                if getattr(engine, "slots", 1) > 1 else getattr(engine, "last_finish", "stop")
+            finish = reply_finish(slot, tokens, stop_ids, cancelled)
             tool_calls = list(getattr(assembler, "tool_calls", []) or [])
             if tool_calls and finish == "stop":
                 finish = "tool_calls"
@@ -391,7 +553,10 @@ class Handler(BaseHTTPRequestHandler):
             # cannot reuse leftover cancelled output.
             if cancelled:
                 cancel.set()
-            self.server.svc.slot.release(cancelled)
+            releaser = getattr(engine, "release_embeddings", None)
+            if releaser is not None:
+                releaser(embeddings)
+            self.server.svc.release_slot(slot, cancelled)
 
     def _client_gone(self) -> bool:
         try:
@@ -427,6 +592,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--spec", type=int, default=None)
     ap.add_argument("--max-tokens", type=int, default=128)
     ap.add_argument("--max-context", type=int, default=8192)
+    ap.add_argument("--slots", type=int, default=DEFAULT_SLOTS)
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--encode-timeout", type=float, default=300)
     return ap
@@ -436,6 +602,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.max_context < MIN_CONTEXT or args.max_context > OFFICIAL_MAX_CONTEXT:
         print("kestrel-text: --max-context is outside 1,024 .. 1,048,576", file=sys.stderr)
+        return 2
+    try:
+        slots = parse_slots(args.slots)
+    except ValueError as e:
+        print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     try:
         model_dir = require_official_dir(args.model_dir)
@@ -477,10 +648,12 @@ def main(argv: list[str] | None = None) -> int:
         plan_dir.resolve() if plan_dir.resolve() != model_dir else None)
     if cache_dir is not None:
         os.environ["KESTREL_CACHE"] = str(cache_dir)
+    engines = None
     if args.mock_engine:
         scripts = [s for s in args.script.split("|") if s] or ["hello"]
-        engine = MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=args.max_context,
-                            vision=args.vision)
+        engines = [MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=args.max_context,
+                              vision=args.vision) for _ in range(slots)]
+        engine = engines[0]
     else:
         if not args.engine_bin:
             print("kestrel-text: need --engine-bin for the official engine", file=sys.stderr)
@@ -490,7 +663,8 @@ def main(argv: list[str] | None = None) -> int:
                                    cache_dir=str(cache_dir) if cache_dir is not None else None,
                                    max_context=args.max_context, vision=args.vision,
                                    encode_timeout=args.encode_timeout,
-                                   assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None)
+                                   assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None,
+                                   slots=slots, family=family)
         except EngineError as e:
             print(f"kestrel-text: {e}", file=sys.stderr)
             return 2
@@ -504,9 +678,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
-                  vision=args.vision, spec=spec, dflash=dflash, drafter=drafter)
+                  vision=args.vision, spec=spec, dflash=dflash, drafter=drafter, slots=slots,
+                  engines=engines)
     httpd = TextServer((args.host, args.port), svc)
-    print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} dflash={dflash} temperature=0",
+    print(f"kestrel text service on http://{args.host}:{args.port} spec={spec} dflash={dflash} "
+          f"slots={slots} sampling=request",
           flush=True)
     for line in drafter:
         print(f"drafter-load: {line}", flush=True)

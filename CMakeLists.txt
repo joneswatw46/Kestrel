@@ -210,7 +210,7 @@ if(BUILD_TESTING)
   set_tests_properties(launch-reject PROPERTIES LABELS "tp1")
   add_test(NAME text-service COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_text_service.py $<TARGET_FILE:kestrel-run>)
-  set_tests_properties(text-service PROPERTIES LABELS "tp1" TIMEOUT 90)
+  set_tests_properties(text-service PROPERTIES LABELS "tp1" TIMEOUT 120)
   add_test(NAME tekken-split COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tekken_split.py)
   set_tests_properties(tekken-split PROPERTIES LABELS "tp1")

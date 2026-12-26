@@ -91,6 +91,12 @@ def main():
         low_ctx = run(["--model-dir", str(official), "--max-context", "512", "--check"])
         if low_ctx.returncode == 0 or "1,024" not in low_ctx.stderr:
             raise SystemExit(f"--max-context below 1024 must fail: {low_ctx}")
+        ok_slots = run(["--model-dir", str(official), "--mock-engine", "--slots", "6", "--check"])
+        if ok_slots.returncode != 0:
+            raise SystemExit(f"launcher must accept --slots 6: {ok_slots}")
+        bad_slots = run(["--model-dir", str(official), "--slots", "0", "--check"])
+        if bad_slots.returncode == 0 or "--slots" not in bad_slots.stderr:
+            raise SystemExit(f"launcher must refuse --slots 0: {bad_slots}")
     print("PASS launch reject")
 
 
