@@ -18,7 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from text.engine import EngineError, MockEngine, ProcessEngine, sampling_keys  # noqa: E402
+from text.engine import (  # noqa: E402
+    EngineError, MockEngine, ProcessEngine, load_startup_sampling, sampling_keys,
+)
 from text.plan import write_fixture_plan  # noqa: E402
 from text.server import Service, parse_chat, parse_sampling  # noqa: E402
 from text.spec import SpecError, resolve_spec  # noqa: E402
@@ -854,6 +856,7 @@ def main() -> None:
         test_vision(model_dir)
         test_encode_timeout_drains(model_dir)
         test_sampling_defaults_and_overrides(model_dir)
+        test_generation_config_startup_sampling(model_dir)
         test_concurrent_slots(model_dir)
         test_engine_applies_sampling_and_slots(model_dir)
         test_concurrent_vision_keeps_embeddings(model_dir)
@@ -863,7 +866,7 @@ def main() -> None:
         test_cancel_one_concurrent_request(model_dir)
         test_granted_engine_slots(model_dir)
         test_admission_lock_not_held_across_yield(model_dir)
-        test_muse_omitted_sampling_stays_greedy(model_dir)
+        test_muse_omitted_sampling_uses_official_defaults(model_dir)
         test_deferred_admission_close_does_not_stop_other_slot(model_dir)
         test_cancel_does_not_stop_reused_slot(model_dir)
         test_admission_cancel_bstops_continued_slot(model_dir)
@@ -924,6 +927,10 @@ def test_sampling_defaults_and_overrides(model_dir: Path) -> None:
     port = free_port()
     proc = start_server(model_dir, port, "hello")
     try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
+            health = json.loads(resp.read().decode())
+        if health.get("sampling") != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
+            raise SystemExit(f"Nano health must expose official startup sampling: {health}")
         status, body = post(port, {
             "messages": [{"role": "user", "content": "hello"}],
             "temperature": 0,
@@ -984,6 +991,8 @@ def test_sampling_defaults_and_overrides(model_dir: Path) -> None:
             health = json.loads(resp.read().decode())
         if health.get("slots") != 1 or health.get("spec") != 2:
             raise SystemExit(f"default serve must keep one slot and --spec 2: {health}")
+        if health.get("sampling") != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
+            raise SystemExit(f"Nano health must expose official startup sampling: {health}")
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=2) as resp:
             models = json.loads(resp.read().decode())
         if models["data"][0].get("max_context") != 262144:
@@ -1856,23 +1865,27 @@ for line in sys.stdin:
             raise SystemExit(f"paused slot 0 tokens mismatch: {slot0_tokens}")
 
 
-def test_muse_omitted_sampling_stays_greedy(model_dir: Path) -> None:
+def test_muse_omitted_sampling_uses_official_defaults(model_dir: Path) -> None:
     omitted = parse_sampling({}, family="muse")
-    if omitted != {"temperature": 0.0}:
-        raise SystemExit(f"Muse omitted sampling must stay greedy: {omitted}")
+    if omitted != {"temperature": 1.0, "top_p": 0.95, "top_k": 64}:
+        raise SystemExit(f"Muse omitted sampling must use official defaults: {omitted}")
     nano = parse_sampling({}, family="nano")
     if nano != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
         raise SystemExit(f"Nano omitted sampling must keep official defaults: {nano}")
     parsed = parse_chat({
         "messages": [{"role": "user", "content": "hello"}],
     }, 16, family="muse")
-    if parsed[-1] != {"temperature": 0.0}:
-        raise SystemExit(f"Muse parse_chat must keep greedy omitted sampling: {parsed[-1]}")
+    if parsed[-1] != {"temperature": 1.0, "top_p": 0.95, "top_k": 64}:
+        raise SystemExit(f"Muse parse_chat must keep official omitted sampling: {parsed[-1]}")
     keys = sampling_keys(omitted, family="muse")
-    if "temperature=0.0" not in keys or "min_p=" in keys or "top_p=" in keys:
-        raise SystemExit(f"Muse omitted sampling must not inherit Nano keys: {keys}")
+    if ("temperature=1.0" not in keys or "top_p=0.95" not in keys or "top_k=64" not in keys
+            or "min_p=" in keys):
+        raise SystemExit(f"Muse omitted sampling must not inherit Nano min_p: {keys}")
+    greedy = parse_sampling({"temperature": 0}, family="muse")
+    if greedy["temperature"] != 0.0 or greedy["top_p"] != 0.95 or greedy["top_k"] != 64:
+        raise SystemExit(f"Muse temperature 0 must stay valid and keep omitted defaults: {greedy}")
     client = parse_sampling({"temperature": 0.7, "top_p": 0.9}, family="muse")
-    if client["temperature"] != 0.7 or client["top_p"] != 0.9:
+    if client["temperature"] != 0.7 or client["top_p"] != 0.9 or client["top_k"] != 64:
         raise SystemExit(f"Muse client sampling must still override: {client}")
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1899,10 +1912,114 @@ for line in sys.stdin:
         list(engine.generate([1, 2, 3], 4, threading.Event(), sampling=omitted))
         engine.close()
         recorded = log.read_text()
-        if "temperature=0.0" not in recorded:
-            raise SystemExit(f"Muse omitted sampling must stay greedy on GEN: {recorded}")
-        if "min_p=0.005" in recorded or "temperature=1.0" in recorded:
-            raise SystemExit(f"Muse omitted sampling inherited Nano defaults: {recorded}")
+        if "temperature=1.0" not in recorded or "top_p=0.95" not in recorded or "top_k=64" not in recorded:
+            raise SystemExit(f"Muse omitted sampling must use official GEN keys: {recorded}")
+        if "min_p=0.005" in recorded:
+            raise SystemExit(f"Muse omitted sampling inherited Nano min_p: {recorded}")
+
+
+def test_generation_config_startup_sampling(model_dir: Path) -> None:
+    nano_defaults = {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}
+    muse_defaults = {"temperature": 1.0, "top_p": 0.95, "top_k": 64}
+    if load_startup_sampling(model_dir, "nano") != nano_defaults:
+        raise SystemExit("Nano startup sampling must use official defaults when generation_config.json is absent")
+    if load_startup_sampling(model_dir, "muse") != muse_defaults:
+        raise SystemExit("Muse startup sampling must use official defaults when generation_config.json is absent")
+
+    config_path = model_dir / "generation_config.json"
+    try:
+        config_path.write_text(json.dumps({
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "pad_token_id": 0,
+            "transformers_version": "4.51.0",
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "min_p": 0.01,
+            "top_k": 40,
+        }))
+        loaded = load_startup_sampling(model_dir, "nano")
+        if loaded != {"temperature": 0.8, "top_p": 0.9, "min_p": 0.01, "top_k": 40}:
+            raise SystemExit(f"generation_config.json must overlay Nano sampling and ignore HF fields: {loaded}")
+        parsed = parse_sampling({}, defaults=loaded)
+        if parsed != loaded:
+            raise SystemExit(f"omitted request fields must keep generation_config defaults: {parsed}")
+        override = parse_sampling({"temperature": 0, "top_k": 8}, defaults=loaded)
+        if override["temperature"] != 0.0 or override["top_k"] != 8 or override["top_p"] != 0.9:
+            raise SystemExit(f"client sampling must override generation_config defaults: {override}")
+
+        port = free_port()
+        proc = start_server(model_dir, port, "hello")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
+                health = json.loads(resp.read().decode())
+            if health.get("sampling") != loaded:
+                raise SystemExit(f"health must expose generation_config startup sampling: {health}")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=2) as resp:
+                v1_health = json.loads(resp.read().decode())
+            if v1_health.get("sampling") != loaded:
+                raise SystemExit(f"/v1/health must expose generation_config startup sampling: {v1_health}")
+            status, body = post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 16,
+            })
+            if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+                raise SystemExit(f"generation_config omitted sampling must keep serving: {body}")
+            status, greedy = post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "temperature": 0,
+                "max_tokens": 16,
+            })
+            if status != 200 or greedy["choices"][0]["message"]["content"] != "hello":
+                raise SystemExit(f"explicit temperature 0 must stay valid: {greedy}")
+            expect_http_400(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "top_p": 0,
+            })
+        finally:
+            stop_server(proc)
+            leftover = ""
+            if proc.stdout is not None:
+                leftover = proc.stdout.read()
+            if "sampling temperature=0.8 top_p=0.9 min_p=0.01 top_k=40" not in leftover:
+                raise SystemExit(f"startup banner must log generation_config sampling: {leftover!r}")
+
+        config_path.write_text(json.dumps({
+            "do_sample": False,
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "bos_token_id": 1,
+            "eos_token_id": [2, 3],
+            "transformers_version": "4.51.0",
+        }))
+        greedy_defaults = load_startup_sampling(model_dir, "nano")
+        if greedy_defaults.get("temperature") != 0.0 or greedy_defaults.get("top_p") != 0.95:
+            raise SystemExit(f"do_sample false must load greedy temperature 0: {greedy_defaults}")
+        if greedy_defaults.get("min_p") != 0.005:
+            raise SystemExit(f"do_sample false must keep omitted Nano min_p: {greedy_defaults}")
+
+        config_path.write_text("{not json")
+        try:
+            load_startup_sampling(model_dir, "nano")
+            raise SystemExit("invalid generation_config.json must fail closed")
+        except ValueError:
+            pass
+        refused = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+             "--model-dir", str(model_dir), "--mock-engine", "--host", "127.0.0.1", "--port", "9"],
+            text=True, capture_output=True)
+        if refused.returncode == 0 or "generation_config.json" not in (refused.stderr + refused.stdout):
+            raise SystemExit(f"invalid generation_config.json must refuse startup: {refused}")
+
+        config_path.write_text(json.dumps({"temperature": -1, "bos_token_id": 1}))
+        try:
+            load_startup_sampling(model_dir, "nano")
+            raise SystemExit("invalid generation_config sampling must fail closed")
+        except ValueError:
+            pass
+    finally:
+        if config_path.exists():
+            config_path.unlink()
 
 
 def test_deferred_admission_close_does_not_stop_other_slot(model_dir: Path) -> None:

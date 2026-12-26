@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture  # noqa: E402
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from test_text_service import write_official  # noqa: E402
-from text.engine import ProcessEngine  # noqa: E402
+from text.engine import ProcessEngine, load_startup_sampling  # noqa: E402
 from text.server import parse_sampling  # noqa: E402
 from text.muse_template import (  # noqa: E402
     ReplyAssembler, encode_chat, encode_single_user, render_chat, render_single_user,
@@ -344,6 +344,8 @@ def test_http_chat_sse_cancel(model_dir: Path) -> None:
             health = json.loads(resp.read().decode())
         if health.get("status") != "ok":
             raise SystemExit(f"Muse health mismatch: {health}")
+        if health.get("sampling") != {"temperature": 1.0, "top_p": 0.95, "top_k": 64}:
+            raise SystemExit(f"Muse health must expose official startup sampling: {health}")
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=1) as resp:
             models = json.loads(resp.read().decode())
         if models["data"][0]["id"] != "kestrel-muse":
@@ -502,27 +504,57 @@ def test_http_chat_sse_cancel(model_dir: Path) -> None:
 
 def test_muse_omitted_sampling(model_dir: Path) -> None:
     omitted = parse_sampling({}, family="muse")
-    if omitted != {"temperature": 0.0}:
-        raise SystemExit(f"Muse omitted sampling must stay greedy: {omitted}")
+    if omitted != {"temperature": 1.0, "top_p": 0.95, "top_k": 64}:
+        raise SystemExit(f"Muse omitted sampling must use official defaults: {omitted}")
     nano = parse_sampling({})
     if nano != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
         raise SystemExit(f"Nano omitted sampling must keep official defaults: {nano}")
+    if load_startup_sampling(model_dir, "muse") != omitted:
+        raise SystemExit("Muse startup sampling must use official defaults when generation_config.json is absent")
+    greedy = parse_sampling({"temperature": 0}, family="muse")
+    if greedy["temperature"] != 0.0 or greedy["top_p"] != 0.95 or greedy["top_k"] != 64:
+        raise SystemExit(f"Muse temperature 0 must stay valid and keep omitted defaults: {greedy}")
+    override = parse_sampling({
+        "temperature": 0.7, "top_p": 0.9, "top_k": 20, "seed": 7,
+    }, family="muse")
+    if override != {"temperature": 0.7, "top_p": 0.9, "top_k": 20, "seed": 7}:
+        raise SystemExit(f"Muse client sampling must override official defaults: {override}")
     port = free_port()
     proc = start_server(model_dir, port, "hello")
     try:
+        ready = wait_ready_text(proc, "sampling temperature=1.0 top_p=0.95 top_k=64")
+        if "sampling temperature=1.0 top_p=0.95 top_k=64" not in ready:
+            raise SystemExit(f"Muse startup banner must log official sampling: {ready!r}")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as resp:
+            health = json.loads(resp.read().decode())
+        if health.get("sampling") != omitted:
+            raise SystemExit(f"Muse health must expose official startup sampling: {health}")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=1) as resp:
+            v1_health = json.loads(resp.read().decode())
+        if v1_health.get("sampling") != omitted:
+            raise SystemExit(f"Muse /v1/health must expose official startup sampling: {v1_health}")
         status, body = post(port, {
             "messages": [{"role": "user", "content": "hello"}],
             "max_tokens": 16,
         })
         if status != 200 or body["choices"][0]["message"]["content"] != "hello":
             raise SystemExit(f"Muse omitted sampling must keep serving: {body}")
-        status, greedy = post(port, {
+        status, greedy_http = post(port, {
             "messages": [{"role": "user", "content": "hello"}],
             "temperature": 0,
             "max_tokens": 16,
         })
-        if status != 200 or greedy["choices"][0]["message"]["content"] != "hello":
-            raise SystemExit(f"Muse temperature 0 must stay valid: {greedy}")
+        if status != 200 or greedy_http["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Muse temperature 0 must stay valid: {greedy_http}")
+        status, override_http = post(port, {
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "top_k": 20,
+            "max_tokens": 16,
+        })
+        if status != 200 or override_http["choices"][0]["message"]["content"] != "hello":
+            raise SystemExit(f"Muse client sampling override must be accepted: {override_http}")
         try:
             post(port, {
                 "messages": [{"role": "user", "content": "hello"}],
@@ -532,8 +564,121 @@ def test_muse_omitted_sampling(model_dir: Path) -> None:
         except urllib.error.HTTPError as e:
             if e.code != 400:
                 raise SystemExit(f"invalid Muse sampling must be HTTP 400: {e.code}")
+        try:
+            post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "temperature": -1,
+            })
+            raise SystemExit("invalid Muse temperature must fail closed")
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise SystemExit(f"invalid Muse temperature must be HTTP 400: {e.code}")
     finally:
         stop_server(proc)
+
+
+def test_muse_generation_config_sampling(model_dir: Path) -> None:
+    config_path = model_dir / "generation_config.json"
+    try:
+        config_path.write_text(json.dumps({
+            "bos_token_id": 257,
+            "eos_token_id": [256, 258],
+            "pad_token_id": 0,
+            "transformers_version": "4.51.0",
+            "do_sample": True,
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 64,
+        }))
+        loaded = load_startup_sampling(model_dir, "muse")
+        if loaded != {"temperature": 1.0, "top_p": 0.95, "top_k": 64}:
+            raise SystemExit(f"Muse generation_config.json must keep official sampling and ignore HF fields: {loaded}")
+
+        config_path.write_text(json.dumps({
+            "bos_token_id": 257,
+            "eos_token_id": 256,
+            "pad_token_id": 0,
+            "transformers_version": "4.51.0",
+            "temperature": 0.6,
+            "top_p": 0.8,
+            "top_k": 32,
+            "min_p": 0.02,
+        }))
+        loaded = load_startup_sampling(model_dir, "muse")
+        if loaded != {"temperature": 0.6, "top_p": 0.8, "top_k": 32, "min_p": 0.02}:
+            raise SystemExit(f"Muse generation_config.json must overlay sampling fields: {loaded}")
+        omitted = parse_sampling({}, family="muse", defaults=loaded)
+        if omitted != loaded:
+            raise SystemExit(f"Muse omitted fields must keep generation_config defaults: {omitted}")
+        greedy = parse_sampling({"temperature": 0}, family="muse", defaults=loaded)
+        if greedy["temperature"] != 0.0 or greedy["top_k"] != 32:
+            raise SystemExit(f"Muse client temperature 0 must override generation_config: {greedy}")
+
+        port = free_port()
+        proc = start_server(model_dir, port, "hello")
+        try:
+            ready = wait_ready_text(proc, "sampling temperature=0.6 top_p=0.8 min_p=0.02 top_k=32")
+            if "sampling temperature=0.6 top_p=0.8 min_p=0.02 top_k=32" not in ready:
+                raise SystemExit(f"Muse startup banner must log generation_config sampling: {ready!r}")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as resp:
+                health = json.loads(resp.read().decode())
+            if health.get("sampling") != loaded:
+                raise SystemExit(f"Muse health must expose generation_config sampling: {health}")
+            status, body = post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 16,
+            })
+            if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+                raise SystemExit(f"Muse generation_config omitted sampling must keep serving: {body}")
+            status, greedy_http = post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "temperature": 0,
+                "max_tokens": 16,
+            })
+            if status != 200 or greedy_http["choices"][0]["message"]["content"] != "hello":
+                raise SystemExit(f"Muse explicit temperature 0 must stay valid: {greedy_http}")
+            try:
+                post(port, {
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "min_p": 2,
+                })
+                raise SystemExit("invalid Muse min_p must fail closed")
+            except urllib.error.HTTPError as e:
+                if e.code != 400:
+                    raise SystemExit(f"invalid Muse min_p must be HTTP 400: {e.code}")
+        finally:
+            stop_server(proc)
+
+        config_path.write_text(json.dumps({
+            "do_sample": False,
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 64,
+            "bos_token_id": 257,
+            "eos_token_id": [256],
+            "transformers_version": "4.51.0",
+        }))
+        greedy_defaults = load_startup_sampling(model_dir, "muse")
+        if greedy_defaults != {"temperature": 0.0, "top_p": 0.95, "top_k": 64}:
+            raise SystemExit(f"Muse do_sample false must load greedy temperature 0: {greedy_defaults}")
+        port = free_port()
+        proc = start_server(model_dir, port, "hello")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as resp:
+                health = json.loads(resp.read().decode())
+            if health.get("sampling") != greedy_defaults:
+                raise SystemExit(f"Muse health must expose do_sample false greedy defaults: {health}")
+            status, body = post(port, {
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 16,
+            })
+            if status != 200 or body["choices"][0]["message"]["content"] != "hello":
+                raise SystemExit(f"Muse do_sample false omitted sampling must keep serving: {body}")
+        finally:
+            stop_server(proc)
+    finally:
+        if config_path.exists():
+            config_path.unlink()
 
 
 def test_refuse_and_nano(base: Path, muse_dir: Path) -> None:
@@ -938,6 +1083,7 @@ def main() -> None:
         test_template_and_tokenizer(muse)
         test_http_chat_sse_cancel(muse)
         test_muse_omitted_sampling(muse)
+        test_muse_generation_config_sampling(muse)
         test_refuse_and_nano(base, muse)
         test_spec_stays_off(muse)
         test_dual_directory_default_spec(dual, assistant)
