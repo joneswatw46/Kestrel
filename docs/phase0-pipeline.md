@@ -18,6 +18,32 @@
 
 PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永不刪除 `main`。仍有未關閉 PR 或未合併獨有工作的分支不要刪。合併後本機 checkout 應回到 `main`，並與 `origin/main` 同步。
 
+### 依客戶端選擇開發雲端
+
+產品與 kernel 工作由發起端選定一個平台。Grok Build 派給 Cursor Cloud Agent。Codex Desktop／CLI 派給 Codex Cloud。已在對應雲端就直接執行，不得遞迴派工。Mac 負責協調與審查，不在本機改產品或 kernel 碼。
+
+**Grok Build 派工前檢查。** 雲端工作樹建立前，派工就可能把 Mac 上未追蹤的檔案傳到遠端暫存分支。每次派工都要先在實際送出的 Mac checkout 完成以下檢查。
+
+1. 先執行 `git status --porcelain=v1 --untracked-files=all`。只接受成功且輸出為空，任何已追蹤檔案的變更、已暫存變更或未追蹤檔案都禁止送出。另確認沒有權重、封裝包、收據、鎖檔、機密等私有檔案，包含 Git 忽略的檔案。
+2. 核對 `origin` 指向 GitHub 的 `joneswatw46/Kestrel`。用 `git branch --show-current` 確認目前分支，以實際分支名代入 `git ls-remote --exit-code origin refs/heads/<分支名>`，確認分支已發布。遠端分支最新 SHA、`git rev-parse HEAD` 與指定基線 SHA 三者必須相同。
+3. 任一檢查失敗、結果未知或不符就停止。若原 checkout 不乾淨，保留原狀，不得清除既有修改。若本機基線分支未被占用，可用 `git worktree add <新目錄> <基線分支>` 建立獨立工作樹。若分支已被占用或本機沒有該分支，用 `git clone --single-branch --branch <基線分支> https://github.com/joneswatw46/Kestrel.git <新目錄>` 從核實的遠端取得獨立工作樹。兩種情況都要在新目錄重新通過全部檢查。
+
+只有通過檢查的 Mac checkout 才能用 `cursor-agent cloud send` 派工。只送必要的任務說明、基線與範圍，禁止使用 `--push` 或傳送整段會話。
+
+**Codex Cloud 環境與派工**
+
+1. 在正確帳號與工作區的 **Settings → Codex Cloud → Environments** 建立 Kestrel 專屬私人環境。核對擁有者與私人可見性，透過已授權的 GitHub 連線選取 `joneswatw46/Kestrel`、`main`，在 Install script 設定第 2 節的 Debian 依賴。只開放所需的套件來源與 GitHub 存取。
+2. 在設定工作階段確認 CPU 工具可用，審核設定後選 **Save for future chats**。等發布完成，再用該環境開新工作階段，核對工具版本、倉庫與基線。只在當次主機安裝套件不代表已儲存環境。
+3. Desktop 明選該私人環境。CLI 先看 `codex --version` 與 `codex exec --help`。從環境詳情或客戶端的環境選單核對帳號、倉庫、分支及已儲存的環境 ID，勿用顯示名稱、工作階段 ID 或執行個體 ID 代替。將下列佔位符（含角括號）換成核實值，並填入實際基線 SHA 與工作範圍，僅在支援這些選項的發起端執行一次。
+
+```sh
+codex exec --cloud --env <已核實的環境ID> --json "在 Kestrel 以指定基線 SHA 執行指定工作"
+```
+
+若該版只提供 `codex cloud exec`，先用 `codex cloud exec --help` 確認選項，再用 `codex cloud exec --env <已核實的環境ID> --branch main "在 Kestrel 以指定基線 SHA 執行指定工作"`。無法核實環境、缺少設定、讀寫或開 PR 權限時，停下受阻步驟，明報所缺權限、已完成的 SHA 與可取回的成果。不可自動換帳號、換平台或回 Mac 改碼。
+
+派工時附上基線 SHA 與範圍。雲端先讀 `AGENTS.md`，用 `git ls-remote origin refs/heads/main` 核對基線，再用 `git worktree add -b <唯一分支> <新目錄> <基線SHA>` 建立獨立工作樹。只在該目錄修改與測試，每項工作只開一個 PR。修正優先回原平台原任務，沿用該工作樹、分支與 PR，保留其他人的修改。
+
 ## 2. 雲端 CPU 環境
 
 雲端機器按 Linux x86_64、無 GPU 準備。
@@ -25,20 +51,29 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 需要：
 
 - Git
-- Python 3.11 以上
+- Python 3.11 以上與 NumPy（`moe-internal-dump` 需要）
 - CMake 3.20 以上，供現行 Kestrel CPU 目標
 - C++20 編譯器
-- `simdjson`
+- `simdjson` 與 OpenSSL Crypto 開發套件
 
-可跑：
+Debian 13 的安裝腳本可在有安裝權限的環境執行：
+
+```sh
+apt-get update
+apt-get install -y --no-remove git python3 python3-numpy cmake g++ make libsimdjson-dev libssl-dev
+```
+
+提交後用 `git rev-parse HEAD` 記下完整 SHA，在同一個乾淨工作樹執行適用的 CPU 檢查：
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build -j 2
 ctest --test-dir build -L tp1 --output-on-failure
 python3 -B tools/basalt_bench.py --self-test
 python3 -B tools/source_pack.py --self-test
 ```
+
+PR 記錄開發平台、基線、測試 HEAD、命令與結果。核對 PR HEAD、適用的測試證據與 Bugbot 審查指向同一個 SHA。逐條處理評論，修補後在新 HEAD 重跑適用檢查並重查 Bugbot。略過或待審不能算通過。後續仍依第 1 節辦理。
 
 產品、kernel、測試、CMake、`tools/`，或 `docs/` 底下的測試夾具、測試會讀的收據、機器可讀輸入，都要跑上述 CPU 命令。只有說明文字、規則或流程文字變更可以不跑。
 
