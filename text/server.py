@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from text.engine import (  # noqa: E402
     MAX_SERVE_SLOTS, EngineError, MockEngine, ProcessEngine, default_sampling,
-    format_sampling, load_startup_sampling, validate_sampling_field,
+    format_sampling, load_startup_sampling, validate_kv, validate_sampling_field,
 )
 from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
 from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
@@ -549,6 +549,13 @@ class TextServer(ThreadingHTTPServer):
         self.svc = svc
 
 
+class KvOption(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} specified twice")
+        setattr(namespace, self.dest, values)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kestrel-text")
     ap.add_argument("--model-dir", required=True)
@@ -563,6 +570,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--spec", type=int, default=None)
     ap.add_argument("--max-tokens", type=int, default=128)
     ap.add_argument("--max-context", type=int, default=8192)
+    ap.add_argument("--kv", action=KvOption, help="Nano: fp8. Muse: fp16, fp8, int8, nvfp4")
+    ap.add_argument("--kv-resident", action=KvOption, help="0, host or (Muse only) auto")
     ap.add_argument("--slots", type=int, default=DEFAULT_SLOTS)
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--encode-timeout", type=float, default=300)
@@ -582,6 +591,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         model_dir = require_official_dir(args.model_dir)
         muse = muse_nvfp4.looks_like_muse_dir(model_dir)
+        validate_kv("muse" if muse else "nano", args.kv, args.kv_resident)
         if args.assistant:
             if not muse:
                 raise ValueError("--assistant is only valid with an official Muse directory")
@@ -607,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
             layout_id.select_kplan_kernel(defaults)
             tokenizer = Tekken(model_dir / "tekken.json")
             family = "nano"
-    except (OfficialDirError, PlanError, ValueError, layout_id.LayoutError, MuseTokenizerError) as e:
+    except (EngineError, OfficialDirError, PlanError, ValueError, layout_id.LayoutError, MuseTokenizerError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     try:
@@ -621,6 +631,9 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["KESTREL_CACHE"] = str(cache_dir)
     engines = None
     if args.mock_engine:
+        if args.kv is not None or args.kv_resident is not None:
+            print(f"kestrel mock: requested kv={args.kv or 'default'} "
+                  f"kv-resident={args.kv_resident or 'default'} (validation only)", flush=True)
         scripts = [s for s in args.script.split("|") if s] or ["hello"]
         engines = [MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=args.max_context,
                               vision=args.vision) for _ in range(slots)]
@@ -635,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
                                    max_context=args.max_context, vision=args.vision,
                                    encode_timeout=args.encode_timeout,
                                    assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None,
-                                   slots=slots, family=family)
+                                   slots=slots, family=family, kv=args.kv, kv_resident=args.kv_resident)
         except EngineError as e:
             print(f"kestrel-text: {e}", file=sys.stderr)
             return 2
