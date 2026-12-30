@@ -41,7 +41,7 @@ codex exec --cloud --env <已核實的環境ID> --json "在 Kestrel 以指定基
 需要：
 
 - Git
-- Python 3.11 以上
+- Python 3.11 以上與 NumPy（`moe-internal-dump` 需要）
 - CMake 3.20 以上，供現行 Kestrel CPU 目標
 - C++20 編譯器
 - `simdjson` 與 OpenSSL Crypto 開發套件
@@ -50,7 +50,7 @@ Debian 13 的安裝腳本可在有安裝權限的環境執行：
 
 ```sh
 apt-get update
-apt-get install -y --no-remove git python3 cmake g++ make libsimdjson-dev libssl-dev
+apt-get install -y --no-remove git python3 python3-numpy cmake g++ make libsimdjson-dev libssl-dev
 ```
 
 提交後用 `git rev-parse HEAD` 記下完整 SHA，在同一個乾淨工作樹執行適用的 CPU 檢查：
