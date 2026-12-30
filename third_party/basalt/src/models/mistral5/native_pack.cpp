@@ -31,9 +31,6 @@ namespace basalt::models::mistral5 {
 namespace fs = std::filesystem;
 namespace {
 
-constexpr int kTypeF32 = 0;
-constexpr int kTypeBF16 = 30;
-constexpr int kTypeMxfp4 = 39;
 
 const char* kOfficial[] = {
     "consolidated-00001-of-00004.safetensors",

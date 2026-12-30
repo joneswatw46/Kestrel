@@ -2,7 +2,6 @@
 // move into NVFP4_PLANES tiles and short matrices pad to 128-row tiles, matching the museglimmer kernels.
 #include "models/museglimmer/native_pack.hpp"
 #include "models/museglimmer/native_plan.hpp"
-#include "models/museglimmer/model.hpp"
 #include "muse_native.hpp"
 #include "muse_tokenizer.hpp"
 #include "plan.hpp"

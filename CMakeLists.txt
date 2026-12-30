@@ -24,7 +24,7 @@ target_link_libraries(kestrel-run PRIVATE OpenSSL::Crypto)
 set_target_properties(kestrel-run PROPERTIES OUTPUT_NAME kestrel)
 
 include(CTest)
-option(KESTREL_BASALT "Build the vendored Basalt 0.11.0 mistral5 and museglimmer cores" OFF)
+option(KESTREL_BASALT "Build the vendored Basalt 0.12.0 mistral5 and museglimmer cores" OFF)
 if(KESTREL_BASALT)
   set(BASALT_MODELS "mistral5;museglimmer" CACHE STRING "Kestrel builds mistral5 and museglimmer" FORCE)
   set(PEER_ADA OFF CACHE BOOL "Kestrel V1 disables Ada peer kernels" FORCE)
@@ -276,6 +276,7 @@ if(BUILD_TESTING)
   add_test(NAME first-load-hash COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_first_load_hash.py $<TARGET_FILE:kestrel-inspect>)
   set_tests_properties(first-load-hash PROPERTIES LABELS "tp1")
+  add_subdirectory(tests/basalt_cpu)
   add_test(NAME basalt-bench COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/basalt_bench.py --self-test)
   set_tests_properties(basalt-bench PROPERTIES LABELS "tp1")
