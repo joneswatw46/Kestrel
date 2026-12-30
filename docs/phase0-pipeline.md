@@ -26,7 +26,7 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 
 1. 先執行 `git status --porcelain=v1 --untracked-files=all`。只接受成功且輸出為空，任何已追蹤檔案的變更、已暫存變更或未追蹤檔案都禁止送出。另確認沒有權重、封裝包、收據、鎖檔、機密等私有檔案，包含 Git 忽略的檔案。
 2. 核對 `origin` 指向 GitHub 的 `joneswatw46/Kestrel`。用 `git branch --show-current` 確認目前分支，以實際分支名代入 `git ls-remote --exit-code origin refs/heads/<分支名>`，確認分支已發布。遠端分支最新 SHA、`git rev-parse HEAD` 與指定基線 SHA 三者必須相同。
-3. 任一檢查失敗、結果未知或不符就停止。若原 checkout 不乾淨，保留原狀，不得清除既有修改。可另建獨立乾淨的 worktree，對齊已發布的基線分支，在新目錄重新通過全部檢查。
+3. 任一檢查失敗、結果未知或不符就停止。若原 checkout 不乾淨，保留原狀，不得清除既有修改。若本機基線分支未被占用，可用 `git worktree add <新目錄> <基線分支>` 建立獨立工作樹。若分支已被占用或本機沒有該分支，用 `git clone --single-branch --branch <基線分支> https://github.com/joneswatw46/Kestrel.git <新目錄>` 從核實的遠端取得獨立工作樹。兩種情況都要在新目錄重新通過全部檢查。
 
 只有通過檢查的 Mac checkout 才能用 `cursor-agent cloud send` 派工。只送必要的任務說明、基線與範圍，禁止使用 `--push` 或傳送整段會話。
 
