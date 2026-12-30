@@ -33,7 +33,7 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 
 ## 啟動時設定 KV
 
-在原本的 `kestrel --model-dir DIR` 或 `python3 -B text/server.py --model-dir DIR --engine-bin BIN` 後加上 `--kv fp8`、`--kv-resident host` 或兩者。省略的選項不傳給 Basalt，重啟沿用原請求。
+在原本的 `kestrel --model-dir DIR` 或 `python3 -B text/server.py --model-dir DIR --engine-bin BIN` 後加上 `--kv fp8`、`--kv-resident host` 或兩者。未調校且無相容配方時，省略的選項不傳給 Basalt。重啟沿用原請求。
 
 | 模型 | `--kv` | `--kv-resident` |
 | --- | --- | --- |
@@ -41,6 +41,21 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 | Muse | `fp16`（預設）、`fp8`、`int8`、`nvfp4` | `0`（預設）、`host`、`auto` |
 
 `0` 使用 GPU 顯存，`host` 請求以主機記憶體承載彈性 KV。Muse 的 `auto` 僅將顯存放不下的全域層移到主機，滑動視窗留在顯存。啟動紀錄中的 resident 只表示請求，主機 NUMA VMM 不可用時會警告並退回 VRAM。顯式指定 `--kv` 時，引擎回報的 `INFO kv=` 缺失或不符就停止啟動。`--check` 與 mock 只驗參數，不驗實際落點。
+
+## 單機 Auto Tune
+
+僅單機單卡 Basalt 0.12.0。由管理員依[既有流程](docs/phase0-pipeline.md)完成交接、排空佇列和在途請求，確認 GPU 空閒後以 `~/.kestrel/with-lock` 執行原啟動命令，首次加 `--auto-tune`。程式不會停掉現役服務或取得管理鎖。兩個入口都支援，例如：
+
+```sh
+kestrel --model-dir DIR --cache CACHE --auto-tune
+python3 -B text/server.py --model-dir DIR --engine-bin BIN --cache CACHE --auto-tune
+```
+
+- 啟動先驗證三檔、assistant 與 kernel。顯式調校才在 HTTP 監聽前逐組重載量測。下次省略 `--auto-tune` 就會嘗試套用。手動指定的欄位在搜尋與套用時都優先，含 `--slots 1`、`--spec 0`、`--max-context 8192`、`--kv`、`--kv-resident 0`。不縮短上下文，不關閉 Vision。未指定上下文時不套用低於 8192 的配方。`--check`、mock 不量測也不碰配方。
+- 從啟動基準每次改一欄，最多 11 組。KV 與 resident 見上表。Nano 有 MTP 才試 0、2、3、4，Muse 有已驗 DFlash2 assistant 才試 0、4、8、16，否則維持關閉。自動試 1、2、4 槽，手動可固定 1..64 槽。
+- 每組跑四個固定計數提示，各生成 24 個 token，greedy、seed 42，熱身一輪再計時兩輪。多槽同時提交最多四筆並核對重疊執行。以平均整輪完成時間最短者勝，同分依平均首 token 延遲、候選順序決定。日誌另列解碼速度、總吞吐和拒絕原因。小型文字測試無法代表長上下文、圖像或所有品質需求。
+- 輸出須完整並逐 token 符合基準。槽數、KV、GPU 不符、resident 回退、載入超過 300 秒或生成合計超過 60 秒均淘汰。基準失敗、挑戰組全失敗或套用失敗時沿用手動值與原預設。成功啟動勝者才原子替換配方，寫入失敗只在本次使用。
+- `--cache` 或 `KESTREL_CACHE` 下的 `autotune.json` 保存一份版本化配方。未設或指向模型、assistant 目錄內時使用 `$XDG_CACHE_HOME/kestrel/<family>/`（預設 `~/.cache/kestrel/<family>/`）。建議每種服務條件各用獨立快取。核對三檔內容、模型與 assistant、引擎二進位、GPU、驅動、主機規格、Vision、預設取樣與輸出上限。`nvidia-smi` 必須只列出一張卡，PCI 位址須與引擎一致。無法確認身分時跳過調校與套用。
 
 ## Muse DFlash2
 

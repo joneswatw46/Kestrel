@@ -9,6 +9,7 @@ import json
 import math
 import os
 import queue
+import signal
 import subprocess
 import sys
 import tempfile
@@ -314,7 +315,8 @@ class ProcessEngine:
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
                  encode_timeout: float = 300, assistant_dir: str | None = None, slots: int = 1,
-                 family: str = "nano", kv: str | None = None, kv_resident: str | None = None):
+                 family: str = "nano", kv: str | None = None, kv_resident: str | None = None,
+                 ready_check=None, trial=None):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
@@ -322,6 +324,8 @@ class ProcessEngine:
         if not isinstance(slots, int) or isinstance(slots, bool) or slots < 1 or slots > MAX_SERVE_SLOTS:
             raise EngineError(f"--slots must be an integer 1 .. {MAX_SERVE_SLOTS}")
         validate_kv(family, kv, kv_resident)
+        self.ready_check = ready_check
+        self.trial = trial
         self.kv = kv
         self.kv_resident = kv_resident
         self.engine_bin = engine_bin
@@ -374,6 +378,7 @@ class ProcessEngine:
             if proc is not self.proc:
                 return
             if "--kv-resident" in line and "using VRAM KV cells" in line:
+                self.resident_fallback = True
                 print(line, end="", file=sys.stderr, flush=True)
             stripped = line.strip()
             with self._stderr_lock:
@@ -391,6 +396,8 @@ class ProcessEngine:
             return
         try:
             for line in proc.stdout:
+                if self.trial is not None:
+                    self.trial.observe(line)
                 out_q.put(line)
         finally:
             out_q.put(None)
@@ -551,6 +558,8 @@ class ProcessEngine:
 
     def _start(self) -> None:
         self.actual_kv = None
+        self.info = {}
+        self.resident_fallback = False
         self.slots = self.asked_slots
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", str(self.spec),
                "--max-context", str(self.max_context)]
@@ -571,7 +580,7 @@ class ProcessEngine:
             env.pop("KESTREL_ASSISTANT", None)
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1, env=env)
+            text=True, bufsize=1, env=env, start_new_session=self.trial is not None)
         self._stdout_q = queue.Queue()
         self._stdout_eof = False
         self._granted_slots = None
@@ -579,12 +588,12 @@ class ProcessEngine:
             target=self._drain_stderr, args=(self.proc,), daemon=True)
         self._stdout_thread = threading.Thread(
             target=self._drain_stdout, args=(self.proc, self._stdout_q), daemon=True)
-        self._stderr_thread.start()
-        self._stdout_thread.start()
-        deadline = time.time() + self.ready_timeout
+        deadline = time.monotonic() + self.ready_timeout
         try:
-            while time.time() < deadline:
-                remaining = max(0.0, deadline - time.time())
+            self._stderr_thread.start()
+            self._stdout_thread.start()
+            while time.monotonic() < deadline:
+                remaining = max(0.0, deadline - time.monotonic())
                 try:
                     line = self._readline(timeout=min(1.0, remaining) or 0.01)
                 except TimeoutError:
@@ -605,19 +614,33 @@ class ProcessEngine:
                               file=sys.stderr, flush=True)
                     self._apply_granted_slots()
                     self._capture_drafter_load()
+                    if self.ready_check is not None:
+                        self.ready_check(self, line)
                     if self.slots > 1:
                         self._start_dispatcher()
                     return
             raise EngineError("engine did not become READY")
-        except Exception:
-            self._abandon_unready()
+        except BaseException:
+            self._reap_process()
             raise
 
-    def _abandon_unready(self) -> None:
+    def abort_trial(self) -> None:
+        # Only a benchmark child has its own process group. Also close inherited
+        # pipe writers so a blocked GEN/BGEN reader sees EOF on timeout.
+        if self.trial is not None and self.proc is not None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def _reap_process(self) -> None:
         proc = self.proc
         if proc is None:
             return
-        if proc.poll() is None:
+        if self.trial is not None:
+            self.abort_trial()
+            proc.wait(timeout=2)
+        elif proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=2)
@@ -630,10 +653,9 @@ class ProcessEngine:
                     pipe.close()
                 except OSError:
                     pass
-        if self._stdout_thread is not None:
-            self._stdout_thread.join(timeout=2)
-        if self._stderr_thread is not None:
-            self._stderr_thread.join(timeout=2)
+        for reader in (self._stdout_thread, self._stderr_thread):
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=2)
         self.proc = None
         self._stdout_eof = True
 
@@ -646,6 +668,8 @@ class ProcessEngine:
             if "=" not in part:
                 continue
             key, value = part.split("=", 1)
+            if key in ("engine", "gpus", "context", "spec", "batch_slots", "kv"):
+                self.info[key] = value
             if key == "kv":
                 self.actual_kv = value
             if key == "batch_slots" and value.isdigit():
@@ -668,6 +692,8 @@ class ProcessEngine:
     def _ensure_engine(self) -> None:
         with self._life_lock:
             if not self._engine_running():
+                if self.trial is not None:
+                    raise EngineError("trial engine exited")
                 self._restart_engine()
             if not self._engine_running():
                 raise EngineError("engine is not running")
@@ -785,25 +811,7 @@ class ProcessEngine:
 
     def _restart_locked(self) -> None:
         self._stop_dispatcher()
-        if self.proc is not None:
-            if self.proc.poll() is None:
-                self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
-                    self.proc.wait(timeout=2)
-            for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except OSError:
-                        pass
-            if self._stdout_thread is not None:
-                self._stdout_thread.join(timeout=2)
-            if self._stderr_thread is not None:
-                self._stderr_thread.join(timeout=2)
-        self.proc = None
+        self._reap_process()
         self._stdout_q = queue.Queue()
         self._stdout_eof = False
         with self._stderr_lock:
@@ -815,13 +823,7 @@ class ProcessEngine:
     def close(self) -> None:
         self._stop_dispatcher()
         self._drop_vision_dirs()
-        if self.proc and self.proc.poll() is None and self.proc.stdin:
-            try:
-                self.proc.stdin.write("QUIT\n")
-                self.proc.stdin.flush()
-            except OSError:
-                pass
-            self.proc.terminate()
+        self._reap_process()
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
                  embeddings: str | None = None, sampling: dict | None = None, slot: int = 0):

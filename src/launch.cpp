@@ -113,8 +113,8 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 
 int main(int argc, char** argv) try {
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec, assistant;
-    std::string max_tokens = "128", max_context = "8192", slots, script, cache, kv, kv_resident;
-    bool check_only = false, mock_engine = false, vision = false, spec_given = false;
+    std::string max_tokens = "128", max_context, slots, script, cache, kv, kv_resident;
+    bool auto_tune = false, check_only = false, mock_engine = false, vision = false, spec_given = false;
     long spec_value = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -122,7 +122,7 @@ int main(int argc, char** argv) try {
         if (arg == "--help") {
             std::cout << "kestrel --model-dir DIR [--assistant DIR] [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
                          "         [--max-context N] [--max-tokens N] [--slots N] [--mock-engine] [--vision]\n"
-                         "         [--kv FORMAT] [--kv-resident MODE]\n"
+                         "         [--auto-tune] [--kv FORMAT] [--kv-resident MODE]\n"
                          "         Nano: fp8 only, resident 0 or host. Muse: fp16 (default), fp8, int8, nvfp4,\n"
                          "         resident 0, host or auto. Default resident 0 (VRAM).\n"
                          "         [--engine-bin BIN] [--python PY]\n"
@@ -130,6 +130,10 @@ int main(int argc, char** argv) try {
                          "         Muse --spec is 0..16. Omitted is 16 with a verified --assistant, else 0.\n"
                          "         --slots is 1..64. Default 1 keeps single-slot serve; --slots 6 runs 6 concurrent requests.\n";
             return 0;
+        }
+        if (arg == "--auto-tune") {
+            auto_tune = true;
+            continue;
         }
         if (arg == "--check") {
             check_only = true;
@@ -168,7 +172,10 @@ int main(int argc, char** argv) try {
                 if (!option.empty()) refuse(std::string(arg) + " specified twice");
                 option = value;
             }
-            else if (arg == "--slots") slots = value;
+            else if (arg == "--slots") {
+                if (value.empty()) refuse("--slots needs an integer");
+                slots = value;
+            }
             else if (arg == "--script") script = value;
             else if (arg == "--cache") cache = value;
             else if (arg == "--assistant") assistant = value;
@@ -217,6 +224,7 @@ int main(int argc, char** argv) try {
             refuse("--spec must be a non-negative integer");
         if (is_muse_nvfp4_dir(root) && parsed > 16)
             refuse("--spec is outside 0 .. 16");
+        if (!muse && parsed > 4) refuse("--spec is outside 0 .. 4");
         spec_value = parsed;
     }
     if (!assistant.empty()) {
@@ -260,7 +268,9 @@ int main(int argc, char** argv) try {
     const std::string service = find_service();
     std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),
                                      "--host", host, "--port", port,
-                                     "--max-tokens", max_tokens, "--max-context", max_context};
+                                     "--max-tokens", max_tokens};
+    if (auto_tune) args.push_back("--auto-tune");
+    if (!max_context.empty()) args.insert(args.end(), {"--max-context", max_context});
     if (spec_given) {
         args.push_back("--spec");
         args.push_back(spec);
