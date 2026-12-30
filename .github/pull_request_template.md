@@ -2,6 +2,13 @@
 
 <!-- What changed and why. Do not print IPs, SSH users, key paths, or full weight paths. -->
 
+## Development and evidence
+
+- Development platform (Cursor Cloud Agent or Codex Cloud) —
+- Base SHA —
+- Tested HEAD SHA (or docs-only exemption) —
+- Evidence (commands and results for this HEAD, or exemption reason, without secrets) —
+
 ## Documentation-only exception
 
 Documentation-only changes are prose, rules, and process text. They do not require verification: no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock. Files under `docs/` that are test fixtures, receipts used by tests, or machine-readable inputs are not documentation-only. Those files still run the CPU suite. A change to `docs/results/t37-sm120.csv` still runs `ctest -L tp1`. Code changes still follow the normal cloud unit-test / Mac integration / RTX5000 GPU flow. Bugbot comments on a docs PR still get read; a docs finding can be fixed in docs without code or test evidence.

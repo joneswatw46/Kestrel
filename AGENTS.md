@@ -8,6 +8,12 @@ Documentation-only changes are prose, rules, and process text. They do not requi
 
 ## Cloud agents
 
+**Route product and kernel work**
+
+- Grok Build uses Cursor Cloud Agent (`cursor-agent cloud send`). Codex Desktop/CLI uses Codex Cloud (`codex exec --cloud --env <verified-environment-ID> --json` on supported clients). See `docs/phase0-pipeline.md` for environment and CLI checks.
+- In the target cloud, work directly. Never dispatch recursively, fall back automatically to another account or platform, or edit product or kernel code on Mac. Report access blockers.
+- Use an isolated Git worktree, one unique branch and one PR per task. Send fixes back to the original task on the same platform first. Keep the Bugbot, Mac and RTX5000 gates and the documentation-only exception unchanged.
+
 Cloud agents develop product and kernel code, write CPU unit tests, and write secret-free docs and rules. Hand off a pull request.
 
 Cloud agents get:
