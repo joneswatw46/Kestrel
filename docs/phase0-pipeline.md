@@ -20,7 +20,17 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 
 ### 依客戶端選擇開發雲端
 
-產品與 kernel 工作由發起端選定一個平台。Grok Build 用 `cursor-agent cloud send` 派給 Cursor Cloud Agent。Codex Desktop／CLI 派給 Codex Cloud。已在對應雲端就直接執行，不得遞迴派工。Mac 負責協調與審查，不在本機改產品或 kernel 碼。
+產品與 kernel 工作由發起端選定一個平台。Grok Build 派給 Cursor Cloud Agent。Codex Desktop／CLI 派給 Codex Cloud。已在對應雲端就直接執行，不得遞迴派工。Mac 負責協調與審查，不在本機改產品或 kernel 碼。
+
+**Grok Build 派工前檢查。** 雲端工作樹建立前，派工就可能把 Mac 上未追蹤的檔案傳到遠端暫存分支。每次派工都要先在實際送出的 Mac checkout 完成以下檢查。
+
+1. 先執行 `git status --porcelain=v1 --untracked-files=all`。只接受成功且輸出為空，任何已追蹤檔案的變更、已暫存變更或未追蹤檔案都禁止送出。另確認沒有權重、封裝包、收據、鎖檔、機密等私有檔案，包含 Git 忽略的檔案。
+2. 核對 `origin` 指向 GitHub 的 `joneswatw46/Kestrel`。用 `git branch --show-current` 確認目前分支，以實際分支名代入 `git ls-remote --exit-code origin refs/heads/<分支名>`，確認分支已發布。遠端分支最新 SHA、`git rev-parse HEAD` 與指定基線 SHA 三者必須相同。
+3. 任一檢查失敗、結果未知或不符就停止。若原 checkout 不乾淨，保留原狀，不得清除既有修改。可另建獨立乾淨的 worktree，對齊已發布的基線分支，在新目錄重新通過全部檢查。
+
+只有通過檢查的 Mac checkout 才能用 `cursor-agent cloud send` 派工。只送必要的任務說明、基線與範圍，禁止使用 `--push` 或傳送整段會話。
+
+**Codex Cloud 環境與派工**
 
 1. 在正確帳號與工作區的 **Settings → Codex Cloud → Environments** 建立 Kestrel 專屬私人環境。核對擁有者與私人可見性，透過已授權的 GitHub 連線選取 `joneswatw46/Kestrel`、`main`，在 Install script 設定第 2 節的 Debian 依賴。只開放所需的套件來源與 GitHub 存取。
 2. 在設定工作階段確認 CPU 工具可用，審核設定後選 **Save for future chats**。等發布完成，再用該環境開新工作階段，核對工具版本、倉庫與基線。只在當次主機安裝套件不代表已儲存環境。
