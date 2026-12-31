@@ -606,8 +606,17 @@ def main(argv: list[str] | None = None) -> int:
         if not args.model_dir:
             raise ValueError("need --model-dir DIR")
         model_dir = require_official_dir(args.model_dir)
+        if args.unpinned_weights and not args.cache and not is_kestrel_dir(model_dir):
+            raise ValueError("--unpinned-weights requires --cache DIR")
+        if args.unpinned_weights:
+            os.environ["KESTREL_UNPINNED_WEIGHTS"] = "1"
+        else:
+            os.environ.pop("KESTREL_UNPINNED_WEIGHTS", None)
         if is_kestrel_dir(model_dir):
-            pack, manifest = prepare_kestrel_load(model_dir, args.cache, assistant_dir=args.assistant)
+            pack, manifest = prepare_kestrel_load(
+                model_dir, args.cache, assistant_dir=args.assistant,
+                unpinned=args.unpinned_weights,
+                pin_official=not args.mock_engine and not args.unpinned_weights)
             model_dir = pack
             if manifest.get("assistant") and not args.assistant:
                 args.assistant = str((pack / "assistant").resolve())
@@ -622,12 +631,6 @@ def main(argv: list[str] | None = None) -> int:
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
         # --unpinned-weights skips the official SHA pin and still verifies the lock written for these files.
         # Verify once in this process. Later HTTP calls re-stat and skip verify while identity is unchanged.
-        if args.unpinned_weights and not args.cache:
-            raise ValueError("--unpinned-weights requires --cache DIR")
-        if args.unpinned_weights:
-            os.environ["KESTREL_UNPINNED_WEIGHTS"] = "1"
-        else:
-            os.environ.pop("KESTREL_UNPINNED_WEIGHTS", None)
         plan_dir = ensure_startup_plan(model_dir, args.cache,
                                        pin_official=not args.mock_engine and not args.unpinned_weights,
                                        assistant_dir=args.assistant,

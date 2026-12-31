@@ -258,6 +258,7 @@ def main() -> None:
 
         unpinned = base / "uncensored"
         nano_fixture.write(unpinned)
+        write_tekken(unpinned / "tekken.json")
         unpinned_pack = base / "uncensored.kestrel"
         convert(unpinned, unpinned_pack, unpinned=True, pin_official=False,
                 require_inventory=False)
@@ -266,6 +267,15 @@ def main() -> None:
                                     "--cache", str(unpinned_pack), "--mock-engine", "--check"])
         if unpinned_load.returncode != 0:
             raise SystemExit(f"unpinned .kestrel must load without originals: {unpinned_load}")
+        serve_env = os.environ.copy()
+        serve_env["KESTREL_INSPECT"] = str(INSPECT)
+        serve_unpinned = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "text" / "server.py"),
+             "--model-dir", str(unpinned_pack), "--unpinned-weights",
+             "--cache", str(unpinned_pack), "--mock-engine", "--check"],
+            text=True, capture_output=True, env=serve_env)
+        if serve_unpinned.returncode != 0:
+            raise SystemExit(f"unpinned .kestrel serve must accept --unpinned-weights: {serve_unpinned}")
         pinned_on_unpinned = run_launch(["--model-dir", str(unpinned_pack), "--mock-engine", "--check"])
         expect_fail(pinned_on_unpinned, "unpinned plan cannot be used by a pinned launch",
                     "unpinned pack must not load as official")
