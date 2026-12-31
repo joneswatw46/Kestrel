@@ -124,7 +124,6 @@ std::map<int, Sum> sums(const std::vector<Open>& files, const Places& places) {
         }
     for (auto& [at, m] : out) {
         const Place& p = places.list[(size_t) at];
-        require(m.rank <= kMaxRank, "the files together have rank " + std::to_string(m.rank) + " at one place, at most " + std::to_string(kMaxRank));
         // keep the file's 16-bit factors when one LoRA step supplies both sides in the same type (FP32 and Q8_0 stay FP32;
         // a sum of steps folds each step's scale into B, so it widens to FP32)
         const Step& s = *m.steps[0].second;
@@ -225,7 +224,7 @@ void fill(Factors& out, const Sum& sum, const Place& p) {
                 put(out.a, r0 * in + j, (float) v);
                 put(out.b, r0 * rows + j, (float) (one ? -v : -v * s));
             }
-            for (uint64_t r = first; r < r0; ++r) {   // a sum of projections is one only onto directions at right angles
+            for (uint64_t r = 0; r < r0; ++r) {   // a sum of projections is one only onto directions at right angles
                 double dot = 0;
                 for (uint64_t j = 0; j < rows; ++j) dot += (double) value(out.a.data(), Num::F32, r * in + j) * a.at(j) / len;
                 require(std::fabs(dot) < 1e-3, "direction." + std::to_string(p.layer) + ": its directions are not at right angles");
@@ -258,6 +257,7 @@ void fill(Factors& out, const Sum& sum, const Place& p) {
         r0 += (uint64_t) step->rank;
     }
     if (p.experts == 0) drop_idle_ranks(out, p);
+    require(out.rank <= kMaxRank, "the files together have rank " + std::to_string(out.rank) + " at one place, at most " + std::to_string(kMaxRank));
 }
 
 uint64_t mix(uint64_t h, const void* data, size_t n) {
@@ -348,15 +348,14 @@ bool read(const std::vector<File>& files, const Places& places, uint64_t max_byt
     Adapter made;
     const bool ok = detail::with_files(files, places, err, [&](const std::map<int, detail::Sum>& sums) {
         uint64_t bytes = 0;
-        for (const auto& [at, m] : sums) {
-            detail::require(m.bytes <= max_bytes - bytes, "its factors take more than the " + std::to_string(max_bytes >> 20) + " MiB there is room for");
-            bytes += m.bytes;
-        }
         uint64_t h = 0x62617361ull;
         for (const auto& [at, m] : sums) {
             Factors f;
             f.place = at;
             detail::fill(f, m, places.list[(size_t) at]);
+            const uint64_t take = f.a.size() + f.b.size() + f.bias.size() * 4;
+            detail::require(take <= max_bytes - bytes, "its factors take more than the " + std::to_string(max_bytes >> 20) + " MiB there is room for");
+            bytes += take;
             if (f.rank == 0 && f.bias.empty()) continue;
             const int32_t head[] = {f.place, f.rank, (int32_t) f.type};
             h = detail::mix(h, head, sizeof head);
@@ -468,9 +467,16 @@ bool cost(const Places& places, const std::vector<Named>& named, Cost& out, std:
                                         "decode-only applies only to control vectors (not weight or embedding LoRAs)");
                 }
                 for (const auto& [at, m] : sums) {
-                    const bool experts = places.list[(size_t) at].experts > 0;
-                    (experts ? experts_slab : dense_slab) += m.slab;
-                    if (!experts) out.rank = std::max(out.rank, m.rank);
+                    const Place& p = places.list[(size_t) at];
+                    Factors f;
+                    f.place = at;
+                    detail::fill(f, m, p);
+                    const bool experts = p.experts > 0;
+                    const uint64_t a_bytes = f.a.size(), b_bytes = f.b.size(), bias_bytes = f.bias.size() * 4;
+                    const uint64_t slab = (f.rank > 0 ? detail::slab_aligned(a_bytes) + detail::slab_aligned(b_bytes) : 0) +
+                                          (bias_bytes ? detail::slab_aligned(bias_bytes) : 0);
+                    (experts ? experts_slab : dense_slab) += slab;
+                    if (!experts) out.rank = std::max(out.rank, f.rank);
                 }
             }))
             return false;
