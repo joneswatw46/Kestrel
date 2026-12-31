@@ -135,6 +135,53 @@ class NanoExl3Tests(unittest.TestCase):
             self.assertEqual(restored["defaults"]["layout_id"], restored["layout_id"])
             self.assertFalse((cache / "execution.kplan").exists())
 
+    def _strip_layout_id(self, dest: Path) -> None:
+        plan = json.loads((dest / "execution.kplan").read_text())
+        plan.pop("layout_id", None)
+        plan.pop("layout", None)
+        plan["defaults"] = dict(plan.get("defaults") or {})
+        plan["defaults"].pop("layout_id", None)
+        (dest / "execution.kplan").write_text(json.dumps(plan))
+
+    def test_stale_plan_rewrite_keeps_lock_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            root.mkdir()
+            _write_exl3_dir(root)
+            nano_exl3.create_plan(root, None, pin_official=False)
+            original = (root / "model.lock").read_bytes()
+            self._strip_layout_id(root)
+            (root / "model-00001-of-00001.safetensors").write_bytes(b"exl3-fixture-changed")
+            with self.assertRaises(nano_exl3.NanoExl3Error) as raised:
+                nano_exl3.verify_plan(root, None, pin_official=False)
+            self.assertIn("hash mismatch", str(raised.exception))
+            self.assertEqual((root / "model.lock").read_bytes(), original)
+            stale = json.loads((root / "execution.kplan").read_text())
+            self.assertFalse(stale.get("layout_id"))
+
+    def test_stale_plan_rewrite_keeps_unpinned_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            root.mkdir()
+            _write_exl3_dir(root)
+            nano_exl3.create_plan(root, None, pin_official=False, unpinned=True)
+            original = json.loads((root / "model.lock").read_text())
+            self.assertTrue(original.get("unpinned"))
+            self._strip_layout_id(root)
+            with self.assertRaises(nano_exl3.NanoExl3Error) as raised:
+                nano_exl3.verify_plan(root, None, pin_official=True)
+            self.assertIn("unpinned plan", str(raised.exception))
+            lock = json.loads((root / "model.lock").read_text())
+            self.assertTrue(lock.get("unpinned"))
+            stale = json.loads((root / "execution.kplan").read_text())
+            self.assertFalse(stale.get("layout_id"))
+            verified = nano_exl3.verify_plan(root, None, pin_official=False, unpinned=True)
+            self.assertEqual(verified, root.resolve())
+            restored = json.loads((root / "execution.kplan").read_text())
+            self.assertTrue(restored.get("layout_id"))
+            rewritten = json.loads((root / "model.lock").read_text())
+            self.assertTrue(rewritten.get("unpinned"))
+
     def test_official_mxfp4_dir_is_not_exl3(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

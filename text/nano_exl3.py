@@ -213,14 +213,10 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
     if dest is None:
         raise NanoExl3Error("missing model.lock, model.kir, or execution.kplan")
     refuse_basalt(dest)
-    if _missing_layout_id(dest):
-        create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned, dest=dest)
     if unpinned:
         from text.plan import refuse_unpinned_official_cache
         refuse_unpinned_official_cache(root, cache)
     lock = json.loads((dest / "model.lock").read_text())
-    kir = json.loads((dest / "model.kir").read_text())
-    plan = json.loads((dest / "execution.kplan").read_text())
     marked = lock.get("unpinned") is True
     if pin_official and marked:
         raise NanoExl3Error("unpinned plan cannot be used by a pinned launch")
@@ -231,6 +227,11 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
         raise NanoExl3Error("hash mismatch: Nano EXL3 files")
     if lock.get("format") != "exl3" or lock.get("codebook") != "mul1":
         raise NanoExl3Error("model.lock is not the Nano EXL3 mul1 format")
+    if _missing_layout_id(dest):
+        create_plan(root, cache_dir, pin_official=pin_official, unpinned=marked, dest=dest)
+        lock = json.loads((dest / "model.lock").read_text())
+    kir = json.loads((dest / "model.kir").read_text())
+    plan = json.loads((dest / "execution.kplan").read_text())
     kir_raw = (dest / "model.kir").read_bytes()
     if lock.get("ir_sha256") != hashlib.sha256(kir_raw).hexdigest():
         raise NanoExl3Error("hash mismatch: model.kir")
