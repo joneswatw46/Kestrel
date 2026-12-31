@@ -425,7 +425,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         for (int j = 0; j < count; ++j) {
             const int e = gemm[(size_t) (i + j)];
             uint16_t* act = exl3_gemm_act_ + (size_t) j * tile * wide;
-            float* product = exl3_gemm_prod_ + (size_t) j * tile * (size_t) F;
+            float* product = exl3_gemm_prod_ + (size_t) j * tile * wide;
             for (int t = exl3_bounds_h_[e]; t < exl3_bounds_h_[e + 1]; t += (int) tile) {
                 const int nr = std::min((int) tile, exl3_bounds_h_[e + 1] - t);
                 expert_half(lat, eb_.tok + t, act, nr, LT, 0.f, st);

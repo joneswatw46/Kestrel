@@ -330,7 +330,7 @@ cudaError_t PromptPath::alloc_all() {
         exl3_up_f16_ = (uint16_t*) a((size_t) kDq * matrix * sizeof(uint16_t));
         exl3_dn_f16_ = (uint16_t*) a((size_t) kDq * matrix * sizeof(uint16_t));
         exl3_gemm_act_ = (uint16_t*) a((size_t) kDq * tile * wide * sizeof(uint16_t));
-        exl3_gemm_prod_ = (float*) a((size_t) kDq * tile * (size_t) g.n_ff_exp * sizeof(float));
+        exl3_gemm_prod_ = (float*) a((size_t) kDq * tile * wide * sizeof(float));
         const size_t small = std::min<size_t>((size_t) P, (size_t) kExl3PromptFusedRows * (size_t) g.n_expert);
         exl3_fuse_ptr_ = (unsigned long long*) a((size_t) g.n_expert * sizeof(unsigned long long));
         exl3_fuse_start_ = (int32_t*) a((size_t) (g.n_expert + 1) * 4);

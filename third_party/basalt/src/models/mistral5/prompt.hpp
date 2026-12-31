@@ -72,7 +72,7 @@ inline uint64_t exl3_prompt_gemm_bytes(const Geometry& g) {
     const uint64_t tile = (uint64_t) kExl3PromptGemmTile;
     const uint64_t wide = (uint64_t) std::max(g.n_latent, g.n_ff_exp);
     return 2ull * (uint64_t) kDq * matrix * 2ull + (uint64_t) kDq * tile * wide * 2ull +
-           (uint64_t) kDq * tile * (uint64_t) g.n_ff_exp * 4ull;
+           (uint64_t) kDq * tile * wide * 4ull;
 }
 
 class PromptPath {

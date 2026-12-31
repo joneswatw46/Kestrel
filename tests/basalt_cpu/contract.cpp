@@ -5,6 +5,7 @@
 #include "models/museglimmer/native_pack.hpp"
 #include "models/museglimmer/places.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -152,6 +153,17 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
     const size_t vec = basalt::kernels::cpu::exl3_gateless_vec_bytes(pack.geo.n_latent, pack.geo.n_ff_exp);
     require(up_bytes > 0 && vec == (size_t) 4 * (size_t) (pack.geo.n_latent + pack.geo.n_ff_exp),
             "gateless EXL3 blob ends with four FP16 scale vectors");
+    // The down GEMM writes n_latent floats per row into the same FP32 tile as the up GEMM.
+    // The tile must be wide enough when the latent width exceeds the expert hidden width.
+    const int wide = std::max(pack.geo.n_latent, pack.geo.n_ff_exp);
+    const int tile = nano::kExl3PromptGemmTile;
+    require(wide >= pack.geo.n_latent && wide >= pack.geo.n_ff_exp, "EXL3 prompt GEMM tile covers up and down widths");
+    require((int64_t) tile * wide >= (int64_t) tile * pack.geo.n_latent, "down GEMM tile holds every latent row");
+    nano::Geometry swapped = pack.geo;
+    swapped.n_latent = pack.geo.n_ff_exp + 256;
+    swapped.n_ff_exp = pack.geo.n_latent;
+    require(std::max(swapped.n_latent, swapped.n_ff_exp) == swapped.n_latent,
+            "a latent wider than the expert hidden still sizes the FP32 product tile");
 }
 
 static void bind_exl3_fixture(const fs::path& root) {
