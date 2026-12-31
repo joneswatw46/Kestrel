@@ -286,6 +286,10 @@ bool bind_bf16_or_exl3(Pack& p, const std::string& dest, const std::string& pref
     return bind_copy(p, dest, prefix + ".weight", kTypeBF16, err);
 }
 
+bool bf16_source(const NativeTensor& t) { return t.dtype == "BF16" || t.dtype == "F16"; }
+
+bool f32_source(const NativeTensor& t) { return t.dtype == "F32" || bf16_source(t); }
+
 bool bind_pad_cat(Pack& p, const std::string& dest, std::vector<std::string> srcs, std::vector<int64_t> rows, int64_t cols,
                   int64_t pad_to, std::string& err) {
     int64_t total = 0;
@@ -293,6 +297,10 @@ bool bind_pad_cat(Pack& p, const std::string& dest, std::vector<std::string> src
         const NativeTensor* t = src(p, srcs[i]);
         if (!t) {
             err = "missing tensor " + srcs[i];
+            return false;
+        }
+        if (!bf16_source(*t)) {
+            err = srcs[i] + " is not BF16/F16";
             return false;
         }
         total += rows[i];
@@ -316,7 +324,23 @@ bool bind_copy(Pack& p, const std::string& dest, const std::string& src_name, in
         err = "missing tensor " + src_name;
         return false;
     }
-    add_dest(p, dest, type, t->shape, t->bytes);
+    if (type == kTypeF32) {
+        if (!f32_source(*t)) {
+            err = src_name + " is not F32/BF16/F16";
+            return false;
+        }
+    } else if (type == kTypeBF16) {
+        if (!bf16_source(*t)) {
+            err = src_name + " is not BF16/F16";
+            return false;
+        }
+    } else {
+        err = dest + " copy type is not F32 or BF16";
+        return false;
+    }
+    uint64_t bytes = t->bytes;
+    if (type == kTypeF32 && t->dtype != "F32") bytes *= 2;
+    add_dest(p, dest, type, t->shape, bytes);
     NativeRecipe rec;
     rec.kind = NativeRecipe::Kind::Copy;
     rec.srcs = {src_name};
@@ -377,7 +401,10 @@ bool bind_exl3_pack(Pack& p, std::string& err) {
     };
 
     for (const Block& blk : g.blocks) {
-        const std::string pref = "model.language_model.layers." + std::to_string(blk.layer) + ".";
+        // Official dest names stay on the pack sublayer index. EXL3/HF names one
+        // mixer layer that holds both mixer.* and ffn.*, so the source prefix
+        // follows blk.mixer rather than blk.layer.
+        const std::string pref = "model.language_model.layers." + std::to_string(blk.mixer) + ".";
         const std::string b = "blk." + std::to_string(blk.layer) + ".";
         if (blk.kind == Kind::Mlp) {
             if (!bind_copy(p, b + "ffn_norm", pref + "ffn_norm.weight", kTypeF32, err) ||
@@ -466,6 +493,8 @@ uint16_t f32_to_bf16(float x) {
     u += 0x7fffu + lsb;
     return (uint16_t) (u >> 16);
 }
+
+uint16_t f16_to_bf16(uint16_t h) { return f32_to_bf16(kernels::f32_from_f16(h)); }
 
 bool realize_exl3_matrix(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t>& out, std::string& err) {
     if (rec.srcs.size() != 3) {
@@ -599,13 +628,21 @@ bool realize_pad_cat(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t
     int64_t rows = 0;
     for (size_t i = 0; i < rec.srcs.size(); ++i) {
         const NativeTensor* t = src(p, rec.srcs[i]);
-        if (!t || t->dtype != "BF16") {
-            err = rec.srcs[i] + " is not BF16";
+        if (!t || !bf16_source(*t)) {
+            err = rec.srcs[i] + " is not BF16/F16";
             return false;
         }
-        const size_t at = out.size();
-        out.resize(at + (size_t) t->bytes);
-        if (!pread_all(t->shard, t->offset, out.data() + at, t->bytes, err)) return false;
+        std::vector<uint8_t> part;
+        if (!load_tensor(*t, part, err)) return false;
+        if (t->dtype == "F16") {
+            for (size_t n = 0; n < part.size() / 2; ++n) {
+                uint16_t h = 0;
+                std::memcpy(&h, part.data() + n * 2, 2);
+                const uint16_t bf = f16_to_bf16(h);
+                std::memcpy(part.data() + n * 2, &bf, 2);
+            }
+        }
+        out.insert(out.end(), part.begin(), part.end());
         rows += rec.rows[i];
     }
     if (rec.pad_to) {
@@ -654,17 +691,25 @@ bool realize_copy(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t>& 
                 uint32_t u = (uint32_t) h << 16;
                 std::memcpy(&v, &u, 4);
             } else {
-                const uint32_t sign = (uint32_t) (h >> 15) << 31;
-                uint32_t exp = (h >> 10) & 31, man = h & 1023;
-                uint32_t u;
-                if (exp == 0) u = sign;
-                else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-                else u = sign | ((exp + 112) << 23) | (man << 13);
-                std::memcpy(&v, &u, 4);
+                v = kernels::f32_from_f16(h);
             }
             std::memcpy(f32.data() + i * 4, &v, 4);
         }
         out.swap(f32);
+    } else if (rec.type == kTypeBF16 && t->dtype == "F16") {
+        const size_t n = out.size() / 2;
+        for (size_t i = 0; i < n; ++i) {
+            uint16_t h = 0;
+            std::memcpy(&h, out.data() + i * 2, 2);
+            const uint16_t bf = f16_to_bf16(h);
+            std::memcpy(out.data() + i * 2, &bf, 2);
+        }
+    } else if (rec.type == kTypeBF16 && t->dtype != "BF16") {
+        err = rec.srcs[0] + " is not BF16/F16";
+        return false;
+    } else if (rec.type == kTypeF32 && t->dtype != "F32") {
+        err = rec.srcs[0] + " is not F32/BF16/F16";
+        return false;
     }
     return true;
 }
@@ -706,16 +751,7 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
     for (int r = 0; r < rows; ++r) {
         for (int g = 0; g < groups; ++g) {
             const uint16_t* row = tre + ((size_t) r * (size_t) words) + (size_t) g * (size_t) per;
-            uint16_t scale_bits = row[0];
-            float scale;
-            {
-                const uint32_t sign = (uint32_t) (scale_bits >> 15) << 31;
-                uint32_t exp = (scale_bits >> 10) & 31, man = scale_bits & 1023, u;
-                if (exp == 0) u = sign;
-                else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-                else u = sign | ((exp + 112) << 23) | (man << 13);
-                std::memcpy(&scale, &u, 4);
-            }
+            const float scale = kernels::f32_from_f16(row[0]);
             std::vector<int> stream(per - 1);
             for (int i = 0; i < per - 1; ++i) stream[(size_t) i] = row[1 + i];
             std::vector<float> vals(256);
@@ -741,14 +777,7 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
                     }
             for (float& v : mixed) v *= inv;
             for (int i = 0; i < 256; ++i) {
-                uint16_t sb = sgn[(size_t) g * 256 + i];
-                float signv;
-                const uint32_t sign = (uint32_t) (sb >> 15) << 31;
-                uint32_t exp = (sb >> 10) & 31, man = sb & 1023, u;
-                if (exp == 0) u = sign;
-                else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-                else u = sign | ((exp + 112) << 23) | (man << 13);
-                std::memcpy(&signv, &u, 4);
+                const float signv = kernels::f32_from_f16(sgn[(size_t) g * 256 + i]);
                 const uint16_t bf = f32_to_bf16(mixed[(size_t) i] * signv);
                 std::memcpy(out.data() + (((size_t) r * (size_t) width) + (size_t) g * 256 + (size_t) i) * 2, &bf, 2);
             }
@@ -900,7 +929,7 @@ bool open_exl3(const std::string& path, Pack& p, std::string& err) {
     uint64_t off = 0;
     std::vector<int> moe_layers;
     for (const Block& b : g.blocks)
-        if (b.moe >= 0) moe_layers.push_back(b.layer);
+        if (b.moe >= 0) moe_layers.push_back(b.mixer);
     if (g.mtp_layers > 0) moe_layers.push_back(-1);
     for (int l = 0; l < layers; ++l) {
         ExpertLayer& el = p.experts[(size_t) l];
@@ -1076,7 +1105,7 @@ bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::stri
     }
     std::vector<int> moe_layers;
     for (const Block& b : g.blocks)
-        if (b.moe >= 0) moe_layers.push_back(b.layer);
+        if (b.moe >= 0) moe_layers.push_back(b.mixer);
     if (g.mtp_layers > 0) moe_layers.push_back(-1);
     for (int li = 0; li < (int) p.experts.size(); ++li) {
         const ExpertLayer& el = p.experts[(size_t) li];
