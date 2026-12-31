@@ -109,13 +109,15 @@ for line in sys.stdin:
     else:
         delay = 0.001 if slots == 2 else 0.003 if slots == 1 else 0.016
     summary = f"0 0 0 0 0 0 0 0.0 {length} 0 0 1.0"
-    logprobs = any(word.startswith("logprobs=") for word in words)
+    logprobs = next((word for word in words if word.startswith("logprobs=")), "")
+    top = int(logprobs.split("=", 1)[1]) if logprobs else 0
     pick_lp = "-0.250000" if expert == "auto" else "-0.310000"
+    alt = f" {token + 1}:-1.250000" if top >= 2 else ""
     if slots == 1:
         time.sleep(delay)
         for _ in range(count):
             if logprobs:
-                print("P", token, pick_lp)
+                print("P", token, pick_lp + alt)
             print("T", token)
         print("DONE", count, length, "1 1", end, summary, flush=True)
     else:
@@ -129,7 +131,7 @@ for line in sys.stdin:
                 assert embedding is None or embedding.is_file()
                 if logprobs:
                     for _ in range(count):
-                        print("BP", slot, token, pick_lp)
+                        print("BP", slot, token, pick_lp + alt)
                 print("BT", slot, *([token] * count))
                 print("BDONE", slot, count, end, "1.0", flush=True)
             pending.clear()

@@ -26,7 +26,7 @@ MAX_BUDGET = 24
 # paths are close but not bit-identical. The CPU fixture measures that gap;
 # a torn expert reload moves the fixture well past this bound.
 LOGPROB_TOL = 1.0
-TUNE_SAMPLING = {"temperature": 0, "seed": 42, "logprobs": 1}
+TUNE_SAMPLING = {"temperature": 0, "seed": 42, "logprobs": 2}
 
 
 class Rejected(EngineError):
@@ -174,9 +174,10 @@ def request(engine, slot, ids, embeddings, gate, timeout):
     if len(tokens) != TOKENS or finish != "length":
         raise Rejected("incomplete generation")
     logprobs = list(engine.last_logprobs if engine.slots == 1 else engine.slot_logprobs[slot])
+    tops = list(engine.last_logprob_tops if engine.slots == 1 else engine.slot_logprob_tops[slot])
     if len(logprobs) != TOKENS:
         raise Rejected("missing logprobs")
-    return tokens, first - started, end - first, logprobs
+    return tokens, first - started, end - first, logprobs, tops
 
 
 def wave(engine, pool, group, timeout):
@@ -212,15 +213,76 @@ def logprob_gap(got, expected):
     return gap
 
 
-def check_reference(outputs, expected, token_identity=True):
-    if not same_inputs(outputs, expected):
-        raise Rejected("input or token mismatch")
-    if token_identity:
-        if any(a[2] != b[2] for a, b in zip(outputs, expected)):
-            raise Rejected("input or token mismatch")
+def _tops(row):
+    return row[4] if len(row) > 4 else None
+
+
+def top2_gap(tops, pos):
+    if not tops or pos >= len(tops) or len(tops[pos]) < 2:
+        return None
+    return abs(tops[pos][0][1] - tops[pos][1][1])
+
+
+def first_mismatch(outputs, expected):
+    for req, (left, right) in enumerate(zip(outputs, expected)):
+        if left[0] != right[0] or left[1] != right[1]:
+            return req, -1, left, right
+        for pos, (a, b) in enumerate(zip(left[2], right[2])):
+            if a != b:
+                return req, pos, left, right
+        if len(left[2]) != len(right[2]):
+            return req, min(len(left[2]), len(right[2])), left, right
+    if len(outputs) != len(expected):
+        return min(len(outputs), len(expected)), -1, None, None
+    return None
+
+
+def log_mismatch(log, outputs, expected, label):
+    found = first_mismatch(outputs, expected)
+    if not found or not log:
         return
+    req, pos, left, right = found
+    if left is None or pos < 0:
+        log(f"{label} input mismatch request={req}")
+        return
+    left_lp = left[3][pos] if pos < len(left[3]) else None
+    right_lp = right[3][pos] if pos < len(right[3]) else None
+    left_gap = top2_gap(_tops(left), pos)
+    right_gap = top2_gap(_tops(right), pos)
+    log(f"{label} request={req} pos={pos} tokens={left[2][pos]},{right[2][pos]} "
+        f"logprobs={left_lp},{right_lp} top2_gap={left_gap},{right_gap}")
+
+
+def near_tie_tokens(outputs, expected):
+    """Accept a token flip only when every differing position is a near-tie."""
     if logprob_gap(outputs, expected) > LOGPROB_TOL:
-        raise Rejected("logprob distance exceeds baseline bound")
+        return False
+    for left, right in zip(outputs, expected):
+        for pos, (a, b) in enumerate(zip(left[2], right[2])):
+            if a == b:
+                continue
+            gaps = [gap for gap in (top2_gap(_tops(left), pos), top2_gap(_tops(right), pos)) if gap is not None]
+            if gaps and max(gaps) > LOGPROB_TOL:
+                return False
+            if abs(left[3][pos] - right[3][pos]) > LOGPROB_TOL:
+                return False
+    return True
+
+
+def check_reference(outputs, expected, token_identity=True, log=None, label="reference"):
+    if not same_inputs(outputs, expected):
+        log_mismatch(log, outputs, expected, label)
+        raise Rejected("input or token mismatch")
+    tokens_match = all(a[2] == b[2] for a, b in zip(outputs, expected))
+    if tokens_match:
+        if not token_identity and logprob_gap(outputs, expected) > LOGPROB_TOL:
+            raise Rejected("logprob distance exceeds baseline bound")
+        return
+    log_mismatch(log, outputs, expected, label)
+    if token_identity or not near_tie_tokens(outputs, expected):
+        if not token_identity and logprob_gap(outputs, expected) > LOGPROB_TOL:
+            raise Rejected("logprob distance exceeds baseline bound")
+        raise Rejected("input or token mismatch")
 
 
 def measure(engine, workload, tokenizer, reference, log, token_identity=True):
@@ -259,20 +321,24 @@ def measure(engine, workload, tokenizer, reference, log, token_identity=True):
                     engine.release_embeddings(emb)
                 elapsed += duration
                 encoded += sum(costs)
-                for slot, (tokens, ttft, decode, logprobs) in enumerate(results):
+                for slot, (tokens, ttft, decode, logprobs, tops) in enumerate(results):
                     pieces = [tokenizer.token_bytes(t) for t in tokens]
                     if (stop.intersection(tokens) or not b"".join(pieces).strip()
                             or any(not p and t not in tokenizer.special_text
                                    for t, p in zip(tokens, pieces))):
                         raise Rejected("invalid token output")
-                    outputs.append((len(group[slot][0]), counts[slot], tokens, logprobs))
+                    outputs.append((len(group[slot][0]), counts[slot], tokens, logprobs, tops))
                     if repeat:
                         ttfts.append(ttft + costs[slot])
                         decodes.append(decode)
             if reference is not None:
-                check_reference(outputs, reference[repeat], token_identity)
+                check_reference(outputs, reference[repeat], token_identity, log, "baseline")
             if not workload.prompt_tokens and rounds:
-                check_reference(outputs, rounds[0], token_identity=True)
+                # Repeats of one setting use the same near-tie rule as a relaxed
+                # baseline. MTP verify and the CPU expert path can flip a greedy
+                # near-tie between rounds; a torn reload still moves logprobs
+                # past LOGPROB_TOL.
+                check_reference(outputs, rounds[0], token_identity, log, "repeat")
                 if not token_identity and logprob_gap(outputs, rounds[0]) > LOGPROB_TOL:
                     raise Rejected("unstable greedy output")
             rounds.append(outputs)

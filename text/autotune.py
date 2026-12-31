@@ -14,7 +14,7 @@ from itertools import combinations, islice, product
 from pathlib import Path
 
 from text.engine import (MAX_SERVE_SLOTS, EngineCleanupError, EngineError, ProcessEngine,
-                         expert_shape, validate_kv, validate_resources)
+                         expert_cache_sizes, expert_shape, validate_kv, validate_resources)
 from text.plan import PLAN_FILES, _publish, digest, encode, hash_file, unique_fields
 from text.spec import resolve_spec
 from text.tune_workload import (LOGPROB_TOL, MAX_BUDGET, REQUESTS, Rejected, Trial, Workload,
@@ -115,7 +115,7 @@ def candidates(base, manual, family, model):
                        pool_workers=base.pool_workers if base.pool_workers is not None else 0)
         layers, experts, routed = expert_shape(model, base.spec)
         high, _ = cpu_resources()
-        axes["expert_cache"] = tuple(str(layers * max(routed, experts // d)) for d in (4, 2))
+        axes["expert_cache"] = expert_cache_sizes(model, layers, experts, routed)
         axes["pool_workers"] = (max(1, high // 2), high)
     axes = {k: v for k, v in axes.items() if k not in manual}
 

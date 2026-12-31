@@ -205,21 +205,89 @@ def validate_kv(family: str, kv: str | None, resident: str | None) -> None:
         raise EngineError(f"{family} --kv-resident requires one of {', '.join(modes)}")
 
 
+def parse_logprob_fields(fields, lp_index):
+    """Chosen-token logprob and the optional id:lp alternatives on a P or BP line."""
+    chosen = float(fields[lp_index])
+    tops = []
+    for item in fields[lp_index + 1:]:
+        if ":" not in item:
+            continue
+        token, value = item.split(":", 1)
+        tops.append((int(token), float(value)))
+    return chosen, tops
+
+
+def _read_json(path):
+    try:
+        value = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        raise EngineError("invalid expert geometry") from exc
+    if not isinstance(value, dict):
+        raise EngineError("invalid expert geometry")
+    return value
+
+
+def expert_geometry(model_dir):
+    """Nano expert geometry from params.json, or config.json when params.json is absent.
+
+    Official Nano stores the pattern and MoE counts in params.json. Nano EXL3
+    directories have config.json and quantization_config.json instead.
+    """
+    root = Path(model_dir)
+    params = _read_json(root / "params.json")
+    if params is not None:
+        pattern = params.get("hybrid_layer_pattern", "")
+        moe = params.get("moe", {})
+        if not isinstance(pattern, str) or not isinstance(moe, dict):
+            raise EngineError("invalid expert geometry")
+        experts, routed = moe.get("num_experts"), moe.get("num_experts_per_tok")
+        latent, hidden = moe.get("expert_latent_dim"), moe.get("expert_hidden_dim")
+    else:
+        config = _read_json(root / "config.json")
+        if config is None:
+            raise EngineError("missing Nano expert geometry")
+        text = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+        pattern = text.get("hybrid_layer_pattern", "")
+        experts, routed = text.get("moe_num_experts"), text.get("moe_num_experts_per_tok")
+        latent, hidden = text.get("moe_expert_latent_dim"), text.get("moe_expert_hidden_dim")
+        if not isinstance(pattern, str):
+            raise EngineError("invalid expert geometry")
+    if (not isinstance(pattern, str) or not pattern.count("E") or type(experts) is not int
+            or type(routed) is not int or not 1 <= routed <= experts <= 512):
+        raise EngineError("missing Nano expert geometry")
+    return pattern, experts, routed, latent, hidden
+
+
 def expert_shape(model_dir, spec):
     """Match native_pack/parse_pattern and the optional final MTP expert layer."""
-    params = json.loads((Path(model_dir) / "params.json").read_bytes())
-    if not isinstance(params, dict):
-        raise EngineError("invalid expert geometry")
-    pattern = params.get("hybrid_layer_pattern", "")
-    moe = params.get("moe", {})
-    if not isinstance(pattern, str) or not isinstance(moe, dict):
-        raise EngineError("invalid expert geometry")
+    pattern, experts, routed, _, _ = expert_geometry(model_dir)
     layers = pattern.count("E") + int(spec >= 2)
-    experts, routed = moe.get("num_experts"), moe.get("num_experts_per_tok")
-    if (not pattern.count("E") or type(experts) is not int or type(routed) is not int
-            or not 1 <= routed <= experts <= 512):
-        raise EngineError("missing Nano expert geometry")
     return layers, experts, routed
+
+
+def expert_cache_sizes(model_dir, layers, experts, routed):
+    """Quarter and half expert caches. EXL3 experts are smaller, so scale the slot counts up."""
+    root = Path(model_dir)
+    scale = 1.0
+    quant = _read_json(root / "quantization_config.json") if not (root / "params.json").is_file() else None
+    if quant and quant.get("quant_method") == "exl3":
+        _, _, _, latent, hidden = expert_geometry(model_dir)
+        if type(latent) is int and type(hidden) is int and latent > 0 and hidden > 0 and latent % 32 == 0 and hidden % 32 == 0:
+            mxfp4 = hidden * (latent // 32) * 17 + latent * (hidden // 32) * 17
+            bits = quant.get("bits", 3.12)
+            k2 = max(2, int(round(float(bits) * 2))) if isinstance(bits, (int, float)) else 6
+            exl3 = 2 * (latent * hidden * k2 // 16) + 8 * (latent + hidden)
+            if exl3 > 0:
+                scale = mxfp4 / exl3
+    sizes = []
+    for divisor in (4, 2):
+        per_layer = max(routed, experts // divisor)
+        if scale != 1.0:
+            per_layer = min(experts, max(routed, int(round(per_layer * scale))))
+        sizes.append(str(layers * per_layer))
+    return tuple(sizes)
 
 
 def validate_resources(family, model_dir, spec, expert_cache, pool_workers):
@@ -426,7 +494,9 @@ class ProcessEngine:
         self.last_finish = "stop"
         self.last_sampling = default_sampling(self.family)
         self.last_logprobs: list[float] = []
+        self.last_logprob_tops: list[list[tuple[int, float]]] = []
         self.slot_logprobs: list[list[float]] = [[] for _ in range(slots)]
+        self.slot_logprob_tops: list[list[list[tuple[int, float]]]] = [[] for _ in range(slots)]
         self.slot_finish = ["stop"] * slots
         self._encode_q: queue.Queue[str | None] = queue.Queue()
         self._admit_q: queue.Queue[str | None] = queue.Queue()
@@ -834,6 +904,7 @@ class ProcessEngine:
             self.slots = asked
         self.slot_finish = ["stop"] * self.slots
         self.slot_logprobs = [[] for _ in range(self.slots)]
+        self.slot_logprob_tops = [[] for _ in range(self.slots)]
         self._slot_q = [queue.Queue() for _ in range(self.slots)]
 
     def _engine_running(self) -> bool:
@@ -986,6 +1057,7 @@ class ProcessEngine:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         self.last_sampling = normalize_sampling(sampling, self.family)
         self.last_logprobs = []
+        self.last_logprob_tops = []
         if self.slots > 1:
             yield from self._generate_slot(ids, max_new, cancel, embeddings, sampling, slot)
             return
@@ -1021,7 +1093,9 @@ class ProcessEngine:
                     if line.startswith("P "):
                         fields = line.split()
                         if len(fields) >= 3:
-                            self.last_logprobs.append(float(fields[2]))
+                            chosen, tops = parse_logprob_fields(fields, 2)
+                            self.last_logprobs.append(chosen)
+                            self.last_logprob_tops.append(tops)
                         continue
                     if line.startswith("T "):
                         if not stopped:
@@ -1123,7 +1197,9 @@ class ProcessEngine:
         admission_done = False
         admission_tokens: list[int] = []
         admission_logprobs: list[float] = []
+        admission_tops: list[list[tuple[int, float]]] = []
         self.slot_logprobs[slot] = []
+        self.slot_logprob_tops[slot] = []
         self._set_slot_finish(slot, "stop")
         slot_q = self._slot_q[slot]
         try:
@@ -1161,7 +1237,9 @@ class ProcessEngine:
                         if line.startswith("P "):
                             fields = line.split()
                             if len(fields) >= 3:
-                                admission_logprobs.append(float(fields[2]))
+                                chosen, tops = parse_logprob_fields(fields, 2)
+                                admission_logprobs.append(chosen)
+                                admission_tops.append(tops)
                             continue
                         if line.startswith("T "):
                             if not stopped:
@@ -1212,6 +1290,7 @@ class ProcessEngine:
             # Yield admission tokens only after the admit lock is released so a
             # paused consumer cannot block other slots from starting.
             self.slot_logprobs[slot] = list(admission_logprobs)
+            self.slot_logprob_tops[slot] = list(admission_tops)
             for token in admission_tokens:
                 if cancel.is_set():
                     stopped = True
@@ -1248,7 +1327,9 @@ class ProcessEngine:
                 if line.startswith("BP "):
                     fields = line.split()
                     if len(fields) >= 4:
-                        self.slot_logprobs[slot].append(float(fields[3]))
+                        chosen, tops = parse_logprob_fields(fields, 3)
+                        self.slot_logprobs[slot].append(chosen)
+                        self.slot_logprob_tops[slot].append(tops)
                     continue
                 if line.startswith("BT "):
                     if not slot_stopped:
