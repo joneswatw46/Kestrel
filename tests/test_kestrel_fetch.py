@@ -398,6 +398,45 @@ class FetchTests(unittest.TestCase):
             card={"base_model": "acme/Official-7B", "base_model_relation": "finetune"},
         )
         HUB.add_repo(
+            "lab/Shared-Mid",
+            "9999999999999999999999999999999999999999",
+            {
+                "README.md": "---\nbase_model: acme/Official-7B\nbase_model_relation: finetune\n---\n# mid\n",
+                "model.safetensors": b"MID-" + b"m" * 80,
+            },
+            card={"base_model": "acme/Official-7B", "base_model_relation": "finetune"},
+        )
+        HUB.add_repo(
+            "lab/Mid-A",
+            "1212121212121212121212121212121212121212",
+            {
+                "README.md": "---\nbase_model: lab/Shared-Mid\nbase_model_relation: finetune\n---\n# mida\n",
+                "model.safetensors": b"MIDA-" + b"a" * 80,
+            },
+            card={"base_model": "lab/Shared-Mid", "base_model_relation": "finetune"},
+        )
+        HUB.add_repo(
+            "lab/Mid-B",
+            "3434343434343434343434343434343434343434",
+            {
+                "README.md": "---\nbase_model: lab/Shared-Mid\nbase_model_relation: finetune\n---\n# midb\n",
+                "model.safetensors": b"MIDB-" + b"b" * 80,
+            },
+            card={"base_model": "lab/Shared-Mid", "base_model_relation": "finetune"},
+        )
+        HUB.add_repo(
+            "merge/Shared-Mid",
+            "5656565656565656565656565656565656565656",
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - lab/Mid-A\n  - lab/Mid-B\n"
+                    "base_model_relation: merge\n---\n# shared mid\n"
+                ),
+                "model.safetensors": b"SHAREDMID-" + b"s" * 80,
+            },
+            card={"base_model": ["lab/Mid-A", "lab/Mid-B"], "base_model_relation": "merge"},
+        )
+        HUB.add_repo(
             "merge/Shared-Ancestor",
             "5555555555555555555555555555555555555555",
             {
@@ -620,6 +659,15 @@ class FetchTests(unittest.TestCase):
         self.assertIn("acme/Official-7B", shared_repos)
         self.assertTrue(shared["upstream"]["resolved"])
         self.assertEqual(shared["upstream"]["official_repo"], "acme/Official-7B")
+        self.dir = Path(self.tmp.name) / "shared-mid"
+        mid, _ = self.download("merge/Shared-Mid")
+        mid_repos = [hop["repo"] for hop in mid["upstream"]["chain"]]
+        self.assertIn("lab/Shared-Mid", mid_repos)
+        self.assertIn("acme/Official-7B", mid_repos)
+        self.assertTrue(mid["upstream"]["resolved"])
+        self.assertIsNone(mid["upstream"]["reason"])
+        self.assertEqual(mid["upstream"]["official_repo"], "acme/Official-7B")
+        self.assertEqual(mid["sampling"]["packer_preference"], "official_upstream")
 
     def test_failed_merge_parent_is_not_reported_resolved(self):
         sidecar, _ = self.download("merge/Partial-Parents")

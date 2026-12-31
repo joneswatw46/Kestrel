@@ -833,6 +833,7 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
     pending = [(base, relation or "derivative") for base in bases]
     official = None
     unresolved_reasons = []
+    revisits = []
     visited = {start_repo: {"base_model": list(bases), "official": start_class["official"]}}
     while pending:
         parent, rel = pending.pop(0)
@@ -842,9 +843,9 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
             continue
         if parent in seen:
             prior = visited.get(parent) or {}
-            # A shared ancestor that already terminated is not a cycle.
+            # A second visit of an already processed repo is a shared ancestor, not a cycle.
             if prior.get("base_model") and not prior.get("official"):
-                unresolved_reasons.append(f"cycle at {parent}")
+                revisits.append(parent)
             continue
         hops += 1
         if hops > MAX_CHAIN:
@@ -882,9 +883,12 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
 
     unresolved_reason = "; ".join(dict.fromkeys(unresolved_reasons)) or None
     if official is None:
+        reason = unresolved_reason
+        if not reason and revisits:
+            reason = f"cycle at {revisits[0]}"
         return {
             "resolved": False,
-            "reason": unresolved_reason or "upstream chain could not be resolved",
+            "reason": reason or "upstream chain could not be resolved",
             "chain": chain,
             "official_repo": None,
             "official_commit": None,
