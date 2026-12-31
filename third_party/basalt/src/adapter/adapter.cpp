@@ -8,7 +8,9 @@
 #include "basalt/platform/file.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -119,6 +121,7 @@ std::map<int, Sum> sums(const std::vector<Open>& files, const Places& places) {
         for (const Step& s : f.steps) {
             Sum& m = out[s.place];
             m.steps.emplace_back(&f, &s);
+            require(s.rank >= 0 && m.rank <= INT_MAX - s.rank, "rank overflow at one place");
             m.rank += s.rank;
             m.bias |= s.kind == Step::Kind::Add;
         }
@@ -195,6 +198,11 @@ void drop_idle_ranks(Factors& f, const Place& p) {
 void fill(Factors& out, const Sum& sum, const Place& p) {
     const uint64_t E = (uint64_t) std::max(p.experts, 1), R = (uint64_t) sum.rank, unit = size_of(sum.type);
     const uint64_t in = (uint64_t) p.in, rows = (uint64_t) p.out;
+    require(sum.rank >= 0, "a negative rank");
+    require(in == 0 || R == 0 || (E <= UINT64_MAX / R && E * R <= UINT64_MAX / in && E * R * in <= UINT64_MAX / unit),
+            "rank overflow at one place");
+    require(rows == 0 || R == 0 || (E <= UINT64_MAX / R && E * R <= UINT64_MAX / rows && E * R * rows <= UINT64_MAX / unit),
+            "rank overflow at one place");
     out.rank = sum.rank;
     out.type = sum.type;
     out.a.assign((size_t) (E * R * in * unit), 0);

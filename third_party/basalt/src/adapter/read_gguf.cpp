@@ -4,6 +4,7 @@
 #include "basalt/artifact/gguf_reader.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <iterator>
 #include <set>
@@ -163,9 +164,12 @@ std::vector<Step> gguf_steps(const Reader& f, const File& file, const Places& pl
         require(dim(a, 3) == 1 && dim(b, 3) == 1 && dim(a, 2) == experts && (one_hot ? dim(a, 0) : dim(a, 1)) == rank,
                 shown(name) + ": its factors do not fit each other");
         // A fused tensor keeps the summed rank of every place it feeds; idle ranks of the other places drop later.
+        // Bound that summed rank before it is narrowed to int or used to size a buffer.
         const auto named = names.equal_range(name);
-        const bool fused = std::distance(named.first, named.second) > 1;
-        require(fused || rank <= (uint64_t) kMaxRank, shown(name) + ": rank " + std::to_string(rank) + ", at most " + std::to_string(kMaxRank));
+        const auto places_n = std::max<std::ptrdiff_t>(std::distance(named.first, named.second), 1);
+        const uint64_t rank_cap = (uint64_t) kMaxRank * (uint64_t) places_n;
+        require(rank <= rank_cap && rank <= (uint64_t) INT_MAX,
+                shown(name) + ": rank " + std::to_string(rank) + ", at most " + std::to_string(rank_cap));
         Step s;
         s.rank = (int) rank;
         s.scale = alpha != 0.0 ? (float) (alpha / (double) rank) : 1.0f;
