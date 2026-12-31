@@ -38,7 +38,7 @@ python3 -B tools/kestrel-fetch verify --dir DIR
 
 若 README 寫了建議取樣（含 thinking / non-thinking 預設），工具盡力抽出，標成 `source: readme` 並附上原文摘句。不會發明數值。
 
-非官方權重（微調、去審查／abliterated、EXL3／GGUF 等量化、合併）會沿 `base_model` 與 `base_model_relation` 遞迴走到原始發布者，或走到沒有 `base_model` 的倉庫。官方發布者自己的 NVFP4 倉庫，例如名稱含 NVFP4 但沒有 `base_model` 的 checkpoint，仍算官方。社群量化若模型卡寫了 `base_model`，仍會往上找官方參數。sidecar 記錄完整鏈：repo、commit sha、relation。鏈走不通時，`upstream.resolved` 為 false，並寫明原因，例如 `missing base_model`。
+非官方權重（微調、去審查／abliterated、EXL3／GGUF 等量化、合併）會沿 `base_model` 與 `base_model_relation` 遞迴走到原始發布者，或走到沒有 `base_model` 的倉庫。官方發布者自己的 NVFP4 倉庫，例如名稱含 NVFP4 但沒有 `base_model` 的 checkpoint，仍算官方。社群量化若模型卡寫了 `base_model`，仍會往上找官方參數。sidecar 記錄完整鏈：repo、commit sha、relation。Hub 若把改名或轉移後的倉庫解析成另一個 id，往上找時以解析後的 id 為準。鏈走不通時，`upstream.resolved` 為 false，並寫明原因，例如 `missing base_model`。真有祖先環時也一樣，即使另一個父倉庫已走到官方倉庫。
 
 若下載倉庫自己的 `generation_config.json` 與上游不同，兩份都保留，並在 `sampling.generation_config_differs` 標出差異。已存在的檔不會被覆寫。
 

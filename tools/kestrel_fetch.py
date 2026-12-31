@@ -801,11 +801,21 @@ def parse_generation_config(raw):
     return payload
 
 
-def find_ancestry_cycle(start_repo, edges):
+def canonical_repo_id(repo, aliases):
+    seen = set()
+    while repo in aliases and aliases[repo] != repo and repo not in seen:
+        seen.add(repo)
+        repo = aliases[repo]
+    return repo
+
+
+def find_ancestry_cycle(start_repo, edges, aliases=None):
+    aliases = aliases or {}
     visiting = set()
     visited = set()
 
     def dfs(node):
+        node = canonical_repo_id(node, aliases)
         if node in visiting:
             return node
         if node in visited or node not in edges:
@@ -841,6 +851,7 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         }
 
     seen = {start_repo}
+    aliases = {start_repo: start_repo}
     relation = start_class.get("base_model_relation")
     bases = list(start_class.get("base_model") or [])
     if not bases:
@@ -864,7 +875,8 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
             unresolved_reasons.append(f"base_model is not an HF repo id: {parent}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
             continue
-        if parent in seen:
+        parent_key = canonical_repo_id(parent, aliases)
+        if parent in seen or parent_key in seen:
             continue
         hops += 1
         if hops > MAX_CHAIN:
@@ -873,30 +885,37 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         seen.add(parent)
         try:
             info = hub.model_info(parent)
-            files = hub.list_files(info["repo"], info["commit"])
+            canonical = info["repo"]
+            aliases[parent] = canonical
+            aliases[canonical] = canonical
+            if canonical in seen and canonical != parent:
+                seen.add(canonical)
+                continue
+            seen.add(canonical)
+            files = hub.list_files(canonical, info["commit"])
             card, _ = load_card(hub, info, files)
         except FetchError as exc:
             unresolved_reasons.append(f"could not resolve {parent}: {exc}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
             continue
-        classification = classify_repo(info["repo"], card, files, info.get("tags"))
+        classification = classify_repo(canonical, card, files, info.get("tags"))
         next_bases = list(classification.get("base_model") or [])
-        edges[info["repo"]] = next_bases
+        edges[canonical] = next_bases
         chain.append({
-            "repo": info["repo"],
+            "repo": canonical,
             "commit": info["commit"],
             "relation": rel,
             "official": classification["official"],
         })
         if classification["official"] and (official is None or not official[2]["official"]):
-            official = (info["repo"], info["commit"], classification, card, files)
+            official = (canonical, info["commit"], classification, card, files)
         elif not classification["base_model"] and official is None:
-            official = (info["repo"], info["commit"], classification, card, files)
+            official = (canonical, info["commit"], classification, card, files)
         next_rel = classification.get("base_model_relation") or "derivative"
         for base in next_bases:
             pending.append((base, next_rel))
 
-    cycle_at = find_ancestry_cycle(start_repo, edges)
+    cycle_at = find_ancestry_cycle(start_repo, edges, aliases)
     if cycle_at:
         unresolved_reasons.append(f"cycle at {cycle_at}")
 

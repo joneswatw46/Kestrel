@@ -43,11 +43,18 @@ def sha256(data: bytes) -> str:
 class FakeHub:
     def __init__(self):
         self.repos = {}
+        self.aliases = {}
         self.range_hits = []
         self.auth_headers = []
         self.corrupt = set()
         self.redirect_lfs = False
         self.cdn_base = ""
+
+    def resolve(self, repo):
+        return self.aliases.get(repo, repo)
+
+    def add_alias(self, alias, canonical):
+        self.aliases[alias] = canonical
 
     def add_repo(self, repo, sha, files, card=None, tags=None):
         stored = {}
@@ -62,6 +69,7 @@ class FakeHub:
         }
 
     def info(self, repo):
+        repo = self.resolve(repo)
         item = self.repos[repo]
         return {
             "id": repo,
@@ -71,6 +79,7 @@ class FakeHub:
         }
 
     def tree(self, repo):
+        repo = self.resolve(repo)
         item = self.repos[repo]
         listing = []
         for path, data in sorted(item["files"].items()):
@@ -124,6 +133,7 @@ class Handler(BaseHTTPRequestHandler):
             rest = path[len("/api/models/"):]
             if "/tree/" in rest:
                 repo, _, commit = rest.partition("/tree/")
+                repo = HUB.resolve(repo)
                 if repo not in HUB.repos or HUB.repos[repo]["sha"] != commit:
                     self._send(404, json.dumps({"error": "not found"}))
                     return
@@ -131,12 +141,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if "/revision/" in rest:
                 repo, _, rev = rest.partition("/revision/")
+                repo = HUB.resolve(repo)
                 if repo not in HUB.repos:
                     self._send(404, json.dumps({"error": "not found"}))
                     return
                 self._send(200, json.dumps(HUB.info(repo)))
                 return
-            repo = rest
+            repo = HUB.resolve(rest)
             if repo not in HUB.repos:
                 self._send(404, json.dumps({"error": "not found"}))
                 return
@@ -148,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) < 5 or parts[2] != "resolve":
                 self._send(404, "bad resolve")
                 return
-            repo = parts[0] + "/" + parts[1]
+            repo = HUB.resolve(parts[0] + "/" + parts[1])
             commit = parts[3]
             rel = "/".join(parts[4:])
             if repo not in HUB.repos or HUB.repos[repo]["sha"] != commit:
@@ -254,6 +265,7 @@ class FetchTests(unittest.TestCase):
 
     def setUp(self):
         HUB.repos.clear()
+        HUB.aliases.clear()
         HUB.range_hits.clear()
         HUB.auth_headers.clear()
         HUB.corrupt.clear()
@@ -718,6 +730,46 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
         self.assertFalse(sidecar["upstream"]["resolved"])
         self.assertIn("cycle at", sidecar["upstream"]["reason"])
+
+    def test_renamed_base_model_cycle_is_not_reported_resolved(self):
+        HUB.add_repo(
+            "new/Cycle-A",
+            "1212121212121212121212121212121212121212",
+            {
+                "README.md": "---\nbase_model: cycle/Repo-B\nbase_model_relation: finetune\n---\n# renamed a\n",
+                "model.safetensors": b"RENAME-A-" + b"r" * 80,
+            },
+            card={"base_model": "cycle/Repo-B", "base_model_relation": "finetune"},
+        )
+        HUB.add_alias("old/Cycle-A", "new/Cycle-A")
+        HUB.repos["cycle/Repo-B"]["card"] = {
+            "base_model": "old/Cycle-A",
+            "base_model_relation": "finetune",
+        }
+        HUB.repos["cycle/Repo-B"]["files"]["README.md"] = (
+            b"---\nbase_model: old/Cycle-A\nbase_model_relation: finetune\n---\n# b\n"
+        )
+        HUB.add_repo(
+            "merge/Renamed-Cycle",
+            "3434343434343434343434343434343434343434",
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - old/Cycle-A\n  - acme/Official-7B\n"
+                    "base_model_relation: merge\n---\n# renamed cycle and official\n"
+                ),
+                "model.safetensors": b"RENAMECYC-" + b"r" * 80,
+            },
+            card={
+                "base_model": ["old/Cycle-A", "acme/Official-7B"],
+                "base_model_relation": "merge",
+            },
+        )
+        sidecar, _ = self.download("merge/Renamed-Cycle")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertIn("cycle at", sidecar["upstream"]["reason"])
+        repos = [item["repo"] for item in sidecar["upstream"]["chain"]]
+        self.assertIn("new/Cycle-A", repos)
 
     def test_merge_prefers_later_direct_official_parent(self):
         sidecar, _ = self.download("merge/Near-Official")
