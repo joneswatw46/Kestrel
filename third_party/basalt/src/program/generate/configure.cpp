@@ -33,7 +33,7 @@ int run(int argc, char** argv) {
             basalt::log::error("basalt generate", "refusing .basalt pack");
             return 2;
         }
-        if (basalt::models::mistral5::is_official_dir(model)) {
+        if (basalt::models::mistral5::is_native_nano_dir(model)) {
             std::string perr;
             if (!basalt::models::mistral5::verify_native_plan(model, perr)) {
                 basalt::log::error("basalt generate", "%s", perr.c_str());

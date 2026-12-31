@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from text import nano_exl3  # noqa: E402
 from text.official import OfficialDirError, require_official_dir  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan, verify_startup_plan  # noqa: E402
+from text.spec import SpecError, nano_mtp_present, resolve_spec  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tools"))
 import layout as layout_id  # noqa: E402
@@ -210,6 +211,21 @@ class NanoExl3Tests(unittest.TestCase):
         rounded = bf16_round(raw)
         self.assertNotEqual(raw, rounded)
         self.assertNotEqual(raw * raw, rounded * rounded)
+
+    def test_exl3_config_declares_mtp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            root.mkdir()
+            _write_exl3_dir(root)
+            self.assertFalse(nano_mtp_present(root))
+            config = json.loads((root / "config.json").read_text())
+            config["text_config"]["mtp_num_hidden_layers"] = 1
+            config["text_config"]["mtp_depth"] = 3
+            (root / "config.json").write_text(json.dumps(config))
+            self.assertTrue(nano_mtp_present(root))
+            self.assertEqual(resolve_spec("nano", root, 2), 2)
+            self.assertEqual(resolve_spec("nano", root, None), 2)
+            self.assertEqual(resolve_spec("nano", root, 0), 0)
 
     def test_stale_kernel_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

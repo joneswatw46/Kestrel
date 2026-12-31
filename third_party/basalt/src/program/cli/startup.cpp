@@ -37,7 +37,7 @@ namespace {
 // logging (used when `-h`/`--help` also appears in argv and may be a help request rather than a flag value).
 std::optional<int> resolve_adapter(const std::string& path, const model::ModelAdapter*& adapter,
                                    program::PackIdentity& identity, core::ModelFile& file, bool quiet = false) {
-    if (basalt::models::mistral5::is_official_dir(path)) {
+    if (basalt::models::mistral5::is_native_nano_dir(path)) {
         adapter = model::find_adapter("mistral5");
         if (adapter == nullptr) {
             if (quiet) return std::nullopt;
@@ -225,7 +225,7 @@ void muse_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
 }
 
 void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o, const core::ModelFile& file) {
-    if (basalt::models::mistral5::is_official_dir(o.model)) {
+    if (basalt::models::mistral5::is_native_nano_dir(o.model)) {
         official_tokens(adapter, o);
         return;
     }
@@ -333,7 +333,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     } else if (adapter != nullptr) {
         // The pre-scan can see a different path when a flag consumes a model-looking argument.
         std::string ferr;
-        const bool native = basalt::models::mistral5::is_official_dir(o.model) ||
+        const bool native = basalt::models::mistral5::is_native_nano_dir(o.model) ||
                             basalt::models::museglimmer::is_official_dir(o.model);
         if (!native && file.path() != o.model && (!file.open(o.model, ferr, true) || !file.load_meta(ferr))) {
             basalt::log::error("basalt", "--model: %s", ferr.c_str());

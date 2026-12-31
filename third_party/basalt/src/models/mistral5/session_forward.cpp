@@ -957,7 +957,11 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
     };
     // Both dense and shared MLPs consume the read in its product's activation format.
     const auto ffn = [&](const BlockWeights& b, const Mx8& up, const Mx8& down, auto&& mid) {
-        if (xq) {
+        if (up.bf16 || down.bf16) {
+            step({b.ffn.read, b.ffn_norm, w.xf, nullptr}, {}, 1);
+            mid();
+            window_mlp(w, up, down, rows, false);
+        } else if (xq) {
             step({b.ffn.read, b.ffn_norm, w.xf, up.is_exl3() ? nullptr : xq}, {}, 1);
             window_mlp(w, up, down, rows, true);
         } else if (touched(w, At::Up) || touched(w, At::Down)) {
@@ -1034,7 +1038,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         };
         const bool attn_exl3 = b.b.kind == Kind::Gdp ? b.gdp.in.is_exl3() : b.sdsa.qkv.is_exl3();
         StreamRead attn{b.attn.read, b.attn_norm, w.xa, attn_exl3 ? nullptr : xq};
-        if (!fork && b.b.kind == Kind::Gdp) {
+        if (!fork && b.b.kind == Kind::Gdp && !b.gdp.in.bf16) {
             if (b.gdp.in.is_exl3()) {
                 attn.out_q = nullptr;
             } else {
@@ -1046,7 +1050,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             }
         }
         // Keep synchronous when At::Up/At::Down adapters run or on EXL3 experts (which read FP32 lat synchronously).
-        const bool scan_beside = !fork && b.b.kind == Kind::Gdp && prompt_->own_scan_bufs() &&
+        const bool scan_beside = !fork && !b.moe.sh_up.bf16 && b.b.kind == Kind::Gdp && prompt_->own_scan_bufs() &&
                                  !bk::cpu::exl3_supported(g_.ex_gu_type) &&
                                  !touched(w, At::Up) && !touched(w, At::Down);
         if (b.moe.layer >= 0) {

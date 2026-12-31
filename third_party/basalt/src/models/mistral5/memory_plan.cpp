@@ -355,8 +355,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         bool ok = false;
     };
     const Read& read = ask.reads->get<Read>([&](Read& r) {
-        r.ok = !req.paths.empty() && (is_official_dir(req.paths.front()) ? open_native(req.paths.front(), r.pack, r.err)
-                                                                        : open_pack(req.paths.front(), r.pack, r.err));
+        r.ok = !req.paths.empty() && (is_native_nano_dir(req.paths.front()) ? open_native(req.paths.front(), r.pack, r.err)
+                                                                          : open_pack(req.paths.front(), r.pack, r.err));
         if (req.paths.empty()) r.err = "no model path";
     });
     if (!read.ok) {
