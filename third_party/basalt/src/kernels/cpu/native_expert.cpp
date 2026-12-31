@@ -328,6 +328,8 @@ void native_fmt_gateless(NativeFmt& f, float cap) {
     f.relu2_cap = cap;
     f.up_off = 0;
     f.down_off = f.up_row * (size_t) f.n_ff;
+    if (exl3_supported(f.gu_type))
+        f.tail = (size_t) (4 * (f.n_embd + f.n_ff));   // the non-gated four fp16 vectors, not the gated six
     f.bytes = f.down_off + f.d_row * (size_t) f.n_embd + f.tail;
 }
 
@@ -383,7 +385,12 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
 
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1) {
-    if (f.relu2_cap > 0.f) {   // gateless: the up rows as a down product over n_embd, then the squared ReLU in place
+    if (f.relu2_cap > 0.f) {
+        if (exl3_supported(f.gu_type)) {   // the activations of an EXL3 layer are the f32 rows (native_quant_act)
+            exl3_relu2_up_rows(exl3_isa(), f, blob, (const float* const*) act, nt, ff, r0, r1, f.relu2_cap);
+            return;
+        }
+        // gateless: the up rows as a down product over n_embd, then the squared ReLU in place
         NativeFmt u = f;
         u.relu2_cap = 0.f;
         u.down_sectors = false;
@@ -561,7 +568,9 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         return;
     }
     if (exl3_supported(f.d_type) || stq_pair_supported(f.d_type)) {
-        if (stq_pair_supported(f.d_type)) stq_down_rows(exl3_isa(), f, blob, (const float* const*) hq, nt, out, r0, r1);
+        if (f.relu2_cap > 0.f && exl3_supported(f.d_type))
+            exl3_relu2_down_rows(exl3_isa(), f, blob, (const float* const*) hq, nt, out, r0, r1);
+        else if (stq_pair_supported(f.d_type)) stq_down_rows(exl3_isa(), f, blob, (const float* const*) hq, nt, out, r0, r1);
         else exl3_down_rows(exl3_isa(), f, blob, (const float* const*) hq, nt, out, r0, r1);
         return;
     }

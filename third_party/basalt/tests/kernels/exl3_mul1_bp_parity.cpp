@@ -117,7 +117,6 @@ int mul1_band_pair_gpu_check(cudaStream_t s) {
                     for (int m = 0; m < 2; ++m)
                         for (int i = 0; i < vn[m]; ++i, vp += 2)
                             put_f16(vp, ((rng() & 1) ? -1.f : 1.f) * (m % 2 ? sv(rng) : su(rng)));
-                    vp = bp + tr + 4 * (ne + nf);
                     for (int m = 2; m < 4; ++m)
                         for (int i = 0; i < vn[m]; ++i, vp += 2)
                             put_f16(vp, ((rng() & 1) ? -1.f : 1.f) * (m % 2 ? sv(rng) : su(rng)));

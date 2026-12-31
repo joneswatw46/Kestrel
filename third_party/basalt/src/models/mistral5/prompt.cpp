@@ -13,7 +13,9 @@
 #include "basalt/core/memcpy_batch.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/progress.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/router.hpp"
@@ -31,9 +33,12 @@
 #include <cublas_v2.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <map>
 
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
+namespace cpu = basalt::kernels::cpu;
 namespace mx = basalt::prefill::mxfp8;
 
 namespace {
@@ -179,6 +184,14 @@ bool PromptPath::init(std::string& err) {
     return open_bounce(err);
 }
 
+// Four up/down pairs per dequant launch, plus one tile of half inputs and FP32 products (v8 mixed-rate EXL3 + EXL3 dense).
+static size_t trellis_bytes(const Geometry& g) {
+    return 4ull * kDq * g.n_latent * g.n_ff_exp + 6ull * kTile * std::max(g.n_latent, g.n_ff_exp);
+}
+static size_t exl3_act_bytes(const Geometry& g, int rows) {
+    return (size_t) rows * (size_t) g.n_embd * sizeof(uint16_t);
+}
+
 // Placement budget before sharing buffers (the staging apart).
 uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, bool native) {
     const int64_t R = rows, P = R * g.n_used;
@@ -190,6 +203,11 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, 
     // Keep placement stable by budgeting the optional expert IDs even when the prompt omits them.
     sum += 16 + bk::moe_sort_scratch((int) P, g.n_expert) + 2 * (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4 + 6 * 256;
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
+    if (g.exl3_v8 || g.exl3_dense) sum += trellis_bytes(g) + exl3_act_bytes(g, rows);
+    if (cpu::exl3_supported(g.ex_gu_type) && !g.exl3_v8) {
+        const uint64_t entries = (uint64_t) std::min(rows, exl3_slice_rows(g)) * g.n_used;
+        sum += 256 + kernels::native_expert_scratch_bytes(expert_layout_for(g), entries);
+    }
     sum += kBlasWorkspace;
     // Native small-prompt BF16 window GEMM: split-K workspace for at most 64 slices of 64 rows.
     const int64_t max_out = std::max<int64_t>(
@@ -287,6 +305,22 @@ cudaError_t PromptPath::alloc_all() {
     eb_.blk = (int32_t*) a((size_t) (g.n_expert + 1) * 4);
     up_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     dn_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
+    if (g.exl3_v8 || g.exl3_dense || m_.has_exl3_dense()) {
+        dq_bytes_ = trellis_bytes(g);
+        dq_ = (uint16_t*) a(dq_bytes_);
+        const size_t ab = exl3_act_bytes(g, rows_);
+        exl3_act_ = (uint16_t*) a(ab);
+        exl3_act_u16_ = ab / sizeof(uint16_t);
+    }
+    if (cpu::exl3_supported(g.ex_gu_type) && !g.exl3_v8) {
+        const int64_t entries = (int64_t) std::min(rows_, exl3_slice_rows(g)) * g.n_used;
+        exl3_ng_ = (int32_t*) a(4);
+        exl3_scr_ = a(kernels::native_expert_scratch_bytes(expert_layout_for(g), entries));
+        if (ok && exl3_ng_) {
+            const int32_t ne = g.n_expert;
+            ok = cudaMemcpy(exl3_ng_, &ne, sizeof(ne), cudaMemcpyHostToDevice) == cudaSuccess;
+        }
+    }
     blas_ws_ = a(kBlasWorkspace);
     if (m_.pack().native_mode) {
         const int64_t max_out = std::max<int64_t>(
@@ -342,6 +376,11 @@ void PromptPath::free_all() {
     kv_copy_pending_ = false;
     *w_ = Work{};
     eb_ = ExpertBufs{};
+    dq_ = nullptr;
+    dq_bytes_ = 0;
+    exl3_act_ = nullptr;
+    exl3_act_u16_ = 0;
+    staged_blobs_.clear();
     pass_streams_.clear();
     pass_io_.clear();
     tail_streams_ = nullptr, tail_io_ = nullptr, tail_rows_ = 0;   // (the buffers are in bufs_)
@@ -674,8 +713,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         basalt::log::info("basalt mistral5", "prompt path: passes of %d chunks of %d rows%s (the experts off the card copied in once a "
                           "pass)", pass_cap(), rows_, tail.c_str());
     }
-    bk::NativeExpertLayout L = bk::native_expert_layout(kTypeMxfp4, kTypeMxfp4, g.n_latent, g.n_ff_exp);
-    bk::native_expert_gateless(L, g.clamp);
+    bk::NativeExpertLayout L = expert_layout_for(g);
     // A direct host KV read can stall an entire pass. Give one layer priority over the optional
     // scan buffers, before lent_copy assigns the remaining prefix to displaced experts.
     if (m_.kv_host_vmm() && !protect && boundary_ < 0 && bufs_.base && bufs_.left && m_.context() > 0) {
@@ -713,16 +751,17 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 dev = tier->lent_copy(l, e, untouched);
                 if (dev) ++reused;
             }
+            const ExpertLayer& el = m_.pack().experts[(size_t) l];
             if (!dev) {
                 off_host_[(size_t) l * NE + e] = tier->host_blob(l, e);
                 // no pair reads a routed read's entry before the layer that stages it writes it
                 if (routed_ && off_host_[(size_t) l * NE + e]) dev = staging_;
             }
             if (!dev) {
-                Staged x{0, tier->host_blob(l, e), m_.pack().experts[(size_t) l].blob_bytes};
+                Staged x{0, tier->host_blob(l, e), el.blob_size(e)};
                 x.batch = x.host && tier->pinned_blob(l, e) != nullptr;
                 if (x.host && !src.peer && !tier->ram_blob(l, e)) {
-                    x.file = true, x.at = m_.pack().experts_range.offset + m_.pack().experts[(size_t) l].offset + (uint64_t) e * x.bytes;
+                    x.file = true, x.at = m_.pack().experts_range.offset + el.offset + el.offset_of(e);
                     ++files;
                 }
                 if (!x.host) {   // a second card's home
@@ -757,7 +796,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 ram_[(size_t) l].push_back(x);
             }
             up[(size_t) l * NE + e] = dev;
-            dn[(size_t) l * NE + e] = dev + L.down_off;
+            if (!cpu::exl3_supported(el.gu_type))
+                dn[(size_t) l * NE + e] = dev + L.down_off;
         }
     }
     if (ready) {
@@ -779,6 +819,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         err = "cannot write the prompt's expert tables";
         return false;
     }
+    if (g.exl3_v8) staged_blobs_ = up_h_;
     ext_guard.active = false;
     tier_epoch_ = tier->backing_epoch();
     began_ = true;

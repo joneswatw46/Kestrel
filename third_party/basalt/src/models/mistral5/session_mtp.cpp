@@ -297,7 +297,7 @@ void Session::draft_chain(int n, int64_t keys) {
         // map (as sample_greedy_top_prob leaves it), else its log probability (as row_logprobs)
         const Mx8& head = m_.draft_head();
         float* lp = ds_.lp + (size_t) j * bk::kLogprobStride;
-        if (m_.pack().native_mode) {
+        if (m_.pack().native_mode && !head.is_exl3()) {
             if (!head.bf16) throw std::runtime_error("mistral5 native draft head needs restored BF16 rows");
             mx8(w, head, w.hn, 1, ds_.logits ? ds_.logits : logits_);
             float* scores = ds_.logits ? ds_.logits : logits_;
@@ -312,6 +312,15 @@ void Session::draft_chain(int n, int64_t keys) {
                 bk::sample_tokens(scores, 1, (int) head.rows, nullptr, 0, greedy, pick, stream_);
                 bk::row_logprobs(scores, 1, (int) head.rows, pick, 0, lp, ds_.lp_scr, stream_);
             }
+            continue;
+        }
+        if (head.is_exl3() || !m_.head_screen()) {
+            mx8(w, head, w.hn, 1, ds_.logits);
+            bk::SamplerParams exl3_greedy;
+            exl3_greedy.greedy = true;
+            exl3_greedy.temperature = 0.f;
+            bk::sample_tokens(ds_.logits, 1, (int) head.rows, nullptr, 0, exl3_greedy, ds_.io + kMaxDrafts + 1 + j, stream_);
+            bk::row_logprobs(ds_.logits, 1, (int) head.rows, ds_.io + kMaxDrafts + 1 + j, 0, lp, ds_.lp_scr, stream_);
             continue;
         }
         bk::native_quantize_q8_1(w.hn, w.xq, E, 1, stream_);

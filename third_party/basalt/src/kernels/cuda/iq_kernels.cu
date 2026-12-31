@@ -288,7 +288,7 @@ size_t native_expert_scratch_bytes(int64_t cap, int64_t n_ff) {
 }
 
 size_t native_expert_scratch_bytes(const NativeExpertLayout& L, int64_t cap) {
-    if (exl3_family(L.gu_type)) return exl3_expert_scratch_bytes(cap, L.n_embd, L.n_ff);
+    if (exl3_family(L.gu_type)) return exl3_expert_scratch_bytes(cap, L.n_embd, L.n_ff, L.relu2_cap > 0.0f);
     return native_expert_scratch_bytes(cap, L.n_ff);
 }
 
@@ -634,8 +634,8 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
                            int64_t grid_groups) {
     if (exl3_family(L.gu_type)) {   // x_q8_1 holds the tokens' float rows (native_expert_act_rows)
-        if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f || L.relu2_cap > 0.0f) {
-            basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no GELU gate, softcap or gateless form",
+        if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f) {
+            basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no GELU gate or softcap form",
                                L.gu_type);
             std::exit(1);
         }

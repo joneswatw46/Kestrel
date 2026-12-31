@@ -47,6 +47,14 @@ struct Dense {
     void add(const std::string& name) {
         const TensorRef* t = pk.find(name);
         if (!t) {
+            if (pk.find(name + ".0")) {
+                for (int si = 0; si < 4; ++si) {
+                    const TensorRef* st = pk.find(name + "." + std::to_string(si));
+                    if (!st) break;
+                    bytes += (st->bytes + 255) & ~uint64_t(255);
+                }
+                return;
+            }
             if (missing.empty()) missing = name;
             return;
         }
@@ -376,7 +384,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         }
         g.adapter_rank = std::max(1, adapters.rank);
     }
-    // the MTP block's experts are the pack's last layer: without the drafter nothing reads them (plan())
+    // the MTP block's experts are the pack's last layer: without MTP nothing reads them (plan())
     const bool mtp = g.mtp_layers > 0 && req.spec >= 2;
     const int drafts = mtp ? std::min({req.spec - 1, g.mtp_depth, kMaxDrafts}) : 0;
     std::vector<ExpertLayer> experts = read.pack.experts;
@@ -388,7 +396,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     p.longest = g.context_length;
     const int layers = (int) experts.size();
     p.experts_total = (int64_t) layers * g.n_expert;
-    for (const ExpertLayer& e : experts) p.experts_total_bytes += (uint64_t) g.n_expert * e.blob_bytes;
+    for (const ExpertLayer& e : experts) p.experts_total_bytes += e.total_bytes(g.n_expert);
     p.host.available = ask.host_available;
 
     model::CardMemory c;
@@ -414,7 +422,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         if (const std::string e = read_draft_ids(g.n_vocab, ids, path, note); !e.empty()) {
             p.why = "mistral5: " + e;
         } else {
-            w_bytes += draft_head_bytes(g, ids.size(), read.pack.native_mode);
+            w_bytes += draft_head_bytes(g, ids.size(), read.pack.native_bf16_kernel());
         }
     }
     if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;
@@ -432,7 +440,9 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
 
     const uint64_t free_b = c.free > c.weights + kContextBytes ? c.free - c.weights - kContextBytes : 0;
     const Sizing sz = size_start(g, kv, mtp, drafts, want, req, experts, free_b, read.pack.native_mode);
-    c.weights += vhead_bytes(g, experts, sz, req.expert_cache, free_b, c.reserve);
+    const TensorRef* out_t = read.pack.find("output");
+    const bool head_exl3 = !out_t || out_t->type != 46;
+    if (!head_exl3) c.weights += vhead_bytes(g, experts, sz, req.expert_cache, free_b, c.reserve);
     const uint64_t available = c.free > c.weights ? c.free - c.weights : 0;
     if (!p.why.empty()) {
     } else if (req.kv_floor != 0) {

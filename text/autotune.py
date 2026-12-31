@@ -202,8 +202,14 @@ def identity(args, family, plan_dir, plan, sampling):
     if (files[0] != plan["lock_sha256"] or files[1] != json.loads(lock)["ir_sha256"]
             or plan != json.loads(execution)):
         raise Rejected("plan changed")
+    extra = []
+    model_dir = Path(getattr(args, "model_dir", "") or "")
+    if model_dir.is_dir():
+        from text import nano_exl3
+        if nano_exl3.looks_like_nano_exl3_dir(model_dir):
+            extra = nano_exl3.autotune_format_key(model_dir)
     key = digest(encode([files, family, bool(args.assistant), hash_file(Path(binary)), bus, gpu,
-                         args.vision, args.max_tokens, args.encode_timeout, sampling]))
+                         args.vision, args.max_tokens, args.encode_timeout, sampling, extra]))
     return key, bus
 
 

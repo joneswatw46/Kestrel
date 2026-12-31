@@ -64,6 +64,9 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
                      int64_t max_pairs, float* out, cudaStream_t st, bool colmajor_down = false, bool down_sectors = false,
                      const float* rw = nullptr);
 
+inline constexpr int kDq = 4, kTile = 256;
+inline int exl3_slice_rows(const Geometry& g) { return std::max(1, 16384 / g.n_used); }
+
 class PromptPath {
 public:
     static constexpr int kMaxChunk = 16384;
@@ -213,6 +216,10 @@ private:
     bool alloc_gdp_tc_buf(bool protect, uint64_t loan_pool, uint64_t margin, uint64_t& untouched, std::string& err);
     void log_gdp_tc_summary();
     void mx8_planes(const Mx8& m, const void* planes, int rows, float* y, cudaStream_t st);
+    void mx8_exl3_buf(const Mx8& m, const uint16_t* x16, int rows, float* y, int64_t ld_y,
+                      uint16_t* dq_buf, size_t dq_bytes, cudaStream_t st);
+    void gemm_xf16(const uint16_t* w, int64_t n_out, int64_t K, const uint16_t* x, int rows, float* y, int64_t ld_y,
+                  bool accumulate, cudaStream_t st);
     void gemm_xb(const uint16_t* w, int64_t n_out, int64_t K, const uint16_t* x, int rows, float* y, int64_t ld_y,
                  bool accumulate, cudaStream_t st);
     void plan_rows(int rows, cudaStream_t st);
@@ -247,6 +254,15 @@ private:
     int32_t* wg_tickets_ = nullptr;
     size_t wg_partial_floats_ = 0, wg_tickets_n_ = 0;
     ExpertBufs eb_;
+    // the EXL3 layers' routed experts run the grouped kernel (v6 uniform) or FP16 batched dequant+cuBLAS (v8 mixed-rate)
+    int32_t* exl3_ng_ = nullptr;
+    void* exl3_scr_ = nullptr;
+    std::vector<const void*> staged_blobs_;
+    uint16_t* dq_ = nullptr;
+    size_t dq_bytes_ = 0;
+    uint16_t* exl3_act_ = nullptr;
+    size_t exl3_act_u16_ = 0;
+    void exl3_products(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card
     const void** up_ptrs_ = nullptr;
     const void** dn_ptrs_ = nullptr;

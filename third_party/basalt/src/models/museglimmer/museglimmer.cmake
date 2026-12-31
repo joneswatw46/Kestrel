@@ -6,7 +6,7 @@ target_include_directories(museglimmer_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(museglimmer_kernels PUBLIC stq_dense_kernels ${_gpu_runtime_target})
 add_library(model_museglimmer STATIC src/models/museglimmer/adapter.cpp src/models/museglimmer/pack.cpp src/models/museglimmer/model.cpp
   src/models/museglimmer/native_pack.cpp src/models/museglimmer/native_plan.cpp
-  ${CMAKE_SOURCE_DIR}/src/plan.cpp ${CMAKE_SOURCE_DIR}/src/muse_native.cpp ${CMAKE_SOURCE_DIR}/src/muse_tokenizer.cpp
+  ${CMAKE_SOURCE_DIR}/src/plan.cpp ${CMAKE_SOURCE_DIR}/src/nano_exl3.cpp ${CMAKE_SOURCE_DIR}/src/muse_native.cpp ${CMAKE_SOURCE_DIR}/src/muse_tokenizer.cpp
   src/models/museglimmer/placement.cpp src/models/museglimmer/prompt.cpp src/models/museglimmer/session.cpp src/models/museglimmer/session_decode.cpp
   src/models/museglimmer/session_forward.cpp src/models/museglimmer/session_prompt.cpp src/models/museglimmer/session_state.cpp
   src/models/museglimmer/drafter.cpp src/models/museglimmer/drafter_load.cpp

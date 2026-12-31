@@ -5,6 +5,7 @@
 
 #include "basalt/core/doorbell_nap.hpp"
 #include "basalt/core/window_sync.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/log.hpp"
@@ -163,6 +164,9 @@ struct TierExperts::Impl {
         }
         std::fill(job_of.begin(), job_of.end(), -1);
         std::fill(quant.begin(), quant.end(), 0);
+        const cpu::NativeFmt& f = tier->fmt(layer);
+        const bool exl3 = cpu::exl3_supported(f.gu_type);
+        const int limit = exl3 ? std::min(cpu::MAXT, cpu::kExl3MaxTokens) : cpu::MAXT;
         int32_t missed[core::ExpertTier::kMaxK];
         bool reading[core::ExpertTier::kMaxK];
         int nj = 0, nm = 0;
@@ -170,16 +174,17 @@ struct TierExperts::Impl {
             const int e = ids_m[p], r = p / k;
             if (peer_only || e < 0 || e >= n_expert || residency.on_card[base + e] || on_peer[base + e]) continue;
             int& j = job_of[(size_t) e];
-            if (j < 0 || jobs[(size_t) j].nt == cpu::MAXT) {
+            if (j < 0 || jobs[(size_t) j].nt == limit) {
                 const int miss = j < 0 ? nm++ : job_miss[(size_t) j];
                 missed[miss] = e;
                 j = nj++;
                 jobs[(size_t) j] = cpu::ExpertJobMulti{};
                 jobs[(size_t) j].blob = blob[base + e];
+                jobs[(size_t) j].fmt = &tier->fmt(layer, e);
                 job_miss[(size_t) j] = miss;
             }
             cpu::ExpertJobMulti& job = jobs[(size_t) j];
-            job.nact[job.nt] = acts + (size_t) r * cpu::kNativeActBytes;
+            job.nact[job.nt] = exl3 ? (const uint8_t*) (x_m + (size_t) r * width) : acts + (size_t) r * cpu::kNativeActBytes;
             job.out[job.nt++] = out_m + (size_t) p * width;
             quant[(size_t) r] = 1;
         }
@@ -187,9 +192,10 @@ struct TierExperts::Impl {
             fail(err);
             return;
         }
-        const cpu::NativeFmt& f = tier->fmt(layer);
-        for (int r = 0; r < rows; ++r)
-            if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
+        if (!exl3) {
+            for (int r = 0; r < rows; ++r)
+                if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
+        }
         if (tier->visit_reads()) {
             finish_visit(layer, f, nj, missed, nm, reading);
         } else if (nj > 0) {
@@ -450,8 +456,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     p.on_peer.assign(tab_n, 0);
     p.peer_card.assign(tab_n, -1);
     p.peer_ran.assign(tier.peers().size(), 0);
-    p.layout = kernels::native_expert_layout(39, 39, g.n_latent, g.n_ff_exp);
-    kernels::native_expert_gateless(p.layout, g.clamp);
+    p.layout = expert_layout_for(g);
     p.blob.assign(tab_n, nullptr);
     p.jobs.resize((size_t) p.pairs);
     p.job_of.assign((size_t) g.n_expert, -1);
@@ -501,7 +506,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     }
     const uint64_t copy_blob = m.pack().experts.empty() ? 0 : m.pack().experts.back().blob_bytes;
     const bool uniform_blobs = std::all_of(m.pack().experts.begin(), m.pack().experts.end(),
-                                           [&](const auto& layer) { return layer.blob_bytes == copy_blob; });
+                                           [&](const auto& layer) { return !layer.has_per_expert() && layer.blob_bytes == copy_blob; });
     const DecodeCopiesConfig copy_cfg{automatic, m.slots(), m.mtp() != nullptr, tier.peer() != nullptr,
                                       tier.spill().experts != 0, core::current_device_integrated(), n_layers, g.n_moe,
                                       g.n_expert, copy_blob, uniform_blobs};

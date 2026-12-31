@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/core/model_file.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 
 #include <cstdint>
@@ -23,7 +24,7 @@ struct NativeTensor {
 };
 
 struct NativeRecipe {
-    enum class Kind { Copy, Cat, Restore, Bf16ToF32, ConvF32, PadCat } kind = Kind::Copy;
+    enum class Kind { Copy, Cat, Restore, Bf16ToF32, ConvF32, PadCat, Exl3Bf16 } kind = Kind::Copy;
     std::vector<std::string> srcs;
     std::vector<int64_t> rows;
     int64_t cols = 0;
@@ -84,6 +85,11 @@ struct Geometry {
     // MoE
     int n_expert = 0, n_used = 0, n_ff_exp = 0, n_latent = 0, n_moe = 0;
     float routed_scale = 1.f, clamp = 16.f;
+    // the experts' quantization (the pack's layout table: uniform across v6 layers, or max/mixed-rate in v8)
+    int ex_gu_type = 39, ex_d_type = 39;
+    uint64_t ex_blob_bytes = 0;
+    bool exl3_v8 = false;      ///< true when any layer uses v8 mixed-rate per-expert EXL3 blobs
+    bool exl3_dense = false;   ///< true when any dense matrix tensor uses native EXL3_K2..K14
     // MTP
     int mtp_layers = 0, mtp_depth = 0;
     // vision
@@ -115,7 +121,22 @@ struct TensorRef {
 
 struct ExpertLayer {
     int gu_type = 0, d_type = 0;
-    uint64_t offset = 0, blob_bytes = 0;   ///< offset inside the experts section
+    uint64_t offset = 0, blob_bytes = 0;   ///< offset inside the experts section (widest expert in v8)
+    /// v8 mixed-rate layers. Offsets are relative to `offset` and blobs are packed without gaps.
+    std::vector<int> expert_gu_type, expert_up_type, expert_d_type;
+    std::vector<uint64_t> expert_off, expert_bytes;
+
+    bool has_per_expert() const { return !expert_bytes.empty(); }
+    int gu_type_of(int e) const { return has_per_expert() ? expert_gu_type[(size_t) e] : gu_type; }
+    int d_type_of(int e) const { return has_per_expert() ? expert_d_type[(size_t) e] : d_type; }
+    uint64_t offset_of(int e) const { return has_per_expert() ? expert_off[(size_t) e] : (uint64_t) e * blob_bytes; }
+    uint64_t blob_size(int e) const { return has_per_expert() ? expert_bytes[(size_t) e] : blob_bytes; }
+    uint64_t total_bytes(int n_expert) const {
+        if (!has_per_expert()) return (uint64_t) n_expert * blob_bytes;
+        uint64_t s = 0;
+        for (uint64_t b : expert_bytes) s += b;
+        return s;
+    }
 };
 
 struct Pack {
@@ -134,6 +155,13 @@ struct Pack {
                native.experts_kernel == "basalt.mistral5.mxfp4";
     }
 
+    bool native_exl3_kernel() const {
+        return native_mode && (native.kernel == "kestrel-basalt/mistral5/exl3-mixed" ||
+                               native.kernel == "kestrel-basalt/mistral5/exl3") &&
+               native.experts_kernel == "basalt.mistral5.exl3" &&
+               native.projections_kernel == "basalt.mistral5.exl3";
+    }
+
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);
         return it == tensors.end() ? nullptr : &it->second;
@@ -142,6 +170,20 @@ struct Pack {
 
 /// The blocks of a layer pattern (M, *, - and E letters); false with `err` on a letter or order this engine does not run.
 bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err);
+
+/// Parses the experts.layout text (v6 uniform MXFP4/EXL3 or v8 mixed-rate per-expert EXL3) into `p.experts`.
+bool parse_experts(const std::string& layout, Pack& p, std::string& err);
+
+/// The expert-evaluation layout of the model's layers: the types the pack's layout table declares (carried in the
+/// geometry), in the gateless squared-ReLU form every Mistral 5 expert takes. `bytes` is the blob's true stride, which
+/// the EXL3 kernels need: their vector tail is the blob's final bytes, and a blob may carry alignment slack past the
+/// trellises.
+inline kernels::NativeExpertLayout expert_layout_for(const Geometry& g) {
+    kernels::NativeExpertLayout L = kernels::native_expert_layout(g.ex_gu_type, g.ex_d_type, g.n_latent, g.n_ff_exp);
+    kernels::native_expert_gateless(L, g.clamp);
+    L.bytes = (size_t) g.ex_blob_bytes;
+    return L;
+}
 
 /// Opens the pack and fills `p`. False with `err` when it is not a Mistral 5 pack, is malformed or has a layout this engine
 /// does not run.

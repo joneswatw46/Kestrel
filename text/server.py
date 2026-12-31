@@ -25,6 +25,7 @@ from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E40
 from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
 from text.muse_tok import MuseTokenizer, MuseTokenizerError  # noqa: E402
 from text.official import OfficialDirError, muse_nvfp4, require_official_dir  # noqa: E402
+from text import nano_exl3  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
 from text.spec import resolve_spec  # noqa: E402
 from text.vision import (  # noqa: E402
@@ -626,6 +627,9 @@ def main(argv: list[str] | None = None) -> int:
             layout_id.select_kplan_kernel(defaults)
             tokenizer = Tekken(model_dir / "tekken.json")
             family = "nano"
+            if nano_exl3.looks_like_nano_exl3_dir(model_dir) and defaults.get("kernel") not in (
+                    nano_exl3.KERNEL, nano_exl3.KERNEL_UNIFORM):
+                raise ValueError("execution.kplan kernel defaults are not the native EXL3 path")
     except (EngineError, OfficialDirError, PlanError, ValueError, layout_id.LayoutError, MuseTokenizerError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2

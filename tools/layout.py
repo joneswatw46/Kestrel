@@ -770,6 +770,14 @@ def select_kplan_kernel(defaults: dict) -> dict:
                  and kernels.get("restore") == "official.qscale_weight",
                  "unimplemented kernel default: " + str(kernel))
         return {"family": "mistral5", "kernel": kernel, "kernels": dict(kernels)}
+    if kernel in ("kestrel-basalt/mistral5/exl3-mixed", "kestrel-basalt/mistral5/exl3"):
+        _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.exl3"
+                 and kernels.get("projections") == "basalt.mistral5.exl3"
+                 and kernels.get("gdp") == "basalt.mistral5.exl3"
+                 and kernels.get("output") == "basalt.mistral5.exl3"
+                 and kernels.get("restore") == "none",
+                 "unimplemented kernel default: " + str(kernel))
+        return {"family": "mistral5", "kernel": kernel, "kernels": dict(kernels)}
     if kernel == "kestrel-basalt/museglimmer/nvfp4-mixed":
         _require(isinstance(kernels, dict) and kernels.get("mlp") == "basalt.museglimmer.nvfp4"
                  and kernels.get("attention") == "basalt.museglimmer.w4a16-nvfp4"
@@ -794,22 +802,33 @@ def read_kplan_defaults(plan: dict) -> dict:
              "execution.kplan defaults refuse MXFP8 rewrite")
     _require(defaults.get("context") == "sm120-tp1-rank0",
              "execution.kplan context default is not sm120-tp1-rank0")
-    _require(defaults.get("kernel") == "kestrel-basalt/mistral5/bf16-mxfp4",
-             "execution.kplan kernel default is not the native BF16/MXFP4 path")
+    kernel = defaults.get("kernel")
     kernels = defaults.get("kernels")
-    _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.mxfp4"
-             and kernels.get("projections") == "basalt.mistral5.bf16"
-             and kernels.get("gdp") == "basalt.mistral5.bf16"
-             and kernels.get("output") == "basalt.mistral5.bf16"
-             and kernels.get("restore") == "official.qscale_weight",
-             "execution.kplan kernel defaults are not the native mixed path")
+    if kernel in ("kestrel-basalt/mistral5/exl3-mixed", "kestrel-basalt/mistral5/exl3"):
+        _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.exl3"
+                 and kernels.get("projections") == "basalt.mistral5.exl3"
+                 and kernels.get("gdp") == "basalt.mistral5.exl3"
+                 and kernels.get("output") == "basalt.mistral5.exl3"
+                 and kernels.get("restore") == "none",
+                 "execution.kplan kernel defaults are not the native EXL3 path")
+    else:
+        _require(kernel == "kestrel-basalt/mistral5/bf16-mxfp4",
+                 "execution.kplan kernel default is not the native BF16/MXFP4 path")
+        _require(isinstance(kernels, dict) and kernels.get("experts") == "basalt.mistral5.mxfp4"
+                 and kernels.get("projections") == "basalt.mistral5.bf16"
+                 and kernels.get("gdp") == "basalt.mistral5.bf16"
+                 and kernels.get("output") == "basalt.mistral5.bf16"
+                 and kernels.get("restore") == "official.qscale_weight",
+                 "execution.kplan kernel defaults are not the native mixed path")
     mapping = plan.get("mapping")
     _require(isinstance(mapping, str) and mapping,
              "execution.kplan mapping default is missing")
     _require(defaults.get("mapping") == mapping,
              "execution.kplan mapping default does not match the plan")
-    _require(defaults.get("layout_id") == plan.get("layout_id"),
-             "execution.kplan layout default does not match the plan")
+    if defaults.get("kernel") not in ("kestrel-basalt/mistral5/exl3-mixed",
+                                      "kestrel-basalt/mistral5/exl3"):
+        _require(defaults.get("layout_id") == plan.get("layout_id"),
+                 "execution.kplan layout default does not match the plan")
     _require("mxfp8" not in str(defaults.get("kernel", "")),
              "execution.kplan defaults refuse MXFP8 rewrite")
     select_kplan_kernel(defaults)

@@ -8,6 +8,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/memcpy_batch.hpp"
 #include "basalt/core/ram_load.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/log.hpp"
@@ -148,6 +149,7 @@ const char* PromptPath::routed_unfit() const {
     if (m_.flags().reproducible || m_.flags().diag_tier_frozen) return "the text has to repeat";
     if (m_.vram_loan()) return "the prompt's buffers are lent out";   // the staging is one layer's then, a routed read copies into two
     const Geometry& g = m_.geo();
+    if (basalt::kernels::cpu::exl3_supported(g.ex_gu_type)) return "EXL3 experts run on the card or EXL3 prompt path";
     for (int l = 0; l < g.n_moe; ++l)
         for (int e = 0; e < g.n_expert; ++e)
             if (!tier->locate(l, e).dev && !tier->ram_blob(l, e)) return "not every expert off the card is in RAM";

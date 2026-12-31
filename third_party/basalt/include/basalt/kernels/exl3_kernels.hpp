@@ -23,7 +23,7 @@ bool exl3_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff
 /// The layout of an EXL3 expert blob.
 NativeExpertLayout exl3_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff);
 /// Bytes of scratch `exl3_expert_grouped` needs for `cap_entries` entries.
-size_t exl3_expert_scratch_bytes(int64_t cap_entries, int64_t n_embd, int64_t n_ff);
+size_t exl3_expert_scratch_bytes(int64_t cap_entries, int64_t n_embd, int64_t n_ff, bool gateless = false);
 /// y = x for `n` floats: a token's activation kept for the grouped call.
 void exl3_copy_rows(const float* x, float* y, int64_t n, void* stream);
 
@@ -99,5 +99,39 @@ void exl3_dequant_down_f16_multi(const NativeExpertLayout& L, const void* const*
 /// One expert blob's gate/up and down matrices as fp16 in a single launch when gu_type == d_type.
 void exl3_dequant_expert_f16(const NativeExpertLayout& L, const void* blob, uint16_t* dst_gu, uint16_t* dst_dn,
                              void* stream);
+
+/// Device descriptor for CUDA-graph-compatible v8 gateless EXL3 (`mul1`) grouped dispatch (abliter8-ai, MIT).
+struct Exl3GatelessDesc {
+    uint32_t vec_off = 0;    ///< byte offset of [suh_u, svh_u, suh_d, svh_d] inside expert blob
+    uint32_t down_off = 0;   ///< byte offset of down matrix inside expert blob
+    uint16_t up_k2 = 0;      ///< EXL3 mul1 k2 (2 * bpw) for up matrix
+    uint16_t down_k2 = 0;    ///< EXL3 mul1 k2 (2 * bpw) for down matrix
+};
+Exl3GatelessDesc exl3_gateless_desc(int gu_type, int d_type, int64_t n_in, int64_t n_out);
+void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3GatelessDesc* expert_descs,
+                                         const int32_t* ent_expert_ids, const unsigned long long* grp_ptr,
+                                         const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
+                                         const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const float* x,
+                                         void* scratch, float* out, void* stream, int64_t grid_groups = 0,
+                                         float relu2_cap = 0.f);
+void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t mat_off, size_t suh_off, size_t svh_off,
+                                const void* const* blobs, uint16_t* const* dst, int n, void* stream);
+void exl3_dequant_slice_f16(int type, int64_t n_in, int64_t n_out, const void* trellis, const void* suh, const void* svh,
+                            uint16_t* dst, void* stream);
+
+struct Exl3DenseSlice {
+    const void* trellis = nullptr;
+    const void* suh = nullptr;
+    const void* svh = nullptr;
+    int type = 0;
+    int n_out = 0;
+};
+size_t exl3_dense_scratch_bytes(int64_t n_in, int64_t n_out_total, int max_ncols = 8, int max_slices = 4);
+void exl3_dense_gemv(int n_in, int n_slices, const Exl3DenseSlice* slices, const float* x, float* y, int ld_out,
+                     int ncols, void* scratch, void* stream, bool narrow_only = false);
+void exl3_dequant_rows_to_mx8(int type, const void* trellis, const void* suh, const void* svh, int64_t n_in,
+                              int64_t n_out, const int32_t* row_ids, int64_t n_rows, uint8_t* dst_mx8,
+                              uint16_t* tmp_f16, int64_t chunk_rows, void* stream);
+void exl3_f32_to_f16(const float* src, uint16_t* dst, int64_t n, void* stream);
 
 }  // namespace basalt::kernels

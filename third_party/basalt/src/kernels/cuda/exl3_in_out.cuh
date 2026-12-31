@@ -10,6 +10,7 @@
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/pdl.hpp"
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -122,6 +123,50 @@ __global__ void __launch_bounds__(kHad) exl3_mid_v8_dev_kernel(const unsigned lo
     __shared__ float smax[4];
     exl3_mid_stage(blockIdx.x, blockIdx.y, threadIdx.x, sm, smax, grp_ptr, grp_start, n_groups, gu, ha,
                    0, nullptr, n_embd, n_ff, cap, swiglu_limit, 0.f, 0.f, descs, ent_expert_ids, ent_dst);
+}
+
+// h[e] = H (w2.suh * relu2(uv)), split, uv = H (w1 inner) * w1.svh: the gateless expert's squared-ReLU middle,
+// relu2(x) = relu(c tanh(x / c))^2 with c = clamp, the tanh rounded to bf16 first (the rounding is part of the
+// activation; the model was trained with it).  The blob's vector tail is the non-gated [w1.suh (ne) | w1.svh (nf) |
+// w2.suh (nf) | w2.svh (ne)]: w1.svh sits where the gated tail keeps the gate's, w2.suh one n_ff earlier than the
+// gated down's.  Grid (n_ff / 128, cap), 128 threads.
+__global__ void __launch_bounds__(kHad) exl3_mid_relu2_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                                              const int32_t* __restrict__ grp_start,
+                                                              const int32_t* __restrict__ n_groups,
+                                                              const float* __restrict__ up, ActRef ha, size_t vec_off,
+                                                              int n_embd, int n_ff, long long cap, float clamp) {
+    __shared__ float sm[kHad];
+    __shared__ float smax[4];
+    pdl_launch_dependents();
+    pdl_wait();
+    const int e = (int) blockIdx.y, g = group_of(grp_start, *n_groups, e);
+    if (g < 0) return;
+    const int tx = (int) threadIdx.x;
+    const int i = (int) blockIdx.x * kHad + tx;
+    const __half* vec = (const __half*) (grp_ptr[g] + vec_off);
+    const float uv = fwht128(up[(size_t) e * n_ff + i], sm, tx) * __half2float(vec[n_embd + i]);
+    const float c = __bfloat162float(__float2bfloat16(clamp * tanhf(uv / clamp)));
+    const float h = c > 0.0f ? c * c : 0.0f;
+    split128(fwht128(h * __half2float(vec[n_embd + n_ff + i]), sm, tx), smax, ha, (size_t) e, n_ff, (int) blockIdx.x,
+             tx);
+}
+
+// out[dst[e]] = H (down inner) * w2.svh of the non-gated tail (at ne + 2 nf, one n_ff before the gated down's).
+// Grid (n_embd / 128, cap), 128 threads.
+__global__ void __launch_bounds__(kHad) exl3_out_relu2_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                                              const int32_t* __restrict__ grp_start,
+                                                              const int32_t* __restrict__ n_groups,
+                                                              const int32_t* __restrict__ ent_dst,
+                                                              const float* __restrict__ dn, float* __restrict__ out,
+                                                              size_t vec_off, int n_embd, int n_ff) {
+    __shared__ float sm[kHad];
+    pdl_wait();
+    const int e = (int) blockIdx.y, g = group_of(grp_start, *n_groups, e);
+    if (g < 0) return;
+    const int tx = (int) threadIdx.x;
+    const int i = (int) blockIdx.x * kHad + tx;
+    const __half* svh = (const __half*) (grp_ptr[g] + vec_off) + n_embd + 2 * n_ff;
+    out[(size_t) ent_dst[e] * n_embd + i] = fwht128(dn[(size_t) e * n_embd + i], sm, tx) * __half2float(svh[i]);
 }
 
 // out[dst[e]] = H (down inner) * svh_d.  Grid (n_embd / 128, cap).

@@ -7,6 +7,7 @@
 #include "basalt/adapter/bank.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/pooled_kv.hpp"
+#include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/tp_allreduce.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/batch_driver.hpp"
@@ -42,12 +43,15 @@ constexpr int kMaxDrafts = 3;
 // are given rows kDraftCtxMin at a time
 constexpr int64_t kDraftCtxRows = 512, kDraftCtxPromptRows = 384, kDraftCtxMin = 4;
 
-/// An MXFP8 matrix (type 46) [rows][K] on the card.
+/// An MXFP8 matrix (type 46) [rows][K], restored native BF16, or native EXL3 (1..4 slices).
 struct Mx8 {
     const uint8_t* w = nullptr;
     int64_t rows = 0, K = 0;
     bool paired = false;
     const uint16_t* bf16 = nullptr;  ///< official native path: restored BF16, no MXFP8
+    int exl3_n = 0;
+    basalt::kernels::Exl3DenseSlice exl3[4] = {};
+    bool is_exl3() const { return exl3_n > 0; }
 };
 /// A BF16 matrix [rows][K] on the card.
 struct Bf16 {
@@ -162,6 +166,10 @@ public:
     int stage_experts() const { return stage_experts_; }
     uint64_t stage_slot() const { return stage_slot_; }
     bool experts_off() const;
+    bool has_exl3_dense() const { return has_exl3_dense_; }
+    const basalt::kernels::Exl3GatelessDesc* exl3_descs(int l) const {
+        return (size_t) l < exl3_descs_.size() ? exl3_descs_[(size_t) l] : nullptr;
+    }
     /// Whether short reads beside a peer stay on the decode windows up to kPromptChunkFromPeer rows (pass_plan.hpp). Decided once,
     /// from the placement the start ends with: experts that move later do not change which path a read takes.
     bool prompt_peer_windows() const { return prompt_peer_windows_; }
@@ -328,6 +336,8 @@ private:
     bool prompt_peer_windows_ = false;
     uint64_t prompt_reserve_bytes_ = 0, tier_ram_room_ = 0, kv_host_bytes_ = 0;
     std::unique_ptr<core::ExpertTier> tier_;
+    std::vector<const basalt::kernels::Exl3GatelessDesc*> exl3_descs_;   // v8 mixed-rate per-layer device descriptors
+    bool has_exl3_dense_ = false;
     std::unique_ptr<TierExperts> experts_;
     std::unique_ptr<TpExpertStore> tp_experts_;
     float* tier_rows_ = nullptr;

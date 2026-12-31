@@ -8,6 +8,7 @@ _TOOLS = Path(__file__).resolve().parents[1] / "tools"
 if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 import muse_nvfp4  # noqa: E402
+from text import nano_exl3  # noqa: E402
 
 OFFICIAL = (
     "consolidated-00001-of-00004.safetensors",
@@ -48,6 +49,11 @@ def require_official_dir(path: str | Path) -> Path:
             raise OfficialDirError(str(exc)) from exc
         refuse_basalt(root)
         return root.resolve()
+    if nano_exl3.looks_like_nano_exl3_dir(root):
+        try:
+            return nano_exl3.require_nano_exl3_dir(root)
+        except nano_exl3.NanoExl3Error as exc:
+            raise OfficialDirError(str(exc)) from exc
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise OfficialDirError(f"missing official file: {name}")

@@ -17,6 +17,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from text.official import OFFICIAL, OfficialDirError, refuse_basalt
+from text import nano_exl3
 
 _TOOLS = Path(__file__).resolve().parents[1] / "tools"
 if str(_TOOLS) not in sys.path:
@@ -490,6 +491,11 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
                                                assistant_dir=muse_nvfp4.assistant_dir_from())
         except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
+    if nano_exl3.looks_like_nano_exl3_dir(root):
+        try:
+            return nano_exl3.create_plan(root, cache_dir, pin_official=pin_official)
+        except nano_exl3.NanoExl3Error as exc:
+            raise PlanError(str(exc)) from exc
     for name in OFFICIAL:
         if not (root / name).is_file():
             raise PlanError(f"missing official file: {name}")
@@ -568,6 +574,13 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
                                                assistant_dir=assistant_dir)
         except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
+    if nano_exl3.looks_like_nano_exl3_dir(root):
+        if assistant_dir:
+            raise PlanError("--assistant is only valid with an official Muse directory")
+        try:
+            return nano_exl3.ensure_plan(root, cache_dir, pin_official=pin_official)
+        except nano_exl3.NanoExl3Error as exc:
+            raise PlanError(str(exc)) from exc
     if assistant_dir:
         raise PlanError("--assistant is only valid with an official Muse directory")
     for name in OFFICIAL:
@@ -611,6 +624,15 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
             log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
             return plan_dir
         except (muse_nvfp4.MuseError, OfficialDirError) as exc:
+            raise PlanError(str(exc)) from exc
+    if nano_exl3.looks_like_nano_exl3_dir(root):
+        if assistant_dir:
+            raise PlanError("--assistant is only valid with an official Muse directory")
+        try:
+            plan_dir = nano_exl3.verify_plan(root, cache_dir, pin_official=pin_official)
+            log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
+            return plan_dir
+        except nano_exl3.NanoExl3Error as exc:
             raise PlanError(str(exc)) from exc
     if assistant_dir:
         raise PlanError("--assistant is only valid with an official Muse directory")
