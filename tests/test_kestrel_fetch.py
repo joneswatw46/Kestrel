@@ -10,7 +10,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -48,6 +48,8 @@ class FakeHub:
         self.auth_headers = []
         self.corrupt = set()
         self.redirect_lfs = False
+        self.double_redirect = False
+        self.paginate = ""
         self.cdn_base = ""
 
     def resolve(self, repo):
@@ -137,7 +139,19 @@ class Handler(BaseHTTPRequestHandler):
                 if repo not in HUB.repos or HUB.repos[repo]["sha"] != commit:
                     self._send(404, json.dumps({"error": "not found"}))
                     return
-                self._send(200, json.dumps(HUB.tree(repo)))
+                listing = HUB.tree(repo)
+                if HUB.paginate == repo:
+                    cursor = parse_qs(parsed.query).get("cursor", [""])[0]
+                    if cursor != "2":
+                        self._send(
+                            200,
+                            json.dumps(listing[:1]),
+                            extra={"Link": '<?recursive=true&cursor=2>; rel="next"'},
+                        )
+                        return
+                    self._send(200, json.dumps(listing[1:]))
+                    return
+                self._send(200, json.dumps(listing))
                 return
             if "/revision/" in rest:
                 repo, _, rev = rest.partition("/revision/")
@@ -152,6 +166,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, json.dumps({"error": "not found"}))
                 return
             self._send(200, json.dumps(HUB.info(repo)))
+            return
+        if path.startswith("/linked-hop/"):
+            parts = path.lstrip("/").split("/")
+            repo = HUB.resolve(parts[1] + "/" + parts[2])
+            rel = "/".join(parts[3:])
+            data = HUB.repos[repo]["files"][rel]
+            location = f"{HUB.cdn_base}/cdn/{repo}/{rel}"
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("ETag", '"' + ("cd" * 32) + '"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         if "/resolve/" in path:
             # /org/name/resolve/sha/file
@@ -168,6 +194,14 @@ class Handler(BaseHTTPRequestHandler):
             data = HUB.repos[repo]["files"].get(rel)
             if data is None:
                 self._send(404, "missing file")
+                return
+            if HUB.double_redirect and (rel.endswith(".safetensors") or rel.endswith(".gguf") or len(data) > 64):
+                location = f"/linked-hop/{repo}/{rel}"
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("X-Linked-Etag", '"' + sha256(data) + '"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             if HUB.redirect_lfs and (rel.endswith(".safetensors") or rel.endswith(".gguf") or len(data) > 64):
                 location = f"{HUB.cdn_base}/cdn/{repo}/{rel}"
@@ -270,6 +304,8 @@ class FetchTests(unittest.TestCase):
         HUB.auth_headers.clear()
         HUB.corrupt.clear()
         HUB.redirect_lfs = False
+        HUB.double_redirect = False
+        HUB.paginate = ""
         HUB.cdn_base = self.cdn_base
         CDN_AUTH.clear()
         self.tmp = tempfile.TemporaryDirectory()
@@ -855,6 +891,116 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(sidecar["classification"]["kind"], "official")
         self.assertEqual(sidecar["upstream"]["official_repo"], "meta/Official-NVFP4")
         self.assertEqual(sidecar["sampling"]["packer_preference"], "downloaded")
+
+    def test_official_parent_with_base_model_is_kept(self):
+        chat_sha = "abababababababababababababababababababab"
+        HUB.add_repo(
+            "acme/Official-7B-Chat",
+            chat_sha,
+            {
+                "config.json": json.dumps({"model_type": "chat"}),
+                "generation_config.json": json.dumps({"temperature": 0.3, "top_p": 0.8}),
+                "tokenizer.json": json.dumps({"chat": True}),
+                "README.md": "---\nbase_model: acme/Official-7B\n---\n# official chat\n",
+                "model.safetensors": b"CHAT-WEIGHTS-" + b"c" * 80,
+            },
+            card={"base_model": "acme/Official-7B"},
+        )
+        HUB.add_repo(
+            "quant/Chat-GGUF",
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            {
+                "README.md": (
+                    "---\nbase_model: acme/Official-7B-Chat\n"
+                    "base_model_relation: quantized\n---\n# chat quant\n"
+                ),
+                "model.gguf": b"CHAT-GGUF-" + b"g" * 80,
+            },
+            card={"base_model": "acme/Official-7B-Chat", "base_model_relation": "quantized"},
+            tags=["gguf"],
+        )
+        sidecar, _ = self.download("quant/Chat-GGUF")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B-Chat")
+        self.assertEqual(sidecar["sampling"]["temperature"], 0.3)
+        self.assertEqual(sidecar["sampling"]["official"]["repo"], "acme/Official-7B-Chat")
+        created = json.loads((self.dir / "generation_config.json").read_text(encoding="utf-8"))
+        self.assertEqual(created["temperature"], 0.3)
+        self.assertEqual(
+            (self.dir / "tokenizer.json").read_bytes(),
+            HUB.repos["acme/Official-7B-Chat"]["files"]["tokenizer.json"],
+        )
+        self.dir = Path(self.tmp.name) / "chat"
+        direct, _ = self.download("acme/Official-7B-Chat")
+        self.assertTrue(direct["official"])
+        self.assertEqual(direct["upstream"]["official_repo"], "acme/Official-7B-Chat")
+
+    def test_repeat_download_keeps_created_files_verifiable(self):
+        first, _ = self.download("quant/Official-7B-GGUF")
+        self.assertTrue(first["sampling"]["created_generation_config"]["written"])
+        self.assertTrue(first["supplements"])
+        second, _ = self.download("quant/Official-7B-GGUF")
+        self.assertFalse(second["sampling"]["downloaded"]["generation_config_present"])
+        self.assertTrue(second["sampling"]["created_generation_config"]["written"])
+        paths = {item["path"] for item in second["supplements"]}
+        self.assertIn("tokenizer.json", paths)
+        verified = kf.verify_dir(self.dir)
+        self.assertTrue(verified["verification"]["ok"])
+        (self.dir / "generation_config.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(kf.FetchError):
+            kf.verify_dir(self.dir)
+
+    def test_unresolved_chain_still_prefers_found_official_sampling(self):
+        sidecar, _ = self.download("merge/Partial-Parents")
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
+        self.assertEqual(sidecar["sampling"]["packer_preference"], "official_upstream")
+        self.assertEqual(sidecar["sampling"]["temperature"], 0.6)
+
+    def test_relative_tree_pagination_is_followed(self):
+        HUB.paginate = "acme/Official-7B"
+        sidecar, _ = self.download("acme/Official-7B")
+        paths = {item["path"] for item in sidecar["files"]}
+        self.assertIn("README.md", paths)
+        self.assertIn("model.safetensors", paths)
+        self.assertGreater(len(paths), 1)
+
+    def test_later_redirect_does_not_replace_hub_etag(self):
+        HUB.double_redirect = True
+        sidecar, _ = self.download("acme/Official-7B")
+        self.assertTrue(sidecar["verification"]["ok"])
+        self.assertTrue((self.dir / "model.safetensors").is_file())
+
+    def test_supplements_stay_on_selected_official_parent(self):
+        HUB.add_repo(
+            "acme/Official-No-Tokenizer",
+            "efefefefefefefefefefefefefefefefefefefef",
+            {
+                "config.json": json.dumps({"model_type": "demo"}),
+                "generation_config.json": json.dumps({"temperature": 0.4}),
+                "README.md": "# official without tokenizer\n",
+                "model.safetensors": b"NOTOK-WEIGHTS-" + b"n" * 80,
+            },
+        )
+        HUB.add_repo(
+            "merge/Missing-Tokenizer",
+            "12121212121212121212121212121212121212ab",
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - acme/Official-No-Tokenizer\n  - acme/Official-Other\n"
+                    "base_model_relation: merge\n---\n# merge missing tokenizer\n"
+                ),
+                "model.safetensors": b"MERGENOTOK-" + b"m" * 80,
+            },
+            card={
+                "base_model": ["acme/Official-No-Tokenizer", "acme/Official-Other"],
+                "base_model_relation": "merge",
+            },
+        )
+        sidecar, _ = self.download("merge/Missing-Tokenizer")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-No-Tokenizer")
+        self.assertFalse((self.dir / "tokenizer.json").exists())
+        repos = {item["repo"] for item in sidecar["supplements"]}
+        self.assertNotIn("acme/Official-Other", repos)
 
 
 if __name__ == "__main__":

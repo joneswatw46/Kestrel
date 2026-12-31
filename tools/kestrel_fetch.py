@@ -310,10 +310,12 @@ def classify_repo(repo, card, files, tags):
     reasons = []
     relation = str((card or {}).get("base_model_relation") or "").strip().lower()
     bases = as_repo_list((card or {}).get("base_model"))
-    if bases:
-        reasons.append("base_model")
+    # Listing a base model is normal for an official publisher checkpoint.
+    # Only a derivative relation or a packaging marker makes the repo unofficial.
     if relation in NON_OFFICIAL_RELATIONS:
         reasons.append(f"base_model_relation:{relation}")
+    elif bases and relation:
+        reasons.append("base_model")
     blob = " ".join([
         repo.lower(),
         " ".join(str(tag).lower() for tag in (tags or [])),
@@ -501,8 +503,8 @@ class HubRedirectHandler(urllib.request.HTTPRedirectHandler):
         self.linked_etag = ""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        linked = headers.get("X-Linked-Etag") or headers.get("ETag") or ""
-        if linked:
+        linked = headers.get("X-Linked-Etag") or ""
+        if linked and not self.linked_etag:
             self.linked_etag = linked
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is None:
@@ -622,7 +624,7 @@ class HuggingFaceHub:
                         "lfs_oid": None,
                         "git_oid": git_oid,
                     })
-            url = next_link(link)
+            url = next_link(link, url, self.endpoint)
         files.sort(key=lambda item: item["path"])
         require(files, f"no files listed for {repo}@{commit}")
         return files
@@ -721,7 +723,7 @@ class HuggingFaceHub:
             raise
 
 
-def next_link(link_header):
+def next_link(link_header, current_url=None, endpoint=None):
     if not link_header:
         return None
     for part in link_header.split(","):
@@ -731,7 +733,14 @@ def next_link(link_header):
         start = section.find("<")
         end = section.find(">")
         if start != -1 and end != -1:
-            return section[start + 1:end]
+            target = section[start + 1:end]
+            if current_url:
+                target = urllib.parse.urljoin(current_url, target)
+            if endpoint:
+                hub_host = urllib.parse.urlsplit(endpoint).netloc
+                next_host = urllib.parse.urlsplit(target).netloc
+                require(next_host == hub_host, "tree pagination left the Hub host")
+            return target
     return None
 
 
@@ -1025,10 +1034,13 @@ def created_generation_payload(params):
 def collect_sampling(hub, repo, commit, files, local_dir, readme_text):
     gen_raw = None
     local_gen = Path(local_dir) / UPSTREAM_GEN_NAME if local_dir is not None else None
-    if local_gen is not None and local_gen.is_file():
+    repo_has_gen = files is None or UPSTREAM_GEN_NAME in file_names(files)
+    if repo_has_gen and local_gen is not None and local_gen.is_file():
         gen_raw = local_gen.read_bytes()
-    else:
+    elif repo_has_gen:
         gen_raw = load_generation_config_bytes(hub, repo, commit, files=files)
+    else:
+        gen_raw = None
     config = parse_generation_config(gen_raw) if gen_raw is not None else None
     params = extract_generation_params(config or {}, repo, commit, UPSTREAM_GEN_NAME) if config else {}
     readme = extract_readme_params(readme_text, repo, commit)
@@ -1053,7 +1065,7 @@ def build_sidecar(
 ):
     preferred = "downloaded"
     preferred_block = downloaded_sampling
-    if not classification["official"] and upstream.get("resolved") and official_sampling:
+    if not classification["official"] and official_sampling and official_sampling.get("repo"):
         preferred = "official_upstream"
         preferred_block = official_sampling
     flat_sampling = {}
@@ -1115,31 +1127,9 @@ def fill_missing_runtime_files(hub, dest, local_files, official_info, official_f
     dest = Path(dest)
     supplements = []
     local_names = {entry["path"] for entry in local_files}
-    for path in dest.rglob("*"):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(dest).as_posix()
-        if rel == SIDECAR_NAME or rel.startswith(UPSTREAM_DIR + "/"):
-            continue
-        if path.name.endswith(PARTIAL_SUFFIX):
-            continue
-        local_names.add(rel)
     sources = []
     if official_info and official_files:
         sources.append((official_info, official_files))
-    for hop in reversed(chain[1:]):
-        repo = hop.get("repo")
-        commit = hop.get("commit")
-        if not repo or not commit:
-            continue
-        if official_info and repo == official_info.get("repo"):
-            continue
-        try:
-            info = hub.model_info(repo, commit)
-            files = hub.list_files(info["repo"], info["commit"])
-        except FetchError:
-            continue
-        sources.append((info, files))
 
     needed = []
     for info, files in sources:
@@ -1155,12 +1145,18 @@ def fill_missing_runtime_files(hub, dest, local_files, official_info, official_f
             local_names.add(entry["path"])
 
     for info, entry in needed:
-        if log:
-            log(f"filling missing {entry['path']} from {info['repo']}@{info['commit']}")
-        hub.download_file(info["repo"], info["commit"], entry, dest, log=log)
         local = dest_path(dest, entry["path"])
-        checked = verify_local_file(local, entry)
-        require(checked["ok"], f"supplement verify failed for {entry['path']}: {checked['error']}")
+        if local.is_file():
+            checked = verify_local_file(local, entry)
+            require(checked["ok"], f"existing {entry['path']} does not match upstream: {checked['error']}")
+            if log:
+                log(f"kept existing {entry['path']} from {info['repo']}@{info['commit']}")
+        else:
+            if log:
+                log(f"filling missing {entry['path']} from {info['repo']}@{info['commit']}")
+            hub.download_file(info["repo"], info["commit"], entry, dest, log=log)
+            checked = verify_local_file(local, entry)
+            require(checked["ok"], f"supplement verify failed for {entry['path']}: {checked['error']}")
         supplements.append({
             "path": entry["path"],
             "size": checked["size"],
@@ -1184,6 +1180,8 @@ def ensure_generation_config(
     downloaded_readme,
     official_sampling,
     log=None,
+    previous=None,
+    repo_shipped=True,
 ):
     """Create generation_config.json only when the downloaded repo did not ship one.
 
@@ -1201,7 +1199,20 @@ def ensure_generation_config(
         "kept_existing": path.is_file(),
     }
     if path.is_file():
-        if downloaded_cfg is not None and not sampling_values_present(downloaded_params):
+        previous = previous or {}
+        if not repo_shipped and previous.get("written"):
+            current = sha256_file(path)
+            require(current == previous.get("sha256"),
+                    "previously created generation_config.json changed")
+            record.update({
+                "written": True,
+                "reason": "previously created generation_config.json kept",
+                "sha256": current,
+                "values": previous.get("values") or {},
+                "kept_existing": True,
+                "file": UPSTREAM_GEN_NAME,
+            })
+        elif downloaded_cfg is not None and not sampling_values_present(downloaded_params):
             record["reason"] = "existing generation_config.json lacks sampling values; left unchanged"
         else:
             record["reason"] = "existing generation_config.json kept"
@@ -1254,6 +1265,13 @@ def download_repo(
 ):
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    previous_sidecar = None
+    previous_path = dest / SIDECAR_NAME
+    if previous_path.is_file():
+        try:
+            previous_sidecar = json.loads(previous_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            previous_sidecar = None
     info = hub.model_info(repo, revision)
     files = hub.list_files(info["repo"], info["commit"])
     card, readme_text = load_card(hub, info, files)
@@ -1357,6 +1375,7 @@ def download_repo(
 
     supplements = fill_missing_runtime_files(
         hub, dest, files, official_info, official_files, upstream.get("chain") or [], log=log)
+    previous_created = ((previous_sidecar or {}).get("sampling") or {}).get("created_generation_config")
     created_generation_config = ensure_generation_config(
         dest,
         downloaded_cfg,
@@ -1364,6 +1383,8 @@ def download_repo(
         downloaded_readme,
         official_sampling,
         log=log,
+        previous=previous_created,
+        repo_shipped=UPSTREAM_GEN_NAME in file_names(files),
     )
     sidecar = build_sidecar(
         repo=info["repo"],
