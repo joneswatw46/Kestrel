@@ -1,8 +1,10 @@
 # 雲端環境與 RTX5000 派送
 
-本文件是現行三端流水線，舊收據對齊 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。雲端不得取得權重、SSH 金鑰或 GPU 憑證。產品樹已含 vendored `third_party/basalt`。正式生成與速度收據以 RTX5000 取鎖後的實測為準。本文件不授權合併、發布，也不把 V1 標成完成。
+本文件是現行三端流水線，舊收據對齊 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。雲端不得取得權重、SSH 金鑰或 GPU 憑證。產品樹已含 vendored `third_party/basalt`。正式生成與速度收據以 RTX5000 取鎖後的實測為準。本文件不把 V1 標成完成。
 
-**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源，例如 `tests/vision_weights.cpp`、`tests/vision_patch.cpp`、`tests/vision_text.cpp`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。Bugbot 略過、尚未完成、或 auto-mode skip，都不算乾淨審查。
+**擁有者角色。** 擁有者只提出需求，並處理需求與結果。中間步驟全部自動進行，不需擁有者介入：寫碼、CPU 單元測試、Bugbot 審查與修正、自動合併、Mac 組裝（拉取最新 `main`）、派送到 RTX5000。RTX5000 上的 GPU 測試只在擁有者明確要求執行時才開始。
+
+**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，PR 自動合併，Mac 再拉取最新 `main`。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包並自動派送到 RTX5000。GPU 測試只在擁有者明確要求執行時才開始，之後收收據並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源，例如 `tests/vision_weights.cpp`、`tests/vision_patch.cpp`、`tests/vision_text.cpp`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。Bugbot 略過、尚未完成、或 auto-mode skip，都不算乾淨審查。
 
 **文件修改例外：** 只改說明文字、規則與流程文字不需要驗證。這類變更沒有 CPU 單元測試門檻、不做 Mac 整合重測、不需要 RTX5000 GPU 收據，也不取獨占 GPU 鎖。`docs/` 底下的測試夾具、測試會讀的收據，或機器可讀輸入不算純文件；這類檔案變更仍要跑 CPU 套件。`docs/results/t37-sm120.csv` 由 `weight-plan` 與 `weight-benchmark` 讀取，改它仍要跑 CPU 單元測試。程式碼變更仍走雲端單元測試、Mac 整合、RTX5000 GPU 的正常流程。文件 PR 上的 Bugbot 評論仍要讀；文件問題可以在文件裡修好，不需要程式碼或測試證據。
 
@@ -11,24 +13,18 @@
 | 端 | 做什麼 | 不做什麼 |
 | --- | --- | --- |
 | 雲端 | 開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則、交 PR | 不拿權重、`.basalt` 包、SSH、GPU；不派送；不取 RTX5000 鎖；不宣稱 C1–C4 或 V1 完成 |
-| Mac | 讀完並處理 Bugbot 評論後整合；產品、kernel、引擎建置，或能影響 RTX5000 建置、打包、派送、GPU 測試的變更才打包、派送、收收據 | 不改產品或 kernel 碼，包括 `third_party/basalt`；不代替 RTX5000 跑 GPU 推論；純說明文字、規則或流程文字變更不做 Mac 整合重測，也不取 RTX5000 鎖 |
+| Mac | PR 合併後拉取最新 `main`；產品、kernel、引擎建置，或能影響 RTX5000 建置、打包、派送、GPU 測試的變更才自動打包並派送。RTX5000 上的 GPU 測試只在擁有者明確要求執行時才開始，之後收收據 | 不改產品或 kernel 碼，包括 `third_party/basalt`；不代替 RTX5000 跑 GPU 推論；純說明文字、規則或流程文字變更不做 Mac 整合重測，也不取 RTX5000 鎖 |
 | RTX5000 | 取鎖後做 GPU 建置、載入、生成、服務、對標，並留收據 | 不恢復舊服務，不跑未取鎖工作；不為純說明文字、規則或流程文字變更取鎖 |
 
-任何 PR 開出或更新後，先逐條讀完每一則 Bugbot bug comment。Mac 整合與 RTX5000 測試只在這次審核之後進行。見 [開發計畫](dev-plan.md) §5.1。
+任何 PR 開出或更新後，先逐條讀完每一則 Bugbot bug comment。自動合併與後續 Mac 組裝、派送只在這次審核之後進行。見 [開發計畫](dev-plan.md) §5.1。RTX5000 上的 GPU 測試只在擁有者明確要求執行時才開始。
 
-PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永不刪除 `main`。仍有未關閉 PR 或未合併獨有工作的分支不要刪。合併後本機 checkout 應回到 `main`，並與 `origin/main` 同步。
+當 PR 的 CPU 單元測試全部通過（`ctest -L tp1`，或文件修改例外），且 Bugbot 已審查目前 HEAD、沒有未處理發現（每一則發現都已修好，或已書面說明拒絕）時，該 PR 自動合併。不再需要擁有者手動核准。Bugbot 略過、尚未完成、或 auto-mode skip，都不算完成審查。
+
+PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永不刪除 `main`。仍有未關閉 PR 或未合併獨有工作的分支不要刪。PR 合併後，Mac 整合步驟拉取最新的 `main`。
 
 ### 依客戶端選擇開發雲端
 
-產品與 kernel 工作由發起端選定一個平台。Grok Build 派給 Cursor Cloud Agent。Codex Desktop／CLI 派給 Codex Cloud。已在對應雲端就直接執行，不得遞迴派工。Mac 負責協調與審查，不在本機改產品或 kernel 碼。
-
-**Grok Build 派工前檢查。** 雲端工作樹建立前，派工就可能把 Mac 上未追蹤的檔案傳到遠端暫存分支。每次派工都要先在實際送出的 Mac checkout 完成以下檢查。
-
-1. 先執行 `git status --porcelain=v1 --untracked-files=all`。只接受成功且輸出為空，任何已追蹤檔案的變更、已暫存變更或未追蹤檔案都禁止送出。另確認沒有權重、封裝包、收據、鎖檔、機密等私有檔案，包含 Git 忽略的檔案。
-2. 核對 `origin` 指向 GitHub 的 `joneswatw46/Kestrel`。用 `git branch --show-current` 確認目前分支，以實際分支名代入 `git ls-remote --exit-code origin refs/heads/<分支名>`，確認分支已發布。遠端分支最新 SHA、`git rev-parse HEAD` 與指定基線 SHA 三者必須相同。
-3. 任一檢查失敗、結果未知或不符就停止。若原 checkout 不乾淨，保留原狀，不得清除既有修改。若本機基線分支未被占用，可用 `git worktree add <新目錄> <基線分支>` 建立獨立工作樹。若分支已被占用或本機沒有該分支，用 `git clone --single-branch --branch <基線分支> https://github.com/joneswatw46/Kestrel.git <新目錄>` 從核實的遠端取得獨立工作樹。兩種情況都要在新目錄重新通過全部檢查。
-
-只有通過檢查的 Mac checkout 才能用 `cursor-agent cloud send` 派工。只送必要的任務說明、基線與範圍，禁止使用 `--push` 或傳送整段會話。
+產品與 kernel 工作由發起端選定一個平台。Grok Build 用 `cursor-agent cloud send` 派給 Cursor Cloud Agent。只送必要的任務說明、基線與範圍，禁止使用 `--push` 或傳送整段會話。Codex Desktop／CLI 派給 Codex Cloud。已在對應雲端就直接執行，不得遞迴派工。Mac 負責協調與審查，不在本機改產品或 kernel 碼。
 
 **Codex Cloud 環境與派工**
 
@@ -114,7 +110,7 @@ python3 -B tools/source_pack.py --worktree --out /tmp/kestrel-src.tgz
 python3 -B tools/rtx5000_deploy.py --rev HEAD --dry-run
 ```
 
-`--dry-run` 只印步驟。真正傳送要明確要求派送。`tools/rtx5000_deploy.py --execute` 目前仍關閉；在它打開前，Mac 按本節步驟手工派送，不得改由雲端連線。
+`--dry-run` 只印步驟。Mac 按本節步驟自動派送。GPU 測試只在擁有者明確要求執行時才開始。`tools/rtx5000_deploy.py --execute` 目前仍關閉；在它打開前，Mac 按本節步驟派送，不得改由雲端連線。
 
 ## 5. 遠端建置
 
