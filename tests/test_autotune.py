@@ -258,7 +258,10 @@ def exl3_geometry_and_repeats():
     except Rejected as exc:
         assert str(exc) == "input or token mismatch"
     else:
-        raise AssertionError("exact-token repeats must still reject a flip")
+        raise AssertionError("same-cache baseline comparison must still reject a flip")
+    # Repeats of the baseline or of a same-cache trial still use the near-tie
+    # rule, even though those trials keep token_identity against the baseline.
+    check_reference(flipped, baseline, token_identity=False, log=lines.append, label="repeat")
 
 
 class Fixture:
@@ -468,6 +471,20 @@ class Fixture:
                        check=True, capture_output=True)
         assert self.recipe.read_bytes() == saved
 
+    def near_tie_repeats(self):
+        saved = self.recipe.read_bytes()
+        # Pin every axis so the baseline is the only trial. Its token_identity
+        # flag stays true, which used to reject a greedy near-tie between rounds.
+        pinned = ["--auto-tune", "--expert-cache", "0", "--pool-workers", "0", "--slots", "1",
+                  "--spec", "2", "--kv", "fp8", "--kv-resident", "0", "--max-context", "8192"]
+        self.run(*pinned, fault="near-tie-repeat")
+        assert "no reliable baseline" not in self.log, self.log
+        assert "repeat request=" in self.log and "top2_gap=" in self.log, self.log
+        assert "saved autotune.json" in self.log, self.log
+        self.run(*pinned, fault="torn-repeat")
+        assert "no reliable baseline" in self.log and "using original settings" in self.log, self.log
+        assert "repeat request=" in self.log, self.log
+        self.recipe.write_bytes(saved)
 
     def resource_cross(self):
         fixed = ["--spec", "2", "--slots", "1", "--kv-resident", "0"]
@@ -625,6 +642,7 @@ if __name__ == "__main__":
         fixture.startup()
         fixture.invalidation()
         fixture.failures()
+        fixture.near_tie_repeats()
         fixture.muse_cases()
         fixture.resource_cross()
         fixture.full_load()

@@ -20,11 +20,13 @@ TOKENS = 24
 REQUESTS = 6
 RESERVE = TOKENS + 2
 MAX_BUDGET = 24
-# Chosen-token logprob gap allowed when expert_cache differs from the baseline.
-# Official Nano / uncensored unpinned Nano keep BF16 projections and MXFP4
-# experts: on-card decode uses GPU q8_1, off-card experts use CPU Q8_0. Those
-# paths are close but not bit-identical. The CPU fixture measures that gap;
-# a torn expert reload moves the fixture well past this bound.
+# Chosen-token logprob gap allowed when expert_cache differs from the baseline,
+# and on every repeat of one setting. Official Nano / uncensored unpinned Nano
+# keep BF16 projections and MXFP4 experts: on-card decode uses GPU q8_1,
+# off-card experts use CPU Q8_0. Those paths are close but not bit-identical.
+# MTP verify can also flip a greedy near-tie between rounds of the same
+# setting. The CPU fixture measures that gap; a torn expert reload moves the
+# fixture well past this bound.
 LOGPROB_TOL = 1.0
 TUNE_SAMPLING = {"temperature": 0, "seed": 42, "logprobs": 2}
 
@@ -334,12 +336,15 @@ def measure(engine, workload, tokenizer, reference, log, token_identity=True):
             if reference is not None:
                 check_reference(outputs, reference[repeat], token_identity, log, "baseline")
             if not workload.prompt_tokens and rounds:
-                # Repeats of one setting use the same near-tie rule as a relaxed
-                # baseline. MTP verify and the CPU expert path can flip a greedy
-                # near-tie between rounds; a torn reload still moves logprobs
-                # past LOGPROB_TOL.
-                check_reference(outputs, rounds[0], token_identity, log, "repeat")
-                if not token_identity and logprob_gap(outputs, rounds[0]) > LOGPROB_TOL:
+                # Repeats of one setting always use the near-tie rule. The
+                # trial's token_identity flag is for the baseline compare:
+                # same-cache trials still need exact tokens against the
+                # baseline. MTP verify and the CPU expert path can flip a
+                # greedy near-tie between rounds of the baseline or of a
+                # same-cache trial. A torn reload still moves logprobs past
+                # LOGPROB_TOL.
+                check_reference(outputs, rounds[0], token_identity=False, log=log, label="repeat")
+                if logprob_gap(outputs, rounds[0]) > LOGPROB_TOL:
                     raise Rejected("unstable greedy output")
             rounds.append(outputs)
             if repeat:

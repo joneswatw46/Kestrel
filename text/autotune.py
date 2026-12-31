@@ -297,8 +297,10 @@ def tune(configs, options, workload, tokenizer):
                 # On-card decode uses GPU q8_1 activations and CUDA MXFP4 kernels.
                 # Those paths are close but not bit-identical, so greedy tokens
                 # can differ from an auto-placed baseline without a cache bug.
-                # Same-cache trials still need exact tokens. A different cache
-                # must stay self-consistent across repeats and keep chosen-token
+                # Same-cache trials still need exact tokens against the
+                # baseline. Repeats of any setting, including the baseline,
+                # accept a greedy near-tie. A different cache must stay
+                # self-consistent across repeats and keep chosen-token
                 # logprobs within LOGPROB_TOL of the baseline.
                 token_identity = baseline_cache is None or config.expert_cache == baseline_cache
                 if not token_identity:
