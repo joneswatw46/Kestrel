@@ -482,8 +482,8 @@ void bench_mla() {
         int32_t *df = dev(firsts), *dc = dev(counts), *dl = dev(cl);
         const int maxc = ring ? 512 : stride;
         void* work = nullptr;
-        cudaMalloc(&work, mla_attend_work_bytes(heads, maxc, 8));
-        cudaMemset(work, 0, mla_attend_work_bytes(heads, maxc, 8));
+        cudaMalloc(&work, mla_attend_work_bytes(heads, maxc, rows));
+        cudaMemset(work, 0, mla_attend_work_bytes(heads, maxc, rows));
         RowSpans rs;
         rs.firsts = df;
         rs.counts = dc;
