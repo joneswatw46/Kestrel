@@ -449,6 +449,21 @@ class FetchTests(unittest.TestCase):
             card={"base_model": ["lab/SFT-A", "lab/SFT-B"], "base_model_relation": "merge"},
         )
         HUB.add_repo(
+            "merge/Cycle-And-Official",
+            "7878787878787878787878787878787878787878",
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - cycle/Repo-A\n  - acme/Official-7B\n"
+                    "base_model_relation: merge\n---\n# cycle and official\n"
+                ),
+                "model.safetensors": b"CYCLEOFF-" + b"c" * 80,
+            },
+            card={
+                "base_model": ["cycle/Repo-A", "acme/Official-7B"],
+                "base_model_relation": "merge",
+            },
+        )
+        HUB.add_repo(
             "merge/Partial-Parents",
             "6666666666666666666666666666666666666666",
             {
@@ -680,6 +695,12 @@ class FetchTests(unittest.TestCase):
         self.assertFalse(sidecar["upstream"]["resolved"])
         self.assertIn("cycle at", sidecar["upstream"]["reason"])
         self.assertIsNone(sidecar["upstream"]["official_repo"])
+
+    def test_cyclic_merge_branch_is_not_reported_resolved(self):
+        sidecar, _ = self.download("merge/Cycle-And-Official")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertIn("cycle at", sidecar["upstream"]["reason"])
 
     def test_hop_limit_is_not_reported_resolved(self):
         previous = None

@@ -830,29 +830,28 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         }
 
     hops = 0
-    pending = [(base, relation or "derivative") for base in bases]
     official = None
     unresolved_reasons = []
-    revisits = []
-    visited = {start_repo: {"base_model": list(bases), "official": start_class["official"]}}
-    while pending:
-        parent, rel = pending.pop(0)
+    path = {start_repo}
+
+    def visit(parent, rel):
+        nonlocal hops, official
         if not looks_like_repo_id(parent):
             unresolved_reasons.append(f"base_model is not an HF repo id: {parent}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
-            continue
+            return
+        if parent in path:
+            unresolved_reasons.append(f"cycle at {parent}")
+            return
         if parent in seen:
-            prior = visited.get(parent) or {}
-            # A second visit of an already processed repo is a shared ancestor, not a cycle.
-            if prior.get("base_model") and not prior.get("official"):
-                revisits.append(parent)
-            continue
+            # Already finished on another branch: shared ancestor, not a cycle.
+            return
         hops += 1
         if hops > MAX_CHAIN:
             unresolved_reasons.append("upstream chain exceeded hop limit")
-            pending.insert(0, (parent, rel))
-            break
+            return
         seen.add(parent)
+        path.add(parent)
         try:
             info = hub.model_info(parent)
             files = hub.list_files(info["repo"], info["commit"])
@@ -860,12 +859,9 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         except FetchError as exc:
             unresolved_reasons.append(f"could not resolve {parent}: {exc}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
-            continue
+            path.remove(parent)
+            return
         classification = classify_repo(info["repo"], card, files, info.get("tags"))
-        visited[info["repo"]] = {
-            "base_model": list(classification.get("base_model") or []),
-            "official": classification["official"],
-        }
         chain.append({
             "repo": info["repo"],
             "commit": info["commit"],
@@ -876,19 +872,19 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
             official = (info["repo"], info["commit"], classification, card, files)
         elif not classification["base_model"] and official is None:
             official = (info["repo"], info["commit"], classification, card, files)
-        next_bases = classification.get("base_model") or []
         next_rel = classification.get("base_model_relation") or "derivative"
-        for base in next_bases:
-            pending.append((base, next_rel))
+        for base in classification.get("base_model") or []:
+            visit(base, next_rel)
+        path.remove(parent)
+
+    for base in bases:
+        visit(base, relation or "derivative")
 
     unresolved_reason = "; ".join(dict.fromkeys(unresolved_reasons)) or None
     if official is None:
-        reason = unresolved_reason
-        if not reason and revisits:
-            reason = f"cycle at {revisits[0]}"
         return {
             "resolved": False,
-            "reason": reason or "upstream chain could not be resolved",
+            "reason": unresolved_reason or "upstream chain could not be resolved",
             "chain": chain,
             "official_repo": None,
             "official_commit": None,
