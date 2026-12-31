@@ -558,6 +558,8 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
         self.assertFalse(sidecar["official"])
         self.assertEqual(sidecar["sampling"]["packer_preference"], "official_upstream")
+        self.assertEqual(sidecar["sampling"]["temperature"], 0.6)
+        self.assertEqual(sidecar["sampling"]["top_p"], 0.95)
         official = sidecar["sampling"]["official"]["generation_config"]
         self.assertEqual(official["temperature"]["value"], 0.6)
         self.assertEqual(official["temperature"]["repo"], "acme/Official-7B")

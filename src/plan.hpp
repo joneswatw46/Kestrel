@@ -109,6 +109,8 @@ bool follow_kir_load_order(const std::filesystem::path& model_dir,
                            std::vector<std::string>& visited,
                            std::string& err);
 
+bool is_kestrel_pack(const std::filesystem::path& root);
+
 std::filesystem::path default_plan_cache();
 
 // True when KESTREL_UNPINNED_WEIGHTS is set to a value other than empty or 0.

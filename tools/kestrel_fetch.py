@@ -1037,6 +1037,11 @@ def build_sidecar(
     if not classification["official"] and upstream.get("resolved") and official_sampling:
         preferred = "official_upstream"
         preferred_block = official_sampling
+    flat_sampling = {}
+    preferred_params = (preferred_block or {}).get("generation_config") or {}
+    for key, entry in preferred_params.items():
+        if isinstance(entry, dict) and "value" in entry:
+            flat_sampling[key] = entry["value"]
     sidecar = {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
@@ -1066,6 +1071,7 @@ def build_sidecar(
             ),
         },
         "sampling": {
+            **flat_sampling,
             "packer_preference": preferred,
             "packer_note": (
                 "The .kestrel packer should prefer sampling.values from "

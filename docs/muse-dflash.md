@@ -9,7 +9,7 @@
 - 目標：`meta-models/Muse-Glimmer-1.5-30B-NVFP4` revision `10be8b0abc62ea899ac715f7d9ad29517b203604`
 - Assistant：`meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant` revision `29586efd3008f8df8f0c6fd573ec283e3cd85e43`
 
-啟動使用顯式 `--assistant DIR`。不從目標目錄的 `dflash.*` 檔名偵測 drafter。產品路徑不讀 `.basalt`，不把 drafter 寫進目標 checkpoint，不在載入時呼叫 `convert.py`，也不重量子化 assistant。
+啟動使用顯式 `--assistant DIR`。轉換後的 `.kestrel` 若已裝入 assistant，載入該包時可省略 `--assistant`。不從目標目錄的 `dflash.*` 檔名偵測 drafter。產品路徑不讀 `.basalt`，不把 drafter 寫進目標 checkpoint，不在載入時呼叫 `convert.py`，也不重量子化 assistant。
 
 Assistant 官方四檔：`config.json`、`hf_quant_config.json`、`model.safetensors`、`model.safetensors.index.json`。架構是 `DFlash2DraftModel` / `qwen3`，153 張量，前綴 `candidate_selector` / `fc` / `hidden_norm` / `layers` / `norm`。投影為 W4A16_NVFP4 group 16；selector、conv、norm 為 BF16。沒有 `dflash.*` 名稱，也沒有 `input_scale`。Drafter 沒有自己的 embedding／head，讀目標的。幾何為 5 層、hidden 6656、vocab 202048、block 16、taps 1/13/25/37/49。
 

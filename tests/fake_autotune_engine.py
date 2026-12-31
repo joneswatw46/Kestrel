@@ -25,7 +25,7 @@ if kv == "default" and mode != "capacity":
 muse = (Path(arg("--model")) / "config.json").exists()
 with (root / "calls").open("a") as out:
     print(json.dumps([os.getpid(), sys.argv[1:]]), file=out)
-signal.signal(signal.SIGTERM, signal.SIG_IGN if mode in ("silent", "mixed") else signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if mode in ("silent", "mixed", "ignore-quit") else signal.SIG_DFL)
 if mode == "silent":
     time.sleep(120)
 if mode == "mixed":
@@ -59,6 +59,11 @@ pending = []
 for line in sys.stdin:
     words = line.split()
     if words[0] == "QUIT":
+        if mode == "ignore-quit":
+            continue
+        if mode == "slow-close":
+            # Simulate a READY engine that is still flushing a cache image.
+            time.sleep(3)
         break
     if words[0] == "ENC":
         assert "--vision" in sys.argv and not pending
@@ -104,9 +109,13 @@ for line in sys.stdin:
     else:
         delay = 0.001 if slots == 2 else 0.003 if slots == 1 else 0.016
     summary = f"0 0 0 0 0 0 0 0.0 {length} 0 0 1.0"
+    logprobs = any(word.startswith("logprobs=") for word in words)
+    pick_lp = "-0.250000" if expert == "auto" else "-0.310000"
     if slots == 1:
         time.sleep(delay)
         for _ in range(count):
+            if logprobs:
+                print("P", token, pick_lp)
             print("T", token)
         print("DONE", count, length, "1 1", end, summary, flush=True)
     else:
@@ -118,6 +127,9 @@ for line in sys.stdin:
             time.sleep(delay)
             for slot, embedding in pending:
                 assert embedding is None or embedding.is_file()
+                if logprobs:
+                    for _ in range(count):
+                        print("BP", slot, token, pick_lp)
                 print("BT", slot, *([token] * count))
                 print("BDONE", slot, count, end, "1.0", flush=True)
             pending.clear()

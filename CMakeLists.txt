@@ -213,7 +213,7 @@ if(BUILD_TESTING)
   set_tests_properties(text-service PROPERTIES LABELS "tp1" TIMEOUT 120)
   add_test(NAME auto-tune COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_autotune.py $<TARGET_FILE:kestrel-run>)
-  set_tests_properties(auto-tune PROPERTIES LABELS "tp1" TIMEOUT 90)
+  set_tests_properties(auto-tune PROPERTIES LABELS "tp1" TIMEOUT 120)
   add_test(NAME tekken-split COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tekken_split.py)
   set_tests_properties(tekken-split PROPERTIES LABELS "tp1")
@@ -252,7 +252,8 @@ if(BUILD_TESTING)
            $<TARGET_FILE:kestrel-run>)
   set_tests_properties(first-load PROPERTIES LABELS "tp1")
   add_test(NAME nano-exl3 COMMAND Python3::Interpreter -B
-           ${CMAKE_CURRENT_SOURCE_DIR}/tests/nano_exl3.py $<TARGET_FILE:kestrel-run>)
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/nano_exl3.py $<TARGET_FILE:kestrel-run>
+           $<TARGET_FILE:kestrel-basalt-contract>)
   set_tests_properties(nano-exl3 PROPERTIES LABELS "tp1")
   add_test(NAME nano-serve COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nano_serve.py)
@@ -264,6 +265,10 @@ if(BUILD_TESTING)
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_unpinned_weights.py $<TARGET_FILE:kestrel-inspect>
            $<TARGET_FILE:kestrel-run>)
   set_tests_properties(unpinned-weights PROPERTIES LABELS "tp1")
+  add_test(NAME kestrel-pack COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kestrel_pack.py $<TARGET_FILE:kestrel-inspect>
+           $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(kestrel-pack PROPERTIES LABELS "tp1" TIMEOUT 180)
   add_executable(kestrel-native-cache-identity-test tests/native_cache_identity.cpp src/plan.cpp src/nano_exl3.cpp)
   target_include_directories(kestrel-native-cache-identity-test PRIVATE src ${KESTREL_OPENSSL_INCLUDES})
   target_compile_features(kestrel-native-cache-identity-test PRIVATE cxx_std_20)

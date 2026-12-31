@@ -13,7 +13,7 @@ Kestrel 是 AI Lab 的本地推論引擎。V1 只做一件產品事：在 RTX PR
 | 模型 | `mistralai/NemoChonk-Nano-95B-A7B-Preview` revision `8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07` |
 | 權重 | 官方七檔，SHA-256 以 `tests/sm120.sha256` 為準 |
 | 執行核心 | Basalt v0.12.0，tag 提交 `09a63c28966a905ba28752d74fd99a7ce970c961`，只建 `mistral5` 與 `museglimmer` |
-| 產品格式 | 官方原生目錄。拒絕 `.basalt`。載入期不做 MXFP8 改寫 |
+| 產品格式 | 官方原生目錄，或轉換後的獨立 `.kestrel` 包。拒絕 `.basalt`。載入期不做 MXFP8 改寫。`.kestrel` 是核對過的獨立產品格式，轉換後原始目錄可選 |
 | 中間層 | `model.lock`、`model.kir`、`execution.kplan`，外加 `hash.receipt` |
 | 服務 | 單路 Tekken 文字 API、串流、取消 |
 | 速度 | 對標同一張卡、300 W 上的 Basalt。TTFT、Prefill、Decode 都要能量到 |

@@ -13,11 +13,12 @@ from dataclasses import asdict, dataclass, replace
 from itertools import combinations, islice, product
 from pathlib import Path
 
-from text.engine import (MAX_SERVE_SLOTS, EngineError, ProcessEngine, expert_shape,
-                         validate_kv, validate_resources)
+from text.engine import (MAX_SERVE_SLOTS, EngineCleanupError, EngineError, ProcessEngine,
+                         expert_shape, validate_kv, validate_resources)
 from text.plan import PLAN_FILES, _publish, digest, encode, hash_file, unique_fields
 from text.spec import resolve_spec
-from text.tune_workload import MAX_BUDGET, REQUESTS, Rejected, Trial, Workload, measure
+from text.tune_workload import (LOGPROB_TOL, MAX_BUDGET, REQUESTS, Rejected, Trial, Workload,
+                                measure)
 
 
 def reason(exc):
@@ -204,16 +205,24 @@ def identity(args, family, plan_dir, plan, sampling):
         raise Rejected("plan changed")
     extra = []
     model_dir = Path(getattr(args, "model_dir", "") or "")
+    pack_id = None
     if model_dir.is_dir():
         from text import nano_exl3
-        if nano_exl3.looks_like_nano_exl3_dir(model_dir):
+        from text.kestrel_pack import is_kestrel_dir, pack_identity
+        if is_kestrel_dir(model_dir) and (model_dir / "kestrel.manifest").is_file():
+            pack_id = pack_identity(model_dir)
+        elif nano_exl3.looks_like_nano_exl3_dir(model_dir):
             extra = nano_exl3.autotune_format_key(model_dir)
+    elif plan_dir.is_dir():
+        from text.kestrel_pack import is_kestrel_dir, pack_identity
+        if is_kestrel_dir(plan_dir) and (plan_dir / "kestrel.manifest").is_file():
+            pack_id = pack_identity(plan_dir)
     lock_obj = json.loads(lock)
     unpinned = bool(getattr(args, "unpinned_weights", False) or lock_obj.get("unpinned") is True)
     plan_hashes = lock_obj.get("sha256") or lock_obj.get("files")
     key = digest(encode([files, family, bool(args.assistant), hash_file(Path(binary)), bus, gpu,
                          args.vision, args.max_tokens, args.encode_timeout, sampling, extra,
-                         unpinned, plan_hashes]))
+                         unpinned, plan_hashes, pack_id]))
     return key, bus
 
 
@@ -270,6 +279,7 @@ def check_ready(engine, line, bus):
 def tune(configs, options, workload, tokenizer):
     log(f"trials={len(configs)} requests={REQUESTS} vision={options['vision']} {workload}")
     reference = None
+    baseline_cache = None
     scores = []
     for index, config in enumerate(configs):
         log(f"trial={index} {config}")
@@ -280,7 +290,23 @@ def tune(configs, options, workload, tokenizer):
             timer = threading.Timer(workload.timeout, engine.abort_trial)
             try:
                 timer.start()
-                output, score = measure(engine, workload, tokenizer, reference, log)
+                # Official Nano and uncensored unpinned Nano are BF16 projections
+                # with MXFP4 experts, not EXL3. Explicit --expert-cache disables
+                # automatic VRAM placement and decode copies, so off-card experts
+                # run the CPU MXFP4 path (Q8_0 activations, ggml/AVX dots).
+                # On-card decode uses GPU q8_1 activations and CUDA MXFP4 kernels.
+                # Those paths are close but not bit-identical, so greedy tokens
+                # can differ from an auto-placed baseline without a cache bug.
+                # Same-cache trials still need exact tokens. A different cache
+                # must stay self-consistent across repeats and keep chosen-token
+                # logprobs within LOGPROB_TOL of the baseline.
+                token_identity = baseline_cache is None or config.expert_cache == baseline_cache
+                if not token_identity:
+                    log(f"trial={index} expert_cache={config.expert_cache} differs from "
+                        f"baseline {baseline_cache}; requiring stable greedy tokens "
+                        f"and logprob gap <= {LOGPROB_TOL}")
+                output, score = measure(engine, workload, tokenizer, reference, log,
+                                        token_identity=token_identity)
                 if time.monotonic() >= deadline or engine.proc.poll() is not None:
                     raise Rejected("engine exited or timed out")
             finally:
@@ -288,12 +314,16 @@ def tune(configs, options, workload, tokenizer):
                 engine.close()
             if engine.resident_fallback or trial.failed:
                 raise Rejected("engine fallback or error")
+        except EngineCleanupError:
+            raise
         except (ValueError, OSError, RuntimeError, IndexError, ArithmeticError) as exc:
             log(f"trial={index} rejected ({reason(exc)})")
             if index == 0:
                 raise Rejected("no reliable baseline") from exc
             continue
-        reference = output
+        if reference is None:
+            reference = output
+            baseline_cache = config.expert_cache
         scores.append((score, index, config))
     if len(configs) > 1 and len(scores) == 1:
         raise Rejected("no valid challenger")
@@ -366,7 +396,7 @@ def start(args, model, cache, plan_dir, plan, family, tokenizer, sampling, spec)
         stage = "apply"
         log(f"applying {selected}")
         engine = ProcessEngine(**checked, **asdict(selected))
-    except subprocess.TimeoutExpired as exc:
+    except (subprocess.TimeoutExpired, EngineCleanupError) as exc:
         # A failed wait after KILL must never overlap the next engine.
         raise EngineError("cannot confirm engine cleanup") from exc
     except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:

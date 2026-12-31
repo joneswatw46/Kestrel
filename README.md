@@ -1,10 +1,10 @@
 # Kestrel Inference Engine
 
-[現行開發計畫](docs/dev-plan.md) · [V1 架構](docs/v1-architecture.md) · [中間層](docs/intermediate-layer.md) · [V1 支援聲明](docs/v1-support.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.12.0 移植與驗證](docs/basalt-012.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [權重下載與官方參數](docs/kestrel-fetch.md) · [Native dump 檔名](docs/native-dump.md) · [Muse DFlash2](docs/muse-dflash.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
+[現行開發計畫](docs/dev-plan.md) · [V1 架構](docs/v1-architecture.md) · [中間層](docs/intermediate-layer.md) · [`.kestrel` 格式](docs/kestrel-format.md) · [V1 支援聲明](docs/v1-support.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.12.0 移植與驗證](docs/basalt-012.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [權重下載與官方參數](docs/kestrel-fetch.md) · [Native dump 檔名](docs/native-dump.md) · [Muse DFlash2](docs/muse-dflash.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
 
 [舊 Native 規劃](docs/engine-plan.md) · [舊 Roadmap](docs/ai-lab-roadmap.md) · [工程知識庫與失敗案例](docs/knowledge-base.md) · [六個參考推論引擎與來源版本](docs/reference-engines.md)
 
-Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 以 Basalt v0.12.0 為執行核心**，在 RTX PRO 5000 72GB（SM120 TP1）直接載入官方原生 Nano 與 Muse Glimmer 權重。不用 Basalt 轉換的 `.basalt` 包，也不在載入時改成 MXFP8。設計見 [V1 架構](docs/v1-architecture.md)，計畫見 [開發計畫](docs/dev-plan.md)。
+Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 以 Basalt v0.12.0 為執行核心**，在 RTX PRO 5000 72GB（SM120 TP1）載入官方原生 Nano 與 Muse Glimmer 權重，或載入轉換後的獨立 `.kestrel` 包。不用 Basalt 轉換的 `.basalt` 包，也不在載入時改成 MXFP8。`.kestrel` 保持官方精度，第一次載入自動產生，之後自行核對。轉換完成並核對通過後，原始目錄可以刪除。設計見 [V1 架構](docs/v1-architecture.md)、[`.kestrel` 格式](docs/kestrel-format.md)，計畫見 [開發計畫](docs/dev-plan.md)。
 
 下列舊版 Nano 量測的產品樹是 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。從官方 Nano 起，產品啟動必須在 GPU 載入前具備並核對自己的中間層：`model.lock`、`model.kir`、`execution.kplan`。第一次載入若這三檔都不存在，引擎量測 checkpoint，寫入三檔，核對通過後才上 GPU；正常第一次載入不必先跑 `tools/weights.py prepare`。之後載入只核對既有三檔，不符則失敗且不靜默改寫。未知格式或布局不符，在 GPU 前失敗，且不寫出可通過的計畫。中間層與自適應最佳化設定是一對：先核身分與逐張量布局，再由 kplan 選執行設定。官方 Nano 本身是混合量化；之後不同人做的 NVFP4／EXL3 等 checkpoint 也可能混合。引擎只走已實作格式與相符布局，未知或不符就整份拒絕。同名量化但布局不同，不是等價。契約、必記欄位與現況見 [中間層](docs/intermediate-layer.md)。
 
@@ -30,6 +30,24 @@ Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 �
 **V1 尚未完成。** `c416726` 同窗實測產品 decode 約 138 tok/s，同卡 Basalt 0.11.0 約 217 tok/s。產品路徑保持官方原生 BF16／MXFP4。先前口徑寫過：官方 BF16 路徑不必在量化格式不同時對上 Basalt MXFP8 包速度。同卡對標數字仍照實記錄。產品 decode 約 138 對 217 之前，不得宣稱 V1 完成。收據見 [V1 支援聲明](docs/v1-support.md)。
 
 雙 DGX Spark 與 Windows RTX 5090 留到後續版本。
+
+## `.kestrel` 獨立包
+
+官方目錄不再是轉換後的唯一主副本。第一次從官方或來源目錄載入時，若 `--cache` 指向 `NAME.kestrel`，或明傳 `--convert-kestrel`，引擎寫出完整 `.kestrel`：實現後的 dense／expert 映像、計畫檔、tokenizer／config／chat template、vision 與 MTP、可選的 Muse assistant，以及帶格式版本、來源雜湊與內容雜湊的 manifest。精度保持官方 BF16 與來源量化，不做 MXFP8 改寫。
+
+```sh
+# 轉換。完成前只寫 .partial，通過核對才發布
+kestrel --model-dir SOURCE --cache MODEL.kestrel --check
+kestrel --convert-kestrel --model-dir SOURCE --assistant ASSISTANT --cache MUSE.kestrel
+
+# 獨立載入。原始權重可以不在
+kestrel --model-dir MODEL.kestrel --check
+kestrel --cache MODEL.kestrel --check
+```
+
+載入先核 manifest 與內容雜湊，缺檔、被改、錯版都在 GPU 前失敗。之後載入在檔案身分未變時重用 `hash.receipt`。若原始目錄仍在，來源雜湊必須仍符合轉換時的紀錄；來源已變則拒絕，不提供過期包。包內若已裝入 assistant，載入時可省略 `--assistant`。`generation_config.json` 會原樣裝入；若來源沒有該檔，轉換器改讀 `kestrel-source.json` 裡帶 provenance 的官方 sampling，並把這些官方值寫成包內 `generation_config.json`。兩者都沒有或沒有 sampling 值時，記錄 sampling 缺席並保持現行家族預設。轉換器不發明數值。請求未給的欄位用包內預設，請求值仍優先。
+
+驗收門檻：第一次轉換之後，原始權重目錄完全不再需要。刪掉來源後，只靠 `.kestrel` 就能載入、核對並提供 tokenizer、chat template 與 sampling 預設；改壞任一檔必須在 GPU 前失敗。安全刪除原始檔：先轉換並 `--check` 通過，再把來源移開後用 `--model-dir MODEL.kestrel --check` 確認獨立載入與服務，然後才刪原始目錄。細節見 [`.kestrel` 格式](docs/kestrel-format.md)。產品路徑繼續拒絕 `.basalt`。
 
 ## 啟動時設定 KV
 

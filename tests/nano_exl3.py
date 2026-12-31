@@ -242,7 +242,153 @@ class NanoExl3Tests(unittest.TestCase):
                 verify_startup_plan(root, cache, pin_official=False)
 
 
+def _safetensors(path: Path, tensors: dict[str, tuple[str, list[int], bytes]]) -> None:
+    header = {}
+    blobs = []
+    offset = 0
+    for name, (dtype, shape, data) in tensors.items():
+        header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + len(data)]}
+        blobs.append(data)
+        offset += len(data)
+    raw = json.dumps(header, separators=(",", ":")).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"".join(blobs))
+
+
+def _exl3_matrix(tensors: dict, prefix: str) -> None:
+    tensors[prefix + ".trellis"] = ("I16", [4, 4, 48], b"\0" * (4 * 4 * 48 * 2))
+    tensors[prefix + ".suh"] = ("F16", [64], b"\0" * 128)
+    tensors[prefix + ".svh"] = ("F16", [64], b"\0" * 128)
+
+
+def _port(tensors: dict, prefix: str) -> None:
+    for name in ("reader.read_logit", "writer.write_logit", "writer.retention_logit"):
+        tensors[prefix + "." + name] = ("F32", [4], b"\0" * 16)
+
+
+def _write_hf_exl3_dir(root: Path) -> None:
+    (root / "config.json").write_text(json.dumps({
+        "model_type": "nemochonk",
+        "text_config": {
+            "hidden_size": 3072,
+            "intermediate_size": 1024,
+            "vocab_size": 256,
+            "max_position_embeddings": 4096,
+            "rms_norm_eps": 1e-5,
+            "num_attention_heads": 16,
+            "head_dim": 256,
+            "dsa_n_heads": 4,
+            "dsa_head_dim": 128,
+            "dsa_topk": 128,
+            "dsa_norm_eps": 1e-6,
+            "gdp_n_v_heads": 8,
+            "gdp_num_householder": 1,
+            "gdp_conv_kernel_size": 4,
+            "gdp_qk_head_dim": 128,
+            "gdp_v_head_dim": 64,
+            "wide_residual_max_forget": 0.1,
+            "moe_num_experts": 2,
+            "moe_num_experts_per_tok": 2,
+            "moe_expert_hidden_dim": 256,
+            "moe_expert_latent_dim": 256,
+            "moe_routed_scale": 1,
+            "squared_relu_tanh_clamp_scale": 16,
+            "mtp_num_hidden_layers": 1,
+            "mtp_depth": 3,
+            "hybrid_layer_pattern": "M-M-*E",
+        },
+    }))
+    (root / "quantization_config.json").write_text(json.dumps({
+        "quant_method": "exl3",
+        "bits": 3.12,
+        "codebook": "mul1",
+        "head_bits": 4,
+    }))
+    tensors: dict[str, tuple[str, list[int], bytes]] = {}
+    tensors["model.language_model.embed_tokens.trellis"] = ("I16", [256, 12], b"\0" * (256 * 12 * 2))
+    tensors["model.language_model.embed_tokens.signs"] = ("F16", [1, 12], b"\0" * 24)
+    _exl3_matrix(tensors, "lm_head")
+    tensors["model.language_model.norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+    tensors["model.language_model.wide_residual_readout.read_logit"] = ("F32", [4], b"\0" * 16)
+
+    def dense_layer(layer: int) -> None:
+        pref = f"model.language_model.layers.{layer}."
+        tensors[pref + "attention_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+        _port(tensors, pref + "attention_connection")
+        for name in ("q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj"):
+            _exl3_matrix(tensors, pref + "mixer." + name)
+        tensors[pref + "mixer.decay_proj.weight"] = ("BF16", [8, 3072], b"\0" * (8 * 3072 * 2))
+        tensors[pref + "mixer.beta_proj.weight"] = ("BF16", [8, 3072], b"\0" * (8 * 3072 * 2))
+        tensors[pref + "mixer.conv1d.weight"] = ("F32", [1], b"\0" * 4)
+        tensors[pref + "mixer.A_log"] = ("F32", [8], b"\0" * 32)
+        tensors[pref + "mixer.dt_bias"] = ("F32", [8], b"\0" * 32)
+        tensors[pref + "mixer.o_norm.weight"] = ("F32", [512], b"\0" * (512 * 4))
+        tensors[pref + "ffn_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+        _port(tensors, pref + "ffn_connection")
+        _exl3_matrix(tensors, pref + "ffn.w1")
+        _exl3_matrix(tensors, pref + "ffn.w2")
+
+    def moe_block(pref: str, wide: bool) -> None:
+        tensors[pref + "attention_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+        if wide:
+            _port(tensors, pref + "attention_connection")
+        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+            _exl3_matrix(tensors, pref + "mixer." + name)
+        _exl3_matrix(tensors, pref + "mixer.indexer_wq_b")
+        tensors[pref + "mixer.indexer_wk.weight"] = ("BF16", [128, 3072], b"\0" * (128 * 3072 * 2))
+        tensors[pref + "mixer.indexer_weights_proj.weight"] = ("BF16", [4, 3072], b"\0" * (4 * 3072 * 2))
+        for name, n in (("indexer_q_input_norm.weight", 128), ("indexer_q_input_norm.bias", 128),
+                        ("indexer_k_norm.weight", 128), ("indexer_k_norm.bias", 128)):
+            tensors[pref + "mixer." + name] = ("F32", [n], b"\0" * (n * 4))
+        tensors[pref + "ffn_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+        if wide:
+            _port(tensors, pref + "ffn_connection")
+            tensors[pref + "ffn.shortcut_moe_reader.read_logit"] = ("F32", [4], b"\0" * 16)
+        tensors[pref + "ffn.shortcut_moe_pre_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+        tensors[pref + "ffn.gate.weight"] = (
+            "F16", [2, 3072], struct.pack("<e", 1.0) + struct.pack("<H", 0x0001) + b"\0" * (2 * 3072 * 2 - 4)
+        )
+        tensors[pref + "ffn.router_biases"] = ("F32", [2], b"\0" * 8)
+        _exl3_matrix(tensors, pref + "ffn.routed_expert_down_proj")
+        _exl3_matrix(tensors, pref + "ffn.routed_expert_up_proj")
+        tensors[pref + "ffn.routed_expert_norm.weight"] = ("F32", [256], b"\0" * (256 * 4))
+        _exl3_matrix(tensors, pref + "ffn.shared_w1")
+        _exl3_matrix(tensors, pref + "ffn.shared_w2")
+        for expert in range(2):
+            _exl3_matrix(tensors, pref + f"ffn.experts.{expert}.w1")
+            _exl3_matrix(tensors, pref + f"ffn.experts.{expert}.w2")
+
+    dense_layer(0)
+    dense_layer(1)
+    moe_block("model.language_model.layers.2.", True)
+    tensors["mtp.pre_fc_norm_embedding.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+    tensors["mtp.pre_fc_norm_hidden.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+    tensors["mtp.norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
+    _exl3_matrix(tensors, "mtp.fc")
+    moe_block("mtp.layers.0.", False)
+
+    shard = "model-00001-of-00001.safetensors"
+    _safetensors(root / shard, tensors)
+    (root / "model.safetensors.index.json").write_text(json.dumps({
+        "weight_map": {name: shard for name in tensors},
+    }))
+    (root / "tekken.json").write_text("{}")
+
+
+class NanoExl3BindTests(unittest.TestCase):
+    def test_hf_mixer_numbering_and_f16_gate_bind(self):
+        if BIND is None:
+            self.skipTest("basalt contract binary is required")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            root.mkdir()
+            _write_hf_exl3_dir(root)
+            nano_exl3.create_plan(root, None, pin_official=False)
+            checked = subprocess.run([str(BIND), str(root)], text=True, capture_output=True)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
+
 LAUNCH = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
+BIND = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 
 
 if __name__ == "__main__":

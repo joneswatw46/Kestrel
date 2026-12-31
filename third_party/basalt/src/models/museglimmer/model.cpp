@@ -411,7 +411,9 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     std::string load_path = path;
     if (pack_.native_mode) {
         std::string root;
-        if (kestrel::unpinned_weights_env()) {
+        const bool packed = (path.size() >= 8 && path.compare(path.size() - 8, 8, ".kestrel") == 0) ||
+                            std::filesystem::is_regular_file(std::filesystem::path(path) / "kestrel.manifest");
+        if (kestrel::unpinned_weights_env() && !packed) {
             const char* cache = std::getenv("KESTREL_CACHE");
             if (!cache || !*cache)
                 return {model::Status::Error, "museglimmer: --unpinned-weights requires --cache DIR"};

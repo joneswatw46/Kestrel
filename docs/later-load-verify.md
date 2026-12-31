@@ -2,6 +2,8 @@
 
 Later `--check`, CLI ready, and HTTP ready reuse a stored hash when the official files are unchanged. The same process verifies once. Fail-closed identity and layout checks stay in place.
 
+A `.kestrel` pack verifies `kestrel.manifest` and the recorded content hashes the same way. Later pack loads reuse `hash.receipt` when pack file identity is unchanged. A missing file, tampered file, wrong format version, or hash mismatch fails closed before GPU. If the original source directory is still present, its hashes must still match the source identity recorded at conversion.
+
 ## Receipt reuse
 
 `hash.receipt` records schema, resolved roots, the official file set, SHA-256, and `dev` / `ino` / `size` / `mtime_ns` / `ctime_ns`. Later load reuses those hashes only when every recorded field still matches the live files.

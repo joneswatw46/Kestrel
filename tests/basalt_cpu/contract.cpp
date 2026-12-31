@@ -1,15 +1,18 @@
+#include "models/mistral5/native_exl3.hpp"
 #include "models/mistral5/native_pack.hpp"
 #include "models/mistral5/places.hpp"
 #include "models/museglimmer/native_pack.hpp"
 #include "models/museglimmer/places.hpp"
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <vector>
 
 namespace nano = basalt::models::mistral5;
 namespace muse = basalt::models::museglimmer;
@@ -107,7 +110,92 @@ static void adapters() {
     require(!p.gguf_kv(), "no fallback to native metadata");
 }
 
-int main() try {
+static void bind_exl3_fixture(const fs::path& root) {
+    nano::Pack pack;
+    std::string err;
+    require(nano::open_native(root.string(), pack, err), err.empty() ? "open synthetic EXL3" : err.c_str());
+    auto recipe_src = [&](const std::string& dest) -> std::string {
+        auto it = pack.native.recipes.find(dest);
+        require(it != pack.native.recipes.end() && !it->second.srcs.empty(), dest.c_str());
+        return it->second.srcs.front();
+    };
+    require(recipe_src("blk.1.ffn_up") == "model.language_model.layers.0.ffn.w1.trellis",
+            "dense MLP sublayer 1 binds HF layer 0");
+    require(recipe_src("blk.3.ffn_up") == "model.language_model.layers.1.ffn.w1.trellis",
+            "dense MLP sublayer 3 binds HF layer 1");
+    require(recipe_src("blk.4.moe_router") == "model.language_model.layers.2.ffn.gate.weight",
+            "MoE router binds the HF mixer layer");
+    require(recipe_src("blk.0.gdp_in.0") == "model.language_model.layers.0.mixer.q_proj.trellis",
+            "GDP mixer binds the HF mixer layer");
+    require(recipe_src("mtp.moe_router") == "mtp.layers.0.ffn.gate.weight", "MTP router binds the MTP block");
+    const nano::NativeTensor* gate = nullptr;
+    auto git = pack.native.src.find("model.language_model.layers.2.ffn.gate.weight");
+    require(git != pack.native.src.end(), "synthetic F16 gate");
+    gate = &git->second;
+    require(gate->dtype == "F16", "gate stays F16 in the checkpoint");
+    require(pack.native.recipes.at("blk.4.moe_router").type == nano::kTypeBF16, "router dest is BF16");
+    std::vector<uint8_t> realized;
+    require(nano::native_exl3_realize(pack, "blk.4.moe_router", realized, err),
+            err.empty() ? "realize F16 gate" : err.c_str());
+    require(realized.size() == 2 * 3072 * 2, "realized gate bytes");
+    uint16_t bf = 0;
+    std::memcpy(&bf, realized.data(), 2);
+    require(bf == 0x3f80, "F16 1.0 converts to BF16 1.0");
+    std::memcpy(&bf, realized.data() + 2, 2);
+    require(bf == 0x3380, "F16 subnormal 2^-24 converts to BF16 2^-24");
+    for (const auto& [name, rec] : pack.native.recipes) {
+        if (rec.kind == nano::NativeRecipe::Kind::Copy || rec.kind == nano::NativeRecipe::Kind::PadCat) {
+            for (const std::string& src : rec.srcs)
+                require(pack.native.src.count(src) != 0, name.c_str());
+        } else if (rec.kind == nano::NativeRecipe::Kind::Exl3Bf16 || rec.srcs.size() == 3) {
+            for (const std::string& src : rec.srcs)
+                require(pack.native.src.count(src) != 0, name.c_str());
+        }
+    }
+    require(pack.experts.size() == 2, "one MoE layer plus MTP");
+}
+
+static void durable_dense(const fs::path& dir) {
+    const fs::path shard = dir / "copy.bin";
+    const std::string payload(64, 'k');
+    {
+        std::ofstream out(shard, std::ios::binary);
+        out.write(payload.data(), (std::streamsize) payload.size());
+        require(bool(out), "write copy shard");
+    }
+    nano::Pack pack;
+    pack.native_mode = true;
+    pack.native.kernel = "kestrel-basalt/mistral5/exl3";
+    pack.native.experts_kernel = "basalt.mistral5.exl3";
+    pack.native.projections_kernel = "basalt.mistral5.exl3";
+    pack.native.mapping = "kestrel-native-exl3-v1";
+    pack.native.content_id = std::string(64, 'a');
+    pack.native.src["norm.weight"] = {shard.string(), "F32", {16}, 0, payload.size(), {}, {}};
+    pack.native.recipes["output_norm"] = {nano::NativeRecipe::Kind::Copy, {"norm.weight"}, {16}, 1, 0, 0};
+    nano::TensorRef tensor;
+    tensor.name = "output_norm";
+    tensor.bytes = payload.size();
+    pack.tensors["output_norm"] = tensor;
+    std::string err;
+    const std::string dest = (dir / "native-dense.bin").string();
+    require(nano::native_materialize_dense(pack, dest, err),
+            err.empty() ? "materialize tiny dense image" : err.c_str());
+    require(fs::is_regular_file(dest) && fs::file_size(dest) == payload.size(), "dense image published");
+    require(fs::is_regular_file(dest + ".idx") && fs::is_regular_file(dest + ".mapping"),
+            "dense index and mapping published");
+    require(!fs::exists(dest + ".tmp") && !fs::exists(dest + ".idx.tmp"), "dense temps removed");
+    require(nano::native_fsync_path(dest, err), err.empty() ? "fsync published dense image" : err.c_str());
+    pack.tensors["output_norm"].offset = 0;
+    require(nano::native_materialize_dense(pack, dest, err),
+            err.empty() ? "reuse durable dense image" : err.c_str());
+    require(pack.tensors["output_norm"].offset == 0, "reuse restores tensor offset");
+}
+
+int main(int argc, char** argv) try {
+    if (argc > 1) {
+        bind_exl3_fixture(argv[1]);
+        return 0;
+    }
     char dir[] = "synthetic-XXXXXX";
     require(::mkdtemp(dir) != nullptr, "test directory");
     const fs::path tmp(dir);
@@ -131,6 +219,9 @@ int main() try {
     fs::remove_all(tmp);
     tokenizer();
     adapters();
+    fs::create_directory(tmp);
+    durable_dense(tmp);
+    fs::remove_all(tmp);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
