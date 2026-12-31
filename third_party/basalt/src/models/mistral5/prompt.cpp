@@ -327,10 +327,13 @@ cudaError_t PromptPath::alloc_all() {
         const size_t matrix = (size_t) g.n_latent * (size_t) g.n_ff_exp;
         const size_t tile = (size_t) kExl3PromptGemmTile;
         const size_t wide = (size_t) std::max(g.n_latent, g.n_ff_exp);
-        exl3_up_f16_ = (uint16_t*) a((size_t) kDq * matrix * sizeof(uint16_t));
-        exl3_dn_f16_ = (uint16_t*) a((size_t) kDq * matrix * sizeof(uint16_t));
-        exl3_gemm_act_ = (uint16_t*) a((size_t) kDq * tile * wide * sizeof(uint16_t));
-        exl3_gemm_prod_ = (float*) a((size_t) kDq * tile * wide * sizeof(float));
+        const size_t batch = (size_t) kExl3PromptDq;
+        exl3_up_f16_ = (uint16_t*) a(batch * matrix * sizeof(uint16_t));
+        exl3_dn_f16_ = (uint16_t*) a(batch * matrix * sizeof(uint16_t));
+        exl3_gemm_act_ = (uint16_t*) a(batch * tile * wide * sizeof(uint16_t));
+        exl3_gemm_prod_ = (float*) a(batch * tile * wide * sizeof(float));
+        exl3_gemm_ptr_ = (void**) a(3 * batch * sizeof(void*));
+        exl3_fuse_e_ = (int32_t*) a((size_t) g.n_expert * sizeof(int32_t));
         const size_t small = std::min<size_t>((size_t) P, (size_t) kExl3PromptFusedRows * (size_t) g.n_expert);
         exl3_fuse_ptr_ = (unsigned long long*) a((size_t) g.n_expert * sizeof(unsigned long long));
         exl3_fuse_start_ = (int32_t*) a((size_t) (g.n_expert + 1) * 4);
@@ -341,6 +344,14 @@ cudaError_t PromptPath::alloc_all() {
             ok = false;
         if (ok && cudaHostAlloc((void**) &exl3_tok_h_, (size_t) P * 4, cudaHostAllocDefault) != cudaSuccess) ok = false;
         if (ok && cudaHostAlloc((void**) &exl3_dst_h_, (size_t) P * 4, cudaHostAllocDefault) != cudaSuccess) ok = false;
+        if (ok && cudaHostAlloc((void**) &exl3_fuse_e_h_, (size_t) g.n_expert * sizeof(int32_t), cudaHostAllocDefault) !=
+                      cudaSuccess)
+            ok = false;
+        if (ok && cudaHostAlloc((void**) &exl3_gemm_ptr_h_, 2 * 3 * batch * sizeof(void*), cudaHostAllocDefault) != cudaSuccess)
+            ok = false;
+        for (cudaEvent_t& ev : exl3_ptr_ev_) {
+            if (ok && !ev && cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess) ok = false;
+        }
     }
     blas_ws_ = a(kBlasWorkspace);
     if (m_.pack().native_mode) {
@@ -410,12 +421,25 @@ void PromptPath::free_all() {
     exl3_fuse_ng_ = nullptr;
     exl3_fuse_tok_ = nullptr;
     exl3_fuse_dst_ = nullptr;
+    exl3_fuse_e_ = nullptr;
+    exl3_gemm_ptr_ = nullptr;
     if (exl3_bounds_h_) cudaFreeHost(exl3_bounds_h_);
     if (exl3_tok_h_) cudaFreeHost(exl3_tok_h_);
     if (exl3_dst_h_) cudaFreeHost(exl3_dst_h_);
+    if (exl3_fuse_e_h_) cudaFreeHost(exl3_fuse_e_h_);
+    if (exl3_gemm_ptr_h_) cudaFreeHost(exl3_gemm_ptr_h_);
+    for (cudaEvent_t& ev : exl3_ptr_ev_) {
+        if (ev) cudaEventDestroy(ev);
+        ev = nullptr;
+    }
+    exl3_ptr_slot_ = 0;
     exl3_bounds_h_ = nullptr;
     exl3_tok_h_ = nullptr;
     exl3_dst_h_ = nullptr;
+    exl3_fuse_e_h_ = nullptr;
+    exl3_gemm_ptr_h_ = nullptr;
+    exl3_fuse_e_ = nullptr;
+    exl3_gemm_ptr_ = nullptr;
     staged_blobs_.clear();
     pass_streams_.clear();
     pass_io_.clear();

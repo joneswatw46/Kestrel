@@ -307,6 +307,24 @@ void expert_scatter(const float* x, const int32_t* dst, float* out, int rows, in
     check("expert scatter");
 }
 
+__global__ void fuse_compact_kernel(const int32_t* tok, const int32_t* dst, const int32_t* bounds, const int32_t* fuse_e,
+                                    const int32_t* fuse_start, int32_t* out_tok, int32_t* out_dst) {
+    const int f = (int) blockIdx.x;
+    const int e = fuse_e[f];
+    const int src = bounds[e], n = bounds[e + 1] - src, at = fuse_start[f];
+    for (int i = (int) threadIdx.x; i < n; i += (int) blockDim.x) {
+        out_tok[at + i] = tok[src + i];
+        out_dst[at + i] = dst[src + i];
+    }
+}
+
+void expert_fuse_compact(const int32_t* tok, const int32_t* dst, const int32_t* bounds, const int32_t* fuse_e,
+                         const int32_t* fuse_start, int32_t* out_tok, int32_t* out_dst, int fused, void* stream) {
+    if (fused <= 0) return;
+    fuse_compact_kernel<<<fused, 128, 0, (cudaStream_t) stream>>>(tok, dst, bounds, fuse_e, fuse_start, out_tok, out_dst);
+    check("expert fuse compact");
+}
+
 void moe_plan_q8(const int32_t* ids, int rows, const unsigned long long* tab, const float* lat, void* q8,
                  unsigned long long* ptr, int32_t* start, int32_t* ng, int32_t* dst, int32_t* tok, void* stream) {
     if (rows <= 0) return;
