@@ -147,9 +147,10 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
     nano::prompt_exl3_split(bounds.data(), pack.geo.n_expert, fused, gemm);
     require(fused.empty(), "uniform 32K EXL3 prefill sends every expert through the FP16 GEMM");
     require((int) gemm.size() == pack.geo.n_expert, "every used expert is a GEMM expert at 32K");
-    const size_t up = basalt::kernels::cpu::exl3_matrix_bytes(pack.geo.ex_gu_type, pack.geo.n_latent, pack.geo.n_ff_exp);
+    const size_t up_bytes =
+        basalt::kernels::cpu::exl3_matrix_bytes(pack.geo.ex_gu_type, pack.geo.n_latent, pack.geo.n_ff_exp);
     const size_t vec = basalt::kernels::cpu::exl3_gateless_vec_bytes(pack.geo.n_latent, pack.geo.n_ff_exp);
-    require(up > 0 && vec == (size_t) 4 * (size_t) (pack.geo.n_latent + pack.geo.n_ff_exp),
+    require(up_bytes > 0 && vec == (size_t) 4 * (size_t) (pack.geo.n_latent + pack.geo.n_ff_exp),
             "gateless EXL3 blob ends with four FP16 scale vectors");
 }
 
