@@ -57,6 +57,9 @@ def verifier_and_cache():
     baseline = [(4, 0, [10, 11, 12], [-0.2, -0.3, -0.4]),
                 (5, 1, [20, 21, 22], [-0.1, -0.2, -0.3])]
     check_reference(baseline, baseline)
+    # Same tokens may keep different logprobs when slots, spec, or KV change.
+    check_reference([(4, 0, [10, 11, 12], [-0.25, -0.35, -0.45]),
+                     (5, 1, [20, 21, 22], [-0.15, -0.25, -0.35])], baseline)
     try:
         check_reference([(4, 0, [10, 11, 12], [-0.2, -0.3, -0.4]),
                          (5, 1, [20, 21, 99], [-0.1, -0.2, -0.3])], baseline)

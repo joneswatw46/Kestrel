@@ -218,9 +218,6 @@ def check_reference(outputs, expected, token_identity=True):
     if token_identity:
         if any(a[2] != b[2] for a, b in zip(outputs, expected)):
             raise Rejected("input or token mismatch")
-        if all(len(row) > 3 for row in outputs) and all(len(row) > 3 for row in expected):
-            if logprob_gap(outputs, expected) > 0:
-                raise Rejected("unstable greedy output")
         return
     if logprob_gap(outputs, expected) > LOGPROB_TOL:
         raise Rejected("logprob distance exceeds baseline bound")
@@ -276,6 +273,8 @@ def measure(engine, workload, tokenizer, reference, log, token_identity=True):
                 check_reference(outputs, reference[repeat], token_identity)
             if not workload.prompt_tokens and rounds:
                 check_reference(outputs, rounds[0], token_identity=True)
+                if not token_identity and logprob_gap(outputs, rounds[0]) > LOGPROB_TOL:
+                    raise Rejected("unstable greedy output")
             rounds.append(outputs)
             if repeat:
                 totals.append(elapsed + encoded)
