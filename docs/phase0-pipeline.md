@@ -1,6 +1,6 @@
 # 雲端環境與 RTX5000 派送
 
-本文件是現行三端流水線，對齊已合併的 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。雲端不得取得權重、SSH 金鑰或 GPU 憑證。產品樹已含 vendored `third_party/basalt`。正式生成與速度收據以 RTX5000 取鎖後的實測為準。本文件不授權合併、發布，也不把 V1 標成完成。
+本文件是現行三端流水線，舊收據對齊 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。雲端不得取得權重、SSH 金鑰或 GPU 憑證。產品樹已含 vendored `third_party/basalt`。正式生成與速度收據以 RTX5000 取鎖後的實測為準。本文件不授權合併、發布，也不把 V1 標成完成。
 
 **三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源，例如 `tests/vision_weights.cpp`、`tests/vision_patch.cpp`、`tests/vision_text.cpp`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。Bugbot 略過、尚未完成、或 auto-mode skip，都不算乾淨審查。
 
@@ -77,7 +77,7 @@ PR 記錄開發平台、基線、測試 HEAD、命令與結果。核對 PR HEAD�
 
 產品、kernel、測試、CMake、`tools/`，或 `docs/` 底下的測試夾具、測試會讀的收據、機器可讀輸入，都要跑上述 CPU 命令。只有說明文字、規則或流程文字變更可以不跑。
 
-Basalt 0.11.0 的 configure 會查 `nvcc`。雲端沒有 CUDA 時，只改碼與跑 Kestrel CPU 測試，不在雲端假裝完成引擎建置。有 CUDA 編譯器也只能編，不能跑 GPU 測試。
+[Basalt 0.12.0](basalt-012.md) 的 configure 會查 `nvcc`。雲端沒有 CUDA 時，只改碼與跑 Kestrel CPU 測試，不在雲端假裝完成引擎建置。有 CUDA 編譯器也只能編，不能跑 GPU 測試。
 
 禁止放入雲端環境的東西：官方七檔、`.basalt` 包、SSH 私鑰、`rtx5000` 連線設定、鎖檔、任何權重目錄。
 

@@ -45,6 +45,12 @@ def main() -> None:
         official = base / "official"
         write_official(official)
 
+        # Basalt's raw adapter flag must not bypass Kestrel's LoRA controls.
+        for flags in (["--adapter", "fixture"], ["--adapter=fixture"]):
+            args = ["--model-dir", str(official), *flags]
+            expect_fail(run_launch(args), "unknown argument: --adapter", "launcher adapter")
+            expect_fail(run_text(args), "unrecognized arguments: --adapter", "server adapter")
+
         missing = run_launch(["--model-dir", str(official), "--check"])
         if missing.returncode == 0:
             raise SystemExit(f"unmeasurable official-named bytes must fail first load: {missing}")

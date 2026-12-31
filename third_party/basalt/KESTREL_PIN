@@ -1,6 +1,7 @@
 source=https://github.com/jesdga95/basalt
-tag=v0.11.0
-tag_object=64fb4681fa3ecdfc911a2b4589a127be35c0dccc
-commit=14a54d72362ff3c92d15acc19fd3054cf20bc3b6
+tag=v0.12.0
+tag_object=9e032dd3a9b98abdabf8403a4145e341b699ff0f
+commit=09a63c28966a905ba28752d74fd99a7ce970c961
 license=MIT
-kestrel_default_models=mistral5
+kestrel_default_models=mistral5;museglimmer
+basalt_standalone_default=mistral5

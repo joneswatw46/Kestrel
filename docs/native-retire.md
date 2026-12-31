@@ -1,6 +1,6 @@
 # Native 執行層移出預設建置
 
-本附錄記錄 Native CUDA 執行層如何移出 V1 預設建置。對齊已合併的 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。不刪歷史文件，也不刪 `bench/`、`native_*.cuh`。本文件不授權 GPU 推論，也不把 V1 標成完成。
+本附錄記錄 Native CUDA 執行層如何移出 V1 預設建置。歷史狀態對齊 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。不刪歷史文件，也不刪 `bench/`、`native_*.cuh`。本文件不授權 GPU 推論，也不把 V1 標成完成。
 
 ## 1. 現況
 
@@ -11,7 +11,7 @@
 - `kestrel-sm120`（`bench/full.cpp`、`bench/decode.cu`）
 - SM120／KV／Vision 的 GPU 測試
 
-V1 執行核心是 vendored Basalt 0.11.0，建置開關 `KESTREL_BASALT=ON`。產品啟動器是 `kestrel`（`kestrel-run`）。`kestrel-sm120` 不是 V1 執行核心。
+V1 執行核心是 vendored [Basalt 0.12.0](basalt-012.md)，建置開關 `KESTREL_BASALT=ON`。產品啟動器是 `kestrel`（`kestrel-run`）。`kestrel-sm120` 不是 V1 執行核心。
 
 `tools/weights.py prepare` 寫出的 kernel 名是 `kestrel-basalt/mistral5/bf16-mxfp4`。離線 `verify` 動作仍可指向建置樹裡的 `kestrel-sm120`，那是歷史核對入口，不當 V1 產品通過條件。
 

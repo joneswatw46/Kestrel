@@ -4,11 +4,13 @@
 
 ## 1. 決定
 
-執行核心改 **Basalt v0.11.0**，tag 提交 `14a54d72362ff3c92d15acc19fd3054cf20bc3b6`，授權 MIT。現有 Kestrel 的 Native CUDA 執行層停用，留作歷史對照。載入、KIR、雜湊與測試契約留下，接到新核心。
+現行版本與 [0.12.0 移植對照](basalt-012.md) 同步。下方標有舊 SHA 的狀態、速度與收據只適用於當時的版本。
+
+執行核心改 **Basalt v0.12.0**，tag 提交 `09a63c28966a905ba28752d74fd99a7ce970c961`，授權 MIT。現有 Kestrel 的 Native CUDA 執行層停用，留作歷史對照。載入、KIR、雜湊與測試契約留下，接到新核心。
 
 不從空白重寫引擎。Basalt 已有 Nano 的分塊、MoE、注意力、服務、工具與 MTP。V1 要補的是官方原生權重、自己的中間層，以及 RTX5000 單卡範圍。
 
-Mac 已核對 Basalt v0.11.0 樹，提交 `14a54d72`。舊的 0.9.0 與 0.10.0 Edge 自製配方只作對照，不當 V1 核心。留改關見 [Basalt 0.11.0 盤點](basalt-011.md)。
+前版紀錄見下文。Mac 已核對 Basalt v0.11.0 樹，提交 `14a54d72`。舊的 0.9.0 與 0.10.0 Edge 自製配方只作對照，不當 V1 核心。留改關見 [Basalt 0.11.0 盤點](basalt-011.md)。
 
 ## 2. 產品邊界
 
@@ -71,7 +73,7 @@ V3 以後的多模型調度、自適應最佳化、模型協同設計仍按舊 R
 
 | 層 | 來源 | 處置 |
 | --- | --- | --- |
-| 執行核心 | Basalt v0.11.0 `src/`、`include/`、kernels、serve | 固定版本後修改。先只留 `mistral5` |
+| 執行核心 | Basalt v0.12.0 `src/`、`include/`、kernels、serve | 固定版本後修改。只建 `mistral5` 與 `museglimmer` |
 | 原生讀檔 | 現有 `src/checkpoint.*`、`tools/weights.py`、七檔清單 | 留下。KIR 改綁新核心，不再寫 `kestrel-sm120/...` |
 | 對話與 HTTP | 優先改 Basalt serve；現有 Kestrel chat 測試當契約樣本 | 不把未完成的 Native HTTP 當 V1 服務 |
 | Native CUDA | `bench/prefix.cu`、`native_*.cuh`、`kestrel-sm120` | 移出預設建置，不刪歷史文件。改法見 [Native 退役附錄](native-retire.md) |
@@ -128,8 +130,8 @@ Mac 不代替 RTX5000 跑 GPU 推論。雲端環境只提供編譯器與 CPU 測
 
 工作：
 
-- Mac 取得 Basalt v0.11.0，核對 tag、LICENSE、THIRD_PARTY。
-- 把核心放進 Kestrel 樹，預設只建 Linux x86_64、SM120、`mistral5`。
+- Mac 核對 Basalt v0.12.0，核對 tag、LICENSE、THIRD_PARTY。
+- 把核心放進 Kestrel 樹，預設只建 Linux x86_64、SM120、`mistral5` 與 `museglimmer`。
 - 關掉多餘硬體、peer／split／tensor、`.basalt` 啟動。
 - 加上拒絕轉換包與載入期 MXFP8 的失敗測試。
 - 寫雲端用的 CPU 建置說明，以及 Mac 到 RTX5000 的來源派送步驟。
@@ -220,7 +222,7 @@ V1 要能量到速度，而且不能做成很慢的第一版。對標對象是�
 在 Kestrel 宣稱速度之前，先在 RTX5000 量兩條 Basalt 基線：
 
 1. **產品基線：** 現有可跑的 Basalt 配方與 `.basalt` 包。本機已有 0.9.0 與 0.10.0 Edge 的歷史數字，例如單路約 330 tok/s、32K 取回 Prefill 約 10,900 tok/s、Decode 約 234 tok/s。這些是舊窗口的紀錄，正式對標前要在新鎖下重跑。
-2. **核心基線：** 未改的 Basalt v0.11.0，同一張卡、同一包、同一提示。這條用來判斷我們改核心之後有沒有把引擎做慢。
+2. **核心基線：** 未改的 Basalt v0.12.0，同一張卡、同一包、同一提示。這條用來判斷我們改核心之後有沒有把引擎做慢。
 
 舊 Native 實測是反例：8 入短測 Decode 大約 25 tok/s，Prefill 大約 46 tok/s。第一版若還在這個量級，直接退回修，不進入服務階段。
 
@@ -228,7 +230,7 @@ V1 要能量到速度，而且不能做成很慢的第一版。對標對象是�
 
 | 對照 | 比什麼 | 用途 |
 | --- | --- | --- |
-| 引擎對照 | 未改 Basalt 0.11.0 與改過的 Kestrel 核心，同一 `.basalt` 包、同一提示 | 確認改載入、關硬體、接 KIR 之後，核心沒有被做慢 |
+| 引擎對照 | 未改 Basalt 0.12.0 與改過的 Kestrel 核心，同一 `.basalt` 包、同一提示 | 確認改載入、關硬體、接 KIR 之後，核心沒有被做慢 |
 | 產品對照 | Kestrel 官方原生權重，對上 Basalt 包 | 這是使用者實際會跑的速度。精度不同，數字分開報，但 V1 仍要接近 Basalt 的可用速度 |
 
 引擎對照用的 `.basalt` 只出現在量測窗口，不當 Kestrel 的執行格式。產品路徑仍然只讀官方七檔。
@@ -251,7 +253,7 @@ V1 要能量到速度，而且不能做成很慢的第一版。對標對象是�
 ### 通過規則
 
 - Phase 3 起每次可跑版本都要附效能收據。
-- 引擎對照：改過的核心在同包同提示下，不得明顯慢於未改的 Basalt 0.11.0。
+- 引擎對照：改過的核心在同包同提示下，不得明顯慢於未改的 Basalt 0.12.0。
 - 產品對照：同卡 Basalt 數字必須量到並分開報。產品路徑保持官方原生 BF16／MXFP4。先前產品口徑寫過：官方 BF16 路徑不必在量化格式不同時對上 Basalt MXFP8 包速度。若 BF16 路徑要修，先修 BF16／MXFP4 kernel，不靠改回 MXFP8 過關。
 - 沒有同卡 Basalt 數字，不得宣稱 V1 完成。
 - 本輪同窗產品 decode 約 138 tok/s，Basalt 約 217 tok/s。不得把 V1 標成完成。
@@ -279,7 +281,7 @@ Mac 與雲端的綠燈不能代替 C1 以上。作者在 RTX 5090 上的 0.11.0 
 | 第一次載入還要使用者手動跑 prepare | 缺三檔時由引擎自動量測、寫檔、核對後再上 GPU |
 | 之後載入遇到不符就靜默重寫三檔 | 之後載入只核對既有三檔；不符則失敗並保留原檔 |
 | BF16 投影比舊包更占顯存 | Phase 3 重測常駐與 KV，不沿用 0.9／0.10 配方數字 |
-| 本機沒有 0.11.0 樹 | Phase 0 先取官方 tag，不從 0.10.0 樹冒充 |
+| 本機沒有 0.12.0 樹 | Phase 0 先取官方 tag，不從 0.10.0 樹冒充 |
 | 舊 workflow 仍顯示 Native 進度 | 凍結新任務前，不以 r3705 百分比當現行進度 |
 | 雲端誤拿權重或 SSH | 環境檔與派送步驟寫死禁止 |
 | 只看雲端「已修好」，沒有逐條讀 Bugbot 評論 | PR 開出或更新後逐條讀完每一則 Bugbot bug comment；修補提交後再核一次。見 §5.1 |

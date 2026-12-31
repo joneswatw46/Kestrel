@@ -1,6 +1,6 @@
 # Kestrel V1 架構
 
-2026-12-25。本文件描述現行 V1 設計，對齊已合併的 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。它不授權合併、發布，也不把 V1 標成完成。舊 Native 架構見 [`docs/architecture.md`](architecture.md)，只保留歷史證據。
+本文件描述現行 V1 設計。舊量測對齊 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af`。它不授權合併、發布，也不把 V1 標成完成。舊 Native 架構見 [`docs/architecture.md`](architecture.md)，只保留歷史證據。
 
 **V1 尚未完成。** 同窗實測產品 decode 約 138 tok/s，未改 Basalt 0.11.0 約 217 tok/s。產品路徑保持官方原生 BF16／MXFP4。先前產品口徑寫過：官方 BF16 路徑不必在量化格式不同時對上 Basalt MXFP8 包速度。本文件仍把同卡對標數字照實記下，並且不把 V1 標成完成。
 
@@ -12,7 +12,7 @@ Kestrel 是 AI Lab 的本地推論引擎。V1 只做一件產品事：在 RTX PR
 | --- | --- |
 | 模型 | `mistralai/NemoChonk-Nano-95B-A7B-Preview` revision `8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07` |
 | 權重 | 官方七檔，SHA-256 以 `tests/sm120.sha256` 為準 |
-| 執行核心 | Basalt v0.11.0，tag 提交 `14a54d72362ff3c92d15acc19fd3054cf20bc3b6`，只建 `mistral5` |
+| 執行核心 | Basalt v0.12.0，tag 提交 `09a63c28966a905ba28752d74fd99a7ce970c961`，只建 `mistral5` 與 `museglimmer` |
 | 產品格式 | 官方原生目錄。拒絕 `.basalt`。載入期不做 MXFP8 改寫 |
 | 中間層 | `model.lock`、`model.kir`、`execution.kplan`，外加 `hash.receipt` |
 | 服務 | 單路 Tekken 文字 API、串流、取消 |
@@ -30,19 +30,19 @@ V1 不做：雙 DGX Spark、Windows RTX 5090、Vision、工具呼叫、MTP 產�
 
 任何 PR 開出或更新後，先逐條讀完每一則 Bugbot bug comment，用證據修好或寫明理由婉拒。Mac 整合與 RTX5000 測試只在這次審核之後進行。步驟見 [Phase 0 流水線](phase0-pipeline.md) 與 [開發計畫](dev-plan.md) §5.1。官方權重留在 RTX5000 與本機私有位置。本文件不記錄連線位址、帳號、金鑰或權重完整路徑。
 
-## 3. Basalt 0.11.0 核心
+## 3. Basalt 0.12.0 核心
 
-V1 不從空白重寫引擎。Basalt 0.11.0 提供 Nano 的分塊、MoE、注意力、生成與 kernel。Kestrel 留下自己的啟動閘、中間層、官方目錄載入與文字服務，接到這個核心。
+V1 不從空白重寫引擎。Basalt 0.12.0 提供 Nano 的分塊、MoE、注意力、生成與 kernel。Kestrel 留下自己的啟動閘、中間層、官方目錄載入與文字服務，接到這個核心。
 
 建置固定：
 
 - `KESTREL_BASALT=ON`
-- `BASALT_MODELS=mistral5`
+- `BASALT_MODELS=mistral5;museglimmer`
 - `CMAKE_CUDA_ARCHITECTURES=120`
 - `PEER_ADA=OFF`、`PEER_AMPERE=OFF`
 - 產品路徑關閉 `serve PACK`、`.basalt` 啟動、同機多卡 peer／split／tensor
 
-量測窗口可以另跑一份未改的 Basalt 0.11.0，讀 `.basalt` 包，只為了同卡對標。那份不算 Kestrel 產品。留改關見 [Basalt 0.11.0 盤點](basalt-011.md)。
+量測窗口可以另跑一份未改的 Basalt 0.12.0，讀 `.basalt` 包，只為了同卡對標。那份不算 Kestrel 產品。留改關見 [Basalt 0.12.0 移植對照](basalt-012.md)。
 
 舊 Native CUDA 執行層停用，留作歷史對照。預設建置不把它當 V1 核心。
 
