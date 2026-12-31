@@ -117,8 +117,18 @@ int main() try {
     muse::Pack muse_pack;
     require(!nano::open_native(tmp, nano_pack, err), "reject incomplete Nano");
     require(!muse::open_native(tmp, muse_pack, err), "reject incomplete Muse");
-    fs::remove(tmp / "row");
-    fs::remove(tmp);
+    const fs::path exl3 = tmp / "exl3";
+    fs::create_directory(exl3);
+    {
+        std::ofstream(exl3 / "config.json") << "{}";
+        std::ofstream(exl3 / "quantization_config.json") << "{\"quant_method\":\"exl3\"}";
+        std::ofstream(exl3 / "model.safetensors.index.json") << "{}";
+        std::ofstream(exl3 / "tekken.json") << "{}";
+    }
+    require(nano::is_exl3_dir(exl3.string()), "EXL3 directory");
+    require(nano::is_native_nano_dir(exl3.string()), "EXL3 is native Nano");
+    require(!nano::is_official_dir(exl3.string()), "EXL3 is not official MXFP4");
+    fs::remove_all(tmp);
     tokenizer();
     adapters();
     return 0;

@@ -598,7 +598,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (req.paths.empty()) return {model::Status::Error, "mistral5: no model path"};
     std::string err;
     const std::string& path = req.paths.front();
-    const bool native = is_official_dir(path) || is_exl3_dir(path);
+    const bool native = is_native_nano_dir(path);
     if (native) {
         if (!open_native(path, pack_, err)) return {model::Status::Error, "mistral5: " + err};
         if (pack_.native_exl3_kernel()) {

@@ -444,7 +444,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
 std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::model::ModelAdapter& adapter) {
     basalt::core::ModelFile file;
     std::string err;
-    const bool native = basalt::models::mistral5::is_official_dir(o.model) ||
+    const bool native = basalt::models::mistral5::is_native_nano_dir(o.model) ||
                         basalt::models::museglimmer::is_official_dir(o.model);
     if (!native && (!file.open(o.model, err, true) || !file.load_meta(err) || !file.register_gguf_view(err)))
         return basalt::model::memory_null_json("--model: " + err);
@@ -478,7 +478,7 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
 int run_session_model(basalt::program::CommonOptions& o, const basalt::model::ModelAdapter& model_adapter) {
     const basalt::model::ModelAdapter* adapter = &model_adapter;
     basalt::core::ModelFile model_file;
-    const bool native_nano = basalt::models::mistral5::is_official_dir(o.model);
+    const bool native_nano = basalt::models::mistral5::is_native_nano_dir(o.model);
     const bool native_muse = basalt::models::museglimmer::is_official_dir(o.model);
     const bool native = native_nano || native_muse;
     if (native_muse && o.serve) {

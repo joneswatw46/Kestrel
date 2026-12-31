@@ -14,22 +14,40 @@ class SpecError(ValueError):
     """The requested --spec value is not valid for this model."""
 
 
+def _positive_int(value) -> bool:
+    try:
+        return int(value or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def nano_mtp_present(model_dir: Path) -> bool:
-    """True when official Nano params.json declares a native MTP draft head."""
-    path = Path(model_dir) / "params.json"
+    """True when official Nano params.json or EXL3 config.json declares a native MTP draft head."""
+    root = Path(model_dir)
+    path = root / "params.json"
     try:
         params = json.loads(path.read_text())
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(params, dict):
-        return False
-    mtp = params.get("mtp")
-    if not isinstance(mtp, dict):
-        return False
+        params = None
+    if isinstance(params, dict):
+        mtp = params.get("mtp")
+        if isinstance(mtp, dict) and _positive_int(mtp.get("n_layers")):
+            return True
+    config_path = root / "config.json"
     try:
-        return int(mtp.get("n_layers") or 0) > 0
-    except (TypeError, ValueError):
+        config = json.loads(config_path.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return False
+    if not isinstance(config, dict):
+        return False
+    text = config.get("text_config")
+    sources = [config]
+    if isinstance(text, dict):
+        sources.append(text)
+    for src in sources:
+        if _positive_int(src.get("mtp_num_hidden_layers")) or _positive_int(src.get("mtp_depth")):
+            return True
+    return False
 
 
 def muse_dflash_verified(plan: dict | None) -> bool:
