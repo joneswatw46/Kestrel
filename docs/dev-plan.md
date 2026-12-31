@@ -1,6 +1,6 @@
 # Kestrel 開發計畫（Basalt 核心）
 
-2026-12-24 重做，2026-12-25 按已合併的 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af` 與 RTX5000 收據 `v1-retest-c416726` 更新現況。舊的從零 Native 路線、四鎖、停測窗口與 `strata-qwen27` 交接都不再作為現行計畫。舊文件與 `.engineering/workflow.json` r3705 只保留歷史證據。本文件是現行計畫。它不授權合併或發布。架構見 [V1 架構](v1-architecture.md)。**V1 尚未完成**：同窗產品 decode 約 138 tok/s，同卡 Basalt 約 217 tok/s。
+2026-12-24 重做，2026-12-25 按已合併的 `origin/main` `c416726fcbaa14f755f5bf35c40a9234bfb586af` 與 RTX5000 收據 `v1-retest-c416726` 更新現況。舊的從零 Native 路線、四鎖、停測窗口與 `strata-qwen27` 交接都不再作為現行計畫。舊文件與 `.engineering/workflow.json` r3705 只保留歷史證據。本文件是現行計畫。合併在 CPU 單元測試與 Bugbot 通過後自動進行。架構見 [V1 架構](v1-architecture.md)。**V1 尚未完成**：同窗產品 decode 約 138 tok/s，同卡 Basalt 約 217 tok/s。
 
 ## 1. 決定
 
@@ -89,7 +89,7 @@ Grok Build 交由 Cursor Cloud Agent 開發，Codex Desktop／CLI 交由 Codex C
 
 現行編制見 [AI Lab 編制](lab-staff.md)。Jones 只在本對話提需求。舊八人名單與 Mira 窗口已退役。按需求開研究、工程、整合、實機、驗收，做完即收。
 
-**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。Mac 在每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，才整合候選。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包、派送到 RTX5000、收收據，並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源，例如 `tests/vision_weights.cpp`、`tests/vision_patch.cpp`、`tests/vision_text.cpp`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。
+**三端流水線已凍結。** 雲端開發產品與 kernel 碼、寫 CPU 單元測試、寫不含密鑰的文件與規則，然後交出 PR。雲端不拿權重、`.basalt` 包、SSH、GPU，不派送、不取 RTX5000 鎖，也不宣稱 C1–C4 或 V1 完成。每條 Bugbot bug 評論都已讀過，並以對應證據修好或書面說明拒絕之後，PR 自動合併，Mac 再拉取最新 `main`。產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要；Mac 才打不含權重的來源包並自動派送到 RTX5000。GPU 測試只在擁有者明確要求執行時才開始，之後收收據並取獨占鎖。這包括 `CMakeLists.txt`、`tools/source_pack.py`、`tools/rtx5000_deploy.py`、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源，例如 `tests/vision_weights.cpp`、`tests/vision_patch.cpp`、`tests/vision_text.cpp`。雲端不能完成 Basalt 引擎建置。說明文字、規則或流程文字變更不需要 GPU 收據，也不取 RTX5000 鎖。Mac 不改產品或 kernel 碼，包括 `third_party/basalt`。RTX5000 只跑取鎖後的 GPU 建置、載入、生成、服務與對標，該項 GPU 工作收據必留。雲端或 Mac 綠燈不能代替 RTX5000 收據。文件與回報不寫 IP、SSH 使用者、金鑰路徑或完整權重路徑。官方權重不進 Git，也不交給雲端。
 
 **文件修改例外：** 只改說明文字、規則與流程文字不需要驗證。這類變更沒有 CPU 單元測試門檻、不做 Mac 整合重測、不需要 RTX5000 GPU 收據，也不取獨占 GPU 鎖。`docs/` 底下的測試夾具、測試會讀的收據，或機器可讀輸入不算純文件；這類檔案變更仍要跑 CPU 套件。`docs/results/t37-sm120.csv` 由 `weight-plan` 與 `weight-benchmark` 讀取，改它仍要跑 CPU 單元測試。程式碼變更仍走雲端單元測試、Mac 整合、RTX5000 GPU 的正常流程。文件 PR 上的 Bugbot 評論仍要讀；文件問題可以在文件裡修好，不需要程式碼或測試證據。
 
@@ -106,7 +106,7 @@ Grok Build 交由 Cursor Cloud Agent 開發，Codex Desktop／CLI 交由 Codex C
 3. 產品、kernel、引擎建置變更需要實機 GPU 工作。能影響 RTX5000 建置、打包、派送或 GPU 測試的變更也需要，包括 CMake、派送工具、GPU 對標、`tests/*.cu`，以及 CUDA／GPU 測試來源。這時 Mac 才重跑 CPU／整合檢查、做不含權重的來源包，並送到 RTX5000 的隔離目錄。已合併的 `c416726` 含 `third_party/basalt`。Mac 整合只在 §5.1 審核通過後進行。
 4. `~/.kestrel/with-lock` 內建置。Phase 2 起在鎖內做 GPU 載入與短前綴對照；Phase 3 起才做正式生成與速度。RTX5000 測試只在 §5.1 審核通過後進行。
 5. 收據回到 Mac。失敗保留現場，不自動重跑成長測。
-6. PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永不刪除 `main`。仍有未關閉 PR 或未合併獨有工作的分支不要刪。合併後本機 checkout 應回到 `main`，並與 `origin/main` 同步。
+6. 當 PR 的 CPU 單元測試全部通過（或文件修改例外），且 Bugbot 已審查目前 HEAD、沒有未處理發現時，該 PR 自動合併。PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永不刪除 `main`。仍有未關閉 PR 或未合併獨有工作的分支不要刪。PR 合併後，Mac 整合步驟拉取最新的 `main`，並自動派送到 RTX5000。RTX5000 上的 GPU 測試只在擁有者明確要求執行時才開始。
 
 Mac 不代替 RTX5000 跑 GPU 推論。雲端環境只提供編譯器與 CPU 測試。雲端或 Mac 綠燈不能代替 RTX5000 收據。官方權重永遠留在 RTX5000 與本機私有位置，不進 Git，也不交給雲端。步驟見 [Phase 0 流水線](phase0-pipeline.md)。
 

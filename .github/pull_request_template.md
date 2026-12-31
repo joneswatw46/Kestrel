@@ -31,7 +31,9 @@ Documentation-only changes are prose, rules, and process text. They do not requi
 - [ ] If this change is documentation-only prose, rules, or process text, it does not require verification: no CPU unit-test gate, no Mac integration retest, no RTX5000 GPU receipts, and no exclusive GPU lock
 - [ ] Docs fixtures, receipts used by tests, and machine-readable inputs under `docs/` still run the CPU suite
 - [ ] Cloud or Mac green does not replace RTX5000 receipts for product, kernel, build, pack, deploy, GPU tests, or other real-machine GPU work
-- [ ] After a PR is merged, delete that PR branch locally and on the remote. Keep `main`. Never delete `main`. Do not delete a branch that still has an open PR or unmerged unique work. After merge, local checkout should return to `main` and sync with `origin/main`
+- [ ] Once this PR's CPU unit tests all pass (`ctest -L tp1`, or the documentation-only exemption) and Bugbot has reviewed the current HEAD with no unresolved findings (each finding fixed or declined with a written reason), the PR is merged automatically. Owner manual approval is not required
+- [ ] Deploy to the RTX5000 stays automatic. GPU testing on the RTX5000 starts only when the owner explicitly says to run it
+- [ ] After a PR is merged, delete that PR branch locally and on the remote. Keep `main`. Never delete `main`. Do not delete a branch that still has an open PR or unmerged unique work. After a PR is merged, the Mac assembly/integration step pulls the latest `main`
 
 ## Test plan
 
