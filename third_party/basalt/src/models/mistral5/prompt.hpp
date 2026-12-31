@@ -65,7 +65,7 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
                      const float* rw = nullptr);
 
 inline constexpr int kDq = 4, kTile = 256;
-inline int exl3_slice_rows(const Geometry& g) { return std::max(1, 16384 / g.n_used); }
+inline int exl3_slice_rows(const Geometry& g) { return std::max(1, kExl3PromptMaxChunk / std::max(g.n_used, 1)); }
 /// Device bytes of the uniform-EXL3 prompt GEMM scratch: four dequantized experts, a token tile, and FP32 products.
 inline uint64_t exl3_prompt_gemm_bytes(const Geometry& g) {
     const uint64_t matrix = (uint64_t) g.n_latent * (uint64_t) g.n_ff_exp;

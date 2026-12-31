@@ -205,8 +205,8 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, 
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
     if (g.exl3_v8 || g.exl3_dense) sum += trellis_bytes(g) + exl3_act_bytes(g, rows);
     if (cpu::exl3_supported(g.ex_gu_type) && !g.exl3_v8) {
-        const uint64_t entries = (uint64_t) std::min(rows, exl3_slice_rows(g)) * g.n_used;
-        sum += 256 + kernels::native_expert_scratch_bytes(expert_layout_for(g), entries);
+        const uint64_t entries = (uint64_t) prompt_exl3_scratch_entries(rows, g.n_used, g.n_expert);
+        sum += 256 + kernels::native_expert_scratch_bytes(expert_layout_for(g), (int64_t) entries);
         sum += exl3_prompt_gemm_bytes(g);
         const uint64_t small = std::min<uint64_t>((uint64_t) rows * (uint64_t) g.n_used,
                                                  (uint64_t) kExl3PromptFusedRows * (uint64_t) g.n_expert);
@@ -317,7 +317,7 @@ cudaError_t PromptPath::alloc_all() {
         exl3_act_u16_ = ab / sizeof(uint16_t);
     }
     if (cpu::exl3_supported(g.ex_gu_type) && !g.exl3_v8) {
-        const int64_t entries = (int64_t) std::min(rows_, exl3_slice_rows(g)) * g.n_used;
+        const int64_t entries = prompt_exl3_scratch_entries(rows_, g.n_used, g.n_expert);
         exl3_ng_ = (int32_t*) a(4);
         exl3_scr_ = a(kernels::native_expert_scratch_bytes(expert_layout_for(g), entries));
         if (ok && exl3_ng_) {
