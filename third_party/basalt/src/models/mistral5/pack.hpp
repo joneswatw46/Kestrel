@@ -169,6 +169,12 @@ struct Pack {
     }
 };
 
+/// Prompt EXL3 products use the mixed-rate v8 path only when the pack is mixed.
+/// Native EXL3 always records per-expert blob tables, including uniform 3.12 bpw,
+/// so `has_per_expert()` is not the prompt-path selector. `begin()` fills
+/// `staged_blobs_` only when `geo.exl3_v8` is set.
+inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
+
 /// The blocks of a layer pattern (M, *, - and E letters); false with `err` on a letter or order this engine does not run.
 bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err);
 

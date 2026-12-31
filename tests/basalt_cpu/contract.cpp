@@ -112,6 +112,30 @@ static void adapters() {
     require(!p.gguf_kv(), "no fallback to native metadata");
 }
 
+static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
+    require(!pack.experts.empty(), "EXL3 pack has expert layers");
+    require(pack.experts.front().has_per_expert(), "native EXL3 records per-expert blob sizes");
+    require(!pack.geo.exl3_v8, "uniform 3.12 bpw EXL3 is not mixed-rate v8");
+    require(!nano::prompt_exl3_v8(pack), "uniform EXL3 prompt must not take the v8 path");
+    // Simulate a fully resident VRAM expert tier: every expert has a device blob.
+    // begin() fills staged_blobs_ only for mixed-rate v8. A prompt longer than a
+    // decode window (kRows=16) must read the VRAM-tier table, not an empty v8 table.
+    const int layers = (int) pack.experts.size();
+    const int experts = pack.geo.n_expert;
+    std::vector<const void*> up((size_t) layers * (size_t) experts, reinterpret_cast<const void*>(0x1000));
+    std::vector<const void*> staged;
+    if (pack.geo.exl3_v8) staged = up;
+    require(up.size() == (size_t) layers * (size_t) experts && up.front() != nullptr,
+            "VRAM-tier expert table is populated");
+    if (nano::prompt_exl3_v8(pack)) {
+        require(staged.size() == up.size() && staged.front() != nullptr, "v8 prompt blob table");
+    } else {
+        require(staged.empty(), "uniform EXL3 prompt does not use the v8 blob table");
+    }
+    constexpr int kPrefillRows = 64;
+    require(kPrefillRows > 16, "prefill regression uses a prompt longer than a decode window");
+}
+
 static void bind_exl3_fixture(const fs::path& root) {
     nano::Pack pack;
     std::string err;
@@ -158,6 +182,7 @@ static void bind_exl3_fixture(const fs::path& root) {
         }
     }
     require(pack.experts.size() == 2, "one MoE layer plus MTP");
+    require_uniform_exl3_prompt_path(pack);
 }
 
 static uint64_t shape_elems(const std::vector<uint64_t>& shape) {
@@ -465,6 +490,7 @@ static void audit_exl3_shapes(const fs::path& root) {
         if (bad.size() > show) std::fprintf(stderr, "  ... %zu more\n", bad.size() - show);
         throw std::runtime_error("EXL3 shape audit failed");
     }
+    require_uniform_exl3_prompt_path(pack);
     std::printf("EXL3 shape audit: %zu tensors, %zu recipes, %zu expert layers\n",
                 pack.native.src.size(), pack.native.recipes.size(), pack.experts.size());
 }

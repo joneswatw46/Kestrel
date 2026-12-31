@@ -329,7 +329,10 @@ void PromptPath::exl3_products(int l, const float* lat, const int32_t* ids, int 
             const void* blobs[kDq];
             uint16_t *up[kDq], *dn[kDq];
             for (int j = 0; j < count; ++j) {
-                blobs[j] = staged_blobs_[(size_t) l * n + experts[(size_t) (i + j)]];
+                const size_t at = (size_t) l * n + (size_t) experts[(size_t) (i + j)];
+                if (at >= staged_blobs_.size() || !staged_blobs_[at])
+                    throw std::runtime_error("mistral5: EXL3 v8 prompt expert blob is missing");
+                blobs[j] = staged_blobs_[at];
                 up[j] = dq_ + (size_t) j * matrix;
                 dn[j] = up[j] + (size_t) kDq * matrix;
             }
@@ -362,7 +365,7 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, LT = g.n_latent;
     const bool exl3 = cpu::exl3_supported(g.ex_gu_type);
-    const bool exl3_v8 = exl3 && m_.pack().experts[(size_t) l].has_per_expert();
+    const bool exl3_v8 = exl3 && prompt_exl3_v8(m_.pack());
     if (!exl3 && !lat_ready) quantize_latent(lat, rows, st);
     if (!exl3 && staging_ && routed_) return experts_routed(l, lat, ids, rows, out, st);
     if (staging_) cudaStreamWaitEvent(st, copied_[l % banks_], 0);
