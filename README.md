@@ -33,7 +33,7 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 
 ## 啟動時設定 KV
 
-在原本的 `kestrel --model-dir DIR` 或 `python3 -B text/server.py --model-dir DIR --engine-bin BIN` 後加上 `--kv fp8`、`--kv-resident host` 或兩者。省略的選項不傳給 Basalt，重啟沿用原請求。
+在原本的 `kestrel --model-dir DIR` 或 `python3 -B text/server.py --model-dir DIR --engine-bin BIN` 後加上 `--kv fp8`、`--kv-resident host` 或兩者。未調校且無相容配方時，省略的選項不傳給 Basalt。重啟沿用原請求。
 
 | 模型 | `--kv` | `--kv-resident` |
 | --- | --- | --- |
@@ -41,6 +41,32 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 | Muse | `fp16`（預設）、`fp8`、`int8`、`nvfp4` | `0`（預設）、`host`、`auto` |
 
 `0` 使用 GPU 顯存，`host` 請求以主機記憶體承載彈性 KV。Muse 的 `auto` 僅將顯存放不下的全域層移到主機，滑動視窗留在顯存。啟動紀錄中的 resident 只表示請求，主機 NUMA VMM 不可用時會警告並退回 VRAM。顯式指定 `--kv` 時，引擎回報的 `INFO kv=` 缺失或不符就停止啟動。`--check` 與 mock 只驗參數，不驗實際落點。
+
+## 單機 Auto Tune
+
+限 Basalt 0.12.0 單機單卡。實機由管理員依[既有流程](docs/phase0-pipeline.md)完成交接、排空佇列與在途請求、確認 GPU 空閒，再透過 `~/.kestrel/with-lock` 執行。程式不會停止現役服務或操作管理鎖。以下是兩個入口的獨立範例。
+
+```sh
+# 短測。一般啟動省略 --auto-tune，沿用同一快取
+kestrel --model-dir DIR --cache CACHE --auto-tune
+kestrel --model-dir DIR --cache CACHE
+
+# 六路、每筆實際輸入 32K，三筆文字加三筆圖文，最多八組
+python3 -B text/server.py --model-dir DIR --engine-bin BIN --cache MIXED_CACHE \
+  --auto-tune --vision --slots 6 --max-context 65536 --tune-prompt-tokens 32768 --tune-budget 8
+
+# Nano 長文，固定專家與 worker 政策，其餘可搜尋
+kestrel --model-dir DIR --cache LONG_CACHE --auto-tune --max-context 262144 \
+  --tune-prompt-tokens 131072 --expert-cache auto --pool-workers 0 --tune-timeout 5400
+```
+
+- 先驗證三檔、assistant 與 kernel，只有明傳 `--auto-tune` 才在 HTTP 監聽前逐組載入量測。`--check` 和 mock 不量測、不讀寫配方。搜尋和一般啟動都逐欄保留手動值，包括 `--slots 1`、`--spec 0`、`--max-context 8192`、`--kv`、`--kv-resident 0` 與下述 Nano 參數。未指定上下文時不套用低於 8192 的配方。
+- `--tune-prompt-tokens` 預設 0 為短測。正數指定含模板和圖片列的每筆輸入 token 總數，必須放得下模板和問題，並預留 24 個輸出位置與 2 個邊界位置。例如 256K 用 `--tune-prompt-tokens 262144 --max-context 262170`。長文逐輪變換開頭，核對 DONE 長度與可用的讀取統計。32K（含）以上必須回報重用量與實讀量，兩者合計須等於輸入長度，重用不得超過 4096 個 token。
+- 每組熱身一輪、計時兩輪。每輪六筆固定計數題，各生成 24 個 token，greedy、seed 42。開 `--vision` 時，每輪三筆加入本地生成的 PNG，逐批先編碼再混合送出。按槽數分批，最多六筆同時生成，多槽要求每批的 BADM 至 BDONE 全數重疊。自動試 1、2、4、6 槽，手動可固定 1..64 槽，超過六槽仍只測六路。
+- 從基準安排六槽、專家與 worker 交叉、跨欄組合與單欄測試，去重後依 `--tune-budget` 取前 2..24 組（含基準，預設上限 24）。短預算會跳過部分組合。KV 與 resident 見上表。Nano 有 MTP 才試 0、2、3、4，Muse 有已驗 DFlash2 assistant 才試 0、4、8、16。
+- 僅 Nano 支援 `--expert-cache auto|N`（0 與 auto 均自動）。正數按含啟用中 MTP 的專家層數向下整除，每層不低於路由數，至多為每層專家總數。搜尋另試約四分之一與一半專家。`--pool-workers N` 接受 0..1024，0 交由引擎自選，正數固定。自動候選取 CPU 親和範圍內的實體核心與可見 cgroup v2 配額，預留一核後試半數及全數，最少一個。日誌分列請求、實際專家槽與啟動 worker 數，自選模式執行中可能調整活躍數。Muse 明拒這兩項。
+- 逐 token 對照基準，檢查完成狀態、GPU、KV、槽數、resident 回退及資源回報。依平均整輪完成時間（含 ENC）、平均首 token 延遲（含該筆 ENC）、候選順序決勝。另列編碼耗時、解碼速度、總吞吐和淘汰原因。長文六路接近滿上下文時可能超出記憶體，程式不截短輸入或降低手動條件。基準與候選載入限 300 秒。正式服務啟動與重啟沿用引擎預設的 900 秒。量測工作限時預設為 60 秒加輸入目標長度除以 32 取整，Vision 再加 120 秒，可用 `--tune-timeout 1..86400` 指定每組工作秒數。合成負載無法代表所有圖片、提示或實際流量。
+- `--cache` 或 `KESTREL_CACHE` 下的 `autotune.json` 各存一份 v2 配方。未設或位於模型、assistant 目錄內時使用 `$XDG_CACHE_HOME/kestrel/<family>/`（預設 `~/.cache/kestrel/<family>/`）。正常啟動保留相同服務條件（含 Vision），可省略調校選項，明傳負載、預算、限時則須吻合。舊版、損壞或三檔、模型與 assistant、引擎、GPU、驅動、CPU 拓撲與配額、取樣和服務限制不符時拒用。`nvidia-smi` 須只列出一張卡且 PCI 位址與引擎一致。基準失敗、挑戰組全失敗或套用失敗時保留舊檔，回到手動值與原預設。勝者啟動成功才原子寫入，寫入失敗只供本次使用。
 
 ## Muse DFlash2
 

@@ -9,6 +9,8 @@ import json
 import math
 import os
 import queue
+import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -170,6 +172,44 @@ def validate_kv(family: str, kv: str | None, resident: str | None) -> None:
         raise EngineError(f"{family} --kv-resident requires one of {', '.join(modes)}")
 
 
+def expert_shape(model_dir, spec):
+    """Match native_pack/parse_pattern and the optional final MTP expert layer."""
+    params = json.loads((Path(model_dir) / "params.json").read_bytes())
+    if not isinstance(params, dict):
+        raise EngineError("invalid expert geometry")
+    pattern = params.get("hybrid_layer_pattern", "")
+    moe = params.get("moe", {})
+    if not isinstance(pattern, str) or not isinstance(moe, dict):
+        raise EngineError("invalid expert geometry")
+    layers = pattern.count("E") + int(spec >= 2)
+    experts, routed = moe.get("num_experts"), moe.get("num_experts_per_tok")
+    if (not pattern.count("E") or type(experts) is not int or type(routed) is not int
+            or not 1 <= routed <= experts <= 512):
+        raise EngineError("missing Nano expert geometry")
+    return layers, experts, routed
+
+
+def validate_resources(family, model_dir, spec, expert_cache, pool_workers):
+    if expert_cache is None and pool_workers is None:
+        return None
+    if family != "nano":
+        raise EngineError("--expert-cache and --pool-workers are Nano only")
+    if pool_workers is not None and (type(pool_workers) is not int or not 0 <= pool_workers <= 1024):
+        raise EngineError("--pool-workers requires 0..1024")
+    if expert_cache is None or expert_cache == "auto":
+        return None
+    if (type(expert_cache) is not str or not re.fullmatch("[0-9]+", expert_cache)
+            or int(expert_cache) > 2147483647):
+        raise EngineError("--expert-cache requires auto or a non-negative integer")
+    if not int(expert_cache):
+        return None
+    layers, experts, routed = expert_shape(model_dir, spec)
+    per_layer = min(experts, int(expert_cache) // layers)
+    if per_layer < routed:
+        raise EngineError("--expert-cache below the active expert routing floor")
+    return per_layer * layers
+
+
 def mock_reply_ids(tokenizer, script: str) -> list[int]:
     """Encode a mock reply. `[THINK]...[/THINK]` becomes official control IDs."""
     tool_name = None
@@ -314,7 +354,9 @@ class ProcessEngine:
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
                  encode_timeout: float = 300, assistant_dir: str | None = None, slots: int = 1,
-                 family: str = "nano", kv: str | None = None, kv_resident: str | None = None):
+                 family: str = "nano", kv: str | None = None, kv_resident: str | None = None,
+                 ready_check=None, trial=None, expert_cache: str | None = None,
+                 pool_workers: int | None = None):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
@@ -322,6 +364,11 @@ class ProcessEngine:
         if not isinstance(slots, int) or isinstance(slots, bool) or slots < 1 or slots > MAX_SERVE_SLOTS:
             raise EngineError(f"--slots must be an integer 1 .. {MAX_SERVE_SLOTS}")
         validate_kv(family, kv, kv_resident)
+        self.expected_experts = validate_resources(family, model_dir, spec, expert_cache, pool_workers)
+        self.expert_cache = expert_cache
+        self.pool_workers = pool_workers
+        self.ready_check = ready_check
+        self.trial = trial
         self.kv = kv
         self.kv_resident = kv_resident
         self.engine_bin = engine_bin
@@ -374,8 +421,14 @@ class ProcessEngine:
             if proc is not self.proc:
                 return
             if "--kv-resident" in line and "using VRAM KV cells" in line:
+                self.resident_fallback = True
                 print(line, end="", file=sys.stderr, flush=True)
             stripped = line.strip()
+            if self.pool_workers is not None and "active workers" in stripped:
+                match = re.search(r"expert pool: (\d+) active workers", stripped)
+                if match:
+                    self.active_workers = int(match[1])
+                    print(f"kestrel engine: active_workers={self.active_workers}", file=sys.stderr, flush=True)
             with self._stderr_lock:
                 self._stderr_tail.append(line)
                 if len(self._stderr_tail) > 200:
@@ -391,6 +444,8 @@ class ProcessEngine:
             return
         try:
             for line in proc.stdout:
+                if self.trial is not None:
+                    self.trial.observe(line)
                 out_q.put(line)
         finally:
             out_q.put(None)
@@ -551,6 +606,10 @@ class ProcessEngine:
 
     def _start(self) -> None:
         self.actual_kv = None
+        self.info = {}
+        self.start_workers = None
+        self.active_workers = None
+        self.resident_fallback = False
         self.slots = self.asked_slots
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", str(self.spec),
                "--max-context", str(self.max_context)]
@@ -562,6 +621,10 @@ class ProcessEngine:
             cmd.extend(["--kv", self.kv])
         if self.kv_resident is not None:
             cmd.extend(["--kv-resident", self.kv_resident])
+        if self.expert_cache is not None:
+            cmd.extend(["--expert-cache", self.expert_cache])
+        if self.pool_workers is not None:
+            cmd.extend(["--pool-workers", str(self.pool_workers)])
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
@@ -571,7 +634,7 @@ class ProcessEngine:
             env.pop("KESTREL_ASSISTANT", None)
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1, env=env)
+            text=True, bufsize=1, env=env, start_new_session=self.trial is not None)
         self._stdout_q = queue.Queue()
         self._stdout_eof = False
         self._granted_slots = None
@@ -579,12 +642,12 @@ class ProcessEngine:
             target=self._drain_stderr, args=(self.proc,), daemon=True)
         self._stdout_thread = threading.Thread(
             target=self._drain_stdout, args=(self.proc, self._stdout_q), daemon=True)
-        self._stderr_thread.start()
-        self._stdout_thread.start()
-        deadline = time.time() + self.ready_timeout
+        deadline = time.monotonic() + self.ready_timeout
         try:
-            while time.time() < deadline:
-                remaining = max(0.0, deadline - time.time())
+            self._stderr_thread.start()
+            self._stdout_thread.start()
+            while time.monotonic() < deadline:
+                remaining = max(0.0, deadline - time.monotonic())
                 try:
                     line = self._readline(timeout=min(1.0, remaining) or 0.01)
                 except TimeoutError:
@@ -593,6 +656,11 @@ class ProcessEngine:
                     continue
                 if line is None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+                if line.startswith("auto flags:"):
+                    # ExpertTier::finish_open reports the pool actually created.
+                    match = re.search(r"\bpool-workers (\d+)\b", line)
+                    if match:
+                        self.start_workers = int(match[1])
                 if line.startswith("INFO "):
                     self._capture_info(line)
                     continue
@@ -603,21 +671,51 @@ class ProcessEngine:
                         print(f"kestrel engine: INFO kv={self.actual_kv or 'unknown'} "
                               f"kv-resident requested={self.kv_resident or 'default'}",
                               file=sys.stderr, flush=True)
+                    self._check_resources()
                     self._apply_granted_slots()
                     self._capture_drafter_load()
+                    if self.ready_check is not None:
+                        self.ready_check(self, line)
                     if self.slots > 1:
                         self._start_dispatcher()
                     return
             raise EngineError("engine did not become READY")
-        except Exception:
-            self._abandon_unready()
+        except BaseException:
+            self._reap_process()
             raise
 
-    def _abandon_unready(self) -> None:
+    def _check_resources(self):
+        if self.expert_cache is None and self.pool_workers is None:
+            return
+        slots = self.info.get("expert_slots", "")
+        actual = int(slots) if slots.isdecimal() else None
+        print(f"kestrel engine: expert-cache={self.expert_cache} expert_slots={actual} "
+              f"pool-workers={self.pool_workers} startup_workers={self.start_workers}",
+              file=sys.stderr, flush=True)
+        if self.expert_cache is not None and (not actual or
+                (self.expected_experts is not None and actual != self.expected_experts)):
+            raise EngineError("unconfirmed --expert-cache allocation")
+        if self.pool_workers is not None and (not self.start_workers or
+                (self.pool_workers > 0 and self.start_workers != self.pool_workers)):
+            raise EngineError("unconfirmed --pool-workers count")
+
+    def abort_trial(self) -> None:
+        # Only a benchmark child has its own process group. Also close inherited
+        # pipe writers so a blocked GEN/BGEN reader sees EOF on timeout.
+        if self.trial is not None and self.proc is not None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def _reap_process(self) -> None:
         proc = self.proc
         if proc is None:
             return
-        if proc.poll() is None:
+        if self.trial is not None:
+            self.abort_trial()
+            proc.wait(timeout=2)
+        elif proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=2)
@@ -630,10 +728,9 @@ class ProcessEngine:
                     pipe.close()
                 except OSError:
                     pass
-        if self._stdout_thread is not None:
-            self._stdout_thread.join(timeout=2)
-        if self._stderr_thread is not None:
-            self._stderr_thread.join(timeout=2)
+        for reader in (self._stdout_thread, self._stderr_thread):
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=2)
         self.proc = None
         self._stdout_eof = True
 
@@ -646,6 +743,8 @@ class ProcessEngine:
             if "=" not in part:
                 continue
             key, value = part.split("=", 1)
+            if key in ("engine", "gpus", "context", "spec", "batch_slots", "kv", "expert_slots"):
+                self.info[key] = value
             if key == "kv":
                 self.actual_kv = value
             if key == "batch_slots" and value.isdigit():
@@ -668,6 +767,8 @@ class ProcessEngine:
     def _ensure_engine(self) -> None:
         with self._life_lock:
             if not self._engine_running():
+                if self.trial is not None:
+                    raise EngineError("trial engine exited")
                 self._restart_engine()
             if not self._engine_running():
                 raise EngineError("engine is not running")
@@ -714,7 +815,10 @@ class ProcessEngine:
                         while True:
                             remaining = deadline - time.time()
                             if remaining <= 0:
-                                self._drain_encode_reply()
+                                if self.trial is not None:
+                                    self.abort_trial()
+                                else:
+                                    self._drain_encode_reply()
                                 raise EngineError("image encode timed out")
                             try:
                                 if self.slots > 1:
@@ -785,25 +889,7 @@ class ProcessEngine:
 
     def _restart_locked(self) -> None:
         self._stop_dispatcher()
-        if self.proc is not None:
-            if self.proc.poll() is None:
-                self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
-                    self.proc.wait(timeout=2)
-            for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except OSError:
-                        pass
-            if self._stdout_thread is not None:
-                self._stdout_thread.join(timeout=2)
-            if self._stderr_thread is not None:
-                self._stderr_thread.join(timeout=2)
-        self.proc = None
+        self._reap_process()
         self._stdout_q = queue.Queue()
         self._stdout_eof = False
         with self._stderr_lock:
@@ -814,14 +900,8 @@ class ProcessEngine:
 
     def close(self) -> None:
         self._stop_dispatcher()
+        self._reap_process()
         self._drop_vision_dirs()
-        if self.proc and self.proc.poll() is None and self.proc.stdin:
-            try:
-                self.proc.stdin.write("QUIT\n")
-                self.proc.stdin.flush()
-            except OSError:
-                pass
-            self.proc.terminate()
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
                  embeddings: str | None = None, sampling: dict | None = None, slot: int = 0):
@@ -964,6 +1044,10 @@ class ProcessEngine:
         slot_q = self._slot_q[slot]
         try:
             with self._admit_lock:
+                if self.trial is not None:
+                    # v0.12 briefly holds the next window when another BGEN(I) is queued.
+                    if self.trial.admit(slot):
+                        payload = payload.replace(keys, keys + " more=1", 1)
                 self._admitting = slot
                 while True:
                     try:

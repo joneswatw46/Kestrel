@@ -16,8 +16,9 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from text import autotune  # noqa: E402
 from text.engine import (  # noqa: E402
-    MAX_SERVE_SLOTS, EngineError, MockEngine, ProcessEngine, default_sampling,
+    MAX_SERVE_SLOTS, EngineError, MockEngine, default_sampling,
     format_sampling, load_startup_sampling, validate_kv, validate_sampling_field,
 )
 from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
@@ -25,7 +26,7 @@ from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
 from text.muse_tok import MuseTokenizer, MuseTokenizerError  # noqa: E402
 from text.official import OfficialDirError, muse_nvfp4, require_official_dir  # noqa: E402
 from text.plan import PlanError, ensure_startup_plan  # noqa: E402
-from text.spec import SpecError, resolve_spec  # noqa: E402
+from text.spec import resolve_spec  # noqa: E402
 from text.vision import (  # noqa: E402
     MUSE_IMAGE_END, MUSE_IMAGE_START, MUSE_PATCH, NANO_IMAGE, collect_images, expand_image_pads,
 )
@@ -564,15 +565,22 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--engine-bin")
+    ap.add_argument("--expert-cache", action=KvOption, help="Nano VRAM expert slots: auto or N")
+    ap.add_argument("--pool-workers", action=KvOption, type=int, help="Nano CPU workers (0: automatic)")
+    ap.add_argument("--tune-prompt-tokens", action=KvOption, type=int, help="exact input length, 0: short")
+    ap.add_argument("--tune-timeout", action=KvOption, type=int, help="work seconds per trial")
+    ap.add_argument("--tune-budget", action=KvOption, type=int, help="maximum trials (2..24)")
+    ap.add_argument("--auto-tune", action="store_true", help="benchmark before serving")
+    ap.add_argument("--check", action="store_true", help="validate without starting an engine")
     ap.add_argument("--mock-engine", action="store_true")
     ap.add_argument("--script", default="hello")
     ap.add_argument("--delay", type=float, default=0.0)
     ap.add_argument("--spec", type=int, default=None)
     ap.add_argument("--max-tokens", type=int, default=128)
-    ap.add_argument("--max-context", type=int, default=8192)
+    ap.add_argument("--max-context", type=int)
     ap.add_argument("--kv", action=KvOption, help="Nano: fp8. Muse: fp16, fp8, int8, nvfp4")
     ap.add_argument("--kv-resident", action=KvOption, help="0, host or (Muse only) auto")
-    ap.add_argument("--slots", type=int, default=DEFAULT_SLOTS)
+    ap.add_argument("--slots", type=int)
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--encode-timeout", type=float, default=300)
     return ap
@@ -580,11 +588,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.max_context < MIN_CONTEXT or args.max_context > OFFICIAL_MAX_CONTEXT:
+    if args.max_context is not None and not MIN_CONTEXT <= args.max_context <= OFFICIAL_MAX_CONTEXT:
         print("kestrel-text: --max-context is outside 1,024 .. 1,048,576", file=sys.stderr)
         return 2
     try:
-        slots = parse_slots(args.slots)
+        slots = parse_slots(args.slots) if args.slots is not None else DEFAULT_SLOTS
+        max_context = args.max_context if args.max_context is not None else 8192
     except ValueError as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
@@ -622,9 +631,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         spec = resolve_spec(family, model_dir, args.spec, mock_engine=args.mock_engine, plan=plan)
-    except SpecError as e:
+        autotune.validate_options(args, family, model_dir, spec, max_context)
+        sampling = load_startup_sampling(model_dir, family)
+    except (ValueError, EngineError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
+    if args.check:
+        return 0
     cache_dir = Path(args.cache).resolve() if args.cache else (
         plan_dir.resolve() if plan_dir.resolve() != model_dir else None)
     if cache_dir is not None:
@@ -635,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"kestrel mock: requested kv={args.kv or 'default'} "
                   f"kv-resident={args.kv_resident or 'default'} (validation only)", flush=True)
         scripts = [s for s in args.script.split("|") if s] or ["hello"]
-        engines = [MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=args.max_context,
+        engines = [MockEngine(tokenizer, scripts, delay_s=args.delay, max_context=max_context,
                               vision=args.vision) for _ in range(slots)]
         engine = engines[0]
     else:
@@ -643,13 +656,10 @@ def main(argv: list[str] | None = None) -> int:
             print("kestrel-text: need --engine-bin for the official engine", file=sys.stderr)
             return 2
         try:
-            engine = ProcessEngine(args.engine_bin, str(model_dir), spec=spec,
-                                   cache_dir=str(cache_dir) if cache_dir is not None else None,
-                                   max_context=args.max_context, vision=args.vision,
-                                   encode_timeout=args.encode_timeout,
-                                   assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None,
-                                   slots=slots, family=family, kv=args.kv, kv_resident=args.kv_resident)
-        except EngineError as e:
+            engine, settings = autotune.start(args, model_dir, cache_dir, plan_dir, plan, family,
+                                              tokenizer, sampling, spec)
+            slots, max_context, spec = settings.slots, settings.max_context, settings.spec
+        except (EngineError, OSError) as e:
             print(f"kestrel-text: {e}", file=sys.stderr)
             return 2
     dflash = "assistant" if family == "muse" and spec >= 2 else "off"
@@ -661,15 +671,7 @@ def main(argv: list[str] | None = None) -> int:
             closer()
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
-    try:
-        sampling = load_startup_sampling(model_dir, family)
-    except ValueError as e:
-        closer = getattr(engine, "close", None)
-        if closer:
-            closer()
-        print(f"kestrel-text: {e}", file=sys.stderr)
-        return 2
-    svc = Service(model_dir, tokenizer, engine, args.max_tokens, args.max_context, family=family,
+    svc = Service(model_dir, tokenizer, engine, args.max_tokens, max_context, family=family,
                   vision=args.vision, spec=spec, dflash=dflash, drafter=drafter, slots=slots,
                   engines=engines, sampling=sampling)
     httpd = TextServer((args.host, args.port), svc)
