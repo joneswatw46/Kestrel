@@ -302,10 +302,14 @@ def official_cache_hashes(muse: bool) -> dict[str, str]:
     return official_hashes()
 
 
-def plan_lock_matches_official(directory: Path, muse: bool) -> bool:
+def plan_lock_matches_official(directory: Path, muse: bool, exl3: bool = False) -> bool:
     lock = read_lock_object(directory)
     if lock is None:
         return False
+    if exl3:
+        # Nano EXL3 has no in-tree official SHA table. A lock that is not marked
+        # unpinned is the default pinned EXL3 plan and must not be reused unpinned.
+        return lock.get("format") == "exl3" and lock.get("unpinned") is not True
     return hashes_match_official(lock.get("sha256"), official_cache_hashes(muse))
 
 
@@ -315,11 +319,12 @@ def refuse_unpinned_official_cache(model_dir: str | Path, cache_dir: str | Path 
     root = Path(model_dir)
     if muse is None:
         muse = muse_nvfp4.looks_like_muse_dir(root)
+    exl3 = (not muse) and nano_exl3.looks_like_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
     for directory in (cache, root):
         if directory is None or not directory.is_dir():
             continue
-        if plan_lock_matches_official(directory, muse):
+        if plan_lock_matches_official(directory, muse, exl3):
             raise PlanError("refusing --unpinned-weights on an official weights cache")
 
 
@@ -575,7 +580,7 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
             raise PlanError(str(exc)) from exc
     if nano_exl3.looks_like_nano_exl3_dir(root):
         try:
-            return nano_exl3.create_plan(root, cache_dir, pin_official=pin_official)
+            return nano_exl3.create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
         except nano_exl3.NanoExl3Error as exc:
             raise PlanError(str(exc)) from exc
     for name in OFFICIAL:
@@ -670,7 +675,7 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         if assistant_dir:
             raise PlanError("--assistant is only valid with an official Muse directory")
         try:
-            return nano_exl3.ensure_plan(root, cache_dir, pin_official=pin_official)
+            return nano_exl3.ensure_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
         except nano_exl3.NanoExl3Error as exc:
             raise PlanError(str(exc)) from exc
     if assistant_dir:
@@ -728,7 +733,7 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         if assistant_dir:
             raise PlanError("--assistant is only valid with an official Muse directory")
         try:
-            plan_dir = nano_exl3.verify_plan(root, cache_dir, pin_official=pin_official)
+            plan_dir = nano_exl3.verify_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
             log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
             return plan_dir
         except nano_exl3.NanoExl3Error as exc:

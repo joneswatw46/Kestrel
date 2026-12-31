@@ -821,7 +821,8 @@ std::string checkpoint_hashes(const Pack& p, std::string& err) {
 std::string dense_identity(const Pack& p, std::string& err) {
     const std::string hashes = checkpoint_hashes(p, err);
     if (hashes.empty() && !err.empty()) return {};
-    return std::string("native-dense-exl3-v2\n") + p.native.kernel + "\n" + p.native.mapping + "\n" + hashes;
+    return std::string("native-dense-exl3-v2\n") + p.native.kernel + "\n" + p.native.mapping + "\n" +
+           p.native.content_id + "\n" + hashes;
 }
 
 }  // namespace
@@ -887,6 +888,7 @@ bool open_exl3(const std::string& path, Pack& p, std::string& err) {
     p.native.root = path;
     p.native_mode = true;
     if (!index_exl3_shards(path, p.native, err)) return false;
+    if (!kestrel::load_kir_content_id(path, cache, p.native.content_id, err)) return false;
     if (!bind_exl3_pack(p, err)) return false;
 
     const Geometry& g = p.geo;
@@ -1058,7 +1060,8 @@ bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::stri
     const std::string hashes = checkpoint_hashes(p, err);
     if (hashes.empty() && !err.empty()) return false;
     const std::string identity =
-        std::string("native-experts-exl3-v2\n") + p.native.mapping + "\n" + p.native.kernel + "\n" + hashes;
+        std::string("native-experts-exl3-v2\n") + p.native.mapping + "\n" + p.native.kernel + "\n" +
+        p.native.content_id + "\n" + hashes;
     const std::string stamp_path = dest + ".mapping";
     struct stat st {};
     std::ifstream stamp(stamp_path);

@@ -111,7 +111,8 @@ def _kernel_for(root: Path) -> str:
     return KERNEL
 
 
-def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool) -> Path:
+def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
+                unpinned: bool = False) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
     dest = _plan_dir(root, cache)
@@ -145,6 +146,8 @@ def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool)
         "format": "exl3",
         "codebook": "mul1",
     }
+    if unpinned:
+        lock["unpinned"] = True
     lock_raw = json.dumps(lock, separators=(",", ":"), sort_keys=True).encode()
     kernel = _kernel_for(root)
     plan = {
@@ -175,7 +178,8 @@ def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool)
     return dest
 
 
-def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool) -> Path:
+def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
+                unpinned: bool = False) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
     dest = root if _has_plan(root) else (cache if cache and _has_plan(cache) else None)
@@ -185,6 +189,11 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool)
     lock = json.loads((dest / "model.lock").read_text())
     kir = json.loads((dest / "model.kir").read_text())
     plan = json.loads((dest / "execution.kplan").read_text())
+    marked = lock.get("unpinned") is True
+    if pin_official and marked:
+        raise NanoExl3Error("unpinned plan cannot be used by a pinned launch")
+    if unpinned and not marked:
+        raise NanoExl3Error("pinned plan cannot be used by an unpinned launch")
     hashes = hash_files(root)
     if lock.get("files") != hashes:
         raise NanoExl3Error("hash mismatch: Nano EXL3 files")
@@ -213,12 +222,13 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool)
     return dest
 
 
-def ensure_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool) -> Path:
+def ensure_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
+                unpinned: bool = False) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
     if _has_plan(root) or (cache and _has_plan(cache)):
-        return verify_plan(root, cache_dir, pin_official=pin_official)
-    return create_plan(root, cache_dir, pin_official=pin_official)
+        return verify_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
+    return create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
 
 
 def autotune_format_key(root: Path) -> list[str]:

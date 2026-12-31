@@ -25,7 +25,9 @@ from text.plan import (  # noqa: E402
 )
 from text import autotune  # noqa: E402
 from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture  # noqa: E402
+from nano_exl3 import _write_exl3_dir  # noqa: E402
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
+from text import nano_exl3  # noqa: E402
 
 INSPECT = Path(sys.argv[1]).resolve()
 LAUNCH = Path(sys.argv[2]).resolve()
@@ -156,6 +158,33 @@ def main() -> None:
             unpinned_key, _ = autotune.identity(args, "nano", auto_dir, plan, {})
         if official_key == unpinned_key:
             raise SystemExit("autotune identity must differ between official and unpinned plans")
+
+        exl3 = base / "exl3"
+        exl3.mkdir()
+        _write_exl3_dir(exl3)
+        exl3_cache = base / "exl3-cache"
+        exl3_cache.mkdir()
+        pinned_exl3 = nano_exl3.create_plan(exl3, exl3_cache, pin_official=False)
+        refused_exl3 = run_launch(["--model-dir", str(exl3), "--unpinned-weights",
+                                   "--cache", str(exl3_cache), "--mock-engine", "--check"])
+        expect_fail(refused_exl3, "official weights cache",
+                    "unpinned must refuse a pinned Nano EXL3 cache")
+        for name in ("model.lock", "model.kir", "execution.kplan"):
+            (exl3_cache / name).unlink()
+        (exl3 / "model-00001-of-00001.safetensors").write_bytes(b"exl3-fixture-modified")
+        exl3_plan = nano_exl3.create_plan(exl3, exl3_cache, pin_official=False, unpinned=True)
+        exl3_lock = json.loads((exl3_plan / "model.lock").read_text())
+        if exl3_lock.get("unpinned") is not True:
+            raise SystemExit("unpinned Nano EXL3 first load must record unpinned")
+        nano_exl3.verify_plan(exl3, exl3_cache, pin_official=False, unpinned=True)
+        try:
+            nano_exl3.verify_plan(exl3, exl3_cache, pin_official=True)
+        except Exception as exc:
+            if "unpinned plan" not in str(exc):
+                raise SystemExit(f"pinned EXL3 verify must refuse unpinned lock: {exc}")
+        else:
+            raise SystemExit("pinned EXL3 verify must refuse unpinned lock")
+        _ = pinned_exl3
 
         muse_unpinned = base / "muse-unpinned"
         write_muse_fixture(muse_unpinned, layers=DFLASH_TARGET_LAYERS)

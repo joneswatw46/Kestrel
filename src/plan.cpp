@@ -1996,12 +1996,29 @@ bool directory_holds_official_lock(const fs::path& directory, bool muse) {
     return lock_sha_matches(lock, kOfficial, kOfficialSha, 7);
 }
 
+bool directory_holds_pinned_exl3_lock(const fs::path& directory) {
+    std::error_code ec;
+    if (directory.empty() || !fs::is_regular_file(directory / "model.lock", ec)) return false;
+    std::string raw, err;
+    if (!read_file(directory / "model.lock", raw, err)) return false;
+    Json lock;
+    if (!parse_json(raw, lock, err) || lock.type != Json::OBJ) return false;
+    std::string format;
+    if (!as_string(field(lock, "format"), format) || format != "exl3") return false;
+    const Json* unpinned = field(lock, "unpinned");
+    return !(unpinned && unpinned->type == Json::BOOL && unpinned->b);
+}
+
 bool refuse_unpinned_official_cache(const fs::path& model_dir, const fs::path& cache_dir,
                                     std::string& err) {
     err.clear();
     const bool muse = is_muse_nvfp4_dir(model_dir);
-    if ((!cache_dir.empty() && directory_holds_official_lock(cache_dir, muse)) ||
-        directory_holds_official_lock(model_dir, muse))
+    const bool exl3 = !muse && is_nano_exl3_dir(model_dir);
+    const bool cache_hit = !cache_dir.empty() && (exl3 ? directory_holds_pinned_exl3_lock(cache_dir)
+                                                       : directory_holds_official_lock(cache_dir, muse));
+    const bool model_hit = exl3 ? directory_holds_pinned_exl3_lock(model_dir)
+                                : directory_holds_official_lock(model_dir, muse);
+    if (cache_hit || model_hit)
         return fail(err, "refusing --unpinned-weights on an official weights cache");
     return true;
 }
