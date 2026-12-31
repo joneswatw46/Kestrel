@@ -13,8 +13,8 @@ from dataclasses import asdict, dataclass, replace
 from itertools import combinations, islice, product
 from pathlib import Path
 
-from text.engine import (MAX_SERVE_SLOTS, EngineError, ProcessEngine, expert_shape,
-                         validate_kv, validate_resources)
+from text.engine import (MAX_SERVE_SLOTS, EngineCleanupError, EngineError, ProcessEngine,
+                         expert_shape, validate_kv, validate_resources)
 from text.plan import PLAN_FILES, _publish, digest, encode, hash_file, unique_fields
 from text.spec import resolve_spec
 from text.tune_workload import MAX_BUDGET, REQUESTS, Rejected, Trial, Workload, measure
@@ -270,6 +270,7 @@ def check_ready(engine, line, bus):
 def tune(configs, options, workload, tokenizer):
     log(f"trials={len(configs)} requests={REQUESTS} vision={options['vision']} {workload}")
     reference = None
+    baseline_cache = None
     scores = []
     for index, config in enumerate(configs):
         log(f"trial={index} {config}")
@@ -280,7 +281,18 @@ def tune(configs, options, workload, tokenizer):
             timer = threading.Timer(workload.timeout, engine.abort_trial)
             try:
                 timer.start()
-                output, score = measure(engine, workload, tokenizer, reference, log)
+                # Explicit --expert-cache disables automatic VRAM placement and
+                # decode copies, so off-card experts run the CPU EXL3 path.
+                # GPU decode uses the fp16 codebook on tensor cores; the CPU
+                # path uses the affine codebook before that rounding. Greedy
+                # tokens can therefore differ from an auto-placed baseline
+                # without a cache eviction bug. Same-cache trials still match.
+                token_identity = baseline_cache is None or config.expert_cache == baseline_cache
+                if not token_identity:
+                    log(f"trial={index} expert_cache={config.expert_cache} differs from "
+                        f"baseline {baseline_cache}; requiring stable greedy tokens")
+                output, score = measure(engine, workload, tokenizer, reference, log,
+                                        token_identity=token_identity)
                 if time.monotonic() >= deadline or engine.proc.poll() is not None:
                     raise Rejected("engine exited or timed out")
             finally:
@@ -288,12 +300,16 @@ def tune(configs, options, workload, tokenizer):
                 engine.close()
             if engine.resident_fallback or trial.failed:
                 raise Rejected("engine fallback or error")
+        except EngineCleanupError:
+            raise
         except (ValueError, OSError, RuntimeError, IndexError, ArithmeticError) as exc:
             log(f"trial={index} rejected ({reason(exc)})")
             if index == 0:
                 raise Rejected("no reliable baseline") from exc
             continue
         reference = output
+        if baseline_cache is None:
+            baseline_cache = config.expert_cache
         scores.append((score, index, config))
     if len(configs) > 1 and len(scores) == 1:
         raise Rejected("no valid challenger")
@@ -366,7 +382,7 @@ def start(args, model, cache, plan_dir, plan, family, tokenizer, sampling, spec)
         stage = "apply"
         log(f"applying {selected}")
         engine = ProcessEngine(**checked, **asdict(selected))
-    except subprocess.TimeoutExpired as exc:
+    except (subprocess.TimeoutExpired, EngineCleanupError) as exc:
         # A failed wait after KILL must never overlap the next engine.
         raise EngineError("cannot confirm engine cleanup") from exc
     except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:

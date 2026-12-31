@@ -162,6 +162,19 @@ class EngineError(RuntimeError):
     """The engine failed or refused a request."""
 
 
+class EngineCleanupError(EngineError):
+    """The engine process could not be confirmed dead after shutdown."""
+
+
+# Trial close waits for a READY engine to honour QUIT, then SIGKILL. The kill
+# wait stays short: a live process after SIGKILL is usually in uninterruptible
+# I/O. The extra reap window is only that D-state case, not a substitute for
+# finishing cache materialization before READY.
+CLOSE_QUIT_SECONDS = 5
+CLOSE_KILL_SECONDS = 2
+CLOSE_REAP_SECONDS = 30
+
+
 def validate_kv(family: str, kv: str | None, resident: str | None) -> None:
     # Native Nano forces FP8 even though Basalt's pack adapter lists INT8.
     formats = ("fp16", "fp8", "int8", "nvfp4") if family == "muse" else ("fp8",)
@@ -412,6 +425,7 @@ class ProcessEngine:
         self._stderr_thread: threading.Thread | None = None
         self._drafter_evidence: list[str] = []
         self.drafter_load: list[str] = []
+        self._ready = False
         self._start()
 
     def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
@@ -607,6 +621,7 @@ class ProcessEngine:
 
     def _start(self) -> None:
         self.actual_kv = None
+        self._ready = False
         self.info = {}
         self.start_workers = None
         self.active_workers = None
@@ -683,6 +698,7 @@ class ProcessEngine:
                         self.ready_check(self, line)
                     if self.slots > 1:
                         self._start_dispatcher()
+                    self._ready = True
                     return
             raise EngineError("engine did not become READY")
         except BaseException:
@@ -713,31 +729,62 @@ class ProcessEngine:
             except ProcessLookupError:
                 pass
 
+    def _wait_proc(self, proc: subprocess.Popen[str], timeout: float) -> bool:
+        try:
+            proc.wait(timeout=timeout)
+            return True
+        except subprocess.TimeoutExpired:
+            return proc.poll() is not None
+
     def _reap_process(self) -> None:
         proc = self.proc
         if proc is None:
             return
-        if self.trial is not None:
-            self.abort_trial()
-            proc.wait(timeout=2)
-        elif proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
-        for reader in (self._stdout_thread, self._stderr_thread):
-            if reader is not None and reader.is_alive():
-                reader.join(timeout=2)
-        self.proc = None
-        self._stdout_eof = True
+        try:
+            if proc.poll() is None:
+                if self.trial is not None:
+                    # Materialization is durable before READY. QUIT still lets a
+                    # live trial exit cleanly; SIGKILL is the bound if it does not.
+                    if self._ready and proc.stdin is not None:
+                        try:
+                            self._write_stdin("QUIT\n")
+                        except EngineError:
+                            pass
+                        if not self._wait_proc(proc, CLOSE_QUIT_SECONDS):
+                            print("kestrel engine: QUIT wait expired; sending SIGKILL",
+                                  file=sys.stderr, flush=True)
+                    if proc.poll() is None:
+                        self.abort_trial()
+                        if not self._wait_proc(proc, CLOSE_KILL_SECONDS):
+                            print("kestrel engine: still alive after SIGKILL; "
+                                  f"waiting up to {CLOSE_REAP_SECONDS}s for uninterruptible shutdown",
+                                  file=sys.stderr, flush=True)
+                            if not self._wait_proc(proc, CLOSE_REAP_SECONDS):
+                                raise EngineCleanupError("cannot confirm engine cleanup")
+                else:
+                    proc.terminate()
+                    if not self._wait_proc(proc, CLOSE_KILL_SECONDS):
+                        proc.kill()
+                        if not self._wait_proc(proc, CLOSE_KILL_SECONDS):
+                            print("kestrel engine: still alive after SIGKILL; "
+                                  f"waiting up to {CLOSE_REAP_SECONDS}s for uninterruptible shutdown",
+                                  file=sys.stderr, flush=True)
+                            if not self._wait_proc(proc, CLOSE_REAP_SECONDS):
+                                raise EngineCleanupError("cannot confirm engine cleanup")
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+            for reader in (self._stdout_thread, self._stderr_thread):
+                if reader is not None and reader.is_alive():
+                    reader.join(timeout=2)
+            if proc.poll() is not None:
+                self.proc = None
+                self._stdout_eof = True
+                self._ready = False
 
     def reset(self) -> None:
         # STOP/DONE already returned the solo session to a fresh request.

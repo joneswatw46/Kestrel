@@ -25,7 +25,7 @@ if kv == "default" and mode != "capacity":
 muse = (Path(arg("--model")) / "config.json").exists()
 with (root / "calls").open("a") as out:
     print(json.dumps([os.getpid(), sys.argv[1:]]), file=out)
-signal.signal(signal.SIGTERM, signal.SIG_IGN if mode in ("silent", "mixed") else signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if mode in ("silent", "mixed", "ignore-quit") else signal.SIG_DFL)
 if mode == "silent":
     time.sleep(120)
 if mode == "mixed":
@@ -59,6 +59,11 @@ pending = []
 for line in sys.stdin:
     words = line.split()
     if words[0] == "QUIT":
+        if mode == "ignore-quit":
+            continue
+        if mode == "slow-close":
+            # Simulate a READY engine that is still flushing a cache image.
+            time.sleep(3)
         break
     if words[0] == "ENC":
         assert "--vision" in sys.argv and not pending

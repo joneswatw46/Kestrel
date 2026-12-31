@@ -186,7 +186,20 @@ def wave(engine, pool, group, timeout):
     return elapsed, results
 
 
-def measure(engine, workload, tokenizer, reference, log):
+def same_inputs(got, expected):
+    if len(got) != len(expected):
+        return False
+    return all(a[0] == b[0] and a[1] == b[1] for a, b in zip(got, expected))
+
+
+def check_reference(outputs, expected, token_identity=True):
+    if not same_inputs(outputs, expected):
+        raise Rejected("input or token mismatch")
+    if token_identity and outputs != expected:
+        raise Rejected("input or token mismatch")
+
+
+def measure(engine, workload, tokenizer, reference, log, token_identity=True):
     width = min(engine.slots, REQUESTS)
     totals, ttfts, decodes, enc_times = [], [], [], []
     stop = getattr(tokenizer, "stop_ids", None) or {tokenizer.eos}
@@ -232,8 +245,8 @@ def measure(engine, workload, tokenizer, reference, log):
                     if repeat:
                         ttfts.append(ttft + costs[slot])
                         decodes.append(decode)
-            if reference is not None and outputs != reference[repeat]:
-                raise Rejected("input or token mismatch")
+            if reference is not None:
+                check_reference(outputs, reference[repeat], token_identity)
             if not workload.prompt_tokens and rounds and outputs != rounds[0]:
                 raise Rejected("unstable greedy output")
             rounds.append(outputs)
