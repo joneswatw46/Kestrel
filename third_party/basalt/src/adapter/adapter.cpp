@@ -211,10 +211,8 @@ void fill(Factors& out, const Sum& sum, const Place& p) {
     const bool one = sum.steps.size() == 1;
     out.scale = 1.0f;
     const auto put = [](std::vector<uint8_t>& d, uint64_t i, float v) { std::memcpy(d.data() + i * 4, &v, 4); };
-    uint64_t r0 = 0, first = 0;   // the step's first rank, and its file's
-    const Open* last = nullptr;
+    uint64_t r0 = 0;   // the step's first rank
     for (const auto& [file, step] : sum.steps) {
-        if (file != last) first = r0, last = file;
         const Raw a(*file->file, step->a);
         const double user = file->scale;
         if (step->kind == Step::Kind::Add) {
