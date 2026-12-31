@@ -909,7 +909,8 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
             continue
         classification = classify_repo(canonical, card, files, info.get("tags"))
         next_bases = list(classification.get("base_model") or [])
-        edges[canonical] = next_bases
+        # An official publisher checkpoint is the end of this branch, even if it lists a base.
+        edges[canonical] = [] if classification["official"] else next_bases
         chain.append({
             "repo": canonical,
             "commit": info["commit"],
@@ -920,9 +921,10 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
             official = (canonical, info["commit"], classification, card, files)
         elif not classification["base_model"] and official is None:
             official = (canonical, info["commit"], classification, card, files)
-        next_rel = classification.get("base_model_relation") or "derivative"
-        for base in next_bases:
-            pending.append((base, next_rel))
+        if not classification["official"]:
+            next_rel = classification.get("base_model_relation") or "derivative"
+            for base in next_bases:
+                pending.append((base, next_rel))
 
     cycle_at = find_ancestry_cycle(start_repo, edges, aliases)
     if cycle_at:
@@ -1065,7 +1067,13 @@ def build_sidecar(
 ):
     preferred = "downloaded"
     preferred_block = downloaded_sampling
-    if not classification["official"] and official_sampling and official_sampling.get("repo"):
+    official_repo = (official_sampling or {}).get("repo")
+    official_hop = next(
+        (hop for hop in (upstream.get("chain") or []) if hop.get("repo") == official_repo),
+        None,
+    )
+    if (not classification["official"] and official_repo and official_hop
+            and official_hop.get("official")):
         preferred = "official_upstream"
         preferred_block = official_sampling
     flat_sampling = {}

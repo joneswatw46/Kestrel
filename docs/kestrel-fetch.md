@@ -66,7 +66,7 @@ python3 -B tools/kestrel-fetch verify --dir DIR
 | `upstream.resolved` / `reason` | 鏈是否走完；失敗原因 |
 | `sampling.downloaded` | 下載倉庫的參數與 README 摘錄 |
 | `sampling.official` | 官方上游參數與 README 摘錄 |
-| `sampling.packer_preference` | 打包器應優先採用的來源。非官方且已找到官方上游時為 `official_upstream`，即使 `upstream.resolved` 為 false |
+| `sampling.packer_preference` | 打包器應優先採用的來源。非官方且找到的上游倉庫本身判定為官方時為 `official_upstream`，即使 `upstream.resolved` 為 false。非官方終點倉庫不會當成官方取樣來源 |
 | `sampling.temperature` 等平坦欄位 | 打包器直接讀的取樣值，來自 `packer_preference` 指向的那一份，只含實際找到的鍵 |
 | `sampling.generation_config_differs` / `differences` | 本倉庫與上游 generation_config 是否不同 |
 | `sampling.created_generation_config` | 若新建了參數檔，記下每個值的來源 |

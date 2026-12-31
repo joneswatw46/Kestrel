@@ -934,6 +934,60 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(direct["official"])
         self.assertEqual(direct["upstream"]["official_repo"], "acme/Official-7B-Chat")
 
+    def test_official_parent_does_not_walk_missing_deeper_base(self):
+        HUB.add_repo(
+            "acme/Official-7B-Chat",
+            "abababababababababababababababababababab",
+            {
+                "generation_config.json": json.dumps({"temperature": 0.3}),
+                "README.md": "---\nbase_model: missing/Gone-Base\n---\n# official chat\n",
+                "model.safetensors": b"CHAT-WEIGHTS-" + b"c" * 80,
+            },
+            card={"base_model": "missing/Gone-Base"},
+        )
+        HUB.add_repo(
+            "quant/Chat-GGUF",
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            {
+                "README.md": (
+                    "---\nbase_model: acme/Official-7B-Chat\n"
+                    "base_model_relation: quantized\n---\n# chat quant\n"
+                ),
+                "model.gguf": b"CHAT-GGUF-" + b"g" * 80,
+            },
+            card={"base_model": "acme/Official-7B-Chat", "base_model_relation": "quantized"},
+            tags=["gguf"],
+        )
+        sidecar, _ = self.download("quant/Chat-GGUF")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B-Chat")
+        self.assertTrue(sidecar["upstream"]["resolved"])
+        self.assertIsNone(sidecar["upstream"]["reason"])
+        repos = [hop["repo"] for hop in sidecar["upstream"]["chain"]]
+        self.assertNotIn("missing/Gone-Base", repos)
+
+    def test_non_official_terminal_is_not_preferred_sampling(self):
+        HUB.add_repo(
+            "merge/Terminal-And-Missing",
+            "34343434343434343434343434343434343434ab",
+            {
+                "generation_config.json": json.dumps({"temperature": 0.9}),
+                "README.md": (
+                    "---\nbase_model:\n  - solo/No-Base\n  - missing/Does-Not-Exist\n"
+                    "base_model_relation: merge\n---\n# terminal merge\n"
+                ),
+                "model.safetensors": b"TERM-MERGE-" + b"t" * 80,
+            },
+            card={
+                "base_model": ["solo/No-Base", "missing/Does-Not-Exist"],
+                "base_model_relation": "merge",
+            },
+        )
+        sidecar, _ = self.download("merge/Terminal-And-Missing")
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertEqual(sidecar["upstream"]["official_repo"], "solo/No-Base")
+        self.assertEqual(sidecar["sampling"]["packer_preference"], "downloaded")
+        self.assertEqual(sidecar["sampling"]["temperature"], 0.9)
+
     def test_repeat_download_keeps_created_files_verifiable(self):
         first, _ = self.download("quant/Official-7B-GGUF")
         self.assertTrue(first["sampling"]["created_generation_config"]["written"])
