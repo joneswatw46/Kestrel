@@ -503,12 +503,19 @@ def _drawn_images(page) -> list:
             return
         if not named:
             return
+        own = False
+        try:
+            local = _deref(holder)
+            own = "/Resources" in local and "/XObject" in (_deref(local["/Resources"]) or {})
+        except Exception:  # noqa: BLE001
+            own = False
         for name in names:
             try:
                 drawn = _deref(named[name]) if name in named else {}
                 kind = drawn["/Subtype"] if drawn and "/Subtype" in drawn else None
                 if kind == "/Image":
-                    keys.append((*path, name) if path else name)
+                    # pypdf nests the key only when this holder owns the XObject map
+                    keys.append((*path, name) if path and own else name)
                 elif kind == "/Form" and id(drawn) not in forms:   # once: a form may draw itself
                     forms.add(id(drawn))
                     walk(drawn, ContentStream(drawn, page.pdf), (*path, name), resources)
@@ -519,11 +526,8 @@ def _drawn_images(page) -> list:
         content = page.get_contents()
         if content is not None:
             walk(page, content, (), None)
-    except Exception:  # noqa: BLE001  the page stream is unreadable: keep the images pypdf can still list
-        try:
-            keys.extend(k for k in page.images.keys() if k not in keys)
-        except Exception:  # noqa: BLE001
-            pass
+    except Exception:  # noqa: BLE001  unread content: do not guess from undrawn resource images
+        pass
     return keys
 
 
@@ -547,11 +551,7 @@ def _scan_of(page, min_pixels: int) -> str | None:
             img = page.images[key]
             pil = img.image
         except Exception:  # noqa: BLE001  an image filter pypdf cannot decode
-            try:
-                img = page.images[key[-1] if isinstance(key, tuple) else key]
-                pil = img.image
-            except Exception:  # noqa: BLE001
-                continue
+            continue
         if pil is None:
             continue
         pixels = pil.width * pil.height
