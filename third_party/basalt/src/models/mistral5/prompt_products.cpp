@@ -488,7 +488,7 @@ void PromptPath::quantize_latent(const float* lat, int rows, cudaStream_t st) {
 
 void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st, bool lat_ready) {
     const Geometry& g = m_.geo();
-    const int NE = g.n_expert, LT = g.n_latent;
+    const int NE = g.n_expert;
     const bool exl3 = cpu::exl3_supported(g.ex_gu_type);
     const bool exl3_v8 = exl3 && prompt_exl3_v8(m_.pack());
     if (!exl3 && !lat_ready) quantize_latent(lat, rows, st);
