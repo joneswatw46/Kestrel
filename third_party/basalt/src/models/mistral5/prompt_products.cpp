@@ -26,6 +26,7 @@
 #include <cublas_v2.h>
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <stdexcept>
 
@@ -354,6 +355,130 @@ void PromptPath::exl3_products(int l, const float* lat, const int32_t* ids, int 
     }
 }
 
+void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+    const Geometry& g = m_.geo();
+    if (prompt_exl3_short_chunk(rows)) {
+        const bk::NativeExpertLayout L = expert_layout_for(g);
+        const int k = g.n_used, slice = exl3_slice_rows(g), LT = g.n_latent, NE = g.n_expert;
+        const unsigned long long* tab = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
+        for (int r0 = 0; r0 < rows; r0 += slice) {
+            const int nr = std::min(slice, rows - r0);
+            const int pairs = nr * k;
+            bk::moe_sort(ids + (size_t) r0 * k, nr, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+            bk::native_expert_grouped(L, tab, eb_.bounds, exl3_ng_, eb_.dst, eb_.tok, NE, pairs, lat + (size_t) r0 * LT,
+                                      exl3_scr_, out + (size_t) r0 * k * LT, st);
+        }
+        return;
+    }
+    if (!exl3_up_f16_ || !exl3_dn_f16_ || !exl3_gemm_act_ || !exl3_gemm_prod_ || !exl3_bounds_h_ || !exl3_tok_h_ ||
+        !exl3_dst_h_ || !exl3_fuse_ptr_ || !exl3_fuse_start_ || !exl3_fuse_ng_ || !exl3_fuse_tok_ || !exl3_fuse_dst_)
+        throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM scratch is missing");
+
+    const int NE = g.n_expert, LT = g.n_latent, F = g.n_ff_exp, k = g.n_used;
+    const int pairs = rows * k;
+    const ExpertLayer& layer = m_.pack().experts[(size_t) l];
+    bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+    if (cudaMemcpyAsync(exl3_bounds_h_, eb_.bounds, (size_t) (NE + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost, st) !=
+            cudaSuccess ||
+        cudaMemcpyAsync(exl3_tok_h_, eb_.tok, (size_t) pairs * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+        cudaMemcpyAsync(exl3_dst_h_, eb_.dst, (size_t) pairs * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+        cudaStreamSynchronize(st) != cudaSuccess)
+        throw std::runtime_error("mistral5: uniform EXL3 prompt bounds");
+
+    std::vector<int> fused, gemm;
+    prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
+
+    const auto h = (cublasHandle_t) blas_;
+    cublasSetStream(h, st);
+    cublasSetWorkspace(h, blas_ws_, kBlasWorkspace);
+    const size_t matrix = (size_t) LT * (size_t) F;
+    const size_t tile = (size_t) kExl3PromptGemmTile;
+    const size_t wide = (size_t) std::max(LT, F);
+    const int gu = layer.gu_type, dn_type = layer.d_type;
+    const size_t up_bytes = cpu::exl3_matrix_bytes(gu, LT, F);
+    const size_t blob_bytes = layer.has_per_expert() ? (size_t) layer.blob_size(0) : (size_t) layer.blob_bytes;
+    const size_t vec = (blob_bytes ? blob_bytes : (size_t) g.ex_blob_bytes) - cpu::exl3_gateless_vec_bytes(LT, F);
+    const size_t suh_u = vec, svh_u = vec + 2 * (size_t) LT;
+    const size_t suh_d = vec + 2 * (size_t) (LT + F), svh_d = suh_d + 2 * (size_t) F;
+
+    auto gemm_ex = [&](const uint16_t* w, int m, int kdim, const uint16_t* x, int n, float* y) {
+        const float one = 1.f, zero = 0.f;
+        if (cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, m, n, kdim, &one, w, CUDA_R_16F, kdim, x, CUDA_R_16F, kdim, &zero, y,
+                         CUDA_R_32F, m, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
+            throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
+    };
+
+    for (int i = 0; i < (int) gemm.size(); i += kDq) {
+        const int count = std::min(kDq, (int) gemm.size() - i);
+        const void* blobs[kDq];
+        uint16_t *up[kDq], *down[kDq];
+        for (int j = 0; j < count; ++j) {
+            const int e = gemm[(size_t) (i + j)];
+            const void* blob = up_ptrs_[(size_t) l * NE + (size_t) e];
+            if (!blob) throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
+            blobs[j] = blob;
+            up[j] = exl3_up_f16_ + (size_t) j * matrix;
+            down[j] = exl3_dn_f16_ + (size_t) j * matrix;
+        }
+        bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st);
+        bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st);
+        for (int j = 0; j < count; ++j) {
+            const int e = gemm[(size_t) (i + j)];
+            uint16_t* act = exl3_gemm_act_ + (size_t) j * tile * wide;
+            float* product = exl3_gemm_prod_ + (size_t) j * tile * (size_t) F;
+            for (int t = exl3_bounds_h_[e]; t < exl3_bounds_h_[e + 1]; t += (int) tile) {
+                const int nr = std::min((int) tile, exl3_bounds_h_[e + 1] - t);
+                expert_half(lat, eb_.tok + t, act, nr, LT, 0.f, st);
+                gemm_ex(up[j], F, LT, act, nr, product);
+                expert_half(product, nullptr, act, nr, F, g.clamp, st);
+                gemm_ex(down[j], LT, F, act, nr, product);
+                expert_scatter(product, eb_.dst + t, out, nr, LT, st);
+            }
+        }
+    }
+
+    if (!fused.empty()) {
+        std::vector<unsigned long long> ptr(fused.size());
+        std::vector<int32_t> start(fused.size() + 1);
+        std::vector<int32_t> tok, dst;
+        tok.reserve((size_t) kExl3PromptFusedRows * (size_t) NE);
+        dst.reserve(tok.capacity());
+        int32_t row = 0;
+        for (size_t gidx = 0; gidx < fused.size(); ++gidx) {
+            const int e = fused[gidx];
+            const void* blob = up_ptrs_[(size_t) l * NE + (size_t) e];
+            if (!blob) throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
+            ptr[gidx] = (unsigned long long) blob;
+            start[gidx] = row;
+            for (int t = exl3_bounds_h_[e]; t < exl3_bounds_h_[e + 1]; ++t) {
+                tok.push_back(exl3_tok_h_[t]);
+                dst.push_back(exl3_dst_h_[t]);
+                ++row;
+            }
+        }
+        start[fused.size()] = row;
+        const int32_t ng = (int32_t) fused.size();
+        if (row > 0) {
+            std::memcpy(exl3_tok_h_, tok.data(), (size_t) row * sizeof(int32_t));
+            std::memcpy(exl3_dst_h_, dst.data(), (size_t) row * sizeof(int32_t));
+        }
+        if (cudaMemcpyAsync(exl3_fuse_ptr_, ptr.data(), ptr.size() * sizeof(unsigned long long), cudaMemcpyHostToDevice,
+                            st) != cudaSuccess ||
+            cudaMemcpyAsync(exl3_fuse_start_, start.data(), start.size() * sizeof(int32_t), cudaMemcpyHostToDevice, st) !=
+                cudaSuccess ||
+            cudaMemcpyAsync(exl3_fuse_ng_, &ng, sizeof(ng), cudaMemcpyHostToDevice, st) != cudaSuccess ||
+            (row > 0 &&
+             (cudaMemcpyAsync(exl3_fuse_tok_, exl3_tok_h_, (size_t) row * sizeof(int32_t), cudaMemcpyHostToDevice, st) !=
+                  cudaSuccess ||
+              cudaMemcpyAsync(exl3_fuse_dst_, exl3_dst_h_, (size_t) row * sizeof(int32_t), cudaMemcpyHostToDevice, st) !=
+                  cudaSuccess)))
+            throw std::runtime_error("mistral5: uniform EXL3 prompt fused plan");
+        const bk::NativeExpertLayout L = expert_layout_for(g);
+        bk::native_expert_grouped(L, exl3_fuse_ptr_, exl3_fuse_start_, exl3_fuse_ng_, exl3_fuse_dst_, exl3_fuse_tok_, ng,
+                                  row, lat, exl3_scr_, out, st);
+    }
+}
+
 void PromptPath::quantize_latent(const float* lat, int rows, cudaStream_t st) {
     const Geometry& g = m_.geo();
     if (cpu::exl3_supported(g.ex_gu_type)) return;
@@ -372,16 +497,7 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     if (exl3_v8) {
         exl3_products(l, lat, ids, rows, out, st);
     } else if (exl3) {
-        const bk::NativeExpertLayout L = expert_layout_for(g);
-        const int k = g.n_used, slice = exl3_slice_rows(g);
-        const unsigned long long* tab = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
-        for (int r0 = 0; r0 < rows; r0 += slice) {
-            const int nr = std::min(slice, rows - r0);
-            const int pairs = nr * k;
-            bk::moe_sort(ids + (size_t) r0 * k, nr, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
-            bk::native_expert_grouped(L, tab, eb_.bounds, exl3_ng_, eb_.dst, eb_.tok, NE, pairs,
-                                      lat + (size_t) r0 * LT, exl3_scr_, out + (size_t) r0 * k * LT, st);
-        }
+        exl3_uniform_prompt(l, lat, ids, rows, out, st);
     } else {
         const bool colmajor_dn = m_.tier() && m_.tier()->fmt(l).sparse_down;
         expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),

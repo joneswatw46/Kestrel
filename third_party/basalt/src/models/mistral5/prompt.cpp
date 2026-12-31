@@ -207,6 +207,10 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, 
     if (cpu::exl3_supported(g.ex_gu_type) && !g.exl3_v8) {
         const uint64_t entries = (uint64_t) std::min(rows, exl3_slice_rows(g)) * g.n_used;
         sum += 256 + kernels::native_expert_scratch_bytes(expert_layout_for(g), entries);
+        sum += exl3_prompt_gemm_bytes(g);
+        const uint64_t small = std::min<uint64_t>((uint64_t) rows * (uint64_t) g.n_used,
+                                                 (uint64_t) kExl3PromptFusedRows * (uint64_t) g.n_expert);
+        sum += (uint64_t) g.n_expert * sizeof(unsigned long long) + (uint64_t) (g.n_expert + 2) * 4 + 2 * small * 4;
     }
     sum += kBlasWorkspace;
     // Native small-prompt BF16 window GEMM: split-K workspace for at most 64 slices of 64 rows.
@@ -320,6 +324,23 @@ cudaError_t PromptPath::alloc_all() {
             const int32_t ne = g.n_expert;
             ok = cudaMemcpy(exl3_ng_, &ne, sizeof(ne), cudaMemcpyHostToDevice) == cudaSuccess;
         }
+        const size_t matrix = (size_t) g.n_latent * (size_t) g.n_ff_exp;
+        const size_t tile = (size_t) kExl3PromptGemmTile;
+        const size_t wide = (size_t) std::max(g.n_latent, g.n_ff_exp);
+        exl3_up_f16_ = (uint16_t*) a((size_t) kDq * matrix * sizeof(uint16_t));
+        exl3_dn_f16_ = (uint16_t*) a((size_t) kDq * matrix * sizeof(uint16_t));
+        exl3_gemm_act_ = (uint16_t*) a((size_t) kDq * tile * wide * sizeof(uint16_t));
+        exl3_gemm_prod_ = (float*) a((size_t) kDq * tile * (size_t) g.n_ff_exp * sizeof(float));
+        const size_t small = std::min<size_t>((size_t) P, (size_t) kExl3PromptFusedRows * (size_t) g.n_expert);
+        exl3_fuse_ptr_ = (unsigned long long*) a((size_t) g.n_expert * sizeof(unsigned long long));
+        exl3_fuse_start_ = (int32_t*) a((size_t) (g.n_expert + 1) * 4);
+        exl3_fuse_ng_ = (int32_t*) a(4);
+        exl3_fuse_tok_ = (int32_t*) a(small * 4);
+        exl3_fuse_dst_ = (int32_t*) a(small * 4);
+        if (ok && cudaHostAlloc((void**) &exl3_bounds_h_, (size_t) (g.n_expert + 1) * 4, cudaHostAllocDefault) != cudaSuccess)
+            ok = false;
+        if (ok && cudaHostAlloc((void**) &exl3_tok_h_, (size_t) P * 4, cudaHostAllocDefault) != cudaSuccess) ok = false;
+        if (ok && cudaHostAlloc((void**) &exl3_dst_h_, (size_t) P * 4, cudaHostAllocDefault) != cudaSuccess) ok = false;
     }
     blas_ws_ = a(kBlasWorkspace);
     if (m_.pack().native_mode) {
@@ -380,6 +401,21 @@ void PromptPath::free_all() {
     dq_bytes_ = 0;
     exl3_act_ = nullptr;
     exl3_act_u16_ = 0;
+    exl3_up_f16_ = nullptr;
+    exl3_dn_f16_ = nullptr;
+    exl3_gemm_act_ = nullptr;
+    exl3_gemm_prod_ = nullptr;
+    exl3_fuse_ptr_ = nullptr;
+    exl3_fuse_start_ = nullptr;
+    exl3_fuse_ng_ = nullptr;
+    exl3_fuse_tok_ = nullptr;
+    exl3_fuse_dst_ = nullptr;
+    if (exl3_bounds_h_) cudaFreeHost(exl3_bounds_h_);
+    if (exl3_tok_h_) cudaFreeHost(exl3_tok_h_);
+    if (exl3_dst_h_) cudaFreeHost(exl3_dst_h_);
+    exl3_bounds_h_ = nullptr;
+    exl3_tok_h_ = nullptr;
+    exl3_dst_h_ = nullptr;
     staged_blobs_.clear();
     pass_streams_.clear();
     pass_io_.clear();

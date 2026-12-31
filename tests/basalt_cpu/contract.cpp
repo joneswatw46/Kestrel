@@ -134,6 +134,23 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
     }
     constexpr int kPrefillRows = 64;
     require(kPrefillRows > 16, "prefill regression uses a prompt longer than a decode window");
+    require(nano::prompt_exl3_short_chunk(115), "a 115-token prompt stays on the fused EXL3 kernel");
+    require(!nano::prompt_exl3_short_chunk(32768), "a 32K prompt leaves the fused EXL3 kernel");
+    require(!nano::prompt_exl3_expert_gemm(nano::kExl3PromptFusedRows), "24-row experts stay fused");
+    require(nano::prompt_exl3_expert_gemm(nano::kExl3PromptFusedRows + 1), "25-row experts use the FP16 GEMM");
+    // 32K tokens, top-10 of 512: about 640 rows per expert, well above the fused cutoff.
+    std::vector<int32_t> bounds((size_t) pack.geo.n_expert + 1, 0);
+    const int pairs = 32768 * pack.geo.n_used;
+    for (int e = 0; e < pack.geo.n_expert; ++e)
+        bounds[(size_t) e + 1] = (int32_t) ((int64_t) (e + 1) * pairs / pack.geo.n_expert);
+    std::vector<int> fused, gemm;
+    nano::prompt_exl3_split(bounds.data(), pack.geo.n_expert, fused, gemm);
+    require(fused.empty(), "uniform 32K EXL3 prefill sends every expert through the FP16 GEMM");
+    require((int) gemm.size() == pack.geo.n_expert, "every used expert is a GEMM expert at 32K");
+    const size_t up = basalt::kernels::cpu::exl3_matrix_bytes(pack.geo.ex_gu_type, pack.geo.n_latent, pack.geo.n_ff_exp);
+    const size_t vec = basalt::kernels::cpu::exl3_gateless_vec_bytes(pack.geo.n_latent, pack.geo.n_ff_exp);
+    require(up > 0 && vec == (size_t) 4 * (size_t) (pack.geo.n_latent + pack.geo.n_ff_exp),
+            "gateless EXL3 blob ends with four FP16 scale vectors");
 }
 
 static void bind_exl3_fixture(const fs::path& root) {

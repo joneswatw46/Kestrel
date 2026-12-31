@@ -175,6 +175,27 @@ struct Pack {
 /// `staged_blobs_` only when `geo.exl3_v8` is set.
 inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
 
+/// Short uniform-EXL3 prompt chunks stay on the fused trellis kernel. The fused
+/// rows kernel re-decodes each expert every 8 tokens, which is the right trade
+/// when a chunk has only a few hundred rows. Longer chunks dequant each expert
+/// once to FP16 and run a GEMM over that expert's tokens.
+inline constexpr int kExl3PromptShortRows = 256;
+inline constexpr int kExl3PromptFusedRows = 24;
+inline constexpr int kExl3PromptGemmTile = 2048;
+inline bool prompt_exl3_short_chunk(int rows) { return rows <= kExl3PromptShortRows; }
+inline bool prompt_exl3_expert_gemm(int expert_rows) { return expert_rows > kExl3PromptFusedRows; }
+
+/// Split a sorted expert plan into the fused remainder and the GEMM experts.
+inline void prompt_exl3_split(const int32_t* bounds, int n_expert, std::vector<int>& fused, std::vector<int>& gemm) {
+    fused.clear();
+    gemm.clear();
+    for (int e = 0; e < n_expert; ++e) {
+        const int n = bounds[e + 1] - bounds[e];
+        if (n <= 0) continue;
+        (prompt_exl3_expert_gemm(n) ? gemm : fused).push_back(e);
+    }
+}
+
 /// The blocks of a layer pattern (M, *, - and E letters); false with `err` on a letter or order this engine does not run.
 bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err);
 
