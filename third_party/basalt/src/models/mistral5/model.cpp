@@ -717,7 +717,10 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // Pack all dense weights into one 256-byte-aligned arena to avoid per-tensor 2 MiB CUDA allocation rounding.
     {
         std::string missing;
-        dense_arena_bytes_ = dense_weight_bytes(pack_, mtp_, missing);
+        // mtp_ is set only after the MTP block loads. Size the arena from the same
+        // spec rule the loader uses, matching the pre-EXL3 official Nano plan.
+        const bool want_mtp = g.mtp_layers > 0 && req.spec >= 2;
+        dense_arena_bytes_ = dense_weight_bytes(pack_, want_mtp, missing);
         if (!missing.empty()) return fail(missing + " is missing");
         dense_arena_ = static_cast<uint8_t*>(device_buf(dense_arena_bytes_));
         if (!dense_arena_) return fail("out of device memory for dense weights");

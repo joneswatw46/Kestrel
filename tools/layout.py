@@ -53,6 +53,23 @@ def layout_id(layout: dict) -> str:
     return digest(encode(layout))
 
 
+def nano_exl3_layout_template(*, source_order=None, load_order=None, tensor_formats=None) -> dict:
+    """Canonical Nano EXL3 identity. layout_id is the SHA-256 of this object."""
+    source = list(source_order or [])
+    load = list(load_order or source)
+    formats = dict(tensor_formats or {})
+    return {
+        "codebook": "mul1",
+        "format": "exl3",
+        "load_order": load,
+        "mapping": "nano-exl3-mul1",
+        "restore": "none",
+        "rewrite": "none",
+        "source_order": source,
+        "tensor_formats": formats,
+    }
+
+
 def official_layout_template(*, source_order=None, load_order=None) -> dict:
     """Canonical official Nano identity. Fixture plans bind to this mapping."""
     source = list(source_order or [])
@@ -825,10 +842,8 @@ def read_kplan_defaults(plan: dict) -> dict:
              "execution.kplan mapping default is missing")
     _require(defaults.get("mapping") == mapping,
              "execution.kplan mapping default does not match the plan")
-    if defaults.get("kernel") not in ("kestrel-basalt/mistral5/exl3-mixed",
-                                      "kestrel-basalt/mistral5/exl3"):
-        _require(defaults.get("layout_id") == plan.get("layout_id"),
-                 "execution.kplan layout default does not match the plan")
+    _require(defaults.get("layout_id") == plan.get("layout_id"),
+             "execution.kplan layout default does not match the plan")
     _require("mxfp8" not in str(defaults.get("kernel", "")),
              "execution.kplan defaults refuse MXFP8 rewrite")
     select_kplan_kernel(defaults)

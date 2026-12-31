@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -65,11 +67,35 @@ class NanoExl3Tests(unittest.TestCase):
             plan = json.loads((plan_dir / "execution.kplan").read_text())
             self.assertEqual(plan["kernel"], nano_exl3.KERNEL)
             self.assertEqual(plan["mapping"], nano_exl3.MAPPING)
+            kir = json.loads((plan_dir / "model.kir").read_text())
+            self.assertEqual(plan["layout"], kir["layout"])
+            self.assertEqual(plan["layout_id"], layout_id.layout_id(plan["layout"]))
+            self.assertEqual(plan["defaults"]["layout_id"], plan["layout_id"])
             defaults = layout_id.read_kplan_defaults(plan)
             selected = layout_id.select_kplan_kernel(defaults)
             self.assertEqual(selected["family"], "mistral5")
             self.assertEqual(selected["kernels"]["experts"], "basalt.mistral5.exl3")
             verify_startup_plan(root, cache, pin_official=False)
+            launch = LAUNCH
+            if launch is not None:
+                env = os.environ.copy()
+                env.pop("KESTREL_PYTHON", None)
+                checked = subprocess.run(
+                    [str(launch), "--model-dir", str(root), "--cache", str(cache),
+                     "--mock-engine", "--check"],
+                    text=True, capture_output=True, env=env)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertIn("accepted Nano EXL3 directory", checked.stdout)
+                broken = dict(plan)
+                broken["defaults"] = dict(plan["defaults"])
+                broken["defaults"].pop("layout_id")
+                (plan_dir / "execution.kplan").write_text(json.dumps(broken))
+                refused = subprocess.run(
+                    [str(launch), "--model-dir", str(root), "--cache", str(cache),
+                     "--mock-engine", "--check"],
+                    text=True, capture_output=True, env=env)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("layout default does not match the plan", refused.stderr)
             key = nano_exl3.autotune_format_key(root)
             self.assertEqual(key[0], "exl3")
             self.assertTrue(any(item.startswith("quantization_config.json:") for item in key))
@@ -118,5 +144,10 @@ class NanoExl3Tests(unittest.TestCase):
                 verify_startup_plan(root, cache, pin_official=False)
 
 
+LAUNCH = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        sys.argv = [sys.argv[0]]
     unittest.main()
