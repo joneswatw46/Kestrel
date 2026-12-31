@@ -119,8 +119,11 @@ def compare_pair(label: str, got: np.ndarray, ref: np.ndarray, cosine_min: float
     if got.shape != ref.shape:
         print(f"  {label:16s} shape {list(got.shape)} != {list(ref.shape)}")
         return label
+    if not np.isfinite(got).all() or not np.isfinite(ref).all():
+        print(f"  {label:16s} non-finite values")
+        return label
     cosine, rel = metrics(got, ref)
     print(f"  {label:16s} cosine={cosine:.6f} rel_l2={rel:.6f} shape={list(ref.shape)}")
-    if cosine < cosine_min or rel > rel_max:
+    if not math.isfinite(cosine) or not math.isfinite(rel) or cosine < cosine_min or rel > rel_max:
         return label
     return None
