@@ -462,45 +462,96 @@ def _page_list(want, n: int, name: str) -> tuple[list[int], str | None]:
     return pages, ",".join(runs)
 
 
+def _deref(obj):
+    get = getattr(obj, "get_object", None)
+    return get() if callable(get) else obj
+
+
+def _resources_of(holder, inherited=None):
+    """The resource dictionary a page, form or content stream uses: its own, a page's inherited one, or `inherited`."""
+    current, seen = _deref(holder), set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        try:
+            if "/Resources" in current:
+                resources = _deref(current["/Resources"])
+                return resources if resources is not None else {}
+            parent = current["/Parent"] if "/Parent" in current else None
+        except Exception:  # noqa: BLE001
+            break
+        current = _deref(parent) if parent is not None else None
+    return inherited if inherited is not None else {}
+
+
 def _drawn_images(page) -> list:
     """The keys pypdf gives the images a page draws: those in its content, inside a form it draws and written into the
     content itself. The page's resources may name more: jsPDF and FPDF keep one dictionary for the whole file."""
     from pypdf.generic import ContentStream
-    keys, forms = [k for k in page.images.keys() if k[0] == "~"], set()
+    try:
+        keys = [k for k in page.images.keys() if k[0] == "~"]
+    except Exception:  # noqa: BLE001
+        keys = []
+    forms = set()
 
-    def walk(holder, content, path: tuple) -> None:
-        resources = holder["/Resources"] if "/Resources" in holder else {}
-        named = resources["/XObject"] if "/XObject" in resources else {}
-        if not named:                                  # nothing to draw by name: the content need not be parsed
+    def walk(holder, content, path: tuple, inherited) -> None:
+        try:
+            resources = _resources_of(holder, inherited)
+            named = resources["/XObject"] if resources is not None and "/XObject" in resources else {}
+            named = _deref(named) if named else {}
+            names = dict.fromkeys(str(args[0]) for args, operator in content.operations if operator == b"Do" and args)
+        except Exception:  # noqa: BLE001  this stream's names cannot be read; others still can
             return
-        for name in dict.fromkeys(str(args[0]) for args, operator in content.operations if operator == b"Do" and args):
-            drawn = named[name] if name in named else {}
-            kind = drawn["/Subtype"] if "/Subtype" in drawn else None
-            if kind == "/Image":
-                keys.append((*path, name))
-            elif kind == "/Form" and id(drawn) not in forms:   # once: a form may draw itself
-                forms.add(id(drawn))
-                walk(drawn, ContentStream(drawn, page.pdf), (*path, name))
+        if not named:
+            return
+        for name in names:
+            try:
+                drawn = _deref(named[name]) if name in named else {}
+                kind = drawn["/Subtype"] if drawn and "/Subtype" in drawn else None
+                if kind == "/Image":
+                    keys.append((*path, name) if path else name)
+                elif kind == "/Form" and id(drawn) not in forms:   # once: a form may draw itself
+                    forms.add(id(drawn))
+                    walk(drawn, ContentStream(drawn, page.pdf), (*path, name), resources)
+            except Exception:  # noqa: BLE001  one bad XObject must not hide the rest of the page
+                continue
 
-    content = page.get_contents()
-    if content is not None:
-        walk(page, content, ())
+    try:
+        content = page.get_contents()
+        if content is not None:
+            walk(page, content, (), None)
+    except Exception:  # noqa: BLE001  the page stream is unreadable: keep the images pypdf can still list
+        try:
+            keys.extend(k for k in page.images.keys() if k not in keys)
+        except Exception:  # noqa: BLE001
+            pass
     return keys
 
 
 def _scan_of(page, min_pixels: int) -> str | None:
     """The largest image a page draws as a data: URL, or None when it has fewer than `min_pixels`."""
+    from pypdf.generic import NameObject
+    if "/Resources" not in page:
+        inherited = page.get_inherited(key="/Resources", default=None)
+        if inherited is not None:
+            page[NameObject("/Resources")] = inherited
     try:
         keys = _drawn_images(page)
     except Exception:  # noqa: BLE001  content or resources pypdf cannot read
-        return None
+        try:
+            keys = list(page.images.keys())
+        except Exception:  # noqa: BLE001
+            return None
     best, size = None, 0
     for key in keys:
         try:
             img = page.images[key]
             pil = img.image
         except Exception:  # noqa: BLE001  an image filter pypdf cannot decode
-            continue
+            try:
+                img = page.images[key[-1] if isinstance(key, tuple) else key]
+                pil = img.image
+            except Exception:  # noqa: BLE001
+                continue
         if pil is None:
             continue
         pixels = pil.width * pil.height
@@ -640,7 +691,8 @@ def _paragraphs(root, p_tag: str, t_tag: str) -> str:
 
 def _docx(root) -> str:
     """The body's paragraphs and tables in order, a content control's in its place."""
-    around = (f"{_W}sdt", f"{_W}sdtContent", f"{_W}customXml")          # what may stand around blocks, rows and cells
+    around = (f"{_W}sdt", f"{_W}sdtContent", f"{_W}customXml", f"{_W}ins", f"{_W}moveTo", f"{_W}smartTag",
+              f"{_W}hyperlink", f"{_MC}AlternateContent", f"{_MC}Choice")  # what may stand around blocks, rows and cells
     unread = (f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom")            # a text box again for old readers, and what a change took away
 
     def inside(node, tag: str):
