@@ -4,7 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
+
+_TOOLS = Path(__file__).resolve().parents[1] / "tools"
+if str(_TOOLS) not in sys.path:
+    sys.path.insert(0, str(_TOOLS))
+import layout as layout_id  # noqa: E402
 
 KERNEL = "kestrel-basalt/mistral5/exl3-mixed"
 KERNEL_UNIFORM = "kestrel-basalt/mistral5/exl3"
@@ -111,11 +117,28 @@ def _kernel_for(root: Path) -> str:
     return KERNEL
 
 
+def _authoritative_plan_dir(root: Path, cache: Path | None) -> Path | None:
+    if _has_plan(root):
+        return root
+    if cache is not None and _has_plan(cache):
+        return cache
+    return None
+
+
+def _missing_layout_id(dest: Path) -> bool:
+    try:
+        plan = json.loads((dest / "execution.kplan").read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    defaults = plan.get("defaults") if isinstance(plan, dict) else None
+    return not isinstance(plan, dict) or not plan.get("layout_id") or not isinstance(defaults, dict) or not defaults.get("layout_id")
+
+
 def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
-                unpinned: bool = False) -> Path:
+                unpinned: bool = False, dest: Path | None = None) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
-    dest = _plan_dir(root, cache)
+    dest = Path(dest) if dest is not None else _plan_dir(root, cache)
     dest.mkdir(parents=True, exist_ok=True)
     refuse_basalt(dest)
     hashes = hash_files(root)
@@ -128,14 +151,24 @@ def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
             "shard": weight_map[name],
             "format": "EXL3" if name.endswith((".trellis", ".suh", ".svh", ".mul1", ".signs")) else "native",
         })
+    load_order = [t["name"] for t in tensors]
+    source_order = named_files(root)
+    layout = layout_id.nano_exl3_layout_template(
+        source_order=source_order,
+        load_order=load_order,
+        tensor_formats={t["name"]: t["format"] for t in tensors},
+    )
+    identity = layout_id.layout_id(layout)
     kir = {
         "format": "kestrel.kir.v1",
         "family": "mistral5",
         "mapping": MAPPING,
         "content_id": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest(),
         "tensors": tensors,
-        "load_order": [t["name"] for t in tensors],
-        "source_order": named_files(root),
+        "load_order": load_order,
+        "source_order": source_order,
+        "layout": layout,
+        "layout_id": identity,
     }
     kir_raw = json.dumps(kir, separators=(",", ":"), sort_keys=True).encode()
     lock = {
@@ -158,19 +191,13 @@ def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
         "kernel": kernel,
         "kernels": dict(KERNELS),
         "mapping": MAPPING,
+        "layout": layout,
+        "layout_id": identity,
+        "mode": "A",
+        "values": "native",
         "lock_sha256": hashlib.sha256(lock_raw).hexdigest(),
-        "defaults": {
-            "sm": 120,
-            "tp": 1,
-            "rank": 0,
-            "values": "native",
-            "rewrite": "none",
-            "context": "sm120-tp1-rank0",
-            "kernel": kernel,
-            "mapping": MAPPING,
-            "kernels": dict(KERNELS),
-        },
     }
+    plan["defaults"] = layout_id.make_kplan_defaults(plan)
     (dest / "model.lock").write_bytes(lock_raw)
     (dest / "model.kir").write_bytes(kir_raw)
     (dest / "execution.kplan").write_bytes(json.dumps(plan, separators=(",", ":"), sort_keys=True).encode())
@@ -182,7 +209,7 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
                 unpinned: bool = False) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
-    dest = root if _has_plan(root) else (cache if cache and _has_plan(cache) else None)
+    dest = _authoritative_plan_dir(root, cache)
     if dest is None:
         raise NanoExl3Error("missing model.lock, model.kir, or execution.kplan")
     refuse_basalt(dest)
@@ -190,8 +217,6 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
         from text.plan import refuse_unpinned_official_cache
         refuse_unpinned_official_cache(root, cache)
     lock = json.loads((dest / "model.lock").read_text())
-    kir = json.loads((dest / "model.kir").read_text())
-    plan = json.loads((dest / "execution.kplan").read_text())
     marked = lock.get("unpinned") is True
     if pin_official and marked:
         raise NanoExl3Error("unpinned plan cannot be used by a pinned launch")
@@ -202,11 +227,22 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
         raise NanoExl3Error("hash mismatch: Nano EXL3 files")
     if lock.get("format") != "exl3" or lock.get("codebook") != "mul1":
         raise NanoExl3Error("model.lock is not the Nano EXL3 mul1 format")
+    if _missing_layout_id(dest):
+        create_plan(root, cache_dir, pin_official=pin_official, unpinned=marked, dest=dest)
+        lock = json.loads((dest / "model.lock").read_text())
+    kir = json.loads((dest / "model.kir").read_text())
+    plan = json.loads((dest / "execution.kplan").read_text())
     kir_raw = (dest / "model.kir").read_bytes()
     if lock.get("ir_sha256") != hashlib.sha256(kir_raw).hexdigest():
         raise NanoExl3Error("hash mismatch: model.kir")
     if kir.get("mapping") != MAPPING:
         raise NanoExl3Error("model.kir mapping is not nano-exl3-mul1")
+    layout = kir.get("layout")
+    if not isinstance(layout, dict) or plan.get("layout") != layout:
+        raise NanoExl3Error("execution.kplan layout identity does not match model.kir")
+    identity = layout_id.layout_id(layout)
+    if kir.get("layout_id") != identity or plan.get("layout_id") != identity:
+        raise NanoExl3Error("layout identity mismatch: layout_id")
     kernel = plan.get("kernel")
     kernels = plan.get("kernels") or {}
     if kernel not in (KERNEL, KERNEL_UNIFORM):
@@ -218,6 +254,12 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
     defaults = plan.get("defaults") or {}
     if defaults.get("kernel") != kernel or defaults.get("mapping") != MAPPING or defaults.get("rewrite") != "none":
         raise NanoExl3Error("execution.kplan defaults are not the native EXL3 path")
+    if defaults.get("layout_id") != identity:
+        raise NanoExl3Error("execution.kplan layout default does not match the plan")
+    try:
+        layout_id.read_kplan_defaults(plan)
+    except layout_id.LayoutError as exc:
+        raise NanoExl3Error(str(exc)) from exc
     lock_raw = (dest / "model.lock").read_bytes()
     if plan.get("lock_sha256") != hashlib.sha256(lock_raw).hexdigest():
         raise NanoExl3Error("hash mismatch: model.lock")
@@ -229,7 +271,7 @@ def ensure_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
                 unpinned: bool = False) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
-    if _has_plan(root) or (cache and _has_plan(cache)):
+    if _authoritative_plan_dir(root, cache) is not None:
         return verify_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
     return create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
 

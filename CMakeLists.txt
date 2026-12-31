@@ -252,8 +252,11 @@ if(BUILD_TESTING)
            $<TARGET_FILE:kestrel-run>)
   set_tests_properties(first-load PROPERTIES LABELS "tp1")
   add_test(NAME nano-exl3 COMMAND Python3::Interpreter -B
-           ${CMAKE_CURRENT_SOURCE_DIR}/tests/nano_exl3.py)
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/nano_exl3.py $<TARGET_FILE:kestrel-run>)
   set_tests_properties(nano-exl3 PROPERTIES LABELS "tp1")
+  add_test(NAME mtp-arena COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mtp_arena.py)
+  set_tests_properties(mtp-arena PROPERTIES LABELS "tp1")
   add_test(NAME unpinned-weights COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_unpinned_weights.py $<TARGET_FILE:kestrel-inspect>
            $<TARGET_FILE:kestrel-run>)
