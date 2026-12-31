@@ -56,6 +56,7 @@ def slice_tensors() -> list[str]:
         "mtp.layers.0.ffn.router_biases", "mtp.layers.0.ffn_norm.weight",
         "mtp.layers.0.ffn.shortcut_moe_pre_norm.weight", "mtp.layers.0.ffn.routed_expert_norm.weight",
     ]
+    names += _matrix("lm_head")
     names += _matrix("mtp.fc")
     for proj in ("q_proj", "k_proj", "v_proj", "o_proj"):
         names += _matrix("mtp.layers.0.mixer." + proj)
@@ -90,6 +91,7 @@ def matrix_pairs() -> list[tuple[str, str, str]]:
          "layers.5.routed_expert_up_proj.weight"),
         ("shared w1", "model.language_model.layers.3.ffn.shared_w1", "layers.5.shared_experts.w1.weight"),
         ("shared w2", "model.language_model.layers.3.ffn.shared_w2", "layers.5.shared_experts.w2.weight"),
+        ("lm_head", "lm_head", "output.weight"),
         ("MTP fc", "mtp.fc", "mtp_linear.weight"),
         ("MTP q", "mtp.layers.0.mixer.q_proj", "mtp_layers.0.attention.wq.weight"),
         ("MTP k", "mtp.layers.0.mixer.k_proj", "mtp_layers.0.attention.wk.weight"),

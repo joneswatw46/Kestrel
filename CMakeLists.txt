@@ -260,7 +260,7 @@ if(BUILD_TESTING)
            --format exl3
            --contract $<TARGET_FILE:kestrel-basalt-contract>
            --cache ${CMAKE_CURRENT_BINARY_DIR}/realweights-cache)
-  set_tests_properties(nano-exl3-realweights PROPERTIES LABELS "realweights" TIMEOUT 1800)
+  set_tests_properties(nano-exl3-realweights PROPERTIES LABELS "realweights" TIMEOUT 3600)
   add_test(NAME nano-serve COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nano_serve.py)
   set_tests_properties(nano-serve PROPERTIES LABELS "tp1")

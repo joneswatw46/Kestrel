@@ -1,3 +1,4 @@
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "models/mistral5/native_exl3.hpp"
 #include "models/mistral5/native_pack.hpp"
 #include "models/mistral5/places.hpp"
@@ -380,6 +381,82 @@ static void audit_exl3_shapes(const fs::path& root) {
     auto eit = pack.tensors.find("token_embd");
     if (eit == pack.tensors.end() || eit->second.bytes != (uint64_t) E * (uint64_t) g.n_vocab * 2)
         note(bad, "token_embd dest bytes");
+
+    auto need_dest = [&](const std::string& name) {
+        if (pack.tensors.find(name) == pack.tensors.end() || pack.native.recipes.find(name) == pack.native.recipes.end())
+            note(bad, name + " required dest missing");
+    };
+    auto need_mx8 = [&](const std::string& name) {
+        if (pack.tensors.find(name) != pack.tensors.end() && pack.native.recipes.find(name) != pack.native.recipes.end())
+            return;
+        if (pack.tensors.find(name + ".0") != pack.tensors.end() && pack.native.recipes.find(name + ".0") != pack.native.recipes.end())
+            return;
+        note(bad, name + " required dest missing");
+    };
+    auto need_sdsa = [&](const std::string& dest) {
+        need_dest(dest + "attn_norm");
+        need_mx8(dest + "attn_qkv");
+        need_dest(dest + "attn_out");
+        need_dest(dest + "idx_q");
+        need_dest(dest + "idx_kw");
+        need_dest(dest + "idx_q_norm");
+        need_dest(dest + "idx_q_norm_b");
+        need_dest(dest + "idx_k_norm");
+        need_dest(dest + "idx_k_norm_b");
+    };
+    auto need_moe = [&](const std::string& dest, bool wide) {
+        need_dest(dest + "ffn_norm");
+        if (wide) {
+            need_dest(dest + "ffn_read");
+            need_dest(dest + "ffn_write");
+            need_dest(dest + "ffn_retain");
+            need_dest(dest + "moe_read");
+        }
+        need_dest(dest + "moe_norm");
+        need_dest(dest + "moe_router");
+        need_dest(dest + "moe_router_bias");
+        need_dest(dest + "moe_lat_down");
+        need_dest(dest + "moe_lat_up");
+        need_dest(dest + "moe_lat_norm");
+        need_dest(dest + "shexp_up");
+        need_dest(dest + "shexp_down");
+    };
+
+    need_dest("token_embd");
+    need_dest("output");
+    need_dest("output_norm");
+    need_dest("readout");
+    auto out = pack.tensors.find("output");
+    if (out == pack.tensors.end() || !basalt::kernels::cpu::exl3_supported(out->second.type))
+        note(bad, "output dest is not an EXL3 head");
+
+    if (g.mtp_layers > 0) {
+        need_dest("mtp.enorm");
+        need_dest("mtp.hnorm");
+        need_dest("mtp.norm");
+        need_dest("mtp.eh_proj");
+        need_sdsa("mtp.");
+        need_moe("mtp.", false);
+        if (pack.experts.size() < (size_t) g.n_moe + 1)
+            note(bad, "MTP expert layer missing for spec>0");
+    }
+    if (g.vision) {
+        need_dest("v.patch_embd");
+        need_dest("v.ln_pre");
+        need_dest("v.pre_proj_norm");
+        need_dest("v.merger");
+        need_dest("v.adapter_in");
+        need_dest("v.adapter_out");
+        for (int l = 0; l < g.v_layers; ++l) {
+            const std::string b = "v.blk." + std::to_string(l) + ".";
+            need_dest(b + "attn_norm");
+            need_dest(b + "ffn_norm");
+            need_dest(b + "attn_qkv");
+            need_dest(b + "attn_out");
+            need_dest(b + "ffn_gate_up");
+            need_dest(b + "ffn_down");
+        }
+    }
 
     if (!bad.empty()) {
         std::fprintf(stderr, "EXL3 shape audit found %zu mismatches\n", bad.size());

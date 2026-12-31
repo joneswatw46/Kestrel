@@ -297,7 +297,7 @@ void Session::draft_chain(int n, int64_t keys) {
         // map (as sample_greedy_top_prob leaves it), else its log probability (as row_logprobs)
         const Mx8& head = m_.draft_head();
         float* lp = ds_.lp + (size_t) j * bk::kLogprobStride;
-        if (m_.pack().native_mode && !head.is_exl3()) {
+        if (m_.pack().native_bf16_kernel()) {
             if (!head.bf16) throw std::runtime_error("mistral5 native draft head needs restored BF16 rows");
             mx8(w, head, w.hn, 1, ds_.logits ? ds_.logits : logits_);
             float* scores = ds_.logits ? ds_.logits : logits_;

@@ -20,8 +20,10 @@ def main() -> None:
         raise SystemExit("native attach must refuse a missing BF16 head")
     if "dhead_[0].bf16 = w" not in MODEL:
         raise SystemExit("native draft vocab must allocate BF16 rows")
-    if "m_.pack().native_mode" not in MTP or "head.bf16" not in MTP:
+    if "m_.pack().native_bf16_kernel()" not in MTP or "head.bf16" not in MTP:
         raise SystemExit("native draft_chain must score the BF16 head")
+    if "native_mode && !head.is_exl3()" in MTP:
+        raise SystemExit("EXL3 draft_chain must not require restored BF16 rows")
     if "mx_screen_top1(m_.head_screen(), head.w" not in MTP:
         raise SystemExit("pack draft_chain must keep the MXFP8 screen path")
     print("PASS native draft head")
