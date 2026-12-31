@@ -410,6 +410,39 @@ class FetchTests(unittest.TestCase):
             card={"base_model": ["lab/SFT-A", "lab/SFT-B"], "base_model_relation": "merge"},
         )
         HUB.add_repo(
+            "merge/Partial-Parents",
+            "6666666666666666666666666666666666666666",
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - missing/Does-Not-Exist\n  - acme/Official-7B\n"
+                    "base_model_relation: merge\n---\n# partial merge\n"
+                ),
+                "model.safetensors": b"PARTIAL-" + b"p" * 80,
+            },
+            card={
+                "base_model": ["missing/Does-Not-Exist", "acme/Official-7B"],
+                "base_model_relation": "merge",
+            },
+        )
+        HUB.add_repo(
+            "cycle/Repo-A",
+            "7777777777777777777777777777777777777777",
+            {
+                "README.md": "---\nbase_model: cycle/Repo-B\nbase_model_relation: finetune\n---\n# a\n",
+                "model.safetensors": b"CYCLE-A-" + b"c" * 80,
+            },
+            card={"base_model": "cycle/Repo-B", "base_model_relation": "finetune"},
+        )
+        HUB.add_repo(
+            "cycle/Repo-B",
+            "8888888888888888888888888888888888888888",
+            {
+                "README.md": "---\nbase_model: cycle/Repo-A\nbase_model_relation: finetune\n---\n# b\n",
+                "model.safetensors": b"CYCLE-B-" + b"d" * 80,
+            },
+            card={"base_model": "cycle/Repo-A", "base_model_relation": "finetune"},
+        )
+        HUB.add_repo(
             "lab/Indented-Base",
             INDENT_SHA,
             {
@@ -587,6 +620,43 @@ class FetchTests(unittest.TestCase):
         self.assertIn("acme/Official-7B", shared_repos)
         self.assertTrue(shared["upstream"]["resolved"])
         self.assertEqual(shared["upstream"]["official_repo"], "acme/Official-7B")
+
+    def test_failed_merge_parent_is_not_reported_resolved(self):
+        sidecar, _ = self.download("merge/Partial-Parents")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertIn("missing/Does-Not-Exist", sidecar["upstream"]["reason"])
+
+    def test_cycle_is_not_reported_resolved(self):
+        sidecar, _ = self.download("cycle/Repo-A")
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertIn("cycle at", sidecar["upstream"]["reason"])
+        self.assertIsNone(sidecar["upstream"]["official_repo"])
+
+    def test_hop_limit_is_not_reported_resolved(self):
+        previous = None
+        for index in range(kf.MAX_CHAIN + 2):
+            repo = f"chain/Hop-{index:02d}"
+            sha = f"{index + 10:040x}"
+            parent = previous
+            card = {}
+            readme = "# hop\n"
+            if parent:
+                card = {"base_model": parent, "base_model_relation": "finetune"}
+                readme = f"---\nbase_model: {parent}\nbase_model_relation: finetune\n---\n# hop\n"
+            HUB.add_repo(
+                repo,
+                sha,
+                {
+                    "README.md": readme,
+                    "model.safetensors": f"HOP-{index}-".encode() + b"h" * 80,
+                },
+                card=card,
+            )
+            previous = repo
+        sidecar, _ = self.download(previous)
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertIn("hop limit", sidecar["upstream"]["reason"])
 
     def test_indented_readme_base_model_list(self):
         sidecar, _ = self.download("lab/Indented-Base")

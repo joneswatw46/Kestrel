@@ -832,30 +832,39 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
     hops = 0
     pending = [(base, relation or "derivative") for base in bases]
     official = None
-    unresolved_reason = None
+    unresolved_reasons = []
+    visited = {start_repo: {"base_model": list(bases), "official": start_class["official"]}}
     while pending:
-        hops += 1
-        if hops > MAX_CHAIN:
-            unresolved_reason = "upstream chain exceeded hop limit"
-            break
         parent, rel = pending.pop(0)
         if not looks_like_repo_id(parent):
-            unresolved_reason = f"base_model is not an HF repo id: {parent}"
+            unresolved_reasons.append(f"base_model is not an HF repo id: {parent}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
             continue
         if parent in seen:
-            # Shared ancestors and merge parents that meet again are not cycles.
+            prior = visited.get(parent) or {}
+            # A shared ancestor that already terminated is not a cycle.
+            if prior.get("base_model") and not prior.get("official"):
+                unresolved_reasons.append(f"cycle at {parent}")
             continue
+        hops += 1
+        if hops > MAX_CHAIN:
+            unresolved_reasons.append("upstream chain exceeded hop limit")
+            pending.insert(0, (parent, rel))
+            break
         seen.add(parent)
         try:
             info = hub.model_info(parent)
             files = hub.list_files(info["repo"], info["commit"])
             card, _ = load_card(hub, info, files)
         except FetchError as exc:
-            unresolved_reason = f"could not resolve {parent}: {exc}"
+            unresolved_reasons.append(f"could not resolve {parent}: {exc}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
             continue
         classification = classify_repo(info["repo"], card, files, info.get("tags"))
+        visited[info["repo"]] = {
+            "base_model": list(classification.get("base_model") or []),
+            "official": classification["official"],
+        }
         chain.append({
             "repo": info["repo"],
             "commit": info["commit"],
@@ -871,19 +880,8 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         for base in next_bases:
             pending.append((base, next_rel))
 
+    unresolved_reason = "; ".join(dict.fromkeys(unresolved_reasons)) or None
     if official is None:
-        last = chain[-1]
-        if last.get("commit") and not unresolved_reason:
-            # Reached a repo with no further base_model.
-            official_repo = last["repo"]
-            official_commit = last["commit"]
-            return {
-                "resolved": True,
-                "reason": None,
-                "chain": chain,
-                "official_repo": official_repo,
-                "official_commit": official_commit,
-            }
         return {
             "resolved": False,
             "reason": unresolved_reason or "upstream chain could not be resolved",
@@ -895,12 +893,12 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
     official_repo, official_commit, classification, card, files = official
     # If the terminal repo still has derivative markers but no base_model, treat it as the
     # furthest reachable publisher and record that it is not classified official.
-    resolved = True
-    reason = None
+    resolved = unresolved_reason is None
+    reason = unresolved_reason
     if not classification["official"] and classification["base_model"]:
         resolved = False
-        reason = "terminal repo still lists base_model"
-    elif not classification["official"]:
+        reason = reason or "terminal repo still lists base_model"
+    elif not classification["official"] and reason is None:
         reason = "terminal repo has no base_model but is not classified official"
         resolved = True
     return {
