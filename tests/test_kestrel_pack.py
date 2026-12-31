@@ -279,6 +279,12 @@ def main() -> None:
         pinned_on_unpinned = run_launch(["--model-dir", str(unpinned_pack), "--mock-engine", "--check"])
         expect_fail(pinned_on_unpinned, "unpinned plan cannot be used by a pinned launch",
                     "unpinned pack must not load as official")
+        renamed = base / "renamed-unpinned"
+        shutil.copytree(unpinned_pack, renamed)
+        renamed_load = run_launch(["--model-dir", str(renamed), "--unpinned-weights",
+                                   "--mock-engine", "--check"])
+        if renamed_load.returncode != 0:
+            raise SystemExit(f"renamed unpinned pack must load without --cache: {renamed_load}")
 
         exl3 = base / "exl3"
         exl3.mkdir()

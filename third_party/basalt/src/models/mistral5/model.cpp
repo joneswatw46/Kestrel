@@ -668,7 +668,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         std::string root;
         std::string dense_name = "native-dense.bin";
         std::string expert_name = "native-experts.bin";
-        const bool packed = path.size() >= 8 && path.compare(path.size() - 8, 8, ".kestrel") == 0;
+        const bool packed = (path.size() >= 8 && path.compare(path.size() - 8, 8, ".kestrel") == 0) ||
+                            std::filesystem::is_regular_file(std::filesystem::path(path) / "kestrel.manifest");
         if (kestrel::unpinned_weights_env() && !packed) {
             const char* cache = std::getenv("KESTREL_CACHE");
             if (!cache || !*cache) return fail("--unpinned-weights requires --cache DIR");

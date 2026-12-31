@@ -296,7 +296,7 @@ int main(int argc, char** argv) try {
     } else {
         unsetenv("KESTREL_ASSISTANT");
     }
-    if (unpinned_weights && cache.empty())
+    if (unpinned_weights && cache.empty() && !kestrel_pack)
         refuse("--unpinned-weights requires --cache DIR");
     const fs::path cache_dir = cache.empty() ? kestrel::default_plan_cache() : fs::path(cache);
     if (unpinned_weights) {
