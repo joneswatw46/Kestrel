@@ -14,7 +14,7 @@ from itertools import combinations, islice, product
 from pathlib import Path
 
 from text.engine import (MAX_SERVE_SLOTS, EngineCleanupError, EngineError, ProcessEngine,
-                         expert_shape, validate_kv, validate_resources)
+                         expert_cache_sizes, expert_shape, validate_kv, validate_resources)
 from text.plan import PLAN_FILES, _publish, digest, encode, hash_file, unique_fields
 from text.spec import resolve_spec
 from text.tune_workload import (LOGPROB_TOL, MAX_BUDGET, REQUESTS, Rejected, Trial, Workload,
@@ -115,7 +115,7 @@ def candidates(base, manual, family, model):
                        pool_workers=base.pool_workers if base.pool_workers is not None else 0)
         layers, experts, routed = expert_shape(model, base.spec)
         high, _ = cpu_resources()
-        axes["expert_cache"] = tuple(str(layers * max(routed, experts // d)) for d in (4, 2))
+        axes["expert_cache"] = expert_cache_sizes(model, layers, experts, routed)
         axes["pool_workers"] = (max(1, high // 2), high)
     axes = {k: v for k, v in axes.items() if k not in manual}
 
@@ -297,8 +297,10 @@ def tune(configs, options, workload, tokenizer):
                 # On-card decode uses GPU q8_1 activations and CUDA MXFP4 kernels.
                 # Those paths are close but not bit-identical, so greedy tokens
                 # can differ from an auto-placed baseline without a cache bug.
-                # Same-cache trials still need exact tokens. A different cache
-                # must stay self-consistent across repeats and keep chosen-token
+                # Same-cache trials still need exact tokens against the
+                # baseline. Repeats of any setting, including the baseline,
+                # accept a greedy near-tie. A different cache must stay
+                # self-consistent across repeats and keep chosen-token
                 # logprobs within LOGPROB_TOL of the baseline.
                 token_identity = baseline_cache is None or config.expert_cache == baseline_cache
                 if not token_identity:

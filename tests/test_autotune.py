@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from test_muse_http import write_muse_http, write_muse_http_dflash
 from test_text_service import write_official
 from text import autotune as tune, plan, server
-from text.engine import CLOSE_QUIT_SECONDS, ProcessEngine
+from text.engine import CLOSE_QUIT_SECONDS, ProcessEngine, expert_cache_sizes, expert_shape
 from text.tune_workload import LOGPROB_TOL, Rejected, check_reference
 
 LAUNCH = Path(sys.argv[1]).resolve()
@@ -209,6 +209,59 @@ def mxfp4_cpu_gpu_gap():
     assert torn_gap > max(gap * 8, 0.2), (gap, torn_gap)
     assert torn_gap > LOGPROB_TOL or top1(gpu) != top1(torn_cpu)
     print(f"mxfp4 q8_1 vs Q8_0 max_abs={gap:.6f} top1_agree={agree} torn_max_abs={torn_gap:.6f}")
+
+
+def exl3_geometry_and_repeats():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "config.json").write_text(json.dumps({
+            "text_config": {
+                "hybrid_layer_pattern": "ME" * 28,
+                "moe_num_experts": 512,
+                "moe_num_experts_per_tok": 10,
+                "moe_expert_latent_dim": 768,
+                "moe_expert_hidden_dim": 4096,
+            }
+        }))
+        (root / "quantization_config.json").write_text(json.dumps({
+            "quant_method": "exl3", "bits": 3.12, "codebook": "mul1",
+        }))
+        assert not (root / "params.json").exists()
+        layers, experts, routed = expert_shape(root, 2)
+        assert (layers, experts, routed) == (29, 512, 10)
+        sizes = expert_cache_sizes(root, layers, experts, routed)
+        official = tuple(str(layers * max(routed, experts // d)) for d in (4, 2))
+        assert sizes != official
+        assert all(int(size) > int(base) for size, base in zip(sizes, official))
+        assert all(int(size) <= layers * experts for size in sizes)
+        configs = list(tune.candidates(
+            tune.Settings(8192, 1, 2, "fp8", "0", "auto", 0), set(), "nano", root))
+        assert configs and all(cfg.expert_cache for cfg in configs)
+
+    tops = [[(10, -0.20), (11, -0.24)], [(11, -0.30), (12, -0.90)], [(12, -0.40), (13, -1.10)]]
+    baseline = [(4, 0, [10, 11, 12], [-0.20, -0.30, -0.40], tops)]
+    flipped = [(4, 0, [10, 99, 12], [-0.20, -0.34, -0.40],
+                [[(10, -0.20), (11, -0.24)], [(99, -0.34), (11, -0.36)], [(12, -0.40), (13, -1.10)]])]
+    lines = []
+    check_reference(flipped, baseline, token_identity=False, log=lines.append, label="repeat")
+    assert lines and "pos=1" in lines[0] and "tokens=99,11" in lines[0] and "top2_gap=" in lines[0]
+    torn = [(4, 0, [10, 99, 12], [-0.20, -0.30 - LOGPROB_TOL - 0.2, -0.40],
+             [[(10, -0.20), (11, -0.24)], [(99, -1.70), (11, -0.10)], [(12, -0.40), (13, -1.10)]])]
+    try:
+        check_reference(torn, baseline, token_identity=False)
+    except Rejected as exc:
+        assert str(exc) in ("input or token mismatch", "logprob distance exceeds baseline bound")
+    else:
+        raise AssertionError("a torn repeat must stay rejected")
+    try:
+        check_reference(flipped, baseline, token_identity=True)
+    except Rejected as exc:
+        assert str(exc) == "input or token mismatch"
+    else:
+        raise AssertionError("same-cache baseline comparison must still reject a flip")
+    # Repeats of the baseline or of a same-cache trial still use the near-tie
+    # rule, even though those trials keep token_identity against the baseline.
+    check_reference(flipped, baseline, token_identity=False, log=lines.append, label="repeat")
 
 
 class Fixture:
@@ -418,6 +471,20 @@ class Fixture:
                        check=True, capture_output=True)
         assert self.recipe.read_bytes() == saved
 
+    def near_tie_repeats(self):
+        saved = self.recipe.read_bytes()
+        # Pin every axis so the baseline is the only trial. Its token_identity
+        # flag stays true, which used to reject a greedy near-tie between rounds.
+        pinned = ["--auto-tune", "--expert-cache", "0", "--pool-workers", "0", "--slots", "1",
+                  "--spec", "2", "--kv", "fp8", "--kv-resident", "0", "--max-context", "8192"]
+        self.run(*pinned, fault="near-tie-repeat")
+        assert "no reliable baseline" not in self.log, self.log
+        assert "repeat request=" in self.log and "top2_gap=" in self.log, self.log
+        assert "saved autotune.json" in self.log, self.log
+        self.run(*pinned, fault="torn-repeat")
+        assert "no reliable baseline" in self.log and "using original settings" in self.log, self.log
+        assert "repeat request=" in self.log, self.log
+        self.recipe.write_bytes(saved)
 
     def resource_cross(self):
         fixed = ["--spec", "2", "--slots", "1", "--kv-resident", "0"]
@@ -569,11 +636,13 @@ if __name__ == "__main__":
         done_evidence()
         verifier_and_cache()
         mxfp4_cpu_gpu_gap()
+        exl3_geometry_and_repeats()
         fixture.close_paths()
         fixture.ready_deadlines()
         fixture.startup()
         fixture.invalidation()
         fixture.failures()
+        fixture.near_tie_repeats()
         fixture.muse_cases()
         fixture.resource_cross()
         fixture.full_load()

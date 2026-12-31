@@ -56,6 +56,7 @@ print(f"INFO kv={'wrong' if mode == 'kv' else kv} gpus={bus}")
 print(f"READY {ctx} stop", flush=True)
 
 pending = []
+generated = 0
 for line in sys.stdin:
     words = line.split()
     if words[0] == "QUIT":
@@ -98,7 +99,11 @@ for line in sys.stdin:
     with (root / "work").open("a") as out:
         print(os.getpid(), words[0], words[-1].count(",") + 1, "more=1" in words, file=out)
     n = int(words[1 if slots == 1 else 2])
-    token = (0 if muse else 1000) + (66 if mode == "different" else 65)
+    generated += 1
+    # First timed round is six requests. Later rounds of the same process flip
+    # a greedy near-tie, matching MTP verify jitter under --spec 2.
+    flip = mode in ("near-tie-repeat", "torn-repeat") and generated > 6
+    token = (0 if muse else 1000) + (66 if mode == "different" or flip else 65)
     count = {"short": n-1, "empty": 0}.get(mode, n)
     end = "stop" if mode == "stop" else "length"
     length = len(words[-1].split(",")) - (mode == "truncated")
@@ -109,13 +114,24 @@ for line in sys.stdin:
     else:
         delay = 0.001 if slots == 2 else 0.003 if slots == 1 else 0.016
     summary = f"0 0 0 0 0 0 0 0.0 {length} 0 0 1.0"
-    logprobs = any(word.startswith("logprobs=") for word in words)
-    pick_lp = "-0.250000" if expert == "auto" else "-0.310000"
+    logprobs = next((word for word in words if word.startswith("logprobs=")), "")
+    top = int(logprobs.split("=", 1)[1]) if logprobs else 0
+    if mode == "near-tie-repeat":
+        pick_lp = "-0.290000" if flip else "-0.250000"
+        other = token - 1 if flip else token + 1
+        other_lp = "-0.250000" if flip else "-0.290000"
+        alt = f" {other}:{other_lp}" if top >= 2 else ""
+    elif mode == "torn-repeat" and flip:
+        pick_lp = "-14.650000"
+        alt = f" {token + 1}:-0.100000" if top >= 2 else ""
+    else:
+        pick_lp = "-0.250000" if expert == "auto" else "-0.310000"
+        alt = f" {token + 1}:-1.250000" if top >= 2 else ""
     if slots == 1:
         time.sleep(delay)
         for _ in range(count):
             if logprobs:
-                print("P", token, pick_lp)
+                print("P", token, pick_lp + alt)
             print("T", token)
         print("DONE", count, length, "1 1", end, summary, flush=True)
     else:
@@ -129,7 +145,7 @@ for line in sys.stdin:
                 assert embedding is None or embedding.is_file()
                 if logprobs:
                     for _ in range(count):
-                        print("BP", slot, token, pick_lp)
+                        print("BP", slot, token, pick_lp + alt)
                 print("BT", slot, *([token] * count))
                 print("BDONE", slot, count, end, "1.0", flush=True)
             pending.clear()
