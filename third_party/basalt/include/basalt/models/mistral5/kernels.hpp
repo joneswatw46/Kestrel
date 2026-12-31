@@ -153,6 +153,11 @@ void peer_take(const PeerChain& c, void* stream);
 void peer_return(const PeerChain& c, const float* out, float* rows, const int32_t* dst, const int32_t* start,
                  const int32_t* n_groups, int pairs, int width, void* stream);
 
+/// Gather prompt rows into FP16, or apply the capped squared ReLU when tok is null.
+/// The relu path rounds the capped tanh to BF16 before squaring, matching the EXL3 v8 decode and CPU experts.
+void expert_half(const float* x, const int32_t* tok, uint16_t* out, int rows, int width, float cap, void* stream);
+void expert_scatter(const float* x, const int32_t* dst, float* out, int rows, int width, void* stream);
+
 /// `rows` at most kBatchCap, rows * k at most 16 * kBatchCap. When a pair's expert is off the card (tab[e] == 0): advances `seq` (device), publishes the choices to ids_m and the
 /// experts' inputs x[r] of the rows with such a pair to x_m (width floats each, mapped), then the ticket and the ring.
 /// `peer_only`: the ring asks for the second card's pairs alone (a drafter's layer, whose table marks only those).
@@ -298,7 +303,10 @@ constexpr int64_t kv_stride(const SdsaCache& c) { return c.cs ? c.cs : (int64_t)
 constexpr int64_t idx_stride(const SdsaCache& c) { return c.idx_cs ? c.idx_cs : (c.cs ? c.cs : (int64_t) kIdxRowBytes); }
 
 /// The rows' keys and values (k, v: 256 values each at row r * ld) into their positions' cache rows.
-void kv_store(const float* k, const float* v, int64_t ld, const int32_t* pos, int rows, const SdsaCache& c, void* stream);
+/// qrot, ldq and qheads match the Nest-LLM NVFP4 query-turn call. Kestrel's SDSA formats are FP8, int8, BF16 and FP32,
+/// so those arguments are unused here and the store is the existing row write.
+void kv_store(const float* k, const float* v, int64_t ld, const int32_t* pos, int rows, const SdsaCache& c, void* stream,
+              float* qrot = nullptr, int64_t ldq = 0, int qheads = 0);
 
 /// The indexer's inputs of the rows: k = layernorm(kw[r][0..128)) (weights, biases, eps) to the positions' indexer rows;
 /// q (rows of `heads` x kIdxDim, from the q product) rounded per (row, head) to E4M3 with a power-of-two scale into qf

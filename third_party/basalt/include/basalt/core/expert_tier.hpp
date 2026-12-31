@@ -322,6 +322,11 @@ public:
     /// Pass as shared_pool to share one CPU worker budget across split stages.
     const std::shared_ptr<kernels::cpu::ExpertPool>& pool_shared() const { return pool_; }
     const kernels::cpu::NativeFmt& fmt(int layer) const { return fmt_[(size_t) layer]; }
+    const kernels::cpu::NativeFmt& fmt(int layer, int expert) const {
+        return fmt_at_.empty() || !has_per_expert(layer)
+                   ? fmt_[(size_t) layer]
+                   : fmt_at_[(size_t) layer * (size_t) n_expert_ + (size_t) expert];
+    }
 
     /// The VRAM slots open now, every layer's.
     int64_t slots() const { return live_base() + ext_live_slots(); }

@@ -509,8 +509,12 @@ void launch_sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const 
 
 }  // namespace
 
-void kv_store(const float* k, const float* v, int64_t ld, const int32_t* pos, int rows, const SdsaCache& c, void* stream) {
+void kv_store(const float* k, const float* v, int64_t ld, const int32_t* pos, int rows, const SdsaCache& c, void* stream,
+              float* qrot, int64_t ldq, int qheads) {
     if (rows <= 0) return;
+    (void) qrot;
+    (void) ldq;
+    (void) qheads;
     bk::launch_pdl(kv_store_kernel, dim3(rows), dim3(128), 0, (cudaStream_t) stream, k, v, ld, pos, c.kv, kv_stride(c),
                    (int) c.fmt);
     check("kv_store");
