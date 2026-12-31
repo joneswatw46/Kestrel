@@ -84,6 +84,20 @@ constexpr const char* kOfficialSha[] = {
     "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c",
 };
 
+constexpr const char* kMuseOfficialSha[] = {
+    "9d3946613433099a0ef754071e75d04ffec69cc844d839bd2c91602bc9fa869e",
+    "40ee23b2b9371dd31100261f0e070316a8b95f3e7675224fc7716bebe1fc87d8",
+    "aac15dad631f6ffce224498f9621789baa22209c10be31049cac835bb39d32bf",
+    "a2fa2095e1b2ee844f0f03075c9672191a03893433689fe7b1b77197707e309a",
+    "577b775ce43d7b3d25bc5e4ee0e7d816ec7ad5c0c9228e1381c6c8bb4c426ebc",
+    "902df414111bb503977d1f9b37543d4bd4e97790344dfe4729e61f0952cb383d",
+    "e7f1b594a42bf44e5777fd34736b5825ce87b7625dbc70d1577d95623d8dfddd",
+    "8d18a0b35eaf0d2d4a0cb6d1bc4a5b5642e4659ae7e1e5b275006110d1aa8b4b",
+    "331a47e37b049a1bc10e1c37bcc30ae8558046618ec048a491d5fac7f3fad32b",
+    "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d",
+    "69a5398d64dd4b539c8dda2cd66a36397950241d6846acd3e24c75ef3586137f",
+};
+
 constexpr const char* kPlanFiles[] = {"model.lock", "model.kir", "execution.kplan"};
 constexpr const char* kHashReceipt = "hash.receipt";
 
@@ -204,6 +218,7 @@ struct ProcessVerifyState {
     std::string model;
     std::string cache;
     bool pin_official = false;
+    bool unpinned = false;
     std::string assistant;
     std::vector<FileIdentity> identities;
     std::vector<FileIdentity> plan_identities;
@@ -277,6 +292,7 @@ bool try_reuse_process_verify(const fs::path& model_dir, const fs::path& cache_d
     if (g_process_verify.cache != (cache_dir.empty() ? std::string() : resolved_root(cache_dir)))
         return false;
     if (g_process_verify.pin_official != pin_official) return false;
+    if (g_process_verify.unpinned != unpinned_weights_env()) return false;
     if (g_process_verify.assistant != process_assistant_key()) return false;
     if (!same_identity_list(g_process_verify.identities, identities)) {
         g_process_verify.valid = false;
@@ -297,6 +313,7 @@ void remember_process_verify(const fs::path& model_dir, const fs::path& cache_di
     g_process_verify.model = resolved_root(model_dir);
     g_process_verify.cache = cache_dir.empty() ? std::string() : resolved_root(cache_dir);
     g_process_verify.pin_official = pin_official;
+    g_process_verify.unpinned = unpinned_weights_env();
     g_process_verify.assistant = process_assistant_key();
     g_process_verify.identities = identities;
     g_process_verify.plan_identities = plan_identities;
@@ -728,6 +745,7 @@ bool run_first_load(const fs::path& model_dir, const fs::path& cache_dir, bool p
         args.push_back(inspect.string());
     }
     if (pin_official) args.push_back("--pin-official");
+    else if (unpinned_weights_env()) args.push_back("--unpinned");
     if (verify_only) args.push_back("--verify");
     if (const char* assistant = std::getenv("KESTREL_ASSISTANT"); assistant && *assistant) {
         args.push_back("--assistant");
@@ -1523,6 +1541,8 @@ bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
         }
     }
     if (!refuse_basalt(model_dir, err)) return false;
+    if (unpinned_weights_env() && !refuse_unpinned_official_cache(model_dir, cache_dir, err))
+        return false;
     if (has_plan_files(model_dir) || (!cache_dir.empty() && has_plan_files(cache_dir)))
         return true;
     if (any_plan_file(model_dir, cache_dir)) return true;
@@ -1549,6 +1569,8 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (is_muse_nvfp4_dir(model_dir)) {
         if (!require_muse_files(model_dir, err)) return false;
         if (!refuse_basalt(model_dir, err)) return false;
+        if (unpinned_weights_env() && !refuse_unpinned_official_cache(model_dir, cache_dir, err))
+            return false;
         if (process_hit && process_plan_identities_match(model_dir, cache_dir)) {
             std::string plan_err;
             const fs::path plan_dir = find_plan_dir(model_dir, cache_dir, plan_err);
@@ -1602,12 +1624,8 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     bool reused = false;
     FileIdentity identities[7];
     if (!official_digests(model_dir, plan_dir, actual, reused, identities, err)) return false;
-    if (pin_official) {
-        for (size_t i = 0; i < 7; ++i) {
-            if (actual[kOfficial[i]] != kOfficialSha[i])
-                return fail(err, std::string("unverified copy: SHA-256 mismatch: ") + kOfficial[i]);
-        }
-    }
+    if (unpinned_weights_env() && !refuse_unpinned_official_cache(model_dir, cache_dir, err))
+        return false;
 
     std::string lock_raw, kir_raw, plan_raw;
     if (!read_file(plan_dir / "model.lock", lock_raw, err)) return false;
@@ -1621,6 +1639,18 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (lock.type != Json::OBJ) return fail(err, "model.lock is not an object");
     if (kir.type != Json::OBJ) return fail(err, "model.kir is not an object");
     if (plan.type != Json::OBJ) return fail(err, "execution.kplan is not an object");
+    const Json* unpinned_flag = field(lock, "unpinned");
+    const bool lock_unpinned = unpinned_flag && unpinned_flag->type == Json::BOOL && unpinned_flag->b;
+    if (pin_official && lock_unpinned)
+        return fail(err, "unpinned plan cannot be used by a pinned launch");
+    if (unpinned_weights_env() && !lock_unpinned)
+        return fail(err, "pinned plan cannot be used by an unpinned launch");
+    if (pin_official) {
+        for (size_t i = 0; i < 7; ++i) {
+            if (actual[kOfficial[i]] != kOfficialSha[i])
+                return fail(err, std::string("unverified copy: SHA-256 mismatch: ") + kOfficial[i]);
+        }
+    }
 
     std::string revision, repo, ir_sha;
     if (!as_string(field(lock, "revision"), revision) || revision != kRev)
@@ -1937,6 +1967,84 @@ bool follow_kir_load_order(const fs::path& model_dir, const LayoutMapping& mappi
     } else if (visited != mapping.source_order) {
         return fail(err, "layout identity mismatch: load_order does not match source_order");
     }
+    return true;
+}
+
+bool unpinned_weights_env() {
+    const char* value = std::getenv("KESTREL_UNPINNED_WEIGHTS");
+    return value && *value && std::string(value) != "0";
+}
+
+bool lock_sha_matches(const Json& lock, const char* const* names, const char* const* hashes, size_t n) {
+    const Json* sha = field(lock, "sha256");
+    if (!sha || sha->type != Json::OBJ || sha->o.size() != n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        std::string locked;
+        if (!as_string(field(*sha, names[i]), locked) || locked != hashes[i]) return false;
+    }
+    return true;
+}
+
+bool directory_holds_official_lock(const fs::path& directory, bool muse) {
+    std::error_code ec;
+    if (directory.empty() || !fs::is_regular_file(directory / "model.lock", ec)) return false;
+    std::string raw, err;
+    if (!read_file(directory / "model.lock", raw, err)) return false;
+    Json lock;
+    if (!parse_json(raw, lock, err) || lock.type != Json::OBJ) return false;
+    if (muse) return lock_sha_matches(lock, kMuseOfficial, kMuseOfficialSha, 11);
+    return lock_sha_matches(lock, kOfficial, kOfficialSha, 7);
+}
+
+bool directory_holds_pinned_exl3_lock(const fs::path& directory) {
+    std::error_code ec;
+    if (directory.empty() || !fs::is_regular_file(directory / "model.lock", ec)) return false;
+    std::string raw, err;
+    if (!read_file(directory / "model.lock", raw, err)) return false;
+    Json lock;
+    if (!parse_json(raw, lock, err) || lock.type != Json::OBJ) return false;
+    std::string format;
+    if (!as_string(field(lock, "format"), format) || format != "exl3") return false;
+    const Json* unpinned = field(lock, "unpinned");
+    return !(unpinned && unpinned->type == Json::BOOL && unpinned->b);
+}
+
+bool refuse_unpinned_official_cache(const fs::path& model_dir, const fs::path& cache_dir,
+                                    std::string& err) {
+    err.clear();
+    const bool muse = is_muse_nvfp4_dir(model_dir);
+    const bool exl3 = !muse && is_nano_exl3_dir(model_dir);
+    const bool cache_hit = !cache_dir.empty() && (exl3 ? directory_holds_pinned_exl3_lock(cache_dir)
+                                                       : directory_holds_official_lock(cache_dir, muse));
+    const bool model_hit = exl3 ? directory_holds_pinned_exl3_lock(model_dir)
+                                : directory_holds_official_lock(model_dir, muse);
+    if (cache_hit || model_hit)
+        return fail(err, "refusing --unpinned-weights on an official weights cache");
+    return true;
+}
+
+bool load_kir_content_id(const fs::path& model_dir, const fs::path& cache_dir,
+                         std::string& content_id, std::string& err) {
+    err.clear();
+    content_id.clear();
+    const fs::path cache = cache_dir.empty() ? default_plan_cache() : cache_dir;
+    const fs::path plan_dir = find_plan_dir(model_dir, cache, err);
+    if (plan_dir.empty()) return false;
+    std::string kir_raw;
+    if (!read_file(plan_dir / "model.kir", kir_raw, err)) return false;
+    Json kir;
+    if (!parse_json(kir_raw, kir, err)) return fail(err, "model.kir: " + err);
+    if (!as_string(field(kir, "content_id"), content_id) || content_id.size() != 64)
+        return fail(err, "model.kir content_id is not a SHA-256");
+    return true;
+}
+
+bool native_dense_index_matches(const std::string& index_text, const std::string& content_id,
+                                std::uint64_t file_size, std::uint64_t expect_size) {
+    if (content_id.size() != 64 || file_size != expect_size || expect_size == 0) return false;
+    std::istringstream in(index_text);
+    std::string tag, recorded;
+    if (!(in >> tag >> recorded) || tag != "identity" || recorded != content_id) return false;
     return true;
 }
 

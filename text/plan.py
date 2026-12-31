@@ -39,6 +39,7 @@ KERNELS = {
 PLAN_FILES = ("model.lock", "model.kir", "execution.kplan")
 HASH_RECEIPT = "hash.receipt"
 MANIFEST = Path(__file__).resolve().parents[1] / "tests" / "sm120.sha256"
+UNPINNED_ENV = "KESTREL_UNPINNED_WEIGHTS"
 _PROCESS_VERIFY_LOCK = threading.Lock()
 _PROCESS_VERIFIED: dict[tuple, dict] = {}
 
@@ -98,12 +99,13 @@ def reset_process_verify_cache() -> None:
 
 
 def _process_verify_key(root: Path, cache: Path | None, pin_official: bool,
-                        assistant: Path | None) -> tuple:
+                        assistant: Path | None, unpinned: bool = False) -> tuple:
     return (
         str(Path(root).resolve()),
         str(Path(cache).resolve()) if cache else "",
         bool(pin_official),
         str(Path(assistant).resolve()) if assistant else "",
+        bool(unpinned),
     )
 
 
@@ -115,8 +117,9 @@ def collect_named_identities(root: Path, names: tuple[str, ...] | list[str]
 
 def try_reuse_process_verify(root: Path, cache: Path | None, pin_official: bool,
                              assistant: Path | None,
-                             identities: dict[str, dict[str, int]]) -> dict | None:
-    key = _process_verify_key(root, cache, pin_official, assistant)
+                             identities: dict[str, dict[str, int]],
+                             unpinned: bool = False) -> dict | None:
+    key = _process_verify_key(root, cache, pin_official, assistant, unpinned)
     with _PROCESS_VERIFY_LOCK:
         cached = _PROCESS_VERIFIED.get(key)
         if cached is None:
@@ -134,8 +137,9 @@ def remember_process_verify(root: Path, cache: Path | None, pin_official: bool,
                             assistant: Path | None, plan_dir: Path,
                             identities: dict[str, dict[str, int]],
                             hashes: dict[str, str] | None = None,
-                            assistant_hashes: dict[str, str] | None = None) -> None:
-    key = _process_verify_key(root, cache, pin_official, assistant)
+                            assistant_hashes: dict[str, str] | None = None,
+                            unpinned: bool = False) -> None:
+    key = _process_verify_key(root, cache, pin_official, assistant, unpinned)
     with _PROCESS_VERIFY_LOCK:
         _PROCESS_VERIFIED[key] = dict(
             plan_dir=str(plan_dir),
@@ -146,8 +150,8 @@ def remember_process_verify(root: Path, cache: Path | None, pin_official: bool,
 
 
 def forget_process_verify(root: Path, cache: Path | None, pin_official: bool,
-                          assistant: Path | None) -> None:
-    key = _process_verify_key(root, cache, pin_official, assistant)
+                          assistant: Path | None, unpinned: bool = False) -> None:
+    key = _process_verify_key(root, cache, pin_official, assistant, unpinned)
     with _PROCESS_VERIFY_LOCK:
         _PROCESS_VERIFIED.pop(key, None)
 
@@ -262,6 +266,80 @@ def official_hashes() -> dict[str, str]:
     if set(rows) != set(OFFICIAL):
         raise PlanError("unknown recipe manifest")
     return rows
+
+
+def unpinned_requested(explicit: bool = False) -> bool:
+    if explicit:
+        return True
+    value = os.environ.get(UNPINNED_ENV, "")
+    return bool(value) and value != "0"
+
+
+def lock_is_unpinned(lock: dict) -> bool:
+    return lock.get("unpinned") is True
+
+
+def hashes_match_official(locked, expected: dict[str, str]) -> bool:
+    if not isinstance(locked, dict) or set(locked) != set(expected):
+        return False
+    return all(locked.get(name) == sha for name, sha in expected.items())
+
+
+def read_lock_object(plan_dir: Path) -> dict | None:
+    path = Path(plan_dir) / "model.lock"
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    except (OSError, ValueError, PlanError, json.JSONDecodeError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def official_cache_hashes(muse: bool) -> dict[str, str]:
+    if muse:
+        return dict(muse_nvfp4.MUSE_OFFICIAL_SHA256)
+    return official_hashes()
+
+
+def plan_lock_matches_official(directory: Path, muse: bool, exl3: bool = False) -> bool:
+    lock = read_lock_object(directory)
+    if lock is None:
+        return False
+    if exl3:
+        # Nano EXL3 has no in-tree official SHA table. A lock that is not marked
+        # unpinned is the default pinned EXL3 plan and must not be reused unpinned.
+        return lock.get("format") == "exl3" and lock.get("unpinned") is not True
+    return hashes_match_official(lock.get("sha256"), official_cache_hashes(muse))
+
+
+def refuse_unpinned_official_cache(model_dir: str | Path, cache_dir: str | Path | None,
+                                  *, muse: bool | None = None) -> None:
+    """Unpinned launches must not reuse a cache whose lock still names official hashes."""
+    root = Path(model_dir)
+    if muse is None:
+        muse = muse_nvfp4.looks_like_muse_dir(root)
+    exl3 = (not muse) and nano_exl3.looks_like_nano_exl3_dir(root)
+    cache = Path(cache_dir) if cache_dir else None
+    for directory in (cache, root):
+        if directory is None or not directory.is_dir():
+            continue
+        if plan_lock_matches_official(directory, muse, exl3):
+            raise PlanError("refusing --unpinned-weights on an official weights cache")
+
+
+def require_unpinned_cache_dir(cache_dir: str | Path | None) -> Path:
+    if not cache_dir:
+        raise PlanError("--unpinned-weights requires --cache DIR")
+    return Path(cache_dir)
+
+
+def require_lock_pin_state(lock: dict, *, pin_official: bool, unpinned: bool) -> None:
+    marked = lock_is_unpinned(lock)
+    if pin_official and marked:
+        raise PlanError("unpinned plan cannot be used by a pinned launch")
+    if unpinned and not marked:
+        raise PlanError("pinned plan cannot be used by an unpinned launch")
 
 
 def default_cache() -> Path | None:
@@ -479,21 +557,30 @@ def _publish_plan_set(dest: Path, files: dict[str, bytes]) -> list[str]:
 
 def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
                         *, pin_official: bool = True, inspect: str | Path | None = None,
-                        mode: str = "A") -> Path:
+                        mode: str = "A", unpinned: bool = False,
+                        require_inventory: bool | None = None) -> Path:
     """Measure the checkpoint and write model.lock / model.kir / execution.kplan."""
     root = Path(model_dir)
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
+    unpinned = unpinned_requested(unpinned)
+    if unpinned:
+        pin_official = False
+        cache_dir = require_unpinned_cache_dir(cache_dir)
+        refuse_unpinned_official_cache(root, cache_dir)
+    if require_inventory is None:
+        require_inventory = pin_official or unpinned
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
             return muse_nvfp4.create_muse_plan(root, cache_dir, pin_official=pin_official, mode=mode,
-                                               assistant_dir=muse_nvfp4.assistant_dir_from())
+                                               assistant_dir=muse_nvfp4.assistant_dir_from(),
+                                               unpinned=unpinned)
         except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
     if nano_exl3.looks_like_nano_exl3_dir(root):
         try:
-            return nano_exl3.create_plan(root, cache_dir, pin_official=pin_official)
+            return nano_exl3.create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
         except nano_exl3.NanoExl3Error as exc:
             raise PlanError(str(exc)) from exc
     for name in OFFICIAL:
@@ -515,7 +602,7 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     try:
         with ExitStack() as stack:
             files = {name: stack.enter_context((root / name).open("rb")) for name in OFFICIAL}
-            tensors = weights_tool.scan(root, str(inspector), official=pin_official)
+            tensors = weights_tool.scan(root, str(inspector), official=require_inventory)
             layout = layout_id.measure_layout(root, tensors)
             pairing = layout["mxfp4"]["nibble_pairing"]
             for row in tensors.values():
@@ -527,6 +614,8 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
             source = dict(schema=1, repo=REPO, revision=REV, sha256=actual)
             ir = weights_tool.model_ir(source, tensors, layout)
             lock = dict(source, ir_sha256=digest(ir), checked_shapes=samples)
+            if unpinned:
+                lock["unpinned"] = True
             lock_raw = encode(lock)
             plan = weights_tool.plan(lock, mode, layout)
             if plan.get("mapping") != mapping["name"]:
@@ -544,7 +633,8 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     with _plan_lock(dest):
         if any((dest / name).is_file() for name in PLAN_FILES) or any_plan_file(root, cache):
             return verify_startup_plan(root, cache, pin_official=pin_official,
-                                       known_hashes=actual, known_identities=identities)
+                                       known_hashes=actual, known_identities=identities,
+                                       unpinned=unpinned)
         published: list[str] = []
         try:
             published = _publish_plan_set(dest, {
@@ -553,7 +643,8 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
                 "execution.kplan": encode(plan),
             })
             return verify_startup_plan(root, cache, pin_official=pin_official,
-                                       known_hashes=actual, known_identities=identities)
+                                       known_hashes=actual, known_identities=identities,
+                                       unpinned=unpinned)
         except BaseException:
             _remove_plan_files(dest, published)
             (dest / HASH_RECEIPT).unlink(missing_ok=True)
@@ -562,23 +653,29 @@ def create_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
 
 def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
                         *, pin_official: bool = True, inspect: str | Path | None = None,
-                        assistant_dir: str | Path | None = None) -> Path:
+                        assistant_dir: str | Path | None = None, unpinned: bool = False,
+                        require_inventory: bool | None = None) -> Path:
     """Create the intermediate layer on first load, otherwise verify only."""
     root = Path(model_dir)
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
+    unpinned = unpinned_requested(unpinned)
+    if unpinned:
+        pin_official = False
+        cache_dir = require_unpinned_cache_dir(cache_dir)
+        refuse_unpinned_official_cache(root, cache_dir)
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
             return muse_nvfp4.ensure_muse_plan(root, cache_dir, pin_official=pin_official,
-                                               assistant_dir=assistant_dir)
+                                               assistant_dir=assistant_dir, unpinned=unpinned)
         except (muse_nvfp4.MuseError, OfficialDirError) as exc:
             raise PlanError(str(exc)) from exc
     if nano_exl3.looks_like_nano_exl3_dir(root):
         if assistant_dir:
             raise PlanError("--assistant is only valid with an official Muse directory")
         try:
-            return nano_exl3.ensure_plan(root, cache_dir, pin_official=pin_official)
+            return nano_exl3.ensure_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
         except nano_exl3.NanoExl3Error as exc:
             raise PlanError(str(exc)) from exc
     if assistant_dir:
@@ -589,8 +686,9 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
     cache = Path(cache_dir) if cache_dir else default_cache()
     if plan_complete(root, cache) or any_plan_file(root, cache):
-        return verify_startup_plan(root, cache, pin_official=pin_official)
-    return create_startup_plan(root, cache, pin_official=pin_official, inspect=inspect)
+        return verify_startup_plan(root, cache, pin_official=pin_official, unpinned=unpinned)
+    return create_startup_plan(root, cache, pin_official=pin_official, inspect=inspect,
+                               unpinned=unpinned, require_inventory=require_inventory)
 
 
 def _load(path: Path) -> tuple[bytes, dict]:
@@ -610,17 +708,23 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
                         *, pin_official: bool = True,
                         known_hashes: dict[str, str] | None = None,
                         known_identities: dict[str, dict[str, int]] | None = None,
-                        assistant_dir: str | Path | None = None
+                        assistant_dir: str | Path | None = None,
+                        unpinned: bool = False
                         ) -> Path:
     started = time.perf_counter()
     root = Path(model_dir)
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
+    unpinned = unpinned_requested(unpinned)
+    if unpinned:
+        pin_official = False
+        cache_dir = require_unpinned_cache_dir(cache_dir if cache_dir else None)
+        refuse_unpinned_official_cache(root, cache_dir)
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
             plan_dir = muse_nvfp4.verify_muse_plan(root, cache_dir, pin_official=pin_official,
-                                                   assistant_dir=assistant_dir)
+                                                   assistant_dir=assistant_dir, unpinned=unpinned)
             log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
             return plan_dir
         except (muse_nvfp4.MuseError, OfficialDirError) as exc:
@@ -629,7 +733,7 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
         if assistant_dir:
             raise PlanError("--assistant is only valid with an official Muse directory")
         try:
-            plan_dir = nano_exl3.verify_plan(root, cache_dir, pin_official=pin_official)
+            plan_dir = nano_exl3.verify_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
             log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
             return plan_dir
         except nano_exl3.NanoExl3Error as exc:
@@ -643,7 +747,7 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
 
     cache = Path(cache_dir) if cache_dir else default_cache()
     identities_now = collect_named_identities(root, OFFICIAL)
-    cached = try_reuse_process_verify(root, cache, pin_official, None, identities_now)
+    cached = try_reuse_process_verify(root, cache, pin_official, None, identities_now, unpinned)
     if cached is not None and cached.get("hashes") and known_hashes is None:
         known_hashes = cached["hashes"]
         known_identities = {name: identities_now[name] for name in OFFICIAL}
@@ -652,15 +756,16 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(plan_dir)
 
     actual, reused, identities = official_digests(root, plan_dir, known_hashes, known_identities)
+
+    lock_raw, lock = _load(plan_dir / "model.lock")
+    kir_raw, kir = _load(plan_dir / "model.kir")
+    plan_raw, plan = _load(plan_dir / "execution.kplan")
+    require_lock_pin_state(lock, pin_official=pin_official, unpinned=unpinned)
     if pin_official:
         expected = official_hashes()
         for name, sha in actual.items():
             if sha != expected[name]:
                 raise PlanError(f"unverified copy: SHA-256 mismatch: {name}")
-
-    lock_raw, lock = _load(plan_dir / "model.lock")
-    kir_raw, kir = _load(plan_dir / "model.kir")
-    plan_raw, plan = _load(plan_dir / "execution.kplan")
 
     if lock.get("revision") != REV or ("repo" in lock and lock.get("repo") != REPO):
         raise PlanError("wrong revision")
@@ -708,7 +813,8 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     require_identities(root, identities)
     if not reused:
         store_hash_receipt(plan_dir, root, actual, identities)
-    remember_process_verify(root, cache, pin_official, None, plan_dir, identities, actual)
+    remember_process_verify(root, cache, pin_official, None, plan_dir, identities, actual,
+                            unpinned=unpinned)
     log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
     return plan_dir
 

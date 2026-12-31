@@ -111,4 +111,24 @@ bool follow_kir_load_order(const std::filesystem::path& model_dir,
 
 std::filesystem::path default_plan_cache();
 
+// True when KESTREL_UNPINNED_WEIGHTS is set to a value other than empty or 0.
+bool unpinned_weights_env();
+
+// Unpinned launches refuse a cache (or model dir) whose model.lock still names official hashes.
+bool refuse_unpinned_official_cache(const std::filesystem::path& model_dir,
+                                    const std::filesystem::path& cache_dir,
+                                    std::string& err);
+
+// Read model.kir content_id after the plan has been verified.
+bool load_kir_content_id(const std::filesystem::path& model_dir,
+                         const std::filesystem::path& cache_dir,
+                         std::string& content_id,
+                         std::string& err);
+
+// Native dense index reuse requires the recorded content_id and matching image size.
+bool native_dense_index_matches(const std::string& index_text,
+                                const std::string& content_id,
+                                std::uint64_t file_size,
+                                std::uint64_t expect_size);
+
 }  // namespace kestrel

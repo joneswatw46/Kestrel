@@ -254,6 +254,17 @@ if(BUILD_TESTING)
   add_test(NAME nano-exl3 COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/nano_exl3.py)
   set_tests_properties(nano-exl3 PROPERTIES LABELS "tp1")
+  add_test(NAME unpinned-weights COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_unpinned_weights.py $<TARGET_FILE:kestrel-inspect>
+           $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(unpinned-weights PROPERTIES LABELS "tp1")
+  add_executable(kestrel-native-cache-identity-test tests/native_cache_identity.cpp src/plan.cpp src/nano_exl3.cpp)
+  target_include_directories(kestrel-native-cache-identity-test PRIVATE src ${KESTREL_OPENSSL_INCLUDES})
+  target_compile_features(kestrel-native-cache-identity-test PRIVATE cxx_std_20)
+  target_compile_definitions(kestrel-native-cache-identity-test PRIVATE KESTREL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(kestrel-native-cache-identity-test PRIVATE OpenSSL::Crypto)
+  add_test(NAME native-cache-identity COMMAND kestrel-native-cache-identity-test)
+  set_tests_properties(native-cache-identity PROPERTIES LABELS "tp1")
   add_test(NAME muse-nvfp4 COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_nvfp4.py $<TARGET_FILE:kestrel-run>)
   set_tests_properties(muse-nvfp4 PROPERTIES LABELS "tp1")
