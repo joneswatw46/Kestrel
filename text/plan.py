@@ -664,7 +664,9 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     from text.kestrel_pack import is_kestrel_dir, prepare_kestrel_load, maybe_convert_on_first_load, KestrelPackError
     if is_kestrel_dir(root):
         try:
-            pack, _manifest = prepare_kestrel_load(root, cache_dir, assistant_dir=assistant_dir)
+            pack, _manifest = prepare_kestrel_load(
+                root, cache_dir, assistant_dir=assistant_dir,
+                unpinned=unpinned, pin_official=pin_official and not unpinned)
             return pack
         except KestrelPackError as exc:
             raise PlanError(str(exc)) from exc
@@ -735,7 +737,9 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
             source = None if is_kestrel_dir(root) else root
             pack, _manifest = prepare_kestrel_load(
                 root if is_kestrel_dir(root) else cache_dir,
-                cache_dir, source_dir=source, assistant_dir=assistant_dir)
+                cache_dir, source_dir=source, assistant_dir=assistant_dir,
+                unpinned=unpinned_requested(unpinned),
+                pin_official=pin_official and not unpinned_requested(unpinned))
             log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
             return pack
         except KestrelPackError as exc:

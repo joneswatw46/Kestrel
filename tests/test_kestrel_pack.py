@@ -194,14 +194,34 @@ def main() -> None:
         sampling_fail = run_launch(["--model-dir", str(sampling_bad), "--mock-engine", "--check"])
         expect_fail(sampling_fail, "hash mismatch", "sampling file hash mismatch must refuse")
 
+        defaults_bad = base / "defaults.kestrel"
+        shutil.copytree(nano_pack, defaults_bad)
+        man = json.loads((defaults_bad / "kestrel.manifest").read_text())
+        man["sampling"]["defaults"]["temperature"] = 0.1
+        (defaults_bad / "kestrel.manifest").write_bytes(
+            json.dumps(man, sort_keys=True, separators=(",", ":")).encode())
+        defaults_fail = run_launch(["--model-dir", str(defaults_bad), "--mock-engine", "--check"])
+        expect_fail(defaults_fail, "sampling defaults do not match",
+                    "edited manifest sampling must refuse")
+
+        nano_assistant = run_launch(["--model-dir", str(nano_pack), "--assistant", str(base),
+                                     "--mock-engine", "--check"])
+        expect_fail(nano_assistant, "--assistant is only valid",
+                    "Nano pack must refuse --assistant")
+
         nano2 = base / "nano2"
         nano_fixture.write(nano2)
+        (nano2 / "generation_config.json").write_text(json.dumps({"temperature": 0.8}))
         pack2 = base / "nano2.kestrel"
         convert(nano2, pack2)
         (nano2 / "tekken.json").write_text('{"changed": true}')
         changed = run_launch(["--model-dir", str(nano2), "--cache", str(pack2),
                               "--mock-engine", "--check"])
         expect_fail(changed, "source changed", "changed source must not serve a stale pack")
+        (nano2 / "generation_config.json").unlink()
+        missing_source = run_launch(["--model-dir", str(nano2), "--cache", str(pack2),
+                                     "--mock-engine", "--check"])
+        expect_fail(missing_source, "source changed", "missing source file must refuse a stale pack")
 
         absent = base / "absent"
         nano_fixture.write(absent)
@@ -246,6 +266,9 @@ def main() -> None:
                                     "--cache", str(unpinned_pack), "--mock-engine", "--check"])
         if unpinned_load.returncode != 0:
             raise SystemExit(f"unpinned .kestrel must load without originals: {unpinned_load}")
+        pinned_on_unpinned = run_launch(["--model-dir", str(unpinned_pack), "--mock-engine", "--check"])
+        expect_fail(pinned_on_unpinned, "unpinned plan cannot be used by a pinned launch",
+                    "unpinned pack must not load as official")
 
         exl3 = base / "exl3"
         exl3.mkdir()

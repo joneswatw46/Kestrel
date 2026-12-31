@@ -45,7 +45,7 @@ def require_official_dir(path: str | Path) -> Path:
     from text.kestrel_pack import is_kestrel_dir, verify_kestrel_pack, KestrelPackError
     if is_kestrel_dir(root):
         try:
-            verify_kestrel_pack(root)
+            verify_kestrel_pack(root, check_pin=False)
         except KestrelPackError as exc:
             raise OfficialDirError(str(exc)) from exc
         return root.resolve()

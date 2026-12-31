@@ -286,7 +286,7 @@ int main(int argc, char** argv) try {
         spec_value = parsed;
     }
     if (!assistant.empty()) {
-        if (!muse && !kestrel_pack) refuse("--assistant is only valid with an official Muse directory");
+        if (!muse) refuse("--assistant is only valid with an official Muse directory");
         if (!fs::is_directory(assistant)) refuse("assistant directory missing");
         if (setenv("KESTREL_ASSISTANT", fs::absolute(assistant).string().c_str(), 1) != 0)
             refuse("cannot export KESTREL_ASSISTANT");
@@ -331,7 +331,8 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (!kestrel::ensure_startup_plan(root, cache_dir, pin_official, plan_err, py)) refuse(plan_err);
-    if (kestrel::is_kestrel_pack(cache_dir) && fs::is_regular_file(cache_dir / "kestrel.manifest"))
+    if (kestrel::is_kestrel_pack(cache_dir) && fs::is_regular_file(cache_dir / "kestrel.manifest")
+        && !kestrel::is_kestrel_pack(root))
         root = cache_dir;
     if (!kestrel::verify_startup_plan(root, cache_dir, pin_official, plan_err)) refuse(plan_err);
     kestrel::PlanDefaults defaults;

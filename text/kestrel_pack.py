@@ -447,6 +447,22 @@ def build_sampling_section(root: Path) -> dict:
     }
 
 
+def _validate_packed_sampling(defaults: dict) -> None:
+    from text.engine import sampling_from_generation_config, finite_number, whole_int
+
+    sampling_from_generation_config(defaults)
+    for key in ("repetition_penalty", "presence_penalty", "frequency_penalty"):
+        if key in defaults and defaults[key] is not None:
+            finite_number(defaults[key], key)
+    for key in ("max_new_tokens", "eos_token_id", "bos_token_id", "pad_token_id"):
+        if key in defaults and defaults[key] is not None:
+            if isinstance(defaults[key], list):
+                for item in defaults[key]:
+                    whole_int(item, key)
+            else:
+                whole_int(defaults[key], key)
+
+
 def sampling_defaults_from_manifest(manifest: dict, family: str) -> dict:
     from text.engine import default_sampling
 
@@ -455,6 +471,7 @@ def sampling_defaults_from_manifest(manifest: dict, family: str) -> dict:
     if not section.get("present"):
         return sampling
     packed = section.get("defaults") or {}
+    _validate_packed_sampling(packed)
     for key in ("temperature", "top_p", "min_p"):
         if key in packed and packed[key] is not None:
             sampling[key] = packed[key]
@@ -484,7 +501,7 @@ def _content_names(root: Path) -> list[str]:
         if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
-        if rel in {MANIFEST_NAME, RECEIPT_NAME}:
+        if rel in {MANIFEST_NAME, RECEIPT_NAME} or Path(rel).name.startswith("."):
             continue
         if rel.endswith(".tmp") or rel.endswith(".partial"):
             continue
@@ -556,7 +573,9 @@ def pack_identity(root: Path) -> str:
 
 
 def verify_kestrel_pack(pack_dir: str | Path, *, source_dir: str | Path | None = None,
-                        assistant_dir: str | Path | None = None) -> dict:
+                        assistant_dir: str | Path | None = None,
+                        unpinned: bool = False, pin_official: bool = True,
+                        check_pin: bool = True) -> dict:
     """Verify format version, required files, and content hashes. Fail closed."""
     root = Path(pack_dir)
     refuse_basalt(root)
@@ -611,6 +630,9 @@ def verify_kestrel_pack(pack_dir: str | Path, *, source_dir: str | Path | None =
         sampling = manifest.get("sampling")
         if not isinstance(sampling, dict) or "present" not in sampling:
             raise KestrelPackError("kestrel.manifest missing sampling section")
+        live_sampling = build_sampling_section(root)
+        if bool(sampling.get("present")) != bool(live_sampling.get("present")):
+            raise KestrelPackError("sampling section does not match generation_config.json")
         if sampling.get("present"):
             source = sampling.get("source")
             sha = sampling.get("sha256")
@@ -622,12 +644,19 @@ def verify_kestrel_pack(pack_dir: str | Path, *, source_dir: str | Path | None =
                 raise KestrelPackError("missing file: generation_config.json")
             if hash_file(root / "generation_config.json") != sha and reused is None:
                 raise KestrelPackError("hash mismatch: generation_config.json")
+            if sampling.get("defaults") != live_sampling.get("defaults"):
+                raise KestrelPackError("sampling defaults do not match generation_config.json")
+            _validate_packed_sampling(sampling.get("defaults") or {})
         content_id = digest(encode({"files": files, "source": manifest.get("source"),
                                     "sampling": sampling, "family": manifest.get("family")}))
         if manifest.get("content_id") != content_id:
             raise KestrelPackError("hash mismatch: content_id")
         if reused is None:
-            write_receipt(root, actual)
+            try:
+                write_receipt(root, actual)
+            except OSError:
+                # Hashes already matched. A read-only pack can still load.
+                pass
         _PROCESS_VERIFIED[cache_key] = dict(manifest=manifest, identities={
             name: file_identity(root / name) for name in [MANIFEST_NAME] + live_names
         })
@@ -636,6 +665,11 @@ def verify_kestrel_pack(pack_dir: str | Path, *, source_dir: str | Path | None =
     packed_assistant = root / ASSISTANT_DIR
     if manifest.get("assistant") and not packed_assistant.is_dir():
         raise KestrelPackError("packed assistant directory is missing")
+    marked_unpinned = manifest.get("unpinned") is True
+    if check_pin and marked_unpinned and not unpinned:
+        raise KestrelPackError("unpinned plan cannot be used by a pinned launch")
+    if check_pin and unpinned and not marked_unpinned:
+        raise KestrelPackError("pinned plan cannot be used by an unpinned launch")
     return manifest
 
 
@@ -655,14 +689,14 @@ def _check_source_unchanged(source: Path, manifest: dict,
     try:
         live_family = family_of_source(source)
     except KestrelPackError:
-        return
-    if live_family != family:
+        live_family = None
+    if live_family is not None and live_family != family:
         raise KestrelPackError("source family does not match the .kestrel pack")
-    live = _source_hashes(source, family)
     for name, sha in recorded.items():
-        if name not in live:
+        path = source / name
+        if not path.is_file():
             raise KestrelPackError(f"source changed: missing {name}")
-        if live[name] != sha:
+        if hash_file(path) != sha:
             raise KestrelPackError(f"source changed: {name}")
     if manifest.get("assistant"):
         assistant = Path(assistant_dir) if assistant_dir else None
@@ -701,7 +735,20 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
         if not str(dest).endswith(".kestrel"):
             raise KestrelPackError("conversion destination must end with .kestrel")
     if dest.is_dir() and (dest / MANIFEST_NAME).is_file():
-        verify_kestrel_pack(dest, source_dir=source, assistant_dir=assistant_dir)
+        manifest = verify_kestrel_pack(dest, source_dir=source, assistant_dir=assistant_dir,
+                                       unpinned=unpinned, pin_official=pin_official and not unpinned)
+        if bool(manifest.get("unpinned")) != bool(unpinned):
+            raise KestrelPackError("existing .kestrel pack pin mode does not match this conversion")
+        if pin_official and manifest.get("unpinned"):
+            raise KestrelPackError("unpinned plan cannot be used by a pinned launch")
+        if assistant_dir and not manifest.get("assistant"):
+            raise KestrelPackError("existing .kestrel pack does not contain the requested assistant")
+        if assistant_dir and manifest.get("assistant"):
+            recorded = (manifest.get("source") or {}).get("assistant_files") or {}
+            assistant = Path(assistant_dir)
+            for name, sha in recorded.items():
+                if not (assistant / name).is_file() or hash_file(assistant / name) != sha:
+                    raise KestrelPackError(f"source changed: assistant {name}")
         return dest
     if dest.exists() and not dest.is_dir():
         raise KestrelPackError("conversion destination is not a directory")
@@ -722,14 +769,26 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
                             for name in assistant_file_names(assistant)}
 
     staging = dest.with_name(dest.name + PARTIAL_SUFFIX)
+    expected_id = digest(encode({"source": source_hashes, "assistant": assistant_hashes}))
     resume = False
     if staging.is_dir():
         marker = staging / ".source-id"
-        expected = digest(encode({"source": source_hashes, "assistant": assistant_hashes}))
-        if marker.is_file() and marker.read_text(encoding="utf-8").strip() == expected:
-            resume = True
-        else:
+        copied = staging / ".copy-complete"
+        if (marker.is_file() and copied.is_file()
+                and marker.read_text(encoding="utf-8").strip() == expected_id):
+            missing = [name for name in source_names if not (staging / name).is_file()]
+            if assistant is not None:
+                missing.extend(
+                    f"{ASSISTANT_DIR}/{name}" for name in assistant_file_names(assistant)
+                    if not (staging / ASSISTANT_DIR / name).is_file())
+            if missing:
+                resume = False
+            else:
+                resume = True
+        elif marker.is_file() and marker.read_text(encoding="utf-8").strip() != expected_id:
             raise KestrelPackError("partial .kestrel output refused")
+        else:
+            resume = False
     if dest.is_dir() and not any(dest.iterdir()):
         dest.rmdir()
 
@@ -737,15 +796,13 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
-        (staging / ".source-id").write_text(
-            digest(encode({"source": source_hashes, "assistant": assistant_hashes})),
-            encoding="utf-8",
-        )
+        (staging / ".source-id").write_text(expected_id, encoding="utf-8")
         for name in source_names:
             _copy_file(source / name, staging / name)
         if assistant is not None:
             for name in assistant_file_names(assistant):
                 _copy_file(assistant / name, staging / ASSISTANT_DIR / name)
+        (staging / ".copy-complete").write_text("1\n", encoding="utf-8")
 
     try:
         plan_dir = ensure_startup_plan(
@@ -773,6 +830,7 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
     realize_weight_images(staging, family, content_seed,
                           staging / ASSISTANT_DIR if assistant is not None else None)
     (staging / ".source-id").unlink(missing_ok=True)
+    (staging / ".copy-complete").unlink(missing_ok=True)
 
     files = _hash_tree(staging, _content_names(staging))
     source_block = {
@@ -799,7 +857,7 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
     }))
     (staging / MANIFEST_NAME).write_bytes(encode(manifest))
     write_receipt(staging, files)
-    verify_kestrel_pack(staging)
+    verify_kestrel_pack(staging, unpinned=unpinned, pin_official=pin_official and not unpinned)
     _publish_dir(staging, dest)
     write_receipt(dest, files)
     _PROCESS_VERIFIED.pop(str(staging.resolve()), None)
@@ -808,7 +866,8 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
 
 def prepare_kestrel_load(model_dir: str | Path | None, cache_dir: str | Path | None,
                          *, source_dir: str | Path | None = None,
-                         assistant_dir: str | Path | None = None) -> tuple[Path, dict]:
+                         assistant_dir: str | Path | None = None,
+                         unpinned: bool = False, pin_official: bool = True) -> tuple[Path, dict]:
     """Resolve a standalone .kestrel load and verify it before GPU."""
     pack = None
     source = Path(source_dir) if source_dir else None
@@ -821,7 +880,8 @@ def prepare_kestrel_load(model_dir: str | Path | None, cache_dir: str | Path | N
     if pack is None:
         raise KestrelPackError("not a .kestrel pack")
     assistant = assistant_dir
-    manifest = verify_kestrel_pack(pack, source_dir=source, assistant_dir=assistant)
+    manifest = verify_kestrel_pack(pack, source_dir=source, assistant_dir=assistant,
+                                   unpinned=unpinned, pin_official=pin_official)
     packed_assistant = pack / ASSISTANT_DIR
     if manifest.get("assistant") and packed_assistant.is_dir() and not assistant:
         os.environ["KESTREL_ASSISTANT"] = str(packed_assistant.resolve())

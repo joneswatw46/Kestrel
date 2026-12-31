@@ -632,6 +632,12 @@ def main(argv: list[str] | None = None) -> int:
                                        pin_official=not args.mock_engine and not args.unpinned_weights,
                                        assistant_dir=args.assistant,
                                        unpinned=args.unpinned_weights)
+        if is_kestrel_dir(plan_dir):
+            model_dir = Path(plan_dir)
+            muse = muse_nvfp4.looks_like_muse_dir(model_dir)
+            if (model_dir / "assistant").is_dir() and not args.assistant:
+                args.assistant = str((model_dir / "assistant").resolve())
+                os.environ["KESTREL_ASSISTANT"] = args.assistant
         # Identity/layout already verified. Runtime then reads kplan defaults.
         plan = json.loads((plan_dir / "execution.kplan").read_bytes())
         if muse:
