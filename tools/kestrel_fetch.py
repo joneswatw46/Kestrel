@@ -801,6 +801,29 @@ def parse_generation_config(raw):
     return payload
 
 
+def find_ancestry_cycle(start_repo, edges):
+    visiting = set()
+    visited = set()
+
+    def dfs(node):
+        if node in visiting:
+            return node
+        if node in visited or node not in edges:
+            return None
+        visiting.add(node)
+        for nxt in edges.get(node) or []:
+            if not looks_like_repo_id(nxt):
+                continue
+            found = dfs(nxt)
+            if found:
+                return found
+        visiting.remove(node)
+        visited.add(node)
+        return None
+
+    return dfs(start_repo)
+
+
 def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
     chain = [{
         "repo": start_repo,
@@ -832,26 +855,22 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
     hops = 0
     official = None
     unresolved_reasons = []
-    path = {start_repo}
-
-    def visit(parent, rel):
-        nonlocal hops, official
+    pending = [(base, relation or "derivative") for base in bases]
+    edges = {start_repo: list(bases)}
+    # Breadth first so direct parents are visited before a deeper ancestor of an earlier parent.
+    while pending:
+        parent, rel = pending.pop(0)
         if not looks_like_repo_id(parent):
             unresolved_reasons.append(f"base_model is not an HF repo id: {parent}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
-            return
-        if parent in path:
-            unresolved_reasons.append(f"cycle at {parent}")
-            return
+            continue
         if parent in seen:
-            # Already finished on another branch: shared ancestor, not a cycle.
-            return
+            continue
         hops += 1
         if hops > MAX_CHAIN:
             unresolved_reasons.append("upstream chain exceeded hop limit")
-            return
+            break
         seen.add(parent)
-        path.add(parent)
         try:
             info = hub.model_info(parent)
             files = hub.list_files(info["repo"], info["commit"])
@@ -859,9 +878,10 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         except FetchError as exc:
             unresolved_reasons.append(f"could not resolve {parent}: {exc}")
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
-            path.remove(parent)
-            return
+            continue
         classification = classify_repo(info["repo"], card, files, info.get("tags"))
+        next_bases = list(classification.get("base_model") or [])
+        edges[info["repo"]] = next_bases
         chain.append({
             "repo": info["repo"],
             "commit": info["commit"],
@@ -873,12 +893,12 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         elif not classification["base_model"] and official is None:
             official = (info["repo"], info["commit"], classification, card, files)
         next_rel = classification.get("base_model_relation") or "derivative"
-        for base in classification.get("base_model") or []:
-            visit(base, next_rel)
-        path.remove(parent)
+        for base in next_bases:
+            pending.append((base, next_rel))
 
-    for base in bases:
-        visit(base, relation or "derivative")
+    cycle_at = find_ancestry_cycle(start_repo, edges)
+    if cycle_at:
+        unresolved_reasons.append(f"cycle at {cycle_at}")
 
     unresolved_reason = "; ".join(dict.fromkeys(unresolved_reasons)) or None
     if official is None:

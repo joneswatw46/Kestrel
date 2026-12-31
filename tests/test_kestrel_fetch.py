@@ -449,6 +449,21 @@ class FetchTests(unittest.TestCase):
             card={"base_model": ["lab/SFT-A", "lab/SFT-B"], "base_model_relation": "merge"},
         )
         HUB.add_repo(
+            "merge/Near-Official",
+            "9090909090909090909090909090909090909090",
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - lab/Official-7B-SFT\n  - acme/Official-Other\n"
+                    "base_model_relation: merge\n---\n# near official\n"
+                ),
+                "model.safetensors": b"NEAR-" + b"n" * 80,
+            },
+            card={
+                "base_model": ["lab/Official-7B-SFT", "acme/Official-Other"],
+                "base_model_relation": "merge",
+            },
+        )
+        HUB.add_repo(
             "merge/Cycle-And-Official",
             "7878787878787878787878787878787878787878",
             {
@@ -701,6 +716,53 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
         self.assertFalse(sidecar["upstream"]["resolved"])
         self.assertIn("cycle at", sidecar["upstream"]["reason"])
+
+    def test_merge_prefers_later_direct_official_parent(self):
+        sidecar, _ = self.download("merge/Near-Official")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-Other")
+        self.assertTrue(sidecar["upstream"]["resolved"])
+        self.assertEqual(sidecar["sampling"]["official"]["repo"], "acme/Official-Other")
+
+    def test_hop_limit_still_visits_later_direct_official_parent(self):
+        previous = None
+        for index in range(kf.MAX_CHAIN + 2):
+            repo = f"deep/Hop-{index:02d}"
+            sha = f"{index + 40:040x}"
+            parent = previous
+            card = {}
+            readme = "# hop\n"
+            if parent:
+                card = {"base_model": parent, "base_model_relation": "finetune"}
+                readme = f"---\nbase_model: {parent}\nbase_model_relation: finetune\n---\n# hop\n"
+            HUB.add_repo(
+                repo,
+                sha,
+                {
+                    "README.md": readme,
+                    "model.safetensors": f"DEEP-{index}-".encode() + b"h" * 80,
+                },
+                card=card,
+            )
+            previous = repo
+        HUB.add_repo(
+            "merge/Deep-And-Official",
+            "9191919191919191919191919191919191919191",
+            {
+                "README.md": (
+                    f"---\nbase_model:\n  - {previous}\n  - acme/Official-Other\n"
+                    "base_model_relation: merge\n---\n# deep and official\n"
+                ),
+                "model.safetensors": b"DEEPOFF-" + b"d" * 80,
+            },
+            card={
+                "base_model": [previous, "acme/Official-Other"],
+                "base_model_relation": "merge",
+            },
+        )
+        sidecar, _ = self.download("merge/Deep-And-Official")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-Other")
+        self.assertFalse(sidecar["upstream"]["resolved"])
+        self.assertIn("hop limit", sidecar["upstream"]["reason"])
 
     def test_hop_limit_is_not_reported_resolved(self):
         previous = None
