@@ -103,9 +103,27 @@ def sampling_from_generation_config(config) -> dict:
 
 
 def load_startup_sampling(model_dir, family: str = "nano") -> dict:
-    """Family official defaults, overlaid by model_dir/generation_config.json."""
+    """Family official defaults, overlaid by model_dir/generation_config.json.
+
+    A verified .kestrel pack uses the manifest sampling section. Missing
+    generation_config.json keeps the family defaults.
+    """
     sampling = default_sampling(family)
-    path = Path(model_dir) / GENERATION_CONFIG_NAME
+    root = Path(model_dir)
+    from text.kestrel_pack import is_kestrel_dir, read_manifest, sampling_defaults_from_manifest
+    if is_kestrel_dir(root) and (root / "kestrel.manifest").is_file():
+        manifest = read_manifest(root)
+        packed_family = manifest.get("family") or ("muse-nvfp4" if family == "muse" else "nano-mxfp4")
+        sampling = sampling_defaults_from_manifest(manifest, packed_family)
+        section = manifest.get("sampling") or {}
+        if section.get("present"):
+            print("kestrel-text: sampling defaults from .kestrel "
+                  + format_sampling(sampling), file=sys.stderr)
+        else:
+            print("kestrel-text: sampling defaults absent in .kestrel; "
+                  "using family defaults " + format_sampling(sampling), file=sys.stderr)
+        return sampling
+    path = root / GENERATION_CONFIG_NAME
     if not path.is_file():
         return sampling
     try:
@@ -155,11 +173,26 @@ def sampling_keys(sampling: dict | None, family: str = "nano") -> str:
         keys += f" top_k={int(values['top_k'])}"
     if "seed" in values:
         keys += f" seed={int(values['seed'])}"
+    if sampling and sampling.get("logprobs") is not None:
+        keys += f" logprobs={int(sampling['logprobs'])}"
     return keys
 
 
 class EngineError(RuntimeError):
     """The engine failed or refused a request."""
+
+
+class EngineCleanupError(EngineError):
+    """The engine process could not be confirmed dead after shutdown."""
+
+
+# Trial close waits for a READY engine to honour QUIT, then SIGKILL. The kill
+# wait stays short: a live process after SIGKILL is usually in uninterruptible
+# I/O. The extra reap window is only that D-state case, not a substitute for
+# finishing cache materialization before READY.
+CLOSE_QUIT_SECONDS = 5
+CLOSE_KILL_SECONDS = 2
+CLOSE_REAP_SECONDS = 30
 
 
 def validate_kv(family: str, kv: str | None, resident: str | None) -> None:
@@ -392,6 +425,8 @@ class ProcessEngine:
         self._life_lock = threading.RLock()
         self.last_finish = "stop"
         self.last_sampling = default_sampling(self.family)
+        self.last_logprobs: list[float] = []
+        self.slot_logprobs: list[list[float]] = [[] for _ in range(slots)]
         self.slot_finish = ["stop"] * slots
         self._encode_q: queue.Queue[str | None] = queue.Queue()
         self._admit_q: queue.Queue[str | None] = queue.Queue()
@@ -412,6 +447,7 @@ class ProcessEngine:
         self._stderr_thread: threading.Thread | None = None
         self._drafter_evidence: list[str] = []
         self.drafter_load: list[str] = []
+        self._ready = False
         self._start()
 
     def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
@@ -587,7 +623,8 @@ class ProcessEngine:
                 self._admit_q.put(stripped)
                 continue
             if self._admitting is not None and (
-                    stripped.startswith("T ") or stripped.startswith("DONE ")):
+                    stripped.startswith("T ") or stripped.startswith("P ")
+                    or stripped.startswith("DONE ")):
                 self._admit_q.put(stripped)
                 continue
             if stripped.startswith("ERR "):
@@ -607,6 +644,7 @@ class ProcessEngine:
 
     def _start(self) -> None:
         self.actual_kv = None
+        self._ready = False
         self.info = {}
         self.start_workers = None
         self.active_workers = None
@@ -683,6 +721,7 @@ class ProcessEngine:
                         self.ready_check(self, line)
                     if self.slots > 1:
                         self._start_dispatcher()
+                    self._ready = True
                     return
             raise EngineError("engine did not become READY")
         except BaseException:
@@ -713,31 +752,62 @@ class ProcessEngine:
             except ProcessLookupError:
                 pass
 
+    def _wait_proc(self, proc: subprocess.Popen[str], timeout: float) -> bool:
+        try:
+            proc.wait(timeout=timeout)
+            return True
+        except subprocess.TimeoutExpired:
+            return proc.poll() is not None
+
     def _reap_process(self) -> None:
         proc = self.proc
         if proc is None:
             return
-        if self.trial is not None:
-            self.abort_trial()
-            proc.wait(timeout=2)
-        elif proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
-        for reader in (self._stdout_thread, self._stderr_thread):
-            if reader is not None and reader.is_alive():
-                reader.join(timeout=2)
-        self.proc = None
-        self._stdout_eof = True
+        try:
+            if proc.poll() is None:
+                if self.trial is not None:
+                    # Materialization is durable before READY. QUIT still lets a
+                    # live trial exit cleanly; SIGKILL is the bound if it does not.
+                    if self._ready and proc.stdin is not None:
+                        try:
+                            self._write_stdin("QUIT\n")
+                        except EngineError:
+                            pass
+                        if not self._wait_proc(proc, CLOSE_QUIT_SECONDS):
+                            print("kestrel engine: QUIT wait expired; sending SIGKILL",
+                                  file=sys.stderr, flush=True)
+                    if proc.poll() is None:
+                        self.abort_trial()
+                        if not self._wait_proc(proc, CLOSE_KILL_SECONDS):
+                            print("kestrel engine: still alive after SIGKILL; "
+                                  f"waiting up to {CLOSE_REAP_SECONDS}s for uninterruptible shutdown",
+                                  file=sys.stderr, flush=True)
+                            if not self._wait_proc(proc, CLOSE_REAP_SECONDS):
+                                raise EngineCleanupError("cannot confirm engine cleanup")
+                else:
+                    proc.terminate()
+                    if not self._wait_proc(proc, CLOSE_KILL_SECONDS):
+                        proc.kill()
+                        if not self._wait_proc(proc, CLOSE_KILL_SECONDS):
+                            print("kestrel engine: still alive after SIGKILL; "
+                                  f"waiting up to {CLOSE_REAP_SECONDS}s for uninterruptible shutdown",
+                                  file=sys.stderr, flush=True)
+                            if not self._wait_proc(proc, CLOSE_REAP_SECONDS):
+                                raise EngineCleanupError("cannot confirm engine cleanup")
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+            for reader in (self._stdout_thread, self._stderr_thread):
+                if reader is not None and reader.is_alive():
+                    reader.join(timeout=2)
+            if proc.poll() is not None:
+                self.proc = None
+                self._stdout_eof = True
+                self._ready = False
 
     def reset(self) -> None:
         # STOP/DONE already returned the solo session to a fresh request.
@@ -763,6 +833,7 @@ class ProcessEngine:
         else:
             self.slots = asked
         self.slot_finish = ["stop"] * self.slots
+        self.slot_logprobs = [[] for _ in range(self.slots)]
         self._slot_q = [queue.Queue() for _ in range(self.slots)]
 
     def _engine_running(self) -> bool:
@@ -914,6 +985,7 @@ class ProcessEngine:
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         self.last_sampling = normalize_sampling(sampling, self.family)
+        self.last_logprobs = []
         if self.slots > 1:
             yield from self._generate_slot(ids, max_new, cancel, embeddings, sampling, slot)
             return
@@ -946,6 +1018,11 @@ class ProcessEngine:
                     if not line:
                         raise EngineError("engine closed during generation")
                     line = line.strip()
+                    if line.startswith("P "):
+                        fields = line.split()
+                        if len(fields) >= 3:
+                            self.last_logprobs.append(float(fields[2]))
+                        continue
                     if line.startswith("T "):
                         if not stopped:
                             yield int(line.split()[1])
@@ -1045,6 +1122,8 @@ class ProcessEngine:
         admitted = False
         admission_done = False
         admission_tokens: list[int] = []
+        admission_logprobs: list[float] = []
+        self.slot_logprobs[slot] = []
         self._set_slot_finish(slot, "stop")
         slot_q = self._slot_q[slot]
         try:
@@ -1078,6 +1157,11 @@ class ProcessEngine:
                             raise EngineError("engine closed during generation")
                         if line.startswith("BWAIT "):
                             self._write_stdin(payload)
+                            continue
+                        if line.startswith("P "):
+                            fields = line.split()
+                            if len(fields) >= 3:
+                                admission_logprobs.append(float(fields[2]))
                             continue
                         if line.startswith("T "):
                             if not stopped:
@@ -1127,6 +1211,7 @@ class ProcessEngine:
                     self._admitting = None
             # Yield admission tokens only after the admit lock is released so a
             # paused consumer cannot block other slots from starting.
+            self.slot_logprobs[slot] = list(admission_logprobs)
             for token in admission_tokens:
                 if cancel.is_set():
                     stopped = True
@@ -1161,6 +1246,9 @@ class ProcessEngine:
                 if not line:
                     raise EngineError("engine closed during generation")
                 if line.startswith("BP "):
+                    fields = line.split()
+                    if len(fields) >= 4:
+                        self.slot_logprobs[slot].append(float(fields[3]))
                     continue
                 if line.startswith("BT "):
                     if not slot_stopped:

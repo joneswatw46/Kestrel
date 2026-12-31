@@ -839,6 +839,24 @@ void mxfp4_rows_ggml(const uint8_t* codes, const uint8_t* scales, int rows, int 
 
 }  // namespace
 
+bool native_fsync_path(const std::string& path, std::string& err) {
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0 || ::fsync(fd) != 0) {
+        if (fd >= 0) ::close(fd);
+        err = "cannot sync " + path;
+        return false;
+    }
+    ::close(fd);
+    return true;
+}
+
+void native_fsync_dir(const std::string& dir) {
+    const int fd = ::open(dir.c_str(), O_RDONLY);
+    if (fd < 0) return;
+    ::fsync(fd);
+    ::close(fd);
+}
+
 bool is_official_dir(const std::string& path) {
     std::error_code ec;
     if (!fs::is_directory(path, ec)) return false;
@@ -1220,8 +1238,19 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
             basalt::log::info("basalt mistral5", "native dense image %llu / %llu", (unsigned long long) off,
                               (unsigned long long) expect);
     }
+    if (::fsync(fd) != 0) {
+        ::close(fd);
+        err = "cannot sync native dense image";
+        return false;
+    }
     ::close(fd);
+    out_idx.flush();
+    if (!out_idx) {
+        err = "cannot write native dense index";
+        return false;
+    }
     out_idx.close();
+    if (!native_fsync_path(idx_path + ".tmp", err)) return false;
     std::error_code ec;
     fs::rename(tmp, dest, ec);
     if (ec) {
@@ -1235,6 +1264,15 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     }
     std::ofstream stamp_out(stamp_path);
     stamp_out << identity;
+    stamp_out.flush();
+    if (!stamp_out) {
+        err = "cannot write native dense mapping";
+        return false;
+    }
+    stamp_out.close();
+    if (!native_fsync_path(stamp_path, err)) return false;
+    native_fsync_dir(fs::path(dest).parent_path().string());
+    basalt::log::info("basalt mistral5", "native dense image durable, %llu bytes", (unsigned long long) expect);
     return true;
 }
 
@@ -1263,7 +1301,8 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
     if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
     if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity)
         return true;
-    const int fd = ::open(dest.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    const std::string tmp = dest + ".tmp";
+    const int fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd < 0) {
         err = "cannot write native expert cache";
         return false;
@@ -1333,17 +1372,33 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
             }
         }
     }
+    if (::fsync(fd) != 0) {
+        ::close(fd);
+        err = "cannot sync native expert cache";
+        return false;
+    }
     ::close(fd);
+    std::error_code ec;
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+        err = "cannot publish native expert cache";
+        return false;
+    }
     std::ofstream stamp_out(stamp_path, std::ios::binary | std::ios::trunc);
     if (!stamp_out) {
         err = "cannot write native expert cache mapping";
         return false;
     }
     stamp_out << identity;
+    stamp_out.flush();
     if (!stamp_out) {
         err = "cannot write native expert cache mapping";
         return false;
     }
+    stamp_out.close();
+    if (!native_fsync_path(stamp_path, err)) return false;
+    native_fsync_dir(fs::path(dest).parent_path().string());
+    basalt::log::info("basalt mistral5", "native expert cache durable, %llu bytes", (unsigned long long) expect);
     return true;
 }
 

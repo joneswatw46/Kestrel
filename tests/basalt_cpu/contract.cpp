@@ -411,6 +411,42 @@ static void dequant_exl3_prefixes(const fs::path& root, const fs::path& outdir, 
     }
 }
 
+static void durable_dense(const fs::path& dir) {
+    const fs::path shard = dir / "copy.bin";
+    const std::string payload(64, 'k');
+    {
+        std::ofstream out(shard, std::ios::binary);
+        out.write(payload.data(), (std::streamsize) payload.size());
+        require(bool(out), "write copy shard");
+    }
+    nano::Pack pack;
+    pack.native_mode = true;
+    pack.native.kernel = "kestrel-basalt/mistral5/exl3";
+    pack.native.experts_kernel = "basalt.mistral5.exl3";
+    pack.native.projections_kernel = "basalt.mistral5.exl3";
+    pack.native.mapping = "kestrel-native-exl3-v1";
+    pack.native.content_id = std::string(64, 'a');
+    pack.native.src["norm.weight"] = {shard.string(), "F32", {16}, 0, payload.size(), {}, {}};
+    pack.native.recipes["output_norm"] = {nano::NativeRecipe::Kind::Copy, {"norm.weight"}, {16}, 1, 0, 0};
+    nano::TensorRef tensor;
+    tensor.name = "output_norm";
+    tensor.bytes = payload.size();
+    pack.tensors["output_norm"] = tensor;
+    std::string err;
+    const std::string dest = (dir / "native-dense.bin").string();
+    require(nano::native_materialize_dense(pack, dest, err),
+            err.empty() ? "materialize tiny dense image" : err.c_str());
+    require(fs::is_regular_file(dest) && fs::file_size(dest) == payload.size(), "dense image published");
+    require(fs::is_regular_file(dest + ".idx") && fs::is_regular_file(dest + ".mapping"),
+            "dense index and mapping published");
+    require(!fs::exists(dest + ".tmp") && !fs::exists(dest + ".idx.tmp"), "dense temps removed");
+    require(nano::native_fsync_path(dest, err), err.empty() ? "fsync published dense image" : err.c_str());
+    pack.tensors["output_norm"].offset = 0;
+    require(nano::native_materialize_dense(pack, dest, err),
+            err.empty() ? "reuse durable dense image" : err.c_str());
+    require(pack.tensors["output_norm"].offset == 0, "reuse restores tensor offset");
+}
+
 int main(int argc, char** argv) try {
     if (argc > 4 && std::string(argv[1]) == "dequant") {
         dequant_exl3_prefixes(argv[2], argv[3], argc, argv);
@@ -447,6 +483,9 @@ int main(int argc, char** argv) try {
     fs::remove_all(tmp);
     tokenizer();
     adapters();
+    fs::create_directory(tmp);
+    durable_dense(tmp);
+    fs::remove_all(tmp);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());

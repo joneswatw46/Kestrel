@@ -929,8 +929,13 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     ix.content_id = std::string(content.value().get_string().value());
     if (ix.content_id.size() != 64) return fail(err, "model.kir content_id is not a SHA-256");
     if (!index_shards(root, ix.live, err)) return false;
+    fs::path assistant_root;
     if (const char* assistant = std::getenv("KESTREL_ASSISTANT"); assistant && *assistant) {
-        const fs::path assistant_root = assistant;
+        assistant_root = assistant;
+    } else if (fs::is_directory(root / "assistant")) {
+        assistant_root = root / "assistant";
+    }
+    if (!assistant_root.empty()) {
         if (!refuse_basalt(assistant_root, err)) return false;
         if (!index_assistant_shard(assistant_root, ix.live, err)) return false;
         ix.assistant_root = assistant_root.string();
