@@ -20,6 +20,13 @@ TOKENS = 24
 REQUESTS = 6
 RESERVE = TOKENS + 2
 MAX_BUDGET = 24
+# Chosen-token logprob gap allowed when expert_cache differs from the baseline.
+# Official Nano / uncensored unpinned Nano keep BF16 projections and MXFP4
+# experts: on-card decode uses GPU q8_1, off-card experts use CPU Q8_0. Those
+# paths are close but not bit-identical. The CPU fixture measures that gap;
+# a torn expert reload moves the fixture well past this bound.
+LOGPROB_TOL = 1.0
+TUNE_SAMPLING = {"temperature": 0, "seed": 42, "logprobs": 1}
 
 
 class Rejected(EngineError):
@@ -156,7 +163,7 @@ def request(engine, slot, ids, embeddings, gate, timeout):
     started = time.perf_counter()
     tokens = []
     for token in engine.generate(ids, TOKENS, threading.Event(), slot=slot, embeddings=embeddings,
-                                 sampling={"temperature": 0, "seed": 42}):
+                                 sampling=TUNE_SAMPLING):
         if not tokens:
             first = time.perf_counter()
         tokens.append(token)
@@ -166,7 +173,10 @@ def request(engine, slot, ids, embeddings, gate, timeout):
     finish = engine.last_finish if engine.slots == 1 else engine.slot_finish[slot]
     if len(tokens) != TOKENS or finish != "length":
         raise Rejected("incomplete generation")
-    return tokens, first - started, end - first
+    logprobs = list(engine.last_logprobs if engine.slots == 1 else engine.slot_logprobs[slot])
+    if len(logprobs) != TOKENS:
+        raise Rejected("missing logprobs")
+    return tokens, first - started, end - first, logprobs
 
 
 def wave(engine, pool, group, timeout):
@@ -192,11 +202,28 @@ def same_inputs(got, expected):
     return all(a[0] == b[0] and a[1] == b[1] for a, b in zip(got, expected))
 
 
+def logprob_gap(got, expected):
+    gap = 0.0
+    for left, right in zip(got, expected):
+        if len(left) < 4 or len(right) < 4 or len(left[3]) != len(right[3]):
+            raise Rejected("missing logprobs")
+        for a, b in zip(left[3], right[3]):
+            gap = max(gap, abs(a - b))
+    return gap
+
+
 def check_reference(outputs, expected, token_identity=True):
     if not same_inputs(outputs, expected):
         raise Rejected("input or token mismatch")
-    if token_identity and outputs != expected:
-        raise Rejected("input or token mismatch")
+    if token_identity:
+        if any(a[2] != b[2] for a, b in zip(outputs, expected)):
+            raise Rejected("input or token mismatch")
+        if all(len(row) > 3 for row in outputs) and all(len(row) > 3 for row in expected):
+            if logprob_gap(outputs, expected) > 0:
+                raise Rejected("unstable greedy output")
+        return
+    if logprob_gap(outputs, expected) > LOGPROB_TOL:
+        raise Rejected("logprob distance exceeds baseline bound")
 
 
 def measure(engine, workload, tokenizer, reference, log, token_identity=True):
@@ -235,20 +262,20 @@ def measure(engine, workload, tokenizer, reference, log, token_identity=True):
                     engine.release_embeddings(emb)
                 elapsed += duration
                 encoded += sum(costs)
-                for slot, (tokens, ttft, decode) in enumerate(results):
+                for slot, (tokens, ttft, decode, logprobs) in enumerate(results):
                     pieces = [tokenizer.token_bytes(t) for t in tokens]
                     if (stop.intersection(tokens) or not b"".join(pieces).strip()
                             or any(not p and t not in tokenizer.special_text
                                    for t, p in zip(tokens, pieces))):
                         raise Rejected("invalid token output")
-                    outputs.append((len(group[slot][0]), counts[slot], tokens))
+                    outputs.append((len(group[slot][0]), counts[slot], tokens, logprobs))
                     if repeat:
                         ttfts.append(ttft + costs[slot])
                         decodes.append(decode)
             if reference is not None:
                 check_reference(outputs, reference[repeat], token_identity)
-            if not workload.prompt_tokens and rounds and outputs != rounds[0]:
-                raise Rejected("unstable greedy output")
+            if not workload.prompt_tokens and rounds:
+                check_reference(outputs, rounds[0], token_identity=True)
             rounds.append(outputs)
             if repeat:
                 totals.append(elapsed + encoded)

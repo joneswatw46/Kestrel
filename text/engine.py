@@ -155,6 +155,8 @@ def sampling_keys(sampling: dict | None, family: str = "nano") -> str:
         keys += f" top_k={int(values['top_k'])}"
     if "seed" in values:
         keys += f" seed={int(values['seed'])}"
+    if sampling and sampling.get("logprobs") is not None:
+        keys += f" logprobs={int(sampling['logprobs'])}"
     return keys
 
 
@@ -405,6 +407,8 @@ class ProcessEngine:
         self._life_lock = threading.RLock()
         self.last_finish = "stop"
         self.last_sampling = default_sampling(self.family)
+        self.last_logprobs: list[float] = []
+        self.slot_logprobs: list[list[float]] = [[] for _ in range(slots)]
         self.slot_finish = ["stop"] * slots
         self._encode_q: queue.Queue[str | None] = queue.Queue()
         self._admit_q: queue.Queue[str | None] = queue.Queue()
@@ -601,7 +605,8 @@ class ProcessEngine:
                 self._admit_q.put(stripped)
                 continue
             if self._admitting is not None and (
-                    stripped.startswith("T ") or stripped.startswith("DONE ")):
+                    stripped.startswith("T ") or stripped.startswith("P ")
+                    or stripped.startswith("DONE ")):
                 self._admit_q.put(stripped)
                 continue
             if stripped.startswith("ERR "):
@@ -810,6 +815,7 @@ class ProcessEngine:
         else:
             self.slots = asked
         self.slot_finish = ["stop"] * self.slots
+        self.slot_logprobs = [[] for _ in range(self.slots)]
         self._slot_q = [queue.Queue() for _ in range(self.slots)]
 
     def _engine_running(self) -> bool:
@@ -961,6 +967,7 @@ class ProcessEngine:
         if len(ids) > self.max_context:
             raise EngineError(f"prompt has {len(ids)} tokens, max context is {self.max_context}")
         self.last_sampling = normalize_sampling(sampling, self.family)
+        self.last_logprobs = []
         if self.slots > 1:
             yield from self._generate_slot(ids, max_new, cancel, embeddings, sampling, slot)
             return
@@ -993,6 +1000,11 @@ class ProcessEngine:
                     if not line:
                         raise EngineError("engine closed during generation")
                     line = line.strip()
+                    if line.startswith("P "):
+                        fields = line.split()
+                        if len(fields) >= 3:
+                            self.last_logprobs.append(float(fields[2]))
+                        continue
                     if line.startswith("T "):
                         if not stopped:
                             yield int(line.split()[1])
@@ -1092,6 +1104,8 @@ class ProcessEngine:
         admitted = False
         admission_done = False
         admission_tokens: list[int] = []
+        admission_logprobs: list[float] = []
+        self.slot_logprobs[slot] = []
         self._set_slot_finish(slot, "stop")
         slot_q = self._slot_q[slot]
         try:
@@ -1125,6 +1139,11 @@ class ProcessEngine:
                             raise EngineError("engine closed during generation")
                         if line.startswith("BWAIT "):
                             self._write_stdin(payload)
+                            continue
+                        if line.startswith("P "):
+                            fields = line.split()
+                            if len(fields) >= 3:
+                                admission_logprobs.append(float(fields[2]))
                             continue
                         if line.startswith("T "):
                             if not stopped:
@@ -1174,6 +1193,7 @@ class ProcessEngine:
                     self._admitting = None
             # Yield admission tokens only after the admit lock is released so a
             # paused consumer cannot block other slots from starting.
+            self.slot_logprobs[slot] = list(admission_logprobs)
             for token in admission_tokens:
                 if cancel.is_set():
                     stopped = True
@@ -1208,6 +1228,9 @@ class ProcessEngine:
                 if not line:
                     raise EngineError("engine closed during generation")
                 if line.startswith("BP "):
+                    fields = line.split()
+                    if len(fields) >= 4:
+                        self.slot_logprobs[slot].append(float(fields[3]))
                     continue
                 if line.startswith("BT "):
                     if not slot_stopped:

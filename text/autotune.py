@@ -17,7 +17,8 @@ from text.engine import (MAX_SERVE_SLOTS, EngineCleanupError, EngineError, Proce
                          expert_shape, validate_kv, validate_resources)
 from text.plan import PLAN_FILES, _publish, digest, encode, hash_file, unique_fields
 from text.spec import resolve_spec
-from text.tune_workload import MAX_BUDGET, REQUESTS, Rejected, Trial, Workload, measure
+from text.tune_workload import (LOGPROB_TOL, MAX_BUDGET, REQUESTS, Rejected, Trial, Workload,
+                                measure)
 
 
 def reason(exc):
@@ -281,16 +282,21 @@ def tune(configs, options, workload, tokenizer):
             timer = threading.Timer(workload.timeout, engine.abort_trial)
             try:
                 timer.start()
-                # Explicit --expert-cache disables automatic VRAM placement and
-                # decode copies, so off-card experts run the CPU EXL3 path.
-                # GPU decode uses the fp16 codebook on tensor cores; the CPU
-                # path uses the affine codebook before that rounding. Greedy
-                # tokens can therefore differ from an auto-placed baseline
-                # without a cache eviction bug. Same-cache trials still match.
+                # Official Nano and uncensored unpinned Nano are BF16 projections
+                # with MXFP4 experts, not EXL3. Explicit --expert-cache disables
+                # automatic VRAM placement and decode copies, so off-card experts
+                # run the CPU MXFP4 path (Q8_0 activations, ggml/AVX dots).
+                # On-card decode uses GPU q8_1 activations and CUDA MXFP4 kernels.
+                # Those paths are close but not bit-identical, so greedy tokens
+                # can differ from an auto-placed baseline without a cache bug.
+                # Same-cache trials still need exact tokens. A different cache
+                # must stay self-consistent across repeats and keep chosen-token
+                # logprobs within LOGPROB_TOL of the baseline.
                 token_identity = baseline_cache is None or config.expert_cache == baseline_cache
                 if not token_identity:
                     log(f"trial={index} expert_cache={config.expert_cache} differs from "
-                        f"baseline {baseline_cache}; requiring stable greedy tokens")
+                        f"baseline {baseline_cache}; requiring stable greedy tokens "
+                        f"and logprob gap <= {LOGPROB_TOL}")
                 output, score = measure(engine, workload, tokenizer, reference, log,
                                         token_identity=token_identity)
                 if time.monotonic() >= deadline or engine.proc.poll() is not None:
@@ -307,8 +313,8 @@ def tune(configs, options, workload, tokenizer):
             if index == 0:
                 raise Rejected("no reliable baseline") from exc
             continue
-        reference = output
-        if baseline_cache is None:
+        if reference is None:
+            reference = output
             baseline_cache = config.expert_cache
         scores.append((score, index, config))
     if len(configs) > 1 and len(scores) == 1:
