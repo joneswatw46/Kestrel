@@ -441,6 +441,10 @@ int main() {
                              ad::cost(places, wide_named, wide_c, err) && wide_c.rank == FR;
         check(wide_ok, "fused GGUF rank 400 loads when each place keeps 200 live ranks");
         if (!wide_ok) std::printf("      %s\n", err.c_str());
+        write(dir() / "fused_huge.gguf", gguf({{"blk.1.fused.weight.lora_a", {H, 513}, random(513, H)},
+                                              {"blk.1.fused.weight.lora_b", {513, Q + Z}, random(513, Q + Z)}},
+                                             kLora));
+        refused("a fused tensor whose summed rank exceeds both places", files((dir() / "fused_huge.gguf").string()), "at most 512");
         bool sum_ok = ad::read(joined({files(bdir.string(), 1.5f), files(bdir.string(), -0.5f)}), places, 1 << 20, sum, err) &&
                       sum.at.size() == 3;
         for (const ad::Factors& f : sum.at)
