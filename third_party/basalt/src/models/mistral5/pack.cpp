@@ -1,6 +1,7 @@
 // src/models/mistral5/pack.cpp - reads the Mistral 5 pack's meta section.
 #include "models/mistral5/pack.hpp"
 
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/model/pack_json.hpp"
 
 #include <algorithm>
@@ -12,6 +13,15 @@ namespace {
 using core::Json;
 using namespace basalt::model::pack_json;
 
+uint64_t expert_blob_bytes_min(int gu, int dt, int n_in, int n_out) {
+    if (gu == kTypeMxfp4 && dt == kTypeMxfp4)
+        return (uint64_t) n_out * (n_in / 32) * 17 + (uint64_t) n_in * (n_out / 32) * 17;
+    using namespace basalt::kernels::cpu;
+    if (!exl3_supported(gu) || !exl3_supported(dt) || n_in <= 0 || n_out <= 0 ||
+        n_in % kExl3Had || n_out % kExl3Had || n_in > kExl3MaxN || n_out > kExl3MaxN)
+        return 0;
+    return exl3_gateless_blob_bytes(gu, dt, n_in, n_out);
+}
 }  // namespace
 
 bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err) {
@@ -138,35 +148,120 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             return false;
         }
         r.offset = sec->offset + t.get("offset")->u64();
+        if (kernels::cpu::exl3_supported(r.type)) g.exl3_dense = true;
         p.tensors.emplace(name, std::move(r));
     }
 
     p.experts_range = p.file.range("experts");
     std::vector<uint8_t> text;
     if (!p.file.read("experts.layout", text, err)) return false;
-    std::istringstream in(std::string(text.begin(), text.end()));
-    std::string line;
+    return parse_experts(std::string(text.begin(), text.end()), p, err);
+}
+
+bool parse_experts(const std::string& layout, Pack& p, std::string& err) {
+    Geometry& g = p.geo;
     const int n_layers = g.n_moe + (g.mtp_layers > 0 ? 1 : 0);
+    const uint64_t size = p.experts_range.bytes;
+    auto fail = [&](const std::string& why) {
+        err = "experts.layout: " + why;
+        return false;
+    };
+    if (!size || g.n_expert <= 0) return fail("empty experts section or geometry");
     p.experts.assign((size_t) n_layers, ExpertLayer{});
-    std::vector<bool> seen((size_t) n_layers, false);
+    std::istringstream in(layout);
+    std::string line;
+    int version = 0;
+    auto type_ok = [](int t) { return t == kTypeMxfp4 || kernels::cpu::exl3_supported(t); };
     while (std::getline(in, line)) {
+        if (line.rfind("# experts v", 0) == 0) {
+            if (version || !(std::istringstream(line.substr(11)) >> version) || (version != 6 && version != 8))
+                return fail("bad version header");
+        }
         if (line.empty() || line[0] == '#') continue;
-        std::istringstream ls(line);
-        long long l, gu, dt;
-        unsigned long long off, by;
-        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= n_layers || seen[(size_t) l] || gu != kTypeMxfp4 ||
-            dt != kTypeMxfp4) {
-            err = "experts.layout: bad line '" + line + "'";
-            return false;
+        std::istringstream row(line);
+        row >> std::ws;
+        if (row.eof()) continue;
+        const bool individual = row.peek() == 'e';
+        int l = -1, gu = 0, dt = 0, up = 0, e = -1;
+        uint64_t off = 0, bytes = 0;
+        if (individual) {
+            row.get();
+            if (version != 8 || !(row >> l >> e >> gu >> dt >> up >> bytes) || e < 0 || e >= g.n_expert || up != gu)
+                return fail("bad expert record '" + line + "'");
+        } else {
+            if (!(row >> l >> gu >> dt >> off >> bytes)) return fail("bad layer record '" + line + "'");
+            if (version == 8) {
+                if (!(row >> up) || up != gu) return fail("bad v8 layer record '" + line + "'");
+            }
         }
-        p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};
-        seen[(size_t) l] = true;
+        const uint64_t expected = expert_blob_bytes_min(gu, dt, g.n_latent, g.n_ff_exp);
+        if (l < 0 || l >= n_layers || !type_ok(gu) || !type_ok(dt) || !expected || !bytes || off > size ||
+            !(row >> std::ws).eof())
+            return fail("bad type, index or size '" + line + "'");
+        ExpertLayer& el = p.experts[(size_t) l];
+        if (!individual) {
+            if (el.blob_bytes) return fail("duplicate layer " + std::to_string(l));
+            el.gu_type = gu;
+            el.d_type = dt;
+            el.offset = off;
+            el.blob_bytes = bytes;
+            continue;
+        }
+        if (bytes != expected) return fail("wrong expert size '" + line + "'");
+        if (!el.has_per_expert()) {
+            el.expert_gu_type.resize((size_t) g.n_expert);
+            el.expert_up_type.resize((size_t) g.n_expert);
+            el.expert_d_type.resize((size_t) g.n_expert);
+            el.expert_bytes.resize((size_t) g.n_expert);
+            el.expert_off.resize((size_t) g.n_expert);
+        }
+        if (el.expert_bytes[(size_t) e]) return fail("duplicate expert '" + line + "'");
+        el.expert_gu_type[(size_t) e] = el.expert_up_type[(size_t) e] = gu;
+        el.expert_d_type[(size_t) e] = dt;
+        el.expert_bytes[(size_t) e] = bytes;
     }
-    for (int l = 0; l < n_layers; ++l)
-        if (!seen[(size_t) l]) {
-            err = "experts.layout lists no experts for layer " + std::to_string(l);
-            return false;
+    bool any_per_expert = false;
+    uint64_t max_blob = 0;
+    for (int l = 0; l < n_layers; ++l) {
+        ExpertLayer& el = p.experts[(size_t) l];
+        if (!el.blob_bytes) return fail("lists no experts for layer " + std::to_string(l));
+        const uint64_t available = size - el.offset;
+        if (!el.has_per_expert()) {
+            const uint64_t expected = expert_blob_bytes_min(el.gu_type, el.d_type, g.n_latent, g.n_ff_exp);
+            const bool size_ok =
+                el.gu_type == kTypeMxfp4 ? (el.blob_bytes == expected) : (el.blob_bytes >= expected);
+            if (!size_ok || el.blob_bytes > available / (uint64_t) g.n_expert)
+                return fail("invalid uniform layer size for layer " + std::to_string(l));
+            max_blob = std::max(max_blob, el.blob_bytes);
+            continue;
         }
+        any_per_expert = true;
+        uint64_t total = 0, widest = 0;
+        for (int e = 0; e < g.n_expert; ++e) {
+            const uint64_t bytes = el.expert_bytes[(size_t) e];
+            if (!bytes || bytes > available - total || (el.gu_type == kTypeMxfp4) != (el.gu_type_of(e) == kTypeMxfp4))
+                return fail("missing, out-of-bounds or incompatible expert in layer " + std::to_string(l));
+            el.expert_off[(size_t) e] = total;
+            total += bytes;
+            widest = std::max(widest, bytes);
+        }
+        if (widest != el.blob_bytes) return fail("slot size differs from widest expert in layer " + std::to_string(l));
+        max_blob = std::max(max_blob, widest);
+    }
+    // Uniform v6 layers share one evaluation layout; v8 mixed-rate layers may vary blob_bytes/types per expert.
+    if (!any_per_expert) {
+        for (int l = 1; l < n_layers; ++l)
+            if (p.experts[(size_t) l].gu_type != p.experts[0].gu_type ||
+                p.experts[(size_t) l].d_type != p.experts[0].d_type ||
+                p.experts[(size_t) l].blob_bytes != p.experts[0].blob_bytes)
+                return fail("the layers mix expert types or strides, which this engine does not run");
+    }
+    if (n_layers > 0) {
+        g.ex_gu_type = p.experts[0].gu_type;
+        g.ex_d_type = p.experts[0].d_type;
+        g.ex_blob_bytes = max_blob;
+        g.exl3_v8 = any_per_expert && kernels::cpu::exl3_supported(g.ex_gu_type);
+    }
     return true;
 }
 

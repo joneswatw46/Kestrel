@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""CPU contract tests for the Nano EXL3 directory and plan path."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from text import nano_exl3  # noqa: E402
+from text.official import OfficialDirError, require_official_dir  # noqa: E402
+from text.plan import PlanError, ensure_startup_plan, verify_startup_plan  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tools"))
+import layout as layout_id  # noqa: E402
+
+
+def _write_exl3_dir(root: Path) -> None:
+    (root / "config.json").write_text(json.dumps({
+        "model_type": "nemochonk",
+        "text_config": {"hidden_size": 3072, "hybrid_layer_pattern": "M-"},
+        "vision_config": {"hidden_size": 2048},
+    }))
+    (root / "quantization_config.json").write_text(json.dumps({
+        "quant_method": "exl3",
+        "bits": 3.12,
+        "codebook": "mul1",
+        "head_bits": 4,
+    }))
+    (root / "model.safetensors.index.json").write_text(json.dumps({
+        "weight_map": {
+            "lm_head.trellis": "model-00001-of-00001.safetensors",
+            "lm_head.suh": "model-00001-of-00001.safetensors",
+            "lm_head.svh": "model-00001-of-00001.safetensors",
+        }
+    }))
+    (root / "tekken.json").write_text("{}")
+    (root / "model-00001-of-00001.safetensors").write_bytes(b"exl3-fixture")
+
+
+class NanoExl3Tests(unittest.TestCase):
+    def test_detects_exl3_and_refuses_basalt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_exl3_dir(root)
+            self.assertTrue(nano_exl3.looks_like_nano_exl3_dir(root))
+            self.assertEqual(require_official_dir(root), root.resolve())
+            (root / "model.basalt").write_bytes(b"no")
+            with self.assertRaises((OfficialDirError, nano_exl3.NanoExl3Error)):
+                require_official_dir(root)
+
+    def test_plan_round_trip_and_kernel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            _write_exl3_dir(root)
+            plan_dir = ensure_startup_plan(root, cache, pin_official=False)
+            plan = json.loads((plan_dir / "execution.kplan").read_text())
+            self.assertEqual(plan["kernel"], nano_exl3.KERNEL)
+            self.assertEqual(plan["mapping"], nano_exl3.MAPPING)
+            defaults = layout_id.read_kplan_defaults(plan)
+            selected = layout_id.select_kplan_kernel(defaults)
+            self.assertEqual(selected["family"], "mistral5")
+            self.assertEqual(selected["kernels"]["experts"], "basalt.mistral5.exl3")
+            verify_startup_plan(root, cache, pin_official=False)
+            key = nano_exl3.autotune_format_key(root)
+            self.assertEqual(key[0], "exl3")
+            self.assertTrue(any(item.startswith("quantization_config.json:") for item in key))
+
+    def test_official_mxfp4_dir_is_not_exl3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "params.json").write_text("{}")
+            (root / "config.json").write_text("{}")
+            (root / "quantization_config.json").write_text('{"quant_method":"exl3"}')
+            (root / "model.safetensors.index.json").write_text("{}")
+            (root / "tekken.json").write_text("{}")
+            self.assertFalse(nano_exl3.looks_like_nano_exl3_dir(root))
+
+    def test_stale_kernel_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            _write_exl3_dir(root)
+            plan_dir = ensure_startup_plan(root, cache, pin_official=False)
+            plan = json.loads((plan_dir / "execution.kplan").read_text())
+            plan["kernel"] = "kestrel-basalt/mistral5/bf16-mxfp4"
+            plan["defaults"]["kernel"] = plan["kernel"]
+            (plan_dir / "execution.kplan").write_text(json.dumps(plan))
+            with self.assertRaises((PlanError, nano_exl3.NanoExl3Error, layout_id.LayoutError)):
+                verify_startup_plan(root, cache, pin_official=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

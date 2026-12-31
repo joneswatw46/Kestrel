@@ -1,4 +1,5 @@
 #include "plan.hpp"
+#include "nano_exl3.hpp"
 
 #include <cerrno>
 #include <chrono>
@@ -237,6 +238,16 @@ bool collect_process_identities(const fs::path& model_dir, std::vector<FileIdent
                 if (!file_identity(fs::path(assistant) / name, identity, err)) return false;
                 out.push_back(identity);
             }
+        }
+        return true;
+    }
+    if (is_nano_exl3_dir(model_dir)) {
+        for (const std::string& name : nano_exl3_files(model_dir)) {
+            if (!fs::is_regular_file(model_dir / name, ec))
+                return fail(err, std::string("missing Nano EXL3 file: ") + name);
+            FileIdentity identity;
+            if (!file_identity(model_dir / name, identity, err)) return false;
+            out.push_back(identity);
         }
         return true;
     }
@@ -1427,7 +1438,8 @@ bool read_kplan_defaults(const Json& plan, PlanDefaults& defaults, std::string& 
         return fail(err, "execution.kplan missing kernel default");
     if (kernel.find("mxfp8") != std::string::npos)
         return fail(err, "execution.kplan kernel default refuses MXFP8 rewrite");
-    if (kernel != kKernel && kernel != kMuseKernel)
+    if (kernel != kKernel && kernel != kMuseKernel && kernel != kNanoExl3Kernel &&
+        kernel != kNanoExl3KernelUniform)
         return fail(err, "unimplemented kernel default: " + kernel);
     const Json* kernels = field(*raw, "kernels");
     defaults.kernels.clear();
@@ -1439,7 +1451,15 @@ bool read_kplan_defaults(const Json& plan, PlanDefaults& defaults, std::string& 
             return fail(err, "execution.kplan kernel defaults are not the native mixed path");
         defaults.kernels[key] = name;
     }
-    if (kernel == kMuseKernel) {
+    if (kernel == kNanoExl3Kernel || kernel == kNanoExl3KernelUniform) {
+        std::string experts, projections, gdp, output, restore;
+        if (!as_string(field(*kernels, "experts"), experts) || experts != "basalt.mistral5.exl3" ||
+            !as_string(field(*kernels, "projections"), projections) || projections != "basalt.mistral5.exl3" ||
+            !as_string(field(*kernels, "gdp"), gdp) || gdp != "basalt.mistral5.exl3" ||
+            !as_string(field(*kernels, "output"), output) || output != "basalt.mistral5.exl3" ||
+            !as_string(field(*kernels, "restore"), restore) || restore != "none")
+            return fail(err, "unimplemented kernel default: " + kernel);
+    } else if (kernel == kMuseKernel) {
         std::string mlp, attention, embed, output, vision_mxfp8, vision_w4a16, rewrite_kernel;
         if (!as_string(field(*kernels, "mlp"), mlp) || mlp != "basalt.museglimmer.nvfp4" ||
             !as_string(field(*kernels, "attention"), attention) ||
@@ -1494,6 +1514,8 @@ bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
     if (is_muse_nvfp4_dir(model_dir)) {
         if (!require_muse_files(model_dir, err)) return false;
+    } else if (is_nano_exl3_dir(model_dir)) {
+        if (!require_nano_exl3_files(model_dir, err)) return false;
     } else {
         for (const char* name : kOfficial) {
             if (!fs::is_regular_file(model_dir / name, ec))
@@ -1552,6 +1574,15 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
             if (!plan_dir.empty()) collect_plan_identities(plan_dir, plan_identities, plan_err);
             remember_process_verify(model_dir, cache_dir, pin_official, after, {}, plan_identities);
         }
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
+        log_plan_phase(buf);
+        return true;
+    }
+    if (is_nano_exl3_dir(model_dir)) {
+        if (!require_nano_exl3_files(model_dir, err)) return false;
+        if (!refuse_basalt(model_dir, err)) return false;
+        if (!run_first_load(model_dir, cache_dir, pin_official, {}, err, true)) return false;
         char buf[96];
         std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
         log_plan_phase(buf);
@@ -1772,6 +1803,23 @@ bool select_kplan_kernel(const PlanDefaults& defaults, SelectedKernel& selected,
     selected = SelectedKernel{};
     if (defaults.rewrite != "none")
         return fail(err, "execution.kplan defaults refuse MXFP8 rewrite");
+    if (defaults.kernel == kNanoExl3Kernel || defaults.kernel == kNanoExl3KernelUniform) {
+        const auto experts = defaults.kernels.find("experts");
+        const auto projections = defaults.kernels.find("projections");
+        const auto gdp = defaults.kernels.find("gdp");
+        const auto output = defaults.kernels.find("output");
+        const auto restore = defaults.kernels.find("restore");
+        if (experts == defaults.kernels.end() || experts->second != "basalt.mistral5.exl3" ||
+            projections == defaults.kernels.end() || projections->second != "basalt.mistral5.exl3" ||
+            gdp == defaults.kernels.end() || gdp->second != "basalt.mistral5.exl3" ||
+            output == defaults.kernels.end() || output->second != "basalt.mistral5.exl3" ||
+            restore == defaults.kernels.end() || restore->second != "none")
+            return fail(err, "unimplemented kernel default: " + defaults.kernel);
+        selected.family = "mistral5";
+        selected.kernel = defaults.kernel;
+        selected.kernels = defaults.kernels;
+        return true;
+    }
     if (defaults.kernel == kKernel) {
         const auto experts = defaults.kernels.find("experts");
         const auto projections = defaults.kernels.find("projections");

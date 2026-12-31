@@ -1,6 +1,7 @@
 // Official Nano native loader. Projection weights keep official BF16 bits and FP32 qscale_weight;
 // restore follows Kestrel scaled() (divide, E4M3 round, multiply) and then stores BF16 for the BF16 GEMM.
 #include "models/mistral5/native_pack.hpp"
+#include "models/mistral5/native_exl3.hpp"
 #include "models/mistral5/native_plan.hpp"
 #include "plan.hpp"
 
@@ -847,6 +848,7 @@ bool is_official_dir(const std::string& path) {
 
 bool open_native(const std::string& path, Pack& p, std::string& err) {
     p = Pack{};
+    if (is_exl3_dir(path)) return open_exl3(path, p, err);
     if (!is_official_dir(path)) {
         err = path + ": not an official Nano directory";
         return false;
@@ -979,7 +981,12 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     p.experts.assign((size_t) layers, ExpertLayer{});
     uint64_t off = 0;
     for (int l = 0; l < layers; ++l) {
-        p.experts[(size_t) l] = {kTypeMxfp4, kTypeMxfp4, off, blob};
+        ExpertLayer layer;
+        layer.gu_type = kTypeMxfp4;
+        layer.d_type = kTypeMxfp4;
+        layer.offset = off;
+        layer.blob_bytes = blob;
+        p.experts[(size_t) l] = std::move(layer);
         off += blob * (uint64_t) g.n_expert;
     }
     p.experts_range = core::FileRange();
@@ -1016,6 +1023,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
 }
 
 bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>& out, std::string& err) {
+    if (p.native_exl3_kernel()) return native_exl3_realize(p, name, out, err);
     auto it = p.native.recipes.find(name);
     if (it == p.native.recipes.end()) {
         err = name + " is missing from the official recipe";
@@ -1123,6 +1131,7 @@ bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>
 }
 
 bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err) {
+    if (p.native_exl3_kernel()) return native_exl3_materialize_dense(p, dest, err);
     const std::string idx_path = dest + ".idx";
     uint64_t expect = 0;
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
@@ -1194,6 +1203,8 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         err = "cannot publish native dense index";
         return false;
     }
+    std::ofstream stamp(dest + ".mapping");
+    stamp << "native-dense-mxfp4-v1\n" << p.native.kernel << "\n" << p.native.mapping << "\n";
     return true;
 }
 
@@ -1209,6 +1220,7 @@ std::string expert_cache_identity(const Pack& p) {
 }
 
 bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {
+    if (p.native_exl3_kernel()) return native_exl3_write_experts(p, dest, err);
     const Geometry& g = p.geo;
     const int layers = (int) p.experts.size();
     const uint64_t expect = p.experts.empty() ? 0 : p.experts.back().offset + p.experts.back().blob_bytes * (uint64_t) g.n_expert;

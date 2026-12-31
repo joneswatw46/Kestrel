@@ -9,8 +9,8 @@ target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/i
 target_link_libraries(mistral5_kernels PUBLIC kernels ${_gpu_runtime_target})
 set_target_properties(mistral5_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})   # the indexer's block-scaled mma
 add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mistral5/places.cpp src/models/mistral5/pack.cpp src/models/mistral5/model.cpp
-  src/models/mistral5/native_pack.cpp src/models/mistral5/native_plan.cpp src/models/mistral5/native_dump.cpp
-  ${CMAKE_SOURCE_DIR}/src/plan.cpp src/models/mistral5/model_tp2.cpp
+  src/models/mistral5/native_pack.cpp src/models/mistral5/native_exl3.cpp src/models/mistral5/native_plan.cpp src/models/mistral5/native_dump.cpp
+  ${CMAKE_SOURCE_DIR}/src/plan.cpp ${CMAKE_SOURCE_DIR}/src/nano_exl3.cpp src/models/mistral5/model_tp2.cpp
   src/models/mistral5/model_tp2_weights.cpp src/models/mistral5/prompt.cpp src/models/mistral5/prompt_file_ring.cpp
   src/models/mistral5/prompt_files.cpp src/models/mistral5/prompt_gdp_tc.cpp
   src/models/mistral5/prompt_products.cpp src/models/mistral5/prompt_routed.cpp src/models/mistral5/prompt_scan_fork.cpp src/models/mistral5/prompt_tp2.cpp

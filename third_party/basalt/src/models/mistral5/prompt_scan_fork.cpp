@@ -3,6 +3,7 @@
 
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/scan_fork_plan.hpp"
 #include "models/mistral5/session_internal.hpp"
@@ -15,8 +16,8 @@ namespace basalt::models::mistral5 {
 
 bool PromptPath::alloc_scan_fork(bool protect, uint64_t loan_pool, uint64_t margin, uint64_t& untouched, std::string& err) {
     untouched = loan_pool;
-    if (!inp_alias_ || boundary_ >= 0 || routed_) return true;   // opened for a routed read: no pass runs in these buffers
     const Geometry& g = m_.geo();
+    if (!inp_alias_ || boundary_ >= 0 || routed_ || basalt::kernels::cpu::exl3_supported(g.ex_gu_type)) return true;   // EXL3 reads FP32 lat synchronously; routed/boundary never fork
     const uint64_t xq_b = ExpertBufs::hidden_bytes(g, rows_);
     const uint64_t ex_b = (uint64_t) rows_ * g.n_used * g.n_latent * sizeof(float);
     const uint64_t floor_m = m_.tier()->free_floor() + margin;

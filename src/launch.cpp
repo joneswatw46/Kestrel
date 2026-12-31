@@ -1,4 +1,5 @@
 #include "plan.hpp"
+#include "nano_exl3.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -216,6 +217,7 @@ int main(int argc, char** argv) try {
     if (fs::exists(root / "model.basalt") || ends_with(root.filename().string(), ".basalt"))
         refuse("refusing .basalt pack");
     const bool muse = is_muse_nvfp4_dir(root);
+    const bool nano_exl3 = !muse && kestrel::is_nano_exl3_dir(root);
     if (muse && (!experts.empty() || !workers.empty()))
         refuse("--expert-cache and --pool-workers are Nano only");
     if ((auto_tune || !max_context.empty()) && !prompt.empty() && std::stoi(prompt) + 26 >
@@ -230,6 +232,9 @@ int main(int argc, char** argv) try {
             if (!fs::is_regular_file(root / name))
                 refuse(std::string("missing official Muse NVFP4 file: ") + name);
         }
+    } else if (nano_exl3) {
+        std::string exl3_err;
+        if (!kestrel::require_nano_exl3_files(root, exl3_err)) refuse(exl3_err);
     } else {
         for (const char* name : kOfficial) {
             if (!fs::is_regular_file(root / name))
@@ -294,6 +299,8 @@ int main(int argc, char** argv) try {
         if (!kv_resident.empty()) std::cout << "requested --kv-resident " << kv_resident << '\n';
         if (is_muse_nvfp4_dir(root))
             std::cout << "accepted official Muse directory; intermediate plan verified; Muse text service ready\n";
+        else if (nano_exl3)
+            std::cout << "accepted Nano EXL3 directory; intermediate plan verified; text service ready\n";
         else
             std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
         return 0;

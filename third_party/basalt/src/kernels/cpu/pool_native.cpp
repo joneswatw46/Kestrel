@@ -73,7 +73,12 @@ void ExpertPool::native_gu_range(int e, int r0, int r1, int which) {
             if (!st.compare_exchange_strong(expect, 1, std::memory_order_acq_rel)) return false;
             const int nex = (int) jfx.n_embd, nfx = (int) jfx.n_ff;
             const uint8_t* vecx = jx.blob + jfx.bytes - jfx.tail;
-            const uint8_t* suh = is_up ? (vecx + 2 * (nex + nfx)) : vecx;
+            const bool relu2x = jfx.relu2_cap > 0.f;
+            if (!is_up && relu2x) {   // a gateless expert has no gate rows: the state completes with nothing to do
+                st.store(2, std::memory_order_release);
+                return true;
+            }
+            const uint8_t* suh = is_up && !relu2x ? (vecx + 2 * (nex + nfx)) : vecx;
             const auto* const* xpx = (const float* const*) jx.nact;
             Exl3Act& dst = is_up ? ebx.u_act[t] : ebx.g_act[t];
             if (is_stq) stq_prep(isa, xpx[t], suh, nex, dst);
@@ -103,7 +108,9 @@ void ExpertPool::native_gu_range(int e, int r0, int r1, int which) {
                 if (!helped) spin();
             }
         }
-        if (which >= 0)
+        if (jf.relu2_cap > 0.f && exl3_supported(jf.gu_type))
+            exl3_relu2_up_rows_prepped(isa, jf, j.blob, ua, j.nt, gp, r0, r1);
+        else if (which >= 0)
             stq_gu_rows_prepped_one(isa, jf, j.blob, which ? ua : ga, j.nt, which ? up : gp, r0, r1, which == 1);
         else if (stq_pair_supported(jf.gu_type))
             stq_gu_rows_prepped(isa, jf, j.blob, ga, ua, j.nt, gp, up, r0, r1);
@@ -218,12 +225,15 @@ void ExpertPool::native_quantize(int e) {
         float* gp[MAXT];
         float* up[MAXT];
         for (int t = 0; t < mjobs_[e].nt; ++t) { gp[t] = sb.ff[t]; up[t] = sb.exl3_u[t]; }
-        if (stq_pair_supported(jf.gu_type))
+        const bool relu2 = jf.relu2_cap > 0.f && exl3_supported(jf.gu_type);
+        if (relu2) exl3_relu2_finish(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, jf.relu2_cap);
+        else if (stq_pair_supported(jf.gu_type))
             stq_gu_finish_swiglu(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, up, gp);
         else exl3_gu_finish_swiglu(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, up, gp);
         if (exl3_supported(jf.d_type) || stq_pair_supported(jf.d_type)) {
             const int ne = (int) jf.n_embd, nf = (int) jf.n_ff;
-            const uint8_t* suh_d = mjobs_[e].blob + jf.bytes - jf.tail + 4 * (ne + nf);
+            const uint8_t* suh_d = mjobs_[e].blob + jf.bytes - jf.tail +
+                                   (relu2 ? 2 * (ne + nf) : 4 * (ne + nf));
             Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
             const bool d_stq = stq_pair_supported(jf.d_type);
             for (int t = 0; t < mjobs_[e].nt; ++t) {

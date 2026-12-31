@@ -13,10 +13,12 @@ endif()
 
 add_executable(kestrel-basalt-contract contract.cpp
   ${host}/models/mistral5/pack.cpp ${host}/models/mistral5/places.cpp
-  ${host}/models/mistral5/native_pack.cpp ${host}/models/mistral5/native_plan.cpp
+  ${host}/models/mistral5/native_pack.cpp ${host}/models/mistral5/native_exl3.cpp
+  ${host}/models/mistral5/native_plan.cpp
   ${host}/models/museglimmer/places.cpp
   ${host}/models/museglimmer/native_pack.cpp ${host}/models/museglimmer/native_plan.cpp
-  ${PROJECT_SOURCE_DIR}/src/plan.cpp ${PROJECT_SOURCE_DIR}/src/muse_native.cpp
+  ${PROJECT_SOURCE_DIR}/src/plan.cpp ${PROJECT_SOURCE_DIR}/src/nano_exl3.cpp
+  ${PROJECT_SOURCE_DIR}/src/muse_native.cpp
   ${PROJECT_SOURCE_DIR}/src/muse_tokenizer.cpp)
 target_compile_definitions(kestrel-basalt-contract PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_include_directories(kestrel-basalt-contract PRIVATE ${host} ${PROJECT_SOURCE_DIR}/src ${KESTREL_OPENSSL_INCLUDES})

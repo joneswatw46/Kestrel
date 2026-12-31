@@ -340,6 +340,67 @@ void down_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const floa
     for (int t = 0; t < nt; ++t) exl3_finish(isa, out[t], vec + 2 * nf, r0, r1);
 }
 
+inline float bf16_round_rtne(float x) {
+    uint32_t u = 0;
+    std::memcpy(&u, &x, sizeof(u));
+    // Exact RTNE float32 -> BF16 -> float32 (matching the GPU's __float2bfloat16_rn, which the model trained against).
+    if ((u & 0x7f800000u) == 0x7f800000u) return x;
+    const uint32_t lsb = (u >> 16) & 1u;
+    u += 0x7fffu + lsb;
+    u &= 0xffff0000u;
+    float y = 0.f;
+    std::memcpy(&y, &u, sizeof(y));
+    return y;
+}
+
+// The gateless w1 rows and the relu² activation of one token group.  The blob's vector tail is the non-gated four
+// at its very end — [w1.suh(n_embd) | w1.svh(n_ff) | w2.suh(n_ff) | w2.svh(n_embd)] — so w1's input scales sit at
+// the tail's start and its output scales right after them; the gated layout's positions do not apply.
+void relu2_up_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
+                    float* const* ff, int r0, int r1, float clamp) {
+    const int ne = (int) f.n_embd;
+    const uint8_t* vec = blob + f.bytes - f.tail;
+    Scratch& s = scratch();
+    const Exl3Act* ap[kExl3MaxTokens];
+    float* vp[kExl3MaxTokens];
+    for (int t = 0; t < nt; ++t) {
+        exl3_prep(isa, x[t], vec, ne, s.a[t]);
+        ap[t] = &s.a[t];
+        vp[t] = s.v[0][t];
+    }
+    exl3_rows(isa, f.up_type, blob, ne, ap, nt, vp, r0, r1);
+    const float inv_c = 1.f / clamp;
+    for (int t = 0; t < nt; ++t) {
+        exl3_finish(isa, s.v[0][t], vec + 2 * ne, r0, r1);
+        for (int r = r0; r < r1; ++r) {
+            const float uv = s.v[0][t][r];
+            float h = 0.f;
+            if (uv > 0.f) {
+                const float c = bf16_round_rtne(clamp * std::tanh(uv * inv_c));
+                h = c * c;
+            }
+            ff[t][r] = h;
+        }
+    }
+}
+
+// The matching w2 rows: input scales after w1's pair, output scales last.
+void relu2_down_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* h, int nt,
+                      float* const* out, int r0, int r1) {
+    const int ne = (int) f.n_embd, nf = (int) f.n_ff;
+    const uint8_t* vec = blob + f.bytes - f.tail;
+    const uint8_t* suh2 = vec + 2 * (ne + nf);
+    const uint8_t* svh2 = vec + 2 * (ne + 2 * nf);
+    Scratch& s = scratch();
+    const Exl3Act* ap[kExl3MaxTokens];
+    for (int t = 0; t < nt; ++t) {
+        exl3_prep(isa, h[t], suh2, nf, s.a[t]);
+        ap[t] = &s.a[t];
+    }
+    exl3_rows(isa, f.d_type, blob + f.down_off, nf, ap, nt, out, r0, r1);
+    for (int t = 0; t < nt; ++t) exl3_finish(isa, out[t], svh2, r0, r1);
+}
+
 }  // namespace
 
 void exl3_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
@@ -392,7 +453,9 @@ void exl3_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob
     r1 = up128(r1);
     if (r0 >= r1) return;
     const int ne = (int) f.n_embd, nf = (int) f.n_ff;
-    const uint8_t* svh_d = blob + f.bytes - f.tail + 4 * (ne + nf) + 2 * nf;
+    const uint8_t* vec = blob + f.bytes - f.tail;
+    // the gated tail keeps w2's scales behind the gate/up four; the non-gated tail is just the four of the layout
+    const uint8_t* svh_d = f.relu2_cap > 0.f ? vec + 2 * (ne + 2 * nf) : vec + 4 * (ne + nf) + 2 * nf;
     for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens) {
         const int n = std::min(nt - t0, kExl3MaxTokens);
         exl3_rows(isa, f.d_type, blob + f.down_off, nf, d_act + t0, n, out + t0, r0, r1);
@@ -414,6 +477,37 @@ void exl3_gu_finish_swiglu(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob,
     }
 }
 
+void exl3_relu2_up_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* u_act,
+                                int nt, float* const* u_out, int r0, int r1) {
+    r0 = up16(r0);
+    r1 = up16(r1);
+    if (r0 >= r1) return;
+    const int ne = (int) f.n_embd;
+    for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens) {
+        const int n = std::min(nt - t0, kExl3MaxTokens);
+        exl3_rows(isa, f.up_type, blob, ne, u_act + t0, n, u_out + t0, r0, r1);
+    }
+}
+
+void exl3_relu2_finish(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, int nt, float* const* ff, float clamp) {
+    const int ne = (int) f.n_embd, nf = (int) f.n_ff;
+    const uint8_t* vec = blob + f.bytes - f.tail;
+    const uint8_t* svh1 = vec + 2 * ne;
+    const float inv_c = 1.f / clamp;
+    for (int t = 0; t < nt; ++t) {
+        exl3_finish(isa, ff[t], svh1, 0, nf);
+        for (int r = 0; r < nf; ++r) {
+            const float uv = ff[t][r];
+            float h = 0.f;
+            if (uv > 0.f) {
+                const float c = bf16_round_rtne(clamp * std::tanh(uv * inv_c));
+                h = c * c;
+            }
+            ff[t][r] = h;
+        }
+    }
+}
+
 void exl3_down_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* h, int nt,
                     float* const* out, int r0, int r1) {
     r0 = up128(r0);
@@ -421,6 +515,24 @@ void exl3_down_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const 
     if (r0 >= r1) return;
     for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens)
         down_group(isa, f, blob, h + t0, std::min(nt - t0, kExl3MaxTokens), out + t0, r0, r1);
+}
+
+void exl3_relu2_up_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
+                        float* const* ff, int r0, int r1, float clamp) {
+    r0 = up128(r0);
+    r1 = up128(r1);
+    if (r0 >= r1) return;
+    for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens)
+        relu2_up_group(isa, f, blob, x + t0, std::min(nt - t0, kExl3MaxTokens), ff + t0, r0, r1, clamp);
+}
+
+void exl3_relu2_down_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* h, int nt,
+                          float* const* out, int r0, int r1) {
+    r0 = up128(r0);
+    r1 = up128(r1);
+    if (r0 >= r1) return;
+    for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens)
+        relu2_down_group(isa, f, blob, h + t0, std::min(nt - t0, kExl3MaxTokens), out + t0, r0, r1);
 }
 
 }  // namespace basalt::kernels::cpu

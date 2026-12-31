@@ -1,0 +1,227 @@
+"""Nano EXL3 directory checks and startup plan. Additive Nano path; Muse is untouched."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+KERNEL = "kestrel-basalt/mistral5/exl3-mixed"
+KERNEL_UNIFORM = "kestrel-basalt/mistral5/exl3"
+MAPPING = "nano-exl3-mul1"
+REPO = "turboderp/NemoChonk-Nano-95B-A7B-Preview-exl3"
+KERNELS = {
+    "experts": "basalt.mistral5.exl3",
+    "projections": "basalt.mistral5.exl3",
+    "gdp": "basalt.mistral5.exl3",
+    "output": "basalt.mistral5.exl3",
+    "restore": "none",
+}
+REQUIRED = (
+    "config.json",
+    "quantization_config.json",
+    "model.safetensors.index.json",
+    "tekken.json",
+)
+PLAN_FILES = ("model.lock", "model.kir", "execution.kplan")
+
+
+class NanoExl3Error(ValueError):
+    """The path is not a usable Nano EXL3 directory."""
+
+
+def looks_like_nano_exl3_dir(path: Path) -> bool:
+    root = Path(path)
+    if not root.is_dir():
+        return False
+    if (root / "params.json").is_file():
+        return False
+    if not all((root / name).is_file() for name in REQUIRED):
+        return False
+    try:
+        head = (root / "quantization_config.json").read_bytes()[:256].decode("utf-8", "replace")
+    except OSError:
+        return False
+    return '"quant_method"' in head and "exl3" in head
+
+
+def refuse_basalt(path: Path) -> None:
+    text = str(path)
+    if text.endswith(".basalt") or ".basalt/" in text or path.name.endswith(".basalt"):
+        raise NanoExl3Error("refusing .basalt pack")
+    if path.is_dir():
+        if (path / "model.basalt").exists():
+            raise NanoExl3Error("refusing .basalt pack")
+        for entry in path.iterdir():
+            if entry.name.endswith(".basalt"):
+                raise NanoExl3Error("refusing .basalt pack")
+
+
+def require_nano_exl3_dir(path: str | Path) -> Path:
+    root = Path(path)
+    refuse_basalt(root)
+    if not root.is_dir():
+        raise NanoExl3Error("model directory missing")
+    if not looks_like_nano_exl3_dir(root):
+        raise NanoExl3Error("not a Nano EXL3 directory")
+    shards = [p for p in root.iterdir() if p.name.startswith("model-") and p.name.endswith(".safetensors")]
+    if not shards:
+        raise NanoExl3Error("missing Nano EXL3 safetensors shard")
+    refuse_basalt(root)
+    return root.resolve()
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def named_files(root: Path) -> list[str]:
+    names = list(REQUIRED)
+    names.extend(sorted(p.name for p in root.iterdir()
+                        if p.name.startswith("model-") and p.name.endswith(".safetensors")))
+    return names
+
+
+def hash_files(root: Path) -> dict[str, str]:
+    return {name: _sha256(root / name) for name in named_files(root)}
+
+
+def _plan_dir(root: Path, cache: Path | None) -> Path:
+    if cache is None:
+        return root
+    return Path(cache)
+
+
+def _has_plan(path: Path) -> bool:
+    return all((path / name).is_file() for name in PLAN_FILES)
+
+
+def _kernel_for(root: Path) -> str:
+    try:
+        cfg = json.loads((root / "quantization_config.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return KERNEL
+    bits = cfg.get("bits")
+    if isinstance(bits, (int, float)) and abs(float(bits) - round(float(bits))) < 1e-9:
+        return KERNEL_UNIFORM
+    return KERNEL
+
+
+def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool) -> Path:
+    root = require_nano_exl3_dir(root)
+    cache = Path(cache_dir) if cache_dir else None
+    dest = _plan_dir(root, cache)
+    dest.mkdir(parents=True, exist_ok=True)
+    refuse_basalt(dest)
+    hashes = hash_files(root)
+    index = json.loads((root / "model.safetensors.index.json").read_text())
+    weight_map = index.get("weight_map") or {}
+    tensors = []
+    for name in sorted(weight_map):
+        tensors.append({
+            "name": name,
+            "shard": weight_map[name],
+            "format": "EXL3" if name.endswith((".trellis", ".suh", ".svh", ".mul1", ".signs")) else "native",
+        })
+    kir = {
+        "format": "kestrel.kir.v1",
+        "family": "mistral5",
+        "mapping": MAPPING,
+        "content_id": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest(),
+        "tensors": tensors,
+        "load_order": [t["name"] for t in tensors],
+        "source_order": named_files(root),
+    }
+    kir_raw = json.dumps(kir, separators=(",", ":"), sort_keys=True).encode()
+    lock = {
+        "repo": REPO,
+        "revision": "sc_3.12bpw",
+        "files": hashes,
+        "ir_sha256": hashlib.sha256(kir_raw).hexdigest(),
+        "format": "exl3",
+        "codebook": "mul1",
+    }
+    lock_raw = json.dumps(lock, separators=(",", ":"), sort_keys=True).encode()
+    kernel = _kernel_for(root)
+    plan = {
+        "revision": "sc_3.12bpw",
+        "sm": 120,
+        "tp": 1,
+        "rank": 0,
+        "kernel": kernel,
+        "kernels": dict(KERNELS),
+        "mapping": MAPPING,
+        "lock_sha256": hashlib.sha256(lock_raw).hexdigest(),
+        "defaults": {
+            "sm": 120,
+            "tp": 1,
+            "rank": 0,
+            "values": "native",
+            "rewrite": "none",
+            "context": "sm120-tp1-rank0",
+            "kernel": kernel,
+            "mapping": MAPPING,
+            "kernels": dict(KERNELS),
+        },
+    }
+    (dest / "model.lock").write_bytes(lock_raw)
+    (dest / "model.kir").write_bytes(kir_raw)
+    (dest / "execution.kplan").write_bytes(json.dumps(plan, separators=(",", ":"), sort_keys=True).encode())
+    _ = pin_official
+    return dest
+
+
+def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool) -> Path:
+    root = require_nano_exl3_dir(root)
+    cache = Path(cache_dir) if cache_dir else None
+    dest = root if _has_plan(root) else (cache if cache and _has_plan(cache) else None)
+    if dest is None:
+        raise NanoExl3Error("missing model.lock, model.kir, or execution.kplan")
+    refuse_basalt(dest)
+    lock = json.loads((dest / "model.lock").read_text())
+    kir = json.loads((dest / "model.kir").read_text())
+    plan = json.loads((dest / "execution.kplan").read_text())
+    hashes = hash_files(root)
+    if lock.get("files") != hashes:
+        raise NanoExl3Error("hash mismatch: Nano EXL3 files")
+    if lock.get("format") != "exl3" or lock.get("codebook") != "mul1":
+        raise NanoExl3Error("model.lock is not the Nano EXL3 mul1 format")
+    kir_raw = (dest / "model.kir").read_bytes()
+    if lock.get("ir_sha256") != hashlib.sha256(kir_raw).hexdigest():
+        raise NanoExl3Error("hash mismatch: model.kir")
+    if kir.get("mapping") != MAPPING:
+        raise NanoExl3Error("model.kir mapping is not nano-exl3-mul1")
+    kernel = plan.get("kernel")
+    kernels = plan.get("kernels") or {}
+    if kernel not in (KERNEL, KERNEL_UNIFORM):
+        raise NanoExl3Error("execution.kplan kernel names are not the native EXL3 path")
+    if any(kernels.get(k) != v for k, v in KERNELS.items()):
+        raise NanoExl3Error("execution.kplan kernel names are not the native EXL3 path")
+    if isinstance(kernel, str) and "mxfp8" in kernel:
+        raise NanoExl3Error("execution.kplan kernel names refuse MXFP8 rewrite")
+    defaults = plan.get("defaults") or {}
+    if defaults.get("kernel") != kernel or defaults.get("mapping") != MAPPING or defaults.get("rewrite") != "none":
+        raise NanoExl3Error("execution.kplan defaults are not the native EXL3 path")
+    lock_raw = (dest / "model.lock").read_bytes()
+    if plan.get("lock_sha256") != hashlib.sha256(lock_raw).hexdigest():
+        raise NanoExl3Error("hash mismatch: model.lock")
+    _ = pin_official
+    return dest
+
+
+def ensure_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool) -> Path:
+    root = require_nano_exl3_dir(root)
+    cache = Path(cache_dir) if cache_dir else None
+    if _has_plan(root) or (cache and _has_plan(cache)):
+        return verify_plan(root, cache_dir, pin_official=pin_official)
+    return create_plan(root, cache_dir, pin_official=pin_official)
+
+
+def autotune_format_key(root: Path) -> list[str]:
+    """Format and file hashes for the autotune identity of a Nano EXL3 directory."""
+    hashes = hash_files(root)
+    return ["exl3", "mul1", KERNEL] + [f"{name}:{digest}" for name, digest in hashes.items()]
