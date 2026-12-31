@@ -86,19 +86,54 @@ class NanoExl3Tests(unittest.TestCase):
                     text=True, capture_output=True, env=env)
                 self.assertEqual(checked.returncode, 0, checked.stderr)
                 self.assertIn("accepted Nano EXL3 directory", checked.stdout)
-                broken = dict(plan)
-                broken["defaults"] = dict(plan["defaults"])
-                broken["defaults"].pop("layout_id")
-                (plan_dir / "execution.kplan").write_text(json.dumps(broken))
+                stale = dict(plan)
+                stale.pop("layout_id", None)
+                stale.pop("layout", None)
+                stale["defaults"] = dict(plan["defaults"])
+                stale["defaults"].pop("layout_id", None)
+                (plan_dir / "execution.kplan").write_text(json.dumps(stale))
+                rewritten = subprocess.run(
+                    [str(launch), "--model-dir", str(root), "--cache", str(cache),
+                     "--mock-engine", "--check"],
+                    text=True, capture_output=True, env=env)
+                self.assertEqual(rewritten.returncode, 0, rewritten.stderr)
+                restored = json.loads((plan_dir / "execution.kplan").read_text())
+                self.assertEqual(restored["layout_id"], plan["layout_id"])
+                self.assertEqual(restored["defaults"]["layout_id"], plan["layout_id"])
+                mismatched = dict(restored)
+                mismatched["defaults"] = dict(restored["defaults"])
+                mismatched["defaults"]["layout_id"] = "0" * 64
+                (plan_dir / "execution.kplan").write_text(json.dumps(mismatched))
                 refused = subprocess.run(
                     [str(launch), "--model-dir", str(root), "--cache", str(cache),
                      "--mock-engine", "--check"],
                     text=True, capture_output=True, env=env)
                 self.assertNotEqual(refused.returncode, 0)
-                self.assertIn("layout default does not match the plan", refused.stderr)
+                self.assertIn("layout", refused.stderr)
             key = nano_exl3.autotune_format_key(root)
             self.assertEqual(key[0], "exl3")
             self.assertTrue(any(item.startswith("quantization_config.json:") for item in key))
+
+    def test_stale_model_dir_plan_is_rewritten_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            cache.mkdir()
+            _write_exl3_dir(root)
+            nano_exl3.create_plan(root, None, pin_official=False)
+            plan = json.loads((root / "execution.kplan").read_text())
+            plan.pop("layout_id", None)
+            plan.pop("layout", None)
+            plan["defaults"] = dict(plan.get("defaults") or {})
+            plan["defaults"].pop("layout_id", None)
+            (root / "execution.kplan").write_text(json.dumps(plan))
+            verified = verify_startup_plan(root, cache, pin_official=False)
+            self.assertEqual(verified, root.resolve())
+            restored = json.loads((root / "execution.kplan").read_text())
+            self.assertTrue(restored.get("layout_id"))
+            self.assertEqual(restored["defaults"]["layout_id"], restored["layout_id"])
+            self.assertFalse((cache / "execution.kplan").exists())
 
     def test_official_mxfp4_dir_is_not_exl3(self):
         with tempfile.TemporaryDirectory() as tmp:

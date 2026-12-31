@@ -117,11 +117,28 @@ def _kernel_for(root: Path) -> str:
     return KERNEL
 
 
+def _authoritative_plan_dir(root: Path, cache: Path | None) -> Path | None:
+    if _has_plan(root):
+        return root
+    if cache is not None and _has_plan(cache):
+        return cache
+    return None
+
+
+def _missing_layout_id(dest: Path) -> bool:
+    try:
+        plan = json.loads((dest / "execution.kplan").read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    defaults = plan.get("defaults") if isinstance(plan, dict) else None
+    return not isinstance(plan, dict) or not plan.get("layout_id") or not isinstance(defaults, dict) or not defaults.get("layout_id")
+
+
 def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
-                unpinned: bool = False) -> Path:
+                unpinned: bool = False, dest: Path | None = None) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
-    dest = _plan_dir(root, cache)
+    dest = Path(dest) if dest is not None else _plan_dir(root, cache)
     dest.mkdir(parents=True, exist_ok=True)
     refuse_basalt(dest)
     hashes = hash_files(root)
@@ -192,10 +209,12 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
                 unpinned: bool = False) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
-    dest = root if _has_plan(root) else (cache if cache and _has_plan(cache) else None)
+    dest = _authoritative_plan_dir(root, cache)
     if dest is None:
         raise NanoExl3Error("missing model.lock, model.kir, or execution.kplan")
     refuse_basalt(dest)
+    if _missing_layout_id(dest):
+        create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned, dest=dest)
     if unpinned:
         from text.plan import refuse_unpinned_official_cache
         refuse_unpinned_official_cache(root, cache)
@@ -251,11 +270,7 @@ def ensure_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
                 unpinned: bool = False) -> Path:
     root = require_nano_exl3_dir(root)
     cache = Path(cache_dir) if cache_dir else None
-    dest = root if _has_plan(root) else (cache if cache and _has_plan(cache) else None)
-    if dest is not None:
-        plan = json.loads((dest / "execution.kplan").read_text())
-        if not plan.get("layout_id") or not (plan.get("defaults") or {}).get("layout_id"):
-            return create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
+    if _authoritative_plan_dir(root, cache) is not None:
         return verify_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
     return create_plan(root, cache_dir, pin_official=pin_official, unpinned=unpinned)
 
