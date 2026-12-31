@@ -69,7 +69,8 @@ static constexpr int kMinContext = 1024;
 static constexpr int kOfficialMaxContext = 1048576;
 
 static bool flag_takes_value(std::string_view arg) {
-    return arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
+    return arg == "--kv" || arg == "--kv-resident" ||
+           arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
            arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--max-context" ||
            arg == "--slots" || arg == "--script" || arg == "--cache" || arg == "--assistant";
 }
@@ -112,7 +113,7 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 
 int main(int argc, char** argv) try {
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec, assistant;
-    std::string max_tokens = "128", max_context = "8192", slots, script, cache;
+    std::string max_tokens = "128", max_context = "8192", slots, script, cache, kv, kv_resident;
     bool check_only = false, mock_engine = false, vision = false, spec_given = false;
     long spec_value = 0;
     for (int i = 1; i < argc; ++i) {
@@ -121,6 +122,9 @@ int main(int argc, char** argv) try {
         if (arg == "--help") {
             std::cout << "kestrel --model-dir DIR [--assistant DIR] [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
                          "         [--max-context N] [--max-tokens N] [--slots N] [--mock-engine] [--vision]\n"
+                         "         [--kv FORMAT] [--kv-resident MODE]\n"
+                         "         Nano: fp8 only, resident 0 or host. Muse: fp16 (default), fp8, int8, nvfp4,\n"
+                         "         resident 0, host or auto. Default resident 0 (VRAM).\n"
                          "         [--engine-bin BIN] [--python PY]\n"
                          "         Nano enables --spec 2 when the native MTP head is present; --spec 0 turns it off.\n"
                          "         Muse --spec is 0..16. Omitted is 16 with a verified --assistant, else 0.\n"
@@ -158,6 +162,12 @@ int main(int argc, char** argv) try {
                 parse_max_context(value);
                 max_context = value;
             }
+            else if (arg == "--kv" || arg == "--kv-resident") {
+                auto& option = arg == "--kv" ? kv : kv_resident;
+                if (value.empty()) refuse(std::string(arg) + " needs a value");
+                if (!option.empty()) refuse(std::string(arg) + " specified twice");
+                option = value;
+            }
             else if (arg == "--slots") slots = value;
             else if (arg == "--script") script = value;
             else if (arg == "--cache") cache = value;
@@ -171,7 +181,12 @@ int main(int argc, char** argv) try {
     if (!fs::is_directory(root)) refuse("model directory missing");
     if (fs::exists(root / "model.basalt") || ends_with(root.filename().string(), ".basalt"))
         refuse("refusing .basalt pack");
-    if (is_muse_nvfp4_dir(root)) {
+    const bool muse = is_muse_nvfp4_dir(root);
+    if (!kv.empty() && kv != "fp8" && !(muse && (kv == "fp16" || kv == "int8" || kv == "nvfp4")))
+        refuse(muse ? "Muse --kv requires fp16, fp8, int8 or nvfp4" : "native Nano --kv requires fp8");
+    if (!kv_resident.empty() && kv_resident != "0" && kv_resident != "host" && !(muse && kv_resident == "auto"))
+        refuse(muse ? "Muse --kv-resident requires 0, host or auto" : "Nano --kv-resident requires 0 or host");
+    if (muse) {
         for (const char* name : kMuseOfficial) {
             if (!fs::is_regular_file(root / name))
                 refuse(std::string("missing official Muse NVFP4 file: ") + name);
@@ -233,6 +248,8 @@ int main(int argc, char** argv) try {
             refuse("cannot export KESTREL_CACHE for the engine");
     }
     if (check_only) {
+        if (!kv.empty()) std::cout << "requested --kv " << kv << '\n';
+        if (!kv_resident.empty()) std::cout << "requested --kv-resident " << kv_resident << '\n';
         if (is_muse_nvfp4_dir(root))
             std::cout << "accepted official Muse directory; intermediate plan verified; Muse text service ready\n";
         else
@@ -256,6 +273,8 @@ int main(int argc, char** argv) try {
         args.push_back("--assistant");
         args.push_back(fs::absolute(assistant).string());
     }
+    if (!kv.empty()) args.insert(args.end(), {"--kv", kv});
+    if (!kv_resident.empty()) args.insert(args.end(), {"--kv-resident", kv_resident});
     if (vision) args.push_back("--vision");
     if (!cache_dir.empty()) {
         args.push_back("--cache");

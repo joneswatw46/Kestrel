@@ -10,6 +10,7 @@ import math
 import os
 import queue
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -159,6 +160,16 @@ class EngineError(RuntimeError):
     """The engine failed or refused a request."""
 
 
+def validate_kv(family: str, kv: str | None, resident: str | None) -> None:
+    # Native Nano forces FP8 even though Basalt's pack adapter lists INT8.
+    formats = ("fp16", "fp8", "int8", "nvfp4") if family == "muse" else ("fp8",)
+    modes = ("0", "host", "auto") if family == "muse" else ("0", "host")
+    if kv is not None and kv not in formats:
+        raise EngineError(f"{family} --kv requires one of {', '.join(formats)}")
+    if resident is not None and resident not in modes:
+        raise EngineError(f"{family} --kv-resident requires one of {', '.join(modes)}")
+
+
 def mock_reply_ids(tokenizer, script: str) -> list[int]:
     """Encode a mock reply. `[THINK]...[/THINK]` becomes official control IDs."""
     tool_name = None
@@ -303,13 +314,16 @@ class ProcessEngine:
     def __init__(self, engine_bin: str, model_dir: str, spec: int = 0, ready_timeout: float = 900,
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
                  encode_timeout: float = 300, assistant_dir: str | None = None, slots: int = 1,
-                 family: str = "nano"):
+                 family: str = "nano", kv: str | None = None, kv_resident: str | None = None):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
             raise EngineError("--max-context is outside 1,024 .. 1,048,576")
         if not isinstance(slots, int) or isinstance(slots, bool) or slots < 1 or slots > MAX_SERVE_SLOTS:
             raise EngineError(f"--slots must be an integer 1 .. {MAX_SERVE_SLOTS}")
+        validate_kv(family, kv, kv_resident)
+        self.kv = kv
+        self.kv_resident = kv_resident
         self.engine_bin = engine_bin
         self.model_dir = model_dir
         self.spec = spec
@@ -359,6 +373,8 @@ class ProcessEngine:
         for line in proc.stderr:
             if proc is not self.proc:
                 return
+            if "--kv-resident" in line and "using VRAM KV cells" in line:
+                print(line, end="", file=sys.stderr, flush=True)
             stripped = line.strip()
             with self._stderr_lock:
                 self._stderr_tail.append(line)
@@ -534,6 +550,7 @@ class ProcessEngine:
                 raise EngineError(f"engine closed during generation: {e}") from e
 
     def _start(self) -> None:
+        self.actual_kv = None
         self.slots = self.asked_slots
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", str(self.spec),
                "--max-context", str(self.max_context)]
@@ -541,6 +558,10 @@ class ProcessEngine:
             cmd.extend(["--max-running", str(self.asked_slots)])
         if self.vision:
             cmd.append("--vision")
+        if self.kv is not None:
+            cmd.extend(["--kv", self.kv])
+        if self.kv_resident is not None:
+            cmd.extend(["--kv-resident", self.kv_resident])
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
@@ -576,6 +597,12 @@ class ProcessEngine:
                     self._capture_info(line)
                     continue
                 if line.startswith("READY "):
+                    if self.kv is not None and self.actual_kv != self.kv:
+                        raise EngineError(f"--kv {self.kv} requested, INFO kv={self.actual_kv or 'missing'}")
+                    if self.kv is not None or self.kv_resident is not None:
+                        print(f"kestrel engine: INFO kv={self.actual_kv or 'unknown'} "
+                              f"kv-resident requested={self.kv_resident or 'default'}",
+                              file=sys.stderr, flush=True)
                     self._apply_granted_slots()
                     self._capture_drafter_load()
                     if self.slots > 1:
@@ -619,6 +646,8 @@ class ProcessEngine:
             if "=" not in part:
                 continue
             key, value = part.split("=", 1)
+            if key == "kv":
+                self.actual_kv = value
             if key == "batch_slots" and value.isdigit():
                 self._granted_slots = int(value)
 

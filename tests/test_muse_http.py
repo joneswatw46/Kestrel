@@ -2,6 +2,8 @@
 """CPU checks for Muse HTTP start/refuse. Nano Tekken stays on the existing path."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import socket
@@ -13,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -20,8 +23,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture  # noqa: E402
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
-from test_text_service import write_official  # noqa: E402
-from text.engine import ProcessEngine, load_startup_sampling  # noqa: E402
+from test_text_service import write_fake_engine, write_official  # noqa: E402
+from text import server  # noqa: E402
+from text.engine import EngineError, ProcessEngine, load_startup_sampling  # noqa: E402
 from text.server import parse_sampling  # noqa: E402
 from text.muse_template import (  # noqa: E402
     ReplyAssembler, encode_chat, encode_single_user, render_chat, render_single_user,
@@ -956,6 +960,101 @@ def test_spec_stays_off(model_dir: Path) -> None:
         raise SystemExit(f"Muse launcher must refuse --spec 2 without a verified assistant: {launched}")
 
 
+def test_kv_startup(base: Path, muse: Path) -> None:
+    nano = base / "nano-kv"
+    write_official(nano)
+    capture = base / "capture.py"
+    capture.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    env = dict(os.environ, KESTREL_TEXT_SERVICE=str(capture))
+    fake = base / "kv-engine"
+    log = base / "kv-argv"
+    info = base / "kv-info"
+    warning = "--kv-resident host requested, but host NUMA VMM is unavailable; using VRAM KV cells"
+    write_fake_engine(fake, f"""
+import json, os, sys
+from pathlib import Path
+with open({str(log)!r}, "a") as out:
+    print(json.dumps([os.getpid(), sys.argv[1:]]), file=out)
+if "host" in sys.argv:
+    print({warning!r}, file=sys.stderr, flush=True)
+print("INFO model=test " + Path({str(info)!r}).read_text() + " batch_slots=1")
+print("READY 1", flush=True)
+sys.stdin.readline()
+""")
+    for model, options, reported in (
+        (nano, [], ""),
+        (nano, ["--kv", "fp8"], "kv=fp8"),
+        (nano, ["--kv-resident", "host"], ""),
+        (nano, ["--kv", "fp8", "--kv-resident", "0"], "kv=fp8"),
+        (muse, ["--kv", "fp16"], "kv=fp16"),
+        (muse, ["--kv", "fp8"], "kv=fp8"),
+        (muse, ["--kv", "nvfp4", "--kv-resident", "auto"], "kv=nvfp4"),
+        (muse, ["--kv", "int8", "--kv-resident", "host"], "kv=int8"),
+    ):
+        cmd = [LAUNCH, "--model-dir", model, "--mock-engine", *options]
+        subprocess.run([*cmd, "--check"], check=True, capture_output=True)
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True, check=True)
+        argv = json.loads(result.stdout)
+        assert [v for i, a in enumerate(argv) if a.startswith("--kv") for v in argv[i:i+2]] == options
+        # Keep launcher argv, substituting the CPU process fixture for MockEngine.
+        argv.remove("--mock-engine")
+        info.write_text(reported)
+        err = io.StringIO()
+        with (patch.dict(os.environ), patch.object(server, "ensure_startup_plan", return_value=model),
+              patch.object(server, "TextServer"), contextlib.redirect_stderr(err)):
+            assert server.main([*argv, "--engine-bin", str(fake)]) == 0, err.getvalue()
+        _, actual = json.loads(log.read_text().splitlines()[-1])
+        assert actual == ["--model", str(model), "--serve", "--spec", "0",
+                          "--max-context", "8192", *options], actual
+        if "--kv" in options:
+            assert "INFO " + reported in err.getvalue()
+        if "host" in options:
+            assert warning in err.getvalue() and "kv-resident requested=host" in err.getvalue()
+
+    for model, flag, value in (
+        (nano, "--kv", "int8"), (nano, "--kv", "fp16"), (nano, "--kv-resident", "auto"),
+        (nano, "--kv", ""), (muse, "--kv-resident", ""), (muse, "--kv-resident", "1"),
+        (muse, "--kv", "bf16"), (muse, "--kv-resident", "gpu"),
+    ):
+        args = ["--model-dir", model, "--mock-engine", flag, value]
+        for prefix in ([LAUNCH, "--check"], [sys.executable, "-B", ROOT / "text/server.py"]):
+            bad = subprocess.run([*prefix, *args], text=True, capture_output=True, timeout=5)
+            assert bad.returncode and flag in bad.stderr, bad
+        try:
+            ProcessEngine(str(fake), str(model), family="muse" if model == muse else "nano",
+                          **{flag[2:].replace("-", "_"): value})
+        except EngineError as exc:
+            assert flag in str(exc)
+        else:
+            raise AssertionError((flag, value))
+
+    info.write_text("kv=int8")
+    engine = ProcessEngine(str(fake), str(muse), family="muse", kv="int8", kv_resident="auto",
+                           ready_timeout=3)
+    try:
+        engine._restart_engine()
+        previous, current = map(json.loads, log.read_text().splitlines()[-2:])
+        assert previous[0] != current[0] and previous[1] == current[1]
+        assert current[1][-4:] == ["--kv", "int8", "--kv-resident", "auto"]
+        for report in ("", "kv=fp16"):
+            info.write_text(report)
+            try:
+                engine._restart_engine()
+            except EngineError as exc:
+                assert "--kv int8" in str(exc) and (report or "kv=missing") in str(exc)
+            else:
+                raise AssertionError("accepted missing or mismatched INFO kv")
+            assert engine.proc is None
+            pid, _ = json.loads(log.read_text().splitlines()[-1])
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            raise AssertionError("failed startup left a child running")
+    finally:
+        engine.close()
+
+
 def test_launcher_starts_mock(model_dir: Path) -> None:
     port = free_port()
     proc = start_server(model_dir, port, "hello", launcher=True)
@@ -1089,6 +1188,7 @@ def main() -> None:
         test_dual_directory_default_spec(dual, assistant)
         test_engine_drafter_load_evidence(base, dual, assistant)
         test_http_refuses_spec16_without_drafter_evidence(base, dual, assistant)
+        test_kv_startup(base, muse)
         test_launcher_starts_mock(muse)
         test_tools(muse)
         test_vision(muse)

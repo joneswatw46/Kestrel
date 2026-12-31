@@ -31,6 +31,17 @@ PR 合併後，刪除該 PR 分支的本機與遠端副本。保留 `main`。永
 
 雙 DGX Spark 與 Windows RTX 5090 留到後續版本。
 
+## 啟動時設定 KV
+
+在原本的 `kestrel --model-dir DIR` 或 `python3 -B text/server.py --model-dir DIR --engine-bin BIN` 後加上 `--kv fp8`、`--kv-resident host` 或兩者。省略的選項不傳給 Basalt，重啟沿用原請求。
+
+| 模型 | `--kv` | `--kv-resident` |
+| --- | --- | --- |
+| 官方原生 Nano | 僅 `fp8` | `0`（預設）、`host` |
+| Muse | `fp16`（預設）、`fp8`、`int8`、`nvfp4` | `0`（預設）、`host`、`auto` |
+
+`0` 使用 GPU 顯存，`host` 請求以主機記憶體承載彈性 KV。Muse 的 `auto` 僅將顯存放不下的全域層移到主機，滑動視窗留在顯存。啟動紀錄中的 resident 只表示請求，主機 NUMA VMM 不可用時會警告並退回 VRAM。顯式指定 `--kv` 時，引擎回報的 `INFO kv=` 缺失或不符就停止啟動。`--check` 與 mock 只驗參數，不驗實際落點。
+
 ## Muse DFlash2
 
 Muse 產品路徑載入官方目標目錄與官方 assistant 目錄，啟動使用顯式 `--assistant`。不讀產品 `.basalt`，不把 drafter 寫進目標 checkpoint，也不在載入時轉換。第一次載入記錄兩份身分，之後載入重核，失敗即關閉。目標-only Muse 仍可載入。Muse `--spec` 為 0..16；省略且 assistant 已核過時為 16，沒有 assistant 時為 0；`--spec >= 2` 且沒有已核 assistant 則失敗。Nano MTP 仍維持 0..4。契約與既有收據見 [Muse DFlash2 雙目錄中間層](docs/muse-dflash.md)。Nano V1 聲明不變。
