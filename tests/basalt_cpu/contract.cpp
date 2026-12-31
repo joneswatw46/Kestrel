@@ -136,9 +136,16 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
     constexpr int kPrefillRows = 64;
     require(kPrefillRows > 16, "prefill regression uses a prompt longer than a decode window");
     require(nano::prompt_exl3_short_chunk(115), "a 115-token prompt stays on the fused EXL3 kernel");
+    require(nano::prompt_exl3_short_chunk(256), "a 256-row chunk stays on the fused EXL3 kernel");
+    require(!nano::prompt_exl3_short_chunk(257), "a 257-row chunk leaves the fused EXL3 kernel");
+    require(!nano::prompt_exl3_short_chunk(258), "a 258-row chunk leaves the fused EXL3 kernel");
     require(!nano::prompt_exl3_short_chunk(32768), "a 32K prompt leaves the fused EXL3 kernel");
     require(!nano::prompt_exl3_expert_gemm(nano::kExl3PromptFusedRows), "24-row experts stay fused");
     require(nano::prompt_exl3_expert_gemm(nano::kExl3PromptFusedRows + 1), "25-row experts use the FP16 GEMM");
+    // Prefill holds the last prompt token, so a 257-token request still runs 256
+    // rows on the fused kernel. 258 tokens is the first 257-row long chunk.
+    require(nano::prompt_exl3_short_chunk(257 - 1), "a 257-token request still prefills a short chunk");
+    require(!nano::prompt_exl3_short_chunk(258 - 1), "a 258-token request prefills the long uniform path");
     // 32K tokens, top-10 of 512: about 640 rows per expert, well above the fused cutoff.
     std::vector<int32_t> bounds((size_t) pack.geo.n_expert + 1, 0);
     const int pairs = 32768 * pack.geo.n_used;
@@ -164,6 +171,71 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
     swapped.n_ff_exp = pack.geo.n_latent;
     require(std::max(swapped.n_latent, swapped.n_ff_exp) == swapped.n_latent,
             "a latent wider than the expert hidden still sizes the FP32 product tile");
+
+    std::vector<const void*> host((size_t) layers * (size_t) experts, reinterpret_cast<const void*>(0x2000));
+    require(nano::prompt_exl3_host_blob(host, 0, 0, experts) == reinterpret_cast<const void*>(0x2000),
+            "long uniform prompt reads the host expert table");
+    require(nano::prompt_exl3_host_blob(up, 0, 0, experts) != nano::prompt_exl3_host_blob(host, 0, 0, experts),
+            "the device table and the host table are distinct copies");
+    require(nano::prompt_exl3_host_blob(host, 0, experts, experts) == nullptr, "host blob lookup stays in range");
+
+    auto even_bounds = [&](int rows) {
+        std::vector<int32_t> plan((size_t) pack.geo.n_expert + 1, 0);
+        const int chunk_pairs = rows * pack.geo.n_used;
+        for (int e = 0; e < pack.geo.n_expert; ++e)
+            plan[(size_t) e + 1] = (int32_t) ((int64_t) (e + 1) * chunk_pairs / pack.geo.n_expert);
+        return plan;
+    };
+    auto concentrated_bounds = [&](int rows, int hot_rows) {
+        std::vector<int32_t> plan((size_t) pack.geo.n_expert + 1, 0);
+        const int chunk_pairs = rows * pack.geo.n_used;
+        plan[1] = std::min(hot_rows, chunk_pairs);
+        for (int e = 1; e < pack.geo.n_expert; ++e) {
+            const int left = chunk_pairs - plan[(size_t) e];
+            const int slots = pack.geo.n_expert - e;
+            plan[(size_t) e + 1] = plan[(size_t) e] + (slots ? left / slots : 0);
+        }
+        plan[(size_t) pack.geo.n_expert] = chunk_pairs;
+        return plan;
+    };
+
+    for (const int rows : {115, 256, 257, 258, 512, 4096, 16384}) {
+        const char* why = nullptr;
+        auto plan = even_bounds(rows);
+        require(nano::prompt_exl3_uniform_fits(pack.geo, rows, plan.data(), why),
+                why ? why : "uniform EXL3 prompt plan fits its buffers");
+        const nano::PromptExl3UniformBufs bufs = nano::prompt_exl3_uniform_bufs(pack.geo, rows);
+        require(bufs.buf_rows >= rows, "prompt buffers cover the chunk");
+        require(bufs.host_pairs >= (int64_t) rows * pack.geo.n_used, "host tok/dst buffers cover every pair");
+        require(bufs.scratch_entries >= nano::prompt_exl3_scratch_entries(bufs.buf_rows, pack.geo.n_used, pack.geo.n_expert),
+                "scratch covers the fused remainder");
+        require(bufs.gemm_tile == nano::kExl3PromptGemmTile, "GEMM tile matches the long-chunk tile");
+        require(bufs.gemm_wide >= pack.geo.n_latent && bufs.gemm_wide >= pack.geo.n_ff_exp,
+                "GEMM tile covers up and down widths");
+        if (rows > nano::kExl3PromptShortRows) {
+            std::vector<int> fused, gemm;
+            nano::prompt_exl3_split(plan.data(), pack.geo.n_expert, fused, gemm);
+            require(!fused.empty() || !gemm.empty(), "a long chunk routes at least one expert");
+        }
+    }
+    {
+        const char* why = nullptr;
+        auto mixed = concentrated_bounds(258, nano::kExl3PromptFusedRows);
+        require(nano::prompt_exl3_uniform_fits(pack.geo, 258, mixed.data(), why),
+                why ? why : "258-row mixed fused/GEMM plan fits");
+        std::vector<int> fused, gemm;
+        nano::prompt_exl3_split(mixed.data(), pack.geo.n_expert, fused, gemm);
+        require(!fused.empty(), "24-row experts stay on the fused remainder");
+        auto hot = concentrated_bounds(4096, nano::kExl3PromptFusedRows + 1);
+        require(nano::prompt_exl3_uniform_fits(pack.geo, 4096, hot.data(), why),
+                why ? why : "4096-row plan with a GEMM expert fits");
+        nano::prompt_exl3_split(hot.data(), pack.geo.n_expert, fused, gemm);
+        require(!gemm.empty(), "25-row experts take the FP16 GEMM");
+        auto too_wide = even_bounds(257);
+        too_wide.back() -= 1;
+        require(!nano::prompt_exl3_uniform_fits(pack.geo, 257, too_wide.data(), why),
+                "a truncated expert plan is rejected");
+    }
 }
 
 static void bind_exl3_fixture(const fs::path& root) {

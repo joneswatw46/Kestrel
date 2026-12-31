@@ -376,6 +376,10 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
     const int NE = g.n_expert, LT = g.n_latent, F = g.n_ff_exp, k = g.n_used;
     const int pairs = rows * k;
+    if (rows > rows_ || pairs > rows_ * k)
+        throw std::runtime_error("mistral5: uniform EXL3 prompt chunk exceeds the open buffers");
+    if (up_h_.size() < (size_t) (l + 1) * (size_t) NE)
+        throw std::runtime_error("mistral5: uniform EXL3 prompt host expert table is missing");
     const ExpertLayer& layer = m_.pack().experts[(size_t) l];
     bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
     if (cudaMemcpyAsync(exl3_bounds_h_, eb_.bounds, (size_t) (NE + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost, st) !=
@@ -384,6 +388,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         cudaMemcpyAsync(exl3_dst_h_, eb_.dst, (size_t) pairs * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||
         cudaStreamSynchronize(st) != cudaSuccess)
         throw std::runtime_error("mistral5: uniform EXL3 prompt bounds");
+    const char* unfit = nullptr;
+    if (!prompt_exl3_uniform_fits(g, rows, exl3_bounds_h_, unfit))
+        throw std::runtime_error(unfit ? unfit : "mistral5: uniform EXL3 prompt plan exceeds its buffers");
 
     std::vector<int> fused, gemm;
     prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
@@ -414,7 +421,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         uint16_t *up[kDq], *down[kDq];
         for (int j = 0; j < count; ++j) {
             const int e = gemm[(size_t) (i + j)];
-            const void* blob = up_ptrs_[(size_t) l * NE + (size_t) e];
+            const void* blob = prompt_exl3_host_blob(up_h_, l, e, NE);
             if (!blob) throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
             blobs[j] = blob;
             up[j] = exl3_up_f16_ + (size_t) j * matrix;
@@ -428,6 +435,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             float* product = exl3_gemm_prod_ + (size_t) j * tile * wide;
             for (int t = exl3_bounds_h_[e]; t < exl3_bounds_h_[e + 1]; t += (int) tile) {
                 const int nr = std::min((int) tile, exl3_bounds_h_[e + 1] - t);
+                if (nr > (int) tile || t < 0 || t + nr > pairs)
+                    throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM tile exceeds its scratch");
                 expert_half(lat, eb_.tok + t, act, nr, LT, 0.f, st);
                 gemm_ex(up[j], F, LT, act, nr, product);
                 expert_half(product, nullptr, act, nr, F, g.clamp, st);
@@ -446,7 +455,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         int32_t row = 0;
         for (size_t gidx = 0; gidx < fused.size(); ++gidx) {
             const int e = fused[gidx];
-            const void* blob = up_ptrs_[(size_t) l * NE + (size_t) e];
+            const void* blob = prompt_exl3_host_blob(up_h_, l, e, NE);
             if (!blob) throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
             ptr[gidx] = (unsigned long long) blob;
             start[gidx] = row;
@@ -458,6 +467,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         }
         start[fused.size()] = row;
         const int32_t ng = (int32_t) fused.size();
+        const int64_t fuse_cap = std::min<int64_t>((int64_t) rows_ * k, (int64_t) kExl3PromptFusedRows * NE);
+        if (row < 0 || (int64_t) row > fuse_cap)
+            throw std::runtime_error("mistral5: uniform EXL3 prompt fused plan exceeds its buffers");
         if (row > 0) {
             std::memcpy(exl3_tok_h_, tok.data(), (size_t) row * sizeof(int32_t));
             std::memcpy(exl3_dst_h_, dst.data(), (size_t) row * sizeof(int32_t));

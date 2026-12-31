@@ -74,6 +74,7 @@ def main() -> int:
         return 1
     print("spec/vision role audit: EXL3 adapter provides every required dest")
     print("uniform EXL3 prompt path: VRAM-tier table, not the mixed-rate v8 blob table")
+    print("uniform EXL3 prompt branches: fused <=256, long host-table GEMM, experts <=24 fused vs GEMM")
     print("per-tensor dequant vs official")
     for label, prefix, official_name in exl3.matrix_pairs():
         if prefix == "lm_head":

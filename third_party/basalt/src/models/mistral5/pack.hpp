@@ -6,6 +6,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -194,6 +195,104 @@ inline void prompt_exl3_split(const int32_t* bounds, int n_expert, std::vector<i
         if (n <= 0) continue;
         (prompt_exl3_expert_gemm(n) ? gemm : fused).push_back(e);
     }
+}
+
+/// Host copy of the VRAM-tier expert table. The long uniform prompt path reads
+/// blob addresses on the host before dequant; `up_ptrs_` is the device copy and
+/// must not be indexed from the CPU.
+inline const void* prompt_exl3_host_blob(const std::vector<const void*>& host, int layer, int expert, int n_expert) {
+    if (layer < 0 || expert < 0 || n_expert <= 0 || expert >= n_expert) return nullptr;
+    const size_t at = (size_t) layer * (size_t) n_expert + (size_t) expert;
+    return at < host.size() ? host[at] : nullptr;
+}
+
+inline constexpr int kExl3PromptMinChunk = 512;
+inline constexpr int kExl3PromptMaxChunk = 16384;
+
+/// Prompt buffers round a read up to the next 512-row step, capped at 16K.
+inline int prompt_exl3_buf_rows(int rows) {
+    const int want = (std::max(rows, 1) + kExl3PromptMinChunk - 1) / kExl3PromptMinChunk * kExl3PromptMinChunk;
+    return std::min(want, kExl3PromptMaxChunk);
+}
+
+/// Scratch entries for the fused uniform-EXL3 kernel: the short-path slice, or
+/// the compact fused remainder of a long chunk, whichever is larger.
+inline int64_t prompt_exl3_scratch_entries(int buf_rows, int n_used, int n_expert) {
+    const int used = std::max(n_used, 1);
+    const int slice = std::max(1, kExl3PromptMaxChunk / used);
+    const int64_t short_entries = (int64_t) std::min(std::max(buf_rows, 1), slice) * used;
+    const int64_t fused_cap =
+        std::min<int64_t>((int64_t) std::max(buf_rows, 1) * used, (int64_t) kExl3PromptFusedRows * std::max(n_expert, 0));
+    return std::max(short_entries, fused_cap);
+}
+
+struct PromptExl3UniformBufs {
+    int buf_rows = 0;
+    int64_t host_pairs = 0;
+    int64_t fuse_pairs = 0;
+    int64_t scratch_entries = 0;
+    int gemm_tile = 0;
+    int gemm_wide = 0;
+};
+
+inline PromptExl3UniformBufs prompt_exl3_uniform_bufs(const Geometry& g, int rows) {
+    PromptExl3UniformBufs b;
+    b.buf_rows = prompt_exl3_buf_rows(rows);
+    b.host_pairs = (int64_t) b.buf_rows * std::max(g.n_used, 0);
+    b.fuse_pairs = std::min(b.host_pairs, (int64_t) kExl3PromptFusedRows * std::max(g.n_expert, 0));
+    b.scratch_entries = prompt_exl3_scratch_entries(b.buf_rows, g.n_used, g.n_expert);
+    b.gemm_tile = kExl3PromptGemmTile;
+    b.gemm_wide = std::max(g.n_latent, g.n_ff_exp);
+    return b;
+}
+
+/// Check a long uniform-EXL3 chunk against the buffers `begin()` opens for it.
+inline bool prompt_exl3_uniform_fits(const Geometry& g, int rows, const int32_t* bounds, const char*& why) {
+    why = nullptr;
+    if (rows < 1 || !bounds || g.n_expert <= 0 || g.n_used <= 0) {
+        why = "empty uniform EXL3 prompt plan";
+        return false;
+    }
+    if (prompt_exl3_short_chunk(rows)) return true;
+    const PromptExl3UniformBufs bufs = prompt_exl3_uniform_bufs(g, rows);
+    if (rows > bufs.buf_rows) {
+        why = "chunk rows exceed prompt buffers";
+        return false;
+    }
+    const int64_t pairs = (int64_t) rows * g.n_used;
+    if (pairs > bufs.host_pairs) {
+        why = "sorted pairs exceed host tok/dst buffers";
+        return false;
+    }
+    if (bounds[0] != 0 || bounds[g.n_expert] != (int32_t) pairs) {
+        why = "expert bounds do not cover every pair";
+        return false;
+    }
+    std::vector<int> fused, gemm;
+    prompt_exl3_split(bounds, g.n_expert, fused, gemm);
+    int64_t fused_pairs = 0;
+    int max_gemm = 0;
+    for (int e = 0; e < g.n_expert; ++e) {
+        if (bounds[e + 1] < bounds[e]) {
+            why = "expert bounds are not monotonic";
+            return false;
+        }
+    }
+    for (int e : fused) fused_pairs += bounds[e + 1] - bounds[e];
+    for (int e : gemm) max_gemm = std::max(max_gemm, bounds[e + 1] - bounds[e]);
+    if (fused_pairs > bufs.fuse_pairs) {
+        why = "fused pairs exceed compact plan buffers";
+        return false;
+    }
+    if (fused_pairs > bufs.scratch_entries) {
+        why = "fused pairs exceed expert scratch";
+        return false;
+    }
+    if (max_gemm > 0 && (bufs.gemm_tile < 1 || bufs.gemm_wide < g.n_latent || bufs.gemm_wide < g.n_ff_exp)) {
+        why = "GEMM tile does not cover the expert widths";
+        return false;
+    }
+    return true;
 }
 
 /// The blocks of a layer pattern (M, *, - and E letters); false with `err` on a letter or order this engine does not run.
