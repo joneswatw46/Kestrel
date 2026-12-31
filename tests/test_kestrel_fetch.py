@@ -966,11 +966,16 @@ class FetchTests(unittest.TestCase):
         self.assertNotIn("missing/Gone-Base", repos)
 
     def test_non_official_terminal_is_not_preferred_sampling(self):
+        HUB.repos["solo/No-Base"]["files"]["generation_config.json"] = json.dumps({
+            "temperature": 0.1,
+        }).encode("utf-8")
+        HUB.repos["solo/No-Base"]["files"]["tokenizer.json"] = json.dumps({
+            "terminal": True,
+        }).encode("utf-8")
         HUB.add_repo(
             "merge/Terminal-And-Missing",
             "34343434343434343434343434343434343434ab",
             {
-                "generation_config.json": json.dumps({"temperature": 0.9}),
                 "README.md": (
                     "---\nbase_model:\n  - solo/No-Base\n  - missing/Does-Not-Exist\n"
                     "base_model_relation: merge\n---\n# terminal merge\n"
@@ -986,7 +991,12 @@ class FetchTests(unittest.TestCase):
         self.assertFalse(sidecar["upstream"]["resolved"])
         self.assertEqual(sidecar["upstream"]["official_repo"], "solo/No-Base")
         self.assertEqual(sidecar["sampling"]["packer_preference"], "downloaded")
-        self.assertEqual(sidecar["sampling"]["temperature"], 0.9)
+        self.assertNotIn("temperature", sidecar["sampling"])
+        self.assertIn("packer_preference", sidecar["sampling"]["packer_note"])
+        self.assertFalse((self.dir / "generation_config.json").exists())
+        self.assertFalse((self.dir / "tokenizer.json").exists())
+        self.assertFalse(sidecar["sampling"]["created_generation_config"]["written"])
+        self.assertEqual(sidecar["supplements"], [])
 
     def test_repeat_download_keeps_created_files_verifiable(self):
         first, _ = self.download("quant/Official-7B-GGUF")

@@ -48,7 +48,7 @@ python3 -B tools/kestrel-fetch verify --dir DIR
 
 同一時間，若本機缺少執行所需的小檔（tokenizer、chat template、`config.json`、視覺 preprocessor／processor 設定等），且這些檔不是權重，就只從選定的官方上游複製並核對，不從其他合併父倉庫補檔。補齊紀錄在 `supplements`。再次下載同一目錄時，先前建立的 `generation_config.json` 與補齊檔仍記在 sidecar 裡，`verify` 會繼續核對。
 
-目標是：這支工具加上後續第一次 `.kestrel` 轉換之後，推論不再需要回頭讀原始權重目錄以外的來源。`.kestrel` 打包器應優先採用 sidecar 裡 `sampling.official` 的上游官方取樣值（`sampling.packer_preference`）。
+目標是：這支工具加上後續第一次 `.kestrel` 轉換之後，推論不再需要回頭讀原始權重目錄以外的來源。`.kestrel` 打包器應跟隨 `sampling.packer_preference`：只有該欄為 `official_upstream` 時才採用 `sampling.official`。非官方終點倉庫的參數不會寫進缺失的 `generation_config.json`，也不會當成補齊來源。
 
 ## `kestrel-source.json` schema v1
 

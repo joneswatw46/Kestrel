@@ -1113,10 +1113,11 @@ def build_sidecar(
             **flat_sampling,
             "packer_preference": preferred,
             "packer_note": (
-                "The .kestrel packer should prefer sampling.values from "
-                "sampling.official when official.generation_config is present; "
-                "otherwise use sampling.downloaded.generation_config. README presets "
-                "are advisory and marked source=readme."
+                "Follow sampling.packer_preference. The flat sampling fields come from "
+                "sampling.official only when packer_preference is official_upstream; "
+                "otherwise they come from sampling.downloaded. A non-official terminal "
+                "is not an official sampling source. README presets are advisory and "
+                "marked source=readme."
             ),
             "downloaded": downloaded_sampling,
             "official": official_sampling,
@@ -1323,13 +1324,20 @@ def download_repo(
     official_commit = upstream.get("official_commit")
     official_files = files
     official_info = info
+    official_hop = next(
+        (hop for hop in (upstream.get("chain") or []) if hop.get("repo") == official_repo),
+        None,
+    )
+    use_official_upstream = bool(
+        official_repo and official_commit and official_hop and official_hop.get("official")
+    )
     if classification["official"]:
         official_sampling = {
             **downloaded_sampling,
             "generation_config_saved": False,
         }
         official_raw = downloaded_raw
-    elif official_repo and official_commit:
+    elif use_official_upstream:
         off_info = hub.model_info(official_repo, official_commit)
         off_files = hub.list_files(off_info["repo"], off_info["commit"])
         _, off_readme = load_card(hub, off_info, off_files)
