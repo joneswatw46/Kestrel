@@ -21,7 +21,12 @@ OFFICIAL_SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 FINETUNE_SHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 QUANT_SHA = "cccccccccccccccccccccccccccccccccccccccc"
 BARE_SHA = "dddddddddddddddddddddddddddddddddddddddd"
+MERGE_SHA = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+OTHER_SHA = "ffffffffffffffffffffffffffffffffffffffff"
+NVFP4_SHA = "1111111111111111111111111111111111111111"
+INDENT_SHA = "2222222222222222222222222222222222222222"
 TOKEN = "hf_test_token_do_not_log"
+CDN_AUTH = []
 
 
 def git_blob(data: bytes) -> str:
@@ -41,6 +46,8 @@ class FakeHub:
         self.range_hits = []
         self.auth_headers = []
         self.corrupt = set()
+        self.redirect_lfs = False
+        self.cdn_base = ""
 
     def add_repo(self, repo, sha, files, card=None, tags=None):
         stored = {}
@@ -151,6 +158,14 @@ class Handler(BaseHTTPRequestHandler):
             if data is None:
                 self._send(404, "missing file")
                 return
+            if HUB.redirect_lfs and (rel.endswith(".safetensors") or rel.endswith(".gguf") or len(data) > 64):
+                location = f"{HUB.cdn_base}/cdn/{repo}/{rel}"
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("X-Linked-Etag", '"' + sha256(data) + '"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if (repo, rel) in HUB.corrupt:
                 data = data + b"corrupt"
             rng = self.headers.get("Range")
@@ -177,6 +192,45 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, "no")
 
 
+class CdnHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization") or ""
+        CDN_AUTH.append(auth)
+        if auth:
+            body = b"cdn rejected authorization"
+            self.send_response(403)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        # /cdn/org/name/file
+        parts = path.lstrip("/").split("/", 3)
+        if len(parts) < 4 or parts[0] != "cdn":
+            self.send_response(404)
+            self.end_headers()
+            return
+        repo = parts[1] + "/" + parts[2]
+        rel = parts[3]
+        data = HUB.repos.get(repo, {}).get("files", {}).get(rel)
+        if data is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        # CDN ETag is intentionally not the LFS oid.
+        fake = "ab" * 32
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("ETag", '"' + fake + '"')
+        self.end_headers()
+        self.wfile.write(data)
+
+
 class FetchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -185,17 +239,27 @@ class FetchTests(unittest.TestCase):
         cls.thread.start()
         host, port = cls.server.server_address
         cls.endpoint = f"http://{host}:{port}"
+        cls.cdn = ThreadingHTTPServer(("127.0.0.1", 0), CdnHandler)
+        cls.cdn_thread = threading.Thread(target=cls.cdn.serve_forever, daemon=True)
+        cls.cdn_thread.start()
+        cdn_host, cdn_port = cls.cdn.server_address
+        cls.cdn_base = f"http://{cdn_host}:{cdn_port}"
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.cdn.shutdown()
+        cls.cdn.server_close()
 
     def setUp(self):
         HUB.repos.clear()
         HUB.range_hits.clear()
         HUB.auth_headers.clear()
         HUB.corrupt.clear()
+        HUB.redirect_lfs = False
+        HUB.cdn_base = self.cdn_base
+        CDN_AUTH.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name) / "model"
         os.environ["HF_TOKEN"] = TOKEN
@@ -275,6 +339,85 @@ class FetchTests(unittest.TestCase):
             {
                 "README.md": "# mystery gguf\n",
                 "model.gguf": b"BARE-GGUF-" + b"q" * 80,
+            },
+            tags=["gguf"],
+        )
+        HUB.add_repo(
+            "meta/Official-NVFP4",
+            NVFP4_SHA,
+            {
+                "config.json": json.dumps({"model_type": "demo"}),
+                "generation_config.json": json.dumps({"temperature": 0.6, "top_p": 0.95}),
+                "README.md": "# official nvfp4\n",
+                "model.safetensors": b"NVFP4-WEIGHTS-" + b"n" * 80,
+            },
+            tags=["nvfp4"],
+        )
+        HUB.add_repo(
+            "acme/Official-Other",
+            OTHER_SHA,
+            {
+                "config.json": json.dumps({"model_type": "other"}),
+                "generation_config.json": json.dumps({"temperature": 0.2}),
+                "tokenizer.json": json.dumps({"other": True}),
+                "README.md": "# other official\n",
+                "model.safetensors": b"OTHER-WEIGHTS-" + b"o" * 80,
+            },
+        )
+        HUB.add_repo(
+            "merge/Two-Parents",
+            MERGE_SHA,
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - acme/Official-7B\n  - acme/Official-Other\n"
+                    "base_model_relation: merge\n---\n# merge\n"
+                ),
+                "model.safetensors": b"MERGE-WEIGHTS-" + b"m" * 80,
+            },
+            card={
+                "base_model": ["acme/Official-7B", "acme/Official-Other"],
+                "base_model_relation": "merge",
+            },
+        )
+        HUB.add_repo(
+            "lab/SFT-A",
+            "3333333333333333333333333333333333333333",
+            {
+                "README.md": "---\nbase_model: acme/Official-7B\nbase_model_relation: finetune\n---\n# a\n",
+                "model.safetensors": b"SFT-A-" + b"a" * 80,
+            },
+            card={"base_model": "acme/Official-7B", "base_model_relation": "finetune"},
+        )
+        HUB.add_repo(
+            "lab/SFT-B",
+            "4444444444444444444444444444444444444444",
+            {
+                "README.md": "---\nbase_model: acme/Official-7B\nbase_model_relation: finetune\n---\n# b\n",
+                "model.safetensors": b"SFT-B-" + b"b" * 80,
+            },
+            card={"base_model": "acme/Official-7B", "base_model_relation": "finetune"},
+        )
+        HUB.add_repo(
+            "merge/Shared-Ancestor",
+            "5555555555555555555555555555555555555555",
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - lab/SFT-A\n  - lab/SFT-B\n"
+                    "base_model_relation: merge\n---\n# shared\n"
+                ),
+                "model.safetensors": b"SHARED-" + b"s" * 80,
+            },
+            card={"base_model": ["lab/SFT-A", "lab/SFT-B"], "base_model_relation": "merge"},
+        )
+        HUB.add_repo(
+            "lab/Indented-Base",
+            INDENT_SHA,
+            {
+                "README.md": (
+                    "---\nbase_model:\n  - acme/Official-7B\n"
+                    "base_model_relation: quantized\n---\n# indented\n"
+                ),
+                "model.gguf": b"INDENT-GGUF-" + b"i" * 80,
             },
             tags=["gguf"],
         )
@@ -366,6 +509,10 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(created["values"]["temperature"]["source"], "generation_config")
         self.assertEqual(created["values"]["temperature"]["commit"], OFFICIAL_SHA)
         self.assertEqual(created["sha256"], sha256(created_path.read_bytes()))
+        self.assertFalse(sidecar["sampling"]["downloaded"]["generation_config_present"])
+        self.assertEqual(sidecar["sampling"]["downloaded"]["generation_config"], {})
+        self.assertFalse(sidecar["sampling"]["generation_config_differs"])
+        self.assertIsNone(sidecar["requested_revision"])
         verified = kf.verify_dir(self.dir)
         self.assertTrue(verified["verification"]["ok"])
 
@@ -405,6 +552,54 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         rc = kf.main(["verify", "--dir", str(self.dir)])
         self.assertEqual(rc, 0)
+
+    def test_complete_partial_is_verified_without_range(self):
+        self.dir.mkdir(parents=True)
+        payload = HUB.repos["acme/Official-7B"]["files"]["model.safetensors"]
+        partial = self.dir / "model.safetensors.kestrel-partial"
+        partial.write_bytes(payload)
+        sidecar, _ = self.download("acme/Official-7B")
+        self.assertTrue(sidecar["verification"]["ok"])
+        self.assertEqual((self.dir / "model.safetensors").read_bytes(), payload)
+        self.assertFalse(partial.exists())
+        self.assertFalse(any(hit[1] == "model.safetensors" for hit in HUB.range_hits))
+
+    def test_redirect_strips_token_and_ignores_cdn_etag(self):
+        HUB.redirect_lfs = True
+        sidecar, _ = self.download("acme/Official-7B")
+        self.assertTrue(sidecar["verification"]["ok"])
+        self.assertTrue(CDN_AUTH)
+        self.assertTrue(all(header == "" for header in CDN_AUTH))
+        self.assertTrue((self.dir / "model.safetensors").is_file())
+
+    def test_merge_walks_later_parents_and_shared_ancestor(self):
+        sidecar, _ = self.download("merge/Two-Parents")
+        repos = [hop["repo"] for hop in sidecar["upstream"]["chain"]]
+        self.assertIn("acme/Official-7B", repos)
+        self.assertIn("acme/Official-Other", repos)
+        self.assertTrue(sidecar["upstream"]["resolved"])
+        self.assertNotEqual(sidecar["upstream"]["reason"], "cycle at acme/Official-7B")
+        self.dir = Path(self.tmp.name) / "shared"
+        shared, _ = self.download("merge/Shared-Ancestor")
+        shared_repos = [hop["repo"] for hop in shared["upstream"]["chain"]]
+        self.assertIn("lab/SFT-A", shared_repos)
+        self.assertIn("lab/SFT-B", shared_repos)
+        self.assertIn("acme/Official-7B", shared_repos)
+        self.assertTrue(shared["upstream"]["resolved"])
+        self.assertEqual(shared["upstream"]["official_repo"], "acme/Official-7B")
+
+    def test_indented_readme_base_model_list(self):
+        sidecar, _ = self.download("lab/Indented-Base")
+        self.assertTrue(sidecar["upstream"]["resolved"])
+        self.assertEqual(sidecar["upstream"]["official_repo"], "acme/Official-7B")
+        self.assertEqual(sidecar["classification"]["base_model"], ["acme/Official-7B"])
+
+    def test_official_nvfp4_name_stays_official(self):
+        sidecar, _ = self.download("meta/Official-NVFP4")
+        self.assertTrue(sidecar["official"])
+        self.assertEqual(sidecar["classification"]["kind"], "official")
+        self.assertEqual(sidecar["upstream"]["official_repo"], "meta/Official-NVFP4")
+        self.assertEqual(sidecar["sampling"]["packer_preference"], "downloaded")
 
 
 if __name__ == "__main__":

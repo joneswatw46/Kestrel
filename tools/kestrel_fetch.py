@@ -66,7 +66,6 @@ NAME_MARKERS = (
     ("abliterat", "abliterated"),
     ("exl3", "exl3"),
     ("gguf", "gguf"),
-    ("nvfp4", "nvfp4"),
     ("gptq", "gptq"),
     ("awq", "awq"),
     ("-merge", "merge"),
@@ -262,9 +261,10 @@ def parse_front_matter(text):
     for line in lines[1:]:
         if line.strip() == "---":
             break
-        if line.startswith("- ") and key:
+        stripped = line.strip()
+        if stripped.startswith("- ") and key:
             current = out.get(key)
-            item = line[2:].strip().strip("'\"")
+            item = stripped[2:].strip().strip("'\"")
             if isinstance(current, list):
                 current.append(item)
             elif current in (None, ""):
@@ -329,7 +329,7 @@ def classify_repo(repo, card, files, tags):
     if not official:
         if relation in NON_OFFICIAL_RELATIONS:
             kind = "finetune" if relation.startswith("fine") else relation
-        elif "gguf" in reasons or "nvfp4" in reasons or "exl3" in reasons or "gptq" in reasons or "awq" in reasons:
+        elif "gguf" in reasons or "exl3" in reasons or "gptq" in reasons or "awq" in reasons:
             kind = "quantized"
         elif "uncensored" in reasons:
             kind = "uncensored"
@@ -490,11 +490,36 @@ def diff_generation_params(local, upstream):
     return differences
 
 
+class HubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow Hub redirects, keep the Hub ETag, and drop Authorization off-host."""
+
+    def __init__(self):
+        super().__init__()
+        self.linked_etag = ""
+
+    def reset(self):
+        self.linked_etag = ""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        linked = headers.get("X-Linked-Etag") or headers.get("ETag") or ""
+        if linked:
+            self.linked_etag = linked
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = urllib.parse.urlsplit(req.full_url).netloc
+        new_host = urllib.parse.urlsplit(newurl).netloc
+        if old_host != new_host and new_req.has_header("Authorization"):
+            new_req.remove_header("Authorization")
+        return new_req
+
+
 class HuggingFaceHub:
     def __init__(self, endpoint=None, token=None, opener=None):
         self.endpoint = hf_endpoint(endpoint)
         self.token = hf_token() if token is None else token
-        self.opener = opener or urllib.request.build_opener()
+        self.redirects = HubRedirectHandler()
+        self.opener = opener or urllib.request.build_opener(self.redirects)
 
     def _headers(self, extra=None):
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -620,6 +645,15 @@ class HuggingFaceHub:
             if resume_from > entry["size"]:
                 partial.unlink()
                 resume_from = 0
+            elif resume_from == entry["size"]:
+                result = verify_local_file(partial, entry)
+                if result["ok"]:
+                    os.replace(partial, final)
+                    if log:
+                        log(f"resumed {rel} sha256={result['sha256']}")
+                    return {"path": rel, "skipped": False, "resumed": True, **result}
+                partial.unlink()
+                resume_from = 0
 
         quoted_repo = urllib.parse.quote(repo, safe="/")
         quoted_path = urllib.parse.quote(rel, safe="/")
@@ -630,9 +664,17 @@ class HuggingFaceHub:
 
         resumed = False
         etag = ""
+        self.redirects.reset()
         with self._request(url, extra_headers=extra) as response:
             status = getattr(response, "status", None) or response.getcode()
-            etag = normalize_etag(response.headers.get("ETag") or response.headers.get("X-Linked-Etag") or "")
+            if self.redirects.linked_etag:
+                etag = normalize_etag(self.redirects.linked_etag)
+            else:
+                final_host = urllib.parse.urlsplit(response.geturl()).netloc
+                hub_host = urllib.parse.urlsplit(self.endpoint).netloc
+                if final_host == hub_host:
+                    etag = normalize_etag(
+                        response.headers.get("X-Linked-Etag") or response.headers.get("ETag") or "")
             mode = "ab" if resume_from and status == 206 else "wb"
             if resume_from and status == 206:
                 resumed = True
@@ -800,10 +842,10 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         if not looks_like_repo_id(parent):
             unresolved_reason = f"base_model is not an HF repo id: {parent}"
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
-            break
+            continue
         if parent in seen:
-            unresolved_reason = f"cycle at {parent}"
-            break
+            # Shared ancestors and merge parents that meet again are not cycles.
+            continue
         seen.add(parent)
         try:
             info = hub.model_info(parent)
@@ -812,7 +854,7 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
         except FetchError as exc:
             unresolved_reason = f"could not resolve {parent}: {exc}"
             chain.append({"repo": parent, "commit": None, "relation": rel, "official": False})
-            break
+            continue
         classification = classify_repo(info["repo"], card, files, info.get("tags"))
         chain.append({
             "repo": info["repo"],
@@ -820,15 +862,10 @@ def walk_upstream(hub, start_repo, start_commit, start_card, start_class):
             "relation": rel,
             "official": classification["official"],
         })
-        if classification["official"] or not classification["base_model"]:
+        if classification["official"] and (official is None or not official[2]["official"]):
             official = (info["repo"], info["commit"], classification, card, files)
-            if classification["official"] or not classification["base_model"]:
-                # Keep walking other merge parents only if we have not found an official root.
-                if classification["official"] or not classification["base_model"]:
-                    if not pending:
-                        break
-                    if classification["official"]:
-                        break
+        elif not classification["base_model"] and official is None:
+            official = (info["repo"], info["commit"], classification, card, files)
         next_bases = classification.get("base_model") or []
         next_rel = classification.get("base_model_relation") or "derivative"
         for base in next_bases:
@@ -1245,8 +1282,12 @@ def download_repo(
             "generation_config_saved": saved,
             "readme": official_readme,
         }
-        differences = diff_generation_params(downloaded_params, official_params)
-        differs = bool(differences)
+        if downloaded_cfg is None:
+            differences = []
+            differs = False
+        else:
+            differences = diff_generation_params(downloaded_params, official_params)
+            differs = bool(differences)
         if with_upstream_weights:
             up_dir = dest / UPSTREAM_DIR / "weights"
             if log:
@@ -1281,18 +1322,9 @@ def download_repo(
         official_sampling,
         log=log,
     )
-    if created_generation_config and created_generation_config.get("written"):
-        created_params = created_generation_config.get("values") or {}
-        downloaded_sampling = {
-            **downloaded_sampling,
-            "generation_config": created_params,
-            "generation_config_present": True,
-            "generation_config_created": True,
-        }
-
     sidecar = build_sidecar(
         repo=info["repo"],
-        requested_revision=revision or "main",
+        requested_revision=revision,
         commit=info["commit"],
         classification=classification,
         files_manifest=manifest,
