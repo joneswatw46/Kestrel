@@ -336,6 +336,40 @@ class Scans(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(Image.open(io.BytesIO(base64.b64decode(got[0].split(",", 1)[1]))).size, (64, 64))
 
+    def test_a_scan_is_found_when_resources_are_inherited_or_a_form_has_none(self):
+        """PDF resources may sit on the Pages node, and a form may draw with its parent's XObjects."""
+        scan = jpeg(320, 240)
+        content = b"q 612 0 0 792 0 0 cm /Im0 Do Q"
+        objects = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 3: b"<< /XObject << /Im0 4 0 R >> >>",
+                   4: jpeg_xobject(scan),
+                   5: f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"\nendstream",
+                   6: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+                   2: b"<< /Type /Pages /Kids [6 0 R] /Count 1 /Resources 3 0 R >>"}
+        out, offsets = io.BytesIO(), {}
+        out.write(b"%PDF-1.4\n")
+        for k in range(1, 7):
+            offsets[k] = out.tell()
+            out.write(f"{k} 0 obj\n".encode() + objects[k] + b"\nendobj\n")
+        xref = out.tell()
+        out.write(b"xref\n0 7\n0000000000 65535 f \n")
+        for k in range(1, 7):
+            out.write(f"{offsets[k]:010d} 00000 n \n".encode())
+        out.write(f"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+        inherited = out.getvalue()
+        self.assertEqual(self.pictures(inherited), ["data:image/jpeg;base64," + b64(scan)])
+        form = (b"<< /Type /XObject /Subtype /Form /BBox [0 0 400 300] /Length 8 >>\nstream\n/Im0 Do\nendstream")
+        pdf = make_scans([b"/Fm0 Do"], {"Im0": jpeg_xobject(scan), "Fm0": form})
+        self.assertEqual(self.pictures(pdf), ["data:image/jpeg;base64," + b64(scan)])
+        from pypdf import PdfReader
+        page = PdfReader(io.BytesIO(inherited), strict=False).pages[0]
+        del page["/Resources"]                         # pypdf copies inherited resources onto the page; drop that copy
+        self.assertIsNotNone(documents._scan_of(page, 1))
+
+    def test_one_bad_xobject_does_not_hide_the_page_scan(self):
+        scan = jpeg(320, 240)
+        pdf = make_scans([b"/ImBad Do /Im0 Do"], {"Im0": jpeg_xobject(scan), "ImBad": b"42"})
+        self.assertEqual(self.pictures(pdf), ["data:image/jpeg;base64," + b64(scan)])
+
 
 def pdf_object(value):
     """A Python value as a PDF object: a dict, a list, a number, a name (a str that starts with /) or a text string; a
@@ -584,7 +618,11 @@ class OfficeFiles(unittest.TestCase):
                  "outer q1 10; q2 20 | done"),
                 ("tracked changes", "<w:p><w:del><w:r><w:delText>old</w:delText><w:br/></w:r>" + box(p("gone")) + "</w:del><w:ins><w:r><w:t>new"
                  "</w:t></w:r></w:ins></w:p><w:p><w:moveFrom><w:r><w:t>moved</w:t></w:r></w:moveFrom></w:p>" + p("b")
-                 + "<w:p><w:moveTo><w:r><w:t>moved</w:t></w:r></w:moveTo></w:p>", "new\n\nb\nmoved")):
+                 + "<w:p><w:moveTo><w:r><w:t>moved</w:t></w:r></w:moveTo></w:p>", "new\n\nb\nmoved"),
+                ("an insertion around a body paragraph", "<w:ins>" + p("inserted") + "</w:ins>", "inserted"),
+                ("an insertion around a row, a cell and a cell paragraph",
+                 "<w:tbl><w:ins><w:tr><w:ins><w:tc><w:ins>" + p("kept") + "</w:ins></w:tc></w:ins></w:tr></w:ins></w:tbl>",
+                 "kept")):
             with self.subTest(name):
                 data = office({"word/document.xml": f'<w:document {W} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
                                                     f"<w:body>{body}</w:body></w:document>"})
