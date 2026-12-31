@@ -6,7 +6,10 @@
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/kernels/f16_bits.hpp"
 #include "basalt/log.hpp"
+
+#include <openssl/evp.h>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -252,6 +255,61 @@ bool bind_exl3_matrix(Pack& p, const std::string& dest, const std::string& prefi
     return true;
 }
 
+bool bind_copy(Pack& p, const std::string& dest, const std::string& src_name, int type, std::string& err);
+
+bool bind_exl3_bf16(Pack& p, const std::string& dest, const std::string& prefix, int64_t rows, int64_t K, std::string& err) {
+    const NativeTensor* tr = src(p, prefix + ".trellis");
+    const NativeTensor* suh = src(p, prefix + ".suh");
+    const NativeTensor* svh = src(p, prefix + ".svh");
+    if (!tr || !suh || !svh) {
+        err = "missing EXL3 matrix " + prefix;
+        return false;
+    }
+    if (!type_from_trellis(*tr)) {
+        err = prefix + " trellis is not a supported EXL3 bitrate";
+        return false;
+    }
+    add_dest(p, dest, kTypeBF16, {(uint64_t) K, (uint64_t) rows}, (uint64_t) rows * (uint64_t) K * 2);
+    NativeRecipe rec;
+    rec.kind = NativeRecipe::Kind::Exl3Bf16;
+    rec.srcs = {prefix + ".trellis", prefix + ".suh", prefix + ".svh"};
+    rec.rows = {rows};
+    rec.cols = K;
+    rec.type = kTypeBF16;
+    p.native.recipes[dest] = std::move(rec);
+    return true;
+}
+
+bool bind_bf16_or_exl3(Pack& p, const std::string& dest, const std::string& prefix, int64_t rows, int64_t K,
+                       std::string& err) {
+    if (src(p, prefix + ".trellis")) return bind_exl3_matrix(p, dest, prefix, rows, K, err);
+    return bind_copy(p, dest, prefix + ".weight", kTypeBF16, err);
+}
+
+bool bind_pad_cat(Pack& p, const std::string& dest, std::vector<std::string> srcs, std::vector<int64_t> rows, int64_t cols,
+                  int64_t pad_to, std::string& err) {
+    int64_t total = 0;
+    for (size_t i = 0; i < srcs.size(); ++i) {
+        const NativeTensor* t = src(p, srcs[i]);
+        if (!t) {
+            err = "missing tensor " + srcs[i];
+            return false;
+        }
+        total += rows[i];
+    }
+    if (pad_to) total = (total + pad_to - 1) / pad_to * pad_to;
+    add_dest(p, dest, kTypeBF16, {(uint64_t) cols, (uint64_t) total}, (uint64_t) total * (uint64_t) cols * 2);
+    NativeRecipe rec;
+    rec.kind = NativeRecipe::Kind::PadCat;
+    rec.srcs = std::move(srcs);
+    rec.rows = std::move(rows);
+    rec.cols = cols;
+    rec.pad_to = pad_to;
+    rec.type = kTypeBF16;
+    p.native.recipes[dest] = std::move(rec);
+    return true;
+}
+
 bool bind_copy(Pack& p, const std::string& dest, const std::string& src_name, int type, std::string& err) {
     const NativeTensor* t = src(p, src_name);
     if (!t) {
@@ -295,7 +353,9 @@ bool bind_exl3_pack(Pack& p, std::string& err) {
                bind_exl3_matrix(p, dest + "attn_qkv.1", a + "k_proj", g.head_dim, E, err) &&
                bind_exl3_matrix(p, dest + "attn_qkv.2", a + "v_proj", g.head_dim, E, err) &&
                bind_exl3_matrix(p, dest + "attn_out", a + "o_proj", E, q_rows, err) &&
-               bind_copy(p, dest + "idx_kw", a + "indexer_wk.weight", kTypeBF16, err) &&
+               bind_bf16_or_exl3(p, dest + "idx_q", a + "indexer_wq_b", (int64_t) g.idx_heads * g.idx_dim, E, err) &&
+               bind_pad_cat(p, dest + "idx_kw", {a + "indexer_wk.weight", a + "indexer_weights_proj.weight"},
+                            {g.idx_dim, g.idx_heads}, E, 16, err) &&
                bind_copy(p, dest + "idx_q_norm", a + "indexer_q_input_norm.weight", kTypeF32, err) &&
                bind_copy(p, dest + "idx_q_norm_b", a + "indexer_q_input_norm.bias", kTypeF32, err) &&
                bind_copy(p, dest + "idx_k_norm", a + "indexer_k_norm.weight", kTypeF32, err) &&
@@ -309,9 +369,9 @@ bool bind_exl3_pack(Pack& p, std::string& err) {
         return bind_copy(p, dest + "moe_norm", prefix + "ffn.shortcut_moe_pre_norm.weight", kTypeF32, err) &&
                bind_copy(p, dest + "moe_router", prefix + "ffn.gate.weight", kTypeBF16, err) &&
                bind_copy(p, dest + "moe_router_bias", prefix + "ffn.router_biases", kTypeF32, err) &&
-               bind_exl3_matrix(p, dest + "moe_lat_down", prefix + "ffn.routed_expert_down_proj", g.n_latent, E, err) &&
+               bind_exl3_bf16(p, dest + "moe_lat_down", prefix + "ffn.routed_expert_down_proj", g.n_latent, E, err) &&
                bind_copy(p, dest + "moe_lat_norm", prefix + "ffn.routed_expert_norm.weight", kTypeF32, err) &&
-               bind_exl3_matrix(p, dest + "moe_lat_up", prefix + "ffn.routed_expert_up_proj", E, g.n_latent, err) &&
+               bind_exl3_bf16(p, dest + "moe_lat_up", prefix + "ffn.routed_expert_up_proj", E, g.n_latent, err) &&
                bind_exl3_matrix(p, dest + "shexp_up", prefix + "ffn.shared_w1", g.n_ff_exp, E, err) &&
                bind_exl3_matrix(p, dest + "shexp_down", prefix + "ffn.shared_w2", E, g.n_ff_exp, err);
     };
@@ -321,7 +381,9 @@ bool bind_exl3_pack(Pack& p, std::string& err) {
         const std::string b = "blk." + std::to_string(blk.layer) + ".";
         if (blk.kind == Kind::Mlp) {
             if (!bind_copy(p, b + "ffn_norm", pref + "ffn_norm.weight", kTypeF32, err) ||
-                !bind_port(b + "ffn", pref + "ffn_connection"))
+                !bind_port(b + "ffn", pref + "ffn_connection") ||
+                !bind_exl3_matrix(p, b + "ffn_up", pref + "ffn.w1", g.n_ff, E, err) ||
+                !bind_exl3_matrix(p, b + "ffn_down", pref + "ffn.w2", E, g.n_ff, err))
                 return false;
         } else {
             if (!bind_copy(p, b + "attn_norm", pref + "attention_norm.weight", kTypeF32, err) ||
@@ -336,7 +398,8 @@ bool bind_exl3_pack(Pack& p, std::string& err) {
                     !bind_exl3_matrix(p, b + "gdp_in.1", pref + "mixer.k_proj", conv_k, E, err) ||
                     !bind_exl3_matrix(p, b + "gdp_in.2", pref + "mixer.v_proj", conv_v, E, err) ||
                     !bind_exl3_matrix(p, b + "gdp_in.3", pref + "mixer.o_gate_proj", gdp_out, E, err) ||
-                    !bind_copy(p, b + "gdp_ab", pref + "mixer.decay_proj.weight", kTypeBF16, err) ||
+                    !bind_pad_cat(p, b + "gdp_ab", {pref + "mixer.decay_proj.weight", pref + "mixer.beta_proj.weight"},
+                                  {g.gdp.heads, (int64_t) g.gdp.heads * g.gdp.n}, E, 0, err) ||
                     !bind_copy(p, b + "gdp_conv", pref + "mixer.conv1d.weight", kTypeF32, err) ||
                     !bind_copy(p, b + "gdp_a_log", pref + "mixer.A_log", kTypeF32, err) ||
                     !bind_copy(p, b + "gdp_dt_bias", pref + "mixer.dt_bias", kTypeF32, err) ||
@@ -357,6 +420,40 @@ bool bind_exl3_pack(Pack& p, std::string& err) {
             !bind_copy(p, "mtp.attn_norm", "mtp.layers.0.attention_norm.weight", kTypeF32, err) ||
             !bind_sdsa("mtp.", "mtp.layers.0.") || !bind_moe("mtp.", "mtp.layers.0.", false))
             return false;
+    }
+    if (g.vision) {
+        const int64_t W = g.v_width, F = g.v_ff, patch = g.v_patch, merge = g.v_merge;
+        if (!bind_copy(p, "v.patch_embd", "model.vision_tower.patch_conv.weight", kTypeBF16, err) ||
+            !bind_copy(p, "v.ln_pre", "model.vision_tower.ln_pre.weight", kTypeF32, err) ||
+            !bind_copy(p, "v.pre_proj_norm", "model.multi_modal_projector.pre_mm_projector_norm.weight", kTypeF32, err) ||
+            !bind_copy(p, "v.merger", "model.multi_modal_projector.patch_merger.weight", kTypeBF16, err) ||
+            !bind_exl3_bf16(p, "v.adapter_in", "model.multi_modal_projector.w_in", E, W, err) ||
+            !bind_exl3_bf16(p, "v.adapter_out", "model.multi_modal_projector.w_out", E, E, err))
+            return false;
+        for (int l = 0; l < g.v_layers; ++l) {
+            const std::string pref = "model.vision_tower.layers." + std::to_string(l) + ".";
+            const std::string b = "v.blk." + std::to_string(l) + ".";
+            if (!bind_copy(p, b + "attn_norm", pref + "attention_norm.weight", kTypeF32, err) ||
+                !bind_copy(p, b + "ffn_norm", pref + "ffn_norm.weight", kTypeF32, err) ||
+                !bind_exl3_bf16(p, b + "attn_out", pref + "attention.o_proj", W, W, err) ||
+                !bind_exl3_bf16(p, b + "ffn_down", pref + "feed_forward.w2", W, F, err))
+                return false;
+            // The encoder reads concatenated BF16 qkv and gate/up. Realize concatenates the three dequantized parts.
+            add_dest(p, b + "attn_qkv", kTypeBF16, {(uint64_t) W, (uint64_t) (3 * W)}, (uint64_t) 3 * W * W * 2);
+            NativeRecipe qkv;
+            qkv.kind = NativeRecipe::Kind::Cat;
+            qkv.srcs = {pref + "attention.q_proj", pref + "attention.k_proj", pref + "attention.v_proj"};
+            qkv.type = kTypeBF16;
+            p.native.recipes[b + "attn_qkv"] = std::move(qkv);
+            add_dest(p, b + "ffn_gate_up", kTypeBF16, {(uint64_t) W, (uint64_t) (2 * F)}, (uint64_t) 2 * F * W * 2);
+            NativeRecipe gu;
+            gu.kind = NativeRecipe::Kind::Cat;
+            gu.srcs = {pref + "feed_forward.w1", pref + "feed_forward.w3"};
+            gu.type = kTypeBF16;
+            p.native.recipes[b + "ffn_gate_up"] = std::move(gu);
+            (void) patch;
+            (void) merge;
+        }
     }
     p.geo.exl3_dense = true;
     return true;
@@ -391,6 +488,147 @@ bool realize_exl3_matrix(const Pack& p, const NativeRecipe& rec, std::vector<uin
     std::memcpy(out.data(), ordered.data(), ordered.size() * 2);
     std::memcpy(out.data() + ordered.size() * 2, su.data(), su.size());
     std::memcpy(out.data() + ordered.size() * 2 + su.size(), sv.data(), sv.size());
+    return true;
+}
+
+int exl3_step_end_local(int k2, int t) {
+    if (k2 % 2 == 0) return (t + 1) * (k2 / 2);
+    return ((t + 1) / 2) * k2 + (t % 2 == 0 ? k2 / 2 : 0);
+}
+
+uint32_t ld32_local(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+void tile_states_local(const uint8_t* tile, int k2, uint16_t st[256]) {
+    const int nw = 4 * k2;
+    for (int t = 0; t < 256; ++t) {
+        const int e = exl3_step_end_local(k2, t), hi = (e - 1) / 32, lo = (hi + nw - 1) % nw;
+        const uint64_t v = ((uint64_t) ld32_local(tile + 4 * lo) << 32) | ld32_local(tile + 4 * hi);
+        st[t] = (uint16_t) (v >> ((hi + 1) * 32 - e));
+    }
+}
+
+uint8_t exl3_perm_local(int t) {
+    static constexpr uint8_t kRowOf4[4] = {0, 1, 8, 9};
+    const int j = t % 8, g = t / 8;
+    return (uint8_t) (((g % 4) * 2 + kRowOf4[j % 4]) * 16 + g / 4 + 8 * (j / 4));
+}
+
+void dequant_inner_local(int type, const uint8_t* w, int n_in, int n_out, float* out) {
+    const int k2 = cpu::exl3_k2(type), kt_n = n_in / 16;
+    const size_t tile = (size_t) 16 * k2;
+    uint16_t st[256];
+    for (int nt = 0; nt < n_out / 16; ++nt)
+        for (int kt = 0; kt < kt_n; ++kt) {
+            tile_states_local(w + ((size_t) nt * kt_n + kt) * tile, k2, st);
+            for (int t = 0; t < 256; ++t) {
+                const uint8_t perm = exl3_perm_local(t);
+                const uint32_t prod = (uint32_t) st[t] * cpu::kExl3Mul1;
+                const int sum = (int) ((prod & 255) + ((prod >> 8) & 255) + ((prod >> 16) & 255) + ((prod >> 24) & 255));
+                const double v = (double) (1024 + sum) * (double) cpu::kExl3KInv + (double) cpu::kExl3KBias;
+                out[(size_t) (16 * nt + perm % 16) * n_in + 16 * kt + perm / 16] =
+                    kernels::f32_from_f16(kernels::f16_from_f32((float) v));
+            }
+        }
+}
+
+void hadamard128_f32(float* x, int n) {
+    const float scale = 1.0f / std::sqrt(128.0f);
+    for (int b0 = 0; b0 < n; b0 += 128) {
+        float* v = x + b0;
+        for (int len = 1; len < 128; len <<= 1)
+            for (int i = 0; i < 128; i += len << 1)
+                for (int j = i; j < i + len; ++j) {
+                    const float a = v[j], c = v[j + len];
+                    v[j] = a + c;
+                    v[j + len] = a - c;
+                }
+        for (int i = 0; i < 128; ++i) v[i] *= scale;
+    }
+}
+
+bool dequant_exl3_bf16(const Pack& p, const std::string& prefix, int64_t rows, int64_t K, std::vector<uint8_t>& out,
+                       std::string& err) {
+    const NativeTensor* tr = src(p, prefix + ".trellis");
+    const NativeTensor* suh = src(p, prefix + ".suh");
+    const NativeTensor* svh = src(p, prefix + ".svh");
+    if (!tr || !suh || !svh) {
+        err = "missing EXL3 matrix " + prefix;
+        return false;
+    }
+    const int type = type_from_trellis(*tr);
+    if (!type || K % 128 || rows % 128) {
+        err = prefix + " cannot dequantize to BF16";
+        return false;
+    }
+    std::vector<uint8_t> raw, su, sv;
+    if (!load_tensor(*tr, raw, err) || !load_tensor(*suh, su, err) || !load_tensor(*svh, sv, err)) return false;
+    const int kt = (int) tr->shape[0], nt = (int) tr->shape[1], words = (int) tr->shape[2];
+    std::vector<uint16_t> ordered((size_t) kt * (size_t) nt * (size_t) words);
+    reorder_tiles(reinterpret_cast<const uint16_t*>(raw.data()), ordered.data(), kt, nt, words);
+    std::vector<float> inner((size_t) rows * (size_t) K);
+    dequant_inner_local(type, reinterpret_cast<const uint8_t*>(ordered.data()), (int) K, (int) rows, inner.data());
+    // W = diag(svh) H_out inner H_in diag(suh), matching y = svh * H (inner * H (suh * x)).
+    for (int64_t r = 0; r < rows; ++r) {
+        float* row = inner.data() + (size_t) r * (size_t) K;
+        hadamard128_f32(row, (int) K);
+        for (int64_t k = 0; k < K; ++k) row[k] *= kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(su.data())[k]);
+    }
+    std::vector<float> col((size_t) rows);
+    for (int64_t k = 0; k < K; ++k) {
+        for (int64_t r = 0; r < rows; ++r) col[(size_t) r] = inner[(size_t) r * (size_t) K + (size_t) k];
+        hadamard128_f32(col.data(), (int) rows);
+        for (int64_t r = 0; r < rows; ++r) inner[(size_t) r * (size_t) K + (size_t) k] = col[(size_t) r];
+    }
+    out.resize((size_t) rows * (size_t) K * 2);
+    for (int64_t r = 0; r < rows; ++r) {
+        const float scale = kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(sv.data())[r]);
+        for (int64_t k = 0; k < K; ++k) {
+            const uint16_t bf = f32_to_bf16(inner[(size_t) r * (size_t) K + (size_t) k] * scale);
+            std::memcpy(out.data() + ((size_t) r * (size_t) K + (size_t) k) * 2, &bf, 2);
+        }
+    }
+    return true;
+}
+
+bool realize_pad_cat(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t>& out, std::string& err) {
+    out.clear();
+    int64_t rows = 0;
+    for (size_t i = 0; i < rec.srcs.size(); ++i) {
+        const NativeTensor* t = src(p, rec.srcs[i]);
+        if (!t || t->dtype != "BF16") {
+            err = rec.srcs[i] + " is not BF16";
+            return false;
+        }
+        const size_t at = out.size();
+        out.resize(at + (size_t) t->bytes);
+        if (!pread_all(t->shard, t->offset, out.data() + at, t->bytes, err)) return false;
+        rows += rec.rows[i];
+    }
+    if (rec.pad_to) {
+        const int64_t padded = (rows + rec.pad_to - 1) / rec.pad_to * rec.pad_to;
+        out.resize(out.size() + (size_t) (padded - rows) * (size_t) rec.cols * 2, 0);
+    }
+    return true;
+}
+
+bool realize_exl3_cat(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t>& out, std::string& err) {
+    out.clear();
+    for (const std::string& prefix : rec.srcs) {
+        const NativeTensor* tr = src(p, prefix + ".trellis");
+        if (!tr || tr->shape.size() != 3) {
+            err = "missing EXL3 matrix " + prefix;
+            return false;
+        }
+        const int64_t rows = (int64_t) tr->shape[1] * 16;
+        const int64_t K = (int64_t) tr->shape[0] * 16;
+        std::vector<uint8_t> part;
+        if (!dequant_exl3_bf16(p, prefix, rows, K, part, err)) return false;
+        out.insert(out.end(), part.begin(), part.end());
+    }
     return true;
 }
 
@@ -462,21 +700,7 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
         const int sum = (int) ((prod & 255) + ((prod >> 8) & 255) + ((prod >> 16) & 255) + ((prod >> 24) & 255));
         table[(size_t) s] = cpu::kExl3KInv * (float) (1024 + sum) + cpu::kExl3KBias;
     }
-    std::vector<float> had(256 * 256);
-    had[0] = 1.f;
-    int n = 1;
-    while (n < 256) {
-        for (int i = 0; i < n; ++i)
-            for (int j = 0; j < n; ++j) {
-                const float v = had[(size_t) i * 256 + j];
-                had[(size_t) i * 256 + j + n] = v;
-                had[(size_t) (i + n) * 256 + j] = v;
-                had[(size_t) (i + n) * 256 + j + n] = -v;
-            }
-        n *= 2;
-    }
     const float inv = 1.f / 16.f;
-    for (float& v : had) v *= inv;
     const auto* tre = reinterpret_cast<const uint16_t*>(raw.data());
     const auto* sgn = reinterpret_cast<const uint16_t*>(signs.data());
     for (int r = 0; r < rows; ++r) {
@@ -507,9 +731,15 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
                 }
                 vals[(size_t) t] = table[(size_t) (st & 0xffff)] * scale;
             }
-            std::vector<float> mixed(256, 0.f);
-            for (int i = 0; i < 256; ++i)
-                for (int j = 0; j < 256; ++j) mixed[(size_t) i] += vals[(size_t) j] * had[(size_t) j * 256 + i];
+            std::vector<float> mixed = vals;
+            for (int len = 1; len < 256; len <<= 1)
+                for (int i = 0; i < 256; i += len << 1)
+                    for (int j = i; j < i + len; ++j) {
+                        const float a = mixed[(size_t) j], b = mixed[(size_t) j + len];
+                        mixed[(size_t) j] = a + b;
+                        mixed[(size_t) j + len] = a - b;
+                    }
+            for (float& v : mixed) v *= inv;
             for (int i = 0; i < 256; ++i) {
                 uint16_t sb = sgn[(size_t) g * 256 + i];
                 float signv;
@@ -529,9 +759,69 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
     return true;
 }
 
-std::string dense_identity(const Pack& p) {
-    return std::string("native-dense-exl3-v1\n") + p.native.kernel + "\n" + p.native.mapping + "\n" +
-           p.native.root + "\n";
+bool sha256_file(const std::string& path, std::string& hex, std::string& err) {
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        err = "cannot hash " + path;
+        return false;
+    }
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    if (!ctx || EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1) {
+        if (ctx) EVP_MD_CTX_free(ctx);
+        ::close(fd);
+        err = "cannot hash " + path;
+        return false;
+    }
+    std::vector<uint8_t> buf(1 << 20);
+    while (true) {
+        const ssize_t n = ::read(fd, buf.data(), buf.size());
+        if (n < 0) {
+            EVP_MD_CTX_free(ctx);
+            ::close(fd);
+            err = "short hash read of " + path;
+            return false;
+        }
+        if (n == 0) break;
+        if (EVP_DigestUpdate(ctx, buf.data(), (size_t) n) != 1) {
+            EVP_MD_CTX_free(ctx);
+            ::close(fd);
+            err = "cannot hash " + path;
+            return false;
+        }
+    }
+    ::close(fd);
+    uint8_t digest[EVP_MAX_MD_SIZE];
+    unsigned digest_len = 0;
+    const int ok = EVP_DigestFinal_ex(ctx, digest, &digest_len);
+    EVP_MD_CTX_free(ctx);
+    if (ok != 1 || digest_len != 32) {
+        err = "cannot hash " + path;
+        return false;
+    }
+    static const char* kHex = "0123456789abcdef";
+    hex.assign(64, '0');
+    for (unsigned i = 0; i < digest_len; ++i) {
+        hex[(size_t) i * 2] = kHex[digest[i] >> 4];
+        hex[(size_t) i * 2 + 1] = kHex[digest[i] & 15];
+    }
+    return true;
+}
+
+std::string checkpoint_hashes(const Pack& p, std::string& err) {
+    std::map<std::string, std::string> shards;
+    for (const auto& [name, t] : p.native.src) shards.emplace(t.shard, std::string());
+    std::string out;
+    for (auto& [path, hex] : shards) {
+        if (!sha256_file(path, hex, err)) return {};
+        out += path.substr(path.find_last_of('/') + 1) + ":" + hex + "\n";
+    }
+    return out;
+}
+
+std::string dense_identity(const Pack& p, std::string& err) {
+    const std::string hashes = checkpoint_hashes(p, err);
+    if (hashes.empty() && !err.empty()) return {};
+    return std::string("native-dense-exl3-v2\n") + p.native.kernel + "\n" + p.native.mapping + "\n" + hashes;
 }
 
 }  // namespace
@@ -631,29 +921,31 @@ bool open_exl3(const std::string& path, Pack& p, std::string& err) {
                 err = "unsupported EXL3 expert bitrate at " + base;
                 return false;
             }
-            if (e == 0 && l == 0) {
+            if (e == 0) {
+                el.gu_type = ut;
+                el.d_type = dt;
+            }
+            if (l == 0 && e == 0) {
                 first_u = ut;
                 first_d = dt;
             }
-            if (ut != first_u || dt != first_d) mixed = true;
+            if (ut != first_u || dt != first_d || ut != el.gu_type || dt != el.d_type) mixed = true;
             max_k2_u = std::max(max_k2_u, cpu::exl3_k2(ut));
             max_k2_d = std::max(max_k2_d, cpu::exl3_k2(dt));
             const uint64_t bytes = cpu::exl3_gateless_blob_bytes(ut, dt, g.n_latent, g.n_ff_exp);
             el.expert_gu_type.push_back(ut);
             el.expert_up_type.push_back(ut);
             el.expert_d_type.push_back(dt);
-            el.expert_off.push_back(off);
+            el.expert_off.push_back(off - el.offset);
             el.expert_bytes.push_back(bytes);
             widest = std::max(widest, bytes);
             off += bytes;
         }
-        el.gu_type = first_u ? first_u : el.expert_gu_type.front();
-        el.d_type = first_d ? first_d : el.expert_d_type.front();
         el.blob_bytes = widest;
+        p.geo.ex_blob_bytes = std::max(p.geo.ex_blob_bytes, widest);
     }
     p.geo.ex_gu_type = p.experts.empty() ? 39 : p.experts.front().gu_type;
     p.geo.ex_d_type = p.experts.empty() ? 39 : p.experts.front().d_type;
-    p.geo.ex_blob_bytes = p.experts.empty() ? 0 : p.experts.front().blob_bytes;
     p.geo.exl3_v8 = mixed;
     p.experts_range = core::FileRange();
     basalt::log::info("basalt mistral5", "native EXL3 open: %zu tensors, %d expert layers, mixed=%d",
@@ -673,13 +965,19 @@ bool native_exl3_realize(const Pack& p, const std::string& name, std::vector<uin
         err = "no EXL3 recipe for " + name;
         return false;
     }
-    if (it->second.srcs.size() == 3) return realize_exl3_matrix(p, it->second, out, err);
-    return realize_copy(p, it->second, out, err);
+    const NativeRecipe& rec = it->second;
+    if (rec.kind == NativeRecipe::Kind::Exl3Bf16)
+        return dequant_exl3_bf16(p, rec.srcs[0].substr(0, rec.srcs[0].size() - 8), rec.rows[0], rec.cols, out, err);
+    if (rec.kind == NativeRecipe::Kind::PadCat) return realize_pad_cat(p, rec, out, err);
+    if (rec.kind == NativeRecipe::Kind::Cat) return realize_exl3_cat(p, rec, out, err);
+    if (rec.srcs.size() == 3) return realize_exl3_matrix(p, rec, out, err);
+    return realize_copy(p, rec, out, err);
 }
 
 bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string& err) {
     const std::string stamp_path = dest + ".mapping";
-    const std::string identity = dense_identity(p);
+    const std::string identity = dense_identity(p, err);
+    if (identity.empty()) return false;
     uint64_t expect = 0;
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
     struct stat st {};
@@ -744,6 +1042,10 @@ bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string
         return false;
     }
     fs::rename(idx_path + ".tmp", idx_path, ec);
+    if (ec) {
+        err = "cannot publish native dense index";
+        return false;
+    }
     std::ofstream stamp_out(stamp_path);
     stamp_out << identity;
     return true;
@@ -753,7 +1055,10 @@ bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::stri
     const Geometry& g = p.geo;
     uint64_t expect = 0;
     for (const ExpertLayer& el : p.experts) expect += el.total_bytes(g.n_expert);
-    const std::string identity = std::string("native-experts-exl3-v1\n") + p.native.mapping + "\n" + p.native.kernel + "\n";
+    const std::string hashes = checkpoint_hashes(p, err);
+    if (hashes.empty() && !err.empty()) return false;
+    const std::string identity =
+        std::string("native-experts-exl3-v2\n") + p.native.mapping + "\n" + p.native.kernel + "\n" + hashes;
     const std::string stamp_path = dest + ".mapping";
     struct stat st {};
     std::ifstream stamp(stamp_path);
@@ -815,7 +1120,7 @@ bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::stri
                     vo += raw.size();
                 }
             }
-            const uint64_t off = el.offset_of(e);
+            const uint64_t off = el.offset + el.offset_of(e);
             if (::pwrite(fd, blob.data(), blob.size(), (off_t) off) != (ssize_t) blob.size()) {
                 ::close(fd);
                 err = "short write of native expert cache";

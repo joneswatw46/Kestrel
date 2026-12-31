@@ -24,7 +24,7 @@ struct NativeTensor {
 };
 
 struct NativeRecipe {
-    enum class Kind { Copy, Cat, Restore, Bf16ToF32, ConvF32, PadCat } kind = Kind::Copy;
+    enum class Kind { Copy, Cat, Restore, Bf16ToF32, ConvF32, PadCat, Exl3Bf16 } kind = Kind::Copy;
     std::vector<std::string> srcs;
     std::vector<int64_t> rows;
     int64_t cols = 0;

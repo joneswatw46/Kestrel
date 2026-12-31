@@ -422,7 +422,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         if (const std::string e = read_draft_ids(g.n_vocab, ids, path, note); !e.empty()) {
             p.why = "mistral5: " + e;
         } else {
-            w_bytes += draft_head_bytes(g, ids.size(), read.pack.native_mode);
+            w_bytes += draft_head_bytes(g, ids.size(), read.pack.native_bf16_kernel());
         }
     }
     if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;

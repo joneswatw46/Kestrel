@@ -1137,7 +1137,12 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
     struct stat st {};
     std::ifstream idx(idx_path);
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && idx) {
+    const std::string stamp_path = dest + ".mapping";
+    const std::string identity = std::string("native-dense-mxfp4-v1\n") + p.native.kernel + "\n" + p.native.mapping + "\n";
+    std::ifstream stamp(stamp_path);
+    std::string recorded;
+    if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
+    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity && idx) {
         std::string name;
         uint64_t off = 0, bytes = 0;
         size_t seen = 0;
@@ -1203,8 +1208,8 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         err = "cannot publish native dense index";
         return false;
     }
-    std::ofstream stamp(dest + ".mapping");
-    stamp << "native-dense-mxfp4-v1\n" << p.native.kernel << "\n" << p.native.mapping << "\n";
+    std::ofstream stamp_out(stamp_path);
+    stamp_out << identity;
     return true;
 }
 

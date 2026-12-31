@@ -50,7 +50,8 @@ __global__ void __launch_bounds__(kHad) exl3_mid_gateless_v8_dev_kernel(const un
     const __half* vec = (const __half*) (grp_ptr[g] + (size_t) descs[ex].vec_off);
     const float u = fwht128(up[(size_t) e * n_out + i], sm, (int) threadIdx.x) * __half2float(vec[n_in + i]);
     const float y = cap_relu > 0.f ? cap_relu * tanhf(u / cap_relu) : u;
-    const float h = y > 0.f ? y * y : 0.f;
+    const float c = __bfloat162float(__float2bfloat16(y));
+    const float h = c > 0.f ? c * c : 0.f;
     const float v = fwht128(h * __half2float(vec[n_in + n_out + i]), sm, (int) threadIdx.x);
     split128(v, smax, down, (size_t) e, n_out, (int) blockIdx.x, threadIdx.x);
 }

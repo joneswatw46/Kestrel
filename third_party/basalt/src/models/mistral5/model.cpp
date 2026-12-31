@@ -295,7 +295,7 @@ bool Mistral5Model::draft_vocab(std::string& err) {
     dhead_[0].rows = n;
     dhead_[0].K = K;
     dmap_[0] = map;
-    if (pack_.native_mode) {
+    if (pack_.native_bf16_kernel()) {
         auto* w = static_cast<uint16_t*>(device_buf((uint64_t) n * (uint64_t) K * 2));
         if (!w) {
             err = "out of device memory for the draft head";
@@ -322,7 +322,7 @@ void Mistral5Model::draft_ctx(const int32_t* prompt, int64_t n, int32_t pick, vo
         draft_ctx_tp2(prompt, n, pick);
         return;
     }
-    if (!dctx_.on() || (!pack_.native_bf16_kernel() && !head_screen_[0])) return;
+    if (!dctx_.on() || (!pack_.native_bf16_kernel() && !head_[0].is_exl3() && !head_screen_[0])) return;
     const std::lock_guard<std::mutex> lock(dctx_mu_);
     if (prompt) dctx_.prompt(prompt, n);
     if (pick >= 0) dctx_.note(pick);
@@ -481,6 +481,26 @@ bool Mistral5Model::mx8(const std::string& name, int64_t rows, int64_t K, core::
         return true;
     }
     const bool native = pack_.native_bf16_kernel();
+    if (t->type == kTypeBF16 && t->bytes == (uint64_t) rows * (uint64_t) K * 2) {
+        void* p = dense_buf(t->bytes);
+        if (!p) {
+            err = "out of device memory loading " + name;
+            return false;
+        }
+        core::LoadItem it;
+        it.file = file;
+        it.off = t->offset;
+        it.bytes = t->bytes;
+        it.dev = p;
+        it.device = device_;
+        reads.add(it);
+        m = {};
+        m.rows = rows;
+        m.K = K;
+        m.bf16 = static_cast<const uint16_t*>(p);
+        weight_bytes_ += t->bytes;
+        return true;
+    }
     if (native ? (t->type != kTypeBF16 || t->bytes != (uint64_t) rows * (uint64_t) K * 2)
                : (t->type != kTypeMxfp8 || K % 128 || rows % 16 || t->bytes != mx8_bytes(rows, K))) {
         err = name + (native ? " is not native BF16 [" : " is not MXFP8 [") + std::to_string(rows) + "][" +
