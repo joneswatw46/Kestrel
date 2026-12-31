@@ -265,7 +265,7 @@ def tune(configs, options, workload, tokenizer):
         log(f"trial={index} {config}")
         trial = Trial(config.slots)
         try:
-            engine = ProcessEngine(**options, **asdict(config), trial=trial)
+            engine = ProcessEngine(**options, **asdict(config), trial=trial, ready_timeout=READY_SECONDS)
             deadline = time.monotonic() + workload.timeout
             timer = threading.Timer(workload.timeout, engine.abort_trial)
             try:
@@ -338,7 +338,7 @@ def start(args, model, cache, plan_dir, plan, family, tokenizer, sampling, spec)
                 if current != (key, bus):
                     raise Rejected("startup identity changed")
 
-        checked = dict(options, ready_check=ready, ready_timeout=READY_SECONDS)
+        checked = dict(options, ready_check=ready)
         if args.auto_tune:
             stage = "measurement"
             workload = workload_for(args)

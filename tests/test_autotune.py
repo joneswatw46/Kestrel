@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """CPU-only startup, real pipes and timing, synthetic plans and devices."""
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -33,6 +34,21 @@ def option(argv, key, default=None):
     return argv[argv.index(key)+1] if key in argv else default
 
 
+def done_evidence():
+    def accepted(length, summary):
+        trial = tune.Trial(1)
+        trial.begin([(range(length), None)])
+        trial.observe(f"DONE 24 {length} 1 1 length{summary}")
+        return not trial.failed
+
+    assert accepted(32767, "")  # short legacy DONE
+    assert not accepted(32768, ""), "missing reused and fresh counts"
+    assert not accepted(131072, " 0 0 0 0 0 0 0 0.0"), "missing fresh count"
+    assert accepted(32768, " 0 0 4096 0 0 0 0 0.0 28672 0 0 0.0")
+    assert not accepted(32768, " 0 0 4096 0 0 0 0 0.0 28671 0 0 0.0")
+    assert not accepted(32768, " 0 0 32768 0 0 0 0 0.0 0 0 0 0.0")
+
+
 class Fixture:
     def __init__(self, root):
         self.root = root
@@ -54,7 +70,7 @@ class Fixture:
         write_muse_http(self.muse)
         write_muse_http_dflash(self.dual, self.assistant)
 
-    def run(self, *args, model=None, fault="", result=0, restart=False):
+    def run(self, *args, model=None, fault="", result=0, restart=False, change_bus=False):
         argv = ["--model-dir", str(model or self.nano), "--cache", str(self.cache),
                 "--engine-bin", str(self.bin), *args]
         if model == self.dual:
@@ -69,10 +85,12 @@ class Fixture:
         with (patch.dict(os.environ, FAULT=fault), patch.object(server, "TextServer") as http,
               patch.object(server, "ensure_startup_plan", fixture_gate),
               contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO())):
-            if restart:
+            if restart or change_bus:
                 def exercise_restart():
                     engine = http.call_args.args[1].engine
                     engine._restart_engine()
+                    if not change_bus:
+                        return
                     with patch.dict(os.environ, FAULT="bus"):
                         try:
                             engine._restart_engine()
@@ -105,6 +123,34 @@ class Fixture:
         argv.remove("--mock-engine")
         return argv[2:]
 
+    def ready_deadlines(self):
+        default = inspect.signature(tune.ProcessEngine).parameters["ready_timeout"].default
+        start = tune.ProcessEngine._start
+        events = []
+
+        def record(engine):
+            events.append((engine.trial is not None, engine.ready_timeout))
+            return start(engine)
+
+        with patch.object(tune.ProcessEngine, "_start", record):
+            self.run(restart=True)
+            self.run("--auto-tune", "--tune-budget", "2", change_bus=True)
+            assert "saved autotune.json" in self.log, self.log
+            self.run(change_bus=True)
+            assert "hit" in self.log, self.log
+            self.run(fault="bus", restart=True)
+            assert "apply rejected" in self.log, self.log
+
+        service = (False, default)
+        benchmark = (True, tune.READY_SECONDS)
+        assert events == [
+            service, service,                  # original and restart
+            benchmark, benchmark,              # baseline and challenger
+            service, service, service,         # winner, restart, changed GPU rejected
+            service, service, service,         # cache hit, restart, changed GPU rejected
+            service, service, service,         # rejected apply, fallback and restart
+        ], events
+
     def startup(self):
         with patch.dict(os.environ, XDG_CACHE_HOME=str(self.root)):
             dest = tune.recipe_path(self.nano, "nano", self.nano, None)
@@ -126,7 +172,7 @@ class Fixture:
         assert "--max-context" not in flags
         assert self.run(*flags) == [calls[-1]]
         assert self.service.max_context == 16384 and "hit" in self.log
-        assert self.run(*flags, restart=True) == [calls[-1]] * 3
+        assert self.run(*flags, change_bus=True) == [calls[-1]] * 3
         overrides = self.launcher("--slots", "1", "--max-context", "8192", "--spec", "0", "--vision")
         a, = self.run(*overrides)
         assert "--max-running" not in a and option(a, "--kv") == "fp8"
@@ -212,11 +258,6 @@ class Fixture:
 
 
     def resource_cross(self):
-        # A purported long generation served almost entirely from prior KV must fail.
-        trial = tune.Trial(1)
-        trial.begin([([1] * 32768, None)])
-        trial.observe("DONE 24 32768 1 1 length 0 0 32768 0 0 0 0 0.0 0 0 0 0.0")
-        assert trial.failed
         fixed = ["--spec", "2", "--slots", "1", "--kv-resident", "0"]
         with patch.object(tune, "cpu_resources", return_value=(3, "fixture")):
             argv = self.run("--auto-tune", *fixed, fault="cross")
@@ -226,7 +267,7 @@ class Fixture:
             assert choices[-1] == ("3712", "1"), self.log
             assert "expert_slots=3712" in self.log and "startup_workers=1" in self.log
             saved = self.recipe.read_bytes()
-            assert self.run(restart=True) == [argv[-1]] * 3
+            assert self.run(change_bus=True) == [argv[-1]] * 3
             manual = self.launcher("--expert-cache", "auto", "--pool-workers", "0")
             a, = self.run(*manual)
             assert option(a, "--expert-cache") == "auto" and option(a, "--pool-workers") == "0"
@@ -321,6 +362,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GPU_ROW=GPU,
                                                           PATH=tmp + os.pathsep + os.environ["PATH"]):
         fixture = Fixture(Path(tmp))
+        done_evidence()
+        fixture.ready_deadlines()
         fixture.startup()
         fixture.invalidation()
         fixture.failures()

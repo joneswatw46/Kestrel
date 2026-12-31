@@ -75,12 +75,15 @@ class Trial:
                 if (slot in self.done or int(fields[2]) != self.lengths[slot] or fields[5] != "length"
                         or count not in valid_counts):
                     self.failed = True
-                # The full 0.12 summary includes reused and freshly read tokens.
+                # Long trials need both 0.12 counters to prove a full prompt read.
+                long_prompt = self.lengths[slot] >= 32768
                 if len(fields) >= 15:
                     reused, fresh = int(fields[8]), int(fields[14])
                     if (min(reused, fresh) < 0 or reused + fresh != self.lengths[slot]
-                            or (self.lengths[slot] >= 32768 and reused > 4096)):
+                            or (long_prompt and reused > 4096)):
                         self.failed = True
+                elif long_prompt:
+                    self.failed = True
                 self.done.add(slot)
                 if self.slots == 1:
                     self.finished.add(slot)
