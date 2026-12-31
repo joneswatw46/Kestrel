@@ -565,6 +565,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--engine-bin")
+    ap.add_argument("--expert-cache", action=KvOption, help="Nano VRAM expert slots: auto or N")
+    ap.add_argument("--pool-workers", action=KvOption, type=int, help="Nano CPU workers (0: automatic)")
+    ap.add_argument("--tune-prompt-tokens", action=KvOption, type=int, help="exact input length, 0: short")
+    ap.add_argument("--tune-timeout", action=KvOption, type=int, help="work seconds per trial")
+    ap.add_argument("--tune-budget", action=KvOption, type=int, help="maximum trials (2..24)")
     ap.add_argument("--auto-tune", action="store_true", help="benchmark before serving")
     ap.add_argument("--check", action="store_true", help="validate without starting an engine")
     ap.add_argument("--mock-engine", action="store_true")
@@ -626,8 +631,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         spec = resolve_spec(family, model_dir, args.spec, mock_engine=args.mock_engine, plan=plan)
+        autotune.validate_options(args, family, model_dir, spec, max_context)
         sampling = load_startup_sampling(model_dir, family)
-    except ValueError as e:
+    except (ValueError, EngineError) as e:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     if args.check:

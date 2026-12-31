@@ -9,6 +9,7 @@ import json
 import math
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -171,6 +172,44 @@ def validate_kv(family: str, kv: str | None, resident: str | None) -> None:
         raise EngineError(f"{family} --kv-resident requires one of {', '.join(modes)}")
 
 
+def expert_shape(model_dir, spec):
+    """Match native_pack/parse_pattern and the optional final MTP expert layer."""
+    params = json.loads((Path(model_dir) / "params.json").read_bytes())
+    if not isinstance(params, dict):
+        raise EngineError("invalid expert geometry")
+    pattern = params.get("hybrid_layer_pattern", "")
+    moe = params.get("moe", {})
+    if not isinstance(pattern, str) or not isinstance(moe, dict):
+        raise EngineError("invalid expert geometry")
+    layers = pattern.count("E") + int(spec >= 2)
+    experts, routed = moe.get("num_experts"), moe.get("num_experts_per_tok")
+    if (not pattern.count("E") or type(experts) is not int or type(routed) is not int
+            or not 1 <= routed <= experts <= 512):
+        raise EngineError("missing Nano expert geometry")
+    return layers, experts, routed
+
+
+def validate_resources(family, model_dir, spec, expert_cache, pool_workers):
+    if expert_cache is None and pool_workers is None:
+        return None
+    if family != "nano":
+        raise EngineError("--expert-cache and --pool-workers are Nano only")
+    if pool_workers is not None and (type(pool_workers) is not int or not 0 <= pool_workers <= 1024):
+        raise EngineError("--pool-workers requires 0..1024")
+    if expert_cache is None or expert_cache == "auto":
+        return None
+    if (type(expert_cache) is not str or not re.fullmatch("[0-9]+", expert_cache)
+            or int(expert_cache) > 2147483647):
+        raise EngineError("--expert-cache requires auto or a non-negative integer")
+    if not int(expert_cache):
+        return None
+    layers, experts, routed = expert_shape(model_dir, spec)
+    per_layer = min(experts, int(expert_cache) // layers)
+    if per_layer < routed:
+        raise EngineError("--expert-cache below the active expert routing floor")
+    return per_layer * layers
+
+
 def mock_reply_ids(tokenizer, script: str) -> list[int]:
     """Encode a mock reply. `[THINK]...[/THINK]` becomes official control IDs."""
     tool_name = None
@@ -316,7 +355,8 @@ class ProcessEngine:
                  cache_dir: str | None = None, max_context: int = 8192, vision: bool = False,
                  encode_timeout: float = 300, assistant_dir: str | None = None, slots: int = 1,
                  family: str = "nano", kv: str | None = None, kv_resident: str | None = None,
-                 ready_check=None, trial=None):
+                 ready_check=None, trial=None, expert_cache: str | None = None,
+                 pool_workers: int | None = None):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
@@ -324,6 +364,9 @@ class ProcessEngine:
         if not isinstance(slots, int) or isinstance(slots, bool) or slots < 1 or slots > MAX_SERVE_SLOTS:
             raise EngineError(f"--slots must be an integer 1 .. {MAX_SERVE_SLOTS}")
         validate_kv(family, kv, kv_resident)
+        self.expected_experts = validate_resources(family, model_dir, spec, expert_cache, pool_workers)
+        self.expert_cache = expert_cache
+        self.pool_workers = pool_workers
         self.ready_check = ready_check
         self.trial = trial
         self.kv = kv
@@ -381,6 +424,11 @@ class ProcessEngine:
                 self.resident_fallback = True
                 print(line, end="", file=sys.stderr, flush=True)
             stripped = line.strip()
+            if self.pool_workers is not None and "active workers" in stripped:
+                match = re.search(r"expert pool: (\d+) active workers", stripped)
+                if match:
+                    self.active_workers = int(match[1])
+                    print(f"kestrel engine: active_workers={self.active_workers}", file=sys.stderr, flush=True)
             with self._stderr_lock:
                 self._stderr_tail.append(line)
                 if len(self._stderr_tail) > 200:
@@ -559,6 +607,8 @@ class ProcessEngine:
     def _start(self) -> None:
         self.actual_kv = None
         self.info = {}
+        self.start_workers = None
+        self.active_workers = None
         self.resident_fallback = False
         self.slots = self.asked_slots
         cmd = [self.engine_bin, "--model", self.model_dir, "--serve", "--spec", str(self.spec),
@@ -571,6 +621,10 @@ class ProcessEngine:
             cmd.extend(["--kv", self.kv])
         if self.kv_resident is not None:
             cmd.extend(["--kv-resident", self.kv_resident])
+        if self.expert_cache is not None:
+            cmd.extend(["--expert-cache", self.expert_cache])
+        if self.pool_workers is not None:
+            cmd.extend(["--pool-workers", str(self.pool_workers)])
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
@@ -602,6 +656,11 @@ class ProcessEngine:
                     continue
                 if line is None:
                     raise EngineError(f"engine exited before READY: {self._stderr_text()}")
+                if line.startswith("auto flags:"):
+                    # ExpertTier::finish_open reports the pool actually created.
+                    match = re.search(r"\bpool-workers (\d+)\b", line)
+                    if match:
+                        self.start_workers = int(match[1])
                 if line.startswith("INFO "):
                     self._capture_info(line)
                     continue
@@ -612,6 +671,7 @@ class ProcessEngine:
                         print(f"kestrel engine: INFO kv={self.actual_kv or 'unknown'} "
                               f"kv-resident requested={self.kv_resident or 'default'}",
                               file=sys.stderr, flush=True)
+                    self._check_resources()
                     self._apply_granted_slots()
                     self._capture_drafter_load()
                     if self.ready_check is not None:
@@ -623,6 +683,21 @@ class ProcessEngine:
         except BaseException:
             self._reap_process()
             raise
+
+    def _check_resources(self):
+        if self.expert_cache is None and self.pool_workers is None:
+            return
+        slots = self.info.get("expert_slots", "")
+        actual = int(slots) if slots.isdecimal() else None
+        print(f"kestrel engine: expert-cache={self.expert_cache} expert_slots={actual} "
+              f"pool-workers={self.pool_workers} startup_workers={self.start_workers}",
+              file=sys.stderr, flush=True)
+        if self.expert_cache is not None and (not actual or
+                (self.expected_experts is not None and actual != self.expected_experts)):
+            raise EngineError("unconfirmed --expert-cache allocation")
+        if self.pool_workers is not None and (not self.start_workers or
+                (self.pool_workers > 0 and self.start_workers != self.pool_workers)):
+            raise EngineError("unconfirmed --pool-workers count")
 
     def abort_trial(self) -> None:
         # Only a benchmark child has its own process group. Also close inherited
@@ -668,7 +743,7 @@ class ProcessEngine:
             if "=" not in part:
                 continue
             key, value = part.split("=", 1)
-            if key in ("engine", "gpus", "context", "spec", "batch_slots", "kv"):
+            if key in ("engine", "gpus", "context", "spec", "batch_slots", "kv", "expert_slots"):
                 self.info[key] = value
             if key == "kv":
                 self.actual_kv = value
@@ -740,7 +815,10 @@ class ProcessEngine:
                         while True:
                             remaining = deadline - time.time()
                             if remaining <= 0:
-                                self._drain_encode_reply()
+                                if self.trial is not None:
+                                    self.abort_trial()
+                                else:
+                                    self._drain_encode_reply()
                                 raise EngineError("image encode timed out")
                             try:
                                 if self.slots > 1:
@@ -822,8 +900,8 @@ class ProcessEngine:
 
     def close(self) -> None:
         self._stop_dispatcher()
-        self._drop_vision_dirs()
         self._reap_process()
+        self._drop_vision_dirs()
 
     def generate(self, ids: list[int], max_new: int, cancel: threading.Event,
                  embeddings: str | None = None, sampling: dict | None = None, slot: int = 0):
@@ -966,6 +1044,10 @@ class ProcessEngine:
         slot_q = self._slot_q[slot]
         try:
             with self._admit_lock:
+                if self.trial is not None:
+                    # v0.12 briefly holds the next window when another BGEN(I) is queued.
+                    if self.trial.admit(slot):
+                        payload = payload.replace(keys, keys + " more=1", 1)
                 self._admitting = slot
                 while True:
                     try:

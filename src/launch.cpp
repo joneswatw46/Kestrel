@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include <charconv>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -69,10 +70,21 @@ static constexpr int kMinContext = 1024;
 static constexpr int kOfficialMaxContext = 1048576;
 
 static bool flag_takes_value(std::string_view arg) {
-    return arg == "--kv" || arg == "--kv-resident" ||
+    return arg == "--expert-cache" || arg == "--pool-workers" ||
+           arg == "--tune-prompt-tokens" || arg == "--tune-timeout" || arg == "--tune-budget" ||
+           arg == "--kv" || arg == "--kv-resident" ||
            arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
            arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--max-context" ||
            arg == "--slots" || arg == "--script" || arg == "--cache" || arg == "--assistant";
+}
+
+static int bounded_count(std::string_view arg, const std::string& value, int lo, int hi) {
+    int n = 0;
+    const auto end = value.data() + value.size();
+    const auto result = std::from_chars(value.data(), end, n);
+    if (result.ec != std::errc{} || result.ptr != end || n < lo || n > hi)
+        refuse(std::string(arg) + " requires an integer " + std::to_string(lo) + ".." + std::to_string(hi));
+    return n;
 }
 
 static int parse_max_context(const std::string& value) {
@@ -114,6 +126,7 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 int main(int argc, char** argv) try {
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec, assistant;
     std::string max_tokens = "128", max_context, slots, script, cache, kv, kv_resident;
+    std::string experts, workers, prompt, timeout, budget;
     bool auto_tune = false, check_only = false, mock_engine = false, vision = false, spec_given = false;
     long spec_value = 0;
     for (int i = 1; i < argc; ++i) {
@@ -123,6 +136,8 @@ int main(int argc, char** argv) try {
             std::cout << "kestrel --model-dir DIR [--assistant DIR] [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
                          "         [--max-context N] [--max-tokens N] [--slots N] [--mock-engine] [--vision]\n"
                          "         [--auto-tune] [--kv FORMAT] [--kv-resident MODE]\n"
+                         "         [--tune-prompt-tokens N] [--tune-timeout SEC] [--tune-budget N]\n"
+                         "         Nano only: [--expert-cache auto|N] [--pool-workers N]\n"
                          "         Nano: fp8 only, resident 0 or host. Muse: fp16 (default), fp8, int8, nvfp4,\n"
                          "         resident 0, host or auto. Default resident 0 (VRAM).\n"
                          "         [--engine-bin BIN] [--python PY]\n"
@@ -172,6 +187,18 @@ int main(int argc, char** argv) try {
                 if (!option.empty()) refuse(std::string(arg) + " specified twice");
                 option = value;
             }
+            else if (arg == "--expert-cache" || arg == "--pool-workers" ||
+                     arg == "--tune-prompt-tokens" || arg == "--tune-timeout" || arg == "--tune-budget") {
+                auto& option = arg == "--expert-cache" ? experts : arg == "--pool-workers" ? workers :
+                               arg == "--tune-prompt-tokens" ? prompt : arg == "--tune-timeout" ? timeout : budget;
+                if (!option.empty()) refuse(std::string(arg) + " specified twice");
+                if (arg == "--expert-cache" && value != "auto") bounded_count(arg, value, 0, 2147483647);
+                if (arg == "--pool-workers") bounded_count(arg, value, 0, 1024);
+                if (arg == "--tune-timeout") bounded_count(arg, value, 1, 86400);
+                if (arg == "--tune-budget") bounded_count(arg, value, 2, 24);
+                if (arg == "--tune-prompt-tokens") bounded_count(arg, value, 0, kOfficialMaxContext - 26);
+                option = value;
+            }
             else if (arg == "--slots") {
                 if (value.empty()) refuse("--slots needs an integer");
                 slots = value;
@@ -189,6 +216,11 @@ int main(int argc, char** argv) try {
     if (fs::exists(root / "model.basalt") || ends_with(root.filename().string(), ".basalt"))
         refuse("refusing .basalt pack");
     const bool muse = is_muse_nvfp4_dir(root);
+    if (muse && (!experts.empty() || !workers.empty()))
+        refuse("--expert-cache and --pool-workers are Nano only");
+    if ((auto_tune || !max_context.empty()) && !prompt.empty() && std::stoi(prompt) + 26 >
+        (max_context.empty() ? 8192 : parse_max_context(max_context)))
+        refuse("--tune-prompt-tokens must leave 26 tokens within --max-context");
     if (!kv.empty() && kv != "fp8" && !(muse && (kv == "fp16" || kv == "int8" || kv == "nvfp4")))
         refuse(muse ? "Muse --kv requires fp16, fp8, int8 or nvfp4" : "native Nano --kv requires fp8");
     if (!kv_resident.empty() && kv_resident != "0" && kv_resident != "host" && !(muse && kv_resident == "auto"))
@@ -255,7 +287,9 @@ int main(int argc, char** argv) try {
         if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)
             refuse("cannot export KESTREL_CACHE for the engine");
     }
-    if (check_only) {
+    // Python checks the routing floor against the verified active Nano layers.
+    const bool check_geometry = check_only && !experts.empty() && experts != "auto" && std::stoi(experts) > 0;
+    if (check_only && !check_geometry) {
         if (!kv.empty()) std::cout << "requested --kv " << kv << '\n';
         if (!kv_resident.empty()) std::cout << "requested --kv-resident " << kv_resident << '\n';
         if (is_muse_nvfp4_dir(root))
@@ -269,7 +303,13 @@ int main(int argc, char** argv) try {
     std::vector<std::string> args = {py, "-B", service, "--model-dir", fs::absolute(root).string(),
                                      "--host", host, "--port", port,
                                      "--max-tokens", max_tokens};
+    if (check_geometry) args.push_back("--check");
     if (auto_tune) args.push_back("--auto-tune");
+    if (!experts.empty()) args.insert(args.end(), {"--expert-cache", experts});
+    if (!workers.empty()) args.insert(args.end(), {"--pool-workers", workers});
+    if (!prompt.empty()) args.insert(args.end(), {"--tune-prompt-tokens", prompt});
+    if (!timeout.empty()) args.insert(args.end(), {"--tune-timeout", timeout});
+    if (!budget.empty()) args.insert(args.end(), {"--tune-budget", budget});
     if (!max_context.empty()) args.insert(args.end(), {"--max-context", max_context});
     if (spec_given) {
         args.push_back("--spec");
@@ -296,7 +336,7 @@ int main(int argc, char** argv) try {
             args.push_back("--script");
             args.push_back(script);
         }
-    } else {
+    } else if (!check_geometry) {
         const std::string engine = find_engine(engine_bin, argv[0]);
         if (engine.empty()) {
             if (is_muse_nvfp4_dir(root))

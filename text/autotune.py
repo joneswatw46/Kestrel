@@ -9,30 +9,24 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
+from itertools import combinations, islice, product
 from pathlib import Path
-from statistics import mean
 
-from text import muse_template, template
-from text.engine import MAX_SERVE_SLOTS, EngineError, ProcessEngine, validate_kv
+from text.engine import (MAX_SERVE_SLOTS, EngineError, ProcessEngine, expert_shape,
+                         validate_kv, validate_resources)
 from text.plan import PLAN_FILES, _publish, digest, encode, hash_file, unique_fields
 from text.spec import resolve_spec
-
-
-class Rejected(EngineError):
-    """A diagnostic safe to print without forwarding stderr or local paths."""
+from text.tune_workload import MAX_BUDGET, REQUESTS, Rejected, Trial, Workload, measure
 
 
 def reason(exc):
     return str(exc) if isinstance(exc, Rejected) else type(exc).__name__
 
 
-VERSION = 1
+VERSION = 2
 READY_SECONDS = 300
 WORK_SECONDS = 60
-TOKENS = 24
-PROMPTS = (1, 11, 21, 31)
 
 
 def log(message):
@@ -46,25 +40,111 @@ class Settings:
     spec: int
     kv: str | None
     kv_resident: str | None
+    expert_cache: str | None = None
+    pool_workers: int | None = None
 
 
-def candidates(base, manual, family):
-    """One axis at a time from the resolved baseline, at most eleven loads."""
+def workload_for(args):
+    length = args.tune_prompt_tokens or 0
+    # Six prompts per round, three rounds. Give long prefill a bounded,
+    # length-dependent allowance, configurable independently of READY.
+    seconds = min(86400, WORK_SECONDS + (120 if args.vision else 0) + length // 32)
+    return Workload(length, args.tune_timeout if args.tune_timeout is not None else seconds,
+                    args.tune_budget if args.tune_budget is not None else MAX_BUDGET)
+
+
+def validate_options(args, family, model, spec, context):
+    validate_resources(family, model, spec, args.expert_cache, args.pool_workers)
+    workload_for(args).validate(context if args.auto_tune or args.max_context is not None else 1048576)
+
+
+def cpu_resources():
+    # Restrict automatic picks to the current process's allowed CPUs and the
+    # tightest visible cgroup v2 quota. Never rewrite a manual worker count.
+    cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else list(range(os.cpu_count() or 1))
+    topology = []
+    for cpu in cpus:
+        root = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+        try:
+            pair = [int((root / name).read_text()) for name in ("physical_package_id", "core_id")]
+        except OSError:
+            pair = [-1, cpu]
+        topology.append([cpu, *pair])
+    physical = len({tuple(row[1:]) for row in topology})
+    limit = len(cpus)
+    limits = []
+    base = Path("/sys/fs/cgroup")
+    if (base / "cgroup.controllers").is_file():
+        paths = Path("/proc/self/cgroup").read_text().splitlines()
+        relative, = [line[3:] for line in paths if line.startswith("0::")]
+        directory = (base / relative.lstrip("/")).resolve()
+        if not directory.is_relative_to(base) or not directory.is_dir():
+            raise Rejected("unknown CPU quota")
+        while True:
+            for file in ("cpu.max", "memory.max"):
+                path = directory / file
+                if path.is_file():
+                    value = path.read_text().strip()
+                    limits.append([file, value])
+                    if file == "cpu.max":
+                        quota, period = value.split()
+                        if quota != "max":
+                            if int(period) <= 0:
+                                raise Rejected("unknown CPU quota period")
+                            limit = min(limit, int(quota) // int(period))
+            if directory == base:
+                break
+            directory = directory.parent
+    high = min(1024, max(1, min(physical, limit) - 1))
+    return high, digest(encode([topology, limits]))
+
+
+def candidates(base, manual, family, model):
+    """Generate singles and independent crosses, never pruning on a slow axis."""
     muse = family == "muse"
     base = replace(base, kv=base.kv or ("fp16" if muse else "fp8"),
                    kv_resident=base.kv_resident or "0")
-    yield base
-    axes = {
-        "kv": ("fp8", "int8", "nvfp4") if muse else (),
-        "kv_resident": ("host", "auto") if muse else ("host",),
-        # An unpinned nonzero default proves MTP or verified DFlash2.
-        "spec": ((0, 4, 8) if muse else (0, 3, 4)) if base.spec else (),
-        "slots": (2, 4),
-    }
-    for field, values in axes.items():
-        if field not in manual:
+    axes = {"slots": (6, 2, 4), "kv_resident": ("host", "auto") if muse else ("host",)}
+    if base.spec:
+        axes["spec"] = (0, 4, 8) if muse else (0, 3, 4)
+    if muse:
+        axes["kv"] = ("fp8", "int8", "nvfp4")
+    else:
+        base = replace(base, expert_cache=base.expert_cache or "auto",
+                       pool_workers=base.pool_workers if base.pool_workers is not None else 0)
+        layers, experts, routed = expert_shape(model, base.spec)
+        high, _ = cpu_resources()
+        axes["expert_cache"] = tuple(str(layers * max(routed, experts // d)) for d in (4, 2))
+        axes["pool_workers"] = (max(1, high // 2), high)
+    axes = {k: v for k, v in axes.items() if k not in manual}
+
+    def changes():
+        yield {}
+        if "slots" in axes:
+            yield {"slots": 6}
+        if "expert_cache" in axes and "pool_workers" in axes:
+            for experts, workers in product(axes["expert_cache"], axes["pool_workers"]):
+                yield {"expert_cache": experts, "pool_workers": workers}
+        if axes:
+            yield {k: v[0] for k, v in axes.items()}
+        for k, values in axes.items():
             for value in values:
-                yield replace(base, **{field: value})
+                yield {k: value}
+        for a, b in combinations(axes, 2):
+            yield {a: axes[a][0], b: axes[b][0]}
+
+    seen = set()
+    for change in changes():
+        config = replace(base, **change)
+        if config in seen:
+            continue
+        seen.add(config)
+        try:
+            validate_resources(family, model, config.spec, config.expert_cache, config.pool_workers)
+        except EngineError:
+            log(f"skip incompatible expert placement {config}")
+            continue
+        yield config
 
 
 def recipe_path(cache, family, model, assistant):
@@ -106,7 +186,8 @@ def hardware():
     if (not re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", uuid)
             or int(memory) <= 0 or not re.fullmatch(r"\d+(?:\.\d+)+", driver)):
         raise Rejected("incomplete GPU identity")
-    host = [os.uname().machine, os.cpu_count(), os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")]
+    host = [os.uname().machine, os.cpu_count(), os.sysconf("SC_PHYS_PAGES"),
+            os.sysconf("SC_PAGE_SIZE"), cpu_resources()]
     return pci_id(bus), digest(encode([uuid, memory, driver, host]))
 
 
@@ -122,17 +203,18 @@ def identity(args, family, plan_dir, plan, sampling):
             or plan != json.loads(execution)):
         raise Rejected("plan changed")
     key = digest(encode([files, family, bool(args.assistant), hash_file(Path(binary)), bus, gpu,
-                         args.vision, args.max_tokens, sampling]))
+                         args.vision, args.max_tokens, args.encode_timeout, sampling]))
     return key, bus
 
 
-def document(key, settings):
+def document(key, settings, workload):
     fields = asdict(settings)
-    return {"version": VERSION, "identity": key, "settings": fields,
-            "checksum": digest(encode([VERSION, key, fields]))}
+    profile = asdict(workload)
+    return {"version": VERSION, "identity": key, "settings": fields, "workload": profile,
+            "checksum": digest(encode([VERSION, key, fields, profile]))}
 
 
-def load(path, key, family, model, plan):
+def load(path, key, family, model, plan, args):
     with path.open("rb") as f:
         raw = f.read(4097)
     if len(raw) > 4096:
@@ -141,18 +223,27 @@ def load(path, key, family, model, plan):
     if not isinstance(data, dict) or type(data.get("settings")) is not dict:
         raise Rejected("invalid recipe")
     settings = Settings(**data["settings"])
+    workload = Workload(**data["workload"])
     # Canonical bytes distinguish bool/float from int and reject extra fields.
-    if encode(data) != encode(document(key, settings)):
+    if encode(data) != encode(document(key, settings, workload)):
         raise Rejected("stale recipe or identity mismatch")
     if (type(settings.max_context) is not int or not 1024 <= settings.max_context <= 1048576
             or type(settings.slots) is not int or not 1 <= settings.slots <= MAX_SERVE_SLOTS
             or type(settings.spec) is not int or type(settings.kv) is not str
             or type(settings.kv_resident) is not str):
         raise Rejected("invalid settings")
+    workload.validate(settings.max_context)
+    for field, actual in asdict(workload).items():
+        expected = getattr(args, "tune_" + field)
+        if expected is not None and expected != actual:
+            raise Rejected("workload or search limits changed")
+    if family == "nano" and (type(settings.expert_cache) is not str or type(settings.pool_workers) is not int):
+        raise Rejected("missing Nano settings")
+    validate_resources(family, model, settings.spec, settings.expert_cache, settings.pool_workers)
     validate_kv(family, settings.kv, settings.kv_resident)
     if resolve_spec(family, model, settings.spec, plan=plan) != settings.spec:
         raise Rejected("invalid speculative depth")
-    return settings
+    return settings, workload
 
 
 def check_ready(engine, line, bus):
@@ -166,115 +257,8 @@ def check_ready(engine, line, bus):
         raise Rejected("unconfirmed Basalt version, GPU, context, spec, slots or residency")
 
 
-class Trial:
-    """Observe wire order, independent of when Python consumers are scheduled."""
-    def __init__(self, slots):
-        self.slots = slots
-        self.live = set()
-        self.prompt_lengths = []
-        self.peak = 0
-        self.failed = False
-
-    def observe(self, line):
-        fields = line.split()
-        if not fields:
-            return
-        try:
-            if fields[0] == "ERR":
-                self.failed = True
-            elif fields[0] == "BADM" and fields[2] in ("1", "2"):
-                self.live.add(fields[1])
-                self.peak = max(self.peak, len(self.live))
-            elif fields[0] == "BDONE":
-                self.live.remove(fields[1])
-                if fields[2:4] != [str(TOKENS), "length"]:
-                    self.failed = True
-            elif fields[0] == "DONE":
-                self.prompt_lengths.append(int(fields[2]))
-                if fields[5] != "length" or (self.slots == 1 and fields[1] != str(TOKENS)):
-                    self.failed = True
-        except (IndexError, KeyError, ValueError):
-            self.failed = True
-
-
-def prompts(tokenizer, family):
-    for n in PROMPTS:
-        text = f"Count from {n} to 200, separating the numbers with commas. Do not skip any."
-        if family == "muse":
-            yield muse_template.encode_single_user(tokenizer, text, when="2026-01-01")
-        else:
-            yield template.encode_single_user(tokenizer, text)
-
-
-def request(engine, slot, ids, gate):
-    gate.wait(timeout=WORK_SECONDS)
-    started = time.perf_counter()
-    tokens = []
-    for token in engine.generate(ids, TOKENS, threading.Event(), slot=slot,
-                                 sampling={"temperature": 0, "seed": 42}):
-        if not tokens:
-            first = time.perf_counter()
-        tokens.append(token)
-        if len(tokens) > TOKENS:
-            raise Rejected("excess generation")
-    end = time.perf_counter()
-    finish = engine.last_finish if engine.slots == 1 else engine.slot_finish[slot]
-    if len(tokens) != TOKENS or finish != "length":
-        raise Rejected("incomplete generation")
-    return tokens, first - started, end - first
-
-
-def measure(engine, inputs, tokenizer, reference):
-    width = min(engine.slots, len(inputs))
-    totals, ttfts, decodes = [], [], []
-    stop = getattr(tokenizer, "stop_ids", None) or {tokenizer.eos}
-    with ThreadPoolExecutor(max_workers=width) as pool:
-        for repeat in range(3):  # warmup then two timed rounds
-            outputs = []
-            elapsed = 0
-            for i in range(0, len(inputs), width):
-                group = inputs[i:i + width]
-                engine.trial.peak = 0
-                engine.trial.prompt_lengths.clear()
-                gate = threading.Barrier(len(group) + 1)
-                jobs = [pool.submit(request, engine, slot, ids, gate)
-                        for slot, ids in enumerate(group)]
-                started = time.perf_counter()
-                gate.wait(timeout=WORK_SECONDS)
-                try:
-                    results = [job.result(timeout=WORK_SECONDS) for job in jobs]
-                except BaseException:
-                    engine.abort_trial()
-                    raise
-                elapsed += time.perf_counter() - started
-                if (engine.trial.failed or engine.trial.live
-                        or sorted(engine.trial.prompt_lengths) != sorted(map(len, group))
-                        or (len(group) > 1 and engine.trial.peak < len(group))):
-                    raise Rejected("failed, incomplete or serialized generation")
-                for tokens, ttft, decode in results:
-                    pieces = [tokenizer.token_bytes(t) for t in tokens]
-                    if (stop.intersection(tokens) or not b"".join(pieces).strip()
-                            or any(not p and t not in tokenizer.special_text
-                                   for t, p in zip(tokens, pieces))):
-                        raise Rejected("invalid token output")
-                    outputs.append(tokens)
-                    if repeat:
-                        ttfts.append(ttft)
-                        decodes.append(decode)
-            if reference is None:
-                reference = outputs
-            if outputs != reference:
-                raise Rejected("token mismatch")
-            if repeat:
-                totals.append(elapsed)
-    wall = mean(totals)
-    ttft = mean(ttfts)
-    log(f"wall_ms={wall*1000:.3f} ttft_ms={ttft*1000:.3f} "
-        f"decode_tok_s={(TOKENS-1)/mean(decodes):.2f} throughput_tok_s={len(inputs)*TOKENS/wall:.2f}")
-    return reference, (wall, ttft)
-
-
-def tune(configs, options, inputs, tokenizer):
+def tune(configs, options, workload, tokenizer):
+    log(f"trials={len(configs)} requests={REQUESTS} vision={options['vision']} {workload}")
     reference = None
     scores = []
     for index, config in enumerate(configs):
@@ -282,11 +266,11 @@ def tune(configs, options, inputs, tokenizer):
         trial = Trial(config.slots)
         try:
             engine = ProcessEngine(**options, **asdict(config), trial=trial)
-            deadline = time.monotonic() + WORK_SECONDS
-            timer = threading.Timer(WORK_SECONDS, engine.abort_trial)
+            deadline = time.monotonic() + workload.timeout
+            timer = threading.Timer(workload.timeout, engine.abort_trial)
             try:
                 timer.start()
-                output, score = measure(engine, inputs, tokenizer, reference)
+                output, score = measure(engine, workload, tokenizer, reference, log)
                 if time.monotonic() >= deadline or engine.proc.poll() is not None:
                     raise Rejected("engine exited or timed out")
             finally:
@@ -312,15 +296,23 @@ def tune(configs, options, inputs, tokenizer):
 def start(args, model, cache, plan_dir, plan, family, tokenizer, sampling, spec):
     """Return the live engine and effective HTTP settings, preserving CLI provenance."""
     base = Settings(args.max_context if args.max_context is not None else 8192,
-                    args.slots if args.slots is not None else 1, spec, args.kv, args.kv_resident)
+                    args.slots if args.slots is not None else 1, spec, args.kv, args.kv_resident,
+                    args.expert_cache, args.pool_workers)
     manual = {name: value for name, value in asdict(base).items() if getattr(args, name) is not None}
     options = dict(engine_bin=args.engine_bin, model_dir=str(model), family=family,
                    cache_dir=str(cache) if cache else None, vision=args.vision,
                    assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None,
                    encode_timeout=args.encode_timeout)
 
-    def original():
-        return ProcessEngine(**options, **asdict(base)), base
+    def capacity(engine, line):
+        if args.slots is not None and engine.info.get("batch_slots", "1") != str(base.slots):
+            raise Rejected("fallback cannot grant manual --slots")
+        if args.max_context is not None and line.split()[1:2] != [str(base.max_context)]:
+            raise Rejected("fallback cannot grant manual --max-context")
+
+    def original(*, fallback=False):
+        check = capacity if fallback or args.auto_tune else None
+        return ProcessEngine(**options, **asdict(base), ready_check=check), base
 
     try:
         path = recipe_path(cache or os.getenv("KESTREL_CACHE"), family, model, args.assistant)
@@ -349,15 +341,17 @@ def start(args, model, cache, plan_dir, plan, family, tokenizer, sampling, spec)
         checked = dict(options, ready_check=ready, ready_timeout=READY_SECONDS)
         if args.auto_tune:
             stage = "measurement"
-            configs = list(candidates(base, manual, family))
-            selected = tune(configs, checked, list(prompts(tokenizer, family)), tokenizer)
+            workload = workload_for(args)
+            configs = list(islice(candidates(base, manual, family, model), workload.budget))
+            selected = tune(configs, checked, workload, tokenizer)
         else:
             stage = "recipe"
-            stored = load(path, key, family, model, plan)
+            stored, workload = load(path, key, family, model, plan, args)
             selected = replace(stored, **manual)
+            workload.validate(selected.max_context)
             if selected.max_context < base.max_context:
                 raise Rejected("recipe would lower context")
-            log(f"hit; manual overrides={','.join(manual) or 'none'}")
+            log(f"hit; manual overrides={','.join(manual) or 'none'} {workload}")
         stage = "apply"
         log(f"applying {selected}")
         engine = ProcessEngine(**checked, **asdict(selected))
@@ -366,11 +360,11 @@ def start(args, model, cache, plan_dir, plan, family, tokenizer, sampling, spec)
         raise EngineError("cannot confirm engine cleanup") from exc
     except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
         log(f"{stage} rejected ({reason(exc)}); using original settings")
-        return original()
+        return original(fallback=True)
 
     if args.auto_tune:
         try:
-            _publish(path, encode(document(key, selected)))
+            _publish(path, encode(document(key, selected, workload)))
             log("saved autotune.json")
         except OSError as exc:
             log(f"save failed ({reason(exc)}); winner active for this start only")

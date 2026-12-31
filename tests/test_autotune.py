@@ -19,6 +19,8 @@ from test_text_service import write_official
 from text import autotune as tune, plan, server
 
 LAUNCH = Path(sys.argv[1]).resolve()
+PARAMS = json.dumps({"mtp": {"n_layers": 1}, "hybrid_layer_pattern": "ME" * 28,
+                     "moe": {"num_experts": 512, "num_experts_per_tok": 10}})
 GPU = "00000000:01:00.0, GPU-12345678-1234-1234-1234-123456789012, 32768, 580.01"
 
 
@@ -47,7 +49,7 @@ class Fixture:
         smi.write_text('#!/bin/sh\necho "$GPU_ROW"\n')
         smi.chmod(0o755)
         write_official(self.nano)
-        (self.nano / "params.json").write_text('{"mtp":{"n_layers":1}}')
+        (self.nano / "params.json").write_text(PARAMS)
         plan.write_fixture_plan(self.nano)
         write_muse_http(self.muse)
         write_muse_http_dflash(self.dual, self.assistant)
@@ -59,6 +61,8 @@ class Fixture:
             argv += ["--assistant", str(self.assistant)]
         self.work = self.root / "work"
         calls = self.root / "calls"
+        self.dirs = self.root / "dirs"
+        self.dirs.write_text("")
         calls.write_text("")
         self.work.write_text("")
         err = io.StringIO()
@@ -84,6 +88,7 @@ class Fixture:
         rows = [json.loads(line) for line in calls.read_text().splitlines()]
         for pid, _ in rows:
             assert not Path(f"/proc/{pid}").exists(), f"child {pid} not reaped"
+        assert all(not Path(d).exists() for d in self.dirs.read_text().splitlines())
         self.argv = [argv for _, argv in rows]
         if "--auto-tune" not in args:
             assert not self.work.read_text()
@@ -107,12 +112,14 @@ class Fixture:
         flags = self.launcher("--auto-tune", "--vision", "--max-context", "16384")
         assert "--auto-tune" in flags and "--slots" not in flags
         calls = self.run(*flags)
-        assert len(calls) == 8, self.log
+        assert 10 <= len(calls) <= 25, self.log
         assert "winner=" in self.log and "throughput_tok_s=" in self.log and "ttft_ms=" in self.log
         assert all("--vision" in a and option(a, "--max-context") == "16384" for a in calls)
         assert {option(a, "--spec") for a in calls} == {"0", "2", "3", "4"}
         assert self.service.slots_n == 2 and self.service.spec == 2, self.log
-        assert len(self.work.read_text().splitlines()) == 7 * 4 * 3
+        assert len(self.work.read_text().splitlines()) == (len(calls) - 1) * 6 * 3, self.log
+        assert len(self.dirs.read_text().splitlines()) == (len(calls) - 1) * 9
+        assert any(option(a, "--max-running") == "6" for a in calls)
         saved = self.recipe.read_bytes()
         assert str(self.root).encode() not in saved and b"GPU-" not in saved
         flags = self.launcher("--vision")
@@ -159,34 +166,35 @@ class Fixture:
         plan.write_fixture_plan(self.nano)
         miss("--vision")
         assert not self.run("--spec", "2", result=2)
-        (self.nano / "params.json").write_text('{"mtp":{"n_layers":1}}')
+        (self.nano / "params.json").write_text(PARAMS)
         plan.write_fixture_plan(self.nano)
         saved = self.recipe.read_bytes()
         obj = json.loads(saved)
-        for bad in (b"{", b"[]", b"x"*4097, saved.replace(b'"version":1', b'"version":0'),
+        for bad in (b"{", b"[]", b"x"*4097, saved.replace(b'"version":2', b'"version":1'),
                     b'{"version":1,' + saved[1:], b'{"extra":true,' + saved[1:]):
             self.recipe.write_bytes(bad)
             miss("--vision")
         for field, value in (("kv", "fp16"), ("kv_resident", "auto"), ("slots", True),
-                             ("slots", 0), ("max_context", 1), ("spec", 2.0), ("spec", 5)):
+                             ("expert_cache", 1), ("pool_workers", True), ("expert_cache", "-1"),
+                             ("pool_workers", 1025), ("slots", 0), ("max_context", 1), ("spec", 2.0), ("spec", 5)):
             settings = tune.Settings(**{**obj["settings"], field: value})
-            self.recipe.write_bytes(plan.encode(tune.document(obj["identity"], settings)))
+            self.recipe.write_bytes(plan.encode(tune.document(obj["identity"], settings, tune.Workload(**obj["workload"]))))
             miss("--vision")
         self.recipe.write_bytes(saved)
 
     def failures(self):
         saved = self.recipe.read_bytes()
         started = time.monotonic()
-        with patch.object(tune, "WORK_SECONDS", 0.6), patch.object(tune, "READY_SECONDS", 0.6):
-            calls = self.run("--auto-tune", fault="mixed")
-            assert len(calls) == 8 and "no valid challenger" in self.log, self.log
+        with patch.object(tune, "WORK_SECONDS", 1), patch.object(tune, "READY_SECONDS", 0.6):
+            calls = self.run("--auto-tune", "--expert-cache", "auto", "--pool-workers", "0", fault="mixed")
+            assert len(calls) >= 8 and "no valid challenger" in self.log, self.log
             assert "--kv" not in calls[-1]
             for fault in ("silent", "empty", "stop", "error", "short", "truncated", "serial"):
                 args = ["--slots", "2"] if fault == "serial" else []
                 a, b = self.run("--auto-tune", *args, fault=fault)
                 assert "--kv" not in b and "no reliable baseline" in self.log, self.log
         assert time.monotonic() - started < 20 and self.recipe.read_bytes() == saved
-        pinned = ["--auto-tune", "--slots", "1", "--spec", "0", "--kv", "fp8",
+        pinned = ["--auto-tune", "--expert-cache", "0", "--pool-workers", "0", "--slots", "1", "--spec", "0", "--kv", "fp8",
                   "--kv-resident", "0", "--max-context", "8192"]
         with patch.object(plan.os, "replace", side_effect=PermissionError):
             a, b = self.run(*pinned)
@@ -201,6 +209,92 @@ class Fixture:
         subprocess.run([LAUNCH, "--model-dir", self.nano, "--mock-engine", "--auto-tune", "--check"],
                        check=True, capture_output=True)
         assert self.recipe.read_bytes() == saved
+
+
+    def resource_cross(self):
+        # A purported long generation served almost entirely from prior KV must fail.
+        trial = tune.Trial(1)
+        trial.begin([([1] * 32768, None)])
+        trial.observe("DONE 24 32768 1 1 length 0 0 32768 0 0 0 0 0.0 0 0 0 0.0")
+        assert trial.failed
+        fixed = ["--spec", "2", "--slots", "1", "--kv-resident", "0"]
+        with patch.object(tune, "cpu_resources", return_value=(3, "fixture")):
+            argv = self.run("--auto-tune", *fixed, fault="cross")
+            choices = [(option(a, "--expert-cache"), option(a, "--pool-workers")) for a in argv]
+            assert len(set(choices[:-1])) == 9 and choices[0] == ("auto", "0")
+            assert ("3712", "0") in choices and ("auto", "1") in choices
+            assert choices[-1] == ("3712", "1"), self.log
+            assert "expert_slots=3712" in self.log and "startup_workers=1" in self.log
+            saved = self.recipe.read_bytes()
+            assert self.run(restart=True) == [argv[-1]] * 3
+            manual = self.launcher("--expert-cache", "auto", "--pool-workers", "0")
+            a, = self.run(*manual)
+            assert option(a, "--expert-cache") == "auto" and option(a, "--pool-workers") == "0"
+            a, = self.run("--expert-cache", "0")
+            assert option(a, "--expert-cache") == "0" and option(a, "--pool-workers") == "1"
+            for fault in ("workers", "experts", "no-experts", "no-pool"):
+                a, b = self.run(fault=fault)
+                assert "--pool-workers" not in b and "apply rejected" in self.log
+            assert self.recipe.read_bytes() == saved
+        with patch.object(tune, "cpu_resources", return_value=(2, "changed")):
+            a, = self.run()
+            assert "--expert-cache" not in a and "rejected" in self.log
+        for flag, value in (("--expert-cache", "auto"), ("--pool-workers", "0")):
+            assert not self.run(flag, value, "--check", model=self.muse, result=2)
+            bad = subprocess.run([LAUNCH, "--model-dir", self.muse, "--mock-engine", "--check",
+                                  flag, value], capture_output=True)
+            assert bad.returncode and b"Nano only" in bad.stderr
+        for flag, value in (("--expert-cache", "-2"), ("--expert-cache", "bogus"), ("--expert-cache", "1"),
+                            ("--pool-workers", "1025"), ("--tune-budget", "1"),
+                            ("--tune-timeout", "0"), ("--tune-prompt-tokens", "8192")):
+            assert not self.run("--auto-tune", flag, value, result=2)
+            bad = subprocess.run([LAUNCH, "--model-dir", self.nano, "--mock-engine", "--check",
+                                  "--auto-tune", flag, value], capture_output=True)
+            assert bad.returncode and flag.encode() in bad.stderr
+
+    def full_load(self):
+        for model, length, mixed in ((self.nano, 32768, True), (self.muse, 131072, True),
+                                     (self.nano, 262144, False)):
+            flags = ["--auto-tune", "--tune-prompt-tokens", str(length), "--max-context", str(length+26),
+                     "--slots", "6", "--tune-budget", "2", "--tune-timeout", "45"]
+            if mixed:
+                flags.append("--vision")
+            if model == self.nano:
+                flags = self.launcher(*flags, "--expert-cache", "auto", "--pool-workers", "1")
+            calls = self.run(*flags, model=model)
+            assert len(calls) == 3 and "saved autotune.json" in self.log, self.log
+            assert all(option(a, "--max-running") == "6" for a in calls)
+            if model == self.nano:
+                assert all(option(a, "--expert-cache") == "auto" and option(a, "--pool-workers") == "1"
+                           for a in calls)
+            jobs = [line.split() for line in self.work.read_text().splitlines()]
+            assert len(jobs) == 36 and all(int(row[2]) == length for row in jobs)
+            for i in range(0, len(jobs), 6):
+                batch = jobs[i:i+6]
+                assert sum(row[1] == "BGENI" for row in batch) == (3 if mixed else 0)
+                assert sum(row[3] == "True" for row in batch) == 5
+            assert "enc_ms=" in self.log and f"prompt_tokens=[{length}" in self.log
+            assert len(self.dirs.read_text().splitlines()) == (18 if mixed else 0)
+            normal = ["--vision"] if mixed else []
+            assert self.run(*normal, model=model) == [calls[-1]]
+            assert self.service.max_context == length+26 and self.service.slots_n == 6
+            for flag, value in (("--tune-prompt-tokens", "0"), ("--tune-budget", "3"),
+                                ("--tune-timeout", "46"), ("--max-context", "8192")):
+                b, = self.run(*normal, flag, value, model=model)
+                assert "--kv" not in b and "rejected" in self.log
+
+        saved = self.recipe.read_bytes()
+        for fault in ("serial", "slots", "truncated", "enc-hang", "empty-emb", "enc-error", "image-error"):
+            a, b = self.run("--auto-tune", "--vision", "--slots", "6",
+                            "--tune-timeout", "1", fault=fault)
+            assert "no reliable baseline" in self.log, self.log
+            assert option(b, "--max-running") == "6" and "--vision" in b
+            assert self.recipe.read_bytes() == saved
+        self.run("--auto-tune", "--slots", "6", fault="capacity", result=2)
+        assert "fallback cannot grant manual --slots" in self.log and self.service is None
+        assert not self.run("--auto-tune", "--max-context", "32768", "--tune-prompt-tokens", "32768", result=2)
+        a, b = self.run("--auto-tune", "--vision", "--slots", "6", model=self.muse, fault="enc-error")
+        assert "no reliable baseline" in self.log and self.recipe.read_bytes() == saved
 
     def muse_cases(self):
         calls = self.run("--auto-tune", "--slots", "1", model=self.muse)
@@ -231,4 +325,6 @@ if __name__ == "__main__":
         fixture.invalidation()
         fixture.failures()
         fixture.muse_cases()
+        fixture.resource_cross()
+        fixture.full_load()
     print("PASS auto-tune")
