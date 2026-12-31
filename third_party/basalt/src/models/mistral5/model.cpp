@@ -7,6 +7,7 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/native_kv.hpp"
 #include "models/mistral5/native_pack.hpp"
+#include "plan.hpp"
 #include "models/mistral5/idle_kv_recycle.hpp"
 #include "models/mistral5/pass_plan.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -664,11 +665,23 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     }
     std::string load_path = path;
     if (pack_.native_mode) {
-        const char* home = std::getenv("HOME");
-        const std::string root = std::string(home ? home : ".") + "/.kestrel";
+        std::string root;
+        std::string dense_name = "native-dense.bin";
+        std::string expert_name = "native-experts.bin";
+        if (kestrel::unpinned_weights_env()) {
+            const char* cache = std::getenv("KESTREL_CACHE");
+            if (!cache || !*cache) return fail("--unpinned-weights requires --cache DIR");
+            if (pack_.native.content_id.size() != 64) return fail("native Nano content_id is missing");
+            root = cache;
+            dense_name = "native-dense-" + pack_.native.content_id + ".bin";
+            expert_name = "native-experts-" + pack_.native.content_id + ".bin";
+        } else {
+            const char* home = std::getenv("HOME");
+            root = std::string(home ? home : ".") + "/.kestrel";
+        }
         std::filesystem::create_directories(root);
-        load_path = root + "/native-dense.bin";
-        const std::string expert_path = root + "/native-experts.bin";
+        load_path = root + "/" + dense_name;
+        const std::string expert_path = root + "/" + expert_name;
         basalt::log::info("basalt mistral5", "native load: materialize once, then Basalt loader");
         if (!native_write_experts(pack_, expert_path, err)) return fail(err);
         if (!native_materialize_dense(pack_, load_path, err)) return fail(err);

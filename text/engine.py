@@ -356,7 +356,7 @@ class ProcessEngine:
                  encode_timeout: float = 300, assistant_dir: str | None = None, slots: int = 1,
                  family: str = "nano", kv: str | None = None, kv_resident: str | None = None,
                  ready_check=None, trial=None, expert_cache: str | None = None,
-                 pool_workers: int | None = None):
+                 pool_workers: int | None = None, unpinned_weights: bool = False):
         if not isinstance(spec, int) or isinstance(spec, bool) or spec < 0:
             raise EngineError("--spec must be a non-negative integer")
         if max_context < 1024 or max_context > 1048576:
@@ -367,6 +367,7 @@ class ProcessEngine:
         self.expected_experts = validate_resources(family, model_dir, spec, expert_cache, pool_workers)
         self.expert_cache = expert_cache
         self.pool_workers = pool_workers
+        self.unpinned_weights = bool(unpinned_weights)
         self.ready_check = ready_check
         self.trial = trial
         self.kv = kv
@@ -628,6 +629,10 @@ class ProcessEngine:
         env = os.environ.copy()
         if self.cache_dir:
             env["KESTREL_CACHE"] = self.cache_dir
+        if self.unpinned_weights:
+            env["KESTREL_UNPINNED_WEIGHTS"] = "1"
+        else:
+            env.pop("KESTREL_UNPINNED_WEIGHTS", None)
         if self.assistant_dir:
             env["KESTREL_ASSISTANT"] = self.assistant_dir
         else:

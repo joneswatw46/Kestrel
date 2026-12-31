@@ -574,6 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--auto-tune", action="store_true", help="benchmark before serving")
     ap.add_argument("--check", action="store_true", help="validate without starting an engine")
     ap.add_argument("--mock-engine", action="store_true")
+    ap.add_argument("--unpinned-weights", action="store_true")
     ap.add_argument("--script", default="hello")
     ap.add_argument("--delay", type=float, default=0.0)
     ap.add_argument("--spec", type=int, default=None)
@@ -609,9 +610,18 @@ def main(argv: list[str] | None = None) -> int:
         elif muse:
             os.environ.pop("KESTREL_ASSISTANT", None)
         # Mock engine is a CPU fixture path. The real engine pins official hashes before GPU load.
+        # --unpinned-weights skips the official SHA pin and still verifies the lock written for these files.
         # Verify once in this process. Later HTTP calls re-stat and skip verify while identity is unchanged.
-        plan_dir = ensure_startup_plan(model_dir, args.cache, pin_official=not args.mock_engine,
-                                       assistant_dir=args.assistant)
+        if args.unpinned_weights and not args.cache:
+            raise ValueError("--unpinned-weights requires --cache DIR")
+        if args.unpinned_weights:
+            os.environ["KESTREL_UNPINNED_WEIGHTS"] = "1"
+        else:
+            os.environ.pop("KESTREL_UNPINNED_WEIGHTS", None)
+        plan_dir = ensure_startup_plan(model_dir, args.cache,
+                                       pin_official=not args.mock_engine and not args.unpinned_weights,
+                                       assistant_dir=args.assistant,
+                                       unpinned=args.unpinned_weights)
         # Identity/layout already verified. Runtime then reads kplan defaults.
         plan = json.loads((plan_dir / "execution.kplan").read_bytes())
         if muse:

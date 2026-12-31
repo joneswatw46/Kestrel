@@ -190,7 +190,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     kestrel::muse::NativeIndex ix;
     std::filesystem::path cache;
     if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) cache = env;
-    if (!kestrel::muse::open_native_index(path, cache, ix, err, true)) return false;
+    if (!kestrel::muse::open_native_index(path, cache, ix, err, !kestrel::unpinned_weights_env())) return false;
     std::string text;
     if (!read_file(fs::path(path) / "config.json", text, err)) return false;
     core::Json cfg;

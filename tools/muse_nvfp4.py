@@ -850,7 +850,7 @@ def _plan_has_assistant(lock: dict, kir: dict, plan: dict) -> bool:
 
 def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
                      *, pin_official: bool = True, mode: str = "A",
-                     assistant_dir: str | Path | None = None):
+                     assistant_dir: str | Path | None = None, unpinned: bool = False):
     from text.official import refuse_basalt
     from text.plan import (
         PLAN_FILES, PlanError, _plan_lock, _publish_plan_set, _remove_plan_files,
@@ -869,18 +869,21 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     if pin_official:
         pin_muse_official(hashes)
     assistant_hashes = None
+    pin_assistant = pin_official or unpinned
     try:
         layout, tensors = bind_muse_formats(root)
         kernels = dict(KERNELS)
         content = hashes
         source = dict(schema=1, repo=REPO, revision=REV, sha256=hashes, recipe=RECIPE)
+        if unpinned:
+            source["unpinned"] = True
         if assistant is not None:
             assistant = require_assistant_dir(assistant)
             assistant_hashes = hash_assistant_files(assistant)
-            if pin_official:
+            if pin_assistant:
                 pin_assistant_official(assistant_hashes, assistant)
             fragment, assistant_tensors, _geo = bind_assistant_formats(
-                assistant, root, pin_official=pin_official)
+                assistant, root, pin_official=pin_assistant)
             overlap = set(tensors) & set(assistant_tensors)
             _require(not overlap, "assistant tensor names collide with the target")
             tensors.update(assistant_tensors)
@@ -917,7 +920,8 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
 
     with _plan_lock(dest):
         if any((dest / name).is_file() for name in PLAN_FILES) or any_plan_file(root, cache):
-            return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)
+            return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant,
+                                    unpinned=unpinned)
         published: list[str] = []
         try:
             published = _publish_plan_set(dest, {
@@ -925,19 +929,21 @@ def create_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
                 "model.lock": lock_raw,
                 "execution.kplan": encode(plan),
             })
-            return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)
+            return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant,
+                                    unpinned=unpinned)
         except BaseException:
             _remove_plan_files(dest, published)
             raise
 
 
 def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                     *, pin_official: bool = True, assistant_dir: str | Path | None = None):
+                     *, pin_official: bool = True, assistant_dir: str | Path | None = None,
+                     unpinned: bool = False):
     from text.official import refuse_basalt
     from text.plan import (
         PlanError, _load, collect_named_identities, default_cache, digest, encode,
         file_identity, find_plan_dir, log_plan_phase, remember_process_verify,
-        try_reuse_process_verify,
+        require_lock_pin_state, try_reuse_process_verify,
     )
     import time
 
@@ -965,7 +971,8 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         identities_now = None
     cached = None
     if identities_now is not None:
-        cached = try_reuse_process_verify(root, cache, pin_official, assistant, identities_now)
+        cached = try_reuse_process_verify(root, cache, pin_official, assistant, identities_now,
+                                          unpinned)
         if cached is not None:
             log_plan_phase(f"process verify reused {(time.perf_counter() - started) * 1000:.3f} ms")
     plan_dir = find_plan_dir(root, cache)
@@ -998,10 +1005,12 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     hashes, reused, identities, assistant_hashes, assistant_identities = muse_digests(
         root, plan_dir, assistant, known_hashes, known_identities,
         known_assistant_hashes, known_assistant_identities)
+    require_lock_pin_state(lock, pin_official=pin_official, unpinned=unpinned)
+    pin_assistant = pin_official or unpinned
     if pin_official:
         pin_muse_official(hashes)
-        if assistant is not None:
-            pin_assistant_official(assistant_hashes, assistant)
+    if pin_assistant and assistant is not None:
+        pin_assistant_official(assistant_hashes, assistant)
     if lock.get("revision") != REV or lock.get("repo") != REPO:
         raise PlanError("wrong revision")
     if lock.get("ir_sha256") != digest(kir_raw):
@@ -1026,7 +1035,7 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         content = {"target": hashes, "assistant": assistant_hashes}
         try:
             fragment, assistant_tensors, _geo = bind_assistant_formats(
-                assistant, root, pin_official=pin_official)
+                assistant, root, pin_official=pin_assistant)
         except MuseError as exc:
             raise PlanError(str(exc)) from exc
         recorded_fragment = (kir.get("layout") or {}).get("assistant") or {}
@@ -1103,12 +1112,13 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
         remembered.update({f"assistant:{name}": assistant_identities[name]
                            for name in ASSISTANT_OFFICIAL})
     remember_process_verify(root, cache, pin_official, assistant, plan_dir, remembered,
-                            hashes, assistant_hashes)
+                            hashes, assistant_hashes, unpinned=unpinned)
     return plan_dir
 
 
 def ensure_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
-                     *, pin_official: bool = True, assistant_dir: str | Path | None = None):
+                     *, pin_official: bool = True, assistant_dir: str | Path | None = None,
+                     unpinned: bool = False):
     from text.official import refuse_basalt
     from text.plan import any_plan_file, default_cache, plan_complete
 
@@ -1119,5 +1129,7 @@ def ensure_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     cache = Path(cache_dir) if cache_dir else default_cache()
     assistant = assistant_dir_from(assistant_dir)
     if plan_complete(root, cache) or any_plan_file(root, cache):
-        return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)
-    return create_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant)
+        return verify_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant,
+                                unpinned=unpinned)
+    return create_muse_plan(root, cache, pin_official=pin_official, assistant_dir=assistant,
+                            unpinned=unpinned)

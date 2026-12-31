@@ -129,6 +129,7 @@ int main(int argc, char** argv) try {
     std::string max_tokens = "128", max_context, slots, script, cache, kv, kv_resident;
     std::string experts, workers, prompt, timeout, budget;
     bool auto_tune = false, check_only = false, mock_engine = false, vision = false, spec_given = false;
+    bool unpinned_weights = false;
     long spec_value = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -136,7 +137,8 @@ int main(int argc, char** argv) try {
         if (arg == "--help") {
             std::cout << "kestrel --model-dir DIR [--assistant DIR] [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
                          "         [--max-context N] [--max-tokens N] [--slots N] [--mock-engine] [--vision]\n"
-                         "         [--auto-tune] [--kv FORMAT] [--kv-resident MODE]\n"
+                         "         [--unpinned-weights] [--auto-tune] [--kv FORMAT] [--kv-resident MODE]\n"
+                         "         --unpinned-weights requires --cache DIR and refuses an official weights cache.\n"
                          "         [--tune-prompt-tokens N] [--tune-timeout SEC] [--tune-budget N]\n"
                          "         Nano only: [--expert-cache auto|N] [--pool-workers N]\n"
                          "         Nano: fp8 only, resident 0 or host. Muse: fp16 (default), fp8, int8, nvfp4,\n"
@@ -161,6 +163,10 @@ int main(int argc, char** argv) try {
         }
         if (arg == "--vision") {
             vision = true;
+            continue;
+        }
+        if (arg == "--unpinned-weights") {
+            unpinned_weights = true;
             continue;
         }
         if (arg == "--serve") continue;
@@ -272,13 +278,30 @@ int main(int argc, char** argv) try {
     } else {
         unsetenv("KESTREL_ASSISTANT");
     }
+    if (unpinned_weights && cache.empty())
+        refuse("--unpinned-weights requires --cache DIR");
     const fs::path cache_dir = cache.empty() ? kestrel::default_plan_cache() : fs::path(cache);
+    if (unpinned_weights) {
+        std::string cache_err;
+        if (!kestrel::refuse_unpinned_official_cache(root, cache_dir, cache_err)) refuse(cache_err);
+        if (setenv("KESTREL_UNPINNED_WEIGHTS", "1", 1) != 0)
+            refuse("cannot export KESTREL_UNPINNED_WEIGHTS");
+    } else {
+        unsetenv("KESTREL_UNPINNED_WEIGHTS");
+    }
+    if (!cache_dir.empty()) {
+        const std::string cache_abs = fs::absolute(cache_dir).string();
+        if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)
+            refuse("cannot export KESTREL_CACHE for the engine");
+    }
     const std::string py = find_python(python);
     std::string plan_err;
     // Mock engine is a CPU fixture path. GPU / official --check still pin the seven-file recipe.
+    // --unpinned-weights skips that pin and verifies the lock written for the actual files.
     // Verify once in this process. Later same-process calls re-stat and skip while identity is unchanged.
-    if (!kestrel::ensure_startup_plan(root, cache_dir, !mock_engine, plan_err, py)) refuse(plan_err);
-    if (!kestrel::verify_startup_plan(root, cache_dir, !mock_engine, plan_err)) refuse(plan_err);
+    const bool pin_official = !mock_engine && !unpinned_weights;
+    if (!kestrel::ensure_startup_plan(root, cache_dir, pin_official, plan_err, py)) refuse(plan_err);
+    if (!kestrel::verify_startup_plan(root, cache_dir, pin_official, plan_err)) refuse(plan_err);
     kestrel::PlanDefaults defaults;
     if (!kestrel::load_kplan_defaults(root, cache_dir, defaults, plan_err)) refuse(plan_err);
     kestrel::SelectedKernel selected;
@@ -287,22 +310,23 @@ int main(int argc, char** argv) try {
         refuse("unimplemented kernel default: " + selected.kernel);
     if (spec_given && is_muse_nvfp4_dir(root) && spec_value >= 2 && assistant.empty())
         refuse("Muse --spec >= 2 needs a verified assistant directory");
-    if (!cache_dir.empty()) {
-        const std::string cache_abs = fs::absolute(cache_dir).string();
-        if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)
-            refuse("cannot export KESTREL_CACHE for the engine");
-    }
     // Python checks the routing floor against the verified active Nano layers.
     const bool check_geometry = check_only && !experts.empty() && experts != "auto" && std::stoi(experts) > 0;
     if (check_only && !check_geometry) {
         if (!kv.empty()) std::cout << "requested --kv " << kv << '\n';
         if (!kv_resident.empty()) std::cout << "requested --kv-resident " << kv_resident << '\n';
         if (is_muse_nvfp4_dir(root))
-            std::cout << "accepted official Muse directory; intermediate plan verified; Muse text service ready\n";
+            std::cout << (unpinned_weights
+                              ? "accepted Muse directory; intermediate plan verified; Muse text service ready\n"
+                              : "accepted official Muse directory; intermediate plan verified; Muse text service ready\n");
         else if (nano_exl3)
-            std::cout << "accepted Nano EXL3 directory; intermediate plan verified; text service ready\n";
+            std::cout << (unpinned_weights
+                              ? "accepted Nano EXL3 directory; intermediate plan verified; text service ready\n"
+                              : "accepted Nano EXL3 directory; intermediate plan verified; text service ready\n");
         else
-            std::cout << "accepted official directory; intermediate plan verified; text service ready\n";
+            std::cout << (unpinned_weights
+                              ? "accepted directory; intermediate plan verified; text service ready\n"
+                              : "accepted official directory; intermediate plan verified; text service ready\n");
         return 0;
     }
 
@@ -337,6 +361,7 @@ int main(int argc, char** argv) try {
         args.push_back("--cache");
         args.push_back(fs::absolute(cache_dir).string());
     }
+    if (unpinned_weights) args.push_back("--unpinned-weights");
     if (mock_engine) {
         args.push_back("--mock-engine");
         if (!script.empty()) {

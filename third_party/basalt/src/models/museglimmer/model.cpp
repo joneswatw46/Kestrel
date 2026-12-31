@@ -4,6 +4,7 @@
 
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/native_pack.hpp"
+#include "plan.hpp"
 #include "models/museglimmer/places.hpp"
 #include "models/museglimmer/prompt.hpp"
 
@@ -409,8 +410,16 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     desc_.context_length = g.context_length;
     std::string load_path = path;
     if (pack_.native_mode) {
-        const char* home = std::getenv("HOME");
-        const std::string root = std::string(home ? home : ".") + "/.kestrel";
+        std::string root;
+        if (kestrel::unpinned_weights_env()) {
+            const char* cache = std::getenv("KESTREL_CACHE");
+            if (!cache || !*cache)
+                return {model::Status::Error, "museglimmer: --unpinned-weights requires --cache DIR"};
+            root = cache;
+        } else {
+            const char* home = std::getenv("HOME");
+            root = std::string(home ? home : ".") + "/.kestrel";
+        }
         std::filesystem::create_directories(root);
         load_path = root + "/muse-native-dense-" + pack_.native.content_id + ".bin";
         basalt::log::info("basalt museglimmer",

@@ -50,6 +50,7 @@ struct NativeIndex {
     std::string gdp_kernel;
     std::string output_kernel;
     std::string restore_kernel;
+    std::string content_id;
 };
 
 /// The numbers of the tensor types a pack stores.

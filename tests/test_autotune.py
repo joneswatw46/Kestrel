@@ -25,9 +25,10 @@ PARAMS = json.dumps({"mtp": {"n_layers": 1}, "hybrid_layer_pattern": "ME" * 28,
 GPU = "00000000:01:00.0, GPU-12345678-1234-1234-1234-123456789012, 32768, 580.01"
 
 
-def fixture_gate(model, cache, *, pin_official, assistant_dir):
+def fixture_gate(model, cache, *, pin_official, assistant_dir, unpinned=False):
     # Keep the full KIR, lock, KPlan, tensor and assistant checks for synthetic files.
-    return plan.ensure_startup_plan(model, cache, pin_official=False, assistant_dir=assistant_dir)
+    return plan.ensure_startup_plan(model, cache, pin_official=False, assistant_dir=assistant_dir,
+                                    unpinned=unpinned)
 
 
 def option(argv, key, default=None):

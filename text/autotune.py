@@ -208,8 +208,12 @@ def identity(args, family, plan_dir, plan, sampling):
         from text import nano_exl3
         if nano_exl3.looks_like_nano_exl3_dir(model_dir):
             extra = nano_exl3.autotune_format_key(model_dir)
+    lock_obj = json.loads(lock)
+    unpinned = bool(getattr(args, "unpinned_weights", False) or lock_obj.get("unpinned") is True)
+    plan_hashes = lock_obj.get("sha256") or lock_obj.get("files")
     key = digest(encode([files, family, bool(args.assistant), hash_file(Path(binary)), bus, gpu,
-                         args.vision, args.max_tokens, args.encode_timeout, sampling, extra]))
+                         args.vision, args.max_tokens, args.encode_timeout, sampling, extra,
+                         unpinned, plan_hashes]))
     return key, bus
 
 
@@ -308,7 +312,8 @@ def start(args, model, cache, plan_dir, plan, family, tokenizer, sampling, spec)
     options = dict(engine_bin=args.engine_bin, model_dir=str(model), family=family,
                    cache_dir=str(cache) if cache else None, vision=args.vision,
                    assistant_dir=str(Path(args.assistant).resolve()) if args.assistant else None,
-                   encode_timeout=args.encode_timeout)
+                   encode_timeout=args.encode_timeout,
+                   unpinned_weights=bool(getattr(args, "unpinned_weights", False)))
 
     def capacity(engine, line):
         if args.slots is not None and engine.info.get("batch_slots", "1") != str(base.slots):

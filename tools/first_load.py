@@ -19,17 +19,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache")
     parser.add_argument("--inspect")
     parser.add_argument("--pin-official", action="store_true")
+    parser.add_argument("--unpinned", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--assistant")
     args = parser.parse_args(argv)
+    if args.unpinned and args.pin_official:
+        print("first-load: --unpinned cannot be combined with --pin-official", file=sys.stderr)
+        return 2
+    pin_official = args.pin_official and not args.unpinned
     try:
         if args.verify:
             from text.plan import verify_startup_plan
-            verify_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official,
-                                assistant_dir=args.assistant)
+            verify_startup_plan(args.model_dir, args.cache, pin_official=pin_official,
+                                assistant_dir=args.assistant, unpinned=args.unpinned)
         else:
-            ensure_startup_plan(args.model_dir, args.cache, pin_official=args.pin_official,
-                                inspect=args.inspect, assistant_dir=args.assistant)
+            ensure_startup_plan(args.model_dir, args.cache, pin_official=pin_official,
+                                inspect=args.inspect, assistant_dir=args.assistant,
+                                unpinned=args.unpinned)
     except (OfficialDirError, PlanError, ValueError) as exc:
         print(f"first-load: {exc}", file=sys.stderr)
         return 2

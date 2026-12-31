@@ -24,6 +24,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -902,6 +903,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     p.native_mode = true;
     if (!index_shards(path, p.native, err)) return false;
     std::map<std::string, kestrel::KirTensor> kir_tensors;
+    if (!kestrel::load_kir_content_id(path, cache, p.native.content_id, err)) return false;
     if (!kestrel::load_kir_tensors(path, cache, kir_tensors, err)) return false;
     if (!map_kir_tensors(path, p.native, kir_tensors, err)) return false;
     std::vector<std::string> visited;
@@ -1137,16 +1139,33 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
     struct stat st {};
     std::ifstream idx(idx_path);
+    const bool idx_open = static_cast<bool>(idx);
+    std::string idx_text;
+    if (idx_open) idx_text.assign(std::istreambuf_iterator<char>(idx), std::istreambuf_iterator<char>());
     const std::string stamp_path = dest + ".mapping";
-    const std::string identity = std::string("native-dense-mxfp4-v1\n") + p.native.kernel + "\n" + p.native.mapping + "\n";
+    const std::string identity = std::string("native-dense-mxfp4-v1\n") + p.native.kernel + "\n" +
+                                 p.native.mapping + "\n" + p.native.content_id + "\n";
+    const std::string legacy_identity = std::string("native-dense-mxfp4-v1\n") + p.native.kernel + "\n" +
+                                        p.native.mapping + "\n";
     std::ifstream stamp(stamp_path);
     std::string recorded;
     if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity && idx) {
+    const bool stamp_ok = recorded == identity ||
+                          (!kestrel::unpinned_weights_env() && recorded == legacy_identity);
+    const bool identity_ok = idx_open && stamp_ok && kestrel::native_dense_index_matches(
+        idx_text, p.native.content_id, ::stat(dest.c_str(), &st) == 0 ? (uint64_t) st.st_size : 0, expect);
+    // Official pinned Nano may still reuse a pre-identity cache, but only when the
+    // legacy index file is readable. A missing index rematerializes instead of failing short.
+    const bool legacy_ok = idx_open && stamp_ok && !kestrel::unpinned_weights_env() &&
+                           idx_text.rfind("identity ", 0) != 0 &&
+                           ::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0;
+    if ((identity_ok || legacy_ok) && expect > 0) {
+        std::istringstream rows(idx_text);
         std::string name;
         uint64_t off = 0, bytes = 0;
         size_t seen = 0;
-        while (idx >> name >> off >> bytes) {
+        if (identity_ok) rows >> name >> name;  // skip "identity" and the content_id
+        while (rows >> name >> off >> bytes) {
             auto it = p.tensors.find(name);
             if (it == p.tensors.end() || it->second.bytes != bytes || off + bytes > expect) {
                 err = "native dense index does not match " + name;
@@ -1176,6 +1195,12 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         err = "cannot write native dense index";
         return false;
     }
+    if (p.native.content_id.size() != 64) {
+        ::close(fd);
+        err = "native Nano content_id is missing";
+        return false;
+    }
+    out_idx << "identity " << p.native.content_id << '\n';
     for (auto& [name, t] : p.tensors) {
         std::vector<uint8_t> host;
         if (!native_realize(p, name, host, err) || host.size() != t.bytes) {
@@ -1221,7 +1246,8 @@ std::string expert_cache_identity(const Pack& p) {
     }
     return p.native.mapping + "\n" + p.native.nibble_pairing + "\n" +
            (p.native.remap_nibbles ? "remap" : "keep") + "\n" +
-           std::to_string(p.native.group_values) + "\n" + roles + "\n";
+           std::to_string(p.native.group_values) + "\n" + roles + "\n" +
+           p.native.content_id + "\n";
 }
 
 bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {
