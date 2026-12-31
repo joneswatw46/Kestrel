@@ -370,6 +370,41 @@ class Scans(unittest.TestCase):
         pdf = make_scans([b"/ImBad Do /Im0 Do"], {"Im0": jpeg_xobject(scan), "ImBad": b"42"})
         self.assertEqual(self.pictures(pdf), ["data:image/jpeg;base64," + b64(scan)])
 
+    def test_a_form_image_is_not_replaced_by_a_page_image_of_the_same_name(self):
+        """A nested key that cannot be decoded must not fall back to a different top-level /Im0."""
+        small, big = jpeg(320, 240), jpeg(640, 480)
+        bad = b"\xff\xd8\xff\xe0" + b"\x00" * 20
+        bad_xobj = (f"<< /Type /XObject /Subtype /Image /Width 320 /Height 240 /ColorSpace /DeviceRGB "
+                    f"/BitsPerComponent 8 /Filter /DCTDecode /Length {len(bad)} >>\nstream\n").encode() + bad + b"\nendstream"
+        form = (b"<< /Type /XObject /Subtype /Form /BBox [0 0 400 300] /Resources << /XObject << /Im0 5 0 R >> >> "
+                b"/Length 8 >>\nstream\n/Im0 Do\nendstream")
+        objects = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                   3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+                      b"/Resources << /XObject << /Im0 6 0 R /Fm0 7 0 R >> >> >>",
+                   4: b"<< /Length 8 >>\nstream\n/Fm0 Do\nendstream", 5: bad_xobj, 6: jpeg_xobject(big), 7: form}
+        out, offsets = io.BytesIO(), {}
+        out.write(b"%PDF-1.4\n")
+        for k in range(1, 8):
+            offsets[k] = out.tell()
+            out.write(f"{k} 0 obj\n".encode() + objects[k] + b"\nendobj\n")
+        xref = out.tell()
+        out.write(b"xref\n0 8\n0000000000 65535 f \n")
+        for k in range(1, 8):
+            out.write(f"{offsets[k]:010d} 00000 n \n".encode())
+        out.write(f"trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+        self.assertEqual(self.pictures(out.getvalue()), [])
+        self.assertNotIn(b64(big), "".join(self.pictures(out.getvalue())))
+        self.assertNotIn(b64(small), "".join(self.pictures(out.getvalue())))
+
+    def test_unreadable_page_content_does_not_take_an_undrawn_resource_image(self):
+        scans = [jpeg(200, 150), jpeg(640, 480)]
+        pdf = make_scans([b""], {f"Im{k}": jpeg_xobject(scan) for k, scan in enumerate(scans)})
+        from pypdf import PdfReader
+        page = PdfReader(io.BytesIO(pdf), strict=False).pages[0]
+        page.get_contents = lambda: (_ for _ in ()).throw(ValueError("bad content"))
+        self.assertEqual(documents._drawn_images(page), [])
+        self.assertIsNone(documents._scan_of(page, 1))
+
 
 def pdf_object(value):
     """A Python value as a PDF object: a dict, a list, a number, a name (a str that starts with /) or a text string; a
