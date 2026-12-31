@@ -1091,7 +1091,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
     }
     if (vproxy_[0]) {
         const bool zeroed = cudaMemset(vhead_scr_, 0, basalt::kernels::mx_vhead_scratch_bytes()) == cudaSuccess;
-        if (pack_.native_mode) {
+        if (pack_.native_bf16_kernel()) {
             if (!head_[0].bf16) return {model::Status::Error, "mistral5: native verify head needs restored BF16 output-head weights"};
             basalt::kernels::bf16_vproxy_pack(head_[0].bf16, (int) pack_.geo.n_embd, head_[0].rows, vproxy_[0], nullptr);
         } else {

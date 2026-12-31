@@ -48,6 +48,7 @@ def slice_tensors() -> list[str]:
         "mtp_layers.0.attention.wo.weight", "mtp_layers.0.attention.wo.qscale_weight",
         "mtp_layers.0.shared_experts.w1.weight", "mtp_layers.0.shared_experts.w1.qscale_weight",
         "mtp_layers.0.shared_experts.w2.weight", "mtp_layers.0.shared_experts.w2.qscale_weight",
+        "output.weight",
     ]
     for expert in EXPERTS[:2]:
         for role in ("w1", "w2"):

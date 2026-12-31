@@ -22,4 +22,4 @@ Add one adapter module and register it in `tests/quant_realweights.py`. The adap
 8. `load_copy(tensor_name)` — CPU decode of a non-matrix tensor to float32.
 9. `forward_weights()` — dense MLP `(norm, w1, w2)` used by the one-layer forward compare.
 
-The harness owns header fetch, range download, cache, cosine / relative-L2 metrics, and the dense-MLP forward. Do not put machine paths in the adapter.
+The harness owns header fetch, range download, cache, cosine / relative-L2 metrics, the dense-MLP forward, and the speculative draft/verify head smoke. The slice includes `lm_head` / official `output.weight`. After dequant, the smoke gathers a 16-aligned draft map, scores one hidden state through the verify head and the draft head, and compares both logit vectors with the official head. A static role audit also checks that the adapter binds every dest the runtime needs for `spec > 0` and vision. Do not put machine paths in the adapter.

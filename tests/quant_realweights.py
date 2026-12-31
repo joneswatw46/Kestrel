@@ -6,6 +6,7 @@ usage: quant_realweights.py --format exl3 --contract PATH --cache DIR
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -65,8 +66,17 @@ def main() -> int:
     quant.prepare(downloaded)
 
     failed = []
+    audit = subprocess.run(
+        [str(contract), str(quant.model), "audit"], text=True, capture_output=True)
+    if audit.returncode != 0:
+        print(audit.stderr + audit.stdout)
+        print("FAILED: spec/vision role audit")
+        return 1
+    print("spec/vision role audit: EXL3 adapter provides every required dest")
     print("per-tensor dequant vs official")
     for label, prefix, official_name in exl3.matrix_pairs():
+        if prefix == "lm_head":
+            continue
         ref_m = ref.dequant_matrix(official_name)
         mxfp4 = ref.meta(official_name)["dtype"] == "U8"
         bad = core.compare_pair(
@@ -89,6 +99,15 @@ def main() -> int:
     bad = core.compare_pair("dense MLP fwd", y_q, y_r, core.FORWARD_COSINE_MIN, core.FORWARD_REL_L2_MAX)
     if bad:
         failed.append(bad)
+
+    print("spec draft/verify head smoke")
+    out_meta = ref.meta("output.weight")
+    hidden = np.random.default_rng(1).standard_normal(out_meta["shape"][1]).astype(np.float32)
+    hidden /= max(float(np.linalg.norm(hidden)), 1e-12)
+    failed.extend(core.spec_head_smoke(
+        quant.dequant_dir / "lm_head.bf16",
+        cache / "official" / "output.weight",
+        out_meta["shape"][0], out_meta["shape"][1], hidden))
 
     if failed:
         print("FAILED:", ", ".join(failed))

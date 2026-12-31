@@ -115,6 +115,93 @@ def dense_mlp(x: np.ndarray, norm: np.ndarray, w1: np.ndarray, w2: np.ndarray) -
     return w2 @ relu2(w1 @ h)
 
 
+# 16-aligned draft-map rows, matching the runtime draft vocabulary gather.
+DRAFT_MAP_IDS = np.arange(4096, dtype=np.int32)
+
+
+def bf16_memmap(path: Path, rows: int, cols: int) -> np.memmap:
+    raw = np.memmap(path, dtype="<u2", mode="r")
+    if raw.size != rows * cols:
+        raise SystemExit(f"{path.name} BF16 size {raw.size} != {rows}x{cols}")
+    return raw.reshape(rows, cols)
+
+
+def bf16_rows_f32(head: np.ndarray, ids: np.ndarray | None = None) -> np.ndarray:
+    block = head if ids is None else head[ids]
+    return bf16_to_f32(np.ascontiguousarray(block).tobytes()).reshape(block.shape)
+
+
+def chunked_bf16_logits(head: np.ndarray, hidden: np.ndarray, ids: np.ndarray | None = None,
+                        chunk: int = 4096) -> np.ndarray:
+    rows = head.shape[0] if ids is None else len(ids)
+    out = np.empty(rows, dtype=np.float32)
+    for start in range(0, rows, chunk):
+        stop = min(start + chunk, rows)
+        take = None if ids is None else ids[start:stop]
+        block = bf16_rows_f32(head[start:stop] if ids is None else head, take)
+        out[start:stop] = block @ hidden
+    return out
+
+
+def chunked_bf16_metrics(got: np.ndarray, ref: np.ndarray, chunk: int = 4096) -> tuple[float, float]:
+    dot = 0.0
+    ng = 0.0
+    nr = 0.0
+    nd = 0.0
+    rows = got.shape[0]
+    for start in range(0, rows, chunk):
+        stop = min(start + chunk, rows)
+        g = bf16_rows_f32(got[start:stop]).astype(np.float64)
+        r = bf16_rows_f32(ref[start:stop]).astype(np.float64)
+        if not np.isfinite(g).all() or not np.isfinite(r).all():
+            return float("nan"), float("nan")
+        dot += float(np.dot(g.ravel(), r.ravel()))
+        ng += float(np.dot(g.ravel(), g.ravel()))
+        nr += float(np.dot(r.ravel(), r.ravel()))
+        diff = g - r
+        nd += float(np.dot(diff.ravel(), diff.ravel()))
+    cosine = dot / math.sqrt(ng * nr) if ng and nr else 1.0
+    rel = math.sqrt(nd) / max(math.sqrt(nr), 1e-12)
+    return cosine, rel
+
+
+def spec_head_smoke(quant_path: Path, official_path: Path, rows: int, cols: int,
+                    hidden: np.ndarray) -> list[str]:
+    """CPU stand-in for MTP draft-head and verify-head setup.
+
+    Builds the draft-map rows from the output head, scores one hidden state
+    through the verify head and the gathered draft head, and compares both
+    logit vectors with the official head. Heads stay BF16 memmaps so the
+    262144-row vocabulary does not have to fit in RAM as float32.
+    """
+    failed: list[str] = []
+    quant_head = bf16_memmap(quant_path, rows, cols)
+    official_head = bf16_memmap(official_path, rows, cols)
+    if hidden.shape != (cols,):
+        return ["spec hidden width"]
+    cosine, rel = chunked_bf16_metrics(quant_head, official_head)
+    print(f"  {'lm_head':16s} cosine={cosine:.6f} rel_l2={rel:.6f} shape={[rows, cols]}")
+    if not math.isfinite(cosine) or not math.isfinite(rel) or cosine < COSINE_MIN or rel > REL_L2_MAX:
+        failed.append("lm_head")
+    draft_q = bf16_rows_f32(quant_head, DRAFT_MAP_IDS)
+    draft_r = bf16_rows_f32(official_head, DRAFT_MAP_IDS)
+    if draft_q.shape != (len(DRAFT_MAP_IDS), cols):
+        failed.append("draft-map rows")
+    verify_q = chunked_bf16_logits(quant_head, hidden)
+    verify_r = chunked_bf16_logits(official_head, hidden)
+    draft_logits_q = draft_q @ hidden
+    draft_logits_r = draft_r @ hidden
+    for label, got, ref in (
+        ("verify head", verify_q, verify_r),
+        ("draft head", draft_logits_q, draft_logits_r),
+        ("draft rows", draft_q, draft_r),
+    ):
+        bad = compare_pair(label, got, ref, COSINE_MIN, REL_L2_MAX)
+        if bad:
+            failed.append(bad)
+    return failed
+
+
 def compare_pair(label: str, got: np.ndarray, ref: np.ndarray, cosine_min: float, rel_max: float) -> str | None:
     if got.shape != ref.shape:
         print(f"  {label:16s} shape {list(got.shape)} != {list(ref.shape)}")
