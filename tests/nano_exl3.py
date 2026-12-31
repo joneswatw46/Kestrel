@@ -194,6 +194,25 @@ class NanoExl3Tests(unittest.TestCase):
             (root / "tekken.json").write_text("{}")
             self.assertFalse(nano_exl3.looks_like_nano_exl3_dir(root))
 
+    def test_uniform_exl3_prefill_uses_fp16_gemm_for_long_chunks(self):
+        source = (ROOT / "third_party/basalt/src/models/mistral5/prompt_products.cpp").read_text()
+        self.assertIn("exl3_uniform_prompt", source)
+        self.assertIn("prompt_exl3_short_chunk(rows)", source)
+        self.assertIn("exl3_dequant_mat_f16_multi", source)
+        self.assertIn("prompt_exl3_split", source)
+        header = (ROOT / "third_party/basalt/src/models/mistral5/prompt.hpp").read_text()
+        alloc = (ROOT / "third_party/basalt/src/models/mistral5/prompt.cpp").read_text()
+        self.assertIn("tile * wide * 4ull", header)
+        self.assertIn("kDq * tile * wide * sizeof(float)", alloc)
+        self.assertIn("tile * wide", source)
+        self.assertIn("if (exl3_v8)", source)
+        self.assertIn("exl3_products(l, lat, ids, rows, out, st)", source)
+        decode = (ROOT / "third_party/basalt/src/models/mistral5/session_forward.cpp").read_text()
+        self.assertIn("exl3_expert_grouped_gateless_v8_dev", decode)
+        self.assertIn("native_expert_grouped", decode)
+        # Fused decode still reuses the trellis kernel. Long prompt chunks do not.
+        self.assertNotIn("exl3_uniform_prompt", decode)
+
     def test_exl3_prompt_relu2_rounds_to_bf16_before_square(self):
         source = (ROOT / "third_party/basalt/src/models/mistral5/kernels/moe_ring.cu").read_text()
         self.assertIn("__float2bfloat16(cap * tanhf(v / cap))", source)

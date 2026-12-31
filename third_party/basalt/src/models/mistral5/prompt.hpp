@@ -66,6 +66,14 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 
 inline constexpr int kDq = 4, kTile = 256;
 inline int exl3_slice_rows(const Geometry& g) { return std::max(1, 16384 / g.n_used); }
+/// Device bytes of the uniform-EXL3 prompt GEMM scratch: four dequantized experts, a token tile, and FP32 products.
+inline uint64_t exl3_prompt_gemm_bytes(const Geometry& g) {
+    const uint64_t matrix = (uint64_t) g.n_latent * (uint64_t) g.n_ff_exp;
+    const uint64_t tile = (uint64_t) kExl3PromptGemmTile;
+    const uint64_t wide = (uint64_t) std::max(g.n_latent, g.n_ff_exp);
+    return 2ull * (uint64_t) kDq * matrix * 2ull + (uint64_t) kDq * tile * wide * 2ull +
+           (uint64_t) kDq * tile * wide * 4ull;
+}
 
 class PromptPath {
 public:
@@ -262,7 +270,21 @@ private:
     size_t dq_bytes_ = 0;
     uint16_t* exl3_act_ = nullptr;
     size_t exl3_act_u16_ = 0;
+    // Uniform EXL3 long-chunk GEMM: dequantized FP16 up/down, gathered activations, FP32 products, compact fused plan.
+    uint16_t* exl3_up_f16_ = nullptr;
+    uint16_t* exl3_dn_f16_ = nullptr;
+    uint16_t* exl3_gemm_act_ = nullptr;
+    float* exl3_gemm_prod_ = nullptr;
+    unsigned long long* exl3_fuse_ptr_ = nullptr;
+    int32_t* exl3_fuse_start_ = nullptr;
+    int32_t* exl3_fuse_ng_ = nullptr;
+    int32_t* exl3_fuse_tok_ = nullptr;
+    int32_t* exl3_fuse_dst_ = nullptr;
+    int32_t* exl3_bounds_h_ = nullptr;
+    int32_t* exl3_tok_h_ = nullptr;
+    int32_t* exl3_dst_h_ = nullptr;
     void exl3_products(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
+    void exl3_uniform_prompt(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card
     const void** up_ptrs_ = nullptr;
     const void** dn_ptrs_ = nullptr;
