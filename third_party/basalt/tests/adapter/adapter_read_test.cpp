@@ -421,6 +421,26 @@ int main() {
                              return f.type == ad::Num::BF16 && f.rank == R && close_to(product(f, places.list[(size_t) f.place]), want[f.place]);
                          });
         check(gok, "dense GGUF fused BF16: keeps BF16 and drops idle +/-0 ranks");
+        constexpr int FR = 200;
+        Mat fa_hi = random(FR, H), az_hi = random(FR, H), bq_hi = random(Q, FR), bz_hi = random(Z, FR);
+        Mat fa_wide = fa_hi, fb_wide((size_t) (Q + Z) * 2 * FR, 0.0);
+        fa_wide.insert(fa_wide.end(), az_hi.begin(), az_hi.end());
+        for (int j = 0; j < Q; ++j)
+            for (int r = 0; r < FR; ++r) fb_wide[(size_t) j * 2 * FR + r] = bq_hi[(size_t) j * FR + r];
+        for (int j = 0; j < Z; ++j)
+            for (int r = 0; r < FR; ++r) fb_wide[(size_t) (Q + j) * 2 * FR + FR + r] = bz_hi[(size_t) zo[(size_t) j] * FR + r];
+        write(dir() / "fused_wide.gguf", gguf({{"blk.1.fused.weight.lora_a", {H, 2 * FR}, fa_wide},
+                                              {"blk.1.fused.weight.lora_b", {2 * FR, Q + Z}, fb_wide}},
+                                             kLora));
+        ad::Adapter wide_f;
+        ad::Cost wide_c;
+        const std::string wide_path = (dir() / "fused_wide.gguf").string();
+        const std::vector<ad::Named> wide_named = {{"", files(wide_path)}};
+        const bool wide_ok = ad::read(files(wide_path), places, 1 << 20, wide_f, err) && wide_f.at.size() == 2 &&
+                             std::all_of(wide_f.at.begin(), wide_f.at.end(), [](const ad::Factors& f) { return f.rank == FR; }) &&
+                             ad::cost(places, wide_named, wide_c, err) && wide_c.rank == FR;
+        check(wide_ok, "fused GGUF rank 400 loads when each place keeps 200 live ranks");
+        if (!wide_ok) std::printf("      %s\n", err.c_str());
         bool sum_ok = ad::read(joined({files(bdir.string(), 1.5f), files(bdir.string(), -0.5f)}), places, 1 << 20, sum, err) &&
                       sum.at.size() == 3;
         for (const ad::Factors& f : sum.at)
@@ -497,8 +517,21 @@ int main() {
         refused("two directions to add", files((dir() / "two.gguf").string(), 1.0f, -1, -1, "add"), "take mode=project");
         write(dir() / "skew.gguf", gguf({{"direction.2", {H, 4}, random(4, H)}}, {{"general.architecture", "controlvector"}}));
         refused("directions that lean on each other", files((dir() / "skew.gguf").string(), 0.1f, -1, -1, "project"), "not at right angles");
+        write(dir() / "vb.gguf", gguf({{"direction.2", {H}, Mat(across.begin() + H, across.begin() + 2 * H)}},
+                                     {{"general.architecture", "controlvector"}}));
+        ok = ad::read(joined({files(v, 0.5f, -1, -1, "project"), files((dir() / "vb.gguf").string(), 0.5f, -1, -1, "project")}),
+                      places, 1 << 20, p, err) &&
+             p.at.size() == 1 && p.at[0].rank == 2;
+        check(ok, "project: directions from two files at right angles");
+        if (!ok) std::printf("      %s\n", err.c_str());
+        refused("directions from two files that lean on each other",
+                joined({files(v, 0.1f, -1, -1, "project"), files(v, 0.1f, -1, -1, "project")}), "not at right angles");
         write(dir() / "cube.gguf", gguf({{"direction.2", {H, 2, 2}, random(4, H)}}, {{"general.architecture", "controlvector"}}));
         refused("a direction of three dims", files((dir() / "cube.gguf").string(), 0.1f, -1, -1, "project"), "3 dims, a direction has 1 or 2");
+        write(dir() / "head200a.gguf", gguf({{"output.weight.lora_a", {H, 200}, random(200, H)}, {"output.weight.lora_b", {200, V}, random(200, V)}}, kLora));
+        write(dir() / "head200b.gguf", gguf({{"output.weight.lora_a", {H, 200}, random(200, H)}, {"output.weight.lora_b", {200, V}, random(200, V)}}, kLora));
+        refused("two files whose live ranks sum past 256",
+                joined({files((dir() / "head200a.gguf").string()), files((dir() / "head200b.gguf").string())}), "at most 256");
     }
 
     // ---- 3. refusals

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <set>
 
 namespace basalt::adapter::detail {
@@ -161,7 +162,10 @@ std::vector<Step> gguf_steps(const Reader& f, const File& file, const Places& pl
         const uint64_t rank = dim(b, 0), in = one_hot ? dim(a, 1) : dim(a, 0), experts = dim(b, 2);
         require(dim(a, 3) == 1 && dim(b, 3) == 1 && dim(a, 2) == experts && (one_hot ? dim(a, 0) : dim(a, 1)) == rank,
                 shown(name) + ": its factors do not fit each other");
-        require(rank <= (uint64_t) kMaxRank, shown(name) + ": rank " + std::to_string(rank) + ", at most " + std::to_string(kMaxRank));
+        // A fused tensor keeps the summed rank of every place it feeds; idle ranks of the other places drop later.
+        const auto named = names.equal_range(name);
+        const bool fused = std::distance(named.first, named.second) > 1;
+        require(fused || rank <= (uint64_t) kMaxRank, shown(name) + ": rank " + std::to_string(rank) + ", at most " + std::to_string(kMaxRank));
         Step s;
         s.rank = (int) rank;
         s.scale = alpha != 0.0 ? (float) (alpha / (double) rank) : 1.0f;
