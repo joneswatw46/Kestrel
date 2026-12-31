@@ -217,6 +217,9 @@ if(BUILD_TESTING)
   add_test(NAME tekken-split COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tekken_split.py)
   set_tests_properties(tekken-split PROPERTIES LABELS "tp1")
+  add_test(NAME muse-tok COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_muse_tok.py)
+  set_tests_properties(muse-tok PROPERTIES LABELS "tp1" TIMEOUT 30)
   add_executable(kestrel-kir-mapping-test tests/kir_mapping.cpp src/plan.cpp src/nano_exl3.cpp)
   target_include_directories(kestrel-kir-mapping-test PRIVATE src ${KESTREL_OPENSSL_INCLUDES})
   target_compile_features(kestrel-kir-mapping-test PRIVATE cxx_std_20)

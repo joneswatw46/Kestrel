@@ -7,6 +7,7 @@ template escapes `<|`.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from text.tekken import (
@@ -276,7 +277,12 @@ class MuseTokenizer:
         self.end_text = self.specials[END_TEXT]
         self.eos = self.eot
         self.stop_ids = {self.eot, self.end_text}
+        # Longest-first so prefix-sharing specials keep the old greedy match.
         self._specials_longest = sorted(self.specials, key=len, reverse=True)
+        self._special_re = (
+            re.compile("|".join(re.escape(name) for name in self._specials_longest))
+            if self._specials_longest else None
+        )
 
     def special_id(self, name: str) -> int:
         if name not in self.specials:
@@ -300,24 +306,20 @@ class MuseTokenizer:
 
     def encode_prompt(self, rendered: str) -> list[int]:
         """Encode a rendered template. Special spellings become control IDs."""
+        if not rendered:
+            return []
+        if self._special_re is None:
+            return self.encode_text(rendered)
         ids: list[int] = []
-        i = 0
-        n = len(rendered)
-        while i < n:
-            hit = None
-            for name in self._specials_longest:
-                if rendered.startswith(name, i):
-                    hit = name
-                    break
-            if hit is not None:
-                ids.append(self.specials[hit])
-                i += len(hit)
-                continue
-            j = i + 1
-            while j < n and not any(rendered.startswith(name, j) for name in self._specials_longest):
-                j += 1
-            ids.extend(self.encode_text(rendered[i:j]))
-            i = j
+        pos = 0
+        for match in self._special_re.finditer(rendered):
+            start = match.start()
+            if start > pos:
+                ids.extend(self.encode_text(rendered[pos:start]))
+            ids.append(self.specials[match.group()])
+            pos = match.end()
+        if pos < len(rendered):
+            ids.extend(self.encode_text(rendered[pos:]))
         return ids
 
     def _encode_piece(self, piece: str) -> list[int]:
