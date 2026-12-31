@@ -4,6 +4,8 @@
 
 #include "exl3_rows_dev.cuh"
 
+#include <cuda_bf16.h>
+
 namespace basalt::kernels {
 namespace {
 
