@@ -265,6 +265,10 @@ if(BUILD_TESTING)
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_unpinned_weights.py $<TARGET_FILE:kestrel-inspect>
            $<TARGET_FILE:kestrel-run>)
   set_tests_properties(unpinned-weights PROPERTIES LABELS "tp1")
+  add_test(NAME kestrel-pack COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kestrel_pack.py $<TARGET_FILE:kestrel-inspect>
+           $<TARGET_FILE:kestrel-run>)
+  set_tests_properties(kestrel-pack PROPERTIES LABELS "tp1" TIMEOUT 180)
   add_executable(kestrel-native-cache-identity-test tests/native_cache_identity.cpp src/plan.cpp src/nano_exl3.cpp)
   target_include_directories(kestrel-native-cache-identity-test PRIVATE src ${KESTREL_OPENSSL_INCLUDES})
   target_compile_features(kestrel-native-cache-identity-test PRIVATE cxx_std_20)

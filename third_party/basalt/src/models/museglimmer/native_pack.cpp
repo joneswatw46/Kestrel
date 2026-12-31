@@ -201,6 +201,11 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
     if (!fill_geometry(cfg, p.geo, err)) return false;
     if (ix.dflash) {
         const char* assistant = std::getenv("KESTREL_ASSISTANT");
+        std::string packed_assistant;
+        if ((!assistant || !*assistant) && fs::is_directory(fs::path(path) / "assistant")) {
+            packed_assistant = (fs::path(path) / "assistant").string();
+            assistant = packed_assistant.c_str();
+        }
         if (!assistant || !*assistant) {
             err = "plan records a drafter but the assistant directory is missing";
             return false;
