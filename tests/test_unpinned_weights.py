@@ -206,6 +206,23 @@ def main() -> None:
         if muse_lock.get("unpinned") is not True:
             raise SystemExit("unpinned Muse first load must record unpinned")
         muse_nvfp4.verify_muse_plan(muse_unpinned, muse_dest_dir, pin_official=False, unpinned=True)
+        official_muse_lock = json.loads((muse_plan / "model.lock").read_text())
+        official_muse_lock["sha256"] = dict(muse_nvfp4.MUSE_OFFICIAL_SHA256)
+        (muse_plan / "model.lock").write_bytes(encode(official_muse_lock))
+        try:
+            verify_startup_plan(muse_unpinned, muse_dest_dir, pin_official=False, unpinned=True)
+        except PlanError as exc:
+            if "official weights cache" not in str(exc):
+                raise SystemExit(f"unpinned Muse verify must refuse an official-hash lock: {exc}")
+        else:
+            raise SystemExit("unpinned Muse verify must refuse an official-hash lock")
+        official_muse_cache = base / "muse-first-load-cache"
+        official_muse_cache.mkdir()
+        write_official_lock(official_muse_cache, dict(muse_nvfp4.MUSE_OFFICIAL_SHA256))
+        refused_first = run_launch(["--model-dir", str(muse_unpinned), "--unpinned-weights",
+                                    "--cache", str(official_muse_cache), "--mock-engine", "--check"])
+        expect_fail(refused_first, "official weights cache",
+                    "unpinned Muse must refuse an official-hash cache before serve")
         try:
             muse_nvfp4.verify_muse_plan(muse_unpinned, muse_dest_dir, pin_official=True)
         except Exception as exc:

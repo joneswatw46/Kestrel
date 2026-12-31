@@ -186,6 +186,9 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
     if dest is None:
         raise NanoExl3Error("missing model.lock, model.kir, or execution.kplan")
     refuse_basalt(dest)
+    if unpinned:
+        from text.plan import refuse_unpinned_official_cache
+        refuse_unpinned_official_cache(root, cache)
     lock = json.loads((dest / "model.lock").read_text())
     kir = json.loads((dest / "model.kir").read_text())
     plan = json.loads((dest / "execution.kplan").read_text())

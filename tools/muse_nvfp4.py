@@ -943,7 +943,7 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     from text.plan import (
         PlanError, _load, collect_named_identities, default_cache, digest, encode,
         file_identity, find_plan_dir, log_plan_phase, remember_process_verify,
-        require_lock_pin_state, try_reuse_process_verify,
+        refuse_unpinned_official_cache, require_lock_pin_state, try_reuse_process_verify,
     )
     import time
 
@@ -954,6 +954,8 @@ def verify_muse_plan(model_dir: str | Path, cache_dir: str | Path | None = None,
     refuse_basalt(root)
     assistant = assistant_dir_from(assistant_dir)
     cache = Path(cache_dir) if cache_dir else default_cache()
+    if unpinned:
+        refuse_unpinned_official_cache(root, cache, muse=True)
     identities_now = None
     try:
         identities_now = collect_named_identities(root, MUSE_OFFICIAL)
