@@ -76,7 +76,8 @@ static bool flag_takes_value(std::string_view arg) {
            arg == "--kv" || arg == "--kv-resident" ||
            arg == "--model-dir" || arg == "--host" || arg == "--port" || arg == "--engine-bin" ||
            arg == "--python" || arg == "--spec" || arg == "--max-tokens" || arg == "--max-context" ||
-           arg == "--slots" || arg == "--script" || arg == "--cache" || arg == "--assistant";
+           arg == "--slots" || arg == "--script" || arg == "--cache" || arg == "--assistant" ||
+           arg == "--convert-kestrel-out";
 }
 
 static int bounded_count(std::string_view arg, const std::string& value, int lo, int hi) {
@@ -129,7 +130,8 @@ int main(int argc, char** argv) try {
     std::string max_tokens = "128", max_context, slots, script, cache, kv, kv_resident;
     std::string experts, workers, prompt, timeout, budget;
     bool auto_tune = false, check_only = false, mock_engine = false, vision = false, spec_given = false;
-    bool unpinned_weights = false;
+    bool unpinned_weights = false, convert_kestrel = false;
+    std::string convert_out;
     long spec_value = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -138,6 +140,8 @@ int main(int argc, char** argv) try {
             std::cout << "kestrel --model-dir DIR [--assistant DIR] [--cache DIR] [--host H] [--port P] [--spec N] [--check]\n"
                          "         [--max-context N] [--max-tokens N] [--slots N] [--mock-engine] [--vision]\n"
                          "         [--unpinned-weights] [--auto-tune] [--kv FORMAT] [--kv-resident MODE]\n"
+                         "         [--convert-kestrel] [--convert-kestrel-out DIR.kestrel]\n"
+                         "         --model-dir may be a verified .kestrel pack. --cache DIR.kestrel converts on first load.\n"
                          "         --unpinned-weights requires --cache DIR and refuses an official weights cache.\n"
                          "         [--tune-prompt-tokens N] [--tune-timeout SEC] [--tune-budget N]\n"
                          "         Nano only: [--expert-cache auto|N] [--pool-workers N]\n"
@@ -167,6 +171,10 @@ int main(int argc, char** argv) try {
         }
         if (arg == "--unpinned-weights") {
             unpinned_weights = true;
+            continue;
+        }
+        if (arg == "--convert-kestrel") {
+            convert_kestrel = true;
             continue;
         }
         if (arg == "--serve") continue;
@@ -213,15 +221,19 @@ int main(int argc, char** argv) try {
             else if (arg == "--script") script = value;
             else if (arg == "--cache") cache = value;
             else if (arg == "--assistant") assistant = value;
+            else if (arg == "--convert-kestrel-out") convert_out = value;
             continue;
         }
         refuse(std::string("unknown argument: ") + std::string(arg));
     }
+    if (model_dir.empty() && !cache.empty() && ends_with(fs::path(cache).filename().string(), ".kestrel"))
+        model_dir = cache;
     if (model_dir.empty()) refuse("need --model-dir DIR");
-    const fs::path root = model_dir;
+    fs::path root = model_dir;
     if (!fs::is_directory(root)) refuse("model directory missing");
     if (fs::exists(root / "model.basalt") || ends_with(root.filename().string(), ".basalt"))
         refuse("refusing .basalt pack");
+    const bool kestrel_pack = kestrel::is_kestrel_pack(root);
     const bool muse = is_muse_nvfp4_dir(root);
     const bool nano_exl3 = !muse && kestrel::is_nano_exl3_dir(root);
     if (muse && (!experts.empty() || !workers.empty()))
@@ -233,7 +245,10 @@ int main(int argc, char** argv) try {
         refuse(muse ? "Muse --kv requires fp16, fp8, int8 or nvfp4" : "native Nano --kv requires fp8");
     if (!kv_resident.empty() && kv_resident != "0" && kv_resident != "host" && !(muse && kv_resident == "auto"))
         refuse(muse ? "Muse --kv-resident requires 0, host or auto" : "Nano --kv-resident requires 0 or host");
-    if (muse) {
+    if (kestrel_pack) {
+        if (!fs::is_regular_file(root / "kestrel.manifest"))
+            refuse("incomplete .kestrel pack: missing kestrel.manifest");
+    } else if (muse) {
         for (const char* name : kMuseOfficial) {
             if (!fs::is_regular_file(root / name))
                 refuse(std::string("missing official Muse NVFP4 file: ") + name);
@@ -271,10 +286,13 @@ int main(int argc, char** argv) try {
         spec_value = parsed;
     }
     if (!assistant.empty()) {
-        if (!is_muse_nvfp4_dir(root)) refuse("--assistant is only valid with an official Muse directory");
+        if (!muse && !kestrel_pack) refuse("--assistant is only valid with an official Muse directory");
         if (!fs::is_directory(assistant)) refuse("assistant directory missing");
         if (setenv("KESTREL_ASSISTANT", fs::absolute(assistant).string().c_str(), 1) != 0)
             refuse("cannot export KESTREL_ASSISTANT");
+    } else if (kestrel_pack && fs::is_directory(root / "assistant")) {
+        if (setenv("KESTREL_ASSISTANT", fs::absolute(root / "assistant").string().c_str(), 1) != 0)
+            refuse("cannot export packed assistant");
     } else {
         unsetenv("KESTREL_ASSISTANT");
     }
@@ -300,7 +318,21 @@ int main(int argc, char** argv) try {
     // --unpinned-weights skips that pin and verifies the lock written for the actual files.
     // Verify once in this process. Later same-process calls re-stat and skip while identity is unchanged.
     const bool pin_official = !mock_engine && !unpinned_weights;
+    if (convert_kestrel || !convert_out.empty()) {
+        const fs::path dest = convert_out.empty() ? cache_dir : fs::path(convert_out);
+        if (dest.empty() || !ends_with(dest.filename().string(), ".kestrel"))
+            refuse("--convert-kestrel requires --cache DIR.kestrel");
+        const std::string cache_abs = fs::absolute(dest).string();
+        if (setenv("KESTREL_CACHE", cache_abs.c_str(), 1) != 0)
+            refuse("cannot export KESTREL_CACHE for conversion");
+        if (!kestrel::ensure_startup_plan(root, dest, pin_official, plan_err, py)) refuse(plan_err);
+        if (!kestrel::verify_startup_plan(dest, dest, pin_official, plan_err)) refuse(plan_err);
+        std::cout << "converted .kestrel pack verified\n";
+        return 0;
+    }
     if (!kestrel::ensure_startup_plan(root, cache_dir, pin_official, plan_err, py)) refuse(plan_err);
+    if (kestrel::is_kestrel_pack(cache_dir) && fs::is_regular_file(cache_dir / "kestrel.manifest"))
+        root = cache_dir;
     if (!kestrel::verify_startup_plan(root, cache_dir, pin_official, plan_err)) refuse(plan_err);
     kestrel::PlanDefaults defaults;
     if (!kestrel::load_kplan_defaults(root, cache_dir, defaults, plan_err)) refuse(plan_err);
@@ -308,7 +340,9 @@ int main(int argc, char** argv) try {
     if (!kestrel::select_kplan_kernel(defaults, selected, plan_err)) refuse(plan_err);
     if (is_muse_nvfp4_dir(root) ? selected.family != "museglimmer" : selected.family != "mistral5")
         refuse("unimplemented kernel default: " + selected.kernel);
-    if (spec_given && is_muse_nvfp4_dir(root) && spec_value >= 2 && assistant.empty())
+    const bool have_assistant = !assistant.empty() || fs::is_directory(root / "assistant") ||
+                                (std::getenv("KESTREL_ASSISTANT") && *std::getenv("KESTREL_ASSISTANT"));
+    if (spec_given && is_muse_nvfp4_dir(root) && spec_value >= 2 && !have_assistant)
         refuse("Muse --spec >= 2 needs a verified assistant directory");
     // Python checks the routing floor against the verified active Nano layers.
     const bool check_geometry = check_only && !experts.empty() && experts != "auto" && std::stoi(experts) > 0;

@@ -661,6 +661,18 @@ def ensure_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     if not root.is_dir():
         raise PlanError("model directory missing")
     unpinned = unpinned_requested(unpinned)
+    from text.kestrel_pack import is_kestrel_dir, prepare_kestrel_load, maybe_convert_on_first_load, KestrelPackError
+    if is_kestrel_dir(root):
+        try:
+            pack, _manifest = prepare_kestrel_load(root, cache_dir, assistant_dir=assistant_dir)
+            return pack
+        except KestrelPackError as exc:
+            raise PlanError(str(exc)) from exc
+    converted = maybe_convert_on_first_load(
+        root, cache_dir, assistant_dir=assistant_dir, pin_official=pin_official and not unpinned,
+        unpinned=unpinned, inspect=inspect)
+    if converted is not None:
+        return converted
     if unpinned:
         pin_official = False
         cache_dir = require_unpinned_cache_dir(cache_dir)
@@ -716,6 +728,18 @@ def verify_startup_plan(model_dir: str | Path, cache_dir: str | Path | None = No
     refuse_basalt(root)
     if not root.is_dir():
         raise PlanError("model directory missing")
+    from text.kestrel_pack import is_kestrel_dir, prepare_kestrel_load, KestrelPackError
+    if is_kestrel_dir(root) or (cache_dir and is_kestrel_dir(cache_dir) and (Path(cache_dir) / "kestrel.manifest").is_file()
+                                and not is_kestrel_dir(root)):
+        try:
+            source = None if is_kestrel_dir(root) else root
+            pack, _manifest = prepare_kestrel_load(
+                root if is_kestrel_dir(root) else cache_dir,
+                cache_dir, source_dir=source, assistant_dir=assistant_dir)
+            log_plan_phase(f"verify {(time.perf_counter() - started) * 1000:.3f} ms")
+            return pack
+        except KestrelPackError as exc:
+            raise PlanError(str(exc)) from exc
     unpinned = unpinned_requested(unpinned)
     if unpinned:
         pin_official = False

@@ -42,6 +42,13 @@ def require_official_dir(path: str | Path) -> Path:
     refuse_basalt(root)
     if not root.is_dir():
         raise OfficialDirError("model directory missing")
+    from text.kestrel_pack import is_kestrel_dir, verify_kestrel_pack, KestrelPackError
+    if is_kestrel_dir(root):
+        try:
+            verify_kestrel_pack(root)
+        except KestrelPackError as exc:
+            raise OfficialDirError(str(exc)) from exc
+        return root.resolve()
     if muse_nvfp4.looks_like_muse_dir(root):
         try:
             muse_nvfp4.require_muse_nvfp4_dir(root)

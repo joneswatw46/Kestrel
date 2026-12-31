@@ -204,16 +204,24 @@ def identity(args, family, plan_dir, plan, sampling):
         raise Rejected("plan changed")
     extra = []
     model_dir = Path(getattr(args, "model_dir", "") or "")
+    pack_id = None
     if model_dir.is_dir():
         from text import nano_exl3
-        if nano_exl3.looks_like_nano_exl3_dir(model_dir):
+        from text.kestrel_pack import is_kestrel_dir, pack_identity
+        if is_kestrel_dir(model_dir) and (model_dir / "kestrel.manifest").is_file():
+            pack_id = pack_identity(model_dir)
+        elif nano_exl3.looks_like_nano_exl3_dir(model_dir):
             extra = nano_exl3.autotune_format_key(model_dir)
+    elif plan_dir.is_dir():
+        from text.kestrel_pack import is_kestrel_dir, pack_identity
+        if is_kestrel_dir(plan_dir) and (plan_dir / "kestrel.manifest").is_file():
+            pack_id = pack_identity(plan_dir)
     lock_obj = json.loads(lock)
     unpinned = bool(getattr(args, "unpinned_weights", False) or lock_obj.get("unpinned") is True)
     plan_hashes = lock_obj.get("sha256") or lock_obj.get("files")
     key = digest(encode([files, family, bool(args.assistant), hash_file(Path(binary)), bus, gpu,
                          args.vision, args.max_tokens, args.encode_timeout, sampling, extra,
-                         unpinned, plan_hashes]))
+                         unpinned, plan_hashes, pack_id]))
     return key, bus
 
 

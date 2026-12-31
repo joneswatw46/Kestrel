@@ -1524,12 +1524,29 @@ fs::path default_plan_cache() {
     return {};
 }
 
+bool is_kestrel_pack(const fs::path& root) {
+    std::error_code ec;
+    if (fs::is_regular_file(root / "kestrel.manifest", ec)) return true;
+    const std::string name = root.filename().string();
+    const std::string suffix = ".kestrel";
+    return fs::is_directory(root, ec) && name.size() >= suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
 bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
                          std::string& err, const std::string& python) {
     err.clear();
     if (!refuse_basalt(model_dir, err)) return false;
     std::error_code ec;
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
+    if (is_kestrel_pack(model_dir) || (!cache_dir.empty() && is_kestrel_pack(cache_dir) &&
+                                      fs::is_regular_file(cache_dir / "kestrel.manifest", ec)))
+        return run_first_load(model_dir, cache_dir, pin_official, python, err);
+    if (!cache_dir.empty()) {
+        const std::string cache_name = cache_dir.filename().string();
+        if (cache_name.size() >= 8 && cache_name.compare(cache_name.size() - 8, 8, ".kestrel") == 0)
+            return run_first_load(model_dir, cache_dir, pin_official, python, err);
+    }
     if (is_muse_nvfp4_dir(model_dir)) {
         if (!require_muse_files(model_dir, err)) return false;
     } else if (is_nano_exl3_dir(model_dir)) {
@@ -1556,6 +1573,14 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!refuse_basalt(model_dir, err)) return false;
     std::error_code ec;
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
+    if (is_kestrel_pack(model_dir) || (!cache_dir.empty() &&
+                                      fs::is_regular_file(cache_dir / "kestrel.manifest", ec))) {
+        if (!run_first_load(model_dir, cache_dir, pin_official, {}, err, true)) return false;
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
+        log_plan_phase(buf);
+        return true;
+    }
     std::vector<FileIdentity> process_identities;
     std::string identity_err;
     const bool have_identities = collect_process_identities(model_dir, process_identities, identity_err);

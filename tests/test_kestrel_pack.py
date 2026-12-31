@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""CPU checks for standalone .kestrel packs. No GPU or official weights."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "tools"))
+
+import first_load_fixture as nano_fixture  # noqa: E402
+from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture  # noqa: E402
+from nano_exl3 import _write_exl3_dir  # noqa: E402
+from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
+from text.engine import load_startup_sampling  # noqa: E402
+from text.kestrel_pack import (  # noqa: E402
+    KestrelPackError, convert_to_kestrel, verify_kestrel_pack,
+)
+from text.plan import PlanError, verify_startup_plan  # noqa: E402
+from text.server import parse_sampling as server_parse_sampling  # noqa: E402
+from text.tekken import Tekken  # noqa: E402
+from text.template import encode_chat  # noqa: E402
+from test_text_service import write_tekken  # noqa: E402
+
+INSPECT = Path(sys.argv[1]).resolve()
+LAUNCH = Path(sys.argv[2]).resolve()
+
+
+def run_launch(args, extra_env=None):
+    env = os.environ.copy()
+    env["KESTREL_INSPECT"] = str(INSPECT)
+    env.pop("KESTREL_UNPINNED_WEIGHTS", None)
+    env.pop("KESTREL_PYTHON", None)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run([LAUNCH, *args], text=True, capture_output=True, env=env)
+
+
+def expect_fail(result, needle, label):
+    text = result.stderr + result.stdout
+    if result.returncode == 0 or needle not in text:
+        raise SystemExit(f"{label}: {result}")
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def run_standalone_serve(pack: Path) -> None:
+    """Acceptance: serve from the pack alone after the source directory is gone."""
+    port = free_port()
+    env = os.environ.copy()
+    env["KESTREL_INSPECT"] = str(INSPECT)
+    env["KESTREL_TEXT_SERVICE"] = str(ROOT / "text" / "server.py")
+    proc = subprocess.Popen(
+        [LAUNCH, "--model-dir", str(pack), "--mock-engine", "--host", "127.0.0.1",
+         "--port", str(port), "--script", "hello"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        deadline = time.time() + 8
+        last = None
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.3) as resp:
+                    if resp.status == 200:
+                        break
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                last = exc
+                time.sleep(0.05)
+        else:
+            proc.kill()
+            out, err = proc.communicate(timeout=2)
+            raise SystemExit(f"standalone .kestrel serve failed: {last}\n{out}\n{err}")
+        body = json.dumps({
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 4,
+        }).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode())
+        if "choices" not in payload:
+            raise SystemExit(f"standalone serve must complete a chat turn: {payload}")
+    finally:
+        proc.terminate()
+        try:
+            proc.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate(timeout=2)
+
+
+def convert(source, dest, **kwargs):
+    os.environ["KESTREL_INSPECT"] = str(INSPECT)
+    kwargs.setdefault("pin_official", False)
+    return convert_to_kestrel(source, dest, **kwargs)
+
+
+def main() -> None:
+    os.environ["KESTREL_INSPECT"] = str(INSPECT)
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+
+        nano = base / "nano"
+        nano_fixture.write(nano)
+        write_tekken(nano / "tekken.json")
+        (nano / "chat_template.json").write_text(json.dumps({"name": "tekken-v15"}))
+        (nano / "processor_config.json").write_text(json.dumps({"image": True}))
+        (nano / "generation_config.json").write_text(json.dumps({
+            "temperature": 0.7, "top_p": 0.9, "top_k": 40, "min_p": 0.02,
+            "repetition_penalty": 1.05, "eos_token_id": 2, "bos_token_id": 1,
+            "pad_token_id": 0, "max_new_tokens": 128,
+        }))
+        nano_pack = base / "nano.kestrel"
+        convert(nano, nano_pack)
+        manifest = verify_kestrel_pack(nano_pack)
+        if manifest["family"] != "nano-mxfp4" or manifest["format_version"] != 1:
+            raise SystemExit(f"nano pack identity: {manifest}")
+        if not (nano_pack / "native-dense.bin").is_file() or not (nano_pack / "native-experts.bin").is_file():
+            raise SystemExit("nano pack must contain realized dense and expert images")
+        if manifest["sampling"]["present"] is not True:
+            raise SystemExit("nano pack must record generation_config sampling")
+        if manifest["sampling"]["defaults"]["temperature"] != 0.7:
+            raise SystemExit(f"packed sampling defaults: {manifest['sampling']}")
+        convert(nano, nano_pack)  # idempotent
+
+        shutil.rmtree(nano)
+        if nano.exists():
+            raise SystemExit("acceptance gate requires the original directory to be gone")
+        loaded = run_launch(["--model-dir", str(nano_pack), "--mock-engine", "--check"])
+        if loaded.returncode != 0:
+            raise SystemExit(f"deleted source must still load the .kestrel plan: {loaded}")
+        verify_startup_plan(nano_pack, pin_official=False)
+        for required in ("tekken.json", "chat_template.json", "params.json",
+                         "processor_config.json", "generation_config.json",
+                         "model.lock", "model.kir", "execution.kplan"):
+            if not (nano_pack / required).is_file():
+                raise SystemExit(f"standalone pack missing {required}")
+        tok = Tekken(nano_pack / "tekken.json")
+        ids = encode_chat(tok, [{"role": "user", "content": "Hi"}])
+        if not ids:
+            raise SystemExit("packed tokenizer and chat template must encode a turn")
+        sampling = load_startup_sampling(nano_pack, "nano")
+        if sampling.get("temperature") != 0.7 or sampling.get("top_p") != 0.9:
+            raise SystemExit(f"serve defaults must come from the pack: {sampling}")
+        overridden = server_parse_sampling({"temperature": 0.2}, defaults=sampling)
+        if overridden["temperature"] != 0.2 or overridden["top_p"] != 0.9:
+            raise SystemExit(f"request override must win: {overridden}")
+        run_standalone_serve(nano_pack)
+
+        cache_only = run_launch(["--cache", str(nano_pack), "--mock-engine", "--check"])
+        if cache_only.returncode != 0:
+            raise SystemExit(f"--cache .kestrel with no source dir must load: {cache_only}")
+
+        tampered = base / "tampered.kestrel"
+        shutil.copytree(nano_pack, tampered)
+        dense = tampered / "native-dense.bin"
+        dense.write_bytes(dense.read_bytes() + b"x")
+        bad = run_launch(["--model-dir", str(tampered), "--mock-engine", "--check"])
+        expect_fail(bad, "hash mismatch", "tampered realized image must refuse")
+
+        missing = base / "missing.kestrel"
+        shutil.copytree(nano_pack, missing)
+        (missing / "tekken.json").unlink()
+        gone = run_launch(["--model-dir", str(missing), "--mock-engine", "--check"])
+        expect_fail(gone, "missing file", "missing packed file must refuse")
+
+        versioned = base / "version.kestrel"
+        shutil.copytree(nano_pack, versioned)
+        obj = json.loads((versioned / "kestrel.manifest").read_text())
+        obj["format_version"] = 99
+        (versioned / "kestrel.manifest").write_text(json.dumps(obj, sort_keys=True, separators=(",", ":")))
+        wrong = run_launch(["--model-dir", str(versioned), "--mock-engine", "--check"])
+        expect_fail(wrong, "wrong .kestrel format version", "wrong version must refuse")
+
+        sampling_bad = base / "sampling.kestrel"
+        shutil.copytree(nano_pack, sampling_bad)
+        cfg = sampling_bad / "generation_config.json"
+        cfg.write_text(cfg.read_text() + " ")
+        sampling_fail = run_launch(["--model-dir", str(sampling_bad), "--mock-engine", "--check"])
+        expect_fail(sampling_fail, "hash mismatch", "sampling file hash mismatch must refuse")
+
+        nano2 = base / "nano2"
+        nano_fixture.write(nano2)
+        pack2 = base / "nano2.kestrel"
+        convert(nano2, pack2)
+        (nano2 / "tekken.json").write_text('{"changed": true}')
+        changed = run_launch(["--model-dir", str(nano2), "--cache", str(pack2),
+                              "--mock-engine", "--check"])
+        expect_fail(changed, "source changed", "changed source must not serve a stale pack")
+
+        absent = base / "absent"
+        nano_fixture.write(absent)
+        absent_pack = base / "absent.kestrel"
+        convert(absent, absent_pack)
+        absent_manifest = verify_kestrel_pack(absent_pack)
+        if absent_manifest["sampling"]["present"] is not False:
+            raise SystemExit("missing generation_config.json must record sampling absent")
+        if (absent_pack / "generation_config.json").is_file():
+            raise SystemExit("absent sampling must not invent generation_config.json")
+        absent_sampling = load_startup_sampling(absent_pack, "nano")
+        if absent_sampling != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}:
+            raise SystemExit(f"absent sampling must keep family defaults: {absent_sampling}")
+
+        sidecar = base / "sidecar"
+        nano_fixture.write(sidecar)
+        (sidecar / "kestrel-source.json").write_text(json.dumps({
+            "upstream": ["official/nano"],
+            "sampling": {
+                "temperature": 0.55, "top_p": 0.85, "top_k": 20,
+                "provenance": "official model card",
+            },
+        }))
+        sidecar_pack = base / "sidecar.kestrel"
+        convert(sidecar, sidecar_pack)
+        sidecar_manifest = verify_kestrel_pack(sidecar_pack)
+        if sidecar_manifest["sampling"]["defaults"].get("temperature") != 0.55:
+            raise SystemExit(f"sidecar sampling must be packed: {sidecar_manifest['sampling']}")
+        written = json.loads((sidecar_pack / "generation_config.json").read_text())
+        if written.get("temperature") != 0.55 or "invented" in written:
+            raise SystemExit(f"converter must write official sidecar sampling: {written}")
+        if sidecar_manifest["sampling"]["provenance"]["file"] != "kestrel-source.json":
+            raise SystemExit("sidecar provenance must be recorded")
+
+        unpinned = base / "uncensored"
+        nano_fixture.write(unpinned)
+        unpinned_pack = base / "uncensored.kestrel"
+        convert(unpinned, unpinned_pack, unpinned=True, pin_official=False,
+                require_inventory=False)
+        shutil.rmtree(unpinned)
+        unpinned_load = run_launch(["--model-dir", str(unpinned_pack), "--unpinned-weights",
+                                    "--cache", str(unpinned_pack), "--mock-engine", "--check"])
+        if unpinned_load.returncode != 0:
+            raise SystemExit(f"unpinned .kestrel must load without originals: {unpinned_load}")
+
+        exl3 = base / "exl3"
+        exl3.mkdir()
+        _write_exl3_dir(exl3)
+        (exl3 / "generation_config.json").write_text(json.dumps({"temperature": 0.6, "top_p": 0.95}))
+        exl3_pack = base / "exl3.kestrel"
+        convert(exl3, exl3_pack)
+        shutil.rmtree(exl3)
+        exl3_load = run_launch(["--model-dir", str(exl3_pack), "--mock-engine", "--check"])
+        if exl3_load.returncode != 0:
+            raise SystemExit(f"EXL3 .kestrel must load after source delete: {exl3_load}")
+
+        muse = base / "muse"
+        write_muse_fixture(muse, layers=DFLASH_TARGET_LAYERS)
+        assistant = base / "assistant"
+        write_assistant_fixture(assistant, target_layers=DFLASH_TARGET_LAYERS)
+        muse_pack = base / "muse.kestrel"
+        convert(muse, muse_pack, assistant_dir=assistant)
+        packed = verify_kestrel_pack(muse_pack)
+        if not packed.get("assistant") or not (muse_pack / "assistant" / "config.json").is_file():
+            raise SystemExit("Muse pack must include the assistant")
+        if not (muse_pack / "native-assistant.bin").is_file():
+            raise SystemExit("Muse pack must realize assistant tensors")
+        shutil.rmtree(muse)
+        shutil.rmtree(assistant)
+        muse_load = run_launch(["--model-dir", str(muse_pack), "--mock-engine", "--check"])
+        if muse_load.returncode != 0:
+            raise SystemExit(f"Muse .kestrel must load without --assistant: {muse_load}")
+
+        basalt = base / "pack.basalt"
+        basalt.mkdir()
+        refused = run_launch(["--model-dir", str(basalt), "--mock-engine", "--check"])
+        expect_fail(refused, "refusing .basalt pack", ".basalt must still be refused")
+        nested = nano_pack / "model.basalt"
+        nested.write_bytes(b"no")
+        nested_run = run_launch(["--model-dir", str(nano_pack), "--mock-engine", "--check"])
+        expect_fail(nested_run, "refusing .basalt pack", ".basalt inside a pack must refuse")
+        nested.unlink()
+
+        partial = base / "partial.kestrel"
+        partial.mkdir()
+        (partial / "model.lock").write_text("{}")
+        try:
+            convert(absent, partial)
+        except (KestrelPackError, PlanError):
+            pass
+        else:
+            raise SystemExit("partial .kestrel output must be refused")
+
+        help_text = run_launch(["--help"])
+        if help_text.returncode != 0 or "--convert-kestrel" not in help_text.stdout:
+            raise SystemExit(f"help must list --convert-kestrel: {help_text}")
+
+    print("PASS kestrel pack")
+
+
+if __name__ == "__main__":
+    main()

@@ -560,7 +560,7 @@ class KvOption(argparse.Action):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kestrel-text")
-    ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--model-dir")
     ap.add_argument("--assistant")
     ap.add_argument("--cache")
     ap.add_argument("--host", default="127.0.0.1")
@@ -600,7 +600,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     try:
+        from text.kestrel_pack import is_kestrel_dir, is_kestrel_name, prepare_kestrel_load
+        if not args.model_dir and args.cache and is_kestrel_name(args.cache):
+            args.model_dir = args.cache
+        if not args.model_dir:
+            raise ValueError("need --model-dir DIR")
         model_dir = require_official_dir(args.model_dir)
+        if is_kestrel_dir(model_dir):
+            pack, manifest = prepare_kestrel_load(model_dir, args.cache, assistant_dir=args.assistant)
+            model_dir = pack
+            if manifest.get("assistant") and not args.assistant:
+                args.assistant = str((pack / "assistant").resolve())
         muse = muse_nvfp4.looks_like_muse_dir(model_dir)
         validate_kv("muse" if muse else "nano", args.kv, args.kv_resident)
         if args.assistant:

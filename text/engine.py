@@ -103,9 +103,27 @@ def sampling_from_generation_config(config) -> dict:
 
 
 def load_startup_sampling(model_dir, family: str = "nano") -> dict:
-    """Family official defaults, overlaid by model_dir/generation_config.json."""
+    """Family official defaults, overlaid by model_dir/generation_config.json.
+
+    A verified .kestrel pack uses the manifest sampling section. Missing
+    generation_config.json keeps the family defaults.
+    """
     sampling = default_sampling(family)
-    path = Path(model_dir) / GENERATION_CONFIG_NAME
+    root = Path(model_dir)
+    from text.kestrel_pack import is_kestrel_dir, read_manifest, sampling_defaults_from_manifest
+    if is_kestrel_dir(root) and (root / "kestrel.manifest").is_file():
+        manifest = read_manifest(root)
+        packed_family = manifest.get("family") or ("muse-nvfp4" if family == "muse" else "nano-mxfp4")
+        sampling = sampling_defaults_from_manifest(manifest, packed_family)
+        section = manifest.get("sampling") or {}
+        if section.get("present"):
+            print("kestrel-text: sampling defaults from .kestrel "
+                  + format_sampling(sampling), file=sys.stderr)
+        else:
+            print("kestrel-text: sampling defaults absent in .kestrel; "
+                  "using family defaults " + format_sampling(sampling), file=sys.stderr)
+        return sampling
+    path = root / GENERATION_CONFIG_NAME
     if not path.is_file():
         return sampling
     try:
