@@ -1,6 +1,6 @@
 # Kestrel Inference Engine
 
-[現行開發計畫](docs/dev-plan.md) · [V1 架構](docs/v1-architecture.md) · [中間層](docs/intermediate-layer.md) · [V1 支援聲明](docs/v1-support.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.12.0 移植與驗證](docs/basalt-012.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [Native dump 檔名](docs/native-dump.md) · [Muse DFlash2](docs/muse-dflash.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
+[現行開發計畫](docs/dev-plan.md) · [V1 架構](docs/v1-architecture.md) · [中間層](docs/intermediate-layer.md) · [V1 支援聲明](docs/v1-support.md) · [AI Lab 編制](docs/lab-staff.md) · [Basalt 0.12.0 移植與驗證](docs/basalt-012.md) · [Phase 0 流水線](docs/phase0-pipeline.md) · [權重下載與官方參數](docs/kestrel-fetch.md) · [Native dump 檔名](docs/native-dump.md) · [Muse DFlash2](docs/muse-dflash.md) · [RTX5000 環境與連線](docs/rtx5000-access.md) · [雙 DGX 環境與連線](docs/dual-dgx-access.md)
 
 [舊 Native 規劃](docs/engine-plan.md) · [舊 Roadmap](docs/ai-lab-roadmap.md) · [工程知識庫與失敗案例](docs/knowledge-base.md) · [六個參考推論引擎與來源版本](docs/reference-engines.md)
 
