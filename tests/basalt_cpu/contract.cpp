@@ -141,6 +141,8 @@ static void bind_exl3_fixture(const fs::path& root) {
     uint16_t bf = 0;
     std::memcpy(&bf, realized.data(), 2);
     require(bf == 0x3f80, "F16 1.0 converts to BF16 1.0");
+    std::memcpy(&bf, realized.data() + 2, 2);
+    require(bf == 0x3380, "F16 subnormal 2^-24 converts to BF16 2^-24");
     for (const auto& [name, rec] : pack.native.recipes) {
         if (rec.kind == nano::NativeRecipe::Kind::Copy || rec.kind == nano::NativeRecipe::Kind::PadCat) {
             for (const std::string& src : rec.srcs)

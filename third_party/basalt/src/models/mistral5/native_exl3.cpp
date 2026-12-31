@@ -494,6 +494,8 @@ uint16_t f32_to_bf16(float x) {
     return (uint16_t) (u >> 16);
 }
 
+uint16_t f16_to_bf16(uint16_t h) { return f32_to_bf16(kernels::f32_from_f16(h)); }
+
 bool realize_exl3_matrix(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t>& out, std::string& err) {
     if (rec.srcs.size() != 3) {
         err = "EXL3 recipe needs trellis, suh, svh";
@@ -636,15 +638,7 @@ bool realize_pad_cat(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t
             for (size_t n = 0; n < part.size() / 2; ++n) {
                 uint16_t h = 0;
                 std::memcpy(&h, part.data() + n * 2, 2);
-                const uint32_t sign = (uint32_t) (h >> 15) << 31;
-                uint32_t exp = (h >> 10) & 31, man = h & 1023;
-                uint32_t u;
-                if (exp == 0) u = sign;
-                else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-                else u = sign | ((exp + 112) << 23) | (man << 13);
-                float v = 0;
-                std::memcpy(&v, &u, 4);
-                const uint16_t bf = f32_to_bf16(v);
+                const uint16_t bf = f16_to_bf16(h);
                 std::memcpy(part.data() + n * 2, &bf, 2);
             }
         }
@@ -697,13 +691,7 @@ bool realize_copy(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t>& 
                 uint32_t u = (uint32_t) h << 16;
                 std::memcpy(&v, &u, 4);
             } else {
-                const uint32_t sign = (uint32_t) (h >> 15) << 31;
-                uint32_t exp = (h >> 10) & 31, man = h & 1023;
-                uint32_t u;
-                if (exp == 0) u = sign;
-                else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-                else u = sign | ((exp + 112) << 23) | (man << 13);
-                std::memcpy(&v, &u, 4);
+                v = kernels::f32_from_f16(h);
             }
             std::memcpy(f32.data() + i * 4, &v, 4);
         }
@@ -713,15 +701,7 @@ bool realize_copy(const Pack& p, const NativeRecipe& rec, std::vector<uint8_t>& 
         for (size_t i = 0; i < n; ++i) {
             uint16_t h = 0;
             std::memcpy(&h, out.data() + i * 2, 2);
-            const uint32_t sign = (uint32_t) (h >> 15) << 31;
-            uint32_t exp = (h >> 10) & 31, man = h & 1023;
-            uint32_t u;
-            if (exp == 0) u = sign;
-            else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-            else u = sign | ((exp + 112) << 23) | (man << 13);
-            float v = 0;
-            std::memcpy(&v, &u, 4);
-            const uint16_t bf = f32_to_bf16(v);
+            const uint16_t bf = f16_to_bf16(h);
             std::memcpy(out.data() + i * 2, &bf, 2);
         }
     } else if (rec.type == kTypeBF16 && t->dtype != "BF16") {
@@ -771,16 +751,7 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
     for (int r = 0; r < rows; ++r) {
         for (int g = 0; g < groups; ++g) {
             const uint16_t* row = tre + ((size_t) r * (size_t) words) + (size_t) g * (size_t) per;
-            uint16_t scale_bits = row[0];
-            float scale;
-            {
-                const uint32_t sign = (uint32_t) (scale_bits >> 15) << 31;
-                uint32_t exp = (scale_bits >> 10) & 31, man = scale_bits & 1023, u;
-                if (exp == 0) u = sign;
-                else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-                else u = sign | ((exp + 112) << 23) | (man << 13);
-                std::memcpy(&scale, &u, 4);
-            }
+            const float scale = kernels::f32_from_f16(row[0]);
             std::vector<int> stream(per - 1);
             for (int i = 0; i < per - 1; ++i) stream[(size_t) i] = row[1 + i];
             std::vector<float> vals(256);
@@ -806,14 +777,7 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
                     }
             for (float& v : mixed) v *= inv;
             for (int i = 0; i < 256; ++i) {
-                uint16_t sb = sgn[(size_t) g * 256 + i];
-                float signv;
-                const uint32_t sign = (uint32_t) (sb >> 15) << 31;
-                uint32_t exp = (sb >> 10) & 31, man = sb & 1023, u;
-                if (exp == 0) u = sign;
-                else if (exp == 31) u = sign | 0x7f800000u | (man << 13);
-                else u = sign | ((exp + 112) << 23) | (man << 13);
-                std::memcpy(&signv, &u, 4);
+                const float signv = kernels::f32_from_f16(sgn[(size_t) g * 256 + i]);
                 const uint16_t bf = f32_to_bf16(mixed[(size_t) i] * signv);
                 std::memcpy(out.data() + (((size_t) r * (size_t) width) + (size_t) g * 256 + (size_t) i) * 2, &bf, 2);
             }

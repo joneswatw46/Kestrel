@@ -344,7 +344,9 @@ def _write_hf_exl3_dir(root: Path) -> None:
             _port(tensors, pref + "ffn_connection")
             tensors[pref + "ffn.shortcut_moe_reader.read_logit"] = ("F32", [4], b"\0" * 16)
         tensors[pref + "ffn.shortcut_moe_pre_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
-        tensors[pref + "ffn.gate.weight"] = ("F16", [2, 3072], struct.pack("<e", 1.0) + b"\0" * (2 * 3072 * 2 - 2))
+        tensors[pref + "ffn.gate.weight"] = (
+            "F16", [2, 3072], struct.pack("<e", 1.0) + struct.pack("<H", 0x0001) + b"\0" * (2 * 3072 * 2 - 4)
+        )
         tensors[pref + "ffn.router_biases"] = ("F32", [2], b"\0" * 8)
         _exl3_matrix(tensors, pref + "ffn.routed_expert_down_proj")
         _exl3_matrix(tensors, pref + "ffn.routed_expert_up_proj")
