@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import first_load_fixture as nano_fixture  # noqa: E402
 from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture  # noqa: E402
-from nano_exl3 import _write_exl3_dir  # noqa: E402
+from nano_exl3 import _write_exl3_dir, _write_hf_exl3_dir  # noqa: E402
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from text.engine import load_startup_sampling  # noqa: E402
 from text.kestrel_pack import (  # noqa: E402
@@ -296,6 +296,33 @@ def main() -> None:
         exl3_load = run_launch(["--model-dir", str(exl3_pack), "--mock-engine", "--check"])
         if exl3_load.returncode != 0:
             raise SystemExit(f"EXL3 .kestrel must load after source delete: {exl3_load}")
+
+        hf_exl3 = base / "hf-exl3"
+        hf_exl3.mkdir()
+        _write_hf_exl3_dir(hf_exl3)
+        (hf_exl3 / "generation_config.json").write_text(json.dumps({"temperature": 0.6, "top_p": 0.95}))
+        hf_pack = base / "hf-exl3.kestrel"
+        convert(hf_exl3, hf_pack)
+        hf_manifest = verify_kestrel_pack(hf_pack, pin_official=False)
+        if hf_manifest.get("family") != "nano-exl3":
+            raise SystemExit(f"HF EXL3 pack family: {hf_manifest.get('family')}")
+        dense_idx = (hf_pack / "native-dense.bin.idx").read_text()
+        expert_idx = (hf_pack / "native-experts.bin.idx").read_text() if (hf_pack / "native-experts.bin.idx").is_file() else ""
+        if "mixer.k_proj.trellis" not in dense_idx or "mixer.v_proj.trellis" not in dense_idx:
+            raise SystemExit("HF EXL3 pack must realize GDP K/V projections")
+        if "ffn.experts.0.w1.trellis" not in expert_idx and "ffn.experts.0.w1.trellis" not in dense_idx:
+            raise SystemExit("HF EXL3 pack must realize expert tensors")
+        if (hf_pack / "native-dense.bin").read_bytes().startswith(b"kestrel-realized-empty"):
+            raise SystemExit("HF EXL3 pack must realize source tensors, not an empty placeholder")
+        shutil.rmtree(hf_exl3)
+        verify_kestrel_pack(hf_pack, pin_official=False)
+        verify_startup_plan(hf_pack, pin_official=False)
+        hf_load = run_launch(["--model-dir", str(hf_pack), "--mock-engine", "--check"])
+        if hf_load.returncode != 0:
+            raise SystemExit(f"HF EXL3 .kestrel must load and self-verify without the source dir: {hf_load}")
+        hf_cache = run_launch(["--cache", str(hf_pack), "--mock-engine", "--check"])
+        if hf_cache.returncode != 0:
+            raise SystemExit(f"HF EXL3 --cache .kestrel with no source dir must load: {hf_cache}")
 
         muse = base / "muse"
         write_muse_fixture(muse, layers=DFLASH_TARGET_LAYERS)

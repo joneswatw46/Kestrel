@@ -254,7 +254,13 @@ if(BUILD_TESTING)
   add_test(NAME nano-exl3 COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/nano_exl3.py $<TARGET_FILE:kestrel-run>
            $<TARGET_FILE:kestrel-basalt-contract>)
-  set_tests_properties(nano-exl3 PROPERTIES LABELS "tp1")
+  set_tests_properties(nano-exl3 PROPERTIES LABELS "tp1" TIMEOUT 120)
+  add_test(NAME nano-exl3-realweights COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/quant_realweights.py
+           --format exl3
+           --contract $<TARGET_FILE:kestrel-basalt-contract>
+           --cache ${CMAKE_CURRENT_BINARY_DIR}/realweights-cache)
+  set_tests_properties(nano-exl3-realweights PROPERTIES LABELS "realweights" TIMEOUT 1800)
   add_test(NAME nano-serve COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nano_serve.py)
   set_tests_properties(nano-serve PROPERTIES LABELS "tp1")
