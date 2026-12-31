@@ -9,6 +9,7 @@
 
 #include "peer_flags.cuh"
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -278,8 +279,9 @@ __global__ void half_kernel(const float* x, const int32_t* tok, __half* out, int
     for (int i = threadIdx.x; i < width; i += blockDim.x) {
         float v = x[(size_t) src * width + i];
         if (!tok) {
-            v = fmaxf(0.f, cap * tanhf(v / cap));
-            v *= v;
+            // EXL3 v8 relu2 rounds the capped tanh to BF16 before squaring; the model was trained with that round.
+            const float c = __bfloat162float(__float2bfloat16(cap * tanhf(v / cap)));
+            v = c > 0.f ? c * c : 0.f;
         }
         out[(size_t) r * width + i] = __float2half(v);
     }

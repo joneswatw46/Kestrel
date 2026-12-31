@@ -154,6 +154,7 @@ void peer_return(const PeerChain& c, const float* out, float* rows, const int32_
                  const int32_t* n_groups, int pairs, int width, void* stream);
 
 /// Gather prompt rows into FP16, or apply the capped squared ReLU when tok is null.
+/// The relu path rounds the capped tanh to BF16 before squaring, matching the EXL3 v8 decode and CPU experts.
 void expert_half(const float* x, const int32_t* tok, uint16_t* out, int rows, int width, float cap, void* stream);
 void expert_scatter(const float* x, const int32_t* dst, float* out, int rows, int width, void* stream);
 

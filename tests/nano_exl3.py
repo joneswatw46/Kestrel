@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import struct
 import sys
 import tempfile
 import unittest
@@ -81,6 +83,25 @@ class NanoExl3Tests(unittest.TestCase):
             (root / "model.safetensors.index.json").write_text("{}")
             (root / "tekken.json").write_text("{}")
             self.assertFalse(nano_exl3.looks_like_nano_exl3_dir(root))
+
+    def test_exl3_prompt_relu2_rounds_to_bf16_before_square(self):
+        source = (ROOT / "third_party/basalt/src/models/mistral5/kernels/moe_ring.cu").read_text()
+        self.assertIn("__float2bfloat16(cap * tanhf(v / cap))", source)
+        self.assertIn("v = c > 0.f ? c * c : 0.f;", source)
+
+        def bf16_round(value: float) -> float:
+            bits = struct.unpack(">I", struct.pack(">f", value))[0]
+            if (bits & 0x7F800000) == 0x7F800000:
+                return value
+            bits += 0x7FFF + ((bits >> 16) & 1)
+            bits &= 0xFFFF0000
+            return struct.unpack(">f", struct.pack(">I", bits))[0]
+
+        cap = 16.0
+        raw = cap * math.tanh(1.0001 / cap)
+        rounded = bf16_round(raw)
+        self.assertNotEqual(raw, rounded)
+        self.assertNotEqual(raw * raw, rounded * rounded)
 
     def test_stale_kernel_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
