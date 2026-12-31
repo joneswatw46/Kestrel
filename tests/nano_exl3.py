@@ -2,6 +2,7 @@
 """CPU contract tests for the Nano EXL3 directory and plan path."""
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import os
@@ -254,10 +255,12 @@ def _safetensors(path: Path, tensors: dict[str, tuple[str, list[int], bytes]]) -
     path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"".join(blobs))
 
 
-def _exl3_matrix(tensors: dict, prefix: str) -> None:
-    tensors[prefix + ".trellis"] = ("I16", [4, 4, 48], b"\0" * (4 * 4 * 48 * 2))
-    tensors[prefix + ".suh"] = ("F16", [64], b"\0" * 128)
-    tensors[prefix + ".svh"] = ("F16", [64], b"\0" * 128)
+def _exl3_matrix(tensors: dict, prefix: str, rows: int, cols: int) -> None:
+    kt, nt, words = cols // 16, rows // 16, 48
+    tensors[prefix + ".trellis"] = ("I16", [kt, nt, words], b"\0" * (kt * nt * words * 2))
+    tensors[prefix + ".suh"] = ("F16", [cols], b"\0" * (cols * 2))
+    tensors[prefix + ".svh"] = ("F16", [rows], b"\0" * (rows * 2))
+    tensors[prefix + ".mul1"] = ("I32", [], b"\0" * 4)
 
 
 def _port(tensors: dict, prefix: str) -> None:
@@ -281,7 +284,7 @@ def _write_hf_exl3_dir(root: Path) -> None:
             "dsa_topk": 128,
             "dsa_norm_eps": 1e-6,
             "gdp_n_v_heads": 8,
-            "gdp_num_householder": 1,
+            "gdp_num_householder": 3,
             "gdp_conv_kernel_size": 4,
             "gdp_qk_head_dim": 128,
             "gdp_v_head_dim": 64,
@@ -306,7 +309,7 @@ def _write_hf_exl3_dir(root: Path) -> None:
     tensors: dict[str, tuple[str, list[int], bytes]] = {}
     tensors["model.language_model.embed_tokens.trellis"] = ("I16", [256, 12], b"\0" * (256 * 12 * 2))
     tensors["model.language_model.embed_tokens.signs"] = ("F16", [1, 12], b"\0" * 24)
-    _exl3_matrix(tensors, "lm_head")
+    _exl3_matrix(tensors, "lm_head", 256, 3072)
     tensors["model.language_model.norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
     tensors["model.language_model.wide_residual_readout.read_logit"] = ("F32", [4], b"\0" * 16)
 
@@ -314,26 +317,31 @@ def _write_hf_exl3_dir(root: Path) -> None:
         pref = f"model.language_model.layers.{layer}."
         tensors[pref + "attention_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
         _port(tensors, pref + "attention_connection")
-        for name in ("q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj"):
-            _exl3_matrix(tensors, pref + "mixer." + name)
+        _exl3_matrix(tensors, pref + "mixer.q_proj", 1024, 3072)
+        _exl3_matrix(tensors, pref + "mixer.k_proj", 3072, 3072)
+        _exl3_matrix(tensors, pref + "mixer.v_proj", 1536, 3072)
+        _exl3_matrix(tensors, pref + "mixer.o_gate_proj", 512, 3072)
+        _exl3_matrix(tensors, pref + "mixer.o_proj", 3072, 512)
         tensors[pref + "mixer.decay_proj.weight"] = ("BF16", [8, 3072], b"\0" * (8 * 3072 * 2))
-        tensors[pref + "mixer.beta_proj.weight"] = ("BF16", [8, 3072], b"\0" * (8 * 3072 * 2))
-        tensors[pref + "mixer.conv1d.weight"] = ("F32", [1], b"\0" * 4)
+        tensors[pref + "mixer.beta_proj.weight"] = ("BF16", [24, 3072], b"\0" * (24 * 3072 * 2))
+        tensors[pref + "mixer.conv1d.weight"] = ("F32", [5632, 1, 4], b"\0" * (5632 * 4 * 4))
         tensors[pref + "mixer.A_log"] = ("F32", [8], b"\0" * 32)
         tensors[pref + "mixer.dt_bias"] = ("F32", [8], b"\0" * 32)
         tensors[pref + "mixer.o_norm.weight"] = ("F32", [512], b"\0" * (512 * 4))
         tensors[pref + "ffn_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
         _port(tensors, pref + "ffn_connection")
-        _exl3_matrix(tensors, pref + "ffn.w1")
-        _exl3_matrix(tensors, pref + "ffn.w2")
+        _exl3_matrix(tensors, pref + "ffn.w1", 1024, 3072)
+        _exl3_matrix(tensors, pref + "ffn.w2", 3072, 1024)
 
     def moe_block(pref: str, wide: bool) -> None:
         tensors[pref + "attention_norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
         if wide:
             _port(tensors, pref + "attention_connection")
-        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
-            _exl3_matrix(tensors, pref + "mixer." + name)
-        _exl3_matrix(tensors, pref + "mixer.indexer_wq_b")
+        _exl3_matrix(tensors, pref + "mixer.q_proj", 4096, 3072)
+        _exl3_matrix(tensors, pref + "mixer.k_proj", 256, 3072)
+        _exl3_matrix(tensors, pref + "mixer.v_proj", 256, 3072)
+        _exl3_matrix(tensors, pref + "mixer.o_proj", 3072, 4096)
+        _exl3_matrix(tensors, pref + "mixer.indexer_wq_b", 512, 3072)
         tensors[pref + "mixer.indexer_wk.weight"] = ("BF16", [128, 3072], b"\0" * (128 * 3072 * 2))
         tensors[pref + "mixer.indexer_weights_proj.weight"] = ("BF16", [4, 3072], b"\0" * (4 * 3072 * 2))
         for name, n in (("indexer_q_input_norm.weight", 128), ("indexer_q_input_norm.bias", 128),
@@ -348,14 +356,14 @@ def _write_hf_exl3_dir(root: Path) -> None:
             "F16", [2, 3072], struct.pack("<e", 1.0) + struct.pack("<H", 0x0001) + b"\0" * (2 * 3072 * 2 - 4)
         )
         tensors[pref + "ffn.router_biases"] = ("F32", [2], b"\0" * 8)
-        _exl3_matrix(tensors, pref + "ffn.routed_expert_down_proj")
-        _exl3_matrix(tensors, pref + "ffn.routed_expert_up_proj")
+        _exl3_matrix(tensors, pref + "ffn.routed_expert_down_proj", 256, 3072)
+        _exl3_matrix(tensors, pref + "ffn.routed_expert_up_proj", 3072, 256)
         tensors[pref + "ffn.routed_expert_norm.weight"] = ("F32", [256], b"\0" * (256 * 4))
-        _exl3_matrix(tensors, pref + "ffn.shared_w1")
-        _exl3_matrix(tensors, pref + "ffn.shared_w2")
+        _exl3_matrix(tensors, pref + "ffn.shared_w1", 256, 3072)
+        _exl3_matrix(tensors, pref + "ffn.shared_w2", 3072, 256)
         for expert in range(2):
-            _exl3_matrix(tensors, pref + f"ffn.experts.{expert}.w1")
-            _exl3_matrix(tensors, pref + f"ffn.experts.{expert}.w2")
+            _exl3_matrix(tensors, pref + f"ffn.experts.{expert}.w1", 256, 256)
+            _exl3_matrix(tensors, pref + f"ffn.experts.{expert}.w2", 256, 256)
 
     dense_layer(0)
     dense_layer(1)
@@ -363,7 +371,7 @@ def _write_hf_exl3_dir(root: Path) -> None:
     tensors["mtp.pre_fc_norm_embedding.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
     tensors["mtp.pre_fc_norm_hidden.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
     tensors["mtp.norm.weight"] = ("F32", [3072], b"\0" * (3072 * 4))
-    _exl3_matrix(tensors, "mtp.fc")
+    _exl3_matrix(tensors, "mtp.fc", 3072, 6144)
     moe_block("mtp.layers.0.", False)
 
     shard = "model-00001-of-00001.safetensors"
@@ -372,6 +380,42 @@ def _write_hf_exl3_dir(root: Path) -> None:
         "weight_map": {name: shard for name in tensors},
     }))
     (root / "tekken.json").write_text("{}")
+
+
+_DTYPE_BYTES = {"F16": 2, "BF16": 2, "I16": 2, "F32": 4, "I32": 4}
+
+
+def _shape_nbytes(dtype: str, shape: list[int]) -> int:
+    n = 1
+    for dim in shape:
+        n *= int(dim)
+    return n * _DTYPE_BYTES[dtype]
+
+
+def _write_shape_safetensors(path: Path, tensors: dict) -> None:
+    header = {}
+    offset = 0
+    for name, meta in tensors.items():
+        nbytes = _shape_nbytes(meta["dtype"], meta["shape"])
+        header[name] = {"dtype": meta["dtype"], "shape": meta["shape"], "data_offsets": [offset, offset + nbytes]}
+        offset += nbytes
+    raw = json.dumps(header, separators=(",", ":")).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw)
+
+
+def _write_official_shape_dir(root: Path) -> None:
+    fixture = json.loads(gzip.decompress((ROOT / "tests" / "fixtures" / "nano_exl3_3.12bpw_shapes.json.gz").read_bytes()))
+    (root / "config.json").write_text(json.dumps(fixture["config"]))
+    (root / "quantization_config.json").write_text(json.dumps({
+        "quant_method": "exl3",
+        "bits": 3.12,
+        "codebook": "mul1",
+        "head_bits": 4,
+    }))
+    (root / "model.safetensors.index.json").write_text(json.dumps({"weight_map": fixture["weight_map"]}))
+    (root / "tekken.json").write_text("{}")
+    for shard, tensors in fixture["shards"].items():
+        _write_shape_safetensors(root / shard, tensors)
 
 
 class NanoExl3BindTests(unittest.TestCase):
@@ -385,6 +429,17 @@ class NanoExl3BindTests(unittest.TestCase):
             nano_exl3.create_plan(root, None, pin_official=False)
             checked = subprocess.run([str(BIND), str(root)], text=True, capture_output=True)
             self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_official_exl3_shape_audit(self):
+        if BIND is None:
+            self.skipTest("basalt contract binary is required")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            root.mkdir()
+            _write_official_shape_dir(root)
+            nano_exl3.create_plan(root, None, pin_official=False)
+            checked = subprocess.run([str(BIND), str(root), "audit"], text=True, capture_output=True)
+            self.assertEqual(checked.returncode, 0, checked.stderr + checked.stdout)
 
 
 LAUNCH = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None

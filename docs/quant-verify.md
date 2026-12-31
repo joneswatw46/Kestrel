@@ -1,0 +1,25 @@
+# Quant verification harness
+
+The default CPU suite stays offline. Real-weight checks use `-L realweights` and a cache directory. They fetch only safetensors headers and a small tensor slice with HTTP range requests.
+
+Official Nano MXFP4/BF16 weights are the reference. EXL3 is the first format adapter. Dense BF16 and qscale-restored matrices use cosine 0.98 and relative L2 0.20. Official MXFP4 experts use cosine 0.97 and relative L2 0.25, because that compare includes MXFP4 error as well as the format under test.
+
+```sh
+ctest --test-dir build -L realweights --output-on-failure
+```
+
+## Adding a new quant format
+
+Add one adapter module and register it in `tests/quant_realweights.py`. The adapter must provide:
+
+1. `name`, Hugging Face `repo` resolve URL, and `index_file`.
+2. `slice_tensors()` — checkpoint tensor names to download for the representative slice.
+3. `matrix_pairs()` — `(label, quant_matrix_id, official_tensor_name)` for every matrix compared with the official reference.
+4. `copy_pairs()` — the same mapping for norms, gates, and other non-matrix tensors.
+5. `shape_audit(quant_headers, official_headers, official_index)` — return a list of mismatches. Each mapped matrix and copy must match the official rows, cols, and required parts.
+6. `prepare(downloaded)` — build whatever the CPU dequant path needs from the cached slice.
+7. `dequant_matrix(matrix_id)` — CPU dequant to float32 with the official `[rows, cols]` layout.
+8. `load_copy(tensor_name)` — CPU decode of a non-matrix tensor to float32.
+9. `forward_weights()` — dense MLP `(norm, w1, w2)` used by the one-layer forward compare.
+
+The harness owns header fetch, range download, cache, cosine / relative-L2 metrics, and the dense-MLP forward. Do not put machine paths in the adapter.

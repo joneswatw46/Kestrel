@@ -229,15 +229,39 @@ void add_dest(Pack& p, const std::string& name, int type, std::vector<uint64_t> 
     p.tensors[name] = std::move(t);
 }
 
-bool bind_exl3_matrix(Pack& p, const std::string& dest, const std::string& prefix, int64_t rows, int64_t K,
-                      std::string& err) {
+bool require_exl3_matrix(const Pack& p, const std::string& prefix, int64_t rows, int64_t K, std::string& err) {
     const NativeTensor* tr = src(p, prefix + ".trellis");
     const NativeTensor* suh = src(p, prefix + ".suh");
     const NativeTensor* svh = src(p, prefix + ".svh");
-    if (!tr || !suh || !svh) {
+    const NativeTensor* mul1 = src(p, prefix + ".mul1");
+    if (!tr || !suh || !svh || !mul1) {
         err = "missing EXL3 matrix " + prefix;
         return false;
     }
+    if (tr->dtype != "I16" || tr->shape.size() != 3 || (int64_t) tr->shape[0] * 16 != K ||
+        (int64_t) tr->shape[1] * 16 != rows) {
+        err = prefix + " trellis shape does not match [" + std::to_string(rows) + "," + std::to_string(K) + "]";
+        return false;
+    }
+    if (suh->dtype != "F16" || suh->shape.size() != 1 || (int64_t) suh->shape[0] != K) {
+        err = prefix + " suh length does not match K " + std::to_string(K);
+        return false;
+    }
+    if (svh->dtype != "F16" || svh->shape.size() != 1 || (int64_t) svh->shape[0] != rows) {
+        err = prefix + " svh length does not match rows " + std::to_string(rows);
+        return false;
+    }
+    if (mul1->dtype != "I32") {
+        err = prefix + " mul1 is not I32";
+        return false;
+    }
+    return true;
+}
+
+bool bind_exl3_matrix(Pack& p, const std::string& dest, const std::string& prefix, int64_t rows, int64_t K,
+                      std::string& err) {
+    if (!require_exl3_matrix(p, prefix, rows, K, err)) return false;
+    const NativeTensor* tr = src(p, prefix + ".trellis");
     const int type = type_from_trellis(*tr);
     if (!type) {
         err = prefix + " trellis is not a supported EXL3 bitrate";
@@ -258,13 +282,8 @@ bool bind_exl3_matrix(Pack& p, const std::string& dest, const std::string& prefi
 bool bind_copy(Pack& p, const std::string& dest, const std::string& src_name, int type, std::string& err);
 
 bool bind_exl3_bf16(Pack& p, const std::string& dest, const std::string& prefix, int64_t rows, int64_t K, std::string& err) {
+    if (!require_exl3_matrix(p, prefix, rows, K, err)) return false;
     const NativeTensor* tr = src(p, prefix + ".trellis");
-    const NativeTensor* suh = src(p, prefix + ".suh");
-    const NativeTensor* svh = src(p, prefix + ".svh");
-    if (!tr || !suh || !svh) {
-        err = "missing EXL3 matrix " + prefix;
-        return false;
-    }
     if (!type_from_trellis(*tr)) {
         err = prefix + " trellis is not a supported EXL3 bitrate";
         return false;
@@ -301,6 +320,10 @@ bool bind_pad_cat(Pack& p, const std::string& dest, std::vector<std::string> src
         }
         if (!bf16_source(*t)) {
             err = srcs[i] + " is not BF16/F16";
+            return false;
+        }
+        if (t->shape.size() < 2 || (int64_t) t->shape[0] != rows[i] || (int64_t) t->shape[1] != cols) {
+            err = srcs[i] + " shape does not match [" + std::to_string(rows[i]) + "," + std::to_string(cols) + "]";
             return false;
         }
         total += rows[i];
@@ -417,10 +440,10 @@ bool bind_exl3_pack(Pack& p, std::string& err) {
                 !bind_port(b + "attn", pref + "attention_connection"))
                 return false;
             if (blk.kind == Kind::Gdp) {
-                const int64_t conv_q = (int64_t) g.gdp.heads * 128;
-                const int64_t conv_k = conv_q;
-                const int64_t conv_v = (int64_t) g.gdp.heads * 64;
-                const int64_t gdp_out = conv_v;
+                const int64_t conv_q = g.gdp.q_cols();
+                const int64_t conv_k = g.gdp.k_cols();
+                const int64_t conv_v = g.gdp.v_cols();
+                const int64_t gdp_out = g.gdp.out_cols();
                 if (!bind_exl3_matrix(p, b + "gdp_in.0", pref + "mixer.q_proj", conv_q, E, err) ||
                     !bind_exl3_matrix(p, b + "gdp_in.1", pref + "mixer.k_proj", conv_k, E, err) ||
                     !bind_exl3_matrix(p, b + "gdp_in.2", pref + "mixer.v_proj", conv_v, E, err) ||
@@ -947,6 +970,9 @@ bool open_exl3(const std::string& path, Pack& p, std::string& err) {
                 err = "missing EXL3 expert " + base;
                 return false;
             }
+            if (!require_exl3_matrix(p, base + "w1", g.n_ff_exp, g.n_latent, err) ||
+                !require_exl3_matrix(p, base + "w2", g.n_latent, g.n_ff_exp, err))
+                return false;
             const int ut = type_from_trellis(*u), dt = type_from_trellis(*d);
             if (!ut || !dt) {
                 err = "unsupported EXL3 expert bitrate at " + base;
@@ -988,6 +1014,17 @@ bool open_exl3(const std::string& path, Pack& p, std::string& err) {
 
 // Materialize hooks live here so native_pack.cpp stays the official MXFP4 path.
 namespace basalt::models::mistral5 {
+
+bool native_exl3_dequant_bf16(const Pack& p, const std::string& prefix, std::vector<uint8_t>& out, std::string& err) {
+    const NativeTensor* tr = src(p, prefix + ".trellis");
+    if (!tr || tr->shape.size() != 3) {
+        err = "missing EXL3 matrix " + prefix;
+        return false;
+    }
+    const int64_t K = (int64_t) tr->shape[0] * 16;
+    const int64_t rows = (int64_t) tr->shape[1] * 16;
+    return dequant_exl3_bf16(p, prefix, rows, K, out, err);
+}
 
 bool native_exl3_realize(const Pack& p, const std::string& name, std::vector<uint8_t>& out, std::string& err) {
     if (name == "token_embd") return realize_embedding(p, out, err);
