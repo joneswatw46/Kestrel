@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,8 @@ sys.path.insert(0, str(ROOT))
 from test_muse_http import write_muse_http, write_muse_http_dflash
 from test_text_service import write_official
 from text import autotune as tune, plan, server
+from text.engine import CLOSE_QUIT_SECONDS, ProcessEngine
+from text.tune_workload import LOGPROB_TOL, Rejected, check_reference
 
 LAUNCH = Path(sys.argv[1]).resolve()
 PARAMS = json.dumps({"mtp": {"n_layers": 1}, "hybrid_layer_pattern": "ME" * 28,
@@ -48,6 +51,164 @@ def done_evidence():
     assert accepted(32768, " 0 0 4096 0 0 0 0 0.0 28672 0 0 0.0")
     assert not accepted(32768, " 0 0 4096 0 0 0 0 0.0 28671 0 0 0.0")
     assert not accepted(32768, " 0 0 32768 0 0 0 0 0.0 0 0 0 0.0")
+
+
+def verifier_and_cache():
+    baseline = [(4, 0, [10, 11, 12], [-0.2, -0.3, -0.4]),
+                (5, 1, [20, 21, 22], [-0.1, -0.2, -0.3])]
+    check_reference(baseline, baseline)
+    # Same tokens may keep different logprobs when slots, spec, or KV change.
+    check_reference([(4, 0, [10, 11, 12], [-0.25, -0.35, -0.45]),
+                     (5, 1, [20, 21, 22], [-0.15, -0.25, -0.35])], baseline)
+    try:
+        check_reference([(4, 0, [10, 11, 12], [-0.2, -0.3, -0.4]),
+                         (5, 1, [20, 21, 99], [-0.1, -0.2, -0.3])], baseline)
+    except Rejected as exc:
+        assert str(exc) == "input or token mismatch"
+    else:
+        raise AssertionError("same-cache token drift must stay rejected")
+    close = [(4, 0, [10, 11, 12], [-0.2, -0.3, -0.45]),
+             (5, 1, [20, 21, 99], [-0.1, -0.2, -0.35])]
+    check_reference(close, baseline, token_identity=False)
+    try:
+        check_reference([(4, 0, [10, 11, 12], [-0.2, -0.3, -0.4]),
+                         (5, 1, [20, 21, 22], [-0.1, -0.2, -0.3 - LOGPROB_TOL - 0.01])],
+                        baseline, token_identity=False)
+    except Rejected as exc:
+        assert str(exc) == "logprob distance exceeds baseline bound"
+    else:
+        raise AssertionError("a large logprob gap must still be rejected")
+    try:
+        check_reference([(9, 0, [10, 11, 12], [-0.2, -0.3, -0.4]),
+                         (5, 1, [20, 21, 22], [-0.1, -0.2, -0.3])], baseline, token_identity=False)
+    except Rejected as exc:
+        assert str(exc) == "input or token mismatch"
+    else:
+        raise AssertionError("prompt length must still match")
+
+    blobs = [bytes([i, i + 1, 255 - i]) for i in range(8)]
+
+    class Cache:
+        def __init__(self, slots):
+            self.slots = slots
+            self.live = {}
+            self.order = []
+
+        def get(self, expert):
+            if expert not in self.live:
+                if len(self.live) >= self.slots:
+                    victim = self.order.pop(0)
+                    del self.live[victim]
+                self.live[expert] = bytes(blobs[expert])
+            else:
+                self.order.remove(expert)
+            self.order.append(expert)
+            return self.live[expert]
+
+    def expert(blob, token):
+        return (blob[0] * 3 + blob[1] * 5 + blob[2] + token) % 97
+
+    def run(slots, route):
+        cache = Cache(slots)
+        return [sum(expert(cache.get(e), token) for e in step) % 97 for token, step in enumerate(route)]
+
+    route = [(0, 3), (1, 4), (2, 5), (0, 6), (7, 1), (3, 4), (2, 0), (5, 7)]
+    full = run(8, route)
+    assert run(2, route) == full and run(3, route) == full
+    # A torn reload changes the expert bytes and must not match the resident path.
+    blobs[3] = bytes([9, 9, 9])
+    assert run(2, route) != full
+
+
+def mxfp4_scale(code):
+    bits = (0x00200000 << code) if code < 2 else (code - 1) << 23
+    return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+
+MXFP4_K = (0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0,
+           0.0, -1.0, -2.0, -3.0, -4.0, -6.0, -8.0, -12.0)
+
+
+def mxfp4_row(codes, scale_code):
+    raw = bytearray([scale_code])
+    for i in range(0, 32, 2):
+        raw.append((codes[i] & 15) | ((codes[i + 1] & 15) << 4))
+    return bytes(raw)
+
+
+def dequant_mxfp4(row):
+    scale = mxfp4_scale(row[0])
+    out = []
+    for packed in row[1:]:
+        out.append(scale * MXFP4_K[packed & 15])
+        out.append(scale * MXFP4_K[packed >> 4])
+    return out
+
+
+def quant_q8_1_gpu(values):
+    # Nano on-card decode: q8_1, round-to-nearest, scale amax/127.
+    amax = max(abs(v) for v in values)
+    scale = 0.0 if amax == 0 else amax / 127.0
+    codes = [0 if scale == 0 else max(-127, min(127, int(round(v / scale)))) for v in values]
+    return scale, codes
+
+
+def quant_q8_0_cpu(values):
+    # Off-card CPU MXFP4 dots use ggml Q8_0: fp16 scale, round away from zero.
+    amax = max(abs(v) for v in values)
+    scale = 0.0 if amax == 0 else amax / 127.0
+    scale = struct.unpack("<e", struct.pack("<e", scale))[0]
+    codes = []
+    for v in values:
+        if scale == 0:
+            codes.append(0)
+            continue
+        q = v / scale
+        codes.append(max(-127, min(127, int(q + 0.5) if q >= 0 else int(q - 0.5))))
+    return scale, codes
+
+
+def gemv_quant(weights, values, quant):
+    out = []
+    for row in weights:
+        acc = 0.0
+        for block in range(0, len(values), 32):
+            scale, codes = quant(values[block:block + 32])
+            decoded = dequant_mxfp4(row[block // 32])
+            acc += scale * sum(w * q for w, q in zip(decoded, codes))
+        out.append(acc)
+    return out
+
+
+def top1(logits):
+    return max(range(len(logits)), key=lambda i: (logits[i], -i))
+
+
+def mxfp4_cpu_gpu_gap():
+    # Official Nano and uncensored unpinned Nano: BF16 projections, MXFP4 experts.
+    # GPU decode quantizes activations to q8_1; the CPU off-card path uses Q8_0.
+    cols, rows = 64, 8
+    weights = []
+    for r in range(rows):
+        blocks = []
+        for b in range(cols // 32):
+            codes = [((r + b + i) % 15) for i in range(32)]
+            blocks.append(mxfp4_row(codes, 126 + ((r + b) & 3)))
+        weights.append(blocks)
+    activations = [0.15 * ((i % 7) - 3) for i in range(cols)]
+    gpu = gemv_quant(weights, activations, quant_q8_1_gpu)
+    cpu = gemv_quant(weights, activations, quant_q8_0_cpu)
+    gap = max(abs(a - b) for a, b in zip(gpu, cpu))
+    agree = top1(gpu) == top1(cpu)
+    assert agree, (gpu, cpu)
+    assert gap < 0.05, gap
+    torn = [list(row) for row in weights]
+    torn[top1(gpu)] = [mxfp4_row([1] * 32, 130) for _ in torn[0]]
+    torn_cpu = gemv_quant(torn, activations, quant_q8_0_cpu)
+    torn_gap = max(abs(a - b) for a, b in zip(gpu, torn_cpu))
+    assert torn_gap > max(gap * 8, 0.2), (gap, torn_gap)
+    assert torn_gap > LOGPROB_TOL or top1(gpu) != top1(torn_cpu)
+    print(f"mxfp4 q8_1 vs Q8_0 max_abs={gap:.6f} top1_agree={agree} torn_max_abs={torn_gap:.6f}")
 
 
 class Fixture:
@@ -358,12 +519,57 @@ class Fixture:
         self.run("--auto-tune", "--spec", "16", model=self.dual, fault="drafter")
         assert self.recipe.read_bytes() == saved and "no reliable baseline" in self.log
 
+    def close_paths(self):
+        def launch(fault):
+            env = {"FAULT": fault}
+            with patch.dict(os.environ, env):
+                return ProcessEngine(str(self.bin), str(self.nano), spec=0, ready_timeout=5,
+                                     cache_dir=str(self.cache), family="nano", trial=tune.Trial(1),
+                                     kv="fp8", expert_cache="auto", pool_workers=0)
+
+        engine = launch("slow-close")
+        pid = engine.proc.pid
+        started = time.monotonic()
+        engine.close()
+        elapsed = time.monotonic() - started
+        assert engine.proc is None and not Path(f"/proc/{pid}").exists()
+        assert elapsed >= 3, elapsed
+        assert elapsed < CLOSE_QUIT_SECONDS + 2, elapsed
+
+        engine = launch("ignore-quit")
+        pid = engine.proc.pid
+        started = time.monotonic()
+        engine.close()
+        elapsed = time.monotonic() - started
+        assert engine.proc is None and not Path(f"/proc/{pid}").exists()
+        assert elapsed >= CLOSE_QUIT_SECONDS, elapsed
+        assert elapsed < CLOSE_QUIT_SECONDS + 5, elapsed
+
+        engine = launch("")
+        proc = engine.proc
+        waits = {"n": 0}
+        real_wait = proc.wait
+
+        def flaky_wait(timeout=None):
+            waits["n"] += 1
+            if waits["n"] == 1:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            return real_wait(timeout=timeout)
+
+        proc.wait = flaky_wait
+        engine.close()
+        assert engine.proc is None
+        assert waits["n"] >= 2
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GPU_ROW=GPU,
                                                           PATH=tmp + os.pathsep + os.environ["PATH"]):
         fixture = Fixture(Path(tmp))
         done_evidence()
+        verifier_and_cache()
+        mxfp4_cpu_gpu_gap()
+        fixture.close_paths()
         fixture.ready_deadlines()
         fixture.startup()
         fixture.invalidation()
