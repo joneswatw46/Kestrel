@@ -34,46 +34,48 @@
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
 
-namespace {
-struct PrefillStageClock {
-    bool on = false;
-    cudaEvent_t ev[2]{};
-    double ms[3]{};
-    int slot = 0;
-    int stage = 0;
-    void begin(cudaStream_t st) {
-        const char* env = std::getenv("KESTREL_PREFILL_TIMING");
-        on = env && env[0] && env[0] != '0';
-        stage = 0;
-        ms[0] = ms[1] = ms[2] = 0;
-        if (!on) return;
-        for (cudaEvent_t& e : ev)
-            if (!e) cudaEventCreate(&e);
-        cudaEventRecord(ev[0], st);
-        slot = 0;
+bool PrefillCudaEvents::enabled() const {
+    const char* env = std::getenv("KESTREL_PREFILL_TIMING");
+    return env && env[0] && env[0] != '0';
+}
+
+cudaEvent_t PrefillCudaEvents::record() const {
+    cudaEvent_t e = nullptr;
+    if (cudaEventCreate(&e) != cudaSuccess) throw std::runtime_error("mistral5: create prefill event");
+    if (cudaEventRecord(e, stream) != cudaSuccess) {
+        cudaEventDestroy(e);
+        throw std::runtime_error("mistral5: record prefill event");
     }
-    void mark(cudaStream_t st, int bucket) {
-        if (!on) return;
-        const int next = slot ^ 1;
-        cudaEventRecord(ev[next], st);
-        cudaEventSynchronize(ev[next]);
-        float dt = 0;
-        cudaEventElapsedTime(&dt, ev[slot], ev[next]);
-        if (bucket >= 0 && bucket < 3) ms[bucket] += dt;
-        slot = next;
-    }
-    void report(int rows, cudaStream_t st) {
-        if (!on) return;
-        cudaStreamSynchronize(st);
-        const double total = ms[0] + ms[1] + ms[2];
+    return e;
+}
+
+void PrefillCudaEvents::wait(Event e) const {
+    if (cudaEventSynchronize(e) != cudaSuccess) throw std::runtime_error("mistral5: wait for prefill timing");
+}
+
+float PrefillCudaEvents::elapsed(Event a, Event b) const {
+    float ms = 0;
+    if (cudaEventElapsedTime(&ms, a, b) != cudaSuccess) throw std::runtime_error("mistral5: read prefill timing");
+    return ms;
+}
+
+void PromptPath::report_timing(int rows, int chunks) {
+    if (!timing) return;
+    using S = PrefillStage;
+    const auto t = timing->finish();
+    basalt::log::info("basalt mistral5",
+                      "prefill timing rows=%d chunks=%d route+experts=%.3f ms attention/GDP=%.3f ms "
+                      "moe-finish+ffn=%.3f ms other=%.3f ms total=%.3f ms",
+                      rows, chunks, t.experts(), t[S::Attention], t[S::Finish], t[S::Other], t.total);
+    if (bk::cpu::exl3_supported(m_.geo().ex_gu_type))
         basalt::log::info("basalt mistral5",
-                          "prefill timing rows=%d route+experts=%.2f ms attention/GDP=%.2f ms moe-finish+ffn=%.2f ms total=%.2f ms",
-                          rows, ms[0], ms[1], ms[2], total);
-        on = false;
-    }
-};
-PrefillStageClock g_prefill_clock;
-}  // namespace
+                          "EXL3 expert timing (ms) rows=%d route=%.3f staging=%.3f sort=%.3f bounds+sync=%.3f "
+                          "plan=%.3f dequant=%.3f gather+cast=%.3f up-gemm=%.3f activation=%.3f down-gemm=%.3f "
+                          "scatter=%.3f small-run=%.3f fused=%.3f combine=%.3f other=%.3f",
+                          rows, t[S::Route], t[S::Staging], t[S::Sort], t[S::Bounds], t[S::Plan], t[S::Dequant],
+                          t[S::Gather], t[S::Up], t[S::Activation], t[S::Down], t[S::Scatter], t[S::Small],
+                          t[S::Fused], t[S::Combine], t[S::Experts]);
+}
 
 // A call's tokens and positions (pos0..) to the card.
 void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
@@ -831,6 +833,7 @@ void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows,
         prompt_->route(x_hi, x_hi + (size_t) rows * E, rows, mw.router.w, mw.bias, ra, mw.lat_down.w, w.rlog, w.ids, w.rw,
                        w.lat, stream_);
         adapt(w, {{At::LatDown, w.lat}}, g_.n_latent, x, rows, w.ad_zr, adapter::Num::BF16);
+        if (prompt_->timing && bk::cpu::exl3_supported(g_.ex_gu_type)) prompt_->mark(PrefillStage::Route);
         if (beside) {   // quantize after adapt(At::LatDown) before gdp_input reuses w.proj (which holds w.lat)
             prompt_->quantize_latent(w.lat, rows, stream_);
             scan_fork_ = mw.layer;
@@ -860,7 +863,10 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
             bk::pdl_state().plain = 1;
     } else if (!w.prompt_rows(rows) && m_.experts()->off_card() && m_.experts()->peer())
         m_.experts()->merge_peer(mw.layer, rows, w.ids, w.ex_rows, stream_);
+    const bool timed = w.prompt_rows(rows) && prompt_->timing && bk::cpu::exl3_supported(g_.ex_gu_type);
+    if (timed) prompt_->mark(PrefillStage::Experts);
     latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
+    if (timed) prompt_->mark(PrefillStage::Combine);
     bf16(w, mw.lat_up.w, E, LT, w.latn, rows, out, E);
     adapt(w, {{At::LatUp, out}}, E, w.latn, rows, w.ad_zr);
     adapt(w, {{At::LatUpAfter, out}}, E, out, rows, w.ad_zr);
@@ -1036,7 +1042,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
     } in_layer{layer_};
     const size_t first = only_block < 0 ? 0 : (size_t) only_block;
     const size_t end = only_block < 0 ? blocks.size() : first + 1;
-    if (!window && w.prompt_rows(rows)) g_prefill_clock.begin(stream_);
+    const bool timed = !window && w.prompt_rows(rows) && prompt_->timing;
     const char* dump_dir = std::getenv("KESTREL_NATIVE_DUMP");
     const auto dump_streams = [&](const char* tag, int layer) {
         if (!dump_dir || !window || rows != 1 || !segs_.empty()) return;
@@ -1065,6 +1071,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
                 dump_streams("mlp", b.b.layer);
             }
             steer(bi);
+            if (timed) prompt_->mark(PrefillStage::Finish);
             continue;
         }
         // After sparse attention the card's experts can finish before the shared MLP. Collect
@@ -1130,7 +1137,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             } else {
                 moe(w, b.moe, w.xr, rows, true, w.routed);   // release the expert rows for the mixer
             }
-            if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 0);
+            if (timed) prompt_->mark(PrefillStage::Experts);
         } else {
             step(attn, {}, 1);
         }
@@ -1141,14 +1148,14 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
                 dump_sdsa_internals(w, b, caches_[(size_t) b.state], rows);
         }
         pend = {w.upd, nullptr, b.attn.write, b.attn.retain};
-        if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 1);
+        if (timed) prompt_->mark(PrefillStage::Attention);
         if (dump_dir) {
             step({}, {}, 0);
             dump_streams(b.b.kind == Kind::Gdp ? "gdp" : "sdsa", b.b.layer);
         }
         if (b.moe.layer < 0) {
             steer(bi);
-            if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 2);
+            if (timed) prompt_->mark(PrefillStage::Finish);
             continue;
         }
         // In the prompt path, moe_finish uses act_ (w.upd), which is dead after the ffn step consumes the mixer update.
@@ -1186,15 +1193,15 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             }
         }
         steer(bi);
-        if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 2);
+        if (timed) prompt_->mark(PrefillStage::Finish);
     }
-    if (!window && w.prompt_rows(rows)) g_prefill_clock.report(rows, stream_);
     if (join_pending_) {
         cudaStreamWaitEvent(stream_, join_ev_, 0);
         join_pending_ = false;
     }
     if (only_block >= 0) {
         if (pend.write) step({}, {}, 0);   // commit the pending residual before another chunk reuses the scratch
+        if (timed) prompt_->mark(PrefillStage::Other);
         return;
     }
     float* hn = window && segs_.empty() ? tap_ : w.hn;

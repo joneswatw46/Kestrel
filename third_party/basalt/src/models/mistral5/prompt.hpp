@@ -25,6 +25,7 @@
 #include "basalt/kernels/exl3_prefill.hpp"
 #include "basalt/platform/clock.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
+#include "models/mistral5/prefill_timing.hpp"
 #include "models/mistral5/prompt_file_ring.hpp"
 #include "models/mistral5/routed_split.hpp"
 
@@ -77,6 +78,16 @@ inline uint64_t exl3_prompt_gemm_bytes(const Geometry& g) {
     return 2ull * batch * matrix * 2ull + batch * tile * wide * 2ull + batch * tile * wide * 4ull +
            3ull * batch * sizeof(void*) + (uint64_t) g.n_expert * sizeof(int32_t);
 }
+
+struct PrefillCudaEvents {
+    using Event = cudaEvent_t;
+    cudaStream_t stream;
+    bool enabled() const;
+    Event record() const;
+    void destroy(Event e) const { if (e) cudaEventDestroy(e); }
+    void wait(Event e) const;
+    float elapsed(Event a, Event b) const;
+};
 
 class PromptPath {
 public:
@@ -153,6 +164,9 @@ public:
     void stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream_t st);
     /// Prepare the staging buffers for a pass.
     void start(cudaStream_t st);
+    PrefillStageClock<PrefillCudaEvents>* timing = nullptr;
+    void mark(PrefillStage stage) { if (timing) timing->mark(stage); }
+    void report_timing(int rows, int chunks);
     /// y [rows][m.rows] = x [rows][m.K] . m^T on the FP8 tensor cores. Null x uses input_planes(); `planes`: where x is
     /// rounded to, in place of the path's own choice.
     void mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st, void* planes = nullptr);

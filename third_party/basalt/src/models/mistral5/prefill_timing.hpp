@@ -1,0 +1,70 @@
+// A mark closes the interval since the previous mark on the prompt stream.
+// Expert detail partitions route+experts. Only the pass end waits for the clock.
+#pragma once
+
+#include <cstddef>
+#include <vector>
+
+namespace basalt::models::mistral5 {
+
+enum class PrefillStage {
+    Other, Attention, Finish,
+    Experts, Route, Staging, Sort, Bounds, Plan, Dequant, Gather, Up, Activation, Down, Scatter, Small, Fused, Combine,
+    Count
+};
+
+struct PrefillTimes {
+    double ms[(size_t) PrefillStage::Count]{};
+    double total = 0;
+    double operator[](PrefillStage s) const { return ms[(size_t) s]; }
+    double experts() const {
+        double sum = 0;
+        for (size_t i = (size_t) PrefillStage::Experts; i < (size_t) PrefillStage::Count; ++i) sum += ms[i];
+        return sum;
+    }
+};
+
+// One owner per prefill_step, including multi-chunk passes with one body call per
+// (block, chunk). Unpublish and release even on a stop or an exception.
+template <class Events>
+class PrefillStageClock {
+    using Event = typename Events::Event;
+    struct Stamp {
+        PrefillStage stage;
+        Event event;
+    };
+    PrefillStageClock*& active_;
+    Events events_;
+    std::vector<Stamp> stamps_;
+
+public:
+    PrefillStageClock(PrefillStageClock*& active, Events events) : active_(active), events_(events) {
+        if (!events_.enabled()) return;
+        mark(PrefillStage::Other);  // baseline
+        active_ = this;
+    }
+    PrefillStageClock(const PrefillStageClock&) = delete;
+    PrefillStageClock& operator=(const PrefillStageClock&) = delete;
+    ~PrefillStageClock() {
+        active_ = nullptr;
+        for (const auto& stamp : stamps_) events_.destroy(stamp.event);
+    }
+    void mark(PrefillStage stage) {
+        stamps_.push_back({stage, {}});
+        stamps_.back().event = events_.record();
+    }
+    PrefillTimes finish() {
+        PrefillTimes times;
+        if (stamps_.empty()) return times;
+        mark(PrefillStage::Other);
+        events_.wait(stamps_.back().event);
+        for (size_t i = 1; i < stamps_.size(); ++i) {
+            const auto& s = stamps_[i];
+            times.ms[(size_t) s.stage] += events_.elapsed(stamps_[i - 1].event, s.event);
+        }
+        times.total = events_.elapsed(stamps_.front().event, stamps_.back().event);
+        return times;
+    }
+};
+
+}  // namespace basalt::models::mistral5

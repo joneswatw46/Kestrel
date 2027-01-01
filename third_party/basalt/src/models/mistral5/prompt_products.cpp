@@ -327,10 +327,12 @@ void PromptPath::exl3_products(int l, const float* lat, const int32_t* ids, int 
     const ExpertLayer& layer = m_.pack().experts[(size_t) l];
     const int n = g.n_expert, d = g.n_latent, f = g.n_ff_exp;
     bk::moe_sort(ids, rows, g.n_used, n, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+    mark(PrefillStage::Sort);
     std::vector<int32_t> bounds((size_t) (n + 1));
     if (cudaMemcpyAsync(bounds.data(), eb_.bounds, bounds.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||
         cudaStreamSynchronize(st) != cudaSuccess)
         throw std::runtime_error("mistral5: EXL3 v8 prompt bounds");
+    mark(PrefillStage::Bounds);
     std::map<std::pair<int, int>, std::vector<int>> groups;
     for (int e = 0; e < n; ++e)
         if (bounds[(size_t) e] != bounds[(size_t) e + 1]) groups[{layer.gu_type_of(e), layer.d_type_of(e)}].push_back(e);
@@ -346,6 +348,7 @@ void PromptPath::exl3_products(int l, const float* lat, const int32_t* ids, int 
                          &zero, product, CUDA_R_32F, m, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
             throw std::runtime_error("mistral5: EXL3 v8 prompt GEMM");
     };
+    mark(PrefillStage::Plan);
     for (const auto& [types, experts] : groups) {
         const auto [u, v] = types;
         const size_t down = cpu::exl3_matrix_bytes(u, d, f), vec = down + cpu::exl3_matrix_bytes(v, f, d);
@@ -364,15 +367,21 @@ void PromptPath::exl3_products(int l, const float* lat, const int32_t* ids, int 
             bk::exl3_dequant_mat_f16_multi(u, d, f, 0, vec, vec + 2 * (size_t) d, blobs, up, count, st);
             const size_t suh = vec + 2 * (size_t) (d + f);
             bk::exl3_dequant_mat_f16_multi(v, f, d, down, suh, suh + 2 * (size_t) f, blobs, dn, count, st);
+            mark(PrefillStage::Dequant);
             for (int j = 0; j < count; ++j) {
                 const int e = experts[(size_t) (i + j)];
                 for (int t = bounds[(size_t) e]; t < bounds[(size_t) e + 1]; t += kTile) {
                     const int nr = std::min(kTile, bounds[(size_t) e + 1] - t);
                     expert_half(lat, eb_.tok + t, act, nr, d, 0.f, st);
+                    mark(PrefillStage::Gather);
                     gemm(up[j], f, d, nr);
+                    mark(PrefillStage::Up);
                     expert_half(product, nullptr, act, nr, f, g.clamp, st);
+                    mark(PrefillStage::Activation);
                     gemm(dn[j], d, f, nr);
+                    mark(PrefillStage::Down);
                     expert_scatter(product, eb_.dst + t, out, nr, d, st);
+                    mark(PrefillStage::Scatter);
                 }
             }
         }
@@ -389,8 +398,10 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             const int nr = std::min(slice, rows - r0);
             const int pairs = nr * k;
             bk::moe_sort(ids + (size_t) r0 * k, nr, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+            mark(PrefillStage::Sort);
             bk::native_expert_grouped(L, tab, eb_.bounds, exl3_ng_, eb_.dst, eb_.tok, NE, pairs, lat + (size_t) r0 * LT,
                                       exl3_scr_, out + (size_t) r0 * k * LT, st);
+            mark(PrefillStage::Small);
         }
         return;
     }
@@ -400,6 +411,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         throw std::runtime_error("mistral5: uniform EXL3 prompt chunk exceeds the open buffers");
     const ExpertLayer& layer = m_.pack().experts[(size_t) l];
     bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+    mark(PrefillStage::Sort);
 
     if (!prompt_exl3_use_gemm_path()) {
         if (!exl3_prefill_tiles_ || !exl3_prefill_ntiles_ || !exl3_prefill_hid_ || !up_ptrs_)
@@ -416,6 +428,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                              vec + 2 * (size_t) (LT + F) + 2 * (size_t) F, tab, exl3_prefill_tiles_,
                              exl3_prefill_ntiles_, exl3_prefill_max_tiles_, pairs, nullptr, exl3_prefill_hid_, nullptr,
                              eb_.dst, F, out, nullptr, LT, 0.f, st);
+        mark(PrefillStage::Fused);
         return;
     }
 
@@ -430,6 +443,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             cudaSuccess ||
         cudaStreamSynchronize(st) != cudaSuccess)
         throw std::runtime_error("mistral5: uniform EXL3 prompt bounds");
+    mark(PrefillStage::Bounds);
     const char* unfit = nullptr;
     if (!prompt_exl3_uniform_fits(g, rows, exl3_bounds_h_, unfit))
         throw std::runtime_error(unfit ? unfit : "mistral5: uniform EXL3 prompt plan exceeds its buffers");
@@ -458,6 +472,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
     };
     std::vector<int> cursor(gemm.size(), 0);
+    mark(PrefillStage::Plan);
     for (int i = 0; i < (int) gemm.size(); i += batch) {
         const int count = std::min(batch, (int) gemm.size() - i);
         const void* blobs[kExl3PromptDq];
@@ -473,6 +488,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         }
         bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st);
         bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st);
+        mark(PrefillStage::Dequant);
 
         bool more = true;
         while (more) {
@@ -499,6 +515,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                 if (cursor[(size_t) (i + j)] < exl3_bounds_h_[e + 1]) more = true;
             }
             if (live <= 0) break;
+            mark(PrefillStage::Gather);
 
             auto run_group = [&](bool up_proj) {
                 const int m = up_proj ? F : LT;
@@ -563,13 +580,17 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             };
 
             run_group(true);
+            mark(PrefillStage::Up);
             expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
+            mark(PrefillStage::Activation);
             run_group(false);
+            mark(PrefillStage::Down);
             for (int j = 0; j < count; ++j) {
                 if (nr_of[j] <= 0) continue;
                 expert_scatter(exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) LT, eb_.dst + tok_of[j], out, nr_of[j], LT,
                                st);
             }
+            mark(PrefillStage::Scatter);
         }
     }
 
@@ -606,6 +627,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         const bk::NativeExpertLayout L = expert_layout_for(g);
         bk::native_expert_grouped(L, exl3_fuse_ptr_, exl3_fuse_start_, exl3_fuse_ng_, exl3_fuse_dst_, exl3_fuse_tok_, ng,
                                   row, lat, exl3_scr_, out, st);
+        mark(PrefillStage::Small);
     }
 }
 
@@ -624,6 +646,7 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     if (!exl3 && !lat_ready) quantize_latent(lat, rows, st);
     if (!exl3 && staging_ && routed_) return experts_routed(l, lat, ids, rows, out, st);
     if (staging_) cudaStreamWaitEvent(st, copied_[l % banks_], 0);
+    if (exl3) mark(PrefillStage::Staging);
     if (exl3_v8) {
         exl3_products(l, lat, ids, rows, out, st);
     } else if (exl3) {
