@@ -1,5 +1,6 @@
 // src/core/loader.cpp - see loader.hpp.
 #include "basalt/core/loader.hpp"
+#include "aligned_read.hpp"
 #include "load_timing.hpp"
 
 #include "basalt/core/load_progress.hpp"
@@ -27,7 +28,7 @@ namespace basalt::core {
 
 namespace {
 
-constexpr uint64_t kAlign = 4096;
+constexpr uint64_t kAlign = kReadAlignment;
 
 uint64_t round_up(uint64_t v) { return (v + kAlign - 1) / kAlign * kAlign; }
 
@@ -593,25 +594,6 @@ const uint8_t* read_staged(const FileHandle& f, uint8_t* buf, uint64_t pos, uint
     return nullptr;
 }
 
-// `n` bytes at `pos` straight into `dst`: all three aligned
-bool read_direct(const FileHandle& f, uint8_t* dst, uint64_t pos, uint64_t n, std::atomic<uint64_t>& buffered) {
-    uint64_t done = 0;
-    if (f.direct >= 0) {
-        while (done < n) {
-            const int64_t r = platform::pread(f.direct, dst + done, (size_t) (n - done), pos + done);
-            if (r < 0 && errno == EINTR) continue;
-            if (r <= 0 || ((uint64_t) r % kAlign != 0 && done + (uint64_t) r < n)) break;
-            done += (uint64_t) r;
-        }
-    }
-    if (done >= n) return true;
-    if (f.buffered >= 0 && platform::pread_all(f.buffered, dst + done, n - done, pos + done)) {
-        buffered.fetch_add(n - done);
-        return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
@@ -811,6 +793,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
         Worker& w = *m.workers[(size_t) wi];
         ReadTimes local;
         const bool timing = startup && &tasks == &rounds[0];
+        AlignedReader reader(AlignedReader::enable_parallel(timing, plan_host_bytes, n_workers, wi), m.buffered_bytes);
         std::map<int, DevState*> devs;   // the devices this round's copies of this worker went to
         bool pending[2] = {false, false};
         int pending_dev[2] = {0, 0};
@@ -864,7 +847,10 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
                 if (it.span && (dst = it.span->at(dst)) == nullptr) { fail("cannot allocate the host memory of a read"); break; }
                 const FileHandle& f = *handles[(size_t) it.file];
                 if (it.conv == Conv::Copy && pos % kAlign == 0 && (uintptr_t) dst % kAlign == 0 && t.len % kAlign == 0) {
-                    if (!read_direct(f, dst, pos, t.len, m.buffered_bytes)) { fail("short read at file offset " + std::to_string(pos)); break; }
+                    if (!reader.read(f.direct, f.buffered, dst, pos, t.len, local.parallel_read)) {
+                        fail("short read at file offset " + std::to_string(pos));
+                        break;
+                    }
                 } else {
                     const int s = take_slot();
                     const uint8_t* src = read_staged(f, w.slot[s].raw, pos, t.len, m.buffered_bytes);

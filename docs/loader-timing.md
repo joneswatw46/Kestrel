@@ -18,6 +18,7 @@ On Linux, `start_us` is a system monotonic timestamp in microseconds shared acro
 | `dense_cache`, `expert_cache` | Native image preparation, with `build` or `reuse` |
 | `file_reads` | Startup read round through worker stream synchronization. The mode is `direct`, `buffered` or `mixed` based on actual fallback bytes. |
 | `dense_read`, `expert_ram_read`, `expert_vram_read` | Wall intervals from first worker task to last placement or copy enqueue for each destination. Mirrored reads count in both expert intervals. |
+| `parallel_read` | Wall interval from the first split host read to the last half landing. Included in `file_reads`, even when a direct read falls back to buffered I/O. |
 | `w_down_permute`, `vram_seed` | Preparing sparse MXFP4 down projections and seeding expert slots from RAM |
 
 Only stages that run produce events. For example, Muse has no expert tier. Device reads can overlap RAM reads and seeding from RAM is separate from reading experts straight to a device. No additional synchronization is required for timing.

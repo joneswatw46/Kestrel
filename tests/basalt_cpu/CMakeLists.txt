@@ -43,3 +43,11 @@ add_test(NAME basalt-native-abi COMMAND kestrel-basalt-contract)
 add_test(NAME basalt-native-draft COMMAND Python3::Interpreter -B ${PROJECT_SOURCE_DIR}/tests/test_native_draft.py)
 add_test(NAME basalt-wiring COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/test_wiring.py)
 set_tests_properties(basalt-native-abi basalt-native-draft basalt-wiring PROPERTIES LABELS "tp1" TIMEOUT 30)
+
+# Inject deterministic I/O faults at the platform boundary without a CUDA build.
+find_package(Threads REQUIRED)
+add_executable(kestrel-aligned-read aligned_read.cpp)
+target_include_directories(kestrel-aligned-read PRIVATE ${host} ${basalt_root}/include)
+target_link_libraries(kestrel-aligned-read PRIVATE Threads::Threads)
+add_test(NAME aligned-read COMMAND kestrel-aligned-read)
+set_tests_properties(aligned-read PROPERTIES LABELS "tp1")
