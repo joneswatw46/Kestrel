@@ -30,12 +30,13 @@ void exl3_prefill_dense_fused2(int type, int n_in, int n_out, const void* trelli
 /// `relu2_cap > 0` writes FP16 hidden after the prompt relu2; otherwise `out_f32`.
 void exl3_prefill_moe(int type, int n_in, int n_out, size_t mat_off, size_t suh_off, size_t svh_off,
                       const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
-                      int max_tiles, const float* x_f32, const uint16_t* x_f16, const int32_t* tok, const int32_t* dst,
-                      int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap, void* stream);
+                      int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
+                      const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap,
+                      void* stream);
 
 void exl3_prefill_moe_fused2(int type, int n_in, int n_out, size_t mat_off, size_t suh_off, size_t svh_off,
                              const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
-                             int max_tiles, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
+                             int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
                              const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width,
                              float relu2_cap, void* stream);
 

@@ -37,15 +37,26 @@ __device__ __forceinline__ float relu2_prompt(float v, float cap) {
     return c > 0.f ? c * c : 0.f;
 }
 
-// One coalesced run of the tile's words, then the lane's own window by shuffle.
+// Load the tile as one or two coalesced 32-word runs. Every lane shuffles the
+// same run, then picks the word its own window needs. A per-lane window base
+// would make the shuffle return another lane's word once TW exceeds 32.
 template<int TW>
 __device__ __forceinline__ uint32_t tile_word_shfl(const uint32_t* tile, int lane, int idx) {
-    const int base = idx & ~31;
-    const int src = idx & 31;
-    uint32_t mine = 0;
-    if (base + lane < TW) mine = __ldg(tile + base + lane);
-    return __shfl_sync(0xffffffffu, mine, src);
+    const uint32_t w0 = lane < TW ? __ldg(tile + lane) : 0u;
+    uint32_t w1 = 0u;
+    if constexpr (TW > 32) w1 = lane + 32 < TW ? __ldg(tile + lane + 32) : 0u;
+    const uint32_t got0 = __shfl_sync(0xffffffffu, w0, idx & 31);
+    if constexpr (TW > 32) {
+        const uint32_t got1 = __shfl_sync(0xffffffffu, w1, idx & 31);
+        return idx < 32 ? got0 : got1;
+    } else {
+        return got0;
+    }
 }
+
+constexpr int kGridY = 65535;
+
+inline int grid_y(int n) { return n < kGridY ? n : kGridY; }
 
 template<int K2>
 __device__ __forceinline__ void decode_tile_frag(const uint32_t* tile, int lane, uint32_t (&a)[4]) {
@@ -65,25 +76,19 @@ __global__ void __launch_bounds__(kHad) prefill_in_kernel(
     const __half* suh, int n_in, int rows, __half* hi, __half* lo, float* inv) {
     __shared__ float sm[kHad];
     __shared__ float smax[4];
-    const int row = (int) blockIdx.y;
     const int blk = (int) blockIdx.x;
     const int tx = (int) threadIdx.x;
-    if (row >= rows) return;
-    const int src = tok ? tok[row] : row;
-    const int i = blk * kHad + tx;
-    const __half* scale = suh;
-    if (blobs) {
-        // Dense launches pass suh directly. MoE rows carry the expert in tok's
-        // companion only when the host packed one expert; the caller sets suh.
-        scale = suh;
+    for (int row = (int) blockIdx.y; row < rows; row += (int) gridDim.y) {
+        const int src = tok ? tok[row] : row;
+        const int i = blk * kHad + tx;
+        float v = 0.f;
+        if (x_f16) v = __half2float(x_f16[(size_t) src * n_in + i]);
+        else v = x_f32[(size_t) src * n_in + i];
+        v *= __half2float(suh[i]);
+        v = fwht128(v, sm, tx);
+        ActRef a{hi, lo, inv};
+        split128(v, smax, a, (size_t) row, n_in, blk, (unsigned) tx);
     }
-    float v = 0.f;
-    if (x_f16) v = __half2float(x_f16[(size_t) src * n_in + i]);
-    else v = x_f32[(size_t) src * n_in + i];
-    v *= __half2float(scale[i]);
-    v = fwht128(v, sm, tx);
-    ActRef a{hi, lo, inv};
-    split128(v, smax, a, (size_t) row, n_in, blk, (unsigned) tx);
 }
 
 // MoE input: each sorted pair uses its expert's suh.
@@ -92,24 +97,24 @@ __global__ void __launch_bounds__(kHad) prefill_in_moe_kernel(
     const unsigned long long* blobs, size_t suh_off, int n_in, int rows, __half* hi, __half* lo, float* inv) {
     __shared__ float sm[kHad];
     __shared__ float smax[4];
-    const int row = (int) blockIdx.y;
     const int blk = (int) blockIdx.x;
     const int tx = (int) threadIdx.x;
-    if (row >= rows) return;
-    const int expert = pair_expert[row];
-    const int i = blk * kHad + tx;
-    float v = 0.f;
-    if (expert >= 0) {
-        const int src = tok ? tok[row] : row;
-        const __half* scale = (const __half*) ((const uint8_t*) blobs[expert] + suh_off);
-        if (x_f16) v = __half2float(x_f16[(size_t) src * n_in + i]);
-        else v = x_f32[(size_t) src * n_in + i];
-        v *= __half2float(scale[i]);
+    for (int row = (int) blockIdx.y; row < rows; row += (int) gridDim.y) {
+        const int expert = pair_expert[row];
+        const int i = blk * kHad + tx;
+        float v = 0.f;
+        if (expert >= 0) {
+            const int src = tok ? tok[row] : row;
+            const __half* scale = (const __half*) ((const uint8_t*) blobs[expert] + suh_off);
+            if (x_f16) v = __half2float(x_f16[(size_t) src * n_in + i]);
+            else v = x_f32[(size_t) src * n_in + i];
+            v *= __half2float(scale[i]);
+        }
+        // Every row runs the Hadamard so the block's barriers stay matched.
+        v = fwht128(v, sm, tx);
+        ActRef a{hi, lo, inv};
+        split128(v, smax, a, (size_t) row, n_in, blk, (unsigned) tx);
     }
-    // Every row runs the Hadamard so the block's barriers stay matched.
-    v = fwht128(v, sm, tx);
-    ActRef a{hi, lo, inv};
-    split128(v, smax, a, (size_t) row, n_in, blk, (unsigned) tx);
 }
 
 // Inner product of one 16-output band. Grid (n_out/16, tiles), 128 threads.
@@ -122,11 +127,13 @@ __global__ void __launch_bounds__(kThreads) prefill_mma_kernel(
     const int32_t* n_tiles, const __half* hi, const __half* lo, const float* inv, int n_in, int n_out, int dense_rows,
     float* inner) {
     const int band = (int) blockIdx.x;
-    const int tile_id = (int) blockIdx.y;
+    if (band * 16 >= n_out) return;
+    const int tile_limit = tiles ? *n_tiles : (dense_rows + kTileRows - 1) / kTileRows;
+    __shared__ float part[kWarps][kTileRows][16];
+    for (int tile_id = (int) blockIdx.y; tile_id < tile_limit; tile_id += (int) gridDim.y) {
     int rows = dense_rows, row0 = 0;
     const uint32_t* wbits = trellis;
     if (tiles) {
-        if (tile_id >= *n_tiles) return;
         const Exl3PrefillTile tile = tiles[tile_id];
         rows = tile.count;
         row0 = tile.start;
@@ -136,7 +143,7 @@ __global__ void __launch_bounds__(kThreads) prefill_mma_kernel(
         rows = dense_rows - row0;
         if (rows > kTileRows) rows = kTileRows;
     }
-    if (rows <= 0 || band * 16 >= n_out) return;
+    if (rows <= 0) continue;
 
     const int warp = (int) threadIdx.x >> 5, lane = (int) threadIdx.x & 31;
     const int gid = lane >> 2, tig = lane & 3;
@@ -144,8 +151,6 @@ __global__ void __launch_bounds__(kThreads) prefill_mma_kernel(
     const int b0 = warp * nb / kWarps, b1 = (warp + 1) * nb / kWarps;
     const int kt_n = n_in / 16;
     const uint32_t* band_tiles = wbits + band_words<K2, 0>(band, kt_n);
-
-    __shared__ float part[kWarps][kTileRows][16];
 
     for (int g0 = 0; g0 < rows; g0 += 8) {
         const int nc = rows - g0 < 8 ? rows - g0 : 8;
@@ -213,6 +218,8 @@ __global__ void __launch_bounds__(kThreads) prefill_mma_kernel(
         for (int w = 1; w < kWarps; ++w) v += part[w][r][o];
         inner[(size_t) (row0 + r) * n_out + band * 16 + o] = v;
     }
+    __syncthreads();
+    }
 }
 
 __global__ void __launch_bounds__(kHad) prefill_out_kernel(
@@ -220,23 +227,23 @@ __global__ void __launch_bounds__(kHad) prefill_out_kernel(
     const __half* svh, int n_out, int rows, float* out_f32, __half* out_f16, int out_width, int ld_y, float relu2_cap,
     int scatter) {
     __shared__ float sm[kHad];
-    const int row = (int) blockIdx.y;
     const int blk = (int) blockIdx.x;
     const int tx = (int) threadIdx.x;
-    if (row >= rows) return;
-    const int i = blk * kHad + tx;
-    const bool live = !pair_expert || pair_expert[row] >= 0;
-    float v = fwht128(live ? inner[(size_t) row * n_out + i] : 0.f, sm, tx);
-    if (!live) return;
-    const __half* scale = svh;
-    if (blobs) scale = (const __half*) ((const uint8_t*) blobs[pair_expert[row]] + svh_off);
-    v *= __half2float(scale[i]);
-    if (relu2_cap > 0.f) v = relu2_prompt(v, relu2_cap);
-    if (out_f16) {
-        out_f16[(size_t) row * out_width + i] = __float2half(v);
-    } else {
-        const int out_row = scatter ? dst[row] : row;
-        out_f32[(size_t) out_row * ld_y + i] = v;
+    for (int row = (int) blockIdx.y; row < rows; row += (int) gridDim.y) {
+        const int i = blk * kHad + tx;
+        const bool live = !pair_expert || pair_expert[row] >= 0;
+        float v = fwht128(live ? inner[(size_t) row * n_out + i] : 0.f, sm, tx);
+        if (!live) continue;
+        const __half* scale = svh;
+        if (blobs) scale = (const __half*) ((const uint8_t*) blobs[pair_expert[row]] + svh_off);
+        v *= __half2float(scale[i]);
+        if (relu2_cap > 0.f) v = relu2_prompt(v, relu2_cap);
+        if (out_f16) {
+            out_f16[(size_t) row * out_width + i] = __float2half(v);
+        } else {
+            const int out_row = scatter ? dst[row] : row;
+            out_f32[(size_t) out_row * ld_y + i] = v;
+        }
     }
 }
 
@@ -296,7 +303,7 @@ template<int K2>
 void launch_mma(const uint32_t* trellis, const unsigned long long* blobs, size_t mat_off, const Exl3PrefillTile* tiles,
                 const int32_t* n_tiles, int grid_y, int n_in, int n_out, int dense_rows, cudaStream_t s) {
     Workspace& w = workspace();
-    const dim3 grid((unsigned) (n_out / 16), (unsigned) grid_y);
+    const dim3 grid((unsigned) (n_out / 16), (unsigned) (grid_y < kGridY ? grid_y : kGridY));
     prefill_mma_kernel<K2><<<grid, kThreads, 0, s>>>(trellis, blobs, mat_off, tiles, n_tiles, w.hi, w.lo, w.inv, n_in,
                                                      n_out, dense_rows, w.inner);
 }
@@ -329,38 +336,36 @@ void exl3_prefill_dense_fused2(int type, int n_in, int n_out, const void* trelli
     cudaStream_t s = (cudaStream_t) stream;
     ensure_workspace(rows, n_in, n_out);
     Workspace& w = workspace();
-    prefill_in_kernel<<<dim3((unsigned) (n_in / kHad), (unsigned) rows), kHad, 0, s>>>(
+    prefill_in_kernel<<<dim3((unsigned) (n_in / kHad), (unsigned) grid_y(rows)), kHad, 0, s>>>(
         nullptr, (const __half*) x, nullptr, nullptr, 0, (const __half*) suh, n_in, rows, w.hi, w.lo, w.inv);
     const int tiles = (rows + kTileRows - 1) / kTileRows;
     launch_mma_type(type, (const uint32_t*) trellis, nullptr, 0, nullptr, nullptr, tiles, n_in, n_out, rows, s);
-    prefill_out_kernel<<<dim3((unsigned) (n_out / kHad), (unsigned) rows), kHad, 0, s>>>(
+    prefill_out_kernel<<<dim3((unsigned) (n_out / kHad), (unsigned) grid_y(rows)), kHad, 0, s>>>(
         w.inner, nullptr, nullptr, nullptr, 0, (const __half*) svh, n_out, rows, y, nullptr, ld_y, ld_y, 0.f, 0);
     check("exl3 prefill fused2 dense");
 }
 
 void exl3_prefill_moe_fused2(int type, int n_in, int n_out, size_t mat_off, size_t suh_off, size_t svh_off,
                              const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
-                             int max_tiles, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
+                             int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
                              const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width,
                              float relu2_cap, void* stream) {
-    if (max_tiles <= 0) return;
+    if (max_tiles <= 0 || pair_rows <= 0) return;
     if (!cpu::exl3_supported(type) || n_in % kHad || n_out % kHad) {
         basalt::log::error("basalt", "exl3_prefill_moe_fused2: type %d geometry %d x %d", type, n_in, n_out);
         std::exit(1);
     }
     (void) x_width;
     cudaStream_t s = (cudaStream_t) stream;
-    // The plan's pair count is not on the host. Size the workspace from the tile
-    // cap: each tile holds at most 64 rows, and max_tiles covers every pair.
-    const int rows = max_tiles * kTileRows;
+    const int rows = pair_rows;
     ensure_workspace(rows, n_in, n_out);
     Workspace& w = workspace();
     cudaMemsetAsync(w.pair_expert, 0xff, (size_t) rows * sizeof(int32_t), s);
     prefill_pair_expert_kernel<<<(unsigned) max_tiles, 64, 0, s>>>(tiles, n_tiles, w.pair_expert, rows);
-    prefill_in_moe_kernel<<<dim3((unsigned) (n_in / kHad), (unsigned) rows), kHad, 0, s>>>(
+    prefill_in_moe_kernel<<<dim3((unsigned) (n_in / kHad), (unsigned) grid_y(rows)), kHad, 0, s>>>(
         x_f32, (const __half*) x_f16, tok, w.pair_expert, blobs, suh_off, n_in, rows, w.hi, w.lo, w.inv);
     launch_mma_type(type, nullptr, blobs, mat_off, tiles, n_tiles, max_tiles, n_in, n_out, 0, s);
-    prefill_out_kernel<<<dim3((unsigned) (n_out / kHad), (unsigned) rows), kHad, 0, s>>>(
+    prefill_out_kernel<<<dim3((unsigned) (n_out / kHad), (unsigned) grid_y(rows)), kHad, 0, s>>>(
         w.inner, dst, w.pair_expert, blobs, svh_off, nullptr, n_out, rows, out_f32, (__half*) out_f16, out_width,
         out_width, relu2_cap, dst ? 1 : 0);
     check("exl3 prefill fused2 moe");
