@@ -1,6 +1,7 @@
 // CPU contract and numerics for the fused EXL3 prefill plan and tiled GEMM.
 #include "basalt/kernels/cpu/exl3_prefill_ref.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/kernels/exl3_tile.hpp"
 #include "exl3_prompt_case.hpp"
 #include "models/mistral5/prefill_timing.hpp"
 
@@ -55,23 +56,35 @@ static void check_timing() {
     using S = nano::PrefillStage;
     Clock* active = nullptr;
     FakeEvents::Counts counts;
+    using Sample = basalt::kernels::exl3_tile::UpTiming;
+    require(Sample{}.covers(0) && Sample{}.epilogue_ms(7) == 0, "no tile work");
+    const Sample up{400, 100, 2 * 25 * 32};
+    require(up.covers(50) && !up.covers(51) && !Sample{1, 2, 32}.covers(1) &&
+            !Sample{1, 0, 32}.covers(1), "reject missing or inconsistent CTA samples");
+    {
+        Clock observer(active, {counts, true}, [](S) {});
+        require(!observer.measuring(), "observer does not instrument fused kernels");
+    }
     {
         Clock pass(active, {counts, false});
         require(!active && counts.records == 0, "disabled pass publishes no clock and records no events");
     }
     {
         Clock pass(active, {counts, true});
-        require(active == &pass, "publish this pass only");
+        require(active == &pass && pass.measuring(), "publish this pass only");
         for (int chunk = 0; chunk < 2; ++chunk)
             for (S s : {S::Route, S::Sort, S::Bounds, S::Plan, S::Dequant, S::Gather, S::Up, S::Activation,
-                        S::Down, S::Scatter, S::TileUp, S::TileDown, S::Small, S::Combine, S::Experts, S::Attention, S::Finish})
+                        S::Down, S::Scatter, S::TileUp, S::TileDown, S::Small, S::SmallActivation, S::Small,
+                        S::Combine, S::Experts, S::Attention, S::Finish})
                 pass.mark(s);
         require(counts.waits == 0 && counts.reads == 0, "no waits or reads between marks or chunks");
         const auto t = pass.finish();
         require(counts.waits == 1 && counts.reads == counts.records, "one wait, adjacent intervals and end-to-end");
         require(t[S::Up] == 2 && t[S::Scatter] == 2 && t[S::TileUp] == 2 && t[S::TileDown] == 2 &&
-                t.experts() == 30, "both chunks contribute exactly once");
-        require(t.total == 35 && t.total == t.experts() + t[S::Attention] + t[S::Finish] + t[S::Other],
+                t.experts() == 34, "both chunks contribute exactly once");
+        require(t.activation(up.epilogue_ms(t[S::TileUp])) == 4.5 && t.small() == 6,
+                "activation includes GEMM, small-run and tile epilogue across both chunks");
+        require(t.total == 39 && t.total == t.experts() + t[S::Attention] + t[S::Finish] + t[S::Other],
                 "coarse intervals plus pass overhead equal independently timed total");
     }
     require(!active && counts.records == counts.destroys, "release completed pass events");

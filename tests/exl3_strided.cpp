@@ -18,7 +18,8 @@ struct Counts {
     nano::Exl3TilePlan tiles;
 };
 
-static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = false) {
+static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = false, bool pipeline = false) {
+    namespace t = basalt::kernels::exl3_tile;
     std::vector<int32_t> bounds{0};
     for (int n : lengths) bounds.push_back(bounds.back() + n);
     std::vector<int> small, gemm;
@@ -30,9 +31,23 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
         for (int i = bounds[e]; i < bounds[e + 1]; ++i) ++seen[i];
     }
     Counts result;
-    constexpr int batch = nano::kExl3PromptDq, tile = nano::kExl3PromptGemmTile;
+    constexpr int batch = nano::kExl3PromptDq, capacity = batch * nano::kExl3PromptGemmTile;
     if (tiled) {
-        result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm);
+        t::Schedule schedule;
+        result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm, pipeline ? &schedule : nullptr);
+        if (pipeline) {
+            std::vector<int> scheduled(lengths.size());
+            for (int b = 0; b < t::kBuckets; ++b) {
+                const auto& bucket = schedule.buckets[b];
+                for (int j = 0; j < bucket.size; ++j) {
+                    const int e = bucket.expert[j];
+                    require(e < (int) lengths.size() && (lengths[e] - 1) / 64 == b, "wrong CTA bucket");
+                    ++scheduled[e];
+                }
+            }
+            for (size_t e = 0; e < lengths.size(); ++e)
+                require(scheduled[e] == int(lengths[e] >= 25 && lengths[e] <= 320), "missing or duplicate CTA");
+        }
         int short_runs = 0, long_runs = 0, rows = 0;
         for (int e = 0; e < (int) lengths.size(); ++e) {
             if (lengths[e] < 25 || lengths[e] > 320) continue;
@@ -44,12 +59,16 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
         require(result.tiles.small == short_runs && result.tiles.large == long_runs && result.tiles.rows == rows,
                 "whole-run tile selection");
     }
-    for (int i = 0; i < (int) gemm.size(); i += batch) {
-        const int count = std::min(batch, (int) gemm.size() - i);
+    for (int i = 0; i < (int) gemm.size(); ) {
+        const int tile = nano::prompt_exl3_tile_rows(pipeline, lengths[gemm[i]]);
+        const int slots = nano::prompt_exl3_slots(pipeline, lengths[gemm[i]]);
+        require(slots > 0 && slots <= batch, "invalid batch");
+        const int count = std::min(slots, (int) gemm.size() - i);
         for (int skip = 0; ; skip += tile) {
-            const auto p = nano::prompt_exl3_gemm_wave(bounds.data(), gemm.data() + i, count, skip, strided);
-            require(p.packed <= batch * tile, "wave exceeds scratch");
+            const auto p = nano::prompt_exl3_gemm_wave(bounds.data(), gemm.data() + i, count, skip, strided, tile);
+            require(p.packed <= capacity, "wave exceeds scratch");
             if (!p.live) break;
+            require(nano::prompt_exl3_wave_fits(p, count, bounds.back(), capacity, tile), "wave bounds");
             require(!p.pitch || (strided && p.live >= 2 && p.pitch <= tile), "unexpected strided wave");
             int useful = 0, live = 0;
             for (int j = 0; j < count; ++j) {
@@ -68,8 +87,10 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
             require(16 * (p.packed - useful) <= useful, "padding budget exceeded");
             if (!p.pitch && live > 1) ++result.compact;
             result.calls += p.pitch ? 1 : live;
+            if (pipeline) require(p.packed <= 5120, "up wave exceeds activation budget");
             result.padding += p.packed - useful;
         }
+        i += count;
     }
     for (int hits : seen) require(hits == 1, "missing or duplicate pair");
     return result;
@@ -104,6 +125,10 @@ static void check_layout(int rows) {
                                 const int rot = (out % 16 + 2 * (out / 16)) % 16;
                                 require(b == (out / 16 * 16 + rot) * 72 + k + 8 * (j % 2) + offset,
                                         "B lane permutation");
+                                const int rot1 = (out % 16 + out / 16) % 16;
+                                require(t::pipeline_b_address(n, k, supplier) + offset ==
+                                        (out / 16 * 16 + rot1) * 72 + k + 8 * (j % 2) + offset,
+                                        "pipeline B lane permutation");
                             }
                         }
                     }
@@ -115,8 +140,31 @@ static void check_layout(int rows) {
 }
 
 int main() {
-    check_layout(128);
-    check_layout(320);
+    namespace t = basalt::kernels::exl3_tile;
+    for (int n = 64; n <= 320; n += 64) check_layout(n);
+    for (int r = 0; r < 16; ++r) {
+        bool banks[32]{};
+        for (int group = 0; group < 8; ++group) {
+            const int bank = t::pipeline_weight(16 * group + r, 0) / 2 % 32;
+            require(!banks[bank], "B store groups alias banks");
+            banks[bank] = true;
+        }
+    }
+    std::vector<int> lengths;
+    for (int n = 0; n <= 321; ++n) lengths.push_back(n);
+    check(lengths, true, true, true);
+    check(std::vector<int>(512, 320), true, true, true);
+    // Replay the GPU 4096/17 fixture, including the twelve small-run hits.
+    std::vector<int> long_runs(512);
+    for (int i = 0; i < 4096 * 10; ++i)
+        ++long_runs[i < 120 && i % 10 == 0 ? 511 : (i * 37) % 17];
+    const auto current = check(long_runs, true, true, true), old = check(long_runs, true, true);
+    require(!current.tiles.rows && current.calls == 9, "eight long pairs and one singleton");
+    require(!old.tiles.rows && old.calls == 6, "legacy 8+8+1 batches with tail");
+    for (int n : {2048, 2049, 2409, 2560, 2561, 4096})
+        require(check({n, n}, true, true, true).calls == (n <= 2560 ? 1 : 2), "pipeline wave boundary");
+    check({2561, 2409, 2408, 2049, 2048, 641, 512, 320, 24}, true, true, true);
+    require(nano::prompt_exl3_slots(false, 2409) == 8, "legacy slot count");
     auto g = exl3_case::geometry(false);
     require(nano::prompt_exl3_tile_supported(g, 166, 166), "Nano K2=6");
     require(!nano::prompt_exl3_tile_supported(g, 166, 164) &&
@@ -127,6 +175,13 @@ int main() {
     auto policy = [](const char* mode, const char* grouped) {
         return nano::prompt_exl3_batch_policy(mode, nano::prompt_exl3_grouped(grouped));
     };
+    require(policy(nullptr, nullptr).pipeline && policy("", "").pipeline && policy("pipeline", nullptr).pipeline,
+            "default and explicit pipeline");
+    const auto legacy = policy("tile", nullptr);
+    require(legacy.tile && !legacy.pipeline && legacy.strided && legacy.grouped, "hybrid fallback");
+    for (const char* mode : {"strided", "gemm", "strided-scalar", "fused", "fused2"})
+        require(!policy(mode, nullptr).pipeline && !policy(mode, nullptr).tile, "legacy rollback");
+    require(!policy(nullptr, "on").pipeline, "grouped override");
     auto def = policy(nullptr, nullptr);
     require(def.strided && def.tile && def.grouped && !def.vector_activation, "default hybrid dispatch");
     require(policy("", "").tile && policy("", "").grouped, "empty default");
@@ -195,5 +250,6 @@ int main() {
         for (int& n : runs) n = rng() % (trial % 2 ? 2050 : 600);
         if (trial % 4 == 0) runs.back() = 16384;
         check(runs, true, true);
+        check(runs, true, true, true);
     }
 }

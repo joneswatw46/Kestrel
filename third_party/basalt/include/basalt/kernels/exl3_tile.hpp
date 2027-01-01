@@ -49,7 +49,30 @@ EXL3_TILE_HD constexpr int b_address(int col, int k, int lane) {
     return weight(col + (lane & 7) + (lane / 16) * 8, k + (lane & 8));
 }
 
+// Rotate by one row per group. The eight output groups of the
+// transpose store then land four banks apart instead of eight.
+EXL3_TILE_HD constexpr int pipeline_weight(int row, int col) {
+    return (row / 16 * 16 + ((row + row / 16) & 15)) * 72 + col;
+}
+EXL3_TILE_HD constexpr int pipeline_b_address(int col, int k, int lane) {
+    return pipeline_weight(col + (lane & 7) + (lane / 16) * 8, k + (lane & 8));
+}
+
 #undef EXL3_TILE_HD
+
+// Only active up CTAs contribute. Durations are summed CTA work, not
+// elapsed stream time. Each routed row is counted once per output band.
+struct UpTiming {
+    unsigned long long active_ns, epilogue_ns, row_bands;
+
+    bool covers(int rows) const {
+        return row_bands == (unsigned long long) rows * (4096 / kWidth) &&
+               epilogue_ns <= active_ns && (rows == 0 ? active_ns == 0 : epilogue_ns != 0);
+    }
+    double epilogue_ms(double up_ms) const {
+        return active_ns ? up_ms * (double) epilogue_ns / (double) active_ns : 0;
+    }
+};
 
 // SM120 Nano K2=6 only. The same bounds and row predicate drive both
 // projections, so hidden rows of experts left to cuBLAS are never read.
@@ -64,7 +87,34 @@ struct Product {
     size_t down_offset;
     size_t vector_offset;
     float cap;
+    UpTiming* timing = nullptr;
 };
+
+// Compact bucket arguments fit in kernel parameter space. The host owns the
+// sorted bounds already, so no new device allocation or index upload is needed.
+constexpr int kBucketRows = 64;
+constexpr int kBuckets = kMax / kBucketRows;
+constexpr int kExperts = 512;
+struct Bucket {
+    uint16_t expert[kExperts]{};
+    int size = 0;
+};
+struct Schedule {
+    Bucket buckets[kBuckets];
+    void add(int expert, int count) {
+        auto& b = buckets[(count - 1) / kBucketRows];
+        b.expert[b.size++] = static_cast<uint16_t>(expert);
+    }
+};
+
+struct Resources {
+    int registers, local_bytes, shared_bytes, active_blocks, max_warps;
+};
+
+bool pipeline_ready();
+void pipeline_project(const Product& p, const Schedule& schedule, bool up, void* stream);
+// Run-time occupancy limit for the exact instantiation, not achieved occupancy.
+Resources resources(bool pipeline, bool up, int rows);
 
 bool ready();
 void project(const Product& p, int experts, bool up, bool short_runs, bool long_runs, void* stream);

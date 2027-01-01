@@ -105,6 +105,13 @@ size_t native_expert_act_bytes(const cpu::NativeFmt& f);
 /// `rows` tokens' activations (n_embd floats each) in that form: quantize_q8_1_rows, or a copy of the floats.
 void native_expert_act_rows(const cpu::NativeFmt& f, const float* x, int64_t rows, void* y, void* stream);
 
+/// Optional host-side marks around EXL3's grouped squared-ReLU kernel.
+/// Called while enqueueing, never from a CUDA callback.
+struct Exl3MidObserver {
+    void* context = nullptr;
+    void (*mark)(void* context, bool finished) = nullptr;
+};
+
 /// Grouped experts in the native format: group g's blob at device address grp_ptr[g]; its entries
 /// [grp_start[g], grp_start[g+1]) read token ent_tok[e]'s q8_1 activation (n_embd/32 blocks per token in x_q8_1)
 /// and write row ent_dst[e] of `out` (n_embd floats).  Counts are read on the device.  For the EXL3 types
@@ -115,7 +122,7 @@ void native_expert_act_rows(const cpu::NativeFmt& f, const float* x, int64_t row
 void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start,
                            const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
-                           int64_t grid_groups = 0);
+                           int64_t grid_groups = 0, Exl3MidObserver mid = {});
 /// The second half of a grouped call whose gate and up rows ([cap_entries][n_ff] each, entry e in row e) the caller's own
 /// launch writes: the SwiGLU with the q8_1 blocks into `hq`, then the down rows, each a programmatic dependent of the
 /// launch before it on `stream`.  A group a block row up to a fixed count, striding past it.
