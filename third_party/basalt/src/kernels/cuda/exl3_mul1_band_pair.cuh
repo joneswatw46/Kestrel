@@ -7,7 +7,9 @@
 
 #include "exl3_band_pair.cuh"
 
+#include "basalt/kernels/exl3_core.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include <type_traits>
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -119,14 +121,14 @@ __device__ __forceinline__ void issue_mul1_half(
 }
 
 // 2-stage cp.async.cg mul1 inner loop (NARROW: nc <= 4).
-template<int K2, int NBANDS>
+template<int K2, int NBANDS, bool TwoWords>
 __device__ __forceinline__ void mul1_bands_narrow(
     const uint32_t* tiles0, int band_stride, int b0, int b1, const ActRef& x,
     size_t row0, int nc, int n_in, float (*part)[16 * NBANDS],
     uint32_t (*wsmem)[NBANDS * 16 * K2], int lane, bool preloaded_stage0, bool reuse_smem) {
     constexpr int W = 4 * K2;
     constexpr int HW = 16 * K2;
-    using LW = FastMul1LaneWin<K2>;
+    using LW = std::conditional_t<TwoWords, exl3_core::TwoWordWindow, FastMul1LaneWin<K2>>;
     const LW lw(lane);
     const int gid = lane >> 2, tig = lane & 3, nb = n_in / kHad;
     const int eb = gid & 3, ec0 = (2 * tig) & 3, ec1 = ec0 + 1;
@@ -217,14 +219,14 @@ __device__ __forceinline__ void mul1_bands_narrow(
 // 2-stage cp.async.cg mul1 inner loop (WIDE: nc = 5..8).
 // For NBANDS == 2, stashes band-1 running sums rh1/rl1 in warp-private part[warp][8][32] (8 * 32 = 256 floats,
 // bank-conflict-free) so the kernel stays strictly zero-spill (STACK:0) with zero extra shared memory.
-template<int K2, int NBANDS>
+template<int K2, int NBANDS, bool TwoWords>
 __device__ __forceinline__ void mul1_bands_wide(
     const uint32_t* tiles0, int band_stride, int b0, int b1, const ActRef& x,
     size_t row0, int nc, int n_in, float (*part)[16 * NBANDS],
     uint32_t (*wsmem)[NBANDS * 16 * K2], int lane, bool preloaded_stage0, bool reuse_smem) {
     constexpr int W = 4 * K2;
     constexpr int HW = 16 * K2;
-    using LW = FastMul1LaneWin<K2>;
+    using LW = std::conditional_t<TwoWords, exl3_core::TwoWordWindow, FastMul1LaneWin<K2>>;
     const LW lw(lane);
     const int gid = lane >> 2, tig = lane & 3, nb = n_in / kHad;
     const int eb = gid, ec0 = 2 * tig, ec1 = ec0 + 1;
@@ -334,9 +336,10 @@ __device__ __forceinline__ void mul1_bands_wide(
 // Fused band-pair / single-band cp.async.cg mul1 kernel for K2 in {6, 7, 8}.
 // Preloads stage 0 of the first active group ahead of pdl_wait(); keeps RowsArgs free of __restrict__ so PDL
 // ordering passes with 0 allowlist entries.  Retains SMEM weights across multi-chunk passes when b1 - b0 == 1.
-template<int K2, int NWARP, int NBANDS>
+template<int K2, int NWARP, int NBANDS, bool TwoWords = false>
 __global__ void __launch_bounds__(32 * NWARP, NBANDS == 1 ? 4 : (NWARP <= 6 ? 4 : 3))
 exl3_mul1_bands_kernel(RowsArgs a) {
+    static_assert(!TwoWords || (K2 == 6 && (NWARP == 6 || NWARP == 8)));
     constexpr int W = 4 * K2, HW = 16 * K2, OUTS = 16 * NBANDS;
     __shared__ float part[NWARP][8][OUTS];
     alignas(16) __shared__ uint32_t wsmem[NWARP][2][NBANDS * HW];
@@ -371,10 +374,10 @@ exl3_mul1_bands_kernel(RowsArgs a) {
             const bool pre = (gi == (int) blockIdx.y) && (e == e0);
             const bool reuse = (b1 - b0 == 1) && (e > e0);
             if (nc <= 4) {
-                mul1_bands_narrow<K2, NBANDS>(t0, band_stride, b0, b1, xm, (size_t) e, nc, a.n_in, part[warp], wsmem[warp],
+                mul1_bands_narrow<K2, NBANDS, TwoWords>(t0, band_stride, b0, b1, xm, (size_t) e, nc, a.n_in, part[warp], wsmem[warp],
                                               lane, pre, reuse);
             } else {
-                mul1_bands_wide<K2, NBANDS>(t0, band_stride, b0, b1, xm, (size_t) e, nc, a.n_in, part[warp], wsmem[warp],
+                mul1_bands_wide<K2, NBANDS, TwoWords>(t0, band_stride, b0, b1, xm, (size_t) e, nc, a.n_in, part[warp], wsmem[warp],
                                             lane, pre, reuse);
             }
             __syncthreads();
