@@ -72,9 +72,12 @@ verified RAM before readiness. Use a private cache directory as for other
 engine receipts. A writer controlling both the data and its trust records
 can forge a new receipt.
 
-On Linux the engine pins its configured cache directory without traversing
-symbolic links. It rechecks that directory, the new file and its receipt
-before retiring older files. A previous layer receipt must identify this
+On Linux the engine resolves ancestor symlinks and parent references,
+then pins the configured cache directory and checks its identity. A symlink
+at the cache leaf or in place of a data file is refused. The engine checks
+that directory, the new file and its receipt again before retiring older
+files. A reader of a replaced inode can finish with its verified bytes
+and leaves cleanup to the current generation. A previous layer receipt must identify this
 model, layer and inode. An orphan layer needs matching verified bytes.
 The sweep accepts only private, single-link regular files with the exact
 engine names for this model, including the inactive drafter. It skips

@@ -37,9 +37,27 @@ class ExpertCacheDirectory {
 
     static int open_root(const std::filesystem::path& root) {
         if (root.empty()) return -1;
+        // Resolve ancestor symlinks and ".." according to the filesystem.
+        // Do not let a redirected cache leaf grant permission to sweep its
+        // target. Match the configured directory to the pinned descriptor.
+        auto leaf = root;
+        while (leaf.has_relative_path() && (leaf.filename().empty() || leaf.filename() == "."))
+            leaf = leaf.parent_path();
+        if (leaf.empty()) leaf = ".";
+        struct stat configured{}, pinned{};
+        if (::lstat(leaf.c_str(), &configured) != 0 || !S_ISDIR(configured.st_mode)) return -1;
+        std::error_code ec;
+        const auto resolved = std::filesystem::canonical(root, ec);
+        if (ec || !resolved.is_absolute()) return -1;
+        // Walking an ancestor should need search permission only. Open
+        // the pinned leaf for reading separately when enumerating it.
+#ifdef O_PATH
+        constexpr int flags = O_DIRECTORY | O_PATH | O_CLOEXEC | O_NOFOLLOW;
+#else
         constexpr int flags = O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
-        Fd dir(::open(root.is_absolute() ? "/" : ".", flags));
-        for (const auto& part : root.relative_path()) {
+#endif
+        Fd dir(::open("/", flags));
+        for (const auto& part : resolved.relative_path()) {
             if (part.empty() || part == ".") continue;
             if (part == ".." || part.extension() == ".kestrel" || part.extension() == ".basalt") return -1;
             if (dir.value < 0) return -1;
@@ -50,6 +68,7 @@ class ExpertCacheDirectory {
             struct stat st{};
             if (::fstatat(next, "kestrel.manifest", &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) return -1;
         }
+        if (::fstat(dir.value, &pinned) != 0 || !same(configured, pinned)) return -1;
         return std::exchange(dir.value, -1);
     }
 

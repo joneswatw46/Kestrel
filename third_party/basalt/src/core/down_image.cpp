@@ -156,11 +156,20 @@ bool DownImage::cleanup(bool verified, std::string& err) {
     const kestrel::startup::Stage timer{"w_down_cleanup"};
     // A row hit has no pipeline digest pass. Pay for a readback only when
     // there are actually old files to collect.
-    const bool ok = directory_->cleanup([&] {
-        return (verified || verify_payload(file_->fd())) && valid(true);
+    bool superseded = false;
+    const bool cleaned = directory_->cleanup([&] {
+        if ((verified || verify_payload(file_->fd())) && valid(true)) return true;
+        // A competing rename can unlink our descriptor and change its
+        // ctime during readback. Never sweep on behalf of a new inode.
+        // Columns already passed RAM verification. Recheck detached rows.
+        struct stat st{};
+        superseded = ::fstat(file_->fd(), &st) == 0 && st.st_nlink == 0 &&
+                     (verified || verify_payload(file_->fd()));
+        return false;
     }, [&](int layer, int fd) {
         return !ready_.empty() && verify_payload(fd, layer);
     });
+    const bool ok = cleaned || superseded;
     if (!ok) err = "cannot verify or retire old native expert cache";
     timer.finish(ok ? "reuse" : "failed");
     return ok;

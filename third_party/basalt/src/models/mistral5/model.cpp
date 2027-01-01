@@ -679,7 +679,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         std::string expert_name = "native-experts-" + pack_.native.content_id + ".bin";
         std::filesystem::create_directories(root);
         load_path = root + "/" + dense_name;
-        const std::string expert_path = root + "/" + expert_name;
+        const std::string expert_path = (std::filesystem::path(root) / expert_name).string();
         basalt::log::info("basalt mistral5", "native load: materialize once, then Basalt loader");
         // Tensor placement and the shared-region fingerprint need rows
         // before tier planning. Otherwise let the tier choose its layout.

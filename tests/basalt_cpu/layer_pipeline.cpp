@@ -263,7 +263,7 @@ void test_cleanup(const std::string& temp, const std::string& source) {
     }
     intact();
     check(!make(other, scope)->open(true, err), "outside cache directory");
-    for (const auto& dir : {pack, temp + "/alias-cache", temp + "/model.basalt"}) {
+    for (const auto& dir : {pack, temp + "/alias-cache", temp + "/alias-cache/.", temp + "/model.basalt"}) {
         if (dir == temp + "/alias-cache") fs::create_directory_symlink(outside, dir);
         if (dir == temp + "/model.basalt") fs::create_directory(dir);
         auto bad = scope;
@@ -302,7 +302,27 @@ void test_cleanup(const std::string& temp, const std::string& source) {
     Bytes data;
     prepare(*hit, data);
     check(hit->finish(err) && !fs::exists(legacy) && !fs::exists(path + ".tmp.abc123"), "missed hit cleanup");
-    private_file(path + ".tmp.abc123", "orphan");
+    // Model planning may receive a trailing slash, parent references or
+    // a symlinked HOME. All must bind the same real cache directory.
+    fs::create_directory_symlink(temp, temp + "/home-link");
+    for (const auto& dir : {root + "/", outside + "/../cache", temp + "/home-link/cache"}) {
+        auto alias = scope;
+        alias.root = dir;
+        auto reader = make((fs::path(dir) / name).string(), alias);
+        check(reader->open(true, err) && reader->reused(), "equivalent cache root rejected");
+        prepare(*reader, data);
+        check(reader->finish(err), "equivalent cache root cleanup");
+    }
+    // Replacing a column image with rows does not invalidate verified
+    // readers of the unlinked column descriptor. Only the new generation
+    // can authorize cleanup of entries that appeared after publication.
+    auto old_reader = image();
+    check(old_reader->open(true, err) && old_reader->reused(), "open concurrent reader");
+    prepare(*old_reader, data);
+    check(image()->open(false, err), "concurrent row replacement");
+    private_file(path + ".tmp.abc123", "new generation");
+    check(old_reader->finish(err) && read(old_reader->file()->fd()) == columns &&
+          fs::exists(path + ".tmp.abc123"), "replaced reader failed or swept newer generation");
     check(image()->open(false, err) && !fs::exists(path + ".tmp.abc123"), "row placement cleanup");
     check(fs::exists(source) && read(file->fd()) == rows && fs::exists(raw) && fs::exists(packed), "source removed");
     check(fs::is_symlink(path + ".tmp.oUT123") && fs::is_symlink(path + ".wd1.0.tmp.pAcK01") &&
