@@ -63,6 +63,8 @@ After the first conversion, the original weights directory is no longer needed.
 
 CPU acceptance covers this gate with a tiny fixture: convert, delete the source, encode a chat turn from the packed tokenizer and template, serve a mock request with packed sampling defaults, then tamper one file and refuse the load.
 
+The same CPU test also checks three pack requirements. The manifest and the file listing contain no `.safetensors` file and no safetensors index. Packed weight image bytes stay within 1.1 times the converted tensor bytes, and each tensor occupies one non-overlapping range. Load with `--model-dir DIR.kestrel --check` succeeds after the original model directory is deleted.
+
 ## Delete originals safely
 
 1. Convert and confirm `--check` accepts the `.kestrel` pack.

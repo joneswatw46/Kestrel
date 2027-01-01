@@ -106,23 +106,82 @@ def run_standalone_serve(pack: Path) -> None:
             proc.communicate(timeout=2)
 
 
+WEIGHT_IMAGES = (
+    "native-dense.bin",
+    "native-experts.bin",
+    "muse-native-dense.bin",
+    "native-assistant.bin",
+)
+
+
+def _original_weight_names(names) -> list[str]:
+    return sorted(
+        name for name in names
+        if name.endswith(".safetensors") or name.endswith(".safetensors.index.json")
+    )
+
+
+def assert_no_original_weights(pack: Path) -> None:
+    """Requirement 1: manifest and file listing contain no original-format weights."""
+    manifest = json.loads((pack / "kestrel.manifest").read_text())
+    listed = list(manifest.get("files") or {})
+    live = [path.relative_to(pack).as_posix() for path in pack.rglob("*") if path.is_file()]
+    leftovers = _original_weight_names(listed) + _original_weight_names(live)
+    if leftovers:
+        raise SystemExit(f"converted pack still has original-format weights: {leftovers}")
+
+
+def assert_weight_budget(pack: Path) -> None:
+    """Requirement 2: packed weight bytes stay within 1.1x of the tensor payloads."""
+    packed = load_packed_tensors(pack)
+    if not packed:
+        raise SystemExit("converted-only pack has no tensors")
+    tensor_bytes = 0
+    seen_ranges: dict[str, list[tuple[int, int, str]]] = {}
+    for name, record in packed.items():
+        tensor_bytes += record["bytes"]
+        start, end = record["offset"], record["offset"] + record["bytes"]
+        for other_start, other_end, other_name in seen_ranges.setdefault(record["image"], []):
+            if start < other_end and other_start < end:
+                raise SystemExit(f"duplicate tensor data: {name} overlaps {other_name}")
+        seen_ranges[record["image"]].append((start, end, name))
+    weight_bytes = sum((pack / name).stat().st_size for name in WEIGHT_IMAGES if (pack / name).is_file())
+    if tensor_bytes <= 0:
+        raise SystemExit("converted tensors have no bytes")
+    if weight_bytes > tensor_bytes * 1.1:
+        raise SystemExit(
+            f"pack weight bytes {weight_bytes} exceed 1.1x converted tensor bytes {tensor_bytes}")
+    if weight_bytes != tensor_bytes:
+        raise SystemExit(
+            f"packed images must store each tensor once: images {weight_bytes} tensors {tensor_bytes}")
+
+
+def assert_loads_without_source(pack: Path, source: Path, *extra_args: str) -> None:
+    """Requirement 3: load succeeds after the original model directory is gone."""
+    if source.exists():
+        raise SystemExit(f"original model dir must be absent before load: {source}")
+    loaded = run_launch(["--model-dir", str(pack), "--mock-engine", "--check", *extra_args])
+    if loaded.returncode != 0:
+        raise SystemExit(f"pack load failed with original model dir absent: {loaded}")
+
+
 def assert_converted_only(pack: Path, source_tensors: dict[str, bytes] | None = None,
                          *, unpinned: bool = False) -> None:
-    leftovers = [path.relative_to(pack).as_posix() for path in pack.rglob("*")
-                 if path.is_file() and (path.name.endswith(".safetensors")
-                                        or path.name.endswith(".safetensors.index.json"))]
-    if leftovers:
-        raise SystemExit(f"converted-only pack still has original weights: {leftovers}")
+    assert_no_original_weights(pack)
     manifest = verify_kestrel_pack(pack, pin_official=False, unpinned=unpinned)
     if manifest.get("format_version") != 2:
         raise SystemExit(f"new packs must be format version 2: {manifest.get('format_version')}")
     packed = load_packed_tensors(pack)
     if not packed:
         raise SystemExit("converted-only pack has no tensors")
+    assert_weight_budget(pack)
     if source_tensors is not None:
         missing = sorted(set(source_tensors) - set(packed))
+        extra = sorted(set(packed) - set(source_tensors))
         if missing:
             raise SystemExit(f"packed tensors missing {missing[0]}")
+        if extra:
+            raise SystemExit(f"packed tensors include unexpected {extra[0]}")
         for name, payload in source_tensors.items():
             got = read_packed_tensor(pack, packed[name])
             if got != payload:
@@ -236,9 +295,7 @@ def main() -> None:
         shutil.rmtree(nano)
         if nano.exists():
             raise SystemExit("acceptance gate requires the original directory to be gone")
-        loaded = run_launch(["--model-dir", str(nano_pack), "--mock-engine", "--check"])
-        if loaded.returncode != 0:
-            raise SystemExit(f"deleted source must still load the .kestrel plan: {loaded}")
+        assert_loads_without_source(nano_pack, nano)
         verify_startup_plan(nano_pack, pin_official=False)
         for required in ("tekken.json", "chat_template.json", "params.json",
                          "processor_config.json", "generation_config.json",
@@ -359,10 +416,8 @@ def main() -> None:
                 require_inventory=False)
         assert_converted_only(unpinned_pack, unpinned=True)
         shutil.rmtree(unpinned)
-        unpinned_load = run_launch(["--model-dir", str(unpinned_pack), "--unpinned-weights",
-                                    "--cache", str(unpinned_pack), "--mock-engine", "--check"])
-        if unpinned_load.returncode != 0:
-            raise SystemExit(f"unpinned .kestrel must load without originals: {unpinned_load}")
+        assert_loads_without_source(unpinned_pack, unpinned, "--unpinned-weights",
+                                    "--cache", str(unpinned_pack))
         serve_env = os.environ.copy()
         serve_env["KESTREL_INSPECT"] = str(INSPECT)
         serve_unpinned = subprocess.run(
@@ -391,9 +446,7 @@ def main() -> None:
         convert(exl3, exl3_pack)
         assert_converted_only(exl3_pack, exl3_bytes)
         shutil.rmtree(exl3)
-        exl3_load = run_launch(["--model-dir", str(exl3_pack), "--mock-engine", "--check"])
-        if exl3_load.returncode != 0:
-            raise SystemExit(f"EXL3 .kestrel must load after source delete: {exl3_load}")
+        assert_loads_without_source(exl3_pack, exl3)
 
         hf_exl3 = base / "hf-exl3"
         hf_exl3.mkdir()
@@ -417,9 +470,7 @@ def main() -> None:
         shutil.rmtree(hf_exl3)
         verify_kestrel_pack(hf_pack, pin_official=False)
         verify_startup_plan(hf_pack, pin_official=False)
-        hf_load = run_launch(["--model-dir", str(hf_pack), "--mock-engine", "--check"])
-        if hf_load.returncode != 0:
-            raise SystemExit(f"HF EXL3 .kestrel must load and self-verify without the source dir: {hf_load}")
+        assert_loads_without_source(hf_pack, hf_exl3)
         hf_cache = run_launch(["--cache", str(hf_pack), "--mock-engine", "--check"])
         if hf_cache.returncode != 0:
             raise SystemExit(f"HF EXL3 --cache .kestrel with no source dir must load: {hf_cache}")
@@ -435,9 +486,7 @@ def main() -> None:
         if "ffn.experts.1.w1.trellis" not in mixed_idx or ",32" not in mixed_idx:
             raise SystemExit("mixed-rate EXL3 pack must keep the per-expert trellis shape")
         shutil.rmtree(mixed)
-        mixed_load = run_launch(["--model-dir", str(mixed_pack), "--mock-engine", "--check"])
-        if mixed_load.returncode != 0:
-            raise SystemExit(f"mixed-rate EXL3 .kestrel must load after source delete: {mixed_load}")
+        assert_loads_without_source(mixed_pack, mixed)
 
         muse = base / "muse"
         write_muse_fixture(muse, layers=DFLASH_TARGET_LAYERS)
@@ -458,9 +507,7 @@ def main() -> None:
         assert_converted_only(muse_pack, muse_bytes)
         shutil.rmtree(muse)
         shutil.rmtree(assistant)
-        muse_load = run_launch(["--model-dir", str(muse_pack), "--mock-engine", "--check"])
-        if muse_load.returncode != 0:
-            raise SystemExit(f"Muse .kestrel must load without --assistant: {muse_load}")
+        assert_loads_without_source(muse_pack, muse)
 
         legacy_src = base / "legacy-src"
         nano_fixture.write(legacy_src)
