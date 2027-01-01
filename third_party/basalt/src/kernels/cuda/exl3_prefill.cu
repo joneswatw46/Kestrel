@@ -22,7 +22,7 @@ namespace {
 constexpr int kTileN = 128;
 constexpr int kTileK = 128;
 constexpr int kTileM = 64;
-constexpr int kLd = 128;   // 128 halfs: 16-byte aligned rows, no pad
+constexpr int kLd = 136;   // 8-half pad so ldmatrix rows do not share banks
 // Peak shared memory is the float reconstruct tile plus the FP16 weight tile.
 // After reconstruct, the activation tile reuses the float scratch.
 constexpr size_t kPrefillSmem = (size_t) kTileN * kTileK * sizeof(float) + (size_t) kTileN * kLd * sizeof(__half);
