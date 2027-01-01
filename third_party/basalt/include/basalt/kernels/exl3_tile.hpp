@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace basalt::kernels::exl3_tile {
 
@@ -18,8 +19,8 @@ constexpr int kThreads = 512;
 #define EXL3_TILE_HD
 #endif
 
-// A single CTA owns every row of this expert for one 128-column output
-// band. Never split a long run across CTAs that would decode the same band.
+// Legacy tile mode covers only whole experts. Pipeline capacity applies
+// to a segment, independent of the original expert length.
 EXL3_TILE_HD constexpr int capacity(int rows) {
     return rows <= 24 || rows > kMax ? 0 : rows <= kShort ? kShort : kMax;
 }
@@ -88,22 +89,44 @@ struct Product {
     size_t vector_offset;
     float cap;
     UpTiming* timing = nullptr;
+    // Only used to isolate legacy tile launches for the timing histogram.
+    int min_rows = 1, max_rows = kMax;
 };
 
 // Compact bucket arguments fit in kernel parameter space. The host owns the
 // sorted bounds already, so no new device allocation or index upload is needed.
 constexpr int kBucketRows = 64;
 constexpr int kBuckets = kMax / kBucketRows;
-constexpr int kExperts = 512;
+// Sorted pair offsets can exceed 65535. Keep them absolute and 32-bit.
+// Page the list so even a pathological route fits the kernel argument limit.
+struct Segment {
+    int32_t start;
+    uint16_t expert, count;
+};
+constexpr int kPage = 480;
 struct Bucket {
-    uint16_t expert[kExperts]{};
+    Segment segments[kPage]{};
     int size = 0;
 };
+static_assert(sizeof(Product) + sizeof(Bucket) <= 4096);
 struct Schedule {
-    Bucket buckets[kBuckets];
-    void add(int expert, int count) {
-        auto& b = buckets[(count - 1) / kBucketRows];
-        b.expert[b.size++] = static_cast<uint16_t>(expert);
+    std::vector<Bucket> buckets[kBuckets];
+
+    void add(int expert, int start, int rows) {
+        // Minimum number of decodes. Spread whole 64-row strips over the
+        // CTAs so 321 rows become 192 + 129 instead of a one-row tail.
+        // Only the final segment can need padding.
+        for (int parts = (rows + kMax - 1) / kMax; parts; --parts) {
+            const int strips = (rows + kBucketRows - 1) / kBucketRows;
+            const int capacity = (strips + parts - 1) / parts;
+            const int count = parts == 1 ? rows : capacity * kBucketRows;
+            auto& pages = buckets[capacity - 1];
+            if (pages.empty() || pages.back().size == kPage) pages.emplace_back();
+            auto& page = pages.back();
+            page.segments[page.size++] = {start, static_cast<uint16_t>(expert), static_cast<uint16_t>(count)};
+            start += count;
+            rows -= count;
+        }
     }
 };
 

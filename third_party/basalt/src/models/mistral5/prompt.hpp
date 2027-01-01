@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -296,6 +297,8 @@ private:
     uint16_t* exl3_dn_f16_ = nullptr;
     uint16_t* exl3_gemm_act_ = nullptr;
     float* exl3_gemm_prod_ = nullptr;
+    std::optional<bool> pipeline_verified_;
+    bool verify_exl3_pipeline(cudaStream_t st);
     unsigned long long* exl3_fuse_ptr_ = nullptr;
     int32_t* exl3_fuse_start_ = nullptr;
     int32_t* exl3_fuse_ng_ = nullptr;

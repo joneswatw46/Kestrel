@@ -4,6 +4,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/platform/cublas_library.hpp"
 #include "models/mistral5/prompt.hpp"
+#include "models/mistral5/session_internal.hpp"
 #include "models/mistral5/prompt_exl3_batch.hpp"
 
 #include <cmath>
@@ -82,10 +83,92 @@ struct Exl3SessionFixture {
         std::printf("EXL3 activation rows=%d median_ms vector=%.4f scalar=%.4f pipeline=%.4f\n", rows, ms[0][3], ms[1][3], ms[2][3]);
     }
 
-    bool run(int rows, int active, bool skew, bool profile) {
+    void check_ffn(PromptPath& path, cudaStream_t st, int rows, int width) {
+        const auto& g = m.geo();
+        const int d = g.n_embd;
+        auto& w = path.work();
+        if (w.lat != w.ffh) throw std::runtime_error("expected packed latent");
+        uint32_t seed = 310;
+        auto matrix = [&](int out, int k) {
+            Mx8 a;
+            a.K = k;
+            a.rows = out;
+            a.exl3_n = 1;
+            std::vector<uint16_t> codes(kernels::cpu::exl3_matrix_bytes(166, k, out) / 2);
+            for (auto& c : codes) {
+                seed = seed * 1664525u + 1013904223u;
+                c = uint16_t(seed >> 16);
+            }
+            std::vector<uint16_t> scales(out + k);
+            for (size_t i = 0; i < scales.size(); ++i)
+                scales[i] = kernels::f16_from_f32((i % 3 ? 1.f : -1.f) * (0.0625f + (i % 7) / 512.f));
+            auto* scale = upload(scales);
+            a.exl3[0] = {upload(codes), scale, scale + k, 166, out};
+            return a;
+        };
+        const auto up = matrix(width, d), down = matrix(d, width);
+        const size_t n = (size_t) rows * d;
+        std::vector<float> x(n), ref(n), got(n);
+        for (size_t i = 0; i < n; ++i) x[i] = (int(i % 127) - 63) / 128.f;
+        check(cudaMemcpyAsync(w.xf, x.data(), n * sizeof(float), cudaMemcpyHostToDevice, st));
+        check(cudaMemsetAsync(w.routed, 0x35, n * sizeof(float), st));
+        check(cudaMemsetAsync(w.lat, 0x42, (size_t) rows * g.n_latent * sizeof(float), st));
+        auto invoke = [&] { path.mlp(up, down, rows, w.upd, st); };
+        for (int i = 0; i < 2; ++i) {
+            mode(i ? nullptr : "tile");
+            PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [](PrefillStage) {});
+            check(cudaMemsetAsync(w.upd, 0xff, n * sizeof(float), st));
+            invoke();
+            check(cudaMemcpyAsync(i ? got.data() : ref.data(), w.upd, n * sizeof(float), cudaMemcpyDeviceToHost, st));
+            check(cudaStreamSynchronize(st));
+            if (i ? clock.dense_dequants != 2 : clock.dense_dequants <= 2)
+                throw std::runtime_error("FFN reconstruction count");
+            std::printf("EXL3 FFN rows=%d width=%d mode=%s dequants=%d\n",
+                        rows, width, i ? "default" : "tile", clock.dense_dequants);
+        }
+        double error = 0, energy = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const double delta = double(ref[i]) - got[i];
+            error += delta * delta;
+            energy += double(ref[i]) * ref[i];
+        }
+        if (!(energy > 0 && std::isfinite(energy) && error <= 4e-6 * energy))
+            throw std::runtime_error("FFN relative L2");
+        auto intact = [&](float* ptr, size_t count, uint8_t value) {
+            std::vector<uint8_t> bytes(count * sizeof(float));
+            check(cudaMemcpy(bytes.data(), ptr, bytes.size(), cudaMemcpyDeviceToHost));
+            if (!std::all_of(bytes.begin(), bytes.end(), [=](uint8_t b) { return b == value; }))
+                throw std::runtime_error("FFN clobbered live data");
+        };
+        intact(w.routed, n, 0x35);
+        intact(w.lat, (size_t) rows * g.n_latent, 0x42);
+        cudaEvent_t a{}, b{};
+        check(cudaEventCreate(&a));
+        check(cudaEventCreate(&b));
+        float times[2][7];
+        for (int i = 0; i < 7; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                const int k = (i + j) % 2;
+                mode(k ? nullptr : "tile");
+                check(cudaEventRecord(a, st));
+                invoke();
+                check(cudaEventRecord(b, st));
+                check(cudaEventSynchronize(b));
+                check(cudaEventElapsedTime(&times[k][i], a, b));
+            }
+        }
+        check(cudaEventDestroy(a));
+        check(cudaEventDestroy(b));
+        for (auto& t : times) std::sort(t, t + 7);
+        std::printf("EXL3 FFN rows=%d width=%d rel_l2=%g median_ms strips=%.4f full=%.4f\n",
+                    rows, width, std::sqrt(error / energy), times[0][3], times[1][3]);
+    }
+
+    bool run(int rows, int active, bool skew, bool profile, int hot = 0) {
         auto& g = m.pack_.geo;
         g = exl3_case::geometry(false);
         g.n_moe = 1;
+        g.exl3_dense = true;
         g.blocks.push_back({0, 0, Kind::Gdp, 0});
         const int d = g.n_latent, f = g.n_ff_exp, type = g.ex_gu_type;
         auto& layer = m.pack_.experts.emplace_back();
@@ -122,6 +205,16 @@ struct Exl3SessionFixture {
         check(cudaMemcpy(path.up_ptrs_, path.up_h_.data(), g.n_expert * sizeof(void*), cudaMemcpyHostToDevice));
         std::vector<int32_t> ids(rows * g.n_used);
         for (size_t i = 0; i < ids.size(); ++i) {
+            if (hot) {
+                // Each token selects ten distinct experts. Half the groups
+                // split across two sets on alternate tokens for skew.
+                const int t = int(i) / g.n_used, group = t / hot;
+                int e = group * g.n_used + int(i) % g.n_used;
+                if (skew && group >= active / g.n_used / 2 && (t % hot) % 2)
+                    e += active - (active / g.n_used / 2) * g.n_used;
+                ids[i] = (e * 37) % g.n_expert;
+                continue;
+            }
             int e = int(i % active);
             // Move 1..256 hits from each even expert to its odd partner,
             // outside that token's top ten. The 16K case spans 64..576 hits.
@@ -137,6 +230,20 @@ struct Exl3SessionFixture {
             // Long runs, a singleton last batch and a small run.
             for (int t = 0; t < 12; ++t) ids[t * g.n_used] = g.n_expert - 1;
         }
+        std::vector<int> lengths(g.n_expert);
+        for (int e : ids) ++lengths.at(e);
+        ExpertCounts histogram{};
+        int small = 0, tiled[2]{}, pairs[2]{};
+        for (int n : lengths) {
+            histogram[expert_bin(n)] += n;
+            if (n <= 24) { small += n; continue; }
+            for (int k = n > 320; k < 2; ++k) {
+                ++tiled[k];
+                pairs[k] += n;
+            }
+        }
+        if (hot && *std::max_element(lengths.begin(), lengths.end()) != hot)
+            throw std::runtime_error("missing hot experts");
         std::vector<float> x(rows * d);
         for (size_t i = 0; i < x.size(); ++i) x[i] = (int(i % 127) - 63) / 128.f;
         const auto* lat = upload(x);
@@ -145,7 +252,7 @@ struct Exl3SessionFixture {
         auto* out = static_cast<float*>(m.device_buf(n * sizeof(float)));
         if (!out) throw std::runtime_error("output allocation failed");
         auto invoke = [&] { path.experts(0, lat, choices, rows, out, st); };
-        auto result = [&](const char* name, int expected_gemms, int tiled = 0, int pairs = 0) {
+        auto result = [&](const char* name, int expected_gemms, int expected_tiles = 0, int expected_pairs = 0) {
             mode(name);
             check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
             int ups = 0, downs = 0;
@@ -159,20 +266,23 @@ struct Exl3SessionFixture {
                         "grouped-attempts=%d tile-experts=%d tile-rows=%d\n",
                         rows, active, name ? name : "default", clock.strided_gemms, clock.grouped_gemms,
                         clock.grouped_attempts, clock.tile_experts, clock.tile_rows);
-            if (clock.strided_gemms != expected_gemms || clock.tile_experts != tiled ||
-                clock.tile_rows != pairs || ups != (tiled != 0) || downs != ups)
+            if ((expected_gemms >= 0 && clock.strided_gemms != expected_gemms) ||
+                clock.tile_experts != expected_tiles || clock.tile_rows != expected_pairs ||
+                clock.small_rows != small || clock.gemm_rows - clock.padding_rows + small + expected_pairs != int(ids.size()) ||
+                ups != (expected_tiles != 0) || downs != ups)
                 throw std::runtime_error("unexpected batch dispatch");
             const bool pipeline = !name || std::string(name) == "pipeline";
             if (clock.pipeline_layers != int(pipeline)) throw std::runtime_error("pipeline fallback");
-            const bool hybrid = pipeline || std::string(name) == "tile";
-            const bool grouped = hybrid && active == 128 && platform::cublas_gemm_grouped_batched_ex_available();
-            if (clock.grouped_attempts != (grouped ? 2 : 0))
+            const bool grouped = !pipeline && std::string(name) == "tile" && active == 128 &&
+                                 platform::cublas_gemm_grouped_batched_ex_available();
+            if ((!hot || pipeline) && clock.grouped_attempts != (grouped ? 2 : 0))
                 throw std::runtime_error("unexpected compact dispatch");
             std::vector<float> y(n);
             check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
             return y;
         };
         const auto ref = result("gemm", 0);
+        if (path.pipeline_verified_.has_value()) throw std::runtime_error("legacy GEMM ran pipeline verification");
         auto compare = [&](const std::vector<float>& got) {
             double abs_max = 0, rel_max = 0, peak = 0, error = 0, energy = 0;
             for (size_t i = 0; i < n; ++i) {
@@ -192,7 +302,7 @@ struct Exl3SessionFixture {
         };
         // Both irregular fixtures have two compact waves on the old path.
         const int fixed = active == 17 ? 4 : active == 64 ? 6 : active == 128 ? 14 : (active + 7) / 8;
-        compare(result("strided", 2 * fixed));
+        compare(result("strided", hot ? -1 : 2 * fixed));
         if (rows == 258 && active == 63) {
             // 60 runs of 41, three of 40. After seven full batches the
             // remaining seven slots are [41,41,41,41,40,40,40]. No slot 7.
@@ -207,22 +317,18 @@ struct Exl3SessionFixture {
             check_activation(path, st, f, 4818);  // two typical 4096/17 runs
         }
 
-        compare(result("strided-scalar", 2 * fixed));
-        const int tiled = skew ? 256 : active == 17 ? 0 : active == 64 ? 63 : active == 128 ? 120 : active;
-        const int pairs = skew ? 49024 : active == 17 ? 0 : active == 64 ? 5096 :
-                          active == 128 ? 37996 : rows * g.n_used;
-        for (const char* name : std::vector<const char*>{"tile", "pipeline", nullptr}) {
-            const bool pipeline = !name || std::string(name) == "pipeline";
-            // 17 long runs: eight pairs in one wave each vs two groups of eight in two waves.
-            const int calls = skew ? 64 : active == 17 ? (pipeline ? 16 : 8) : 0;
-            compare(result(name, calls, tiled, pairs));
-        }
+        compare(result("strided-scalar", hot ? -1 : 2 * fixed));
+        compare(result("tile", hot ? -1 : skew ? 64 : active == 17 ? 8 : 0, tiled[0], pairs[0]));
+        compare(result(nullptr, 0, tiled[1], pairs[1]));
+        if (!path.pipeline_verified_.value_or(false) || !path.verify_exl3_pipeline(st))
+            throw std::runtime_error("321-row GPU self-check failed");
+        compare(result("pipeline", 0, tiled[1], pairs[1]));
 
         cudaEvent_t start{}, end{};
         check(cudaEventCreate(&start));
         check(cudaEventCreate(&end));
         // Keep the end-to-end gate free of profiling events.
-        // Time the actual unset mode, including the cuBLAS-only long-run case.
+        // Time the actual unset mode, including all segmented experts.
         const char* names[] = {"gemm", "strided", "tile", nullptr};
         float ms[4][7];
         for (int i = 0; i < 7; ++i) {
@@ -247,10 +353,14 @@ struct Exl3SessionFixture {
                     rows, active, int(skew), ms[0][3], ms[1][3], ms[2][3], ms[3][3],
                     ms[3][3] / ms[2][3], ms[3][3] / old, pass ? "pass" : "fail");
 
-        if (profile) {
+        if (hot) {
+            const float blas = std::min(old, ms[2][3]);
+            std::printf("EXL3 crossover hot=%d distribution=%s pipeline_ms=%.4f best_fallback_ms=%.4f winner=%s\n",
+                        hot, skew ? "skewed" : "uniform", ms[3][3], blas, ms[3][3] <= blas ? "pipeline" : "fallback");
+        }
+        if (profile || hot) {
             // Keep the instrumented pass separate from both speed and
-            // projection throughput. Account for every pair, even when
-            // 4096/17 sends no work to the tile kernels.
+            // projection throughput. Account for every original pair.
             using S = PrefillStage;
             for (int k = 0; k < 2; ++k) {
                 mode(names[k + 2]);
@@ -261,10 +371,16 @@ struct Exl3SessionFixture {
                 const auto up = path.read_tile_timing();
                 const double epilogue = up.epilogue_ms(t[S::TileUp]);
                 const int useful = clock.gemm_rows - clock.padding_rows;
-                const int small = active == 17 ? 12 : active == 64 ? 24 : 0;
-                if (clock.pipeline_layers != k || clock.tile_rows != pairs || clock.small_rows != small ||
-                    useful + pairs + small != int(ids.size()) || !up.covers(pairs) ||
-                    (epilogue > 0) != (pairs > 0) || (t[S::Activation] > 0) != (useful > 0) ||
+                for (int i = 0; i < kExpertBins; ++i) {
+                    const auto& bin = t.bins[i];
+                    const auto path_id = i == 0 ? ExpertPath::Small : k ? ExpertPath::Pipeline :
+                                         i <= 3 ? ExpertPath::Tile : ExpertPath::Gemm;
+                    if (bin.pairs != histogram[i] || (bin[path_id] > 0) != (histogram[i] > 0) || bin.apportioned)
+                        throw std::runtime_error("expert histogram mismatch");
+                }
+                if (clock.pipeline_layers != k || clock.tile_rows != pairs[k] || clock.small_rows != small ||
+                    useful + pairs[k] + small != int(ids.size()) || !up.covers(pairs[k]) ||
+                    (epilogue > 0) != (pairs[k] > 0) || (t[S::Activation] > 0) != (useful > 0) ||
                     (t[S::SmallActivation] > 0) != (small > 0))
                     throw std::runtime_error("incomplete activation coverage");
                 std::printf("EXL3 profile mode=%s rows=%d active=%d skew=%d gemm_pairs=%d pad=%d "
@@ -272,7 +388,7 @@ struct Exl3SessionFixture {
                             "small_act_ms=%.4f tile_act_est_ms=%.4f up_gemm_ms=%.4f down_gemm_ms=%.4f "
                             "dequant_ms=%.4f gather_ms=%.4f scatter_ms=%.4f\n",
                             k ? "default" : "tile", rows, active, int(skew), useful, clock.padding_rows,
-                            small, pairs, t.activation(epilogue), t[S::Activation], t[S::SmallActivation],
+                            small, pairs[k], t.activation(epilogue), t[S::Activation], t[S::SmallActivation],
                             epilogue, t[S::Up], t[S::Down], t[S::Dequant], t[S::Gather], t[S::Scatter]);
                 std::vector<float> y(n);
                 check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
@@ -280,7 +396,7 @@ struct Exl3SessionFixture {
             }
         }
 
-        if (profile && pairs) {
+        if (profile && pairs[1]) {
             // Record just the whole-run projections. Mixed cases must not
             // credit cuBLAS or small-run rows to either fused kernel.
             cudaEvent_t a{}, b{}, c{};
@@ -291,6 +407,7 @@ struct Exl3SessionFixture {
             for (int i = 0; i < 7; ++i) {
                 for (int j = 0; j < 2; ++j) {
                     const int k = (i + j) % 2;
+                    if (!pairs[k]) continue;
                     mode(names[k + 2]);
                     bool started = false;
                     PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [&](PrefillStage stage) {
@@ -303,7 +420,7 @@ struct Exl3SessionFixture {
                     });
                     invoke();
                     check(cudaStreamSynchronize(st));
-                    if (clock.tile_rows != pairs || clock.pipeline_layers != k)
+                    if (clock.tile_rows != pairs[k] || clock.pipeline_layers != k)
                         throw std::runtime_error("profile dispatch changed");
                     check(cudaEventElapsedTime(&times[k][0][i], a, b));
                     check(cudaEventElapsedTime(&times[k][1][i], b, c));
@@ -314,15 +431,20 @@ struct Exl3SessionFixture {
             check(cudaEventDestroy(b));
             check(cudaEventDestroy(c));
             for (int k = 0; k < 2; ++k) {
+                if (!pairs[k]) continue;
                 for (auto& values : times[k]) std::sort(values, values + 7);
-                const double flops = 2.0 * pairs * d * f / 1e9;
+                const double flops = 2.0 * pairs[k] * d * f / 1e9;
                 const double tflops = 2 * flops / times[k][2][3];
                 std::printf("EXL3 profile mode=%s rows=%d active=%d skew=%d tiled_pairs=%d "
                             "up_ms=%.4f down_ms=%.4f up_TFLOP/s=%.2f down_TFLOP/s=%.2f "
                             "combined_TFLOP/s=%.2f target155=%s\n", k ? "default" : "tile", rows, active, int(skew),
-                            pairs, times[k][0][3], times[k][1][3], flops / times[k][0][3],
+                            pairs[k], times[k][0][3], times[k][1][3], flops / times[k][0][3],
                             flops / times[k][1][3], tflops, tflops >= 155 ? "pass" : "fail");
             }
+        }
+        if (rows == 16384 && active == 512 && !skew) {
+            check_ffn(path, st, rows, g.n_ff_exp);
+            check_ffn(path, st, rows, g.n_ff);
         }
         return pass;
     }
@@ -376,6 +498,16 @@ int main(int argc, char** argv) {
         run(4096, 17);
         run(16384, 512);
         run(16384, 512, true);
+        // Probe both sides of the former cutoff through a full 16K run.
+        // Compare with dequant + cuBLAS on the same IDs, weights and stream.
+        for (int hot : {321, 384, 512, 640, 641, 1024, 1025, 2048, 4096, 4097, 8192, 16384}) {
+            if (!profile && !require && hot != 321 && hot != 641 && hot != 4097) continue;
+            const int groups = std::min(16, 16384 / hot);
+            for (bool skew : {false, true}) {
+                if (skew && groups < 2) continue;
+                if (!Exl3SessionFixture{}.run(hot * groups, 10 * groups, skew, profile, hot)) fast = false;
+            }
+        }
         // Exactly M hits at each expert. Probe both ends of every bucket.
         if (profile || require)
             for (int m : {25, 64, 65, 128, 129, 192, 193, 256, 257, 320}) run(51 * m, 510);
