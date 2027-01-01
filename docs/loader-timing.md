@@ -30,8 +30,8 @@ VRAM copies while other workers read subsequent layers. Registration and
 seeding still require every piece of the layer. Seeding is serialized in
 layer order on the tier's copy stream and includes synchronization. Bounded
 registration, shared mappings and mixed RAM/device homes retain their existing
-barriers. Muse has no experts. EXL3 can seed complete layers without a down
-transform.
+barriers. Muse has no experts. EXL3 registers completed RAM layers during
+reads and seeds the whole tier once at attach, before READY.
 
 | Stage | Interval |
 | --- | --- |
