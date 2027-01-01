@@ -457,6 +457,55 @@ def _write_official_shape_dir(root: Path) -> None:
         _write_shape_safetensors(root / shard, tensors)
 
 
+class NanoExl3LoadTests(unittest.TestCase):
+    def test_later_verify_reuses_receipt_and_rejects_tamper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "model"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            _write_exl3_dir(root)
+            ensure_startup_plan(root, cache, pin_official=False)
+            self.assertTrue((cache / "hash.receipt").is_file() or (root / "hash.receipt").is_file())
+            from text.plan import reset_process_verify_cache
+            reset_process_verify_cache()
+            calls = {"n": 0}
+            original = nano_exl3.hash_files
+
+            def counted(path):
+                calls["n"] += 1
+                return original(path)
+
+            nano_exl3.hash_files = counted
+            try:
+                verify_startup_plan(root, cache, pin_official=False)
+            finally:
+                nano_exl3.hash_files = original
+            self.assertEqual(calls["n"], 0, "later EXL3 verify must reuse hash.receipt")
+            shard = root / "model-00001-of-00001.safetensors"
+            shard.write_bytes(shard.read_bytes() + b"x")
+            reset_process_verify_cache()
+            with self.assertRaises((PlanError, nano_exl3.NanoExl3Error)):
+                verify_startup_plan(root, cache, pin_official=False)
+
+    def test_engine_cache_paths_do_not_collide(self):
+        source = (ROOT / "third_party/basalt/src/models/mistral5/model.cpp").read_text()
+        self.assertIn('native-dense-" + pack_.native.content_id', source)
+        self.assertIn('native-experts-" + pack_.native.content_id', source)
+        self.assertNotIn('std::string dense_name = "native-dense.bin"', source)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".kestrel"
+            home.mkdir()
+            first = "a" * 64
+            second = "b" * 64
+            dense_a = home / f"native-dense-{first}.bin"
+            dense_b = home / f"native-dense-{second}.bin"
+            dense_a.write_bytes(b"exl3-cache")
+            dense_b.write_bytes(b"mxfp4-cache")
+            self.assertEqual(dense_a.read_bytes(), b"exl3-cache")
+            self.assertEqual(dense_b.read_bytes(), b"mxfp4-cache")
+            self.assertNotEqual(dense_a, dense_b)
+
+
 class NanoExl3BindTests(unittest.TestCase):
     def test_hf_mixer_numbering_and_f16_gate_bind(self):
         if BIND is None:

@@ -240,6 +240,26 @@ std::string process_assistant_key() {
 bool collect_process_identities(const fs::path& model_dir, std::vector<FileIdentity>& out, std::string& err) {
     out.clear();
     std::error_code ec;
+    if (is_kestrel_pack(model_dir) && fs::is_regular_file(model_dir / "kestrel.manifest", ec)) {
+        FileIdentity manifest;
+        if (!file_identity(model_dir / "kestrel.manifest", manifest, err)) return false;
+        out.push_back(manifest);
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::recursive_directory_iterator(model_dir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string name = entry.path().filename().string();
+            if (name == "kestrel.manifest" || name == "hash.receipt" || (!name.empty() && name[0] == '.'))
+                continue;
+            files.push_back(entry.path());
+        }
+        std::sort(files.begin(), files.end());
+        for (const fs::path& file : files) {
+            FileIdentity identity;
+            if (!file_identity(file, identity, err)) return false;
+            out.push_back(identity);
+        }
+        return true;
+    }
     if (is_muse_nvfp4_dir(model_dir)) {
         for (const char* name : kMuseOfficial) {
             FileIdentity identity;
@@ -1540,8 +1560,17 @@ bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     std::error_code ec;
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
     if (is_kestrel_pack(model_dir) || (!cache_dir.empty() && is_kestrel_pack(cache_dir) &&
-                                      fs::is_regular_file(cache_dir / "kestrel.manifest", ec)))
+                                      fs::is_regular_file(cache_dir / "kestrel.manifest", ec))) {
+        const fs::path pack = is_kestrel_pack(model_dir) ? model_dir : cache_dir;
+        if (!cache_dir.empty() && !refuse_basalt(cache_dir, err)) return false;
+        std::vector<FileIdentity> pack_identities;
+        std::string identity_err;
+        if (is_kestrel_pack(model_dir) &&
+            collect_process_identities(pack, pack_identities, identity_err) &&
+            try_reuse_process_verify(pack, cache_dir, pin_official, pack_identities))
+            return true;
         return run_first_load(model_dir, cache_dir, pin_official, python, err);
+    }
     if (!cache_dir.empty()) {
         const std::string cache_name = cache_dir.filename().string();
         if (cache_name.size() >= 8 && cache_name.compare(cache_name.size() - 8, 8, ".kestrel") == 0)
@@ -1575,7 +1604,27 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (!fs::is_directory(model_dir, ec)) return fail(err, "model directory missing");
     if (is_kestrel_pack(model_dir) || (!cache_dir.empty() &&
                                       fs::is_regular_file(cache_dir / "kestrel.manifest", ec))) {
+        const fs::path pack = is_kestrel_pack(model_dir) ? model_dir : cache_dir;
+        if (!cache_dir.empty() && !refuse_basalt(cache_dir, err)) return false;
+        std::vector<FileIdentity> pack_identities;
+        std::string identity_err;
+        const bool have_pack = is_kestrel_pack(model_dir) &&
+            collect_process_identities(pack, pack_identities, identity_err);
+        if (have_pack && try_reuse_process_verify(pack, cache_dir, pin_official, pack_identities)) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "process verify reused %.3f ms", elapsed_ms(started));
+            log_plan_phase(buf);
+            return true;
+        }
         if (!run_first_load(model_dir, cache_dir, pin_official, {}, err, true)) return false;
+        if (have_pack) {
+            std::vector<FileIdentity> after;
+            std::string after_err;
+            if (!collect_process_identities(pack, after, after_err) ||
+                !same_identity_list(pack_identities, after))
+                return fail(err, "source changed during hash");
+            remember_process_verify(pack, cache_dir, pin_official, after);
+        }
         char buf[96];
         std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
         log_plan_phase(buf);
@@ -1629,7 +1678,30 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (is_nano_exl3_dir(model_dir)) {
         if (!require_nano_exl3_files(model_dir, err)) return false;
         if (!refuse_basalt(model_dir, err)) return false;
+        if (process_hit && process_plan_identities_match(model_dir, cache_dir)) {
+            if (!cache_dir.empty() && !refuse_basalt(cache_dir, err)) return false;
+            std::string plan_err;
+            const fs::path plan_dir = find_plan_dir(model_dir, cache_dir, plan_err);
+            if (plan_dir.empty() || !refuse_basalt(plan_dir, err))
+                return fail(err, plan_dir.empty() ? "missing model.lock, model.kir, or execution.kplan" : err);
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
+            log_plan_phase(buf);
+            return true;
+        }
         if (!run_first_load(model_dir, cache_dir, pin_official, {}, err, true)) return false;
+        if (have_identities) {
+            std::vector<FileIdentity> after;
+            std::string after_err;
+            if (!collect_process_identities(model_dir, after, after_err) ||
+                !same_identity_list(process_identities, after))
+                return fail(err, "source changed during hash");
+            std::string plan_err;
+            const fs::path plan_dir = find_plan_dir(model_dir, cache_dir, plan_err);
+            std::vector<FileIdentity> plan_identities;
+            if (!plan_dir.empty()) collect_plan_identities(plan_dir, plan_identities, plan_err);
+            remember_process_verify(model_dir, cache_dir, pin_official, after, {}, plan_identities);
+        }
         char buf[96];
         std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
         log_plan_phase(buf);

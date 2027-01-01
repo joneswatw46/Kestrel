@@ -59,6 +59,14 @@ bool require_nano_exl3_files(const fs::path& root, std::string& err) {
             name.compare(name.size() - 12, 12, ".safetensors") == 0)
             shard = true;
     }
+    if (is_converted_only_pack(root)) {
+        if (!fs::is_regular_file(root / "native-dense.bin", ec) ||
+            !fs::is_regular_file(root / "native-experts.bin", ec)) {
+            err = "incomplete .kestrel pack: missing converted EXL3 weights";
+            return false;
+        }
+        return true;
+    }
     if (!shard) {
         err = "missing Nano EXL3 safetensors shard";
         return false;
