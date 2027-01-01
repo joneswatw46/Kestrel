@@ -140,6 +140,26 @@ static void check_timing() {
                 "split whole-chunk events share one histogram group per chunk");
     }
     {
+        FakeEvents::Counts c;
+        Clock pass(active, {c, true});
+        using Path = nano::ExpertPath;
+        const int32_t bounds[] = {0, 2049, 4097};
+        const int experts[] = {0, 1};
+        for (int chunk = 0; chunk < 2; ++chunk) {
+            pass.begin_group(Path::Pipeline, {0, 0, 0, 0, 0, 0, 2047});
+            pass.mark(S::TileUp);
+            pass.end_group();
+            require(pass.gemm_group(bounds, experts, 2) == 2, "keep hot batch");
+            pass.mark(S::Up);
+            pass.mark(S::Up);
+            pass.end_group();
+        }
+        const auto b = pass.finish().bins[6];
+        require(!b.apportioned && b.pairs == 12288 && b.path_pairs[(size_t) Path::Pipeline] == 4094 &&
+                b.path_pairs[(size_t) Path::Gemm] == 8194 && b[Path::Pipeline] == 2 && b[Path::Gemm] == 4,
+                "mixed hot bin across chunks and waves");
+    }
+    {
         Clock stopped(active, {counts, true});
         stopped.mark(S::Gather);
     }

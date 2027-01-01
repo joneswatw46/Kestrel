@@ -97,7 +97,7 @@ void PromptPath::report_timing(int rows, int chunks) {
                           "tile-active-cta-ms=%.3f tile-activation-cta-ms=%.3f "
                           "activation-gemm-rows=%d activation-pad-rows=%d activation-small-rows=%d "
                           "activation-fused-est=%.3f activation-fused2-output=%.3f fused-up=%.3f "
-                          "activation-fused-rows=%d activation-fused2-rows=%d",
+                          "activation-fused-rows=%d activation-fused2-rows=%d vector-activations=%d",
                           rows, t[S::Route], t[S::Staging], t[S::Sort], t[S::Bounds], t[S::Plan], t[S::Dequant],
                           t[S::Gather], t[S::Up], t.activation(tile_act, fused_act), t[S::Down], t[S::Scatter], t.small(),
                           t.fused(), t[S::Combine], t[S::Experts], timing->strided_gemms,
@@ -105,16 +105,19 @@ void PromptPath::report_timing(int rows, int chunks) {
                           timing->tile_experts, timing->tile_rows, timing->pipeline_layers,
                           t[S::Activation], t[S::SmallActivation], tile_act, up.tile.active_ns * 1e-6,
                           up.tile.epilogue_ns * 1e-6, timing->gemm_rows, timing->padding_rows, timing->small_rows,
-                          fused_act, t[S::Fused2Output], t[S::FusedUp], timing->fused_rows, timing->fused2_rows);
+                          fused_act, t[S::Fused2Output], t[S::FusedUp], timing->fused_rows, timing->fused2_rows,
+                          timing->vector_activations);
     if (bk::cpu::exl3_supported(m_.geo().ex_gu_type)) {
         using P = ExpertPath;
         for (int i = 0; i < kExpertBins; ++i) {
             const auto& b = t.bins[i];
             basalt::log::info("basalt mistral5",
                               "EXL3 expert histogram (ms) rows=%d run=%s pairs=%lld pipeline=%.3f tile=%.3f "
-                              "gemm=%.3f small=%.3f fused=%.3f apportioned=%d",
+                              "gemm=%.3f small=%.3f fused=%.3f apportioned=%d "
+                              "pipeline-pairs=%lld gemm-pairs=%lld",
                               rows, kExpertRanges[i], (long long) b.pairs, b[P::Pipeline], b[P::Tile],
-                              b[P::Gemm], b[P::Small], b[P::Fused], int(b.apportioned));
+                              b[P::Gemm], b[P::Small], b[P::Fused], int(b.apportioned),
+                              (long long) b.path_pairs[(size_t) P::Pipeline], (long long) b.path_pairs[(size_t) P::Gemm]);
         }
     }
 }
