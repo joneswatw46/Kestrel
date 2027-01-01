@@ -857,7 +857,6 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
                     if (src == nullptr) { fail("short read at file offset " + std::to_string(pos)); break; }
                     convert(it.conv, src, t.len, dst);
                 }
-                if (t.remaining && t.remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) (*it.ready)();
             } else {
                 DevState* ds = dev_state(it.device);
                 if (ds == nullptr) break;
@@ -886,6 +885,8 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
                 }
             }
             if (timing) local.include(it, mirror[t.item].dst != nullptr, begin, kestrel::startup::now_us());
+            // Stop the read interval before the last piece triggers layer work.
+            if (t.remaining && t.remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) (*it.ready)();
             LoadProgress::placed(scaled(it.count, t.off + t.len, it.bytes) - scaled(it.count, t.off, it.bytes),
                                  share_of[t.item]);
             if (&tasks == &rounds[0] && ti < device_tasks) {

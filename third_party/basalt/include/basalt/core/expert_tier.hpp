@@ -462,6 +462,7 @@ private:
     bool load_rank(std::string& err);
     /// `n` copies in each layer, or with `base_shares` each layer's base arena share (base_n).
     bool seed_copies(int64_t n, bool base_shares = false);
+    int64_t seed_layer_enqueue(int layer, int64_t n);
     void seed_copies_enqueue(int64_t n, bool base_shares);
     /// [layer] the experts a shrink, lend or lend_all took off the card that no restore has put back, the most recently used
     /// first; `recall` adds the owners of slots [lo, lo + n) of `layer` (call before they are cleared).
@@ -593,7 +594,7 @@ private:
     /// Memory bandwidth (GB/s) of the main card and the peer owning `layer` (0 when unknown).
     void peer_bandwidths(int layer, double& main_gbps, double& peer_gbps) const;
 
-    const ExpertTierSpec s_;
+    ExpertTierSpec s_;  // bind the native file descriptor once placement determines its layout
     core::ExpertCache cache_;
     int device_ = -1;                       ///< CUDA device open() bound this tier's primary cache to (-1 before open)
     int n_layers_ = 0, n_expert_ = 0;
@@ -790,7 +791,10 @@ private:
 
     int route_tail_skip_ = 0;
     float route_prior_ = 0.0f;
+    bool seeded_on_read_ = false;
     bool sparse_down_ = false;
+    bool sparse_down_eligible() const;
+    void mark_sparse_down();
     bool init_sparse_down(std::string& err, bool permute = true);
     uint64_t backing_epoch_ = 0;
     bool init_mxfp4_sectors(int layers, std::string& err);

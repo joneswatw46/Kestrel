@@ -475,8 +475,8 @@ model::Result Mistral5Model::plan_tp2(const model::LoadRequest& req, core::LoadP
     ecfg.clamp = g.clamp;
     ecfg.window_rows = window_rows();
     ecfg.slot_bytes = slot;
-    ecfg.fd = fd_;
-    ecfg.path = req.paths.front();
+    ecfg.fd = expert_fd();
+    ecfg.path = pack_.native_mode ? pack_.experts_range.path : req.paths.front();
     ecfg.experts_range = pack_.experts_range;
     ecfg.layers = pack_.experts;
     ecfg.expert_profile = req.expert_profile;

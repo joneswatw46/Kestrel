@@ -7,6 +7,7 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/native_kv.hpp"
 #include "models/mistral5/native_pack.hpp"
+#include "core/down_image.hpp"
 #include "plan.hpp"
 #include "native_start.hpp"
 #include "models/mistral5/idle_kv_recycle.hpp"
@@ -376,7 +377,8 @@ void* Mistral5Model::device_buf(uint64_t bytes, int rank) {
 }
 
 int Mistral5Model::expert_fd() const {
-    return pack_.native_mode ? pack_.experts_range.file->fd() : fd_;
+    if (!pack_.native_mode) return fd_;
+    return pack_.experts_range.file ? pack_.experts_range.file->fd() : -1;
 }
 
 void* Mistral5Model::dense_buf(uint64_t bytes) {
@@ -666,9 +668,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     }
     std::string load_path = path;
     if (pack_.native_mode) {
-        std::string root;
-        const bool packed = (path.size() >= 8 && path.compare(path.size() - 8, 8, ".kestrel") == 0) ||
-                            std::filesystem::is_regular_file(std::filesystem::path(path) / "kestrel.manifest");
+        const std::string root = native_engine_cache_root(path);
+        if (root.empty()) return fail("--unpinned-weights requires --cache DIR");
         if (pack_.native.content_id.size() != 64) return fail("native Nano content_id is missing");
         for (char ch : pack_.native.content_id) {
             const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
@@ -676,23 +677,32 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         }
         std::string dense_name = "native-dense-" + pack_.native.content_id + ".bin";
         std::string expert_name = "native-experts-" + pack_.native.content_id + ".bin";
-        if (kestrel::unpinned_weights_env() && !packed) {
-            const char* cache = std::getenv("KESTREL_CACHE");
-            if (!cache || !*cache) return fail("--unpinned-weights requires --cache DIR");
-            root = cache;
-        } else {
-            const char* home = std::getenv("HOME");
-            root = std::string(home ? home : ".") + "/.kestrel";
-        }
         std::filesystem::create_directories(root);
         load_path = root + "/" + dense_name;
-        const std::string expert_path = root + "/" + expert_name;
+        const std::string expert_path = (std::filesystem::path(root) / expert_name).string();
         basalt::log::info("basalt mistral5", "native load: materialize once, then Basalt loader");
-        if (!native_write_experts(pack_, expert_path, err)) return fail(err);
+        // Tensor placement and the shared-region fingerprint need rows
+        // before tier planning. Otherwise let the tier choose its layout.
+        bool defer = false;
+#ifdef KESTREL_DOWN_CACHE
+        defer = pack_.native_bf16_kernel() && !tensor && core::SharedRamRegion::env_group().empty();
+#endif
+        if (defer) {
+            pack_.experts_range = core::FileRange(expert_path);
+        } else {
+            std::shared_ptr<const platform::OpenedFile> experts;
+            if (pack_.native_exl3_kernel()) {
+                if (!native_write_experts(pack_, expert_path, err)) return fail(err);
+                experts = platform::OpenedFile::open(expert_path);
+            } else {
+                auto image = native_expert_image(pack_, expert_path, err);
+                if (!image || !image->open(false, err)) return fail(err);
+                experts = image->file();
+            }
+            if (!experts || !experts->size()) return fail("cannot open " + expert_path);
+            pack_.experts_range = core::FileRange(expert_path, 0, experts->size(), experts);
+        }
         if (!native_materialize_dense(pack_, load_path, err)) return fail(err);
-        auto experts = platform::OpenedFile::open(expert_path);
-        if (!experts || !experts->size()) return fail("cannot open " + expert_path);
-        pack_.experts_range = core::FileRange(expert_path, 0, experts->size(), experts);
         fd_ = platform::open_fd_utf8(load_path);
         if (fd_ < 0) return fail("cannot open " + load_path);
     } else {
@@ -914,6 +924,12 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     s.path = pack_.native_mode ? pack_.experts_range.path : req.paths.front();
     s.fd = expert_fd();
     s.range = pack_.experts_range;
+    s.native_experts = pack_.native_mode;
+    if (s.native_experts && !s.range.file) {
+        s.native_image = native_expert_image(pack_, s.path, err);
+        if (!s.native_image) return false;
+        s.bind_experts = [this](const core::FileRange& range) { pack_.experts_range = range; };
+    }
     s.gpus = req.gpus;
     s.diag_tier_ram = req.diag_tier_ram;
     s.diag_tier_vram = req.diag_tier_vram;
