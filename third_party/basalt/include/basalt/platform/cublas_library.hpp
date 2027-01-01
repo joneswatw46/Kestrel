@@ -22,6 +22,10 @@ struct CublasLibrary {
 
 const CublasLibrary& cublas_library();
 
+/// True when the loaded cuBLAS exports `cublasGemmGroupedBatchedEx`. False when cuBLAS did not load or that
+/// symbol is absent, so a caller can take the per-problem `cublasGemmEx` path instead.
+bool cublas_gemm_grouped_batched_ex_available();
+
 /// One line for a cuBLAS that did not load: what is missing, why, and how to install it.
 std::string cublas_missing_line(const CublasLibrary& lib);
 
