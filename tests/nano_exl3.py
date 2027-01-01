@@ -218,9 +218,16 @@ class NanoExl3Tests(unittest.TestCase):
         self.assertIn("prompt_exl3_host_blob", source)
         self.assertIn("if (exl3_v8)", source)
         self.assertIn("exl3_products(l, lat, ids, rows, out, st)", source)
+        self.assertIn("KESTREL_EXL3_PREFILL", source)
+        self.assertIn("exl3_prefill_moe", source)
+        self.assertIn("exl3_prefill_plan", source)
+        kernel = (ROOT / "third_party/basalt/src/kernels/cuda/exl3_prefill.cu").read_text()
+        self.assertIn("mma16816h", kernel)
+        self.assertIn("reconstruct_tile", kernel)
         decode = (ROOT / "third_party/basalt/src/models/mistral5/session_forward.cpp").read_text()
         self.assertIn("exl3_expert_grouped_gateless_v8_dev", decode)
         self.assertIn("native_expert_grouped", decode)
+        self.assertIn("KESTREL_PREFILL_TIMING", decode)
         # Fused decode still reuses the trellis kernel. Long prompt chunks do not.
         self.assertNotIn("exl3_uniform_prompt", decode)
 

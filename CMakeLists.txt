@@ -326,6 +326,14 @@ if(BUILD_TESTING)
   add_test(NAME cublas-loader COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cublas_loader.py)
   set_tests_properties(cublas-loader PROPERTIES LABELS "tp1")
+  add_executable(kestrel-exl3-prefill-ref-test tests/exl3_prefill_ref.cpp
+                 third_party/basalt/src/kernels/cpu/exl3_prefill_ref.cpp)
+  target_include_directories(kestrel-exl3-prefill-ref-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
+  target_compile_features(kestrel-exl3-prefill-ref-test PRIVATE cxx_std_20)
+  add_test(NAME exl3-prefill-ref COMMAND kestrel-exl3-prefill-ref-test)
+  set_tests_properties(exl3-prefill-ref PROPERTIES LABELS "tp1")
   add_test(NAME kestrel-fetch COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kestrel_fetch.py)
   set_tests_properties(kestrel-fetch PROPERTIES LABELS "tp1" TIMEOUT 60)

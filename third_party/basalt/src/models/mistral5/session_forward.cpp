@@ -3,6 +3,7 @@
 #include "models/mistral5/session_internal.hpp"
 
 #include "basalt/core/window_sync.hpp"
+#include "basalt/log.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
@@ -32,6 +33,47 @@
 
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
+
+namespace {
+struct PrefillStageClock {
+    bool on = false;
+    cudaEvent_t ev[2]{};
+    double ms[3]{};
+    int slot = 0;
+    int stage = 0;
+    void begin(cudaStream_t st) {
+        const char* env = std::getenv("KESTREL_PREFILL_TIMING");
+        on = env && env[0] && env[0] != '0';
+        stage = 0;
+        ms[0] = ms[1] = ms[2] = 0;
+        if (!on) return;
+        for (cudaEvent_t& e : ev)
+            if (!e) cudaEventCreate(&e);
+        cudaEventRecord(ev[0], st);
+        slot = 0;
+    }
+    void mark(cudaStream_t st, int bucket) {
+        if (!on) return;
+        const int next = slot ^ 1;
+        cudaEventRecord(ev[next], st);
+        cudaEventSynchronize(ev[next]);
+        float dt = 0;
+        cudaEventElapsedTime(&dt, ev[slot], ev[next]);
+        if (bucket >= 0 && bucket < 3) ms[bucket] += dt;
+        slot = next;
+    }
+    void report(int rows, cudaStream_t st) {
+        if (!on) return;
+        cudaStreamSynchronize(st);
+        const double total = ms[0] + ms[1] + ms[2];
+        basalt::log::info("basalt mistral5",
+                          "prefill timing rows=%d route+experts=%.2f ms attention/GDP=%.2f ms moe-finish+ffn=%.2f ms total=%.2f ms",
+                          rows, ms[0], ms[1], ms[2], total);
+        on = false;
+    }
+};
+PrefillStageClock g_prefill_clock;
+}  // namespace
 
 // A call's tokens and positions (pos0..) to the card.
 void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
@@ -994,6 +1036,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
     } in_layer{layer_};
     const size_t first = only_block < 0 ? 0 : (size_t) only_block;
     const size_t end = only_block < 0 ? blocks.size() : first + 1;
+    if (!window && w.prompt_rows(rows)) g_prefill_clock.begin(stream_);
     const char* dump_dir = std::getenv("KESTREL_NATIVE_DUMP");
     const auto dump_streams = [&](const char* tag, int layer) {
         if (!dump_dir || !window || rows != 1 || !segs_.empty()) return;
@@ -1087,6 +1130,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             } else {
                 moe(w, b.moe, w.xr, rows, true, w.routed);   // release the expert rows for the mixer
             }
+            if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 0);
         } else {
             step(attn, {}, 1);
         }
@@ -1097,12 +1141,14 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
                 dump_sdsa_internals(w, b, caches_[(size_t) b.state], rows);
         }
         pend = {w.upd, nullptr, b.attn.write, b.attn.retain};
+        if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 1);
         if (dump_dir) {
             step({}, {}, 0);
             dump_streams(b.b.kind == Kind::Gdp ? "gdp" : "sdsa", b.b.layer);
         }
         if (b.moe.layer < 0) {
             steer(bi);
+            if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 2);
             continue;
         }
         // In the prompt path, moe_finish uses act_ (w.upd), which is dead after the ffn step consumes the mixer update.
@@ -1140,7 +1186,9 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             }
         }
         steer(bi);
+        if (!window && w.prompt_rows(rows)) g_prefill_clock.mark(stream_, 2);
     }
+    if (!window && w.prompt_rows(rows)) g_prefill_clock.report(rows, stream_);
     if (join_pending_) {
         cudaStreamWaitEvent(stream_, join_ev_, 0);
         join_pending_ = false;
