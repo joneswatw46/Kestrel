@@ -22,7 +22,13 @@ namespace {
 constexpr int kTileN = 128;
 constexpr int kTileK = 128;
 constexpr int kTileM = 64;
-constexpr int kLd = 136;
+constexpr int kLd = 128;   // 128 halfs: 16-byte aligned rows, no pad
+// Peak shared memory is the float reconstruct tile plus the FP16 weight tile.
+// After reconstruct, the activation tile reuses the float scratch.
+constexpr size_t kPrefillSmem = (size_t) kTileN * kTileK * sizeof(float) + (size_t) kTileN * kLd * sizeof(__half);
+static_assert(kPrefillSmem <= 99 * 1024, "prefill kernel shared memory must fit the SM120/SM89 per-block limit");
+static_assert(kTileM * kLd * sizeof(__half) <= (size_t) kTileN * kTileK * sizeof(float),
+              "the activation tile must fit in the reconstruct scratch");
 constexpr int kThreads = 256;
 
 void check(const char* what) {
@@ -122,7 +128,7 @@ __global__ void __launch_bounds__(kThreads, 1) prefill_mma_accum_kernel(
     extern __shared__ unsigned char smem[];
     float* scratch = reinterpret_cast<float*>(smem);
     __half* wsm = reinterpret_cast<__half*>(scratch + kTileN * kTileK);
-    __half* xsm = wsm + kTileN * kLd;
+    __half* xsm = reinterpret_cast<__half*>(scratch);
 
     const int warp = (int) threadIdx.x >> 5, lane = (int) threadIdx.x & 31;
     const int rg = warp >> 1, nh = warp & 1;
@@ -135,6 +141,7 @@ __global__ void __launch_bounds__(kThreads, 1) prefill_mma_accum_kernel(
     const int nkb = n_in / kTileK;
     for (int ib = 0; ib < nkb; ++ib) {
         reconstruct_tile<K2>(wbits, suh_p, svh_p, n_in, ob, ib, wsm, scratch);
+        // reconstruct_tile ends in a barrier, so the float scratch is free for activations.
         for (int i = (int) threadIdx.x; i < kTileM * kTileK; i += (int) blockDim.x) {
             const int r = i / kTileK, c = i % kTileK;
             __half h = __float2half(0.f);
@@ -214,9 +221,12 @@ void launch_prefill(const uint32_t* trellis, const __half* suh, const __half* sv
     const int gy = tiles ? max_tiles : (dense_rows + kTileM - 1) / kTileM;
     if (gy <= 0 || n_out <= 0) return;
     const dim3 grid((unsigned) ((n_out + kTileN - 1) / kTileN), (unsigned) gy);
-    const size_t smem = (size_t) kTileN * kTileK * sizeof(float) +
-                        ((size_t) kTileN + (size_t) kTileM) * (size_t) kLd * sizeof(__half);
-    cudaFuncSetAttribute(prefill_mma_accum_kernel<K2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+    const size_t smem = kPrefillSmem;
+    if (cudaFuncSetAttribute(prefill_mma_accum_kernel<K2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem) !=
+        cudaSuccess) {
+        basalt::log::error("basalt", "exl3 prefill: cannot raise dynamic shared memory to %zu bytes", smem);
+        std::exit(1);
+    }
     prefill_mma_accum_kernel<K2><<<grid, kThreads, smem, s>>>(
         trellis, suh, svh, blobs, mat_off, suh_off, svh_off, tiles, n_tiles, x_f32, (const __half*) x_f16, tok, dst,
         n_in, n_out, x_width, out_f32, (__half*) out_f16, out_width, relu2_cap, dense_rows);
