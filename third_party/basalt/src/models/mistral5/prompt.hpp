@@ -66,13 +66,15 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 
 inline constexpr int kDq = 4, kTile = 256;
 inline int exl3_slice_rows(const Geometry& g) { return std::max(1, kExl3PromptMaxChunk / std::max(g.n_used, 1)); }
-/// Device bytes of the uniform-EXL3 prompt GEMM scratch: four dequantized experts, a token tile, and FP32 products.
+/// Device bytes of the uniform-EXL3 prompt GEMM scratch: dequantized experts, a packed token wave, FP32 products,
+/// and the grouped-GEMM pointer tables.
 inline uint64_t exl3_prompt_gemm_bytes(const Geometry& g) {
     const uint64_t matrix = (uint64_t) g.n_latent * (uint64_t) g.n_ff_exp;
     const uint64_t tile = (uint64_t) kExl3PromptGemmTile;
     const uint64_t wide = (uint64_t) std::max(g.n_latent, g.n_ff_exp);
-    return 2ull * (uint64_t) kDq * matrix * 2ull + (uint64_t) kDq * tile * wide * 2ull +
-           (uint64_t) kDq * tile * wide * 4ull;
+    const uint64_t batch = (uint64_t) kExl3PromptDq;
+    return 2ull * batch * matrix * 2ull + batch * tile * wide * 2ull + batch * tile * wide * 4ull +
+           3ull * batch * sizeof(void*) + (uint64_t) g.n_expert * sizeof(int32_t);
 }
 
 class PromptPath {
@@ -283,6 +285,12 @@ private:
     int32_t* exl3_bounds_h_ = nullptr;
     int32_t* exl3_tok_h_ = nullptr;
     int32_t* exl3_dst_h_ = nullptr;
+    int32_t* exl3_fuse_e_ = nullptr;
+    int32_t* exl3_fuse_e_h_ = nullptr;
+    void** exl3_gemm_ptr_ = nullptr;
+    void** exl3_gemm_ptr_h_ = nullptr;
+    cudaEvent_t exl3_ptr_ev_[2] = {nullptr, nullptr};
+    int exl3_ptr_slot_ = 0;
     void exl3_products(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     void exl3_uniform_prompt(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card

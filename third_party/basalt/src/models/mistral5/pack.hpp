@@ -183,6 +183,9 @@ inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
 inline constexpr int kExl3PromptShortRows = 256;
 inline constexpr int kExl3PromptFusedRows = 24;
 inline constexpr int kExl3PromptGemmTile = 2048;
+/// Uniform long-chunk dequant and grouped GEMM cover this many experts at once.
+/// Mixed-rate v8 keeps its own batch of four.
+inline constexpr int kExl3PromptDq = 8;
 inline bool prompt_exl3_short_chunk(int rows) { return rows <= kExl3PromptShortRows; }
 inline bool prompt_exl3_expert_gemm(int expert_rows) { return expert_rows > kExl3PromptFusedRows; }
 
@@ -233,6 +236,7 @@ struct PromptExl3UniformBufs {
     int64_t scratch_entries = 0;
     int gemm_tile = 0;
     int gemm_wide = 0;
+    int gemm_batch = 0;
 };
 
 inline PromptExl3UniformBufs prompt_exl3_uniform_bufs(const Geometry& g, int rows) {
@@ -243,7 +247,13 @@ inline PromptExl3UniformBufs prompt_exl3_uniform_bufs(const Geometry& g, int row
     b.scratch_entries = prompt_exl3_scratch_entries(b.buf_rows, g.n_used, g.n_expert);
     b.gemm_tile = kExl3PromptGemmTile;
     b.gemm_wide = std::max(g.n_latent, g.n_ff_exp);
+    b.gemm_batch = kExl3PromptDq;
     return b;
+}
+
+/// Rows one grouped-GEMM wave can pack: every expert in the batch may fill a tile.
+inline int prompt_exl3_wave_rows(int batch, int tile) {
+    return std::max(batch, 0) * std::max(tile, 0);
 }
 
 /// Check a long uniform-EXL3 chunk against the buffers `begin()` opens for it.

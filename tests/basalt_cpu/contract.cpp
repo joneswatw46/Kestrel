@@ -210,6 +210,9 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
         require(bufs.scratch_entries >= nano::prompt_exl3_scratch_entries(bufs.buf_rows, pack.geo.n_used, pack.geo.n_expert),
                 "scratch covers the fused remainder");
         require(bufs.gemm_tile == nano::kExl3PromptGemmTile, "GEMM tile matches the long-chunk tile");
+        require(bufs.gemm_batch == nano::kExl3PromptDq, "long-chunk GEMM batches eight experts");
+        require(nano::prompt_exl3_wave_rows(bufs.gemm_batch, bufs.gemm_tile) == bufs.gemm_batch * bufs.gemm_tile,
+                "a grouped-GEMM wave holds one tile per batched expert");
         require(bufs.gemm_wide >= pack.geo.n_latent && bufs.gemm_wide >= pack.geo.n_ff_exp,
                 "GEMM tile covers up and down widths");
         if (rows > nano::kExl3PromptShortRows) {
@@ -231,6 +234,9 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
                 why ? why : "4096-row plan with a GEMM expert fits");
         nano::prompt_exl3_split(hot.data(), pack.geo.n_expert, fused, gemm);
         require(!gemm.empty(), "25-row experts take the FP16 GEMM");
+        require(nano::kExl3PromptDq == 8, "uniform prefill dequantizes eight experts per wave");
+        require(nano::prompt_exl3_wave_rows(nano::kExl3PromptDq, nano::kExl3PromptGemmTile) >= 258,
+                "a 258-row chunk fits in one grouped-GEMM wave");
         auto too_wide = even_bounds(257);
         too_wide.back() -= 1;
         require(!nano::prompt_exl3_uniform_fits(pack.geo, 257, too_wide.data(), why),

@@ -370,8 +370,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         }
         return;
     }
-    if (!exl3_up_f16_ || !exl3_dn_f16_ || !exl3_gemm_act_ || !exl3_gemm_prod_ || !exl3_bounds_h_ || !exl3_tok_h_ ||
-        !exl3_dst_h_ || !exl3_fuse_ptr_ || !exl3_fuse_start_ || !exl3_fuse_ng_ || !exl3_fuse_tok_ || !exl3_fuse_dst_)
+    if (!exl3_up_f16_ || !exl3_dn_f16_ || !exl3_gemm_act_ || !exl3_gemm_prod_ || !exl3_bounds_h_ || !exl3_fuse_e_ ||
+        !exl3_fuse_e_h_ || !exl3_gemm_ptr_ || !exl3_gemm_ptr_h_ || !exl3_fuse_ptr_ || !exl3_fuse_start_ || !exl3_fuse_ng_ ||
+        !exl3_fuse_tok_ || !exl3_fuse_dst_)
         throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM scratch is missing");
 
     const int NE = g.n_expert, LT = g.n_latent, F = g.n_ff_exp, k = g.n_used;
@@ -382,10 +383,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         throw std::runtime_error("mistral5: uniform EXL3 prompt host expert table is missing");
     const ExpertLayer& layer = m_.pack().experts[(size_t) l];
     bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+    // Bounds decide the GEMM widths. Token and destination ids stay on the device.
     if (cudaMemcpyAsync(exl3_bounds_h_, eb_.bounds, (size_t) (NE + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost, st) !=
             cudaSuccess ||
-        cudaMemcpyAsync(exl3_tok_h_, eb_.tok, (size_t) pairs * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-        cudaMemcpyAsync(exl3_dst_h_, eb_.dst, (size_t) pairs * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||
         cudaStreamSynchronize(st) != cudaSuccess)
         throw std::runtime_error("mistral5: uniform EXL3 prompt bounds");
     const char* unfit = nullptr;
@@ -399,8 +399,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
     cublasSetStream(h, st);
     cublasSetWorkspace(h, blas_ws_, kBlasWorkspace);
     const size_t matrix = (size_t) LT * (size_t) F;
-    const size_t tile = (size_t) kExl3PromptGemmTile;
-    const size_t wide = (size_t) std::max(LT, F);
+    const int tile = kExl3PromptGemmTile;
+    const int batch = kExl3PromptDq;
+    const int wave_cap = prompt_exl3_wave_rows(batch, tile);
     const int gu = layer.gu_type, dn_type = layer.d_type;
     const size_t up_bytes = cpu::exl3_matrix_bytes(gu, LT, F);
     const size_t blob_bytes = layer.has_per_expert() ? (size_t) layer.blob_size(0) : (size_t) layer.blob_bytes;
@@ -408,17 +409,17 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
     const size_t suh_u = vec, svh_u = vec + 2 * (size_t) LT;
     const size_t suh_d = vec + 2 * (size_t) (LT + F), svh_d = suh_d + 2 * (size_t) F;
 
-    auto gemm_ex = [&](const uint16_t* w, int m, int kdim, const uint16_t* x, int n, float* y) {
+    auto gemm_one = [&](const uint16_t* w, int m, int kdim, const uint16_t* x, int n, float* y) {
         const float one = 1.f, zero = 0.f;
         if (cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, m, n, kdim, &one, w, CUDA_R_16F, kdim, x, CUDA_R_16F, kdim, &zero, y,
                          CUDA_R_32F, m, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
             throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
     };
-
-    for (int i = 0; i < (int) gemm.size(); i += kDq) {
-        const int count = std::min(kDq, (int) gemm.size() - i);
-        const void* blobs[kDq];
-        uint16_t *up[kDq], *down[kDq];
+    std::vector<int> cursor(gemm.size(), 0);
+    for (int i = 0; i < (int) gemm.size(); i += batch) {
+        const int count = std::min(batch, (int) gemm.size() - i);
+        const void* blobs[kExl3PromptDq];
+        uint16_t *up[kExl3PromptDq], *down[kExl3PromptDq];
         for (int j = 0; j < count; ++j) {
             const int e = gemm[(size_t) (i + j)];
             const void* blob = prompt_exl3_host_blob(up_h_, l, e, NE);
@@ -426,22 +427,103 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             blobs[j] = blob;
             up[j] = exl3_up_f16_ + (size_t) j * matrix;
             down[j] = exl3_dn_f16_ + (size_t) j * matrix;
+            cursor[(size_t) (i + j)] = exl3_bounds_h_[e];
         }
         bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st);
         bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st);
-        for (int j = 0; j < count; ++j) {
-            const int e = gemm[(size_t) (i + j)];
-            uint16_t* act = exl3_gemm_act_ + (size_t) j * tile * wide;
-            float* product = exl3_gemm_prod_ + (size_t) j * tile * wide;
-            for (int t = exl3_bounds_h_[e]; t < exl3_bounds_h_[e + 1]; t += (int) tile) {
-                const int nr = std::min((int) tile, exl3_bounds_h_[e + 1] - t);
-                if (nr > (int) tile || t < 0 || t + nr > pairs)
+
+        bool more = true;
+        while (more) {
+            more = false;
+            int packed = 0;
+            int live = 0;
+            int nr_of[kExl3PromptDq];
+            int pack_of[kExl3PromptDq];
+            int tok_of[kExl3PromptDq];
+            for (int j = 0; j < count; ++j) {
+                const int e = gemm[(size_t) (i + j)];
+                const int left = exl3_bounds_h_[e + 1] - cursor[(size_t) (i + j)];
+                const int nr = std::min(tile, left);
+                nr_of[j] = nr;
+                pack_of[j] = packed;
+                tok_of[j] = cursor[(size_t) (i + j)];
+                if (nr <= 0) continue;
+                if (nr > tile || tok_of[j] < 0 || tok_of[j] + nr > pairs || packed + nr > wave_cap)
                     throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM tile exceeds its scratch");
-                expert_half(lat, eb_.tok + t, act, nr, LT, 0.f, st);
-                gemm_ex(up[j], F, LT, act, nr, product);
-                expert_half(product, nullptr, act, nr, F, g.clamp, st);
-                gemm_ex(down[j], LT, F, act, nr, product);
-                expert_scatter(product, eb_.dst + t, out, nr, LT, st);
+                expert_half(lat, eb_.tok + tok_of[j], exl3_gemm_act_ + (size_t) packed * (size_t) LT, nr, LT, 0.f, st);
+                packed += nr;
+                ++live;
+                cursor[(size_t) (i + j)] += nr;
+                if (cursor[(size_t) (i + j)] < exl3_bounds_h_[e + 1]) more = true;
+            }
+            if (live <= 0) break;
+
+            auto run_group = [&](bool up_proj) {
+                const int m = up_proj ? F : LT;
+                const int kdim = up_proj ? LT : F;
+                if (live == 1) {
+                    for (int j = 0; j < count; ++j) {
+                        if (nr_of[j] <= 0) continue;
+                        const uint16_t* w = up_proj ? up[j] : down[j];
+                        const uint16_t* x = exl3_gemm_act_ + (size_t) pack_of[j] * (size_t) kdim;
+                        float* y = exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) m;
+                        gemm_one(w, m, kdim, x, nr_of[j], y);
+                    }
+                    return;
+                }
+                cublasOperation_t transa[kExl3PromptDq], transb[kExl3PromptDq];
+                int m_a[kExl3PromptDq], n_a[kExl3PromptDq], k_a[kExl3PromptDq];
+                int lda[kExl3PromptDq], ldb[kExl3PromptDq], ldc[kExl3PromptDq], gsz[kExl3PromptDq];
+                float alpha[kExl3PromptDq], beta[kExl3PromptDq];
+                int g = 0;
+                const int slot = exl3_ptr_slot_ & 1;
+                exl3_ptr_slot_ ^= 1;
+                if (exl3_ptr_ev_[slot] && cudaEventSynchronize(exl3_ptr_ev_[slot]) != cudaSuccess)
+                    throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM pointer wait");
+                void** ptr_h = exl3_gemm_ptr_h_ + (size_t) slot * 3 * (size_t) batch;
+                for (int j = 0; j < count; ++j) {
+                    if (nr_of[j] <= 0) continue;
+                    transa[g] = CUBLAS_OP_T;
+                    transb[g] = CUBLAS_OP_N;
+                    m_a[g] = m;
+                    n_a[g] = nr_of[j];
+                    k_a[g] = kdim;
+                    lda[g] = kdim;
+                    ldb[g] = kdim;
+                    ldc[g] = m;
+                    gsz[g] = 1;
+                    alpha[g] = 1.f;
+                    beta[g] = 0.f;
+                    ptr_h[g] = up_proj ? (void*) up[j] : (void*) down[j];
+                    ptr_h[live + g] = exl3_gemm_act_ + (size_t) pack_of[j] * (size_t) kdim;
+                    ptr_h[2 * live + g] = exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) m;
+                    ++g;
+                }
+                if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
+                                    cudaMemcpyHostToDevice, st) != cudaSuccess ||
+                    cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)
+                    throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM pointers");
+                const cublasStatus_t grouped = cublasGemmGroupedBatchedEx(
+                    h, transa, transb, m_a, n_a, k_a, alpha, exl3_gemm_ptr_, CUDA_R_16F, lda, exl3_gemm_ptr_ + live,
+                    CUDA_R_16F, ldb, beta, exl3_gemm_ptr_ + 2 * live, CUDA_R_32F, ldc, live, gsz, CUBLAS_COMPUTE_32F);
+                if (grouped != CUBLAS_STATUS_SUCCESS) {
+                    for (int j = 0; j < count; ++j) {
+                        if (nr_of[j] <= 0) continue;
+                        const uint16_t* w = up_proj ? up[j] : down[j];
+                        const uint16_t* x = exl3_gemm_act_ + (size_t) pack_of[j] * (size_t) kdim;
+                        float* y = exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) m;
+                        gemm_one(w, m, kdim, x, nr_of[j], y);
+                    }
+                }
+            };
+
+            run_group(true);
+            expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
+            run_group(false);
+            for (int j = 0; j < count; ++j) {
+                if (nr_of[j] <= 0) continue;
+                expert_scatter(exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) LT, eb_.dst + tok_of[j], out, nr_of[j], LT,
+                               st);
             }
         }
     }
@@ -449,9 +531,6 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
     if (!fused.empty()) {
         std::vector<unsigned long long> ptr(fused.size());
         std::vector<int32_t> start(fused.size() + 1);
-        std::vector<int32_t> tok, dst;
-        tok.reserve((size_t) kExl3PromptFusedRows * (size_t) NE);
-        dst.reserve(tok.capacity());
         int32_t row = 0;
         for (size_t gidx = 0; gidx < fused.size(); ++gidx) {
             const int e = fused[gidx];
@@ -459,32 +538,26 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             if (!blob) throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
             ptr[gidx] = (unsigned long long) blob;
             start[gidx] = row;
-            for (int t = exl3_bounds_h_[e]; t < exl3_bounds_h_[e + 1]; ++t) {
-                tok.push_back(exl3_tok_h_[t]);
-                dst.push_back(exl3_dst_h_[t]);
-                ++row;
-            }
+            exl3_fuse_e_h_[gidx] = e;
+            row += exl3_bounds_h_[e + 1] - exl3_bounds_h_[e];
         }
         start[fused.size()] = row;
         const int32_t ng = (int32_t) fused.size();
         const int64_t fuse_cap = std::min<int64_t>((int64_t) rows_ * k, (int64_t) kExl3PromptFusedRows * NE);
         if (row < 0 || (int64_t) row > fuse_cap)
             throw std::runtime_error("mistral5: uniform EXL3 prompt fused plan exceeds its buffers");
-        if (row > 0) {
-            std::memcpy(exl3_tok_h_, tok.data(), (size_t) row * sizeof(int32_t));
-            std::memcpy(exl3_dst_h_, dst.data(), (size_t) row * sizeof(int32_t));
-        }
         if (cudaMemcpyAsync(exl3_fuse_ptr_, ptr.data(), ptr.size() * sizeof(unsigned long long), cudaMemcpyHostToDevice,
                             st) != cudaSuccess ||
             cudaMemcpyAsync(exl3_fuse_start_, start.data(), start.size() * sizeof(int32_t), cudaMemcpyHostToDevice, st) !=
                 cudaSuccess ||
             cudaMemcpyAsync(exl3_fuse_ng_, &ng, sizeof(ng), cudaMemcpyHostToDevice, st) != cudaSuccess ||
-            (row > 0 &&
-             (cudaMemcpyAsync(exl3_fuse_tok_, exl3_tok_h_, (size_t) row * sizeof(int32_t), cudaMemcpyHostToDevice, st) !=
-                  cudaSuccess ||
-              cudaMemcpyAsync(exl3_fuse_dst_, exl3_dst_h_, (size_t) row * sizeof(int32_t), cudaMemcpyHostToDevice, st) !=
-                  cudaSuccess)))
+            cudaMemcpyAsync(exl3_fuse_e_, exl3_fuse_e_h_, fused.size() * sizeof(int32_t), cudaMemcpyHostToDevice, st) !=
+                cudaSuccess ||
+            cudaStreamSynchronize(st) != cudaSuccess)
             throw std::runtime_error("mistral5: uniform EXL3 prompt fused plan");
+        if (row > 0)
+            expert_fuse_compact(eb_.tok, eb_.dst, eb_.bounds, exl3_fuse_e_, exl3_fuse_start_, exl3_fuse_tok_,
+                                exl3_fuse_dst_, ng, st);
         const bk::NativeExpertLayout L = expert_layout_for(g);
         bk::native_expert_grouped(L, exl3_fuse_ptr_, exl3_fuse_start_, exl3_fuse_ng_, exl3_fuse_dst_, exl3_fuse_tok_, ng,
                                   row, lat, exl3_scr_, out, st);

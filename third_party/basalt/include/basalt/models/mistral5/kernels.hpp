@@ -157,6 +157,9 @@ void peer_return(const PeerChain& c, const float* out, float* rows, const int32_
 /// The relu path rounds the capped tanh to BF16 before squaring, matching the EXL3 v8 decode and CPU experts.
 void expert_half(const float* x, const int32_t* tok, uint16_t* out, int rows, int width, float cap, void* stream);
 void expert_scatter(const float* x, const int32_t* dst, float* out, int rows, int width, void* stream);
+/// Copy each fused expert's sorted token and destination ids into a compact plan. `fuse_e` and `fuse_start` are device arrays.
+void expert_fuse_compact(const int32_t* tok, const int32_t* dst, const int32_t* bounds, const int32_t* fuse_e,
+                         const int32_t* fuse_start, int32_t* out_tok, int32_t* out_dst, int fused, void* stream);
 
 /// `rows` at most kBatchCap, rows * k at most 16 * kBatchCap. When a pair's expert is off the card (tab[e] == 0): advances `seq` (device), publishes the choices to ids_m and the
 /// experts' inputs x[r] of the rows with such a pair to x_m (width floats each, mapped), then the ticket and the ring.
