@@ -31,6 +31,7 @@ using ExpertCounts = std::array<int, kExpertBins>;
 enum class ExpertPath { Pipeline, Tile, Gemm, Small, Fused, Count };
 struct ExpertBin {
     int64_t pairs = 0;
+    int64_t path_pairs[(size_t) ExpertPath::Count]{};
     double ms[(size_t) ExpertPath::Count]{};
     double operator[](ExpertPath path) const { return ms[(size_t) path]; }
     bool apportioned = false;
@@ -83,6 +84,7 @@ class PrefillStageClock {
 public:
     // Count batch dispatches on this pass, including observer-only clocks.
     int strided_gemms = 0;
+    int vector_activations = 0;
     int grouped_attempts = 0;
     int grouped_gemms = 0;
     int tile_experts = 0;
@@ -145,7 +147,10 @@ public:
         mark(PrefillStage::Other);
         events_.wait(stamps_.back().event);
         for (const auto& g : groups_)
-            for (int b = 0; b < kExpertBins; ++b) times.bins[b].pairs += g.counts[b];
+            for (int b = 0; b < kExpertBins; ++b) {
+                times.bins[b].pairs += g.counts[b];
+                times.bins[b].path_pairs[(size_t) g.path] += g.counts[b];
+            }
         for (size_t i = 1; i < stamps_.size(); ++i) {
             const auto& s = stamps_[i];
             const double ms = events_.elapsed(stamps_[i - 1].event, s.event);

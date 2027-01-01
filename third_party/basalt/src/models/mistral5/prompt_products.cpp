@@ -598,7 +598,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
     std::vector<int> fused, gemm;
     prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
-    const auto policy = prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"), prompt_exl3_use_grouped_gemm());
+    const auto grouped = prompt_exl3_use_grouped_gemm();
+    auto policy = prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"), grouped);
     const bool strided = policy.strided;
     if (strided) prompt_exl3_order_by_rows(exl3_bounds_h_, gemm);
 
@@ -633,9 +634,11 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             if (!blob)
                 throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
         }
-        tiles = prompt_exl3_tiles(exl3_bounds_h_, gemm, pipeline, measure);
-        if (timing && pipeline) ++timing->pipeline_layers;
+        tiles = prompt_exl3_tiles(exl3_bounds_h_, gemm, pipeline, measure, policy.mixed);
+        if (timing && pipeline && tiles.rows) ++timing->pipeline_layers;
     }
+    // Preserve legacy scalar/grouped fallback on unsupported or unverified layers.
+    if (policy.mixed && !pipeline) policy = prompt_exl3_batch_policy("tile", grouped);
     bk::exl3_tile::UpTiming* up_time = nullptr;
     if (tiles.rows && timing && timing->measuring()) {
         up_time = &exl3_meta_->activation.tile;
@@ -803,9 +806,10 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
             run_group(true);
             mark(PrefillStage::Up);
-            if (pitch && policy.vector_activation)
+            if (pitch && policy.vector_activation) {
                 expert_wave_activation(exl3_gemm_prod_, exl3_gemm_act_, packed, F, g.clamp, st);
-            else
+                if (timing) ++timing->vector_activations;
+            } else
                 expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
             mark(PrefillStage::Activation);
             if (timing) {

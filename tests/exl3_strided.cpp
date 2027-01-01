@@ -18,7 +18,8 @@ struct Counts {
     nano::Exl3TilePlan tiles;
 };
 
-static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = false, bool pipeline = false) {
+static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = false,
+                    bool pipeline = false, bool mixed = false) {
     namespace t = basalt::kernels::exl3_tile;
     std::vector<int32_t> bounds{0};
     for (int n : lengths) bounds.push_back(bounds.back() + n);
@@ -33,7 +34,7 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
     Counts result;
     constexpr int batch = nano::kExl3PromptDq, capacity = batch * nano::kExl3PromptGemmTile;
     if (tiled) {
-        result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm, pipeline);
+        result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm, pipeline, false, mixed);
         if (pipeline) {
             std::vector<int> scheduled(lengths.size());
             const auto& schedule = result.tiles.groups[0].schedule;
@@ -50,12 +51,15 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
                     }
                 }
             }
-            for (size_t e = 0; e < lengths.size(); ++e)
-                require(scheduled[e] == (lengths[e] <= 24 ? 0 : (lengths[e] + 319) / 320), "segment count");
+            for (size_t e = 0; e < lengths.size(); ++e) {
+                const bool segmented = lengths[e] > 24 && (!mixed || lengths[e] < 2048);
+                require(scheduled[e] == (segmented ? (lengths[e] + 319) / 320 : 0), "segment count");
+            }
         }
         int short_runs = 0, long_runs = 0, rows = 0;
         for (int e = 0; e < (int) lengths.size(); ++e) {
-            if (lengths[e] < 25 || (!pipeline && lengths[e] > 320)) continue;
+            if (lengths[e] < 25 || (!pipeline && lengths[e] > 320) ||
+                (pipeline && mixed && lengths[e] >= 2048)) continue;
             if (lengths[e] <= 128) ++short_runs;
             else ++long_runs;
             rows += lengths[e];
@@ -64,6 +68,10 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
         require(result.tiles.small == short_runs && result.tiles.large == long_runs && result.tiles.rows == rows,
                 "whole-run tile selection");
     }
+    if (strided)
+        require(std::is_sorted(gemm.begin(), gemm.end(), [&](int a, int b) {
+            return lengths[a] > lengths[b] || (lengths[a] == lengths[b] && a < b);
+        }), "remaining matrix slots lost stable length order");
     for (int i = 0; i < (int) gemm.size(); ) {
         const int tile = nano::kExl3PromptGemmTile;
         const int count = std::min(batch, (int) gemm.size() - i);
@@ -73,6 +81,7 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
             if (!p.live) break;
             require(nano::prompt_exl3_wave_fits(p, count, bounds.back(), capacity, tile), "wave bounds");
             require(!p.pitch || (strided && p.live >= 2 && p.pitch <= tile), "unexpected strided wave");
+            std::vector<int> packed(p.packed, -1);
             int useful = 0, live = 0;
             for (int j = 0; j < count; ++j) {
                 const int e = gemm[i + j], n = p.wave.rows[j];
@@ -82,9 +91,19 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
                 require(p.offset[j] == (p.pitch ? j * p.pitch : useful), "overlapping rows");
                 require(p.offset[j] + n <= p.packed, "out of bounds");
                 require(p.wave.start[j] == bounds[e] + skip, "wrong expert");
-                for (int r = 0; r < n; ++r) ++seen[p.wave.start[j] + r];
+                for (int r = 0; r < n; ++r) packed[p.offset[j] + r] = p.wave.start[j] + r;
                 useful += n;
                 ++live;
+            }
+            for (int j = 0; j < count; ++j) {
+                const int n = p.wave.rows[j];
+                for (int r = 0; r < n; ++r) {
+                    const int id = packed[p.offset[j] + r];
+                    require(id == bounds[gemm[i + j]] + skip + r, "scatter changed pair");
+                    ++seen.at(id);
+                }
+                if (n && p.pitch) for (int r = n; r < p.pitch; ++r)
+                    require(packed[j * p.pitch + r] == -1, "padding contains real pair");
             }
             require(live == p.live && p.packed == (p.pitch ? live * p.pitch : useful), "wave size");
             require(16 * (p.packed - useful) <= useful, "padding budget exceeded");
@@ -223,8 +242,25 @@ int main() {
         require(!policy(mode, nullptr).pipeline && !policy(mode, nullptr).tile, "legacy rollback");
     require(!policy(nullptr, "on").pipeline, "grouped override");
     auto def = policy(nullptr, nullptr);
-    require(def.strided && def.tile && def.grouped && !def.vector_activation, "default hybrid dispatch");
-    require(policy("", "").tile && policy("", "").grouped, "empty default");
+    require(def.strided && def.tile && def.mixed && !def.grouped && def.vector_activation, "default hybrid dispatch");
+    require(policy("", "").mixed && !policy("", "").grouped, "empty default");
+    const auto pure = policy("pipeline", nullptr);
+    require(!pure.mixed && pure.grouped && !pure.vector_activation && pure.strided, "pure pipeline control");
+    require(!policy("pipeline", "0").grouped && policy("pipeline", "1").grouped &&
+            policy(nullptr, "0").mixed && !policy(nullptr, "1").mixed, "manual grouped precedence");
+    auto route = [&](const std::vector<int>& runs) {
+        return check(runs, def.strided, def.tile, def.pipeline, def.mixed);
+    };
+    const auto edge = route({2049, 24, 2047, 0, 25, 2048, 1, 321});
+    require(edge.tiles.rows == 2393 && edge.calls == 2, "hot split before segmentation");
+    require(route({2048}).calls == 1 && route({4097, 321}).calls == 3, "single hot compact waves");
+    require(route(std::vector<int>(9, 2049)).calls == 4, "8+1 across waves");
+    require(route({2082, 2081, 2047}).padding == 1, "second wave padding");
+    require(route({2082, 2077, 2047}).compact == 1, "reject excessive tail padding");
+    require(check({24, 25, 320, 321, 2047, 2048}, true, true, false, true).tiles.rows == 345,
+            "self-check failure restores whole-run tile cutoff");
+    route({16384, 16384, 16384, 16384, 2047, 8192, 25, 2049, 24});
+    route({2047, 2048, 2049, 4097, 24});  // fresh chunk, reclassify expert IDs
     require(policy(nullptr, "0").tile && !policy(nullptr, "0").grouped, "disable grouped fallback");
     require(!policy(nullptr, "1").strided && !policy(nullptr, "1").tile && policy(nullptr, "on").grouped,
             "legacy compact grouped");
@@ -294,5 +330,6 @@ int main() {
         if (trial % 4 == 0) runs.back() = 16384;
         check(runs, true, true);
         check(runs, true, true, true);
+        route(runs);
     }
 }

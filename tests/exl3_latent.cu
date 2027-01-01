@@ -186,7 +186,8 @@ static void layer(int n, int capacity, bool mixed) {
                         nano::prompt_exl3_grouped(std::getenv("KESTREL_EXL3_GROUPED_GEMM")));
                 const int tile = mixed ? 256 : nano::kExl3PromptGemmTile;
                 const int batch = mixed ? 1 : nano::kExl3PromptDq;
-                const bool tiled = policy.pipeline || (policy.tile && basalt::kernels::exl3_tile::capacity(n));
+                const bool tiled = policy.pipeline ? (!policy.mixed || n < nano::kExl3HotRows) :
+                                   policy.tile && basalt::kernels::exl3_tile::capacity(n);
                 const int waves = !mixed && tiled ? 1 :
                         ((g.n_used + batch - 1) / batch) * ((n + tile - 1) / tile);
                 require(!combined && gathers == waves && scatters == waves);
