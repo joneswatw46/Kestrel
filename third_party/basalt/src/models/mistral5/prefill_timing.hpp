@@ -3,6 +3,8 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
+#include <utility>
 #include <vector>
 
 namespace basalt::models::mistral5 {
@@ -36,11 +38,17 @@ class PrefillStageClock {
     PrefillStageClock*& active_;
     Events events_;
     std::vector<Stamp> stamps_;
+    std::function<void(PrefillStage)> observe_;
 
 public:
     PrefillStageClock(PrefillStageClock*& active, Events events) : active_(active), events_(events) {
         if (!events_.enabled()) return;
         mark(PrefillStage::Other);  // baseline
+        active_ = this;
+    }
+    // A stream observer can inspect stage boundaries without collecting elapsed times.
+    PrefillStageClock(PrefillStageClock*& active, Events events, std::function<void(PrefillStage)> observe)
+        : active_(active), events_(events), observe_(std::move(observe)) {
         active_ = this;
     }
     PrefillStageClock(const PrefillStageClock&) = delete;
@@ -50,6 +58,7 @@ public:
         for (const auto& stamp : stamps_) events_.destroy(stamp.event);
     }
     void mark(PrefillStage stage) {
+        if (observe_) return observe_(stage);
         stamps_.push_back({stage, {}});
         stamps_.back().event = events_.record();
     }

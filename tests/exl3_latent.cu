@@ -1,6 +1,7 @@
-// Exercise the lifetime across GEMM waves without a model. Synthetic FP16
-// projections [I;0] and [-I,0] give an exact CPU oracle for every output.
+// A diagonal GEMM oracle for the original overlap, then a complete synthetic
+// session block with independent buffers as the reference.
 #include "exl3_prompt_case.hpp"
+#include "exl3_session.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
@@ -111,6 +112,104 @@ static void run(cublasHandle_t blas, int rows, bool mixed) {
     std::printf("EXL3 rows=%d mixed=%d legacy mismatch confirmed, planned layout matches CPU\n", rows, mixed);
 }
 
+// Compare on the actual prompt stream. One status word per run comes back
+// after the residual commit, with no host wait at the observation points.
+enum Check : unsigned {
+    NonFinite = 1, EarlyWrite = 2, WrongHidden = 4, WrongRouted = 8, WrongOutput = 16,
+    LatentLive = 32, HiddenWritten = 64, HiddenLive = 128, RoutedLive = 256, OutputLive = 512
+};
+
+__global__ void inspect(const float* actual, const float* expected, int count, unsigned* flags,
+                        unsigned different, unsigned nonzero) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const float v = i < count ? actual[i] : 0.f;
+    const float ref = i < count && expected ? expected[i] : 0.f;
+    if (__syncthreads_or(!isfinite(v)) && threadIdx.x == 0) atomicOr(flags, unsigned(NonFinite));
+    if (__syncthreads_or(__float_as_uint(v) != __float_as_uint(ref)) && threadIdx.x == 0 && different)
+        atomicOr(flags, different);
+    if (__syncthreads_or(v != 0.f) && threadIdx.x == 0 && nonzero) atomicOr(flags, nonzero);
+}
+
+static void layer(int n, int capacity, bool mixed) {
+    using Stage = nano::PrefillStage;
+    const auto g = exl3_case::geometry(mixed);
+    if (nano::prompt_exl3_use_fused_prefill())
+        throw std::runtime_error("session lifetime test requires the default EXL3 GEMM path");
+    const int latent = n * g.n_latent, hidden = n * g.n_ff_exp, width = n * g.n_embd;
+    const int streams = width * nano::kStreams;
+    Buffer<float> lat(latent), ffh(hidden), routed(width), output(streams);
+    Buffer<unsigned> status(1);
+    for (bool independent : {true, false}) {
+        check(cudaMemset(status.p, 0, sizeof(unsigned)));
+        int gathers = 0, scatters = 0;
+        bool started = false, combined = false, mixer = false, finished = false, committed = false;
+        auto require = [](bool ok) {
+            if (!ok) throw std::runtime_error("unexpected EXL3 session stage order or wave count");
+        };
+        exl3_case::run_layer(n, capacity, mixed, independent, [&](Stage stage, const exl3_case::LayerView& w) {
+            auto test = [&](const float* p, const float* ref, int count, unsigned diff, unsigned live) {
+                inspect<<<(count + 255) / 256, 256, 0, w.stream>>>(p, ref, count, status.p, diff, live);
+                check(cudaGetLastError());
+            };
+            auto oracle = [&](float* ref, const float* p, int count, unsigned diff, unsigned live) {
+                if (independent)
+                    check(cudaMemcpyAsync(ref, p, count * sizeof(float), cudaMemcpyDeviceToDevice, w.stream));
+                test(p, ref, count, diff, live);
+            };
+            auto intact = [&] {
+                // The borrowed prefix holds exactly the routed FP32 values.
+                // In the independent run ffh must still be untouched (zero).
+                test(w.lat, lat.p, latent, EarlyWrite, 0);
+                const int borrowed = independent ? 0 : latent;
+                test(w.ffh + borrowed, nullptr, hidden - borrowed, EarlyWrite, 0);
+            };
+            if (stage == Stage::Route) {
+                require(!started && (w.lat != w.ffh) == independent);
+                started = true;
+                oracle(lat.p, w.lat, latent, EarlyWrite, LatentLive);
+                intact();
+            } else if (stage == Stage::Gather) {
+                require(started && !combined && gathers == scatters);
+                ++gathers;
+                intact();
+            } else if (stage == Stage::Scatter) {
+                require(!combined && gathers == scatters + 1);
+                ++scatters;
+            } else if (stage == Stage::Combine) {
+                // Ten equal runs. Uniform packs eight experts at a time,
+                // v8 issues one gather per expert per 256-row tile.
+                const int tile = mixed ? 256 : nano::kExl3PromptGemmTile;
+                const int batch = mixed ? 1 : nano::kExl3PromptDq;
+                const int waves = ((g.n_used + batch - 1) / batch) * ((n + tile - 1) / tile);
+                require(!combined && gathers == waves && scatters == waves);
+                combined = true;
+                intact();
+            } else if (stage == Stage::Attention) {
+                require(combined && !mixer);
+                mixer = true;
+                intact();  // GDP is done, the shared FFN has not started.
+            } else if (stage == Stage::Finish) {
+                require(mixer && !finished);
+                finished = true;
+                test(w.ffh, independent ? nullptr : lat.p, latent, HiddenWritten, 0);
+                oracle(ffh.p, w.ffh, hidden, WrongHidden, HiddenLive);
+            } else if (stage == Stage::Other) {
+                require(finished && !committed);
+                committed = true;
+                oracle(routed.p, w.routed, width, WrongRouted, RoutedLive);
+                oracle(output.p, w.streams, streams, WrongOutput, OutputLive);
+            }
+        });
+        unsigned flags = 0;
+        check(cudaMemcpy(&flags, status.p, sizeof(flags), cudaMemcpyDeviceToHost));
+        if (!committed || flags != (LatentLive | HiddenWritten | HiddenLive | RoutedLive | OutputLive)) {
+            std::fprintf(stderr, "N=%d B=%d mixed=%d independent=%d flags=%x\n", n, capacity, mixed, independent, flags);
+            throw std::runtime_error("session lifetime or independent-buffer comparison failed");
+        }
+    }
+    std::printf("EXL3 session N=%d B=%d mixed=%d FFN reuse and residuals match\n", n, capacity, mixed);
+}
+
 int main() {
     int devices = 0;
     const auto status = cudaGetDeviceCount(&devices);
@@ -121,6 +220,13 @@ int main() {
         if (cublasCreate(&blas) != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("cublasCreate");
         for (int rows : {4096, 16384})
             for (bool mixed : {false, true}) run(blas, rows, mixed);
+        for (bool mixed : {false, true}) {
+            layer(258, 512, mixed);
+            layer(512, 512, mixed);
+            layer(4096, 4096, mixed);
+            layer(4096, 16384, mixed);
+            layer(16384, 16384, mixed);
+        }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL %s\n", e.what());
         if (blas) cublasDestroy(blas);

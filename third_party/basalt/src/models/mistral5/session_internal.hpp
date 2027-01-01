@@ -327,6 +327,7 @@ protected:
     bool batch_end(std::optional<cudaError_t> synced) override;
 
 private:
+    friend struct Exl3SessionFixture;
     friend class PromptPath;
     friend class TpPromptPath;
     /// A batch window's segment: its session's rows [row0, row0 + rows) at pos, its keys' bound.
