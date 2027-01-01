@@ -1061,52 +1061,21 @@ bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string
     }
     uint64_t off = 0;
     std::ofstream out_idx(idx_path + ".tmp");
-    std::vector<std::string> names;
-    names.reserve(p.tensors.size());
     for (auto& [name, t] : p.tensors) {
-        t.offset = off;
-        off += t.bytes;
-        names.push_back(name);
-    }
-    std::vector<std::vector<uint8_t>> realized(names.size());
-    std::mutex realize_mu;
-    std::string realize_err;
-    std::atomic<size_t> next{0};
-    const unsigned workers = std::max(1u, std::thread::hardware_concurrency());
-    std::vector<std::thread> pool;
-    for (unsigned i = 0; i < workers; ++i) {
-        pool.emplace_back([&]() {
-            while (true) {
-                const size_t at = next.fetch_add(1);
-                if (at >= names.size()) return;
-                std::string local_err;
-                std::vector<uint8_t> host;
-                const auto found = p.tensors.find(names[at]);
-                if (found == p.tensors.end() || !native_exl3_realize(p, names[at], host, local_err) ||
-                    host.size() != found->second.bytes) {
-                    std::lock_guard<std::mutex> lock(realize_mu);
-                    if (realize_err.empty())
-                        realize_err = local_err.empty() ? names[at] + " native EXL3 realize size mismatch" : local_err;
-                    return;
-                }
-                realized[at] = std::move(host);
-            }
-        });
-    }
-    for (std::thread& worker : pool) worker.join();
-    if (!realize_err.empty()) {
-        ::close(fd);
-        err = realize_err;
-        return false;
-    }
-    for (size_t i = 0; i < names.size(); ++i) {
-        const TensorRef& t = p.tensors[names[i]];
-        if (::pwrite(fd, realized[i].data(), realized[i].size(), (off_t) t.offset) != (ssize_t) realized[i].size()) {
+        std::vector<uint8_t> host;
+        if (!native_exl3_realize(p, name, host, err) || host.size() != t.bytes) {
+            ::close(fd);
+            if (err.empty()) err = name + " native EXL3 realize size mismatch";
+            return false;
+        }
+        if (::pwrite(fd, host.data(), host.size(), (off_t) off) != (ssize_t) host.size()) {
             ::close(fd);
             err = "short write of native dense image";
             return false;
         }
-        out_idx << names[i] << ' ' << t.offset << ' ' << t.bytes << '\n';
+        t.offset = off;
+        out_idx << name << ' ' << off << ' ' << t.bytes << '\n';
+        off += t.bytes;
     }
     if (::fsync(fd) != 0) {
         ::close(fd);

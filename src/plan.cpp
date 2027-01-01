@@ -1562,9 +1562,11 @@ bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (is_kestrel_pack(model_dir) || (!cache_dir.empty() && is_kestrel_pack(cache_dir) &&
                                       fs::is_regular_file(cache_dir / "kestrel.manifest", ec))) {
         const fs::path pack = is_kestrel_pack(model_dir) ? model_dir : cache_dir;
+        if (!cache_dir.empty() && !refuse_basalt(cache_dir, err)) return false;
         std::vector<FileIdentity> pack_identities;
         std::string identity_err;
-        if (collect_process_identities(pack, pack_identities, identity_err) &&
+        if (is_kestrel_pack(model_dir) &&
+            collect_process_identities(pack, pack_identities, identity_err) &&
             try_reuse_process_verify(pack, cache_dir, pin_official, pack_identities))
             return true;
         return run_first_load(model_dir, cache_dir, pin_official, python, err);
@@ -1603,9 +1605,11 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
     if (is_kestrel_pack(model_dir) || (!cache_dir.empty() &&
                                       fs::is_regular_file(cache_dir / "kestrel.manifest", ec))) {
         const fs::path pack = is_kestrel_pack(model_dir) ? model_dir : cache_dir;
+        if (!cache_dir.empty() && !refuse_basalt(cache_dir, err)) return false;
         std::vector<FileIdentity> pack_identities;
         std::string identity_err;
-        const bool have_pack = collect_process_identities(pack, pack_identities, identity_err);
+        const bool have_pack = is_kestrel_pack(model_dir) &&
+            collect_process_identities(pack, pack_identities, identity_err);
         if (have_pack && try_reuse_process_verify(pack, cache_dir, pin_official, pack_identities)) {
             char buf[96];
             std::snprintf(buf, sizeof(buf), "process verify reused %.3f ms", elapsed_ms(started));
@@ -1675,6 +1679,11 @@ bool verify_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, b
         if (!require_nano_exl3_files(model_dir, err)) return false;
         if (!refuse_basalt(model_dir, err)) return false;
         if (process_hit && process_plan_identities_match(model_dir, cache_dir)) {
+            if (!cache_dir.empty() && !refuse_basalt(cache_dir, err)) return false;
+            std::string plan_err;
+            const fs::path plan_dir = find_plan_dir(model_dir, cache_dir, plan_err);
+            if (plan_dir.empty() || !refuse_basalt(plan_dir, err))
+                return fail(err, plan_dir.empty() ? "missing model.lock, model.kir, or execution.kplan" : err);
             char buf[96];
             std::snprintf(buf, sizeof(buf), "verify %.3f ms", elapsed_ms(started));
             log_plan_phase(buf);

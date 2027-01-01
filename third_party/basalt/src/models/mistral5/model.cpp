@@ -669,6 +669,10 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         const bool packed = (path.size() >= 8 && path.compare(path.size() - 8, 8, ".kestrel") == 0) ||
                             std::filesystem::is_regular_file(std::filesystem::path(path) / "kestrel.manifest");
         if (pack_.native.content_id.size() != 64) return fail("native Nano content_id is missing");
+        for (char ch : pack_.native.content_id) {
+            const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            if (!hex) return fail("native Nano content_id is not a SHA-256");
+        }
         std::string dense_name = "native-dense-" + pack_.native.content_id + ".bin";
         std::string expert_name = "native-experts-" + pack_.native.content_id + ".bin";
         if (kestrel::unpinned_weights_env() && !packed) {

@@ -233,7 +233,10 @@ def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
     dest = Path(dest) if dest is not None else _plan_dir(root, cache)
     dest.mkdir(parents=True, exist_ok=True)
     refuse_basalt(dest)
+    identities = _identities(root)
     hashes = hash_files(root)
+    if _identities(root) != identities:
+        raise NanoExl3Error("source changed during hash")
     index = json.loads((root / "model.safetensors.index.json").read_text())
     weight_map = index.get("weight_map") or {}
     tensors = []
@@ -294,7 +297,7 @@ def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
     (dest / "model.kir").write_bytes(kir_raw)
     (dest / "execution.kplan").write_bytes(json.dumps(plan, separators=(",", ":"), sort_keys=True).encode())
     try:
-        write_hash_receipt(dest, root, hashes, _identities(root))
+        write_hash_receipt(dest, root, hashes, identities)
     except OSError:
         pass
     _ = pin_official
@@ -331,6 +334,7 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
         hashes, reused, identities = exl3_digests(root, dest)
     if lock.get("files") != hashes:
         raise NanoExl3Error("hash mismatch: Nano EXL3 files")
+    expected_id = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
     if lock.get("format") != "exl3" or lock.get("codebook") != "mul1":
         raise NanoExl3Error("model.lock is not the Nano EXL3 mul1 format")
     if _missing_layout_id(dest):
@@ -338,6 +342,8 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
         lock = json.loads((dest / "model.lock").read_text())
     kir = json.loads((dest / "model.kir").read_text())
     plan = json.loads((dest / "execution.kplan").read_text())
+    if kir.get("content_id") != expected_id:
+        raise NanoExl3Error("hash mismatch: model.kir content_id")
     kir_raw = (dest / "model.kir").read_bytes()
     if lock.get("ir_sha256") != hashlib.sha256(kir_raw).hexdigest():
         raise NanoExl3Error("hash mismatch: model.kir")
