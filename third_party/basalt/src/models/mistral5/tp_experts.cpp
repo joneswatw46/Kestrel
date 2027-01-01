@@ -2,6 +2,7 @@
 #include "models/mistral5/tp_experts_impl.hpp"
 
 #include "basalt/core/ram_load.hpp"
+#include "basalt/core/startup_timing.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/program/expert_spill.hpp"
 #include <iterator>
@@ -106,6 +107,7 @@ bool TpExpertStore::open(const Config& cfg, TpWorker& worker, core::LoadPlan& re
             return refuse(err, "cannot allocate the RAM expert tier (" + std::to_string(p.ram_total >> 20) + " MiB)");
         core::LoadItem it;
         it.file = file;
+        it.expert = true;
         it.off = cfg.experts_range.offset + cfg.layers[(size_t) l].offset;
         it.bytes = span;
         it.host = p.ram[(size_t) l].data();
@@ -149,9 +151,13 @@ bool TpExpertStore::attach(TpWorker& worker, std::string& err) {
     }
     std::vector<uint64_t> bbs((size_t) p.NL);
     for (int l = 0; l < p.NL; ++l) bbs[(size_t) l] = p.blob_bytes(l);
+    const kestrel::startup::Stage down{"w_down_permute"};
     p.sparse_down_on = tp_ex_sparse::enable_sparse_down(p.NL, p.NE, p.width, p.cfg.n_ff_exp, bbs, p.ram, p.fmt,
                                                         p.down_off, p.down_bytes);
+    if (p.sparse_down_on) down.finish("build");
+    const kestrel::startup::Stage seed{"vram_seed"};
     if (!p.fill(worker, filled, err)) return false;
+    seed.finish();
     const uint64_t all = p.all_layers_mask();
     p.place(worker, all);
     if (!p.upload(nullptr, nullptr, worker, err, all)) return false;

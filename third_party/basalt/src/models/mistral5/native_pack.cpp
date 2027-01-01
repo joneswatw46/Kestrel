@@ -4,10 +4,12 @@
 #include "models/mistral5/native_exl3.hpp"
 #include "models/mistral5/native_plan.hpp"
 #include "plan.hpp"
+#include "load_order.hpp"
 #include "kestrel_weights.hpp"
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
+#include "basalt/core/startup_timing.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -24,10 +26,10 @@
 #include <fstream>
 #include <iterator>
 #include <map>
-#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace basalt::models::mistral5 {
@@ -264,43 +266,31 @@ bool map_kir_tensors(const fs::path& root, NativeIndex& ix, const std::map<std::
         err = "KIR tensor inventory does not match the official shards";
         return false;
     }
-    std::map<std::string, NativeTensor> mapped;
+    const bool packed = kestrel::is_converted_only_pack(root);
+    auto live = ix.src.begin();
     for (const auto& [name, rec] : kir) {
-        const auto live = ix.src.find(name);
-        if (live == ix.src.end()) {
+        // Both inventories are ordered maps. Advance in tandem, retaining
+        // the first missing KIR name even if there is an extra live tensor.
+        while (live != ix.src.end() && live->first < name) ++live;
+        if (live == ix.src.end() || live->first != name) {
             err = "KIR tensor missing from official shards: " + name;
             return false;
         }
-        const NativeTensor& got = live->second;
-        const bool packed = kestrel::is_converted_only_pack(root);
-        const std::string shard = fs::path(got.shard).filename().string();
+        NativeTensor& got = live++->second;
         if (packed) {
             if (got.dtype != rec.dtype || got.shape != rec.shape || got.bytes != rec.size) {
                 err = "KIR tensor mismatch: " + name;
                 return false;
             }
-        } else if (shard != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape ||
+        } else if (fs::path(got.shard).filename().string() != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape ||
                    got.offset != rec.offset || got.bytes != rec.size) {
             err = "KIR tensor mismatch: " + name;
             return false;
         }
-        NativeTensor mapped_rec;
-        mapped_rec.shard = packed ? got.shard : (root / rec.shard).string();
-        mapped_rec.dtype = rec.dtype;
-        mapped_rec.shape = rec.shape;
-        mapped_rec.offset = packed ? got.offset : rec.offset;
-        mapped_rec.bytes = rec.size;
-        mapped_rec.format = rec.format;
-        mapped_rec.layout_path = rec.layout_path;
-        mapped.emplace(name, std::move(mapped_rec));
+        if (!packed) got.shard = (root / rec.shard).string();
+        got.format = rec.format;
+        got.layout_path = rec.layout_path;
     }
-    for (const auto& [name, _] : ix.src) {
-        if (!kir.count(name)) {
-            err = "official tensor missing from model.kir: " + name;
-            return false;
-        }
-    }
-    ix.src = std::move(mapped);
     return true;
 }
 
@@ -478,12 +468,11 @@ bool require_float_src(const Pack& p, const std::string& name, std::string& err)
     return require_format(p, name, it->second.format, err);
 }
 
-bool assemble_from_load_order(Pack& p, std::string& err) {
+bool assemble_from_load_order(Pack& p, const kestrel::LoadOrderIndex& order, std::string& err) {
     const Geometry& g = p.geo;
     const int64_t H = g.n_embd;
     const int64_t conv_q = g.gdp.q_cols(), conv_k = g.gdp.k_cols(), conv_v = g.gdp.v_cols(), gdp_out = g.gdp.out_cols();
-    std::set<std::string> seen;
-    auto have = [&](const std::string& name) { return seen.count(name) != 0; };
+    auto have = [&](const std::string& name) { return order.contains(name); };
     auto have_all = [&](const std::vector<std::string>& names) {
         for (const std::string& name : names)
             if (!have(name)) return false;
@@ -504,7 +493,7 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
         }
         return true;
     };
-    auto bind_ready = [&]() -> bool {
+    auto bind_recipes = [&]() -> bool {
         if (have({"norm.weight"}) && !p.native.recipes.count("output_norm")) {
             if (!require_float_src(p, "norm.weight", err)) return false;
             add_f32(p, "output_norm", "norm.weight", {(uint64_t) H});
@@ -717,9 +706,10 @@ bool assemble_from_load_order(Pack& p, std::string& err) {
             err = "KIR tensor missing: " + name;
             return false;
         }
-        seen.insert(name);
-        if (!bind_ready()) return false;
     }
+    // The complete order was validated before binding. Each destination
+    // depends on a fixed group of names, independent of unrelated experts.
+    if (!bind_recipes()) return false;
     auto need_dest = [&](const std::string& name) {
         if (p.native.recipes.count(name)) return true;
         err = "layout identity mismatch: load_order did not bind " + name;
@@ -900,6 +890,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     if (!verify_native_plan(path, err)) return false;
+    const kestrel::startup::Stage binding{"native_parse_bind"};
     kestrel::LayoutMapping mapping;
     std::filesystem::path cache;
     if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) cache = env;
@@ -961,16 +952,23 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
                       p.native.projections_kernel.c_str(), p.native.restore_kernel.c_str());
 
     const Geometry& g = p.geo;
-    if (!assemble_from_load_order(p, err)) return false;
+    const kestrel::LoadOrderIndex order(p.native.load_order);
+    if (!assemble_from_load_order(p, order, err)) return false;
     basalt::log::info("basalt mistral5", "native assemble: bound dest tensors from KIR load_order");
     if (g.vision) add_vision(p, g);
-    auto in_order = [](const std::vector<std::string>& order, const std::string& name) {
-        return std::find(order.begin(), order.end(), name) != order.end();
+    struct ConcatHash {
+        size_t operator()(const std::vector<std::string>& names) const {
+            size_t h = 0;
+            for (const auto& name : names) h = h * 31 + std::hash<std::string>{}(name);
+            return h;
+        }
     };
+    const std::unordered_set<std::vector<std::string>, ConcatHash> concats(
+        p.native.concat_sources.begin(), p.native.concat_sources.end());
     for (const auto& [name, rec] : p.native.recipes) {
         for (const std::string& src : rec.srcs) {
             if (!need_src(p, src, err)) return false;
-            if (!p.native.load_order.empty() && !in_order(p.native.load_order, src)) {
+            if (!p.native.load_order.empty() && !order.contains(src)) {
                 err = "layout identity mismatch: load_order missing " + src;
                 return false;
             }
@@ -985,14 +983,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
             }
         }
         if (rec.srcs.size() > 1 && !p.native.concat_sources.empty() && name.rfind("v.", 0) != 0) {
-            std::vector<std::string> from_load;
-            for (const std::string& src : p.native.load_order)
-                if (std::find(rec.srcs.begin(), rec.srcs.end(), src) != rec.srcs.end())
-                    from_load.push_back(src);
-            bool matched = false;
-            for (const auto& sources : p.native.concat_sources)
-                if (sources == from_load) matched = true;
-            if (!matched || from_load != rec.srcs) {
+            if (!order.ordered(rec.srcs) || !concats.count(rec.srcs)) {
                 err = "layout identity mismatch: concat order for " + name;
                 return false;
             }
@@ -1059,13 +1050,14 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
                     err = "layout identity mismatch: expert packing for " + wn;
                     return false;
                 }
-                if (!in_order(p.native.load_order, wn) || !in_order(p.native.load_order, sn)) {
+                if (!order.contains(wn) || !order.contains(sn)) {
                     err = "layout identity mismatch: load_order missing " + wn;
                     return false;
                 }
             }
         }
     }
+    binding.finish(kestrel::unpinned_weights_env() ? "nano_unpinned" : "nano_mxfp4");
     return true;
 }
 
@@ -1179,6 +1171,7 @@ bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>
 
 bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err) {
     if (p.native_exl3_kernel()) return native_exl3_materialize_dense(p, dest, err);
+    const kestrel::startup::Stage cache_time{"dense_cache"};
     const std::string idx_path = dest + ".idx";
     uint64_t expect = 0;
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
@@ -1221,6 +1214,7 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         }
         if (seen == p.tensors.size()) {
             basalt::log::info("basalt mistral5", "native dense image reused, %llu bytes", (unsigned long long) expect);
+            cache_time.finish("reuse");
             return true;
         }
         err = "native dense index is short";
@@ -1300,6 +1294,7 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     if (!native_fsync_path(stamp_path, err)) return false;
     native_fsync_dir(fs::path(dest).parent_path().string());
     basalt::log::info("basalt mistral5", "native dense image durable, %llu bytes", (unsigned long long) expect);
+    cache_time.finish("build");
     return true;
 }
 
@@ -1317,6 +1312,7 @@ std::string expert_cache_identity(const Pack& p) {
 
 bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {
     if (p.native_exl3_kernel()) return native_exl3_write_experts(p, dest, err);
+    const kestrel::startup::Stage cache_time{"expert_cache"};
     const Geometry& g = p.geo;
     const int layers = (int) p.experts.size();
     const uint64_t expect = p.experts.empty() ? 0 : p.experts.back().offset + p.experts.back().blob_bytes * (uint64_t) g.n_expert;
@@ -1326,8 +1322,10 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
     std::ifstream stamp(stamp_path);
     std::string recorded;
     if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity)
+    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity) {
+        cache_time.finish("reuse");
         return true;
+    }
     const std::string tmp = dest + ".tmp";
     const int fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd < 0) {
@@ -1343,6 +1341,7 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
         err = "native expert layer map is short";
         return false;
     }
+    const kestrel::LoadOrderIndex order(p.native.load_order);
     const int up_rows = g.n_ff_exp, up_cols = g.n_latent, dn_rows = g.n_latent, dn_cols = g.n_ff_exp;
     std::vector<uint8_t> codes, scales, blob(p.experts[0].blob_bytes);
     for (int li = 0; li < layers; ++li) {
@@ -1372,10 +1371,7 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
                     err = "layout identity mismatch: expert layout path for " + wn;
                     return false;
                 }
-                if (std::find(p.native.load_order.begin(), p.native.load_order.end(), wn) ==
-                        p.native.load_order.end() ||
-                    std::find(p.native.load_order.begin(), p.native.load_order.end(), sn) ==
-                        p.native.load_order.end()) {
+                if (!order.contains(wn) || !order.contains(sn)) {
                     ::close(fd);
                     err = "layout identity mismatch: load_order missing " + wn;
                     return false;
@@ -1426,6 +1422,7 @@ bool native_write_experts(const Pack& p, const std::string& dest, std::string& e
     if (!native_fsync_path(stamp_path, err)) return false;
     native_fsync_dir(fs::path(dest).parent_path().string());
     basalt::log::info("basalt mistral5", "native expert cache durable, %llu bytes", (unsigned long long) expect);
+    cache_time.finish("build");
     return true;
 }
 

@@ -95,6 +95,7 @@ struct LoadItem {
                                       ///< the plan), instead of its destination's: `n-gram table`
     std::shared_ptr<const HostSpan> span{};   ///< what `host` is planned in, while another thread backs it
     Completion ready{};
+    bool expert = false;             ///< distinguish expert reads in the startup timing trace
 };
 
 /// An ordered list of items over a set of files.
@@ -166,7 +167,7 @@ public:
 
     /// Executes `plan`: its file reads, its steps, then its copies from memory; complete when it returns true.  False with `err` on
     /// the first failure (the rest of the plan is not read).  The calling thread's current device is as it was.
-    bool run(const LoadPlan& plan, std::string& err);
+    bool run(const LoadPlan& plan, std::string& err, bool startup = false);
     /// Frees the staging buffers (pinned when the plan wrote a card); the next run allocates them again.
     void release_staging();
     /// Whether every byte read so far came around the file cache (a file that would not open that way, or a read that

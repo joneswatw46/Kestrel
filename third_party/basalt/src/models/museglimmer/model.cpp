@@ -5,6 +5,7 @@
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/native_pack.hpp"
 #include "plan.hpp"
+#include "native_start.hpp"
 #include "models/museglimmer/places.hpp"
 #include "models/museglimmer/prompt.hpp"
 
@@ -354,9 +355,9 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     if (req.paths.empty()) return {model::Status::Error, "museglimmer: no model path"};
     std::string err;
     const std::string& path = req.paths.front();
-    const bool native = is_official_dir(path);
+    const bool native = req.native_start || is_official_dir(path);
     if (native) {
-        if (!open_native(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
+        if (!kestrel::take_native(req.native_start, path, pack_, err, open_native)) return {model::Status::Error, "museglimmer: " + err};
         if (req.draft && pack_.geo.draft.layers <= 0)
             return {model::Status::Error, "museglimmer: --spec >= 2 needs a verified assistant directory"};
         if (req.vision && !pack_.find("v.patch_embd"))

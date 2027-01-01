@@ -9,6 +9,7 @@
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/log.hpp"
+#include "basalt/core/startup_timing.hpp"
 
 #include <openssl/evp.h>
 
@@ -879,6 +880,7 @@ bool open_exl3(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     if (!verify_native_plan(path, err)) return false;
+    const kestrel::startup::Stage binding{"native_parse_bind"};
     kestrel::LayoutMapping mapping;
     std::filesystem::path cache;
     if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) cache = env;
@@ -979,6 +981,7 @@ bool open_exl3(const std::string& path, Pack& p, std::string& err) {
     p.geo.ex_gu_type = p.experts.empty() ? 39 : p.experts.front().gu_type;
     p.geo.ex_d_type = p.experts.empty() ? 39 : p.experts.front().d_type;
     p.geo.exl3_v8 = mixed;
+    binding.finish(mixed ? "exl3_mixed" : "exl3_uniform");
     p.experts_range = core::FileRange();
     basalt::log::info("basalt mistral5", "native EXL3 open: %zu tensors, %d expert layers, mixed=%d",
                       p.native.src.size(), layers, mixed ? 1 : 0);
@@ -1018,6 +1021,7 @@ bool native_exl3_realize(const Pack& p, const std::string& name, std::vector<uin
 }
 
 bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string& err) {
+    const kestrel::startup::Stage cache_time{"dense_cache"};
     const std::string stamp_path = dest + ".mapping";
     const std::string identity = dense_identity(p, err);
     if (identity.empty()) return false;
@@ -1045,6 +1049,7 @@ bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string
         if (seen == p.tensors.size()) {
             basalt::log::info("basalt mistral5", "native EXL3 dense image reused, %llu bytes",
                               (unsigned long long) expect);
+            cache_time.finish("reuse");
             return true;
         }
         err = "native dense index is short";
@@ -1115,10 +1120,12 @@ bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string
         std::chrono::steady_clock::now() - dense_started).count();
     basalt::log::info("basalt mistral5", "native EXL3 dense image durable, %llu bytes, %.3f ms",
                       (unsigned long long) expect, dense_ms);
+    cache_time.finish("build");
     return true;
 }
 
 bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::string& err) {
+    const kestrel::startup::Stage cache_time{"expert_cache"};
     const Geometry& g = p.geo;
     uint64_t expect = 0;
     for (const ExpertLayer& el : p.experts) expect += el.total_bytes(g.n_expert);
@@ -1134,8 +1141,10 @@ bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::stri
     std::ifstream stamp(stamp_path);
     std::string recorded;
     if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity)
+    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity) {
+        cache_time.finish("reuse");
         return true;
+    }
     const std::string tmp = dest + ".tmp";
     const int fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd < 0) {
@@ -1223,6 +1232,7 @@ bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::stri
     native_fsync_dir(fs::path(dest).parent_path().string());
     basalt::log::info("basalt mistral5", "native EXL3 expert cache durable, %llu bytes",
                       (unsigned long long) expect);
+    cache_time.finish("build");
     return true;
 }
 

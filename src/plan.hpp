@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -65,6 +66,11 @@ bool verify_startup_plan(const std::filesystem::path& model_dir,
                          bool pin_official,
                          std::string& err);
 
+// Capture the inputs to one native start. Recheck before transferring its
+// bound pack from the adapter to the model, even on a warm cache hit.
+using NativeInputCheck = std::function<bool(std::string&)>;
+NativeInputCheck watch_native_inputs(const std::filesystem::path& root, std::string& err);
+
 // First load measures the checkpoint and writes the three plan files when
 // they are all missing. If any plan file already exists, this is a no-op
 // and the caller must verify. A mismatch is never rewritten.
@@ -73,6 +79,11 @@ bool ensure_startup_plan(const std::filesystem::path& model_dir,
                          bool pin_official,
                          std::string& err,
                          const std::string& python = {});
+
+// Shared native verification gate for both model families.
+bool verify_native_start(const std::filesystem::path& model_dir,
+                         const std::filesystem::path& cache_dir,
+                         bool pin_official, std::string& err);
 
 // Read the recorded layout and select the engine mapping. Fails when the
 // identity is missing or the engine has no mapping for it.

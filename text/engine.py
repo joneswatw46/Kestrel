@@ -21,6 +21,25 @@ from pathlib import Path
 from text.muse_template import render_atem
 from text.vision import concat_embeddings, decode_data_url, parse_enc_ok
 
+# Only forward fixed-schema events. The diagnostic stream also carries paths,
+# model-provided names and other text that must stay off the service log.
+_STARTUP_EVENT = re.compile(
+    r'kestrel-startup \{"stage":"(?:native_open|native_verify|native_parse_bind|dense_cache|expert_cache|'
+    r'dense_read|expert_ram_read|expert_vram_read|file_reads|w_down_permute|vram_seed)",'
+    r'"start_us":[0-9]+,"duration_us":[0-9]+,"detail":"(?:build|reuse|direct|buffered|mixed|'
+    r'nano_mxfp4|nano_unpinned|exl3_uniform|exl3_mixed|muse)?"\}'
+)
+
+
+def startup_us() -> int:
+    return time.monotonic_ns() // 1000
+
+
+def startup_stage(stage: str, start_us: int, detail: str = "") -> None:
+    event = dict(stage=stage, start_us=start_us, duration_us=startup_us() - start_us, detail=detail)
+    print("kestrel-startup " + json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
+
+
 # Official NemoChonk Nano recommended sampling. Clients may override any field.
 DEFAULT_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}
 # Official Meta Muse Glimmer 1.5 sampling. Clients may override any field.
@@ -531,6 +550,9 @@ class ProcessEngine:
                 self.resident_fallback = True
                 print(line, end="", file=sys.stderr, flush=True)
             stripped = line.strip()
+            if _STARTUP_EVENT.fullmatch(stripped):
+                print(stripped, file=sys.stderr, flush=True)
+                continue
             if self.pool_workers is not None and "active workers" in stripped:
                 match = re.search(r"expert pool: (\d+) active workers", stripped)
                 if match:
@@ -713,6 +735,7 @@ class ProcessEngine:
                 raise EngineError(f"engine closed during generation: {e}") from e
 
     def _start(self) -> None:
+        started = startup_us()
         self.actual_kv = None
         self._ready = False
         self.info = {}
@@ -792,6 +815,7 @@ class ProcessEngine:
                     if self.slots > 1:
                         self._start_dispatcher()
                     self._ready = True
+                    startup_stage("engine_ready", started, "trial" if self.trial else "")
                     return
             raise EngineError("engine did not become READY")
         except BaseException:

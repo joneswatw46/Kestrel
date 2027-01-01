@@ -448,9 +448,11 @@ def measure_load_order(params: dict, tensors: dict, source_order: list[str]) -> 
     if not prefixes:
         return list(source_order)
     load = []
+    seen = set()
 
     def add(name):
-        if name in tensors and name not in load:
+        if name in tensors and name not in seen:
+            seen.add(name)
             load.append(name)
 
     for prefix, letter in prefixes:
@@ -471,7 +473,7 @@ def measure_load_order(params: dict, tensors: dict, source_order: list[str]) -> 
                 add(prefix + "attention.indexer.wq_b.weight")
                 for src in CONCAT_TEMPLATES[1]["sources"]:
                     add(prefix + src)
-        if letter in "ME*" and (prefix.startswith("mtp_") or True):
+        if letter in "ME*":
             add(prefix + "gate.weight")
             n_expert = ((params.get("moe") or {}).get("num_experts"))
             if isinstance(n_expert, int):

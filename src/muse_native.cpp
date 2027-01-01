@@ -1,6 +1,8 @@
 // Official Muse Glimmer NVFP4 directory index: read safetensors, honor KIR
 // records, and realize NVFP4_PLANES for the existing museglimmer kernels.
 #include "muse_native.hpp"
+#include "load_order.hpp"
+#include "../third_party/basalt/include/basalt/core/startup_timing.hpp"
 #include "kestrel_weights.hpp"
 
 #include <fcntl.h>
@@ -628,10 +630,11 @@ bool match_kir(const std::map<std::string, LiveTensor>& live, const std::map<std
                std::string& err) {
     if (kir.size() != live.size())
         return fail(err, "KIR tensor inventory does not match the official shards");
+    auto it = live.begin();
     for (const auto& [name, rec] : kir) {
-        const auto it = live.find(name);
-        if (it == live.end()) return fail(err, "KIR tensor missing from official shards: " + name);
-        const LiveTensor& got = it->second;
+        while (it != live.end() && it->first < name) ++it;
+        if (it == live.end() || it->first != name) return fail(err, "KIR tensor missing from official shards: " + name);
+        const LiveTensor& got = it++->second;
         const bool packed = got.shard == "muse-native-dense.bin" || got.shard == "native-assistant.bin";
         if (packed) {
             if (got.dtype != rec.dtype || got.shape != rec.shape || got.size != rec.size)
@@ -654,9 +657,6 @@ bool match_kir(const std::map<std::string, LiveTensor>& live, const std::map<std
             return fail(err, "layout identity mismatch: tensor " + name +
                         " layout path does not match format " + rec.format);
     }
-    for (const auto& [name, _] : live) {
-        if (!kir.count(name)) return fail(err, "official tensor missing from model.kir: " + name);
-    }
     return true;
 }
 
@@ -675,30 +675,30 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
     }
     if (n_layers <= 0) return fail(err, "model.kir has no Muse language layers");
 
-    std::set<std::string> seen;
+    const LoadOrderIndex seen(ix.load_order);
     auto ready_fp4 = [&](const std::vector<std::string>& bases) {
         for (const std::string& base : bases) {
-            if (!seen.count(base + ".weight") || !seen.count(base + ".weight_scale") ||
-                !seen.count(base + ".weight_scale_2"))
+            if (!seen.contains(base + ".weight") || !seen.contains(base + ".weight_scale") ||
+                !seen.contains(base + ".weight_scale_2"))
                 return false;
         }
         return true;
     };
-    auto bind_ready = [&]() -> bool {
+    auto bind_recipes = [&]() -> bool {
         if (ready_fp4({"model.language_model.embed_tokens"}) && !ix.recipes.count("token_embd.weight")) {
             if (!add_fp4(ix, "token_embd", {"model.language_model.embed_tokens"}, err)) return false;
         }
         if (ready_fp4({"lm_head"}) && !ix.recipes.count("output.weight")) {
             if (!add_fp4(ix, "output", {"lm_head"}, err)) return false;
         }
-        if (seen.count("model.language_model.norm.weight") && !ix.recipes.count("output_norm.weight")) {
+        if (seen.contains("model.language_model.norm.weight") && !ix.recipes.count("output_norm.weight")) {
             if (!add_copy(ix, "output_norm.weight", "model.language_model.norm.weight", kTypeBF16, err))
                 return false;
         }
         for (int l = 0; l < n_layers; ++l) {
             const std::string L = "model.language_model.layers." + std::to_string(l) + ".";
             const std::string b = "blk." + std::to_string(l) + ".";
-            if (seen.count(L + "input_layernorm.weight") && !ix.recipes.count(b + "attn_norm.weight")) {
+            if (seen.contains(L + "input_layernorm.weight") && !ix.recipes.count(b + "attn_norm.weight")) {
                 if (!add_copy(ix, b + "attn_norm.weight", L + "input_layernorm.weight", kTypeBF16, err))
                     return false;
             }
@@ -711,13 +711,13 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
             if (ready_fp4({L + "self_attn.o_proj"}) && !ix.recipes.count(b + "attn_output.weight")) {
                 if (!add_fp4(ix, b + "attn_output", {L + "self_attn.o_proj"}, err)) return false;
             }
-            if (seen.count(L + "post_attention_layernorm.weight") &&
+            if (seen.contains(L + "post_attention_layernorm.weight") &&
                 !ix.recipes.count(b + "post_attention_norm.weight")) {
                 if (!add_copy(ix, b + "post_attention_norm.weight", L + "post_attention_layernorm.weight",
                               kTypeBF16, err))
                     return false;
             }
-            if (seen.count(L + "pre_feedforward_layernorm.weight") &&
+            if (seen.contains(L + "pre_feedforward_layernorm.weight") &&
                 !ix.recipes.count(b + "ffn_norm.weight")) {
                 if (!add_copy(ix, b + "ffn_norm.weight", L + "pre_feedforward_layernorm.weight", kTypeBF16,
                               err))
@@ -732,21 +732,21 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
             if (ready_fp4({L + "mlp.down_proj"}) && !ix.recipes.count(b + "ffn_down.weight")) {
                 if (!add_fp4(ix, b + "ffn_down", {L + "mlp.down_proj"}, err)) return false;
             }
-            if (seen.count(L + "mlp.gate_proj.input_scale") &&
+            if (seen.contains(L + "mlp.gate_proj.input_scale") &&
                 !ix.recipes.count(b + "ffn_gate.input_scale")) {
                 if (!add_scalar(ix, b + "ffn_gate.input_scale", L + "mlp.gate_proj.input_scale", err))
                     return false;
             }
-            if (seen.count(L + "mlp.up_proj.input_scale") && !ix.recipes.count(b + "ffn_up.input_scale")) {
+            if (seen.contains(L + "mlp.up_proj.input_scale") && !ix.recipes.count(b + "ffn_up.input_scale")) {
                 if (!add_scalar(ix, b + "ffn_up.input_scale", L + "mlp.up_proj.input_scale", err))
                     return false;
             }
-            if (seen.count(L + "mlp.down_proj.input_scale") &&
+            if (seen.contains(L + "mlp.down_proj.input_scale") &&
                 !ix.recipes.count(b + "ffn_down.input_scale")) {
                 if (!add_scalar(ix, b + "ffn_down.input_scale", L + "mlp.down_proj.input_scale", err))
                     return false;
             }
-            if (seen.count(L + "post_feedforward_layernorm.weight") &&
+            if (seen.contains(L + "post_feedforward_layernorm.weight") &&
                 !ix.recipes.count(b + "post_ffw_norm.weight")) {
                 if (!add_copy(ix, b + "post_ffw_norm.weight", L + "post_feedforward_layernorm.weight",
                               kTypeBF16, err))
@@ -778,9 +778,10 @@ bool bind_text_recipes(NativeIndex& ix, std::string& err) {
 
     for (const std::string& name : ix.load_order) {
         if (!ix.kir.count(name)) return fail(err, "KIR tensor missing: " + name);
-        seen.insert(name);
-        if (!bind_ready()) return false;
     }
+    // Bind only after validating membership, so each gate/up scale pair
+    // is read once even when many more tensors follow it.
+    if (!bind_recipes()) return false;
     auto need_dest = [&](const std::string& name) {
         return ix.recipes.count(name) ? true
                                       : fail(err, "layout identity mismatch: load_order did not bind " + name);
@@ -940,8 +941,8 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     if (!refuse_basalt(root, err)) return false;
     if (!is_official_dir(root)) return fail(err, "not an official Muse NVFP4 directory");
     const fs::path cache_dir = cache.empty() ? default_plan_cache() : cache;
-    if (!ensure_startup_plan(root, cache_dir, pin_official, err)) return false;
-    if (!verify_startup_plan(root, cache_dir, pin_official, err)) return false;
+    if (!verify_native_start(root, cache_dir, pin_official, err)) return false;
+    const startup::Stage binding{"native_parse_bind"};
     if (!load_layout_mapping(root, cache_dir, ix.mapping, err)) return false;
     PlanDefaults defaults;
     if (!load_kplan_defaults(root, cache_dir, defaults, err)) return false;
@@ -990,6 +991,16 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     }
     if (!load_kir_tensors(root, cache_dir, ix.kir, err)) return false;
     if (!match_kir(ix.live, ix.kir, err)) return false;
+    if (kestrel::is_converted_only_pack(root)) {
+        // Equal, ordered inventories. The KIR describes the original shards,
+        // but realization must read the verified v2 images, including DFlash.
+        auto live = ix.live.begin();
+        for (auto& [_, rec] : ix.kir) {
+            rec.shard = live->second.shard;
+            rec.offset = live->second.offset;
+            ++live;
+        }
+    }
     if (!follow_kir_load_order(root, ix.mapping, ix.kir, ix.load_order, err)) return false;
     if (!bind_text_recipes(ix, err)) return false;
     bool kir_has_assistant = false;
@@ -1005,6 +1016,7 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
         return fail(err, "target-only plan cannot silently upgrade to an assistant");
     if (kir_has_assistant && !ix.dflash)
         return fail(err, "assistant tensors did not bind to dflash recipes");
+    binding.finish("muse");
     return true;
 }
 

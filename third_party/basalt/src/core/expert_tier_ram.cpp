@@ -14,6 +14,7 @@
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/mxfp4_avx512.hpp"
 #include "basalt/log.hpp"
+#include "basalt/core/startup_timing.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "../kernels/cpu/sectors/async.hpp"
@@ -316,6 +317,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
             const size_t idx = (size_t) l * n_expert_ + (size_t) e;
             core::LoadItem it;
             it.file = experts_file;
+            it.expert = true;
             it.off = blob_off_at(l, e);
             it.bytes = blob_bytes_at(l, e);
             if (ram_idx_[idx] >= 0) {
@@ -418,10 +420,12 @@ bool ExpertTier::attach(std::string& err) {
     if (!land_ram(err)) return false;
     // Readers have finished. Convert private homes before plan_ext() can copy a RAM expert to the card.
     if (!shared_attach_transforms(err)) return false;
+    const kestrel::startup::Stage seed{"vram_seed"};
     if (homes_.main == 0 && !seed_copies(0, /*base_shares=*/true)) {
         err = s_.name + ": failed to seed the VRAM expert tier";
         return false;
     }
+    if (homes_.main == 0) seed.finish();
     promoted_ = 0;
     promoted_home_ = 0;
     if (!plan_ext(err) || !open_route(err)) return false;   // after the RAM tier is pinned: its registration takes VRAM too
@@ -447,6 +451,7 @@ bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
             return true;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    const kestrel::startup::Stage down{"w_down_permute"};
     if (permute && homes_.main > 0) {
         std::vector<uint8_t*> dev_downs;
         dev_downs.reserve((size_t) n_layers_ * (size_t) homes_.main);
@@ -508,6 +513,7 @@ bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
             });
         for (std::thread& w : workers) w.join();
     }
+    down.finish(permute ? "build" : "reuse");
     sparse_down_ = true;
     for (int l = 0; l < n_layers_; ++l) fmt_[(size_t) l].sparse_down = true;
     if (!permute)
