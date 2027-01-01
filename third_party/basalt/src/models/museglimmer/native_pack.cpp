@@ -8,6 +8,7 @@
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
+#include "basalt/core/startup_timing.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -186,7 +187,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err) {
         err = "not an official Muse NVFP4 directory";
         return false;
     }
-    if (!verify_native_plan(path, err)) return false;
+    // open_native_index runs the shared native verification gate before parsing.
     kestrel::muse::NativeIndex ix;
     std::filesystem::path cache;
     if (const char* env = std::getenv("KESTREL_CACHE"); env && *env) cache = env;
@@ -301,6 +302,7 @@ bool pwrite_all(int fd, const uint8_t* data, size_t n, uint64_t off, std::string
 }
 
 bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err) {
+    const kestrel::startup::Stage cache_time{"dense_cache"};
     const std::string idx_path = dest + ".idx";
     uint64_t expect = 0;
     for (const auto& [name, t] : p.tensors) expect += t.bytes;
@@ -351,6 +353,7 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
             for (auto& [name, t] : p.tensors) t.offset = slots[name].offset;
             basalt::log::info("basalt museglimmer", "native dense image reused, %llu bytes",
                               (unsigned long long) expect);
+            cache_time.finish("reuse");
             return true;
         }
         basalt::log::info("basalt museglimmer", "native dense image cache is stale; rewriting");
@@ -432,6 +435,7 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
         ::close(dir_fd);
     }
     temps.published = true;
+    cache_time.finish("build");
     return true;
 }
 

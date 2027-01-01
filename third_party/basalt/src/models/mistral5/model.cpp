@@ -8,6 +8,7 @@
 #include "models/mistral5/native_kv.hpp"
 #include "models/mistral5/native_pack.hpp"
 #include "plan.hpp"
+#include "native_start.hpp"
 #include "models/mistral5/idle_kv_recycle.hpp"
 #include "models/mistral5/pass_plan.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -598,9 +599,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (req.paths.empty()) return {model::Status::Error, "mistral5: no model path"};
     std::string err;
     const std::string& path = req.paths.front();
-    const bool native = is_native_nano_dir(path);
+    const bool native = req.native_start || is_native_nano_dir(path);
     if (native) {
-        if (!open_native(path, pack_, err)) return {model::Status::Error, "mistral5: " + err};
+        if (!kestrel::take_native(req.native_start, path, pack_, err, open_native)) return {model::Status::Error, "mistral5: " + err};
         if (pack_.native_exl3_kernel()) {
             basalt::log::info("basalt mistral5",
                               "native EXL3 directory: trellis experts and dense layers, no .basalt pack; "

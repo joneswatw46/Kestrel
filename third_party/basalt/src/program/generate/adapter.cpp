@@ -28,6 +28,7 @@
 #include "basalt/program/options.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
+#include "native_start.hpp"
 #include "models/mistral5/native_pack.hpp"
 #include "models/museglimmer/native_pack.hpp"
 #include <cuda_runtime.h>
@@ -514,38 +515,24 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         if (g_diag_logits == nullptr) return fatal_start_error("cannot open --diag-logits " + o.diag_logits);
     }
     try {
-        basalt::model::ModelDesc desc;
+        basalt::model::LoadRequest lreq;
+        std::string nerr;
         if (native_nano) {
-            basalt::models::mistral5::Pack pack;
-            std::string nerr;
-            if (!basalt::models::mistral5::open_native(o.model, pack, nerr)) return fatal_start_error(nerr);
-            desc.arch = "mistral5";
-            desc.n_layers = (int64_t) pack.geo.blocks.size();
-            desc.n_embd = pack.geo.n_embd;
-            desc.n_vocab = pack.geo.n_vocab;
-            desc.n_expert = pack.geo.n_expert;
-            desc.n_expert_used = pack.geo.n_used;
-            desc.n_ff_exp = pack.geo.n_ff_exp;
-            desc.context_length = pack.geo.context_length;
+            namespace nano = basalt::models::mistral5;
+            if (!kestrel::prepare_native<nano::Pack>(o.model, lreq.native_start, g_n_vocab, nerr, nano::open_native))
+                return fatal_start_error(nerr);
         } else if (native_muse) {
-            basalt::models::museglimmer::Pack pack;
-            std::string nerr;
-            if (!basalt::models::museglimmer::open_native(o.model, pack, nerr)) return fatal_start_error(nerr);
-            desc.arch = "museglimmer";
-            desc.n_layers = pack.geo.n_layers;
-            desc.n_embd = pack.geo.n_embd;
-            desc.n_vocab = pack.geo.n_vocab;
-            desc.context_length = pack.geo.context_length;
+            namespace muse = basalt::models::museglimmer;
+            if (!kestrel::prepare_native<muse::Pack>(o.model, lreq.native_start, g_n_vocab, nerr, muse::open_native))
+                return fatal_start_error(nerr);
         } else {
             const basalt::GgufFile model_gguf(o.native_shards.front());
             std::string err = adapter->validate(model_gguf);
             if (!err.empty()) return fatal_start_error(err);
-            desc = adapter->describe(model_gguf);
+            g_n_vocab = adapter->describe(model_gguf).n_vocab;
         }
-        g_n_vocab = desc.n_vocab;
         basalt::model::Started started;
         const basalt::core::GpuLeftRunningExit left_running;
-        basalt::model::LoadRequest lreq;
         if (std::string err; !load_request(o, model_file, *adapter, lreq, err)) return fatal_start_error(err);
         const basalt::model::Result r = adapter->start(lreq, started);
         if (!r.ok() || started.sessions.empty()) return fatal_start_error(r.message);

@@ -1,4 +1,6 @@
 #include "plan.hpp"
+#include "../third_party/basalt/include/basalt/core/startup_timing.hpp"
+#include "load_order.hpp"
 #include "nano_exl3.hpp"
 
 #include <cerrno>
@@ -15,6 +17,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include <openssl/evp.h>
@@ -1277,11 +1280,7 @@ std::string muse_layout_path_for(const std::string& fmt) {
     return {};
 }
 
-int load_order_index(const std::vector<std::string>& order, const std::string& name) {
-    const auto it = std::find(order.begin(), order.end(), name);
-    if (it == order.end()) return -1;
-    return (int)(it - order.begin());
-}
+using TensorLookup = std::unordered_map<std::string_view, const KirTensor*>;
 
 bool parse_params_json(const fs::path& model_dir, Json& params) {
     std::string text, err;
@@ -1292,7 +1291,7 @@ bool parse_params_json(const fs::path& model_dir, Json& params) {
     return ps.p == ps.end && params.type == Json::OBJ;
 }
 
-bool measure_nano_load_order(const Json& params, const std::map<std::string, KirTensor>& tensors,
+bool measure_nano_load_order(const Json& params, const TensorLookup& tensors,
                              const std::vector<std::string>& source_order,
                              std::vector<std::string>& load) {
     load.clear();
@@ -1302,10 +1301,13 @@ bool measure_nano_load_order(const Json& params, const std::map<std::string, Kir
         !as_int(field(params, "n_layers"), n_layers) || n_layers <= 0 ||
         (long long)pattern.size() != n_layers)
         return false;
+    std::unordered_set<std::string_view> added;
+    added.reserve(tensors.size());
+    load.reserve(tensors.size());
     auto add = [&](const std::string& name) {
-        if (tensors.count(name) &&
-            std::find(load.begin(), load.end(), name) == load.end())
-            load.push_back(name);
+        const auto it = tensors.find(name);
+        // Borrow from the inventory, never from a temporary generated name.
+        if (it != tensors.end() && added.insert(it->first).second) load.push_back(name);
     };
     static const char* sdsa_qkv[] = {
         "attention.wq.weight", "attention.wk.weight", "attention.wv.weight"};
@@ -1551,6 +1553,55 @@ bool is_kestrel_pack(const fs::path& root) {
     const std::string suffix = ".kestrel";
     return fs::is_directory(root, ec) && name.size() >= suffix.size() &&
            name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool verify_native_start(const fs::path& root, const fs::path& cache, bool pinned, std::string& err) {
+    const startup::Stage stage{"native_verify"};
+    if (!ensure_startup_plan(root, cache, pinned, err) ||
+        !verify_startup_plan(root, cache, pinned, err)) return false;
+    stage.finish();
+    return true;
+}
+
+NativeInputCheck watch_native_inputs(const fs::path& root, std::string& err) {
+    const auto cache = default_plan_cache();
+    const auto assistant = process_assistant_key();
+    const bool unpinned = unpinned_weights_env();
+    // Muse may also discover an adjacent assistant without an explicit
+    // launch option. Packed assistants are already part of the pack walk.
+    auto inputs = [root, assistant](std::vector<FileIdentity>& out, std::string& error) {
+        if (!refuse_basalt(root, error) || !collect_process_identities(root, out, error)) return false;
+        if (assistant.empty() && !is_kestrel_pack(root) && is_muse_nvfp4_dir(root) &&
+            fs::is_directory(root / "assistant")) {
+            if (!refuse_basalt(root / "assistant", error)) return false;
+            for (const auto name : kMuseAssistantOfficial) {
+                FileIdentity identity;
+                if (!file_identity(root / "assistant" / name, identity, error)) return false;
+                out.push_back(identity);
+            }
+        }
+        return true;
+    };
+    std::vector<FileIdentity> sources, plans;
+    if (!inputs(sources, err)) return {};
+    const fs::path plan = find_plan_dir(root, cache, err);
+    if (plan.empty() || !collect_plan_identities(plan, plans, err)) return {};
+    return [=](std::string& error) {
+        std::vector<FileIdentity> current, current_plans;
+        if (!refuse_basalt(plan, error) ||
+            (!cache.empty() && !refuse_basalt(cache, error)) ||
+            (!assistant.empty() && !refuse_basalt(assistant, error))) return false;
+        if (default_plan_cache() != cache || process_assistant_key() != assistant ||
+            unpinned_weights_env() != unpinned || find_plan_dir(root, cache, error) != plan ||
+            !inputs(current, error) || !same_identity_list(sources, current) ||
+            !collect_plan_identities(plan, current_plans, error) || !same_identity_list(plans, current_plans))
+            return fail(error, "source changed during native startup");
+        // Respect the verifier's conservative rule on coarse filesystems.
+        if (std::any_of(sources.begin(), sources.end(), timestamps_are_coarse) ||
+            std::any_of(plans.begin(), plans.end(), timestamps_are_coarse))
+            return verify_startup_plan(root, cache, !unpinned, error);
+        return true;
+    };
 }
 
 bool ensure_startup_plan(const fs::path& model_dir, const fs::path& cache_dir, bool pin_official,
@@ -1998,14 +2049,18 @@ bool follow_kir_load_order(const fs::path& model_dir, const LayoutMapping& mappi
     if (mapping.load_order.empty())
         return fail(err, "layout identity mismatch: missing load_order");
     const bool muse = mapping.name == "official-muse-nvfp4-mixed";
-    std::set<std::string> seen;
+    TensorLookup by_name;
+    by_name.reserve(tensors.size());
+    for (const auto& [name, rec] : tensors) by_name.emplace(name, &rec);
+    const LoadOrderIndex order(mapping.load_order);
+    visited.reserve(mapping.load_order.size());
     for (const std::string& name : mapping.load_order) {
-        if (!seen.insert(name).second)
+        if (order.position(name) != static_cast<int>(visited.size()))
             return fail(err, "layout identity mismatch: load_order repeats " + name);
-        const auto it = tensors.find(name);
-        if (it == tensors.end())
+        const auto it = by_name.find(name);
+        if (it == by_name.end())
             return fail(err, "layout identity mismatch: load_order names missing tensor " + name);
-        const KirTensor& rec = it->second;
+        const KirTensor& rec = *it->second;
         const std::string& fmt = !rec.format.empty() ? rec.format : rec.encoding;
         if (fmt.empty() || !(muse ? muse_implemented_format(fmt) : implemented_format(fmt)))
             return fail(err, "unknown format on KIR tensor " + name);
@@ -2021,11 +2076,11 @@ bool follow_kir_load_order(const fs::path& model_dir, const LayoutMapping& mappi
     for (const auto& sources : mapping.concat_sources) {
         bool present = false;
         for (const std::string& src : sources)
-            if (tensors.count(src)) present = true;
+            if (by_name.count(src)) present = true;
         if (!present) continue;
         int last = -1;
         for (const std::string& src : sources) {
-            const int at = load_order_index(visited, src);
+            const int at = order.position(src);
             if (at < 0)
                 return fail(err, "layout identity mismatch: load_order missing concat source " + src);
             if (at < last)
@@ -2037,7 +2092,7 @@ bool follow_kir_load_order(const fs::path& model_dir, const LayoutMapping& mappi
         std::map<std::string, int> role_at;
         for (size_t i = 0; i < mapping.expert_roles.size(); ++i)
             role_at[mapping.expert_roles[i]] = (int)i;
-        std::map<std::string, int> last_role;
+        std::unordered_map<std::string, int> last_role;
         for (const std::string& name : visited) {
             const auto experts = name.find(".experts.");
             if (experts == std::string::npos) continue;
@@ -2058,7 +2113,7 @@ bool follow_kir_load_order(const fs::path& model_dir, const LayoutMapping& mappi
     Json params;
     std::vector<std::string> expect;
     if (!muse && parse_params_json(model_dir, params) &&
-        measure_nano_load_order(params, tensors, mapping.source_order, expect)) {
+        measure_nano_load_order(params, by_name, mapping.source_order, expect)) {
         if (visited != expect)
             return fail(err, "layout identity mismatch: load_order does not match the measured assembly order");
     } else if (visited != mapping.source_order) {

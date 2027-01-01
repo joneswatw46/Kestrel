@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from text import autotune  # noqa: E402
 from text.engine import (  # noqa: E402
     MAX_SERVE_SLOTS, EngineError, MockEngine, default_sampling,
-    format_sampling, load_startup_sampling, validate_kv, validate_sampling_field,
+    format_sampling, load_startup_sampling, startup_stage, startup_us, validate_kv, validate_sampling_field,
 )
 from text.muse_template import ReplyAssembler as MuseReplyAssembler  # noqa: E402
 from text.muse_template import encode_chat as encode_muse_chat  # noqa: E402
@@ -589,6 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    started = startup_us()
     args = build_parser().parse_args(argv)
     if args.max_context is not None and not MIN_CONTEXT <= args.max_context <= OFFICIAL_MAX_CONTEXT:
         print("kestrel-text: --max-context is outside 1,024 .. 1,048,576", file=sys.stderr)
@@ -600,6 +601,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kestrel-text: {e}", file=sys.stderr)
         return 2
     try:
+        verifying = startup_us()
         from text.kestrel_pack import is_kestrel_dir, is_kestrel_name, prepare_kestrel_load
         if not args.model_dir and args.cache and is_kestrel_name(args.cache):
             args.model_dir = args.cache
@@ -641,6 +643,7 @@ def main(argv: list[str] | None = None) -> int:
             if (model_dir / "assistant").is_dir() and not args.assistant:
                 args.assistant = str((model_dir / "assistant").resolve())
                 os.environ["KESTREL_ASSISTANT"] = args.assistant
+        startup_stage("python_verify", verifying, "v2" if is_kestrel_dir(plan_dir) else "raw")
         # Identity/layout already verified. Runtime then reads kplan defaults.
         plan = json.loads((plan_dir / "execution.kplan").read_bytes())
         if muse:
@@ -714,6 +717,13 @@ def main(argv: list[str] | None = None) -> int:
     for line in drafter:
         print(f"drafter-load: {line}", flush=True)
     try:
+        if muse:
+            model = "muse"
+        elif defaults.get("kernel") in (nano_exl3.KERNEL, nano_exl3.KERNEL_UNIFORM):
+            model = "nano_exl3"
+        else:
+            model = "nano_unpinned" if args.unpinned_weights else "nano_mxfp4"
+        startup_stage("ready", started, model)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass

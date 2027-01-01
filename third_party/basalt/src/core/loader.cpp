@@ -1,5 +1,6 @@
 // src/core/loader.cpp - see loader.hpp.
 #include "basalt/core/loader.hpp"
+#include "basalt/core/startup_timing.hpp"
 
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/model_file.hpp"
@@ -183,7 +184,8 @@ void LoadPlan::add(LoadItem it) {
         // only host items join: two device allocations that happen to touch are still two (one copy cannot span them)
         const bool same_dst = p.host != nullptr && it.host != nullptr && p.host + out == it.host;
         const bool same_src = p.from == nullptr && it.from == nullptr && p.file == it.file && p.off + p.bytes == it.off;
-        if (same_src && same_dst && p.conv == it.conv && p.part == it.part && p.span == it.span && p.ready == it.ready) {
+        if (same_src && same_dst && p.expert == it.expert && p.conv == it.conv && p.part == it.part &&
+            p.span == it.span && p.ready == it.ready) {
             p.bytes += it.bytes;
             p.count += it.count;
             return;
@@ -612,7 +614,7 @@ bool read_direct(const FileHandle& f, uint8_t* dst, uint64_t pos, uint64_t n, st
 
 }  // namespace
 
-bool Loader::run(const LoadPlan& plan, std::string& err) {
+bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
     Impl& m = *impl_;
     if (plan.empty()) return true;
     const auto& items = plan.items();
@@ -803,8 +805,15 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         failed.store(true);
     };
 
+    struct ReadTimes {
+        kestrel::startup::Window dense, expert_ram, expert_vram;
+    };
+    std::vector<ReadTimes> times(startup ? n_workers : 0);
+    const auto buffered_before = m.buffered_bytes.load();
     auto work = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next) {
         Worker& w = *m.workers[(size_t) wi];
+        ReadTimes local;
+        const bool timing = startup && &tasks == &rounds[0];
         std::map<int, DevState*> devs;   // the devices this round's copies of this worker went to
         bool pending[2] = {false, false};
         int pending_dev[2] = {0, 0};
@@ -839,6 +848,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
             const uint64_t out_off = conv_out_bytes(it.conv, t.off);
             const uint64_t out_len = conv_out_bytes(it.conv, t.len);
             const uint64_t pos = it.off + t.off;
+            const auto begin = timing ? kestrel::startup::now_us() : 0;
 
             if (it.from_device >= 0) {   // device memory to host memory or to a device, on the source's stream
                 DevState* ds = dev_state(it.from_device);
@@ -892,6 +902,14 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                     LoadProgress::placed(t.len, share_of[copy.item]);
                 }
             }
+            if (timing) {
+                const auto end = kestrel::startup::now_us();
+                if (!it.expert) local.dense.include(begin, end);
+                else {
+                    if (it.dev) local.expert_vram.include(begin, end);
+                    if (it.host || mirror[t.item].dst) local.expert_ram.include(begin, end);
+                }
+            }
             LoadProgress::placed(scaled(it.count, t.off + t.len, it.bytes) - scaled(it.count, t.off, it.bytes),
                                  share_of[t.item]);
             if (&tasks == &rounds[0] && ti < device_tasks) {
@@ -900,6 +918,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
             }
         }
 
+        if (timing) times[wi] = local;
         // every copy this worker issued is complete before the plan is
         for (auto& [d, s] : devs) {
             (void) cudaSetDevice(d);
@@ -921,6 +940,21 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         for (int i = 1; i < n; ++i) pool.emplace_back(work, i, std::cref(tasks), std::ref(next));
         work(0, tasks, next);
         for (auto& t : pool) t.join();
+        if (startup && &tasks == &rounds[0] && !failed.load()) {
+            ReadTimes all;
+            for (const auto& worker : times) {
+                all.dense.merge(worker.dense);
+                all.expert_ram.merge(worker.expert_ram);
+                all.expert_vram.merge(worker.expert_vram);
+            }
+            all.dense.report("dense_read");
+            all.expert_ram.report("expert_ram_read");
+            all.expert_vram.report("expert_vram_read");
+            const uint64_t buffered = m.buffered_bytes.load() - buffered_before;
+            const auto start = std::chrono::duration_cast<std::chrono::microseconds>(run_t0.time_since_epoch()).count();
+            kestrel::startup::emit("file_reads", start, kestrel::startup::now_us(),
+                                   !buffered ? "direct" : buffered == plan_file_bytes ? "buffered" : "mixed");
+        }
     }
     if (any_dev) (void) cudaSetDevice(prev_device);
     if (failed.load()) {
@@ -935,7 +969,7 @@ bool place_start(Loader& loader, const LoadPlan& plan, std::string& err) {
     int main_card = 0;
     if (cudaGetDevice(&main_card) != cudaSuccess) main_card = 0;
     LoadProgress::shares(plan.counted_by_target(main_card));
-    const bool ok = loader.run(plan, err);
+    const bool ok = loader.run(plan, err, /*startup=*/true);
     loader.release_staging();
     return ok;
 }

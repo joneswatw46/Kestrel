@@ -1,4 +1,5 @@
 #include "plan.hpp"
+#include "../third_party/basalt/include/basalt/core/startup_timing.hpp"
 #include "nano_exl3.hpp"
 
 #include <filesystem>
@@ -126,6 +127,7 @@ static std::string find_engine(const std::string& given, const char* argv0) {
 }
 
 int main(int argc, char** argv) try {
+    const kestrel::startup::Stage launch{"launcher"};
     std::string model_dir, host = "127.0.0.1", port = "8080", engine_bin, python, spec, assistant;
     std::string max_tokens = "128", max_context, slots, script, cache, kv, kv_resident;
     std::string experts, workers, prompt, timeout, budget;
@@ -330,11 +332,13 @@ int main(int argc, char** argv) try {
         std::cout << "converted .kestrel pack verified\n";
         return 0;
     }
+    const kestrel::startup::Stage verify{"launcher_verify"};
     if (!kestrel::ensure_startup_plan(root, cache_dir, pin_official, plan_err, py)) refuse(plan_err);
     if (kestrel::is_kestrel_pack(cache_dir) && fs::is_regular_file(cache_dir / "kestrel.manifest")
         && !kestrel::is_kestrel_pack(root))
         root = cache_dir;
     if (!kestrel::verify_startup_plan(root, cache_dir, pin_official, plan_err)) refuse(plan_err);
+    verify.finish();
     kestrel::PlanDefaults defaults;
     if (!kestrel::load_kplan_defaults(root, cache_dir, defaults, plan_err)) refuse(plan_err);
     kestrel::SelectedKernel selected;
@@ -417,6 +421,7 @@ int main(int argc, char** argv) try {
     cargs.reserve(args.size() + 1);
     for (auto& a : args) cargs.push_back(a.data());
     cargs.push_back(nullptr);
+    launch.finish();
     execvp(cargs[0], cargs.data());
     refuse(std::string("cannot start text service: ") + std::strerror(errno));
     return 2;
