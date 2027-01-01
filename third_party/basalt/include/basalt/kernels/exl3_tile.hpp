@@ -65,8 +65,9 @@ EXL3_TILE_HD constexpr int pipeline_b_address(int col, int k, int lane) {
 struct UpTiming {
     unsigned long long active_ns, epilogue_ns, row_bands;
 
-    bool covers(int rows) const {
-        return row_bands == (unsigned long long) rows * (4096 / kWidth) &&
+    bool covers(int rows, int width = 4096) const {
+        return rows >= 0 && width > 0 && width % kWidth == 0 &&
+               row_bands == (unsigned long long) rows * (width / kWidth) &&
                epilogue_ns <= active_ns && (rows == 0 ? active_ns == 0 : epilogue_ns != 0);
     }
     double epilogue_ms(double up_ms) const {

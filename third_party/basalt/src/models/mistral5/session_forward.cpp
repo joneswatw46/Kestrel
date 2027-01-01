@@ -61,12 +61,17 @@ float PrefillCudaEvents::elapsed(Event a, Event b) const {
 
 // Called only after finish() has waited for the pass. Every active CTA
 // contributed one sample per output band, including ragged final strips.
-bk::exl3_tile::UpTiming PromptPath::read_tile_timing() const {
-    bk::exl3_tile::UpTiming up{};
-    if (!timing || !timing->tile_rows) return up;
-    if (!exl3_meta_ || cudaMemcpy(&up, &exl3_meta_->up, sizeof(up), cudaMemcpyDeviceToHost) != cudaSuccess ||
-        !up.covers(timing->tile_rows))
-        throw std::runtime_error("mistral5: incomplete EXL3 tile activation timing");
+PromptPath::ActivationTiming PromptPath::read_activation_timing() const {
+    ActivationTiming up{};
+    if (!timing || (!timing->tile_rows && !timing->fused_rows)) return up;
+    auto read = [&](bk::exl3_tile::UpTiming& result, const bk::exl3_tile::UpTiming* src, int rows) {
+        if (rows && (cudaMemcpy(&result, src, sizeof(result), cudaMemcpyDeviceToHost) != cudaSuccess ||
+                     !result.covers(rows, m_.geo().n_ff_exp)))
+            throw std::runtime_error("mistral5: incomplete EXL3 activation timing");
+    };
+    if (!exl3_meta_) throw std::runtime_error("mistral5: missing EXL3 activation timing");
+    read(up.tile, &exl3_meta_->activation.tile, timing->tile_rows);
+    read(up.fused, &exl3_meta_->activation.fused, timing->fused_rows);
     return up;
 }
 
@@ -74,8 +79,9 @@ void PromptPath::report_timing(int rows, int chunks) {
     if (!timing) return;
     using S = PrefillStage;
     const auto t = timing->finish();
-    const auto up = read_tile_timing();
-    const double tile_act = up.epilogue_ms(t[S::TileUp]);
+    const auto up = read_activation_timing();
+    const double tile_act = up.tile.epilogue_ms(t[S::TileUp]);
+    const double fused_act = up.fused.epilogue_ms(t[S::FusedUp]);
     basalt::log::info("basalt mistral5",
                       "prefill timing rows=%d chunks=%d route+experts=%.3f ms attention/GDP=%.3f ms "
                       "moe-finish+ffn=%.3f ms other=%.3f ms total=%.3f ms",
@@ -89,14 +95,17 @@ void PromptPath::report_timing(int rows, int chunks) {
                           "tile-experts=%d tile-rows=%d pipeline-layers=%d "
                           "activation-gemm=%.3f activation-small=%.3f activation-tile-est=%.3f "
                           "tile-active-cta-ms=%.3f tile-activation-cta-ms=%.3f "
-                          "activation-gemm-rows=%d activation-pad-rows=%d activation-small-rows=%d",
+                          "activation-gemm-rows=%d activation-pad-rows=%d activation-small-rows=%d "
+                          "activation-fused-est=%.3f activation-fused2-output=%.3f fused-up=%.3f "
+                          "activation-fused-rows=%d activation-fused2-rows=%d",
                           rows, t[S::Route], t[S::Staging], t[S::Sort], t[S::Bounds], t[S::Plan], t[S::Dequant],
-                          t[S::Gather], t[S::Up], t.activation(tile_act), t[S::Down], t[S::Scatter], t.small(),
-                          t[S::Fused], t[S::Combine], t[S::Experts], timing->strided_gemms,
+                          t[S::Gather], t[S::Up], t.activation(tile_act, fused_act), t[S::Down], t[S::Scatter], t.small(),
+                          t.fused(), t[S::Combine], t[S::Experts], timing->strided_gemms,
                           timing->grouped_gemms, timing->grouped_attempts, t[S::TileUp], t[S::TileDown],
                           timing->tile_experts, timing->tile_rows, timing->pipeline_layers,
-                          t[S::Activation], t[S::SmallActivation], tile_act, up.active_ns * 1e-6,
-                          up.epilogue_ns * 1e-6, timing->gemm_rows, timing->padding_rows, timing->small_rows);
+                          t[S::Activation], t[S::SmallActivation], tile_act, up.tile.active_ns * 1e-6,
+                          up.tile.epilogue_ns * 1e-6, timing->gemm_rows, timing->padding_rows, timing->small_rows,
+                          fused_act, t[S::Fused2Output], t[S::FusedUp], timing->fused_rows, timing->fused2_rows);
 }
 
 // A call's tokens and positions (pos0..) to the card.

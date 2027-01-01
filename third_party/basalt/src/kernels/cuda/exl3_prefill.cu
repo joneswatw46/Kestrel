@@ -9,6 +9,7 @@
 #include "basalt/log.hpp"
 
 #include "exl3_codes.cuh"
+#include "exl3_up_timing.cuh"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -107,7 +108,7 @@ __global__ void __launch_bounds__(kThreads, 1) prefill_mma_accum_kernel(
     const uint32_t* trellis, const __half* suh, const __half* svh, const unsigned long long* blobs, size_t mat_off,
     size_t suh_off, size_t svh_off, const Exl3PrefillTile* tiles, const int32_t* n_tiles, const float* x_f32,
     const __half* x_f16, const int32_t* tok, const int32_t* dst, int n_in, int n_out, int x_width, float* out_f32,
-    __half* out_f16, int out_width, float relu2_cap, int dense_rows) {
+    __half* out_f16, int out_width, float relu2_cap, int dense_rows, exl3_tile::UpTiming* timing) {
     const int tile_id = (int) blockIdx.y;
     const int ob = (int) blockIdx.x;
     int rows = dense_rows, row0 = 0;
@@ -126,6 +127,8 @@ __global__ void __launch_bounds__(kThreads, 1) prefill_mma_accum_kernel(
     }
     if (rows <= 0 || ob * kTileN >= n_out) return;
 
+    __shared__ exl3_tile::UpClock clock;
+    if (timing) clock.start();
     extern __shared__ unsigned char smem[];
     float* scratch = reinterpret_cast<float*>(smem);
     __half* wsm = reinterpret_cast<__half*>(scratch + kTileN * kTileK);
@@ -173,7 +176,9 @@ __global__ void __launch_bounds__(kThreads, 1) prefill_mma_accum_kernel(
         __syncthreads();
     }
 
-    if (rg >= 4) return;
+    // All eight warps emit results and reach both clock barriers.
+    static_assert(kThreads == 8 * 32 && kTileN == exl3_tile::kWidth);
+    if (timing) clock.before_store();
     const int row = rg * 16 + (lane >> 2);
     const int col0 = nh * 64 + (lane & 3) * 2;
     auto emit = [&](int r, int c, float v) {
@@ -194,6 +199,7 @@ __global__ void __launch_bounds__(kThreads, 1) prefill_mma_accum_kernel(
             emit(row + 8, c + 1, acc[nb * 2 + half][3]);
         }
     }
+    if (timing) clock.finish(timing, rows);
 }
 
 __global__ void prefill_plan_kernel(const int32_t* bounds, int n_expert, Exl3PrefillTile* tiles, int32_t* n_tiles,
@@ -218,7 +224,7 @@ void launch_prefill(const uint32_t* trellis, const __half* suh, const __half* sv
                     size_t mat_off, size_t suh_off, size_t svh_off, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
                     int max_tiles, const float* x_f32, const uint16_t* x_f16, const int32_t* tok, const int32_t* dst,
                     int n_in, int n_out, int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap,
-                    int dense_rows, cudaStream_t s) {
+                    int dense_rows, cudaStream_t s, exl3_tile::UpTiming* timing) {
     const int gy = tiles ? max_tiles : (dense_rows + kTileM - 1) / kTileM;
     if (gy <= 0 || n_out <= 0) return;
     const dim3 grid((unsigned) ((n_out + kTileN - 1) / kTileN), (unsigned) gy);
@@ -230,7 +236,7 @@ void launch_prefill(const uint32_t* trellis, const __half* suh, const __half* sv
     }
     prefill_mma_accum_kernel<K2><<<grid, kThreads, smem, s>>>(
         trellis, suh, svh, blobs, mat_off, suh_off, svh_off, tiles, n_tiles, x_f32, (const __half*) x_f16, tok, dst,
-        n_in, n_out, x_width, out_f32, (__half*) out_f16, out_width, relu2_cap, dense_rows);
+        n_in, n_out, x_width, out_f32, (__half*) out_f16, out_width, relu2_cap, dense_rows, timing);
 }
 
 void launch_prefill_type(int type, const uint32_t* trellis, const __half* suh, const __half* svh,
@@ -238,13 +244,13 @@ void launch_prefill_type(int type, const uint32_t* trellis, const __half* suh, c
                          const Exl3PrefillTile* tiles, const int32_t* n_tiles, int max_tiles, const float* x_f32,
                          const uint16_t* x_f16, const int32_t* tok, const int32_t* dst, int n_in, int n_out,
                          int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap, int dense_rows,
-                         cudaStream_t s) {
+                         cudaStream_t s, exl3_tile::UpTiming* timing = nullptr) {
     switch (cpu::exl3_k2(type)) {
 #define X(K2)                                                                                                          \
     case K2:                                                                                                           \
         launch_prefill<K2>(trellis, suh, svh, blobs, mat_off, suh_off, svh_off, tiles, n_tiles, max_tiles, x_f32,       \
                            x_f16, tok, dst, n_in, n_out, x_width, out_f32, out_f16, out_width, relu2_cap, dense_rows,  \
-                           s);                                                                                         \
+                           s, timing);                                                                                 \
         break;
         X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(10) X(12) X(14) X(16)
 #undef X
@@ -293,10 +299,10 @@ void exl3_prefill_moe(int type, int n_in, int n_out, size_t mat_off, size_t suh_
                       const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
                       int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
                       const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap,
-                      void* stream) {
+                      void* stream, Exl3PrefillTiming timing) {
     if (!prefill_legacy_smem()) {
         exl3_prefill_moe_fused2(type, n_in, n_out, mat_off, suh_off, svh_off, blobs, tiles, n_tiles, max_tiles, pair_rows,
-                                x_f32, x_f16, tok, dst, x_width, out_f32, out_f16, out_width, relu2_cap, stream);
+                                x_f32, x_f16, tok, dst, x_width, out_f32, out_f16, out_width, relu2_cap, stream, timing);
         return;
     }
     (void) pair_rows;
@@ -307,7 +313,7 @@ void exl3_prefill_moe(int type, int n_in, int n_out, size_t mat_off, size_t suh_
     }
     launch_prefill_type(type, nullptr, nullptr, nullptr, blobs, mat_off, suh_off, svh_off, tiles, n_tiles, max_tiles,
                         x_f32, x_f16, tok, dst, n_in, n_out, x_width, out_f32, out_f16, out_width, relu2_cap, 0,
-                        (cudaStream_t) stream);
+                        (cudaStream_t) stream, timing.fused);
 }
 
 }  // namespace basalt::kernels

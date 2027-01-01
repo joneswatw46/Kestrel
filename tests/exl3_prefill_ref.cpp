@@ -57,6 +57,8 @@ static void check_timing() {
     Clock* active = nullptr;
     FakeEvents::Counts counts;
     using Sample = basalt::kernels::exl3_tile::UpTiming;
+    require(Sample{200, 100, 2 * 16}.covers(2, 2048) && !Sample{200, 100, 32}.covers(2, 2049),
+            "whole-chunk fallback validates bands against the actual expert width");
     require(Sample{}.covers(0) && Sample{}.epilogue_ms(7) == 0, "no tile work");
     const Sample up{400, 100, 2 * 25 * 32};
     require(up.covers(50) && !up.covers(51) && !Sample{1, 2, 32}.covers(1) &&
@@ -75,16 +77,18 @@ static void check_timing() {
         for (int chunk = 0; chunk < 2; ++chunk)
             for (S s : {S::Route, S::Sort, S::Bounds, S::Plan, S::Dequant, S::Gather, S::Up, S::Activation,
                         S::Down, S::Scatter, S::TileUp, S::TileDown, S::Small, S::SmallActivation, S::Small,
-                        S::Combine, S::Experts, S::Attention, S::Finish})
+                        S::Fused, S::FusedUp, S::Fused2Output, S::Combine, S::Experts, S::Attention, S::Finish})
                 pass.mark(s);
         require(counts.waits == 0 && counts.reads == 0, "no waits or reads between marks or chunks");
         const auto t = pass.finish();
         require(counts.waits == 1 && counts.reads == counts.records, "one wait, adjacent intervals and end-to-end");
         require(t[S::Up] == 2 && t[S::Scatter] == 2 && t[S::TileUp] == 2 && t[S::TileDown] == 2 &&
-                t.experts() == 34, "both chunks contribute exactly once");
-        require(t.activation(up.epilogue_ms(t[S::TileUp])) == 4.5 && t.small() == 6,
-                "activation includes GEMM, small-run and tile epilogue across both chunks");
-        require(t.total == 39 && t.total == t.experts() + t[S::Attention] + t[S::Finish] + t[S::Other],
+                t.experts() == 40, "both chunks contribute exactly once");
+        const Sample legacy{200, 100, 2 * 25 * 32};
+        require(t.activation(up.epilogue_ms(t[S::TileUp]), legacy.epilogue_ms(t[S::FusedUp])) == 7.5 &&
+                t.small() == 6 && t.fused() == 6,
+                "GEMM, small runs, tile and both whole-chunk fallbacks contribute exactly once");
+        require(t.total == 45 && t.total == t.experts() + t[S::Attention] + t[S::Finish] + t[S::Other],
                 "coarse intervals plus pass overhead equal independently timed total");
     }
     require(!active && counts.records == counts.destroys, "release completed pass events");

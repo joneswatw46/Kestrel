@@ -169,7 +169,10 @@ public:
     PrefillStageClock<PrefillCudaEvents>* timing = nullptr;
     void mark(PrefillStage stage) { if (timing) timing->mark(stage); }
     void report_timing(int rows, int chunks);
-    kernels::exl3_tile::UpTiming read_tile_timing() const;
+    struct ActivationTiming {
+        kernels::exl3_tile::UpTiming tile{}, fused{};
+    };
+    ActivationTiming read_activation_timing() const;
     /// y [rows][m.rows] = x [rows][m.K] . m^T on the FP8 tensor cores. Null x uses input_planes(); `planes`: where x is
     /// rounded to, in place of the path's own choice.
     void mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st, void* planes = nullptr);
@@ -315,7 +318,7 @@ private:
     // Share one allocation granule with the whole-chunk plan counter.
     struct Exl3Meta {
         int32_t ntiles;
-        kernels::exl3_tile::UpTiming up;
+        ActivationTiming activation;
     };
     Exl3Meta* exl3_meta_ = nullptr;
     uint16_t* exl3_prefill_hid_ = nullptr;

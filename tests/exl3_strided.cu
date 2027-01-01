@@ -6,7 +6,9 @@
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/prompt_exl3_batch.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -258,7 +260,7 @@ struct Exl3SessionFixture {
                 PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st, true});
                 invoke();
                 const auto t = clock.finish();
-                const auto up = path.read_tile_timing();
+                const auto up = path.read_activation_timing().tile;
                 const double epilogue = up.epilogue_ms(t[S::TileUp]);
                 const int useful = clock.gemm_rows - clock.padding_rows;
                 const int small = active == 17 ? 12 : active == 64 ? 24 : 0;
@@ -272,7 +274,7 @@ struct Exl3SessionFixture {
                             "small_act_ms=%.4f tile_act_est_ms=%.4f up_gemm_ms=%.4f down_gemm_ms=%.4f "
                             "dequant_ms=%.4f gather_ms=%.4f scatter_ms=%.4f\n",
                             k ? "default" : "tile", rows, active, int(skew), useful, clock.padding_rows,
-                            small, pairs, t.activation(epilogue), t[S::Activation], t[S::SmallActivation],
+                            small, pairs, t.activation(epilogue, 0), t[S::Activation], t[S::SmallActivation],
                             epilogue, t[S::Up], t[S::Down], t[S::Dequant], t[S::Gather], t[S::Scatter]);
                 std::vector<float> y(n);
                 check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
@@ -280,6 +282,42 @@ struct Exl3SessionFixture {
             }
         }
 
+        if (rows == 258 && active == 63) {
+            // Whole-chunk fallbacks do not use the hybrid schedule. Compare
+            // each instrumented execution with its own uninstrumented output
+            // (fused2 uses a different transform and reduction order).
+            using S = PrefillStage;
+            for (const char* name : {"fused", "fused2"}) {
+                const bool separate = std::string(name) == "fused2";
+                const auto baseline = result(name, 0);
+                if (!separate) compare(baseline);
+                float samples[7];
+                for (float& sample : samples) {
+                    check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
+                    PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st, true});
+                    invoke();
+                    const auto t = clock.finish();
+                    const auto up = path.read_activation_timing();
+                    const double epilogue = up.fused.epilogue_ms(t[S::FusedUp]);
+                    const double act = t.activation(0, epilogue);
+                    if (clock.fused_rows != (separate ? 0 : int(ids.size())) ||
+                        clock.fused2_rows != (separate ? int(ids.size()) : 0) ||
+                        (t[S::Fused2Output] > 0) != separate || (epilogue > 0) == separate ||
+                        !(act > 0 && act <= t.fused() && t.fused() <= t.experts() + 1e-6))
+                        throw std::runtime_error("incomplete whole-chunk activation timing");
+                    sample = float(act);
+                }
+                std::vector<float> y(n);
+                check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
+                if (std::memcmp(y.data(), baseline.data(), n * sizeof(float)) ||
+                    !std::all_of(y.begin(), y.end(), [](float v) { return std::isfinite(v); }) ||
+                    std::all_of(y.begin(), y.end(), [](float v) { return v == 0.f; }))
+                    throw std::runtime_error("timing changed whole-chunk output");
+                std::sort(samples, samples + 7);
+                std::printf("EXL3 activation mode=%s rows=%d median_%s_ms=%.4f\n", name, rows,
+                            separate ? "output" : "epilogue_est", samples[3]);
+            }
+        }
         if (profile && pairs) {
             // Record just the whole-run projections. Mixed cases must not
             // credit cuBLAS or small-run rows to either fused kernel.
