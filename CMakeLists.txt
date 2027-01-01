@@ -320,6 +320,9 @@ if(BUILD_TESTING)
   add_test(NAME source-pack COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/source_pack.py --self-test)
   set_tests_properties(source-pack PROPERTIES LABELS "tp1")
+  add_test(NAME cublas-loader COMMAND Python3::Interpreter -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cublas_loader.py)
+  set_tests_properties(cublas-loader PROPERTIES LABELS "tp1")
   add_test(NAME kestrel-fetch COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kestrel_fetch.py)
   set_tests_properties(kestrel-fetch PROPERTIES LABELS "tp1" TIMEOUT 60)

@@ -17,6 +17,7 @@
 #include "basalt/kernels/router.hpp"
 #include "basalt/log.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
+#include "basalt/platform/cublas_library.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/pass_plan.hpp"
@@ -499,13 +500,16 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                     ptr_h[2 * live + g] = exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) m;
                     ++g;
                 }
-                if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
-                                    cudaMemcpyHostToDevice, st) != cudaSuccess ||
-                    cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)
-                    throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM pointers");
-                const cublasStatus_t grouped = cublasGemmGroupedBatchedEx(
-                    h, transa, transb, m_a, n_a, k_a, alpha, exl3_gemm_ptr_, CUDA_R_16F, lda, exl3_gemm_ptr_ + live,
-                    CUDA_R_16F, ldb, beta, exl3_gemm_ptr_ + 2 * live, CUDA_R_32F, ldc, live, gsz, CUBLAS_COMPUTE_32F);
+                cublasStatus_t grouped = CUBLAS_STATUS_NOT_SUPPORTED;
+                if (basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
+                    if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
+                                        cudaMemcpyHostToDevice, st) != cudaSuccess ||
+                        cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)
+                        throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM pointers");
+                    grouped = cublasGemmGroupedBatchedEx(
+                        h, transa, transb, m_a, n_a, k_a, alpha, exl3_gemm_ptr_, CUDA_R_16F, lda, exl3_gemm_ptr_ + live,
+                        CUDA_R_16F, ldb, beta, exl3_gemm_ptr_ + 2 * live, CUDA_R_32F, ldc, live, gsz, CUBLAS_COMPUTE_32F);
+                }
                 if (grouped != CUBLAS_STATUS_SUCCESS) {
                     for (int j = 0; j < count; ++j) {
                         if (nr_of[j] <= 0) continue;

@@ -9,6 +9,7 @@
 #include <cublasLt.h>
 #include <cublas_v2.h>
 
+#include <cstring>
 #include <initializer_list>
 #include <string>
 
@@ -42,6 +43,14 @@
        int batchCount, cublasComputeType_t computeType, cublasGemmAlgo_t algo),                                           \
       (handle, transa, transb, m, n, k, alpha, A, Atype, lda, strideA, B, Btype, ldb, strideB, beta, C, Ctype, ldc,       \
        strideC, batchCount, computeType, algo))                                                                           \
+    X(0, cublasGemmGroupedBatchedEx,                                                                                      \
+      (cublasHandle_t handle, const cublasOperation_t transa_array[], const cublasOperation_t transb_array[],             \
+       const int m_array[], const int n_array[], const int k_array[], const void* alpha_array,                             \
+       const void* const Aarray[], cudaDataType Atype, const int lda_array[], const void* const Barray[],                  \
+       cudaDataType Btype, const int ldb_array[], const void* beta_array, void* const Carray[], cudaDataType Ctype,       \
+       const int ldc_array[], int group_count, const int group_size[], cublasComputeType_t computeType),                  \
+      (handle, transa_array, transb_array, m_array, n_array, k_array, alpha_array, Aarray, Atype, lda_array, Barray,     \
+       Btype, ldb_array, beta_array, Carray, Ctype, ldc_array, group_count, group_size, computeType))                     \
     X(1, cublasLtCreate, (cublasLtHandle_t * lightHandle), (lightHandle))                                                 \
     X(1, cublasLtDestroy, (cublasLtHandle_t lightHandle), (lightHandle))                                                  \
     X(1, cublasLtMatmul,                                                                                                  \
@@ -119,7 +128,7 @@ Loaded load() {
     }
 #define BASALT_CUBLAS_RESOLVE(lib, name, params, args)                                                                    \
     s.table.name = s.libs[lib].sym<decltype(s.table.name)>(#name);                                                             \
-    if (s.table.name == nullptr) {                                                                                        \
+    if (s.table.name == nullptr && std::strcmp(#name, "cublasGemmGroupedBatchedEx") != 0) {                                \
         s.info.problem = files[lib] + " has no " #name ", which this Basalt calls";                                     \
         return s;                                                                                                         \
     }
@@ -152,6 +161,11 @@ const Table& table() {
 
 const CublasLibrary& cublas_library() { return state().info; }
 
+bool cublas_gemm_grouped_batched_ex_available() {
+    const Loaded& s = state();
+    return s.info.loaded && s.table.cublasGemmGroupedBatchedEx != nullptr;
+}
+
 std::string cublas_missing_line(const CublasLibrary& lib) {
     const std::string major = std::to_string(CUBLAS_VER_MAJOR);
 #if defined(_WIN32)
@@ -180,6 +194,10 @@ std::string cublas_missing_line(const CublasLibrary& lib) {
 
 // The forwarders: the C functions the cuBLAS headers declare.
 #define BASALT_CUBLAS_FORWARD(lib, name, params, args)                                                                    \
-    extern "C" cublasStatus_t CUBLASWINAPI name params { return basalt::platform::table().name args; }
+    extern "C" cublasStatus_t CUBLASWINAPI name params {                                                                  \
+        auto fn = basalt::platform::table().name;                                                                         \
+        if (fn == nullptr) return CUBLAS_STATUS_NOT_SUPPORTED;                                                            \
+        return fn args;                                                                                                   \
+    }
 BASALT_CUBLAS_FUNCTIONS(BASALT_CUBLAS_FORWARD)
 #undef BASALT_CUBLAS_FORWARD
