@@ -450,6 +450,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
     std::vector<int> fused, gemm;
     prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
+    const bool grouped_requested = prompt_exl3_use_grouped_gemm();
+    const bool strided = prompt_exl3_use_strided(std::getenv("KESTREL_EXL3_PREFILL"), grouped_requested);
+    if (strided) prompt_exl3_order_by_rows(exl3_bounds_h_, gemm);
 
     const auto h = (cublasHandle_t) blas_;
     cublasSetStream(h, st);
@@ -471,7 +474,6 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                          CUDA_R_32F, m, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
             throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
     };
-    std::vector<int> cursor(gemm.size(), 0);
     mark(PrefillStage::Plan);
     for (int i = 0; i < (int) gemm.size(); i += batch) {
         const int count = std::min(batch, (int) gemm.size() - i);
@@ -484,42 +486,60 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             blobs[j] = blob;
             up[j] = exl3_up_f16_ + (size_t) j * matrix;
             down[j] = exl3_dn_f16_ + (size_t) j * matrix;
-            cursor[(size_t) (i + j)] = exl3_bounds_h_[e];
         }
-        bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st);
-        bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st);
+        auto dequant_down = [&] {
+            bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st, strided);
+        };
+        bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st, strided);
+        if (!strided) dequant_down();
         mark(PrefillStage::Dequant);
 
-        bool more = true;
-        while (more) {
-            more = false;
-            int packed = 0;
-            int live = 0;
-            int nr_of[kExl3PromptDq];
-            int pack_of[kExl3PromptDq];
-            int tok_of[kExl3PromptDq];
-            for (int j = 0; j < count; ++j) {
-                const int e = gemm[(size_t) (i + j)];
-                const int left = exl3_bounds_h_[e + 1] - cursor[(size_t) (i + j)];
-                const int nr = std::min(tile, left);
-                nr_of[j] = nr;
-                pack_of[j] = packed;
-                tok_of[j] = cursor[(size_t) (i + j)];
-                if (nr <= 0) continue;
-                if (nr > tile || tok_of[j] < 0 || tok_of[j] + nr > pairs || packed + nr > wave_cap)
-                    throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM tile exceeds its scratch");
-                expert_half(lat, eb_.tok + tok_of[j], exl3_gemm_act_ + (size_t) packed * (size_t) LT, nr, LT, 0.f, st);
-                packed += nr;
-                ++live;
-                cursor[(size_t) (i + j)] += nr;
-                if (cursor[(size_t) (i + j)] < exl3_bounds_h_[e + 1]) more = true;
+        for (int skip = 0; ; skip += tile) {
+            const auto plan = prompt_exl3_gemm_wave(exl3_bounds_h_, gemm.data() + i, count, skip, strided);
+            const int live = plan.live, packed = plan.packed, pitch = plan.pitch;
+            if (!live) break;
+            if (!prompt_exl3_wave_fits(plan, count, pairs, wave_cap))
+                throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM wave exceeds its buffers");
+            const auto& wave = plan.wave;
+            const auto& nr_of = wave.rows;
+            const auto& tok_of = wave.start;
+            const auto& pack_of = plan.offset;
+            if (pitch) {
+                expert_wave_gather(lat, eb_.tok, exl3_gemm_act_, wave, live, pitch, LT, st);
+            } else {
+                for (int j = 0; j < count; ++j) {
+                    if (nr_of[j] <= 0) continue;
+                    expert_half(lat, eb_.tok + tok_of[j], exl3_gemm_act_ + (size_t) pack_of[j] * LT, nr_of[j], LT, 0.f, st);
+                }
             }
-            if (live <= 0) break;
             mark(PrefillStage::Gather);
 
             auto run_group = [&](bool up_proj) {
                 const int m = up_proj ? F : LT;
                 const int kdim = up_proj ? LT : F;
+                if (pitch) {
+                    // All strides are in elements. The activation overwrites the
+                    // packed inputs, so the down stride uses F instead of LT.
+                    const float one = 1.f, zero = 0.f;
+                    const uint16_t* w = up_proj ? up[0] : down[0];
+                    const auto status = cublasGemmStridedBatchedEx(
+                            h, CUBLAS_OP_T, CUBLAS_OP_N, m, pitch, kdim, &one, w, CUDA_R_16F, kdim, (long long) matrix,
+                            exl3_gemm_act_, CUDA_R_16F, kdim, (long long) pitch * kdim, &zero,
+                            exl3_gemm_prod_, CUDA_R_32F, m, (long long) pitch * m, live,
+                            CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    if (status == CUBLAS_STATUS_SUCCESS) {
+                        if (timing) ++timing->strided_gemms;
+                        return;
+                    }
+                    if (status != CUBLAS_STATUS_NOT_SUPPORTED)
+                        throw std::runtime_error("mistral5: uniform EXL3 strided prompt GEMM");
+                    // The gathered layout is padded. Compute every row, including
+                    // the zeros consumed by the activation and down projection.
+                    for (int j = 0; j < live; ++j)
+                        gemm_one(w + j * matrix, m, kdim, exl3_gemm_act_ + (size_t) pack_of[j] * kdim,
+                                 pitch, exl3_gemm_prod_ + (size_t) pack_of[j] * m);
+                    return;
+                }
                 if (live == 1) {
                     for (int j = 0; j < count; ++j) {
                         if (nr_of[j] <= 0) continue;
@@ -559,7 +579,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                     ++g;
                 }
                 cublasStatus_t grouped = CUBLAS_STATUS_NOT_SUPPORTED;
-                if (prompt_exl3_use_grouped_gemm() && basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
+                if (grouped_requested && basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
                     if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
                                         cudaMemcpyHostToDevice, st) != cudaSuccess ||
                         cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)
@@ -581,14 +601,26 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
             run_group(true);
             mark(PrefillStage::Up);
-            expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
+            if (pitch)
+                expert_wave_activation(exl3_gemm_prod_, exl3_gemm_act_, packed, F, g.clamp, st);
+            else
+                expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
             mark(PrefillStage::Activation);
+            if (strided && skip == 0) {
+                // Keep the down bank out of the up product's working set. The
+                // reconstructed weights remain valid for all subsequent tiles.
+                dequant_down();
+                mark(PrefillStage::Dequant);
+            }
             run_group(false);
             mark(PrefillStage::Down);
-            for (int j = 0; j < count; ++j) {
-                if (nr_of[j] <= 0) continue;
-                expert_scatter(exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) LT, eb_.dst + tok_of[j], out, nr_of[j], LT,
-                               st);
+            if (pitch) {
+                expert_wave_scatter(exl3_gemm_prod_, eb_.dst, out, wave, live, pitch, LT, st);
+            } else {
+                for (int j = 0; j < count; ++j) {
+                    if (nr_of[j] <= 0) continue;
+                    expert_scatter(exl3_gemm_prod_ + (size_t) pack_of[j] * LT, eb_.dst + tok_of[j], out, nr_of[j], LT, st);
+                }
             }
             mark(PrefillStage::Scatter);
         }

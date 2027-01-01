@@ -480,16 +480,20 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
     check("exl3_expert_grouped_gateless_v8_dev");
 }
 
-void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t mat_off, size_t suh_off,
-                                size_t svh_off, const void* const* blobs, uint16_t* const* dst, int n, void* stream) {
+void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t mat_off, size_t suh_off, size_t svh_off,
+                                const void* const* blobs, uint16_t* const* dst, int n, void* stream, bool full_wave) {
     if (n <= 0) return;
     if (!cpu::exl3_supported(type) || n_in <= 0 || n_out <= 0 || n_in % kHad != 0 || n_out % kHad != 0) {
         basalt::log::error("basalt", "exl3_dequant_mat_f16_multi: unsupported type %d or geometry %lld x %lld", type,
                            (long long) n_in, (long long) n_out);
         std::exit(1);
     }
-    for (int base = 0; base < n; base += kDqBatch) {
-        const int nb = std::min(kDqBatch, n - base);
+    // DqArgs already handles two matrices per expert for gated projections.
+    // A gateless wave can spend all those slots on one projection.
+    constexpr int slots = sizeof(DqArgs::m) / sizeof(DqMat);
+    const int batch = full_wave ? slots : kDqBatch;
+    for (int base = 0; base < n; base += batch) {
+        const int nb = std::min(batch, n - base);
         DqArgs a{};
         for (int i = 0; i < nb; ++i) {
             const uint8_t* b = (const uint8_t*) blobs[base + i];

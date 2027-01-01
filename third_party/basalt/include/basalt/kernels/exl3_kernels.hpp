@@ -114,8 +114,10 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
                                          const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const float* x,
                                          void* scratch, float* out, void* stream, int64_t grid_groups = 0,
                                          float relu2_cap = 0.f);
+/// full_wave allows a uniform prompt projection to use all eight matrix
+/// descriptors. Mixed-rate and legacy callers retain four matrices per launch.
 void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t mat_off, size_t suh_off, size_t svh_off,
-                                const void* const* blobs, uint16_t* const* dst, int n, void* stream);
+                                const void* const* blobs, uint16_t* const* dst, int n, void* stream, bool full_wave = false);
 void exl3_dequant_slice_f16(int type, int64_t n_in, int64_t n_out, const void* trellis, const void* suh, const void* svh,
                             uint16_t* dst, void* stream);
 
