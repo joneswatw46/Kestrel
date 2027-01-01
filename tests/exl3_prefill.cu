@@ -6,9 +6,9 @@
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/exl3_prefill.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/platform/cublas_library.hpp"
 
 #include <cublas_v2.h>
-#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cmath>
@@ -150,7 +150,7 @@ static float time_ms(cudaEvent_t a, cudaEvent_t b) {
     return ms;
 }
 
-static void microbench_layer(int rows) {
+static void microbench_layer(int rows, cublasHandle_t blas) {
     // One Nano expert up projection, the dominant expert product: 768 -> 4096.
     constexpr int n_in = 768, n_out = 4096, type = 166;
     const DenseCase c = make_case(rows, n_in, n_out, 7u + (uint32_t) rows);
@@ -161,7 +161,7 @@ static void microbench_layer(int rows) {
         !cuda_ok(cudaMalloc(&d_suh, c.suh.size() * 2), "bench suh") ||
         !cuda_ok(cudaMalloc(&d_svh, c.svh.size() * 2), "bench svh") ||
         !cuda_ok(cudaMalloc(&d_x, c.x.size() * 2), "bench x") ||
-        !cuda_ok(cudaMalloc(&d_w, (size_t) n_in * n_out * 2), "bench w") ||
+        (blas && !cuda_ok(cudaMalloc(&d_w, (size_t) n_in * n_out * 2), "bench w")) ||
         !cuda_ok(cudaMalloc(&d_y, (size_t) rows * n_out * 4), "bench y"))
         return;
     cudaMemcpy(d_tr, c.trellis.data(), c.trellis.size(), cudaMemcpyHostToDevice);
@@ -169,24 +169,19 @@ static void microbench_layer(int rows) {
     cudaMemcpy(d_svh, c.svh.data(), c.svh.size() * 2, cudaMemcpyHostToDevice);
     cudaMemcpy(d_x, c.x.data(), c.x.size() * 2, cudaMemcpyHostToDevice);
 
-    cublasHandle_t blas = nullptr;
-    if (cublasCreate(&blas) != CUBLAS_STATUS_SUCCESS) {
-        require(false, "cublas create");
-        return;
-    }
     auto gemm = [&]() {
         bk::exl3_dequant_slice_f16(type, n_in, n_out, d_tr, d_suh, d_svh, d_w, nullptr);
         const float one = 1.f, zero = 0.f;
-        cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, n_out, rows, n_in, &one, d_w, CUDA_R_16F, n_in, d_x, CUDA_R_16F,
-                     n_in, &zero, d_y, CUDA_R_32F, n_out, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        return cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, n_out, rows, n_in, &one, d_w, CUDA_R_16F, n_in, d_x,
+                            CUDA_R_16F, n_in, &zero, d_y, CUDA_R_32F, n_out, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
     };
     auto fused = [&]() {
         bk::exl3_prefill_dense_fused2(type, n_in, n_out, d_tr, d_suh, d_svh, d_x, rows, d_y, n_out, nullptr);
     };
 
     fused();
-    gemm();
-    cudaDeviceSynchronize();
+    bool gemm_ok = blas && gemm() == CUBLAS_STATUS_SUCCESS;
+    cuda_ok(cudaDeviceSynchronize(), "bench warmup");
 
     cudaEvent_t a{}, b{};
     cudaEventCreate(&a);
@@ -197,17 +192,24 @@ static void microbench_layer(int rows) {
     cudaEventRecord(b);
     cudaEventSynchronize(b);
     const float fused_us = time_ms(a, b) * 1000.f / (float) iters;
-    cudaEventRecord(a);
-    for (int i = 0; i < iters; ++i) gemm();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
-    const float gemm_us = time_ms(a, b) * 1000.f / (float) iters;
     // A Nano MoE layer is the up product and the down product. Print both the
     // measured up product and a 2x estimate for the layer.
-    std::printf("exl3 prefill microbench rows=%d up_fused2_us=%.1f up_gemm_us=%.1f layer_fused2_us=%.1f layer_gemm_us=%.1f\n",
-                rows, fused_us, gemm_us, fused_us * 2.f, gemm_us * 2.f);
+    if (gemm_ok) {
+        cudaEventRecord(a);
+        for (int i = 0; i < iters && gemm_ok; ++i) gemm_ok = gemm() == CUBLAS_STATUS_SUCCESS;
+        cudaEventRecord(b);
+        gemm_ok = cuda_ok(cudaEventSynchronize(b), "bench GEMM sync") && gemm_ok;
+    }
+    if (gemm_ok) {
+        const float gemm_us = time_ms(a, b) * 1000.f / (float) iters;
+        std::printf("exl3 prefill microbench rows=%d up_fused2_us=%.1f up_gemm_us=%.1f layer_fused2_us=%.1f layer_gemm_us=%.1f\n",
+                    rows, fused_us, gemm_us, fused_us * 2.f, gemm_us * 2.f);
+    } else {
+        if (blas) require(false, "cuBLAS GEMM baseline");
+        std::printf("exl3 prefill microbench rows=%d up_fused2_us=%.1f layer_fused2_us=%.1f cuBLAS baseline unavailable\n",
+                    rows, fused_us, fused_us * 2.f);
+    }
 
-    cublasDestroy(blas);
     cudaEventDestroy(a);
     cudaEventDestroy(b);
     cudaFree(d_tr);
@@ -228,9 +230,20 @@ int main() {
     check_rows(512);
     check_rows(4096);
     check_row_invariance();
-    microbench_layer(258);
-    microbench_layer(4096);
-    microbench_layer(16384);
+
+    // Only the timing baseline needs cuBLAS. The correctness oracle runs on the CPU.
+    const auto& lib = basalt::platform::cublas_library();
+    cublasHandle_t blas = nullptr;
+    if (!lib.loaded) {
+        std::fprintf(stderr, "EXL3 microbench: %s\n", basalt::platform::cublas_missing_line(lib).c_str());
+    } else if (cublasCreate(&blas) != CUBLAS_STATUS_SUCCESS) {
+        require(false, "cublas create");
+        blas = nullptr;
+    }
+    microbench_layer(258, blas);
+    microbench_layer(4096, blas);
+    microbench_layer(16384, blas);
+    if (blas) cublasDestroy(blas);
     if (g_fails) {
         std::fprintf(stderr, "%d checks failed\n", g_fails);
         return 1;

@@ -330,6 +330,17 @@ if(BUILD_TESTING)
   add_test(NAME source-pack COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/source_pack.py --self-test)
   set_tests_properties(source-pack PROPERTIES LABELS "tp1")
+  foreach(with_cublas IN ITEMS OFF ON)
+    add_test(NAME exl3-prefill-link-${with_cublas}
+      COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}"
+              "${CMAKE_CURRENT_BINARY_DIR}/exl3-prefill-link-${with_cublas}"
+              --build-generator "${CMAKE_GENERATOR}" --build-target kestrel-exl3-prefill-gpu-test
+              --build-noclean --build-options -DKESTREL_BASALT=ON -DCMAKE_CUDA_ARCHITECTURES=120
+              "-DCMAKE_PROJECT_Kestrel_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/tests/exl3_prefill_link/project.cmake"
+              "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-Dsimdjson_DIR=${simdjson_DIR}"
+              -DWITH_CUBLAS_TARGET=${with_cublas})
+    set_tests_properties(exl3-prefill-link-${with_cublas} PROPERTIES LABELS "tp1")
+  endforeach()
   add_test(NAME cublas-loader COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cublas_loader.py)
   set_tests_properties(cublas-loader PROPERTIES LABELS "tp1")
@@ -347,7 +358,7 @@ if(BUILD_TESTING)
     target_include_directories(kestrel-exl3-prefill-gpu-test PRIVATE
                                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include
                                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
-    target_link_libraries(kestrel-exl3-prefill-gpu-test PRIVATE kernels kernels_cpu CUDA::cudart CUDA::cublas)
+    target_link_libraries(kestrel-exl3-prefill-gpu-test PRIVATE kernels kernels_cpu CUDA::cudart cublas_library)
     set_target_properties(kestrel-exl3-prefill-gpu-test PROPERTIES CUDA_ARCHITECTURES 120-real
                           CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CXX_STANDARD 20)
     add_test(NAME sm120-exl3-prefill COMMAND kestrel-exl3-prefill-gpu-test)
