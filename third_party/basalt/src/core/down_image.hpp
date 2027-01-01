@@ -10,6 +10,16 @@
 
 namespace basalt::core {
 
+// Only the engine's content-addressed destination gets a cleanup scope.
+// Arbitrary exporters and source files never acquire one.
+struct ExpertCacheScope {
+    std::string root, content_id;
+    int model_layers = 0;
+    std::vector<std::string> sources;
+};
+
+class ExpertCacheDirectory;
+
 // A single native engine file. Row consumers bind it before mmap or device
 // placement. Only complete private layers can opt into the column layout.
 class DownImage {
@@ -18,7 +28,7 @@ public:
     using Permute = void (*)(uint8_t*, int, int);
 
     DownImage(std::string path, std::string identity, int layers, int experts, int width, int hidden,
-              uint64_t stride, ReadRow read);
+              uint64_t stride, ReadRow read, ExpertCacheScope scope = {});
     ~DownImage();
 
     // A miss reads verified source tensors into an unpublished temporary.
@@ -34,6 +44,7 @@ public:
 
 private:
     struct Pending;
+    std::unique_ptr<ExpertCacheDirectory> directory_;
     std::unique_ptr<Pending> pending_;
     std::string path_, identity_, digests_;
     int layers_, experts_, width_, hidden_;
@@ -47,7 +58,9 @@ private:
     };
     std::vector<Layer> ready_;
 
-    bool valid();
+    bool valid(bool compare = false);
+    bool verify_payload(int fd, int layer = -1) const;
+    bool cleanup(bool verified, std::string& err);
     bool publish(std::string& err);
 };
 

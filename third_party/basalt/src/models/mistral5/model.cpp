@@ -668,9 +668,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     }
     std::string load_path = path;
     if (pack_.native_mode) {
-        std::string root;
-        const bool packed = (path.size() >= 8 && path.compare(path.size() - 8, 8, ".kestrel") == 0) ||
-                            std::filesystem::is_regular_file(std::filesystem::path(path) / "kestrel.manifest");
+        const std::string root = native_engine_cache_root(path);
+        if (root.empty()) return fail("--unpinned-weights requires --cache DIR");
         if (pack_.native.content_id.size() != 64) return fail("native Nano content_id is missing");
         for (char ch : pack_.native.content_id) {
             const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
@@ -678,14 +677,6 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         }
         std::string dense_name = "native-dense-" + pack_.native.content_id + ".bin";
         std::string expert_name = "native-experts-" + pack_.native.content_id + ".bin";
-        if (kestrel::unpinned_weights_env() && !packed) {
-            const char* cache = std::getenv("KESTREL_CACHE");
-            if (!cache || !*cache) return fail("--unpinned-weights requires --cache DIR");
-            root = cache;
-        } else {
-            const char* home = std::getenv("HOME");
-            root = std::string(home ? home : ".") + "/.kestrel";
-        }
         std::filesystem::create_directories(root);
         load_path = root + "/" + dense_name;
         const std::string expert_path = root + "/" + expert_name;

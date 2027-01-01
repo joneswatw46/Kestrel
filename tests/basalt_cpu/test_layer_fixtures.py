@@ -53,7 +53,7 @@ def compare(base, label):
             row.append(digest(experts))
         if label in PERMUTED:
             src = pack if suffix else raw
-            env = dict(os.environ, KESTREL_CACHE=str(pack if suffix else cache),
+            env = dict(os.environ, HOME=str(base / "home"), KESTREL_CACHE=str(pack if suffix else cache),
                        KESTREL_UNPINNED_WEIGHTS="1" if not suffix or label == "unpinned" else "0")
             before = {p: digest(p) for p in src.iterdir() if p.is_file() and p.name != "hash.receipt"}
             run = subprocess.run([sys.argv[3], src, experts], capture_output=True, env=env)
@@ -73,6 +73,8 @@ def compare(base, label):
                 assert [e["detail"] for e in stages if e["stage"] == key] == ["build", "reuse", "build"]
             assert [e["stage"] for e in stages].count("w_down_write") == 2
             assert [e["stage"] for e in stages].count("w_down_publish") == 2
+            assert [e["stage"] for e in stages].count("w_down_cleanup") == 3
+            assert [e["stage"] for e in stages].count("w_down_readback") == 2
             assert digest(experts) == PERMUTED[label]
         size, allocated = cache_sizes(dense)
         # The small fixture allows only receipt growth. A second image

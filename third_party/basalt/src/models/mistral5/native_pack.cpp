@@ -1299,6 +1299,16 @@ bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err
     return true;
 }
 
+std::string native_engine_cache_root(const std::string& path) {
+    const bool packed = path.ends_with(".kestrel") || fs::is_regular_file(fs::path(path) / "kestrel.manifest");
+    if (kestrel::unpinned_weights_env() && !packed) {
+        const char* cache = std::getenv("KESTREL_CACHE");
+        return cache ? cache : "";
+    }
+    const char* home = std::getenv("HOME");
+    return std::string(home ? home : ".") + "/.kestrel";
+}
+
 std::string expert_cache_identity(const Pack& p) {
     std::string roles;
     for (size_t i = 0; i < p.native.expert_roles.size(); ++i) {
@@ -1401,8 +1411,21 @@ std::shared_ptr<core::DownImage> native_expert_image(const Pack& p, const std::s
         }
         return true;
     };
+    core::ExpertCacheScope scope;
+#if defined(__linux__)
+    if (fs::path(dest).filename() == "native-experts-" + p.native.content_id + ".bin") {
+        scope.root = native_engine_cache_root(p.native.root);
+        if (scope.root.empty()) {
+            err = "missing native engine cache directory";
+            return {};
+        }
+        scope.content_id = p.native.content_id;
+        scope.model_layers = g.n_moe + (g.mtp_layers > 0 ? 1 : 0);
+        scope.sources.assign(shards.begin(), shards.end());
+    }
+#endif
     return std::make_shared<core::DownImage>(dest, expert_cache_identity(p), layers, g.n_expert, g.n_latent,
-                                             g.n_ff_exp, stride, std::move(read));
+                                             g.n_ff_exp, stride, std::move(read), std::move(scope));
 }
 
 bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {

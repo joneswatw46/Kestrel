@@ -1,4 +1,5 @@
 #include "down_image.hpp"
+#include "expert_cache_dir.hpp"
 
 #include "basalt/core/startup_timing.hpp"
 
@@ -36,6 +37,13 @@ bool safe_target(const std::string& name) {
     return S_ISREG(st.st_mode) && st.st_nlink <= 1;
 }
 
+bool names_file(const std::string& path, int fd) {
+    struct stat entry{}, opened{};
+    return ::lstat(path.c_str(), &entry) == 0 && ::fstat(fd, &opened) == 0 &&
+           S_ISREG(entry.st_mode) && entry.st_nlink == 1 &&
+           entry.st_dev == opened.st_dev && entry.st_ino == opened.st_ino;
+}
+
 // Work within a completed layer. Never run at the expense of ordering the
 // tier's slot mutations. Joining also fences every digest before comparison.
 template<class Fn>
@@ -69,28 +77,38 @@ struct DownImage::Pending {
     std::string name;
     int fd;
     explicit Pending(const std::string& path) : name(path + ".tmp.XXXXXX"), fd(::mkstemp(name.data())) {
-        if (fd >= 0) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        // The advisory hold is on the temporary itself. Another loader
+        // can reap an abandoned sibling without disturbing a live writer.
+        if (fd >= 0 && (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 || ::flock(fd, LOCK_EX | LOCK_NB) != 0)) {
+            if (names_file(name, fd)) ::unlink(name.c_str());
+            ::close(fd);
+            fd = -1;
+        }
     }
     ~Pending() {
+        if (fd >= 0 && !name.empty() && names_file(name, fd)) ::unlink(name.c_str());
         if (fd >= 0) ::close(fd);
-        if (fd >= 0 && !name.empty()) ::unlink(name.c_str());
     }
     bool commit(const std::string& path) {
-        if (!platform::sync_fd(fd) || !safe_target(path) || ::rename(name.c_str(), path.c_str()) != 0) return false;
+        if (!platform::sync_fd(fd) || !names_file(name, fd) || !safe_target(path) ||
+            ::rename(name.c_str(), path.c_str()) != 0) return false;
         name.clear();
         return true;
     }
 };
 
 DownImage::DownImage(std::string path, std::string identity, int layers, int experts, int width, int hidden,
-                     uint64_t stride, ReadRow read)
+                     uint64_t stride, ReadRow read, ExpertCacheScope scope)
     : path_(std::move(path)), identity_(std::move(identity)), layers_(layers), experts_(experts), width_(width),
-      hidden_(hidden), stride_(stride), read_(std::move(read)) {}
+      hidden_(hidden), stride_(stride), read_(std::move(read)) {
+    if (!scope.root.empty()) directory_ = std::make_unique<ExpertCacheDirectory>(std::move(scope), identity_);
+}
 
 DownImage::~DownImage() = default;
 
-bool DownImage::valid() {
-    if (!file_ || file_->size() != stride_ * experts_ * layers_) return false;
+bool DownImage::valid(bool compare) {
+    if (!file_ || file_->size() != stride_ * experts_ * layers_ || !names_file(path_, file_->fd()) ||
+        !safe_target(path_ + ".mapping")) return false;
     std::string instance;
     if (!file_->identity(instance)) return false;
     const auto prefix = identity_ + instance + "\n";
@@ -102,11 +120,59 @@ bool DownImage::valid() {
         record.compare(0, prefix.size(), prefix) != 0 ||
         !digest(record.data(), record.size() - kSha, sum) ||
         record.compare(record.size() - kSha, kSha, sum, kSha) != 0) return false;
+    if (compare) return record.compare(prefix.size(), digests_.size(), digests_) == 0;
     std::memcpy(digests_.data(), record.data() + prefix.size(), digests_.size());
     return true;
 }
 
+// Verify the persisted bytes, not just the buffers supplied to pwrite.
+// A lone v1 layer uses local offsets and the matching slice of the v2 digests.
+bool DownImage::verify_payload(int fd, int layer) const {
+    const kestrel::startup::Stage timer{"w_down_readback"};
+    const int count = layer < 0 ? layers_ : 1;
+    const size_t first = layer < 0 ? 0 : size_t(layer) * experts_;
+    struct stat st{};
+    std::string before, after;
+    bool ok = layer < layers_ && ::fstat(fd, &st) == 0 && uint64_t(st.st_size) == count * stride_ * experts_ &&
+              platform::file_identity(fd, before);
+    for (int l = 0; ok && l < count; ++l) {
+        ok = parallel_experts(experts_, [&](int e) {
+            const size_t i = size_t(l) * experts_ + e;
+            std::vector<uint8_t> blob(stride_);
+            char sum[kSha];
+            if (!platform::pread_all(fd, blob.data(), stride_, i * stride_) ||
+                !digest(blob.data(), stride_, sum) ||
+                std::memcmp(sum, digests_.data() + (first + i) * kSha, kSha) != 0)
+                throw std::runtime_error("native expert readback mismatch");
+        });
+    }
+    ok = ok && platform::file_identity(fd, after) && after == before;
+    timer.finish(ok ? "reuse" : "failed");
+    return ok;
+}
+
+bool DownImage::cleanup(bool verified, std::string& err) {
+    if (!directory_) return true;
+    const kestrel::startup::Stage timer{"w_down_cleanup"};
+    // A row hit has no pipeline digest pass. Pay for a readback only when
+    // there are actually old files to collect.
+    const bool ok = directory_->cleanup([&] {
+        return (verified || verify_payload(file_->fd())) && valid(true);
+    }, [&](int layer, int fd) {
+        return !ready_.empty() && verify_payload(fd, layer);
+    });
+    if (!ok) err = "cannot verify or retire old native expert cache";
+    timer.finish(ok ? "reuse" : "failed");
+    return ok;
+}
+
 bool DownImage::publish(std::string& err) {
+    // Keep the previous layout and its receipt intact until the entire
+    // replacement is on disk and every expert has passed SHA-256 readback.
+    if (!platform::sync_fd(pending_->fd) || !verify_payload(pending_->fd)) {
+        err = "cannot verify new native expert cache";
+        return false;
+    }
     // Neither an old row-only mapping nor an interrupted/racing publish
     // matches this version, layout and exact post-rename file identity.
     // Keep in-process builders from interleaving the two renames. Other
@@ -115,7 +181,9 @@ bool DownImage::publish(std::string& err) {
     std::lock_guard guard(publishers);
     Pending stamp(path_ + ".mapping");
     std::string instance;
-    if (stamp.fd < 0 || !pending_->commit(path_) || !platform::file_identity(pending_->fd, instance)) {
+    if (stamp.fd < 0 || (directory_ && !directory_->current()) ||
+        !safe_target(path_ + ".mapping") || !pending_->commit(path_) ||
+        !platform::file_identity(pending_->fd, instance)) {
         err = "cannot publish native expert cache";
         return false;
     }
@@ -128,7 +196,11 @@ bool DownImage::publish(std::string& err) {
         return false;
     }
     pending_.reset();
-    return true;
+    if (!valid(true)) {
+        err = "published native expert cache failed validation";
+        return false;
+    }
+    return cleanup(true, err);
 }
 
 bool DownImage::open(bool columns, std::string& err) {
@@ -136,7 +208,8 @@ bool DownImage::open(bool columns, std::string& err) {
     const kestrel::startup::Stage select{"w_down_cache"};
     // Resolve the OpenSSL provider before starting any hashing workers.
     static const bool sha_ready = [] { char probe[kSha]; return digest(nullptr, 0, probe); }();
-    if (!sha_ready || file_ || path_.empty() || identity_.empty() || !read_ || layers_ <= 0 || experts_ <= 0 ||
+    if (!sha_ready || file_ || (directory_ && !directory_->bind(path_)) ||
+        path_.empty() || identity_.empty() || !read_ || layers_ <= 0 || experts_ <= 0 ||
         width_ <= 0 || hidden_ <= 0 || width_ % 32 || hidden_ % 32 ||
         stride_ != uint64_t(width_) * (hidden_ / 32) * 34 || stride_ > uint64_t(INT64_MAX) / layers_ / experts_ ||
         !safe_target(path_) || !safe_target(path_ + ".mapping")) {
@@ -152,6 +225,7 @@ bool DownImage::open(bool columns, std::string& err) {
     reused_ = valid();
     if (columns) select.finish(reused_ ? "reuse" : "build");
     if (reused_) {
+        if (!columns && !cleanup(false, err)) return false;
         timer.finish("reuse");
         return true;
     }
@@ -253,7 +327,7 @@ bool DownImage::finish(std::string& err) {
         }
         repair |= layer.repaired;
     }
-    if (!pending_ && !repair) return true;
+    if (!pending_ && !repair) return cleanup(true, err);
     const kestrel::startup::Stage commit{"w_down_publish"};
     if (!pending_) {
         // A late bad digest on a hit needs a new inode. The entire verified

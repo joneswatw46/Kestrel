@@ -173,6 +173,146 @@ void test_image(const std::string& path, Make make, bool fixture) {
               "temp leak");
 }
 
+void private_file(const std::string& path, const std::string& bytes) {
+    std::ofstream out(path, std::ios::binary);
+    out << bytes;
+    out.close();
+    check(out.good(), "write private test file");
+    fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+}
+
+void test_cleanup(const std::string& temp, const std::string& source) {
+    const std::string root = temp + "/cache", outside = temp + "/outside";
+    fs::create_directory(root);
+    fs::create_directory(outside);
+    const std::string id(64, 'c'), name = "native-experts-" + id + ".bin";
+    const std::string path = root + "/" + name, other = outside + "/" + name;
+    const auto file = platform::OpenedFile::open(source);
+    const Bytes rows = read(file->fd()), columns = reference(file->fd());
+    const auto raw = temp + "/alias.safetensors";
+    const auto raw_target = path + ".tmp.sOurCe";
+    private_file(raw_target, "source via alias");
+    fs::create_symlink(raw_target, raw);
+    const std::string pack = temp + "/model.kestrel", packed = pack + "/native-experts.bin";
+    fs::create_directory(pack);
+    private_file(packed, "pack input");
+    private_file(pack + "/kestrel.manifest", "fixture");
+    core::ExpertCacheScope scope{root, id, 2, {source, raw, packed}};
+    bool fail = false;
+    auto make = [&](const std::string& dest, const core::ExpertCacheScope& policy) {
+        return std::make_unique<core::DownImage>(dest, id, 1, experts, width, hidden, stride,
+            [&](int, int e, uint8_t* data, std::string&) {
+                return !fail && platform::pread_all(file->fd(), data, stride, e * stride);
+            }, policy);
+    };
+    auto image = [&] { return make(path, scope); };
+    std::string err;
+    const std::string legacy = path + ".wd1.0";
+    const std::string receipt = "Kestrel MXFP4 up+colmajor-down v1\n" + id + "\n";
+    private_file(path, std::string(rows.begin(), rows.end()));
+    private_file(path + ".mapping", id);
+    private_file(legacy, std::string(columns.begin(), columns.end()));
+    auto old_receipt = [&](const std::string& layer, int index) {
+        std::string instance;
+        check(platform::OpenedFile::open(layer)->identity(instance), "old identity");
+        private_file(layer + ".receipt", receipt + "source\n" + std::to_string(index) + " 0 2 256 256 69632\n" +
+                     instance + "\n" + std::string(64, '\0'));
+    };
+    old_receipt(legacy, 0);
+    // The inactive drafter can also have an obsolete image.
+    private_file(path + ".wd1.1", "old drafter");
+    old_receipt(path + ".wd1.1", 1);
+    const std::vector<std::string> abandoned{".tmp", ".tmp.abc123", ".mapping.tmp.dEf456",
+                                             ".wd1.0.tmp.123ABC", ".wd1.1.receipt.tmp.456DEF"};
+    for (const auto& tail : abandoned) private_file(path + tail, "abandoned");
+    const auto foreign = root + "/native-experts-" + std::string(64, 'd') + ".bin.tmp.abc123";
+    for (const auto& keep : {foreign, other + ".tmp.abc123", path + ".tmp.abc123.pack", path + ".wd1.10",
+                              path + ".tmp.abandoned", path + ".tmp.AA.kestrel", path + ".tmp.random.basalt"})
+        private_file(keep, "unrelated");
+    fs::create_symlink(other + ".tmp.abc123", path + ".tmp.oUT123");
+    fs::create_symlink(packed, path + ".wd1.0.tmp.pAcK01");
+    fs::create_hard_link(source, path + ".tmp.hArD01");
+    fs::create_directory(path + ".tmp.Folder");
+    auto intact = [&] {
+        check(fs::exists(legacy) && fs::exists(legacy + ".receipt"), "premature v1 cleanup");
+        for (const auto& tail : abandoned) check(fs::exists(path + tail), "premature temp cleanup");
+        check(read(platform::OpenedFile::open(path)->fd()) == rows, "previous layout lost");
+    };
+    const auto prepare = [&](core::DownImage& entry, Bytes& data) {
+        data = read(entry.file()->fd());
+        check(entry.prepare(0, data.data(), kernels::cpu::mxfp4_permute_down_colmajor) && data == columns,
+              "cleanup layer ready");
+    };
+    fail = true;
+    check(!image()->open(true, err), "failed source build");
+    fail = false;
+    intact();
+    {
+        auto entry = image();
+        check(entry->open(true, err) && !entry->reused(), "upgrade miss");
+        Bytes data;
+        prepare(*entry, data);
+        // Damage the freshly written temporary after the pipeline has
+        // already verified and seeded its RAM copy.
+        for (const auto& p : fs::directory_iterator(root)) {
+            auto current = platform::OpenedFile::open(p.path());
+            std::string a, b;
+            if (current && current->identity(a) && entry->file()->identity(b) && a == b) flip(p.path(), stride - 1);
+        }
+        check(!entry->finish(err), "bad disk image published");
+    }
+    intact();
+    check(!make(other, scope)->open(true, err), "outside cache directory");
+    for (const auto& dir : {pack, temp + "/alias-cache", temp + "/model.basalt"}) {
+        if (dir == temp + "/alias-cache") fs::create_directory_symlink(outside, dir);
+        if (dir == temp + "/model.basalt") fs::create_directory(dir);
+        auto bad = scope;
+        bad.root = dir;
+        check(!make(dir + "/" + name, bad)->open(true, err), "unsafe cache root accepted");
+    }
+    {
+        auto active = image(), entry = image();
+        check(active->open(true, err) && entry->open(true, err), "two builders");
+        Bytes data;
+        prepare(*entry, data);
+        intact();
+        check(entry->finish(err), "verified upgrade");
+        for (const auto& tail : abandoned) check(!fs::exists(path + tail), "stale temp survived");
+        for (const auto& tail : {".wd1.0", ".wd1.0.receipt", ".wd1.1", ".wd1.1.receipt"})
+            check(!fs::exists(path + tail), "v1 file survived upgrade");
+        // The other pending writer still has to be able to rename its file.
+        prepare(*active, data);
+        check(active->finish(err), "live temporary was collected");
+    }
+    private_file(legacy, "old");
+    old_receipt(legacy, 0);
+    private_file(legacy, "unrelated replacement");
+    {
+        auto entry = image();
+        check(entry->open(true, err), "open after layer replaced");
+        Bytes data;
+        prepare(*entry, data);
+        check(entry->finish(err) && fs::exists(legacy), "stale receipt removed wrong file");
+    }
+    // An interrupted upgrade can leave cleanup outstanding on a cache hit.
+    private_file(legacy, std::string(columns.begin(), columns.end()));
+    private_file(path + ".tmp.abc123", "orphan");
+    auto hit = image();
+    check(hit->open(true, err) && hit->reused() && fs::exists(legacy), "cleanup before hit verified");
+    Bytes data;
+    prepare(*hit, data);
+    check(hit->finish(err) && !fs::exists(legacy) && !fs::exists(path + ".tmp.abc123"), "missed hit cleanup");
+    private_file(path + ".tmp.abc123", "orphan");
+    check(image()->open(false, err) && !fs::exists(path + ".tmp.abc123"), "row placement cleanup");
+    check(fs::exists(source) && read(file->fd()) == rows && fs::exists(raw) && fs::exists(packed), "source removed");
+    check(fs::is_symlink(path + ".tmp.oUT123") && fs::is_symlink(path + ".wd1.0.tmp.pAcK01") &&
+          fs::equivalent(source, path + ".tmp.hArD01") && fs::is_directory(path + ".tmp.Folder"),
+          "link or subdirectory removed");
+    for (const auto& keep : {foreign, other + ".tmp.abc123", path + ".tmp.abc123.pack", path + ".wd1.10",
+                              path + ".tmp.abandoned", path + ".tmp.AA.kestrel", path + ".tmp.random.basalt"})
+        check(fs::exists(keep), "unrelated file removed");
+}
+
 void test_short_read(const std::string& path) {
     core::LoadPlan plan;
     core::LoadItem item;
@@ -269,7 +409,20 @@ int main(int argc, char** argv) {
         if (!nano::open_native(argv[1], pack, err)) throw std::runtime_error(err);
         const auto& shard = pack.native.src.begin()->second.shard;
         check(!nano::native_expert_image(pack, shard, err), "source alias");
-        test_image(argv[2], [&] { return nano::native_expert_image(pack, argv[2], err); }, true);
+        // Only operate on engine paths in this synthetic fixture tree.
+        const fs::path root = nano::native_engine_cache_root(pack.native.root);
+        const auto base = fs::path(argv[2]).parent_path();
+        check(root == base / "plan" || root == base / "home" / ".kestrel", "fixture cache root");
+        fs::create_directories(root);
+        const auto dest = (root / ("native-experts-" + pack.native.content_id + ".bin")).string();
+        const auto stamp = std::string(argv[2]) + ".mapping";
+        fs::rename(argv[2], dest);
+        fs::rename(stamp, dest + ".mapping");
+        private_file(dest + ".tmp.AbC456", "abandoned engine temporary");
+        test_image(dest, [&] { return nano::native_expert_image(pack, dest, err); }, true);
+        check(!fs::exists(dest + ".tmp.AbC456"), "native cache did not clean its temporary");
+        fs::rename(dest, argv[2]);
+        fs::rename(dest + ".mapping", stamp);
         return 0;
     }
 #else
@@ -318,6 +471,7 @@ int main(int argc, char** argv) {
     fs::remove(cache);
     fs::create_hard_link(path, cache);
     check(!make()->open(true, err) && fs::equivalent(cache, path), "hard link destination");
+    test_cleanup(temp, path);
     test_short_read(path);
     test_overlap(path);
     fs::remove_all(temp);

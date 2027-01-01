@@ -20,6 +20,7 @@ bool open_native(const std::string& path, Pack& p, std::string& err);
 bool native_realize(const Pack& p, const std::string& name, std::vector<uint8_t>& out, std::string& err);
 bool native_materialize_dense(Pack& p, const std::string& dest, std::string& err);
 std::shared_ptr<core::DownImage> native_expert_image(const Pack& p, const std::string& dest, std::string& err);
+std::string native_engine_cache_root(const std::string& path);
 bool native_write_experts(const Pack& p, const std::string& dest, std::string& err);
 bool native_fsync_path(const std::string& path, std::string& err);
 void native_fsync_dir(const std::string& dir);

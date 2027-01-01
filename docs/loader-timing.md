@@ -41,6 +41,8 @@ transform.
 | `w_down_permute` | CPU conversion on a miss (`build`) or a `reuse` marker without conversion. |
 | `w_down_write` | Hashing a completed layer and writing its final bytes into the private temporary. |
 | `w_down_publish` | Publishing the completed image and its receipt after the readers and seeds finish. |
+| `w_down_readback` | Checking the synced temporary against every SHA-256 digest before replacement. Also used to prove a legacy orphan matches, or verify a row hit before cleanup. |
+| `w_down_cleanup` | Retiring obsolete engine files for this content ID after successful verification. |
 | `vram_seed` | One per pipelined layer, otherwise the original whole-tier interval. |
 
 Use the union of repeated intervals for wall time. Intersect those intervals
@@ -69,6 +71,16 @@ the landed experts. Repair uses the model tensors and republishes from
 verified RAM before readiness. Use a private cache directory as for other
 engine receipts. A writer controlling both the data and its trust records
 can forge a new receipt.
+
+On Linux the engine pins its configured cache directory without traversing
+symbolic links. It rechecks that directory, the new file and its receipt
+before retiring older files. A previous layer receipt must identify this
+model, layer and inode. An orphan layer needs matching verified bytes.
+The sweep accepts only private, single-link regular files with the exact
+engine names for this model, including the inactive drafter. It skips
+source aliases, active writers and unrecognized names. Cleanup can retry
+on a verified hit after interruption. Arbitrary CPU exports have no
+permission to sweep their parent directory.
 
 For RTX comparisons keep the same model, placement, request and service
 options on both revisions. Record the one-time upgrade separately. With
