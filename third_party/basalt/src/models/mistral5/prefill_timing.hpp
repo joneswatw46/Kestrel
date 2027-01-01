@@ -14,7 +14,7 @@ namespace basalt::models::mistral5 {
 enum class PrefillStage {
     Other, Attention, Finish,
     Experts, Route, Staging, Sort, Bounds, Plan, Dequant, Gather, Up, Activation, Down, Scatter, Small, Fused, Combine,
-    TileUp, TileDown, SmallActivation, Count
+    TileUp, TileDown, SmallActivation, FusedUp, Fused2Output, Count
 };
 
 // Bucket by the original expert length, before segmentation or GEMM padding.
@@ -41,10 +41,14 @@ struct PrefillTimes {
     double ms[(size_t) PrefillStage::Count]{};
     double total = 0;
     double operator[](PrefillStage s) const { return ms[(size_t) s]; }
-    // These inclusive views overlap the raw tile/small stages. Sum only
-    // the disjoint event intervals in experts(), never the views.
-    double activation(double tile_epilogue_ms) const {
-        return (*this)[PrefillStage::Activation] + (*this)[PrefillStage::SmallActivation] + tile_epilogue_ms;
+    // Sum only disjoint intervals in experts(). The activation view
+    // overlaps the raw tile-up, small-run and whole-chunk fused times.
+    double activation(double tile_epilogue_ms, double fused_epilogue_ms = 0) const {
+        return (*this)[PrefillStage::Activation] + (*this)[PrefillStage::SmallActivation] +
+               (*this)[PrefillStage::Fused2Output] + tile_epilogue_ms + fused_epilogue_ms;
+    }
+    double fused() const {
+        return (*this)[PrefillStage::Fused] + (*this)[PrefillStage::FusedUp] + (*this)[PrefillStage::Fused2Output];
     }
     double small() const { return (*this)[PrefillStage::Small] + (*this)[PrefillStage::SmallActivation]; }
     double experts() const {
@@ -112,6 +116,7 @@ public:
         return j;
     }
     int gemm_rows = 0, padding_rows = 0, small_rows = 0;
+    int fused_rows = 0, fused2_rows = 0;
     bool measuring() const { return !stamps_.empty(); }
     PrefillStageClock(PrefillStageClock*& active, Events events) : active_(active), events_(events) {
         if (!events_.enabled()) return;

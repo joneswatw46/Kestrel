@@ -50,6 +50,12 @@ EXL3_TILE_HD constexpr int b_address(int col, int k, int lane) {
     return weight(col + (lane & 7) + (lane / 16) * 8, k + (lane & 8));
 }
 
+// Whole-chunk fused stores [output][K] with padding and no rotation.
+// Each adjacent register pair for mma.m16n8k16 must span both K halves.
+EXL3_TILE_HD constexpr int fused_b_address(int col, int k, int lane, int stride) {
+    return (col + (lane & 7) + (lane / 16) * 8) * stride + k + (lane & 8);
+}
+
 // Rotate by one row per group. The eight output groups of the
 // transpose store then land four banks apart instead of eight.
 EXL3_TILE_HD constexpr int pipeline_weight(int row, int col) {
@@ -66,8 +72,9 @@ EXL3_TILE_HD constexpr int pipeline_b_address(int col, int k, int lane) {
 struct UpTiming {
     unsigned long long active_ns, epilogue_ns, row_bands;
 
-    bool covers(int rows) const {
-        return row_bands == (unsigned long long) rows * (4096 / kWidth) &&
+    bool covers(int rows, int width = 4096) const {
+        return rows >= 0 && width > 0 && width % kWidth == 0 &&
+               row_bands == (unsigned long long) rows * (width / kWidth) &&
                epilogue_ns <= active_ns && (rows == 0 ? active_ns == 0 : epilogue_ns != 0);
     }
     double epilogue_ms(double up_ms) const {

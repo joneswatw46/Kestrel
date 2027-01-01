@@ -7,7 +7,9 @@
 #include "models/mistral5/session_internal.hpp"
 #include "models/mistral5/prompt_exl3_batch.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -283,23 +285,24 @@ struct Exl3SessionFixture {
         };
         const auto ref = result("gemm", 0);
         if (path.pipeline_verified_.has_value()) throw std::runtime_error("legacy GEMM ran pipeline verification");
-        auto compare = [&](const std::vector<float>& got) {
+        auto compare_to = [&](const std::vector<float>& reference, const std::vector<float>& got) {
             double abs_max = 0, rel_max = 0, peak = 0, error = 0, energy = 0;
             for (size_t i = 0; i < n; ++i) {
-                if (!std::isfinite(ref[i]) || !std::isfinite(got[i])) throw std::runtime_error("non-finite pair");
-                const double delta = std::abs(double(ref[i]) - got[i]);
+                if (!std::isfinite(reference[i]) || !std::isfinite(got[i])) throw std::runtime_error("non-finite pair");
+                const double delta = std::abs(double(reference[i]) - got[i]);
                 error += delta * delta;
-                energy += double(ref[i]) * ref[i];
-                peak = std::max(peak, std::abs(double(ref[i])));
+                energy += double(reference[i]) * reference[i];
+                peak = std::max(peak, std::abs(double(reference[i])));
                 abs_max = std::max(abs_max, delta);
-                rel_max = std::max(rel_max, delta / std::max(1e-3, std::abs(double(ref[i]))));
+                rel_max = std::max(rel_max, delta / std::max(1e-3, std::abs(double(reference[i]))));
             }
             const double rel_l2 = std::sqrt(error / std::max(1e-30, energy));
             std::printf("rows=%d active=%d peak=%g max_abs=%g max_rel=%g rel_l2=%g\n",
                         rows, active, peak, abs_max, rel_max, rel_l2);
             if (peak == 0 || rel_l2 > 2e-3 || (abs_max > 2e-2 && rel_max > 2e-2))
-                throw std::runtime_error("GEMM mismatch");
+                throw std::runtime_error("expert output mismatch");
         };
+        auto compare = [&](const std::vector<float>& got) { compare_to(ref, got); };
         // Both irregular fixtures have two compact waves on the old path.
         const int fixed = active == 17 ? 4 : active == 64 ? 6 : active == 128 ? 14 : (active + 7) / 8;
         compare(result("strided", hot ? -1 : 2 * fixed));
@@ -396,6 +399,106 @@ struct Exl3SessionFixture {
             }
         }
 
+        if ((rows == 258 && active == 63) || (rows == 512 && (active == 63 || active == 64))) {
+            // Include a full 64-row tile as well as 32-row tiles and tails.
+            // Whole-chunk fallbacks do not use the hybrid schedule. Compare
+            // each instrumented execution with its own uninstrumented output
+            // (fused2 uses a different transform and reduction order).
+            using S = PrefillStage;
+            for (const char* name : {"fused", "fused2"}) {
+                const bool separate = std::string(name) == "fused2";
+                mode(name);
+                check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
+                invoke();  // warm up with no observer or timing
+                check(cudaStreamSynchronize(st));
+                std::vector<float> baseline(n);
+                check(cudaMemcpy(baseline.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
+                if (!separate) {
+                    compare(baseline);
+                } else {
+                    // Reference the same transform in dense mode. Build the
+                    // permutation independently and activate outside the kernel.
+                    // All synthetic inputs are exactly representable in FP16.
+                    std::vector<int32_t> tok, dst;
+                    for (int e = 0; e < active; ++e)
+                        for (size_t i = 0; i < ids.size(); ++i)
+                            if (ids[i] == e) {
+                                tok.push_back(int(i) / g.n_used);
+                                dst.push_back(int(i));
+                            }
+                    const auto* tokens = upload(tok);
+                    const auto* positions = upload(dst);
+                    check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
+                    int at = 0;
+                    for (int e = 0; e < active; ++e) {
+                        const int count = lengths[e];
+                        const auto* w = static_cast<const uint16_t*>(path.up_h_[e]);
+                        const auto* scales = w + codes;
+                        auto* a = path.exl3_gemm_act_;
+                        auto* y = path.exl3_gemm_prod_;
+                        expert_half(lat, tokens + at, a, count, d, 0.f, st);
+                        kernels::exl3_prefill_dense_fused2(type, d, f, w, scales, scales + d, a, count, y, f, st);
+                        expert_half(y, nullptr, a, count, f, g.clamp, st);
+                        const auto* down = w + kernels::cpu::exl3_matrix_bytes(type, d, f) / 2;
+                        scales += d + f;
+                        kernels::exl3_prefill_dense_fused2(type, f, d, down, scales, scales + f, a, count, y, d, st);
+                        expert_scatter(y, positions + at, out, count, d, st);
+                        at += count;
+                    }
+                    check(cudaStreamSynchronize(st));
+                    std::vector<float> dense(n);
+                    check(cudaMemcpy(dense.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
+                    compare_to(dense, baseline);
+                }
+                float elapsed[7], samples[7];
+                check(cudaEventCreate(&start));
+                check(cudaEventCreate(&end));
+                for (float& ms : elapsed) {
+                    check(cudaEventRecord(start, st));
+                    invoke();
+                    check(cudaEventRecord(end, st));
+                    check(cudaEventSynchronize(end));
+                    check(cudaEventElapsedTime(&ms, start, end));
+                    if (!(ms > 0)) throw std::runtime_error("missing whole-chunk elapsed time");
+                }
+                check(cudaEventDestroy(start));
+                check(cudaEventDestroy(end));
+                std::sort(elapsed, elapsed + 7);
+                std::vector<float> y(n);
+                for (float& sample : samples) {
+                    check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
+                    PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st, true});
+                    invoke();
+                    const auto t = clock.finish();
+                    const auto up = path.read_activation_timing();
+                    const double epilogue = up.fused.epilogue_ms(t[S::FusedUp]);
+                    const double act = t.activation(0, epilogue);
+                    for (int i = 0; i < kExpertBins; ++i) {
+                        const auto& bin = t.bins[i];
+                        const double share = t.fused() * histogram[i] / ids.size();
+                        if (bin.pairs != histogram[i] ||
+                            bin.apportioned != (histogram[i] > 0 && histogram[i] < int(ids.size())) ||
+                            std::abs(bin[ExpertPath::Fused] - share) > 1e-6)
+                            throw std::runtime_error("whole-chunk histogram mismatch");
+                    }
+                    if (clock.tile_rows || clock.gemm_rows || clock.small_rows || clock.pipeline_layers ||
+                        clock.strided_gemms || clock.grouped_attempts || clock.padding_rows ||
+                        (t[S::FusedUp] > 0) == separate || clock.fused_rows != (separate ? 0 : int(ids.size())) ||
+                        clock.fused2_rows != (separate ? int(ids.size()) : 0) ||
+                        (t[S::Fused2Output] > 0) != separate || (epilogue > 0) == separate ||
+                        !(act > 0 && act <= t.fused() && t.fused() <= t.experts() + 1e-6))
+                        throw std::runtime_error("incomplete whole-chunk activation timing");
+                    sample = float(act);
+                    check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
+                    if (std::memcmp(y.data(), baseline.data(), n * sizeof(float)))
+                        throw std::runtime_error("timing changed whole-chunk output");
+                }
+                std::sort(samples, samples + 7);
+                std::printf("EXL3 activation mode=%s rows=%d active=%d median_ms=%.4f median_%s_ms=%.4f\n",
+                            name, rows, active, elapsed[3],
+                            separate ? "output" : "epilogue_est", samples[3]);
+            }
+        }
         if (profile && pairs[1]) {
             // Record just the whole-run projections. Mixed cases must not
             // credit cuBLAS or small-run rows to either fused kernel.
