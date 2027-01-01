@@ -330,16 +330,29 @@ if(BUILD_TESTING)
   add_test(NAME source-pack COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tools/source_pack.py --self-test)
   set_tests_properties(source-pack PROPERTIES LABELS "tp1")
+  set(link_fixture_options -DKESTREL_BASALT=ON -DBUILD_TESTING=ON -DCMAKE_CUDA_ARCHITECTURES=120
+      "-DCMAKE_PROJECT_Kestrel_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/tests/exl3_prefill_link/project.cmake"
+      "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-Dsimdjson_DIR=${simdjson_DIR}")
   foreach(with_cublas IN ITEMS OFF ON)
     add_test(NAME exl3-prefill-link-${with_cublas}
       COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}"
               "${CMAKE_CURRENT_BINARY_DIR}/exl3-prefill-link-${with_cublas}"
               --build-generator "${CMAKE_GENERATOR}" --build-target kestrel-exl3-prefill-gpu-test
-              --build-noclean --build-options -DKESTREL_BASALT=ON -DCMAKE_CUDA_ARCHITECTURES=120
-              "-DCMAKE_PROJECT_Kestrel_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/tests/exl3_prefill_link/project.cmake"
-              "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-Dsimdjson_DIR=${simdjson_DIR}"
-              -DWITH_CUBLAS_TARGET=${with_cublas})
+              --build-noclean --build-options ${link_fixture_options} -DWITH_CUBLAS_TARGET=${with_cublas})
     set_tests_properties(exl3-prefill-link-${with_cublas} PROPERTIES LABELS "tp1")
+
+    # Basalt requires CMake 3.24 and GCC 13+ or Clang. The version probe uses sh.
+    if(UNIX AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.24 AND
+       (CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR
+        (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)))
+      add_test(NAME cublas-targets-${with_cublas}
+        COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}"
+                -B "${CMAKE_CURRENT_BINARY_DIR}/cublas-targets-${with_cublas}" -G "${CMAKE_GENERATOR}"
+                ${link_fixture_options} -DWITH_CUBLAS_TARGET=${with_cublas}
+                -DCHECK_BASALT_GRAPH=ON -DKESTREL_SM120=ON -DKESTREL_LOAD_BENCH=ON
+                -DCMAKE_MESSAGE_LOG_LEVEL=VERBOSE)
+      set_tests_properties(cublas-targets-${with_cublas} PROPERTIES LABELS "tp1")
+    endif()
   endforeach()
   add_test(NAME cublas-loader COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cublas_loader.py)
@@ -476,3 +489,5 @@ if(BUILD_TESTING)
     set_tests_properties(load-cache PROPERTIES TIMEOUT 60)
   endif()
 endif()
+
+include(cmake/check_cublas_links.cmake)
