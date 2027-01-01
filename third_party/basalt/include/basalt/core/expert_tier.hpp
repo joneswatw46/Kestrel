@@ -594,7 +594,7 @@ private:
     /// Memory bandwidth (GB/s) of the main card and the peer owning `layer` (0 when unknown).
     void peer_bandwidths(int layer, double& main_gbps, double& peer_gbps) const;
 
-    const ExpertTierSpec s_;
+    ExpertTierSpec s_;  // bind the native file descriptor once placement determines its layout
     core::ExpertCache cache_;
     int device_ = -1;                       ///< CUDA device open() bound this tier's primary cache to (-1 before open)
     int n_layers_ = 0, n_expert_ = 0;

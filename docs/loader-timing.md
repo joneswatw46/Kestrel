@@ -35,11 +35,12 @@ transform.
 
 | Stage | Interval |
 | --- | --- |
-| `w_down_cache` | Selecting the read source for a layer. `reuse` is provisional until verification. |
+| `w_down_cache` | Selecting the native engine layout for the tier. `reuse` is provisional until verification. |
 | `w_down_verify` | Checking the SHA-256 of each landed expert before registration. `build` indicates a mismatch. |
-| `w_down_repair` | Rereading an entire failed layer from the canonical engine image. |
+| `w_down_repair` | Regenerating a failed layer from the verified source tensors. |
 | `w_down_permute` | CPU conversion on a miss (`build`) or a `reuse` marker without conversion. |
-| `w_down_write` | Hashing and atomically publishing a newly prepared layer and its receipt. `failed` keeps the computed RAM copy. |
+| `w_down_write` | Hashing a completed layer and writing its final bytes into the private temporary. |
+| `w_down_publish` | Publishing the completed image and its receipt after the readers and seeds finish. |
 | `vram_seed` | One per pipelined layer, otherwise the original whole-tier interval. |
 
 Use the union of repeated intervals for wall time. Intersect those intervals
@@ -47,16 +48,27 @@ with `expert_ram_read` to see work done during the read sweep. The last
 layer's tail is visible past the end of that sweep. `file_reads` includes
 the worker join and nested completion work. All work finishes before READY.
 
-The derived cache sits beside the native engine expert image. Each layer
-keeps both the up plane and the column-major down plane together so cache hits
-can issue the same aligned reads as misses. This costs one additional expert
-image plus a receipt per layer (32 bytes per expert plus metadata). The receipt
-binds the verified model identity, packing rules, layout version, geometry,
-layer, source and derived file identities to the ordered digests. As with
-other engine receipts, use a private, trusted cache directory. These checks
-do not authenticate a malicious replacement of both data and trust records
-by someone controlling the engine account. A temporary file or an image
-without a matching receipt is never a hit.
+The native MXFP4 engine cache holds one image per content ID. Its v2
+mapping records the packing rules, geometry, row or column layout, file
+identity, ordered SHA-256 digests (32 bytes per expert) and a checksum of
+the receipt. A column hit checks the bytes in RAM before registration.
+The CPU row exporter, file-backed, shared, tensor and mixed placements
+request rows. Switching incompatible layouts rebuilds the same path.
+Only the private complete-RAM path requests the final up and column-major
+down bytes and marks them as transformed before attach. EXL3 retains its
+own existing image format.
+
+A legacy, damaged or mismatched mapping triggers regeneration from the
+verified model. A single temporary holds the newly packed rows. Each
+completed layer replaces its own temporary range with the final layout.
+After the worker join, sync and rename publish the data followed by its
+inode-bound receipt. An interruption between renames yields a cache miss.
+Open readers retain their own descriptor across concurrent replacements.
+A same-size mutation after opening a column hit is detected by hashing
+the landed experts. Repair uses the model tensors and republishes from
+verified RAM before readiness. Use a private cache directory as for other
+engine receipts. A writer controlling both the data and its trust records
+can forge a new receipt.
 
 For RTX comparisons keep the same model, placement, request and service
 options on both revisions. Record the one-time upgrade separately. With

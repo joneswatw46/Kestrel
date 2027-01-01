@@ -1,47 +1,40 @@
 #include "down_image.hpp"
 
 #include "basalt/core/startup_timing.hpp"
-#include "basalt/kernels/cpu/mxfp4_avx512.hpp"
 
 #include <openssl/sha.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <stdexcept>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace basalt::core {
 namespace {
 
-// A unique sibling for each writer. Never open the destination for writing,
-// even on a rebuild. A killed writer can only leave an unreferenced temp.
-class PendingFile {
-public:
-    explicit PendingFile(const std::string& path) : name_(path + ".tmp.XXXXXX"), fd_(mkostemp(name_.data(), O_CLOEXEC)) {}
-    ~PendingFile() {
-        if (fd_ >= 0) ::close(fd_);
-        if (fd_ >= 0 && !name_.empty()) ::unlink(name_.c_str());
-    }
-    PendingFile(const PendingFile&) = delete;
-    PendingFile& operator=(const PendingFile&) = delete;
+constexpr size_t kSha = SHA256_DIGEST_LENGTH;
 
-    bool write(const std::string& path, const void* data, uint64_t bytes) {
-        if (fd_ < 0 || !platform::pwrite_all(fd_, data, bytes, 0) || !platform::sync_fd(fd_)) return false;
-        if (::rename(name_.c_str(), path.c_str()) != 0) return false;
-        name_.clear();
-        return true;
-    }
-    int fd() const { return fd_; }
+bool digest(const void* data, size_t bytes, char* dst) {
+    return SHA256(static_cast<const unsigned char*>(data), bytes, reinterpret_cast<unsigned char*>(dst)) != nullptr;
+}
 
-private:
-    std::string name_;
-    int fd_;
-};
+bool safe_target(const std::string& name) {
+    struct stat st{};
+    if (::lstat(name.c_str(), &st) != 0) return errno == ENOENT;
+    // A concurrent atomic replacement can leave the sampled inode
+    // unlinked by the time lstat returns.
+    return S_ISREG(st.st_mode) && st.st_nlink <= 1;
+}
 
 // Work within a completed layer. Never run at the expense of ordering the
 // tier's slot mutations. Joining also fences every digest before comparison.
@@ -70,91 +63,223 @@ bool parallel_experts(int count, Fn fn) {
 
 }  // namespace
 
-DownImage::DownImage(const std::string& source, int fd, const std::string& identity, int layer,
-                     uint64_t offset, int experts, int width, int hidden, uint64_t stride)
-    : source_(fd), offset_(offset), experts_(experts), width_(width), hidden_(hidden), stride_(stride) {
-    const uint64_t down = (uint64_t) width * (hidden / 32) * 17;
-    if (!kernels::cpu::mxfp4_sparse_down_fits(width, hidden) || experts <= 0 || stride != 2 * down ||
-        stride > (UINT64_MAX - offset) / experts)
-        throw std::invalid_argument("invalid W_down image geometry");
-
-    const kestrel::startup::Stage timer{"w_down_cache"};
-    // Resolve OpenSSL's SHA-256 provider once before any reader fans out.
-    // A host-only load need not have run the model verifier first. Without
-    // a digest provider the optional cache must neither be read nor written.
-    static const bool sha_ready = [] {
-        unsigned char probe[SHA256_DIGEST_LENGTH];
-        return SHA256(nullptr, 0, probe) != nullptr;
-    }();
-    std::string original;
-    if (sha_ready && !source.empty() && !identity.empty() && platform::file_identity(fd, original)) {
-        path_ = source + ".wd1." + std::to_string(layer);
-        identity_ = "Kestrel MXFP4 up+colmajor-down v1\n" + identity + "\n" + original + "\n" +
-                    std::to_string(layer) + " " + std::to_string(offset) + " " + std::to_string(experts) + " " +
-                    std::to_string(width) + " " + std::to_string(hidden) + " " + std::to_string(stride) + "\n";
-        auto image = platform::OpenedFile::open(path_);
-        auto stamp = platform::OpenedFile::open(path_ + ".receipt");
-        std::string instance;
-        if (image && stamp && image->size() == stride * experts && image->identity(instance)) {
-            const auto prefix = identity_ + instance + "\n";
-            receipt_.resize((size_t) experts * SHA256_DIGEST_LENGTH);
-            std::string header(prefix.size(), '\0');
-            if (stamp->size() == prefix.size() + receipt_.size() &&
-                platform::pread_all(stamp->fd(), header.data(), header.size(), 0) && header == prefix &&
-                platform::pread_all(stamp->fd(), receipt_.data(), receipt_.size(), header.size()))
-                file_ = std::move(image);
-        }
+// Only the private temporary is ever opened for writing. Keep its descriptor
+// through rename so a competing writer cannot trick us into certifying its file.
+struct DownImage::Pending {
+    std::string name;
+    int fd;
+    explicit Pending(const std::string& path) : name(path + ".tmp.XXXXXX"), fd(::mkstemp(name.data())) {
+        if (fd >= 0) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
-    timer.finish(file_ ? "reuse" : "build");
-}
+    ~Pending() {
+        if (fd >= 0) ::close(fd);
+        if (fd >= 0 && !name.empty()) ::unlink(name.c_str());
+    }
+    bool commit(const std::string& path) {
+        if (!platform::sync_fd(fd) || !safe_target(path) || ::rename(name.c_str(), path.c_str()) != 0) return false;
+        name.clear();
+        return true;
+    }
+};
 
-bool DownImage::publish(const uint8_t* data, const std::string& digest) const {
-    PendingFile image(path_);
-    if (!image.write(path_, data, stride_ * experts_)) return false;
-    // Bind the receipt to this open inode *after* rename (ctime changes).
-    // A crash between renames or competing writers produces a miss, never
-    // an accepted partial image. Only the canonical source can rebuild it.
+DownImage::DownImage(std::string path, std::string identity, int layers, int experts, int width, int hidden,
+                     uint64_t stride, ReadRow read)
+    : path_(std::move(path)), identity_(std::move(identity)), layers_(layers), experts_(experts), width_(width),
+      hidden_(hidden), stride_(stride), read_(std::move(read)) {}
+
+DownImage::~DownImage() = default;
+
+bool DownImage::valid() {
+    if (!file_ || file_->size() != stride_ * experts_ * layers_) return false;
     std::string instance;
-    if (!platform::file_identity(image.fd(), instance)) return false;
-    const std::string record = identity_ + instance + "\n" + digest;
-    const std::string path = path_ + ".receipt";
-    return PendingFile(path).write(path, record.data(), record.size());
+    if (!file_->identity(instance)) return false;
+    const auto prefix = identity_ + instance + "\n";
+    const auto stamp = platform::OpenedFile::open(path_ + ".mapping");
+    if (!stamp || stamp->size() != prefix.size() + digests_.size() + kSha) return false;
+    std::string record(stamp->size(), '\0');
+    char sum[kSha];
+    if (!platform::pread_all(stamp->fd(), record.data(), record.size(), 0) ||
+        record.compare(0, prefix.size(), prefix) != 0 ||
+        !digest(record.data(), record.size() - kSha, sum) ||
+        record.compare(record.size() - kSha, kSha, sum, kSha) != 0) return false;
+    std::memcpy(digests_.data(), record.data() + prefix.size(), digests_.size());
+    return true;
 }
 
-bool DownImage::prepare(uint8_t* data) {
-    std::string digest((size_t) experts_ * SHA256_DIGEST_LENGTH, '\0');
-    const auto hash = [&](int e) {
-        if (!SHA256(data + e * stride_, stride_, (unsigned char*) digest.data() + e * SHA256_DIGEST_LENGTH))
-            throw std::runtime_error("W_down SHA-256 failed");
-    };
-    if (file_) {
-        const kestrel::startup::Stage check{"w_down_verify"};
-        if (!parallel_experts(experts_, hash)) return false;
-        if (digest == receipt_) {
-            check.finish("reuse");
-            kestrel::startup::Stage{"w_down_permute"}.finish("reuse");
-            return true;
-        }
-        check.finish("build");
-        // Same-size damage or mutation after the metadata check. Discard
-        // *all* the landed bytes, including the untransformed up planes.
-        const kestrel::startup::Stage retry{"w_down_repair"};
-        if (!platform::pread_all(source_, data, stride_ * experts_, offset_)) return false;
-        retry.finish();
+bool DownImage::publish(std::string& err) {
+    // Neither an old row-only mapping nor an interrupted/racing publish
+    // matches this version, layout and exact post-rename file identity.
+    // Keep in-process builders from interleaving the two renames. Other
+    // processes remain safe through the instance check on every open.
+    static std::mutex publishers;
+    std::lock_guard guard(publishers);
+    Pending stamp(path_ + ".mapping");
+    std::string instance;
+    if (stamp.fd < 0 || !pending_->commit(path_) || !platform::file_identity(pending_->fd, instance)) {
+        err = "cannot publish native expert cache";
+        return false;
+    }
+    std::string record = identity_ + instance + "\n" + digests_;
+    char sum[kSha];
+    if (!digest(record.data(), record.size(), sum) ||
+        !platform::pwrite_all(stamp.fd, record.data(), record.size(), 0) ||
+        !platform::pwrite_all(stamp.fd, sum, kSha, record.size()) || !stamp.commit(path_ + ".mapping")) {
+        err = "cannot publish native expert receipt";
+        return false;
+    }
+    pending_.reset();
+    return true;
+}
+
+bool DownImage::open(bool columns, std::string& err) {
+    const kestrel::startup::Stage timer{"expert_cache"};
+    const kestrel::startup::Stage select{"w_down_cache"};
+    // Resolve the OpenSSL provider before starting any hashing workers.
+    static const bool sha_ready = [] { char probe[kSha]; return digest(nullptr, 0, probe); }();
+    if (!sha_ready || file_ || path_.empty() || identity_.empty() || !read_ || layers_ <= 0 || experts_ <= 0 ||
+        width_ <= 0 || hidden_ <= 0 || width_ % 32 || hidden_ % 32 ||
+        stride_ != uint64_t(width_) * (hidden_ / 32) * 34 || stride_ > uint64_t(INT64_MAX) / layers_ / experts_ ||
+        !safe_target(path_) || !safe_target(path_ + ".mapping")) {
+        err = "invalid native expert cache destination or geometry";
+        return false;
+    }
+    identity_ = std::string(columns ? "MXFP4 up+colmajor-down v2\n" : "MXFP4 up+row-down v2\n") + identity_ + "\n" +
+                std::to_string(layers_) + " " + std::to_string(experts_) + " " + std::to_string(width_) + " " +
+                std::to_string(hidden_) + " " + std::to_string(stride_) + "\n";
+    if (columns) ready_.resize(layers_);
+    digests_.resize(size_t(layers_) * experts_ * kSha);
+    file_ = platform::OpenedFile::open(path_);
+    reused_ = valid();
+    if (columns) select.finish(reused_ ? "reuse" : "build");
+    if (reused_) {
+        timer.finish("reuse");
+        return true;
     }
 
-    const kestrel::startup::Stage down{"w_down_permute"};
-    if (!parallel_experts(experts_, [&](int e) {
-            kernels::cpu::mxfp4_permute_down_colmajor(data + e * stride_ + stride_ / 2, width_, hidden_);
-        })) return false;
-    down.finish("build");
-    if (!path_.empty()) {
-        const kestrel::startup::Stage write{"w_down_write"};
-        const bool saved = parallel_experts(experts_, hash) && publish(data, digest);
-        if (!saved) std::fprintf(stderr, "cannot persist W_down layer, using prepared RAM copy\n");
-        write.finish(saved ? "build" : "failed");
+    // A v1 stamp attests neither layout nor payload. Regenerate from the
+    // verified inputs instead of trusting old bytes, even at the right size.
+    file_.reset();
+    pending_ = std::make_unique<Pending>(path_);
+    if (pending_->fd < 0) {
+        err = "cannot create native expert cache";
+        return false;
     }
+    for (int l = 0; l < layers_; ++l) {
+        std::vector<std::string> errors(experts_);
+        if (!parallel_experts(experts_, [&](int e) {
+                const size_t index = size_t(l) * experts_ + e;
+                std::vector<uint8_t> blob(stride_);
+                if (!read_(l, e, blob.data(), errors[e]) ||
+                    !digest(blob.data(), stride_, digests_.data() + index * kSha) ||
+                    !platform::pwrite_all(pending_->fd, blob.data(), stride_, index * stride_))
+                    throw std::runtime_error("native expert build");
+            })) {
+            err = "cannot materialize native expert cache";
+            for (const auto& error : errors)
+                if (!error.empty()) { err = error; break; }
+            return false;
+        }
+    }
+    file_ = platform::OpenedFile::open(pending_->name);
+    std::string actual, expected;
+    if (!file_ || !file_->identity(actual) || !platform::file_identity(pending_->fd, expected) || actual != expected) {
+        err = "cannot bind native expert temporary";
+        return false;
+    }
+    if (!columns && !publish(err)) return false;
+    timer.finish("build");
     return true;
+}
+
+bool DownImage::prepare(int l, uint8_t* data, Permute permute) {
+    if (!data || !permute || l < 0 || size_t(l) >= ready_.size() || ready_[l].data) return false;
+    const size_t first = size_t(l) * experts_;
+    char* expected = digests_.data() + first * kSha;
+    std::string actual(size_t(experts_) * kSha, '\0');
+    auto hash = [&](int e) {
+        if (!digest(data + e * stride_, stride_, actual.data() + e * kSha))
+            throw std::runtime_error("native expert SHA-256");
+    };
+    const kestrel::startup::Stage check{"w_down_verify"};
+    if (!parallel_experts(experts_, hash)) return false;
+    const bool damaged = std::memcmp(actual.data(), expected, actual.size()) != 0;
+    check.finish(damaged ? "build" : "reuse");
+    if (damaged) {
+        // Mutation after open: discard both planes, never permute damaged
+        // columns or seed from a mixture of old and rebuilt bytes.
+        const kestrel::startup::Stage repair{"w_down_repair"};
+        if (!parallel_experts(experts_, [&](int e) {
+                std::string err;
+                if (!read_(l, e, data + e * stride_, err)) throw std::runtime_error(err);
+            })) return false;
+        repair.finish();
+    }
+    const kestrel::startup::Stage down{"w_down_permute"};
+    if (!reused_ || damaged) {
+        if (!parallel_experts(experts_, [&](int e) {
+                permute(data + e * stride_ + stride_ / 2, width_, hidden_);
+            })) return false;
+        down.finish("build");
+        const kestrel::startup::Stage write{"w_down_write"};
+        // Disjoint completed layers overwrite only their own part of the
+        // unpublished temporary. On a hit no writer ever touches the input.
+        if (!parallel_experts(experts_, [&](int e) {
+                hash(e);
+                // The original up plane already occupies its final range,
+                // unless this layer had to be regenerated after damage.
+                const uint64_t skip = damaged ? 0 : stride_ / 2;
+                if (pending_ && !platform::pwrite_all(pending_->fd, data + e * stride_ + skip, stride_ - skip,
+                                                      (first + e) * stride_ + skip))
+                    throw std::runtime_error("native expert layer write");
+            })) {
+            write.finish("failed");
+            return false;
+        }
+        std::memcpy(expected, actual.data(), actual.size());
+        write.finish("build");
+    } else {
+        down.finish("reuse");
+    }
+    ready_[l] = {data, damaged};
+    return true;
+}
+
+bool DownImage::finish(std::string& err) {
+    bool repair = false;
+    for (const auto& layer : ready_) {
+        if (!layer.data) {
+            err = "incomplete native expert image";
+            return false;
+        }
+        repair |= layer.repaired;
+    }
+    if (!pending_ && !repair) return true;
+    const kestrel::startup::Stage commit{"w_down_publish"};
+    if (!pending_) {
+        // A late bad digest on a hit needs a new inode. The entire verified
+        // image is now resident, so no second source read is necessary.
+        pending_ = std::make_unique<Pending>(path_);
+        const uint64_t bytes = stride_ * experts_;
+        for (int l = 0; l < layers_; ++l) {
+            if (pending_->fd < 0 || !platform::pwrite_all(pending_->fd, ready_[l].data, bytes, l * bytes)) {
+                err = "cannot repair native expert image";
+                commit.finish("failed");
+                return false;
+            }
+        }
+        auto replacement = platform::OpenedFile::open(pending_->name);
+        std::string actual, expected;
+        if (!replacement || !replacement->identity(actual) || !platform::file_identity(pending_->fd, expected) ||
+            actual != expected) {
+            err = "cannot bind repaired native expert cache";
+            commit.finish("failed");
+            return false;
+        }
+        file_ = std::move(replacement);
+    }
+    const bool ok = publish(err);
+    commit.finish(ok ? "build" : "failed");
+    return ok;
 }
 
 }  // namespace basalt::core

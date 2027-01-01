@@ -12,6 +12,7 @@ if(NOT KESTREL_BASALT)
 endif()
 
 add_library(kestrel-native-host OBJECT
+  ${host}/core/down_image.cpp
   ${host}/models/mistral5/pack.cpp ${host}/models/mistral5/places.cpp
   ${host}/models/mistral5/native_pack.cpp ${host}/models/mistral5/native_exl3.cpp
   ${host}/models/mistral5/native_plan.cpp
@@ -56,11 +57,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Link the production scalar/host permutation without unrelated decode kernels.
   add_executable(kestrel-layer-pipeline layer_pipeline.cpp
     ${host}/core/loader.cpp ${host}/core/load_progress.cpp
-    ${host}/core/down_image.cpp ${host}/kernels/cpu/expert_layout.cpp)
+    ${host}/kernels/cpu/expert_layout.cpp)
+  target_compile_definitions(kestrel-layer-pipeline PRIVATE KESTREL_FIXTURES=1)
   target_include_directories(kestrel-layer-pipeline BEFORE PRIVATE host_only ${host} ${KESTREL_OPENSSL_INCLUDES})
   target_compile_options(kestrel-layer-pipeline PRIVATE -ffunction-sections)
   target_link_options(kestrel-layer-pipeline PRIVATE -Wl,--gc-sections)
-  target_link_libraries(kestrel-layer-pipeline PRIVATE platform Threads::Threads OpenSSL::Crypto)
+  target_link_libraries(kestrel-layer-pipeline PRIVATE kestrel-native-host Threads::Threads)
   add_test(NAME layer-pipeline COMMAND kestrel-layer-pipeline)
   add_test(NAME layer-fixtures COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/test_layer_fixtures.py

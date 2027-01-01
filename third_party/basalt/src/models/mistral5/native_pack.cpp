@@ -3,6 +3,7 @@
 #include "models/mistral5/native_pack.hpp"
 #include "models/mistral5/native_exl3.hpp"
 #include "models/mistral5/native_plan.hpp"
+#include "core/down_image.hpp"
 #include "plan.hpp"
 #include "load_order.hpp"
 #include "kestrel_weights.hpp"
@@ -1310,120 +1311,104 @@ std::string expert_cache_identity(const Pack& p) {
            p.native.content_id + "\n";
 }
 
-bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {
-    if (p.native_exl3_kernel()) return native_exl3_write_experts(p, dest, err);
-    const kestrel::startup::Stage cache_time{"expert_cache"};
+std::shared_ptr<core::DownImage> native_expert_image(const Pack& p, const std::string& dest, std::string& err) {
     const Geometry& g = p.geo;
     const int layers = (int) p.experts.size();
-    const uint64_t expect = p.experts.empty() ? 0 : p.experts.back().offset + p.experts.back().blob_bytes * (uint64_t) g.n_expert;
-    const std::string identity = expert_cache_identity(p);
-    const std::string stamp_path = dest + ".mapping";
-    struct stat st {};
-    std::ifstream stamp(stamp_path);
-    std::string recorded;
-    if (stamp) recorded.assign(std::istreambuf_iterator<char>(stamp), std::istreambuf_iterator<char>());
-    if (::stat(dest.c_str(), &st) == 0 && (uint64_t) st.st_size == expect && expect > 0 && recorded == identity) {
-        cache_time.finish("reuse");
-        return true;
+    if (!p.native_bf16_kernel() || p.native.content_id.empty() || !layers || g.n_expert <= 0) {
+        err = "missing native MXFP4 expert configuration";
+        return {};
     }
-    const std::string tmp = dest + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
-    if (fd < 0) {
-        err = "cannot write native expert cache";
-        return false;
+    const uint64_t stride = p.experts.front().blob_bytes;
+    for (int l = 0; l < layers; ++l) {
+        const auto& layer = p.experts[l];
+        if (layer.has_per_expert() || layer.blob_bytes != stride ||
+            layer.offset != uint64_t(l) * stride * g.n_expert) {
+            err = "unexpected native MXFP4 expert layout";
+            return {};
+        }
+    }
+    // The model can refer to the input through an alias (including a
+    // symlinked directory). Never replace a shard, pack image or its mapping.
+    std::unordered_set<std::string> shards;
+    for (const auto& [name, t] : p.native.src) shards.insert(t.shard);
+    for (const auto& shard : shards) {
+        struct stat source{};
+        if (::stat(shard.c_str(), &source)) {
+            err = "cannot identify native expert source";
+            return {};
+        }
+        for (const auto& target : {dest, dest + ".mapping"}) {
+            struct stat st{};
+            if (!::stat(target.c_str(), &st) && st.st_dev == source.st_dev && st.st_ino == source.st_ino) {
+                err = "native expert cache aliases model source";
+                return {};
+            }
+        }
+    }
+    if (fs::exists(fs::path(dest).parent_path() / "kestrel.manifest")) {
+        err = "native expert cache inside a model pack";
+        return {};
     }
     std::vector<int> moe_layers;
     for (const Block& b : g.blocks)
         if (b.moe >= 0) moe_layers.push_back(b.layer);
     if (g.mtp_layers > 0) moe_layers.push_back(-1);
     if ((int) moe_layers.size() < layers) {
-        ::close(fd);
         err = "native expert layer map is short";
-        return false;
+        return {};
     }
-    const kestrel::LoadOrderIndex order(p.native.load_order);
-    const int up_rows = g.n_ff_exp, up_cols = g.n_latent, dn_rows = g.n_latent, dn_cols = g.n_ff_exp;
-    std::vector<uint8_t> codes, scales, blob(p.experts[0].blob_bytes);
-    for (int li = 0; li < layers; ++li) {
+    // Used both by initial materialization and by an in-flight digest repair.
+    auto read = [&p, moe_layers = std::move(moe_layers), order = kestrel::LoadOrderIndex(p.native.load_order)]
+                (int li, int e, uint8_t* blob, std::string& err) {
+        const Geometry& g = p.geo;
+        const int up_rows = g.n_ff_exp, up_cols = g.n_latent, dn_rows = g.n_latent, dn_cols = g.n_ff_exp;
+        std::vector<uint8_t> codes, scales;
         const std::string pref = moe_layers[(size_t) li] < 0 ? "mtp_layers.0." : "layers." + std::to_string(moe_layers[(size_t) li]) + ".";
-        for (int e = 0; e < g.n_expert; ++e) {
-            size_t at = 0;
-            for (const std::string& role_name : p.native.expert_roles) {
-                const bool up = role_name == "w1";
-                const int rows = up ? up_rows : dn_rows, cols = up ? up_cols : dn_cols;
-                const std::string wn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight";
-                const std::string sn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight_scale";
-                auto w = p.native.src.find(wn), s = p.native.src.find(sn);
-                if (w == p.native.src.end() || s == p.native.src.end()) {
-                    ::close(fd);
-                    err = "missing expert tensor " + wn;
-                    return false;
-                }
-                if (w->second.format != "MXFP4-E2M1" || s->second.format != "UE8M0") {
-                    ::close(fd);
-                    err = "layout identity mismatch: expert packing for " + wn;
-                    return false;
-                }
-                const std::string expect_w = p.native.nibble_pairing == "high-nibble-even"
-                    ? "mxfp4-adjacent-sidecar-high-nibble" : "mxfp4-adjacent-sidecar";
-                if (w->second.layout_path != expect_w || s->second.layout_path != "ue8m0-sidecar") {
-                    ::close(fd);
-                    err = "layout identity mismatch: expert layout path for " + wn;
-                    return false;
-                }
-                if (!order.contains(wn) || !order.contains(sn)) {
-                    ::close(fd);
-                    err = "layout identity mismatch: load_order missing " + wn;
-                    return false;
-                }
-                codes.resize(w->second.bytes);
-                scales.resize(s->second.bytes);
-                if (!pread_all(w->second.shard, w->second.offset, codes.data(), codes.size(), err) ||
-                    !pread_all(s->second.shard, s->second.offset, scales.data(), scales.size(), err)) {
-                    ::close(fd);
-                    return false;
-                }
-                mxfp4_rows_ggml(codes.data(), scales.data(), rows, cols, blob.data() + at,
-                                p.native.remap_nibbles);
-                at += (size_t) rows * (size_t) (cols / p.native.group_values) * 17;
-            }
-            const uint64_t off = p.experts[(size_t) li].offset + (uint64_t) e * p.experts[(size_t) li].blob_bytes;
-            if (::pwrite(fd, blob.data(), blob.size(), (off_t) off) != (ssize_t) blob.size()) {
-                ::close(fd);
-                err = "short write of native expert cache";
+        size_t at = 0;
+        for (const std::string& role_name : p.native.expert_roles) {
+            const bool up = role_name == "w1";
+            const int rows = up ? up_rows : dn_rows, cols = up ? up_cols : dn_cols;
+            const std::string wn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight";
+            const std::string sn = pref + "experts." + std::to_string(e) + "." + role_name + ".weight_scale";
+            auto w = p.native.src.find(wn), s = p.native.src.find(sn);
+            if (w == p.native.src.end() || s == p.native.src.end()) {
+                err = "missing expert tensor " + wn;
                 return false;
             }
+            if (w->second.format != "MXFP4-E2M1" || s->second.format != "UE8M0") {
+                err = "layout identity mismatch: expert packing for " + wn;
+                return false;
+            }
+            const std::string expect_w = p.native.nibble_pairing == "high-nibble-even"
+                ? "mxfp4-adjacent-sidecar-high-nibble" : "mxfp4-adjacent-sidecar";
+            if (w->second.layout_path != expect_w || s->second.layout_path != "ue8m0-sidecar") {
+                err = "layout identity mismatch: expert layout path for " + wn;
+                return false;
+            }
+            if (!order.contains(wn) || !order.contains(sn)) {
+                err = "layout identity mismatch: load_order missing " + wn;
+                return false;
+            }
+            codes.resize(w->second.bytes);
+            scales.resize(s->second.bytes);
+            if (!pread_all(w->second.shard, w->second.offset, codes.data(), codes.size(), err) ||
+                !pread_all(s->second.shard, s->second.offset, scales.data(), scales.size(), err)) {
+                return false;
+            }
+            mxfp4_rows_ggml(codes.data(), scales.data(), rows, cols, blob + at,
+                            p.native.remap_nibbles);
+            at += (size_t) rows * (size_t) (cols / p.native.group_values) * 17;
         }
-    }
-    if (::fsync(fd) != 0) {
-        ::close(fd);
-        err = "cannot sync native expert cache";
-        return false;
-    }
-    ::close(fd);
-    std::error_code ec;
-    fs::rename(tmp, dest, ec);
-    if (ec) {
-        err = "cannot publish native expert cache";
-        return false;
-    }
-    std::ofstream stamp_out(stamp_path, std::ios::binary | std::ios::trunc);
-    if (!stamp_out) {
-        err = "cannot write native expert cache mapping";
-        return false;
-    }
-    stamp_out << identity;
-    stamp_out.flush();
-    if (!stamp_out) {
-        err = "cannot write native expert cache mapping";
-        return false;
-    }
-    stamp_out.close();
-    if (!native_fsync_path(stamp_path, err)) return false;
-    native_fsync_dir(fs::path(dest).parent_path().string());
-    basalt::log::info("basalt mistral5", "native expert cache durable, %llu bytes", (unsigned long long) expect);
-    cache_time.finish("build");
-    return true;
+        return true;
+    };
+    return std::make_shared<core::DownImage>(dest, expert_cache_identity(p), layers, g.n_expert, g.n_latent,
+                                             g.n_ff_exp, stride, std::move(read));
+}
+
+bool native_write_experts(const Pack& p, const std::string& dest, std::string& err) {
+    if (p.native_exl3_kernel()) return native_exl3_write_experts(p, dest, err);
+    auto image = native_expert_image(p, dest, err);
+    return image && image->open(false, err);
 }
 
 }  // namespace basalt::models::mistral5

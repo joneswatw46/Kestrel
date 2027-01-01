@@ -42,6 +42,32 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     for (const ExpertTierSpec::Layer& e : s_.layers) max_blob = std::max<uint64_t>(max_blob, e.blob_bytes);
     if (shared_held_ && load_shared_ram(plan)) return true;
     cover_ = homes_.ram;
+#ifdef KESTREL_DOWN_CACHE
+    // Select before the first mmap, direct device read or CPU fallback.
+    // Only a fully resident private layer can consume columns directly.
+    const bool complete_ram = s_.native_experts && !shared_held_ && !split_stage() && !s_.shared_pool &&
+                              s_.gpus.cards.size() <= 1 && peers_.empty() && !homes_.main && !homes_.peer &&
+                              !homes_.file && cover_ == n_expert_ && s_.diag_tier_pin_layers < 0;
+    const bool down = complete_ram && s_.native_image && sparse_down_eligible() &&
+                      std::all_of(fmt_.begin(), fmt_.end(), [](const auto& f) { return f.down_off * 2 == f.bytes; });
+    auto bind = [this] {
+        const auto& file = s_.native_image->file();
+        s_.range = core::FileRange(s_.path, 0, file->size(), file);
+        s_.fd = file->fd();
+        s_.bind_experts(s_.range);
+    };
+    if (s_.native_image) {
+        if (!s_.native_image->open(down, err)) return false;
+        bind();
+    }
+#endif
+    if (homes_.file > 0) {
+        auto mf = s_.fd >= 0 ? platform::MappedFile::open_ro_fd(s_.fd, s_.path, &err)
+                             : platform::MappedFile::open_ro(s_.path, &err);
+        if (!mf) return false;
+        file_ = std::move(*mf);
+        platform::ram_guard_reclaim_view(file_.data(), file_.size());
+    }
     ram_.assign((size_t) n_layers_, nullptr);
     ram_idx_.assign((size_t) n_layers_ * n_expert_, -1);
     place_off_.assign((size_t) n_layers_, {});
@@ -306,30 +332,24 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     const bool pipeline = device_known && cover_ > 0 && !platform::kBoundHostRegistration && huge;
     if (pipeline) ram_pins_.resize(ram_allocations_.size());
 #ifdef KESTREL_DOWN_CACHE
-    // Only private, complete RAM layers with copy slots. Mixed home/device
-    // placements and shared mappings have their own attach-time barriers.
-    const bool complete_ram = !s_.native_expert_identity.empty() && !beside && !shared_held_ &&
-                              !split_stage() && !s_.shared_pool && !all_devices && peers_.empty() &&
-                              !homes_.main && !homes_.peer && !homes_.file && cover_ == n_expert_ &&
-                              s_.diag_tier_pin_layers < 0;
-    const bool down = complete_ram && sparse_down_eligible() &&
-                      std::all_of(fmt_.begin(), fmt_.end(), [](const auto& f) { return f.down_off * 2 == f.bytes; });
     // Never seed row-major bytes if an attach-time transform remains.
     const bool seed = complete_ram && pipeline && (down || !s_.sparse_down);
     std::shared_ptr<LayerPipeline> stages;
     if (down || seed) {
         stages = std::make_shared<LayerPipeline>(n_layers_, seed);
-        plan.after_reads([this, stages, down, seed](std::string& error) {
+        plan.after_reads([this, stages, down, seed, bind](std::string& error) {
             if (!stages->finish(error)) return false;
-            if (down) mark_sparse_down();
+            if (down) {
+                if (!s_.native_image->finish(error)) return false;
+                bind();
+                mark_sparse_down();
+            }
             seeded_on_read_ = seed;
             return true;
         });
     }
 #endif
     for (int l = 0; l < n_layers_; ++l) {
-        int file = experts_file;
-        uint64_t origin = 0;
         core::LoadItem::Completion ready;
         if (pipeline) {
             ready = std::make_shared<std::function<void()>>([this, l, main_device] {
@@ -343,19 +363,10 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
         }
 #ifdef KESTREL_DOWN_CACHE
         if (stages) {
-            std::shared_ptr<DownImage> image;
-            if (down) {
-                const uint64_t start = blob_off_at(l, 0);
-                image = std::make_shared<DownImage>(s_.path, s_.fd, s_.native_expert_identity, l, start,
-                                                    n_expert_, s_.n_embd, s_.n_ff, s_.layers[l].blob_bytes);
-                if (image->file()) {
-                    file = plan.file_fd(image->file()->fd(), image->file());
-                    origin = start;
-                }
-            }
-            ready = std::make_shared<std::function<void()>>([this, stages, l, image, pin = ready, main_device] {
+            ready = std::make_shared<std::function<void()>>([this, stages, l, down, pin = ready, main_device] {
                 stages->complete(l, [&] {
-                    if (image && !image->prepare(ram_[l])) return false;
+                    if (down && !s_.native_image->prepare(l, ram_[l], kernels::cpu::mxfp4_permute_down_colmajor))
+                        return false;
                     if (pin) (*pin)();
                     return true;
                 }, [&](int layer) {
@@ -375,9 +386,9 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
         for (int e = 0; e < n_expert_; ++e) {
             const size_t idx = (size_t) l * n_expert_ + (size_t) e;
             core::LoadItem it;
-            it.file = file;
+            it.file = experts_file;
             it.expert = true;
-            it.off = blob_off_at(l, e) - origin;
+            it.off = blob_off_at(l, e);
             it.bytes = blob_bytes_at(l, e);
             if (ram_idx_[idx] >= 0) {
                 it.host = ram_ptr(l, e);

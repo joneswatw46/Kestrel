@@ -1,4 +1,7 @@
 #include "core/down_image.hpp"
+#ifdef KESTREL_FIXTURES
+#include "models/mistral5/native_pack.hpp"
+#endif
 #include "basalt/core/loader.hpp"
 #include "core/layer_pipeline.hpp"
 #include "basalt/kernels/cpu/mxfp4_avx512.hpp"
@@ -47,29 +50,32 @@ Bytes reference(int fd) {
     return data;
 }
 
-void test_image(const std::string& path, const std::string& identity, bool fixture) {
-    const auto file = platform::OpenedFile::open(path);
-    check(file && file->size() == stride * experts, "source size");
-    const int fd = file->fd();
-    const Bytes original = read(fd);
-    const Bytes expected = reference(fd);
+template<class Make>
+void test_image(const std::string& path, Make make, bool fixture) {
+    const auto old = platform::OpenedFile::open(path);
+    check(old && old->size() == stride * experts, "source size");
+    const Bytes original = read(old->fd());
+    const Bytes expected = reference(old->fd());
     check(expected != original, "nontrivial permutation");
-    const std::string image = path + ".wd1.0", receipt = image + ".receipt";
-    auto open = [&] { return core::DownImage(path, fd, identity, 0, 0, experts, width, hidden, stride); };
-    auto load = [&](bool hit) {
-        auto entry = open();
-        check(bool(entry.file()) == hit, "unexpected cache selection");
+    const std::string receipt = path + ".mapping";
+    std::string err;
+    auto load = [&](bool hit, bool late_damage = false) {
+        auto entry = make();
+        check(entry && entry->open(true, err), "open image");
+        check(entry->reused() == hit, "unexpected cache selection");
+        if (late_damage) flip(path, 3);
         core::LoadPlan plan;
         core::Loader loader(3);
         core::LayerPipeline pipeline(1);
         Bytes data(expected.size());
         int calls = 0;
-        const auto& source = hit ? entry.file() : file;
         core::LoadItem item;
-        item.file = plan.file_fd(source->fd(), source);
+        item.file = plan.file_fd(entry->file()->fd(), entry->file());
         item.expert = true;
         item.ready = std::make_shared<std::function<void()>>([&] {
-            pipeline.complete(0, [&] { return entry.prepare(data.data()); }, [&](int) {
+            pipeline.complete(0, [&] {
+                return entry->prepare(0, data.data(), kernels::cpu::mxfp4_permute_down_colmajor);
+            }, [&](int) {
                 ++calls;
                 return data == expected;
             });
@@ -81,77 +87,89 @@ void test_image(const std::string& path, const std::string& identity, bool fixtu
             item.host = data.data() + item.off;
             plan.add(item);
         }
-        plan.after_reads([&](std::string& err) { return pipeline.finish(err); });
-        std::string err;
+        plan.after_reads([&](std::string& error) { return pipeline.finish(error) && entry->finish(error); });
         check(loader.run(plan, err, true) && calls == 1 && data == expected, "prepared bytes");
+        check(fs::file_size(path) == expected.size() && read(entry->file()->fd()) == expected, "bound file");
+        check(read(platform::OpenedFile::open(path)->fd()) == expected, "published layout");
         if (fixture) std::cout.write((const char*) data.data(), data.size());
     };
-
     if (!fixture) {
-        // Exercise parallel first use of the digest provider and competing
-        // cold publishers. Either a matching pair or a clean miss is safe.
-        constexpr int writers = 8;
+        // Incomplete work cannot publish even after the temporary exists.
+        auto interrupted = make();
+        check(interrupted->open(true, err) && !interrupted->finish(err), "partial publish");
+        check(read(platform::OpenedFile::open(path)->fd()) == original, "premature replacement");
+        interrupted.reset();
+
+        // Exercise competing cold publishers and parallel digest startup.
+        constexpr int writers = 4;
         std::latch planned(writers);
         std::vector<std::jthread> jobs;
         std::array<int, writers> ok{};
         for (int i = 0; i < writers; ++i) {
             jobs.emplace_back([&, i] {
-                auto entry = open();
-                Bytes data = original;
+                auto entry = make();
+                std::string error;
+                bool opened = entry->open(true, error);
                 planned.arrive_and_wait();
-                ok[i] = !entry.file() && entry.prepare(data.data()) && data == expected;
+                if (!opened || entry->reused()) return;
+                auto data = read(entry->file()->fd());
+                ok[i] = entry->prepare(0, data.data(), kernels::cpu::mxfp4_permute_down_colmajor) &&
+                        data == expected && entry->finish(error);
             });
         }
         jobs.clear();
         for (int result : ok) check(result, "concurrent cold writer");
-        load(bool(open().file()));
+        auto probe = make();
+        check(probe->open(true, err), "competing writers");
+        load(probe->reused());
     } else {
         load(false);
     }
     load(true);
-    flip(image, stride - 1);
+    flip(path, stride - 1);
     load(false);
     if (fixture) return;
 
-    fs::resize_file(image, stride);
+    fs::resize_file(path, stride);
     load(false);
-    fs::resize_file(image, stride * experts + 1);
+    fs::resize_file(path, stride * experts + 1);
     load(false);
-    for (size_t position : {std::string("Kestrel MXFP4 up+colmajor-down v").size(), size_t(8),
-                            std::string("Kestrel MXFP4 up+colmajor-down v1\n").size()}) {
-        flip(receipt, position);
+    for (size_t pos : {std::string("MXFP4 up+colmajor-down v").size(), size_t(4),
+                       std::string("MXFP4 up+colmajor-down v2\n").size()}) {
+        flip(receipt, pos);
         load(false);
     }
-    check(!core::DownImage(path, fd, identity + "other", 0, 0, experts, width, hidden, stride).file(),
-          "content binding");
-    check(!core::DownImage(path, fd, identity, 0, 0, experts, width / 2, hidden * 2, stride).file(),
-          "layout binding");
-
-    // Last digest corrupt despite unchanged image stamp. Also change the
-    // payload of an already-open hit, after the initial metadata check.
     flip(receipt, fs::file_size(receipt) - 1);
-    load(true);
-    auto stale = open();
-    check(bool(stale.file()), "receipt repair");
-    flip(image, 3);
-    Bytes data = read(stale.file()->fd());
-    check(data != expected && stale.prepare(data.data()) && data == expected, "late damage");
-    load(true);
-
-    fs::remove(receipt);
-    std::ofstream(image + ".tmp.abandoned") << "partial";
     load(false);
-    // A failed receipt rename leaves no valid pair. Cache is optional.
-    fs::remove(receipt);
-    fs::create_directory(receipt);
+    fs::resize_file(receipt, 5);
     load(false);
-    check(!open().file(), "unpublished image");
-    fs::remove(receipt);
+    load(true, true);
+    load(true);
+    for (bool hit : {false, true}) {
+        auto rows = make();
+        check(rows->open(false, err) && rows->reused() == hit && read(rows->file()->fd()) == original,
+              "column to row fallback");
+    }
     load(false);
     load(true);
-    check(read(fd) == original, "source changed");
+    fs::remove(receipt);
+    std::ofstream(path + ".tmp.abandoned") << "partial";
+    load(false);
+    {
+        auto failed = make();
+        fs::remove(receipt);
+        check(failed->open(true, err), "open before failed rename");
+        auto data = read(failed->file()->fd());
+        fs::create_directory(receipt);
+        check(failed->prepare(0, data.data(), kernels::cpu::mxfp4_permute_down_colmajor) &&
+              !failed->finish(err), "publish failure");
+        fs::remove(receipt);
+    }
+    load(false);
+    load(true);
+    check(read(old->fd()) == original, "prior open descriptor changed");
     for (const auto& p : fs::directory_iterator(fs::path(path).parent_path()))
-        check(p.path().string().find(".tmp.") == std::string::npos || p.path() == image + ".tmp.abandoned",
+        check(p.path().string().find(".tmp.") == std::string::npos || p.path() == path + ".tmp.abandoned",
               "temp leak");
 }
 
@@ -243,13 +261,21 @@ void test_pipeline() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2) {
-        std::ifstream mapping(std::string(argv[1]) + ".mapping");
-        std::string id((std::istreambuf_iterator<char>(mapping)), {});
-        check(!id.empty(), "missing fixture identity");
-        test_image(argv[1], id, true);
+#ifdef KESTREL_FIXTURES
+    if (argc == 3) {
+        namespace nano = basalt::models::mistral5;
+        nano::Pack pack;
+        std::string err;
+        if (!nano::open_native(argv[1], pack, err)) throw std::runtime_error(err);
+        const auto& shard = pack.native.src.begin()->second.shard;
+        check(!nano::native_expert_image(pack, shard, err), "source alias");
+        test_image(argv[2], [&] { return nano::native_expert_image(pack, argv[2], err); }, true);
         return 0;
     }
+#else
+    (void) argc;
+    (void) argv;
+#endif
     test_pipeline();
     std::string temp = (fs::temp_directory_path() / "layers.XXXXXX").string();
     check(mkdtemp(temp.data()) != nullptr, "temp directory");
@@ -258,7 +284,40 @@ int main(int argc, char** argv) {
         std::ofstream out(path, std::ios::binary);
         for (size_t i = 0; i < stride * experts; ++i) out.put((char) (i * 37 + i / 51));
     }
-    test_image(path, std::string(64, 'a'), false);
+    const auto source = platform::OpenedFile::open(path);
+    const auto cache = temp + "/native-experts.bin";
+    fs::copy_file(path, cache);
+    std::string id(64, 'a');
+    std::ofstream(cache + ".mapping") << id;  // legacy stamp
+    int w = width, h = hidden;
+    bool fail_read = false;
+    auto make = [&] {
+        return std::make_shared<core::DownImage>(cache, id, 1, experts, w, h, stride,
+            [&](int, int e, uint8_t* dst, std::string&) {
+                return !fail_read && platform::pread_all(source->fd(), dst, stride, e * stride);
+            });
+    };
+    test_image(cache, make, false);
+    std::string err;
+    id[0] = 'b';
+    auto miss = make();
+    check(miss->open(true, err) && !miss->reused(), "different content id");
+    miss.reset();
+    id[0] = 'a';
+    w /= 2;
+    h *= 2;
+    miss = make();
+    check(miss->open(true, err) && !miss->reused(), "different geometry");
+    miss.reset();
+    fail_read = true;
+    check(!make()->open(true, err), "propagate source failure");
+    fail_read = false;
+    fs::remove(cache);
+    fs::create_symlink(path, cache);
+    check(!make()->open(true, err) && fs::is_symlink(cache), "symlink destination");
+    fs::remove(cache);
+    fs::create_hard_link(path, cache);
+    check(!make()->open(true, err) && fs::equivalent(cache, path), "hard link destination");
     test_short_read(path);
     test_overlap(path);
     fs::remove_all(temp);

@@ -3,34 +3,52 @@
 #include "basalt/platform/file.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace basalt::core {
 
-// One optional derived image of a complete, uniform RAM layer. Keep [up | down]
-// interleaved so a hit replaces exactly the same aligned reads in the load plan.
-// The engine's canonical row-major image remains the source of truth.
+// A single native engine file. Row consumers bind it before mmap or device
+// placement. Only complete private layers can opt into the column layout.
 class DownImage {
 public:
-    DownImage(const std::string& source, int fd, const std::string& identity, int layer,
-              uint64_t offset, int experts, int width, int hidden, uint64_t stride);
+    using ReadRow = std::function<bool(int layer, int expert, uint8_t* dst, std::string& err)>;
+    using Permute = void (*)(uint8_t*, int, int);
 
+    DownImage(std::string path, std::string identity, int layers, int experts, int width, int hidden,
+              uint64_t stride, ReadRow read);
+    ~DownImage();
+
+    // A miss reads verified source tensors into an unpublished temporary.
+    // The loader reads that descriptor with its ordinary I/O policy.
+    bool open(bool columns, std::string& err);
     const std::shared_ptr<const platform::OpenedFile>& file() const { return file_; }
+    bool reused() const { return reused_; }
 
-    // Called once after all pieces have landed and before registration or seed.
-    // Cache failures are recoverable. A failed source read is fatal.
-    bool prepare(uint8_t* data);
+    // One call per completed layer, before pinning. Only the joined reader
+    // may publish, after all layer checks and ordered seeds have succeeded.
+    bool prepare(int layer, uint8_t* data, Permute permute);
+    bool finish(std::string& err);
 
 private:
-    std::string path_, identity_, receipt_;
-    int source_;
-    uint64_t offset_;
-    int experts_, width_, hidden_;
+    struct Pending;
+    std::unique_ptr<Pending> pending_;
+    std::string path_, identity_, digests_;
+    int layers_, experts_, width_, hidden_;
     uint64_t stride_;
+    ReadRow read_;
     std::shared_ptr<const platform::OpenedFile> file_;
+    bool reused_ = false;
+    struct Layer {
+        const uint8_t* data = nullptr;
+        bool repaired = false;
+    };
+    std::vector<Layer> ready_;
 
-    bool publish(const uint8_t* data, const std::string& digest) const;
+    bool valid();
+    bool publish(std::string& err);
 };
 
 }  // namespace basalt::core
