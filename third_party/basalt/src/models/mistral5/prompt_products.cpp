@@ -471,6 +471,7 @@ void PromptPath::exl3_products(int l, const float* lat, const int32_t* ids, int 
                     mark(PrefillStage::Up);
                     expert_half(product, nullptr, act, nr, f, g.clamp, st);
                     mark(PrefillStage::Activation);
+                    if (timing) timing->gemm_rows += nr;
                     gemm(dn[j], d, f, nr);
                     mark(PrefillStage::Down);
                     expert_scatter(product, eb_.dst + t, out, nr, d, st);
@@ -542,9 +543,34 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         const unsigned long long* tab = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
         time_whole(ExpertPath::Fused);
         bk::exl3_prefill_plan(eb_.bounds, NE, exl3_prefill_tiles_, &exl3_meta_->ntiles, exl3_prefill_max_tiles_, st);
-        bk::exl3_prefill_moe(layer.gu_type, LT, F, 0, vec, vec + 2 * (size_t) LT, tab, exl3_prefill_tiles_,
-                             &exl3_meta_->ntiles, exl3_prefill_max_tiles_, pairs, lat, nullptr, eb_.tok, nullptr, LT,
-                             nullptr, exl3_prefill_hid_, F, g.clamp, st);
+        // Split the old fused interval only when measuring. The actual
+        // launcher selects which output boundary to report.
+        struct OutputMark {
+            PromptPath* path;
+            bool separate;
+        } output{this, false};
+        bk::Exl3PrefillTiming probe;
+        if (measure) {
+            probe.fused = &exl3_meta_->activation.fused;
+            if (!timing->fused_rows && !timing->fused2_rows &&
+                cudaMemsetAsync(probe.fused, 0, sizeof(*probe.fused), st) != cudaSuccess)
+                throw std::runtime_error("mistral5: reset EXL3 fused activation timing");
+            probe.context = &output;
+            probe.before_output = [](void* ctx) {
+                auto& mark = *static_cast<OutputMark*>(ctx);
+                mark.separate = true;
+                mark.path->mark(PrefillStage::Fused);
+            };
+            mark(PrefillStage::Fused);
+        }
+        bk::exl3_prefill_moe_timed(layer.gu_type, LT, F, 0, vec, vec + 2 * (size_t) LT, tab, exl3_prefill_tiles_,
+                                   &exl3_meta_->ntiles, exl3_prefill_max_tiles_, pairs, lat, nullptr,
+                                   eb_.tok, nullptr, LT, nullptr, exl3_prefill_hid_, F, g.clamp, st, probe);
+        if (measure) {
+            if (output.separate) timing->fused2_rows += pairs;
+            else timing->fused_rows += pairs;
+            mark(output.separate ? PrefillStage::Fused2Output : PrefillStage::FusedUp);
+        }
         bk::exl3_prefill_moe(layer.d_type, F, LT, up_bytes, vec + 2 * (size_t) (LT + F),
                              vec + 2 * (size_t) (LT + F) + 2 * (size_t) F, tab, exl3_prefill_tiles_,
                              &exl3_meta_->ntiles, exl3_prefill_max_tiles_, pairs, nullptr, exl3_prefill_hid_, nullptr,
@@ -612,7 +638,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
     }
     bk::exl3_tile::UpTiming* up_time = nullptr;
     if (tiles.rows && timing && timing->measuring()) {
-        up_time = &exl3_meta_->up;
+        up_time = &exl3_meta_->activation.tile;
         // Accumulate across layers and chunks of this pass on the prompt stream.
         if (!timing->tile_rows && cudaMemsetAsync(up_time, 0, sizeof(*up_time), st) != cudaSuccess)
             throw std::runtime_error("mistral5: reset EXL3 activation timing");

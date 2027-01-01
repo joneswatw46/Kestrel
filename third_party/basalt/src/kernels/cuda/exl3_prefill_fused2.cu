@@ -350,6 +350,16 @@ void exl3_prefill_moe_fused2(int type, int n_in, int n_out, size_t mat_off, size
                              int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
                              const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width,
                              float relu2_cap, void* stream) {
+    exl3_prefill_moe_fused2_timed(type, n_in, n_out, mat_off, suh_off, svh_off, blobs, tiles, n_tiles,
+                                  max_tiles, pair_rows, x_f32, x_f16, tok, dst, x_width, out_f32,
+                                  out_f16, out_width, relu2_cap, stream, {});
+}
+
+void exl3_prefill_moe_fused2_timed(int type, int n_in, int n_out, size_t mat_off, size_t suh_off, size_t svh_off,
+                                   const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
+                                   int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
+                                   const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width,
+                                   float relu2_cap, void* stream, Exl3PrefillTiming timing) {
     if (max_tiles <= 0 || pair_rows <= 0) return;
     if (!cpu::exl3_supported(type) || n_in % kHad || n_out % kHad) {
         basalt::log::error("basalt", "exl3_prefill_moe_fused2: type %d geometry %d x %d", type, n_in, n_out);
@@ -365,6 +375,7 @@ void exl3_prefill_moe_fused2(int type, int n_in, int n_out, size_t mat_off, size
     prefill_in_moe_kernel<<<dim3((unsigned) (n_in / kHad), (unsigned) grid_y(rows)), kHad, 0, s>>>(
         x_f32, (const __half*) x_f16, tok, w.pair_expert, blobs, suh_off, n_in, rows, w.hi, w.lo, w.inv);
     launch_mma_type(type, nullptr, blobs, mat_off, tiles, n_tiles, max_tiles, n_in, n_out, 0, s);
+    if (timing.before_output) timing.before_output(timing.context);
     prefill_out_kernel<<<dim3((unsigned) (n_out / kHad), (unsigned) grid_y(rows)), kHad, 0, s>>>(
         w.inner, dst, w.pair_expert, blobs, svh_off, nullptr, n_out, rows, out_f32, (__half*) out_f16, out_width,
         out_width, relu2_cap, dst ? 1 : 0);
