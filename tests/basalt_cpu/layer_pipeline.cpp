@@ -3,12 +3,12 @@
 #include "core/layer_pipeline.hpp"
 #include "basalt/kernels/cpu/mxfp4_avx512.hpp"
 
-#include <cstdlib>
 #include <array>
-#include <iterator>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <latch>
 #include <stdexcept>
 #include <thread>
@@ -87,7 +87,27 @@ void test_image(const std::string& path, const std::string& identity, bool fixtu
         if (fixture) std::cout.write((const char*) data.data(), data.size());
     };
 
-    load(false);
+    if (!fixture) {
+        // Exercise parallel first use of the digest provider and competing
+        // cold publishers. Either a matching pair or a clean miss is safe.
+        constexpr int writers = 8;
+        std::latch planned(writers);
+        std::vector<std::jthread> jobs;
+        std::array<int, writers> ok{};
+        for (int i = 0; i < writers; ++i) {
+            jobs.emplace_back([&, i] {
+                auto entry = open();
+                Bytes data = original;
+                planned.arrive_and_wait();
+                ok[i] = !entry.file() && entry.prepare(data.data()) && data == expected;
+            });
+        }
+        jobs.clear();
+        for (int result : ok) check(result, "concurrent cold writer");
+        load(bool(open().file()));
+    } else {
+        load(false);
+    }
     load(true);
     flip(image, stride - 1);
     load(false);

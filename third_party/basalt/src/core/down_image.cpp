@@ -79,8 +79,15 @@ DownImage::DownImage(const std::string& source, int fd, const std::string& ident
         throw std::invalid_argument("invalid W_down image geometry");
 
     const kestrel::startup::Stage timer{"w_down_cache"};
+    // Resolve OpenSSL's SHA-256 provider once before any reader fans out.
+    // A host-only load need not have run the model verifier first. Without
+    // a digest provider the optional cache must neither be read nor written.
+    static const bool sha_ready = [] {
+        unsigned char probe[SHA256_DIGEST_LENGTH];
+        return SHA256(nullptr, 0, probe) != nullptr;
+    }();
     std::string original;
-    if (!source.empty() && !identity.empty() && platform::file_identity(fd, original)) {
+    if (sha_ready && !source.empty() && !identity.empty() && platform::file_identity(fd, original)) {
         path_ = source + ".wd1." + std::to_string(layer);
         identity_ = "Kestrel MXFP4 up+colmajor-down v1\n" + identity + "\n" + original + "\n" +
                     std::to_string(layer) + " " + std::to_string(offset) + " " + std::to_string(experts) + " " +
