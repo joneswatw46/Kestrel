@@ -167,7 +167,8 @@ struct Exl3SessionFixture {
                     rows, width, std::sqrt(error / energy), times[0][3], times[1][3]);
     }
 
-    std::vector<uint16_t> prepare(int rows) {
+    exl3_ab::ShortRefs prepare(int rows, const std::vector<float>* inputs = nullptr) {
+        exl3_ab::ShortRefs refs;
         auto& g = m.pack_.geo;
         g = exl3_case::geometry(false);
         g.n_moe = 1;
@@ -202,10 +203,12 @@ struct Exl3SessionFixture {
                 seed = seed * 1664525u + 1013904223u;
                 blob[i] = uint16_t(seed >> 16);
             }
+            if (inputs && e % exl3_ab::expert_stride == 0 && e / exl3_ab::expert_stride < int(refs.size()))
+                refs[e / exl3_ab::expert_stride] = exl3_ab::reference(blob, *inputs);
             path.up_h_.push_back(upload(blob));
         }
         check(cudaMemcpy(path.up_ptrs_, path.up_h_.data(), g.n_expert * sizeof(void*), cudaMemcpyHostToDevice));
-        return blob;  // last expert for the independent short oracle
+        return refs;
     }
 
     void core_ab() {
@@ -213,14 +216,20 @@ struct Exl3SessionFixture {
         constexpr int d = 768, f = 4096, max_rows = 2049;
         mode(nullptr);
         ab::select(nullptr);
-        const auto blob = prepare(max_rows);
+        std::vector<float> x(max_rows * d);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (int(i % 127) - 63) / 128.f;
+        const auto refs = prepare(max_rows, &x);
         const auto& g = m.geo();
         auto& path = m.prompt();
         const auto st = m.stream();
-        std::vector<float> x(max_rows * d);
-        for (size_t i = 0; i < x.size(); ++i) x[i] = (int(i % 127) - 63) / 128.f;
         const float* lat = upload(x);
-        const auto ref = ab::reference(blob, x);
+        std::vector<unsigned long long> experts;
+        for (size_t i = 0; i < refs.size(); ++i) {
+            const auto ptr = (unsigned long long) path.up_h_.at(i * ab::expert_stride);
+            ab::require(ptr && std::find(experts.begin(), experts.end(), ptr) == experts.end(), "duplicate expert");
+            ab::require(refs[i].size() == 24 * d, "missing FP64 expert");
+            experts.push_back(ptr);
+        }
         auto* storage = static_cast<float*>(m.device_buf(
             (max_rows * g.n_used * d + 2 * ab::Output::guard) * sizeof(float)));
         ab::require(storage, "core output allocation");
@@ -232,13 +241,14 @@ struct Exl3SessionFixture {
             for (int groups : {1, 10}) {
                 const int pairs = rows * groups;
                 std::vector<int32_t> starts(groups + 1), tokens(pairs), dst(pairs);
-                std::vector<unsigned long long> ptrs(groups, (unsigned long long) path.up_h_.back());
+                const std::vector<unsigned long long> ptrs(experts.begin(), experts.begin() + groups);
                 for (int i = 0; i <= groups; ++i) starts[i] = i * rows;
-                std::vector<float> oracle;
+                std::vector<double> oracle(pairs * d);
                 for (int i = 0; i < pairs; ++i) {
                     tokens[i] = rows - 1 - i % rows;
                     dst[i] = pairs - 1 - i;
-                    oracle.insert(oracle.end(), ref.begin() + i % rows * d, ref.begin() + (i % rows + 1) * d);
+                    // The group selects the matrix before the destination permutation.
+                    std::copy_n(refs.at(i / rows).data() + tokens[i] * d, d, oracle.data() + dst[i] * d);
                 }
                 const auto tab = upload(ptrs);
                 const auto bounds = upload(starts), tok = upload(tokens), scatter = upload(dst);
@@ -267,8 +277,9 @@ struct Exl3SessionFixture {
                     if (!k) {
                         baseline = y;
                         up_ref = raw;
-                        std::printf("EXL3 compact groups=%d rows=%d fp64_rel_l2=%g\n", groups, rows, ab::l2(oracle, y));
                     }
+                    std::printf("EXL3 compact groups=%d rows=%d requested=%s oracle=cpu-fp64 rel_l2=%g\n",
+                                groups, rows, k ? ab::modes[k] : "unset", ab::l2(oracle, y));
                     ab::identical(baseline, y);
                     ab::identical(up_ref, raw);
                 }
@@ -276,9 +287,13 @@ struct Exl3SessionFixture {
                     ab::select("short");
                     cudaGraph_t graph{};
                     cudaGraphExec_t exec{};
-                    check(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
-                    invoke();
-                    check(cudaStreamEndCapture(st, &graph));
+                    {
+                        ab::DecodeCapture capture;
+                        check(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+                        invoke();
+                        check(cudaStreamEndCapture(st, &graph));
+                        capture.verify();
+                    }
                     check(cudaGraphInstantiate(&exec, graph, 0));
                     ab::select(nullptr);
                     out.poison();
@@ -286,6 +301,7 @@ struct Exl3SessionFixture {
                     ab::identical(baseline, out.read());
                     check(cudaGraphExecDestroy(exec));
                     check(cudaGraphDestroy(graph));
+                    std::puts("EXL3 graph captured=short up_bands=2 down_bands=1 replay_env=unset oracle=default-bitwise");
                 }
                 ab::bench(groups == 1 ? "single" : "decode-groups", rows, out, invoke, baseline);
             }
@@ -307,7 +323,7 @@ struct Exl3SessionFixture {
                 const int slot = i % 10;
                 const int e = slot + (int(i / 10) < prefix[slot] ? 0 : 10);
                 ++counts[e];
-                ids[i] = e * 23;
+                ids[i] = e * ab::expert_stride;
             }
             int small = 0, groups = 0, pipe = 0, hot = 0, legacy = 0;
             for (int n : counts) {
@@ -321,11 +337,35 @@ struct Exl3SessionFixture {
             const ab::Output out{storage, ids.size() * d, st};
             auto invoke = [&] { path.experts(0, lat, choices, rows, out.data(), st); };
             ab::select(nullptr);
-            mode("gemm");
-            out.poison();
-            invoke();
-            const auto gemm = out.read();
-            mode(nullptr);
+            // A short chunk ignores "gemm". Even in long GEMM mode, runs
+            // of <=24 stay grouped. Check these independently by token/slot.
+            std::vector<double> short_ref;
+            std::vector<size_t> short_pairs;
+            short_ref.reserve(size_t(small) * d);
+            short_pairs.reserve(small);
+            for (size_t i = 0; i < ids.size(); ++i) {
+                const int e = ids[i] / ab::expert_stride;
+                if (counts[e] > 24) continue;
+                const size_t token = i / g.n_used;
+                ab::require(token < 24 && e < int(refs.size()), "missing short prompt oracle");
+                const auto first = refs[e].begin() + token * d;
+                short_ref.insert(short_ref.end(), first, first + d);
+                short_pairs.push_back(i);
+            }
+            ab::require(int(short_pairs.size()) == small, "short oracle coverage");
+            std::vector<float> gemm;
+            if (!prompt_exl3_short_chunk(rows)) {
+                mode("gemm");
+                out.poison();
+                PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [](PrefillStage) {});
+                invoke();
+                gemm = out.read();
+                ab::require(!clock.tile_rows && clock.small_rows == small &&
+                            clock.gemm_rows - clock.padding_rows == pipe + hot && pipe + hot > 0, "GEMM oracle coverage");
+                mode(nullptr);
+            } else {
+                ab::require(small == int(ids.size()), "incomplete FP64 prompt oracle");
+            }
             std::vector<float> baseline;
             // Sorted rows belonging to GEMM/small experts must remain poisoned.
             const size_t hidden_bytes = ids.size() * f * sizeof(uint16_t);
@@ -372,9 +412,18 @@ struct Exl3SessionFixture {
                 check_hidden();
                 trace.verify(k, up, down, buckets);
                 std::printf("EXL3 core rows=%d requested=%s launch_masks(up/down) original=%x/%x candidate=%x/%x "
-                            "small=%d pipeline=%d gemm=%d rel_l2=%g\n", rows, k ? ab::modes[k] : "unset",
-                            trace.mask[0][1], trace.mask[0][0], trace.mask[1][1], trace.mask[1][0],
-                            small, pipe, hot, ab::l2(gemm, y));
+                            "small=%d pipeline=%d gemm=%d", rows, k ? ab::modes[k] : "unset",
+                            trace.mask[0][1], trace.mask[0][0], trace.mask[1][1], trace.mask[1][0], small, pipe, hot);
+                if (!gemm.empty())
+                    std::printf(" oracle=%s rel_l2=%g", small ? "gemm+original-small" : "gemm", ab::l2(gemm, y));
+                if (small) {
+                    std::vector<float> got;
+                    got.reserve(short_ref.size());
+                    for (size_t i : short_pairs)
+                        got.insert(got.end(), y.begin() + i * d, y.begin() + (i + 1) * d);
+                    std::printf(" small_oracle=cpu-fp64 small_rel_l2=%g", ab::l2(short_ref, got));
+                }
+                std::puts("");
             }
             ab::bench("prompt", rows, out, invoke, baseline);
             if (rows == max_rows) {
@@ -393,7 +442,11 @@ struct Exl3SessionFixture {
                 ab::require(path.verify_exl3_pipeline(st), "candidate poisoned control");
             }
         };
-        for (int rows : {1, 2, 4, 5, 8, 9, 17, 24}) prompt(rows, {}, 0);
+        for (int rows : {1, 2, 4, 5, 8, 9, 17, 24}) {
+            std::array<int, 10> prefix;
+            prefix.fill(rows);  // use the same ten experts in token-major order
+            prompt(rows, prefix, 0);
+        }
         // Bits 2..6 cover 64/128/192/256/320 including the 321 split.
         prompt(321, {25, 64, 65, 128, 129, 192, 193, 256, 257, 321}, 0x7c);
         prompt(2048, {}, 0);

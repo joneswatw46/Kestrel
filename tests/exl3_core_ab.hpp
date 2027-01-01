@@ -28,7 +28,11 @@ inline void check(cudaError_t rc) {
 }
 
 inline void select(const char* name) {
+#ifdef _WIN32
+    require(!_putenv_s("KESTREL_EXL3_CORE", name ? name : ""), "set core mode");
+#else
     require(!(name ? setenv("KESTREL_EXL3_CORE", name, 1) : unsetenv("KESTREL_EXL3_CORE")), "set core mode");
+#endif
 }
 
 // Record the actual host stub passed to CUDA. Short slots 0..1 identify
@@ -70,11 +74,36 @@ struct Trace {
     }
 };
 
+// The ten-group decode capture must contain exactly the warmed short
+// stubs, paired up then single down. Defer every check until capture ends.
+struct DecodeCapture {
+    static inline int launches;
+    static inline bool matched;
+
+    static void record(const void* fn, bool candidate, bool up, int bands, int rows, int dynamic) noexcept {
+        const bool expect_up = launches++ == 0;
+        const int expected_bands = expect_up ? 2 : 1;
+        matched &= candidate && up == expect_up && bands == expected_bands && !rows && !dynamic &&
+                   fn && fn == Trace::functions[1][expect_up][expected_bands - 1];
+    }
+
+    DecodeCapture() {
+        const auto up = Trace::functions[1][1][1], down = Trace::functions[1][0][0];
+        require(up && down && up != down, "missing or aliased short graph kernels");
+        launches = 0;
+        matched = true;
+        exp::observe = record;
+    }
+    ~DecodeCapture() { exp::observe = nullptr; }
+    void verify() const { require(matched && launches == 2, "wrong short graph capture"); }
+};
+
 inline void identical(const std::vector<float>& a, const std::vector<float>& b) {
     require(a.size() == b.size() && !std::memcmp(a.data(), b.data(), a.size() * sizeof(float)), "bitwise mismatch");
 }
 
-inline double l2(const std::vector<float>& ref, const std::vector<float>& got) {
+template<class T>
+inline double l2(const std::vector<T>& ref, const std::vector<float>& got) {
     require(ref.size() == got.size(), "reference length");
     double err = 0, norm = 0;
     for (size_t i = 0; i < ref.size(); ++i) {
@@ -87,12 +116,16 @@ inline double l2(const std::vector<float>& ref, const std::vector<float>& got) {
 }
 
 // FP64 normalized transforms on the CPU, with the product's BF16 clamp.
-// All short groups in the compact fixture use this one synthetic expert.
-inline std::vector<float> reference(const std::vector<uint16_t>& blob, const std::vector<float>& x) {
+// Retain only the 24 output rows per expert. Both decoded matrices
+// are temporary and released before the next expert is generated.
+using ShortRefs = std::array<std::vector<double>, 10>;
+inline constexpr int expert_stride = 23;
+inline std::vector<double> reference(const std::vector<uint16_t>& blob, const std::vector<float>& x) {
     constexpr int d = 768, f = 4096;
     const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
     const auto* scales = bytes + 2 * blob.size() - 4 * (d + f);
-    std::vector<float> a(d * f), b(d * f), result(24 * d);
+    std::vector<float> a(d * f), b(d * f);
+    std::vector<double> result(24 * d);
     bk::cpu::exl3_dequant_inner(166, bytes, d, f, a.data());
     bk::cpu::exl3_dequant_inner(166, bytes + (scales - bytes) / 2, f, d, b.data());
     std::vector<double> input(d), hidden(f), out(d);
