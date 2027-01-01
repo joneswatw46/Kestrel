@@ -71,10 +71,12 @@ void PromptPath::report_timing(int rows, int chunks) {
         basalt::log::info("basalt mistral5",
                           "EXL3 expert timing (ms) rows=%d route=%.3f staging=%.3f sort=%.3f bounds+sync=%.3f "
                           "plan=%.3f dequant=%.3f gather+cast=%.3f up-gemm=%.3f activation=%.3f down-gemm=%.3f "
-                          "scatter=%.3f small-run=%.3f fused=%.3f combine=%.3f other=%.3f strided-gemms=%d",
+                          "scatter=%.3f small-run=%.3f fused=%.3f combine=%.3f other=%.3f strided-gemms=%d "
+                          "grouped-gemms=%d grouped-attempts=%d reused-banks=%d",
                           rows, t[S::Route], t[S::Staging], t[S::Sort], t[S::Bounds], t[S::Plan], t[S::Dequant],
                           t[S::Gather], t[S::Up], t[S::Activation], t[S::Down], t[S::Scatter], t[S::Small],
-                          t[S::Fused], t[S::Combine], t[S::Experts], timing->strided_gemms);
+                          t[S::Fused], t[S::Combine], t[S::Experts], timing->strided_gemms,
+                          timing->grouped_gemms, timing->grouped_attempts, timing->reused_banks);
 }
 
 // A call's tokens and positions (pos0..) to the card.

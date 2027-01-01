@@ -69,7 +69,7 @@ struct Exl3SessionFixture {
         b.moe.sh_down = dense(e, f);
 
         // Every token hits experts 0..9 in order. Every uniform run needs
-        // two dequant batches, and both v8 rate groups gather every token.
+        // multiple dequant batches, and both v8 rate groups gather every token.
         b.moe.router = {upload(std::vector<uint16_t>((size_t) g.n_expert * e)), g.n_expert, e};
         std::vector<float> bias(g.n_expert);
         for (int i = 0; i < g.n_used; ++i) bias[i] = float(g.n_used - i);

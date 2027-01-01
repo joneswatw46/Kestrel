@@ -1,6 +1,7 @@
 // A diagonal GEMM oracle for the original overlap, then a complete synthetic
 // session block with independent buffers as the reference.
 #include "exl3_prompt_case.hpp"
+#include "models/mistral5/prompt_exl3_batch.hpp"
 #include "exl3_session.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -176,11 +177,14 @@ static void layer(int n, int capacity, bool mixed) {
                 require(!combined && gathers == scatters + 1);
                 ++scatters;
             } else if (stage == Stage::Combine) {
-                // Ten equal runs. Uniform packs eight experts at a time,
-                // v8 issues one gather per expert per 256-row tile.
+                // Ten equal runs. At 258 rows five slots fit. At 512
+                // rows three fit (3+3+2+2). Longer fixtures span tiles.
                 const int tile = mixed ? 256 : nano::kExl3PromptGemmTile;
                 const int batch = mixed ? 1 : nano::kExl3PromptDq;
-                const int waves = ((g.n_used + batch - 1) / batch) * ((n + tile - 1) / tile);
+                const auto policy = nano::prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"),
+                        nano::prompt_exl3_grouped(std::getenv("KESTREL_EXL3_GROUPED_GEMM")));
+                const int waves = !mixed && policy.reuse && n == 512 ? 4 :
+                        ((g.n_used + batch - 1) / batch) * ((n + tile - 1) / tile);
                 require(!combined && gathers == waves && scatters == waves);
                 combined = true;
                 intact();

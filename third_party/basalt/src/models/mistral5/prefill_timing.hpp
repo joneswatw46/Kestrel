@@ -41,8 +41,11 @@ class PrefillStageClock {
     std::function<void(PrefillStage)> observe_;
 
 public:
-    // Count successful submissions on this pass, including observer-only clocks.
+    // Count batch dispatches on this pass, including observer-only clocks.
     int strided_gemms = 0;
+    int grouped_attempts = 0;
+    int grouped_gemms = 0;
+    int reused_banks = 0;
     PrefillStageClock(PrefillStageClock*& active, Events events) : active_(active), events_(events) {
         if (!events_.enabled()) return;
         mark(PrefillStage::Other);  // baseline

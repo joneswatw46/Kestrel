@@ -1,4 +1,5 @@
 #include "models/mistral5/prompt.hpp"
+#include "models/mistral5/prompt_exl3_batch.hpp"
 #include "models/mistral5/native_prefill.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "models/mistral5/idle_kv_recycle.hpp"
@@ -54,9 +55,8 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
 
 namespace {
 bool prompt_exl3_use_gemm_path() { return !prompt_exl3_use_fused_prefill(); }
-bool prompt_exl3_use_grouped_gemm() {
-    const char* env = std::getenv("KESTREL_EXL3_GROUPED_GEMM");
-    return env && (std::strcmp(env, "1") == 0 || std::strcmp(env, "on") == 0);
+Exl3Grouped prompt_exl3_use_grouped_gemm() {
+    return prompt_exl3_grouped(std::getenv("KESTREL_EXL3_GROUPED_GEMM"));
 }
 }  // namespace
 
@@ -450,8 +450,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
     std::vector<int> fused, gemm;
     prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
-    const bool grouped_requested = prompt_exl3_use_grouped_gemm();
-    const bool strided = prompt_exl3_use_strided(std::getenv("KESTREL_EXL3_PREFILL"), grouped_requested);
+    const auto policy = prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"), prompt_exl3_use_grouped_gemm());
+    const bool strided = policy.strided;
     if (strided) prompt_exl3_order_by_rows(exl3_bounds_h_, gemm);
 
     const auto h = (cublasHandle_t) blas_;
@@ -475,8 +475,13 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
     };
     mark(PrefillStage::Plan);
-    for (int i = 0; i < (int) gemm.size(); i += batch) {
-        const int count = std::min(batch, (int) gemm.size() - i);
+    for (int i = 0; i < (int) gemm.size();) {
+        const auto group = prompt_exl3_batch(g, exl3_bounds_h_, gemm.data() + i, (int) gemm.size() - i, policy.reuse);
+        const int count = group.count;
+        // The down reconstruction runs after activation on the same stream.
+        // Only a final tile may overwrite the up projection's weights.
+        uint16_t* down_bank = group.overwrite_up ? exl3_up_f16_ : exl3_dn_f16_;
+        if (timing && group.overwrite_up) ++timing->reused_banks;
         const void* blobs[kExl3PromptDq];
         uint16_t *up[kExl3PromptDq], *down[kExl3PromptDq];
         for (int j = 0; j < count; ++j) {
@@ -485,7 +490,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             if (!blob) throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
             blobs[j] = blob;
             up[j] = exl3_up_f16_ + (size_t) j * matrix;
-            down[j] = exl3_dn_f16_ + (size_t) j * matrix;
+            down[j] = down_bank + (size_t) j * matrix;
         }
         auto dequant_down = [&] {
             bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st, strided);
@@ -540,7 +545,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                                  pitch, exl3_gemm_prod_ + (size_t) pack_of[j] * m);
                     return;
                 }
-                if (live == 1) {
+                auto individual = [&] {
                     for (int j = 0; j < count; ++j) {
                         if (nr_of[j] <= 0) continue;
                         const uint16_t* w = up_proj ? up[j] : down[j];
@@ -548,8 +553,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                         float* y = exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) m;
                         gemm_one(w, m, kdim, x, nr_of[j], y);
                     }
-                    return;
-                }
+                };
+                if (live == 1 || !policy.grouped || !basalt::platform::cublas_gemm_grouped_batched_ex_available())
+                    return individual();
                 cublasOperation_t transa[kExl3PromptDq], transb[kExl3PromptDq];
                 int m_a[kExl3PromptDq], n_a[kExl3PromptDq], k_a[kExl3PromptDq];
                 int lda[kExl3PromptDq], ldb[kExl3PromptDq], ldc[kExl3PromptDq], gsz[kExl3PromptDq];
@@ -578,37 +584,29 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                     ptr_h[2 * live + g] = exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) m;
                     ++g;
                 }
-                cublasStatus_t grouped = CUBLAS_STATUS_NOT_SUPPORTED;
-                if (grouped_requested && basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
-                    if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
-                                        cudaMemcpyHostToDevice, st) != cudaSuccess ||
-                        cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)
-                        throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM pointers");
-                    grouped = cublasGemmGroupedBatchedEx(
-                        h, transa, transb, m_a, n_a, k_a, alpha, exl3_gemm_ptr_, CUDA_R_16F, lda, exl3_gemm_ptr_ + live,
-                        CUDA_R_16F, ldb, beta, exl3_gemm_ptr_ + 2 * live, CUDA_R_32F, ldc, live, gsz, CUBLAS_COMPUTE_32F);
-                }
-                if (grouped != CUBLAS_STATUS_SUCCESS) {
-                    for (int j = 0; j < count; ++j) {
-                        if (nr_of[j] <= 0) continue;
-                        const uint16_t* w = up_proj ? up[j] : down[j];
-                        const uint16_t* x = exl3_gemm_act_ + (size_t) pack_of[j] * (size_t) kdim;
-                        float* y = exl3_gemm_prod_ + (size_t) pack_of[j] * (size_t) m;
-                        gemm_one(w, m, kdim, x, nr_of[j], y);
-                    }
-                }
+                if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
+                                    cudaMemcpyHostToDevice, st) != cudaSuccess ||
+                    cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)
+                    throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM pointers");
+                if (timing) ++timing->grouped_attempts;
+                const auto status = cublasGemmGroupedBatchedEx(
+                    h, transa, transb, m_a, n_a, k_a, alpha, exl3_gemm_ptr_, CUDA_R_16F, lda, exl3_gemm_ptr_ + live,
+                    CUDA_R_16F, ldb, beta, exl3_gemm_ptr_ + 2 * live, CUDA_R_32F, ldc, live, gsz, CUBLAS_COMPUTE_32F);
+                if (status == CUBLAS_STATUS_NOT_SUPPORTED) return individual();
+                if (status != CUBLAS_STATUS_SUCCESS)
+                    throw std::runtime_error("mistral5: uniform EXL3 grouped prompt GEMM");
+                if (timing) ++timing->grouped_gemms;
             };
 
             run_group(true);
             mark(PrefillStage::Up);
-            if (pitch)
+            if (pitch && !policy.reuse)
                 expert_wave_activation(exl3_gemm_prod_, exl3_gemm_act_, packed, F, g.clamp, st);
             else
                 expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
             mark(PrefillStage::Activation);
             if (strided && skip == 0) {
-                // Keep the down bank out of the up product's working set. The
-                // reconstructed weights remain valid for all subsequent tiles.
+                // Reconstruct once per batch, including multi-tile batches.
                 dequant_down();
                 mark(PrefillStage::Dequant);
             }
@@ -624,6 +622,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             }
             mark(PrefillStage::Scatter);
         }
+        i += count;
     }
 
     if (!fused.empty()) {
