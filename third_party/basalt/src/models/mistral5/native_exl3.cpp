@@ -21,12 +21,17 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <algorithm>
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace basalt::models::mistral5 {
@@ -831,70 +836,15 @@ bool realize_embedding(const Pack& p, std::vector<uint8_t>& out, std::string& er
     return true;
 }
 
-bool sha256_file(const std::string& path, std::string& hex, std::string& err) {
-    const int fd = ::open(path.c_str(), O_RDONLY);
-    if (fd < 0) {
-        err = "cannot hash " + path;
-        return false;
-    }
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (!ctx || EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1) {
-        if (ctx) EVP_MD_CTX_free(ctx);
-        ::close(fd);
-        err = "cannot hash " + path;
-        return false;
-    }
-    std::vector<uint8_t> buf(1 << 20);
-    while (true) {
-        const ssize_t n = ::read(fd, buf.data(), buf.size());
-        if (n < 0) {
-            EVP_MD_CTX_free(ctx);
-            ::close(fd);
-            err = "short hash read of " + path;
-            return false;
-        }
-        if (n == 0) break;
-        if (EVP_DigestUpdate(ctx, buf.data(), (size_t) n) != 1) {
-            EVP_MD_CTX_free(ctx);
-            ::close(fd);
-            err = "cannot hash " + path;
-            return false;
-        }
-    }
-    ::close(fd);
-    uint8_t digest[EVP_MAX_MD_SIZE];
-    unsigned digest_len = 0;
-    const int ok = EVP_DigestFinal_ex(ctx, digest, &digest_len);
-    EVP_MD_CTX_free(ctx);
-    if (ok != 1 || digest_len != 32) {
-        err = "cannot hash " + path;
-        return false;
-    }
-    static const char* kHex = "0123456789abcdef";
-    hex.assign(64, '0');
-    for (unsigned i = 0; i < digest_len; ++i) {
-        hex[(size_t) i * 2] = kHex[digest[i] >> 4];
-        hex[(size_t) i * 2 + 1] = kHex[digest[i] & 15];
-    }
-    return true;
-}
-
-std::string checkpoint_hashes(const Pack& p, std::string& err) {
-    std::map<std::string, std::string> shards;
-    for (const auto& [name, t] : p.native.src) shards.emplace(t.shard, std::string());
-    std::string out;
-    for (auto& [path, hex] : shards) {
-        if (!sha256_file(path, hex, err)) return {};
-        out += path.substr(path.find_last_of('/') + 1) + ":" + hex + "\n";
-    }
-    return out;
-}
-
 std::string dense_identity(const Pack& p, std::string& err) {
-    const std::string hashes = checkpoint_hashes(p, err);
-    if (hashes.empty() && !err.empty()) return {};
-    return std::string("native-dense-exl3-v2\n") + p.native.kernel + "\n" + p.native.mapping + "\n" +
-           p.native.content_id + "\n" + hashes;
+    if (p.native.content_id.size() != 64) {
+        err = "native EXL3 content_id is missing";
+        return {};
+    }
+    // The startup verify already checked the checkpoint or the pack manifest.
+    // Cache identity is the verified content_id, not a second full hash.
+    return std::string("native-dense-exl3-v3\n") + p.native.kernel + "\n" + p.native.mapping + "\n" +
+           p.native.content_id + "\n";
 }
 
 }  // namespace
@@ -1100,6 +1050,7 @@ bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string
         err = "native dense index is short";
         return false;
     }
+    const auto dense_started = std::chrono::steady_clock::now();
     basalt::log::info("basalt mistral5", "native EXL3 dense image: writing %llu bytes once",
                       (unsigned long long) expect);
     const std::string tmp = dest + ".tmp";
@@ -1110,21 +1061,52 @@ bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string
     }
     uint64_t off = 0;
     std::ofstream out_idx(idx_path + ".tmp");
+    std::vector<std::string> names;
+    names.reserve(p.tensors.size());
     for (auto& [name, t] : p.tensors) {
-        std::vector<uint8_t> host;
-        if (!native_exl3_realize(p, name, host, err) || host.size() != t.bytes) {
-            ::close(fd);
-            if (err.empty()) err = name + " native EXL3 realize size mismatch";
-            return false;
-        }
-        if (::pwrite(fd, host.data(), host.size(), (off_t) off) != (ssize_t) host.size()) {
+        t.offset = off;
+        off += t.bytes;
+        names.push_back(name);
+    }
+    std::vector<std::vector<uint8_t>> realized(names.size());
+    std::mutex realize_mu;
+    std::string realize_err;
+    std::atomic<size_t> next{0};
+    const unsigned workers = std::max(1u, std::thread::hardware_concurrency());
+    std::vector<std::thread> pool;
+    for (unsigned i = 0; i < workers; ++i) {
+        pool.emplace_back([&]() {
+            while (true) {
+                const size_t at = next.fetch_add(1);
+                if (at >= names.size()) return;
+                std::string local_err;
+                std::vector<uint8_t> host;
+                const auto found = p.tensors.find(names[at]);
+                if (found == p.tensors.end() || !native_exl3_realize(p, names[at], host, local_err) ||
+                    host.size() != found->second.bytes) {
+                    std::lock_guard<std::mutex> lock(realize_mu);
+                    if (realize_err.empty())
+                        realize_err = local_err.empty() ? names[at] + " native EXL3 realize size mismatch" : local_err;
+                    return;
+                }
+                realized[at] = std::move(host);
+            }
+        });
+    }
+    for (std::thread& worker : pool) worker.join();
+    if (!realize_err.empty()) {
+        ::close(fd);
+        err = realize_err;
+        return false;
+    }
+    for (size_t i = 0; i < names.size(); ++i) {
+        const TensorRef& t = p.tensors[names[i]];
+        if (::pwrite(fd, realized[i].data(), realized[i].size(), (off_t) t.offset) != (ssize_t) realized[i].size()) {
             ::close(fd);
             err = "short write of native dense image";
             return false;
         }
-        t.offset = off;
-        out_idx << name << ' ' << off << ' ' << t.bytes << '\n';
-        off += t.bytes;
+        out_idx << names[i] << ' ' << t.offset << ' ' << t.bytes << '\n';
     }
     if (::fsync(fd) != 0) {
         ::close(fd);
@@ -1160,8 +1142,10 @@ bool native_exl3_materialize_dense(Pack& p, const std::string& dest, std::string
     stamp_out.close();
     if (!native_fsync_path(stamp_path, err)) return false;
     native_fsync_dir(fs::path(dest).parent_path().string());
-    basalt::log::info("basalt mistral5", "native EXL3 dense image durable, %llu bytes",
-                      (unsigned long long) expect);
+    const double dense_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - dense_started).count();
+    basalt::log::info("basalt mistral5", "native EXL3 dense image durable, %llu bytes, %.3f ms",
+                      (unsigned long long) expect, dense_ms);
     return true;
 }
 
@@ -1169,11 +1153,13 @@ bool native_exl3_write_experts(const Pack& p, const std::string& dest, std::stri
     const Geometry& g = p.geo;
     uint64_t expect = 0;
     for (const ExpertLayer& el : p.experts) expect += el.total_bytes(g.n_expert);
-    const std::string hashes = checkpoint_hashes(p, err);
-    if (hashes.empty() && !err.empty()) return false;
+    if (p.native.content_id.size() != 64) {
+        err = "native EXL3 content_id is missing";
+        return false;
+    }
     const std::string identity =
-        std::string("native-experts-exl3-v2\n") + p.native.mapping + "\n" + p.native.kernel + "\n" +
-        p.native.content_id + "\n" + hashes;
+        std::string("native-experts-exl3-v3\n") + p.native.mapping + "\n" + p.native.kernel + "\n" +
+        p.native.content_id + "\n";
     const std::string stamp_path = dest + ".mapping";
     struct stat st {};
     std::ifstream stamp(stamp_path);

@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -100,7 +102,90 @@ def named_files(root: Path) -> list[str]:
 
 
 def hash_files(root: Path) -> dict[str, str]:
-    return {name: _sha256(root / name) for name in named_files(root)}
+    names = named_files(root)
+    if not names:
+        return {}
+    workers = min(8, len(names))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        digests = list(pool.map(lambda name: _sha256(root / name), names))
+    return dict(zip(names, digests))
+
+
+def _file_identity(path: Path) -> dict[str, int]:
+    info = path.stat()
+    return dict(dev=info.st_dev, ino=info.st_ino, size=info.st_size,
+                mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+
+def _identities(root: Path) -> dict[str, dict[str, int]]:
+    return {name: _file_identity(root / name) for name in named_files(root)}
+
+
+def _timestamps_are_coarse(identities: dict[str, dict[str, int]]) -> bool:
+    for row in identities.values():
+        if int(row["mtime_ns"]) % 1_000_000_000 == 0 and int(row["ctime_ns"]) % 1_000_000_000 == 0:
+            return True
+    return False
+
+
+def _read_receipt(plan_dir: Path, root: Path, names: list[str]) -> dict | None:
+    path = plan_dir / "hash.receipt"
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict) or obj.get("schema") != 1:
+        return None
+    if obj.get("root") != str(root.resolve()):
+        return None
+    files = obj.get("files")
+    if not isinstance(files, dict) or set(files) != set(names):
+        return None
+    return files
+
+
+def write_hash_receipt(plan_dir: Path, root: Path, hashes: dict[str, str],
+                       identities: dict[str, dict[str, int]]) -> None:
+    files = {name: dict(identities[name], sha256=hashes[name]) for name in hashes}
+    payload = json.dumps(dict(schema=1, root=str(root.resolve()), files=files),
+                         sort_keys=True, separators=(",", ":")).encode()
+    tmp = plan_dir / "hash.receipt.tmp"
+    tmp.write_bytes(payload)
+    tmp.replace(plan_dir / "hash.receipt")
+
+
+def exl3_digests(root: Path, plan_dir: Path) -> tuple[dict[str, str], bool, dict[str, dict[str, int]]]:
+    """Reuse hash.receipt when EXL3 file identity is unchanged."""
+    names = named_files(root)
+    identities = _identities(root)
+    started = time.perf_counter()
+    if not _timestamps_are_coarse(identities):
+        recorded = _read_receipt(plan_dir, root, names)
+        if recorded is not None:
+            hashes = {}
+            reused = True
+            for name in names:
+                row = recorded.get(name)
+                if not isinstance(row, dict) or any(row.get(key) != identities[name][key] for key in identities[name]):
+                    reused = False
+                    break
+                sha = row.get("sha256")
+                if not isinstance(sha, str) or len(sha) != 64:
+                    reused = False
+                    break
+                hashes[name] = sha
+            if reused:
+                print(f"kestrel-plan: receipt reused {(time.perf_counter() - started) * 1000:.3f} ms",
+                      file=sys.stderr)
+                return hashes, True, identities
+    hashes = hash_files(root)
+    after = _identities(root)
+    if after != identities:
+        raise NanoExl3Error("source changed during hash")
+    print(f"kestrel-plan: rehashed {(time.perf_counter() - started) * 1000:.3f} ms", file=sys.stderr)
+    return hashes, False, identities
 
 
 def _plan_dir(root: Path, cache: Path | None) -> Path:
@@ -208,6 +293,10 @@ def create_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
     (dest / "model.lock").write_bytes(lock_raw)
     (dest / "model.kir").write_bytes(kir_raw)
     (dest / "execution.kplan").write_bytes(json.dumps(plan, separators=(",", ":"), sort_keys=True).encode())
+    try:
+        write_hash_receipt(dest, root, hashes, _identities(root))
+    except OSError:
+        pass
     _ = pin_official
     return dest
 
@@ -229,7 +318,17 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
         raise NanoExl3Error("unpinned plan cannot be used by a pinned launch")
     if unpinned and not marked:
         raise NanoExl3Error("pinned plan cannot be used by an unpinned launch")
-    hashes = hash_files(root)
+    from text.plan import remember_process_verify, try_reuse_process_verify
+
+    identities_now = _identities(root)
+    cached = try_reuse_process_verify(root, cache, pin_official, None, identities_now, unpinned)
+    if cached is not None and cached.get("hashes") and not _timestamps_are_coarse(identities_now):
+        hashes = dict(cached["hashes"])
+        reused = True
+        identities = identities_now
+        print("kestrel-plan: process verify reused", file=sys.stderr)
+    else:
+        hashes, reused, identities = exl3_digests(root, dest)
     if lock.get("files") != hashes:
         raise NanoExl3Error("hash mismatch: Nano EXL3 files")
     if lock.get("format") != "exl3" or lock.get("codebook") != "mul1":
@@ -270,6 +369,14 @@ def verify_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
     lock_raw = (dest / "model.lock").read_bytes()
     if plan.get("lock_sha256") != hashlib.sha256(lock_raw).hexdigest():
         raise NanoExl3Error("hash mismatch: model.lock")
+    if _identities(root) != identities:
+        raise NanoExl3Error("source changed during hash")
+    if not reused:
+        try:
+            write_hash_receipt(dest, root, hashes, identities)
+        except OSError:
+            pass
+    remember_process_verify(root, cache, pin_official, None, dest, identities, hashes, unpinned=unpinned)
     _ = pin_official
     return dest
 
@@ -285,5 +392,6 @@ def ensure_plan(root: Path, cache_dir: str | Path | None, *, pin_official: bool,
 
 def autotune_format_key(root: Path) -> list[str]:
     """Format and file hashes for the autotune identity of a Nano EXL3 directory."""
-    hashes = hash_files(root)
+    plan_dir = _authoritative_plan_dir(root, None) or root
+    hashes, _reused, _identities = exl3_digests(root, plan_dir)
     return ["exl3", "mul1", KERNEL] + [f"{name}:{digest}" for name, digest in hashes.items()]
