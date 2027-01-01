@@ -303,10 +303,21 @@ void exl3_prefill_moe(int type, int n_in, int n_out, size_t mat_off, size_t suh_
                       const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
                       int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
                       const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap,
-                      void* stream, Exl3PrefillTiming timing) {
+                      void* stream) {
+    exl3_prefill_moe_timed(type, n_in, n_out, mat_off, suh_off, svh_off, blobs, tiles, n_tiles,
+                           max_tiles, pair_rows, x_f32, x_f16, tok, dst, x_width, out_f32,
+                           out_f16, out_width, relu2_cap, stream, {});
+}
+
+void exl3_prefill_moe_timed(int type, int n_in, int n_out, size_t mat_off, size_t suh_off, size_t svh_off,
+                            const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
+                            int max_tiles, int pair_rows, const float* x_f32, const uint16_t* x_f16, const int32_t* tok,
+                            const int32_t* dst, int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap,
+                            void* stream, Exl3PrefillTiming timing) {
     if (!prefill_legacy_smem()) {
-        exl3_prefill_moe_fused2(type, n_in, n_out, mat_off, suh_off, svh_off, blobs, tiles, n_tiles, max_tiles, pair_rows,
-                                x_f32, x_f16, tok, dst, x_width, out_f32, out_f16, out_width, relu2_cap, stream, timing);
+        exl3_prefill_moe_fused2_timed(type, n_in, n_out, mat_off, suh_off, svh_off, blobs, tiles, n_tiles, max_tiles, pair_rows,
+                                      x_f32, x_f16, tok, dst, x_width, out_f32, out_f16, out_width,
+                                      relu2_cap, stream, timing);
         return;
     }
     (void) pair_rows;

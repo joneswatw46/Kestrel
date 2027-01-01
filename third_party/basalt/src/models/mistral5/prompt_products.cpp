@@ -563,9 +563,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             };
             mark(PrefillStage::Fused);
         }
-        bk::exl3_prefill_moe(layer.gu_type, LT, F, 0, vec, vec + 2 * (size_t) LT, tab, exl3_prefill_tiles_,
-                             &exl3_meta_->ntiles, exl3_prefill_max_tiles_, pairs, lat, nullptr, eb_.tok, nullptr, LT,
-                             nullptr, exl3_prefill_hid_, F, g.clamp, st, probe);
+        bk::exl3_prefill_moe_timed(layer.gu_type, LT, F, 0, vec, vec + 2 * (size_t) LT, tab, exl3_prefill_tiles_,
+                                   &exl3_meta_->ntiles, exl3_prefill_max_tiles_, pairs, lat, nullptr,
+                                   eb_.tok, nullptr, LT, nullptr, exl3_prefill_hid_, F, g.clamp, st, probe);
         if (measure) {
             if (output.separate) timing->fused2_rows += pairs;
             else timing->fused_rows += pairs;
