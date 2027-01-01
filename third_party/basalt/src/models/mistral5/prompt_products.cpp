@@ -12,6 +12,7 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/exl3_core.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/exl3_prefill.hpp"
 #include "basalt/kernels/expert_plan.hpp"
@@ -152,11 +153,20 @@ void PromptPath::mx8_planes(const Mx8& m, const void* planes, int rows, float* y
 // per prompt path, before enabling the new default. No persistent receipt,
 // model data, or device allocation. Only the uniform GEMM banks are used.
 // A numeric mismatch keeps the legacy tile and strip-based FFN paths.
-bool PromptPath::verify_exl3_pipeline(cudaStream_t st) {
-    if (pipeline_verified_.has_value()) return *pipeline_verified_;
+bool PromptPath::verify_exl3_pipeline(cudaStream_t st, bool* use_swizzle) {
     const auto& g = m_.geo();
+    const auto mode = bk::exl3_core::requested();
+    // Never let the other kernel's 321-row result authorize this one.
+    // If the new specialization cannot opt in, verify the original instead.
+    const bool swizzle = mode.swizzle && bk::exl3_core::select(
+        mode, bk::exl3_core::current_sm(), !g.exl3_v8, cpu::exl3_k2(g.ex_gu_type),
+        cpu::exl3_k2(g.ex_d_type), g.n_latent, g.n_ff_exp, g.clamp).swizzle &&
+        (swizzle_verified_.has_value() || bk::exl3_tile::swizzled_ready());
+    if (use_swizzle) *use_swizzle = swizzle;
+    auto& verified = swizzle ? swizzle_verified_ : pipeline_verified_;
+    if (verified.has_value()) return *verified;
     if (!prompt_exl3_tile_supported(g, g.ex_gu_type, g.ex_d_type) || !exl3_gemm_act_ ||
-        !exl3_gemm_prod_ || !exl3_up_f16_ || !exl3_gemm_ptr_ || !bk::exl3_tile::pipeline_ready())
+        !exl3_gemm_prod_ || !exl3_up_f16_ || !exl3_gemm_ptr_ || (!swizzle && !bk::exl3_tile::pipeline_ready()))
         return false;
 
     constexpr int n = 321, d = 768, f = 4096, type = 166;
@@ -193,8 +203,9 @@ bool PromptPath::verify_exl3_pipeline(cudaStream_t st) {
     bk::exl3_tile::Schedule schedule;
     schedule.add(0, 0, n);
     const bk::exl3_tile::Product product{exl3_gemm_ptr_, nullptr, ids, ids, x, hidden, out, down, vec, 16.f};
-    bk::exl3_tile::pipeline_project(product, schedule, true, st);
-    bk::exl3_tile::pipeline_project(product, schedule, false, st);
+    const auto project = swizzle ? bk::exl3_tile::swizzled_project : bk::exl3_tile::pipeline_project;
+    project(product, schedule, true, st);
+    project(product, schedule, false, st);
     check(cudaMemcpyAsync(got.data(), out, got.size() * sizeof(float), cudaMemcpyDeviceToHost, st));
 
     auto* scales = blob + vec / 2;
@@ -212,10 +223,10 @@ bool PromptPath::verify_exl3_pipeline(cudaStream_t st) {
         error += delta * delta;
         energy += double(ref[i]) * ref[i];
     }
-    pipeline_verified_ = energy > 0 && std::isfinite(energy) && error <= 4e-6 * energy;
-    if (!*pipeline_verified_)
+    verified = energy > 0 && std::isfinite(energy) && error <= 4e-6 * energy;
+    if (!*verified)
         basalt::log::warn("basalt mistral5", "EXL3 pipeline relative L2 check failed, using tile");
-    return *pipeline_verified_;
+    return *verified;
 }
 
 void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStream_t st) {
@@ -624,10 +635,10 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
     };
     Exl3TilePlan tiles;
-    bool pipeline = false;
+    bool pipeline = false, swizzle = false;
     if (policy.tile && !gemm.empty() && prompt_exl3_tile_supported(g, gu, dn_type) &&
         rows <= wave_cap && up_ptrs_ && exl3_prefill_hid_ && bk::exl3_tile::ready()) {
-        pipeline = policy.pipeline && verify_exl3_pipeline(st);
+        pipeline = policy.pipeline && verify_exl3_pipeline(st, &swizzle);
         for (int e : gemm) {
             const auto* blob = prompt_exl3_host_blob(up_h_, l, e, NE);
             if (reinterpret_cast<uintptr_t>(blob) % 16) pipeline = false;
@@ -667,7 +678,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                 }
             }
             auto project = [&](bool up) {
-                if (pipeline) bk::exl3_tile::pipeline_project(product, group.schedule, up, st);
+                if (pipeline && swizzle) bk::exl3_tile::swizzled_project(product, group.schedule, up, st);
+                else if (pipeline) bk::exl3_tile::pipeline_project(product, group.schedule, up, st);
                 else bk::exl3_tile::project(product, NE, up, tiles.small && product.min_rows <= 128,
                                             tiles.large && product.max_rows > 128, st);
             };
@@ -675,6 +687,11 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             mark(PrefillStage::TileUp);
             project(false);
             mark(PrefillStage::TileDown);
+            if (pipeline && swizzle) {
+                static thread_local bool reported = false;
+                if (!reported) basalt::log::info("basalt", "EXL3 core pipeline enqueued (swizzled up/down)");
+                reported = true;
+            }
             if (measure) timing->end_group();
         }
         if (timing) {

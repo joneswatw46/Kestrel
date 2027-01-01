@@ -1,6 +1,7 @@
 // Uniform Nano EXL3 prefill. Keep the dequantizer's original-basis FP16
 // tile on chip and consume it across the segment owned by the CTA before advancing K.
 #include "basalt/kernels/exl3_tile.hpp"
+#include "basalt/kernels/exl3_core.hpp"
 #include <stdexcept>
 #include "basalt/kernels/mma_f16.cuh"
 #include "exl3_common.cuh"
@@ -175,7 +176,9 @@ struct Windows {
     }
 };
 
-template<int H>
+// Only permute the FP32 scratch. Keep the logical K for scales and B.
+static_assert(kDqColStride == 136 && kDqRowGrp == 17);
+template<int H, bool Swizzle>
 __device__ __forceinline__ void transpose(float* sm, const float (&v)[8][2][2]) {
     const int t = lane_thread();
     const int row = (t >> 6) * kDqRowGrp + ((t >> 2) & 15);
@@ -184,14 +187,16 @@ __device__ __forceinline__ void transpose(float* sm, const float (&v)[8][2][2]) 
 #pragma unroll
         for (int j = 0; j < 2; ++j)
 #pragma unroll
-            for (int i = 0; i < 2; ++i)
-                sm[(16 * k + 8 * j + 2 * (t & 3) + i) * kDqColStride + row] = v[4 * H + k][j][i];
+            for (int i = 0; i < 2; ++i) {
+                const int col = 16 * k + 8 * j + 2 * (t & 3) + i;
+                sm[exl3_core::physical_col<Swizzle>(col) * kDqColStride + row] = v[4 * H + k][j][i];
+            }
 }
 
 // All 16 warps participate in both products. Interleave independent
 // instructions of the second output transform with the first four MMA
 // steps. Consume the second half in a tight loop to limit live registers.
-template<int Rows, bool Up>
+template<bool Swizzle, int Rows, bool Up>
 __device__ __forceinline__ void pipeline_loop(Consumer<Rows, Up>& c, const DqMat& m, float* sm, int nb) {
     constexpr int blocks = (Up ? 768 : 4096) / kWidth;
     auto* w = reinterpret_cast<__half*>(sm + kDqSmemF);
@@ -212,13 +217,14 @@ __device__ __forceinline__ void pipeline_loop(Consumer<Rows, Up>& c, const DqMat
         c.prefetch(kb * kWidth);
         float v[8][2][2];
         windows.transform(v);
-        transpose<0>(sm, v);
+        transpose<0, Swizzle>(sm, v);
         __syncthreads();
         if (kb + 1 < blocks) copy_codes(panel, m, kb + 1, nb);
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int t = lane_thread(), col = t / 8, group = t % 8;
-            const float* cp = sm + col * kDqColStride + group * kDqRowGrp;
+            const int physical = exl3_core::physical_col<Swizzle>(col);
+            const float* cp = sm + physical * kDqColStride + group * kDqRowGrp;
             float x[16];
 #pragma unroll
             for (int r = 0; r < 16; ++r) x[r] = cp[r];
@@ -245,7 +251,7 @@ __device__ __forceinline__ void pipeline_loop(Consumer<Rows, Up>& c, const DqMat
                 for (int i = 0; i < park; ++i) c.sums[0][i / 4][i % 4] = tail[i * kThreads + threadIdx.x];
             }
             __syncthreads(); // finish reads of transpose or previous A/B before reuse
-            if (!h) transpose<1>(sm, v);
+            if (!h) transpose<1, Swizzle>(sm, v);
             else c.prefetch(kb * kWidth + kHalf);
 #pragma unroll
             for (int r = 0; r < 16; ++r)
@@ -303,7 +309,7 @@ __device__ __forceinline__ DqMat matrix(const Product& p, int expert) {
     return m;
 }
 
-template<int Rows, bool Up>
+template<int Rows, bool Up, bool Swizzle = false>
 __global__ void __launch_bounds__(kThreads, 1) pipelined_product(Product p, const __grid_constant__ Bucket bucket) {
     const auto segment = bucket.segments[blockIdx.y];
     const int expert = segment.expert, ob = blockIdx.x;
@@ -314,7 +320,7 @@ __global__ void __launch_bounds__(kThreads, 1) pipelined_product(Product p, cons
     auto* act = reinterpret_cast<__half*>(sm + (pipeline_bytes<Rows> - Rows * kHalf * sizeof(__half)) / sizeof(float));
     Consumer<Rows, Up> product{reinterpret_cast<const __half*>(Up ? p.latent : p.hidden),
                                act, p.tok, start, count, {}};
-    pipeline_loop(product, matrix<Up>(p, expert), sm, ob);
+    pipeline_loop<Swizzle>(product, matrix<Up>(p, expert), sm, ob);
     if constexpr (Up) if (p.timing) clock.before_store();
     // Preserve the exact quotient for every cap. The common power of
     // two lets the compiler replace each per-element division by a scale.
@@ -366,27 +372,30 @@ void launch(const Product& p, int experts, bool small, bool large, cudaStream_t 
     }
 }
 
-template<int Rows, bool Up>
+template<int Rows, bool Up, bool Swizzle>
 bool pipeline_opt_in() {
     static mma_f16::MmaSmemCache cache;
-    return mma_f16::mma_smem_ready(cache, pipelined_product<Rows, Up>, pipeline_bytes<Rows>);
+    return mma_f16::mma_smem_ready(cache, pipelined_product<Rows, Up, Swizzle>, pipeline_bytes<Rows>);
 }
 
-template<int Rows>
+template<int Rows, bool Swizzle>
 bool pipeline_available() {
-    if (!pipeline_opt_in<Rows, true>() || !pipeline_opt_in<Rows, false>()) return false;
-    if constexpr (Rows < kMax) return pipeline_available<Rows + kBucketRows>();
+    if (!pipeline_opt_in<Rows, true, Swizzle>() || !pipeline_opt_in<Rows, false, Swizzle>()) return false;
+    if constexpr (Rows < kMax) return pipeline_available<Rows + kBucketRows, Swizzle>();
     return true;
 }
 
-template<int Rows, bool Up>
+template<int Rows, bool Up, bool Swizzle>
 void dispatch(const Product& p, const Schedule& schedule, cudaStream_t st) {
     for (const auto& b : schedule.buckets[Rows / kBucketRows - 1]) {
         const dim3 grid((Up ? 4096 : 768) / kWidth, b.size);
-        pipelined_product<Rows, Up><<<grid, kThreads, pipeline_bytes<Rows>, st>>>(p, b);
+        pipelined_product<Rows, Up, Swizzle><<<grid, kThreads, pipeline_bytes<Rows>, st>>>(p, b);
         check("EXL3 pipelined product");
+        if (exl3_core::observe)
+            exl3_core::observe(reinterpret_cast<const void*>(pipelined_product<Rows, Up, Swizzle>),
+                               Swizzle, Up, 0, Rows, pipeline_bytes<Rows>);
     }
-    if constexpr (Rows < kMax) dispatch<Rows + kBucketRows, Up>(p, schedule, st);
+    if constexpr (Rows < kMax) dispatch<Rows + kBucketRows, Up, Swizzle>(p, schedule, st);
 }
 
 template<class Kernel>
@@ -412,11 +421,17 @@ Resources describe(bool pipeline, int count) {
 
 }  // namespace
 
-bool pipeline_ready() { return pipeline_available<kBucketRows>(); }
+bool pipeline_ready() { return pipeline_available<kBucketRows, false>(); }
+bool swizzled_ready() { return pipeline_available<kBucketRows, true>(); }
 
 void pipeline_project(const Product& p, const Schedule& schedule, bool up, void* stream) {
-    if (up) dispatch<kBucketRows, true>(p, schedule, (cudaStream_t) stream);
-    else dispatch<kBucketRows, false>(p, schedule, (cudaStream_t) stream);
+    if (up) dispatch<kBucketRows, true, false>(p, schedule, (cudaStream_t) stream);
+    else dispatch<kBucketRows, false, false>(p, schedule, (cudaStream_t) stream);
+}
+
+void swizzled_project(const Product& p, const Schedule& schedule, bool up, void* stream) {
+    if (up) dispatch<kBucketRows, true, true>(p, schedule, (cudaStream_t) stream);
+    else dispatch<kBucketRows, false, true>(p, schedule, (cudaStream_t) stream);
 }
 
 Resources resources(bool pipeline, bool up, int rows) {

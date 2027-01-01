@@ -30,6 +30,20 @@
 
 namespace basalt::kernels {
 
+int exl3_core::current_sm() {
+    int device;
+    if (cudaGetDevice(&device) != cudaSuccess) return 0;
+    static thread_local int last = -1, sm = 0;
+    if (last != device) {
+        int major, minor;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
+            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess) return 0;
+        last = device;
+        sm = 10 * major + minor;
+    }
+    return sm;
+}
+
 bool exl3_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept {
     // the dequantizer's grid y is n_out / 128
     const bool pair = cpu::stq_pair_supported(gu_type) && cpu::stq_pair_supported(d_type);
@@ -112,6 +126,10 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
     if (L.relu2_cap > 0.0f) {   // the gateless expert: [w1 (up) | w2 (down)], h = relu2(w1 x) with the cap of the layout,
                                 // its vectors the four of the non-gated tail at the blob's end (L.bytes is the blob's
                                 // true stride; the tail is its final bytes)
+        const auto mode = exl3_core::requested();
+        const bool two_words = mode.two_words && exl3_core::select(
+            mode, exl3_core::current_sm(), L.gu_type == L.d_type && (L.up_type < 0 || L.up_type == L.gu_type),
+            cpu::exl3_k2(L.gu_type), cpu::exl3_k2(L.d_type), L.n_embd, L.n_ff, L.relu2_cap).two_words;
         const ActRef xa = split(c, ne);
         float* up = (float*) p;
         p += al256(c * (size_t) nf * f);
@@ -126,7 +144,7 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
         if (cpu::stq_pair_supported(L.gu_type))
             launch_pair_rate(cpu::stq_pair_n(L.gu_type), cpu::stq_pair_window(L.gu_type),
                              dim3((unsigned) (nf / 16), gy), s, a);
-        else launch_rows(cpu::exl3_k2(L.gu_type), dim3((unsigned) (nf / 16), gy), s, a);
+        else launch_rows(cpu::exl3_k2(L.gu_type), dim3((unsigned) (nf / 16), gy), s, a, two_words);
         if (mid.mark) mid.mark(mid.context, false);
         launch_pdl(exl3_mid_relu2_kernel, dim3((unsigned) (nf / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start,
                    n_groups, (const float*) up, ha, vec_off, ne, nf, (long long) cap_entries, L.relu2_cap);
@@ -135,10 +153,15 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
         if (cpu::stq_pair_supported(L.d_type))
             launch_pair_rate(cpu::stq_pair_n(L.d_type), cpu::stq_pair_window(L.d_type),
                              dim3((unsigned) (ne / 16), gy), s, d);
-        else launch_rows(cpu::exl3_k2(L.d_type), dim3((unsigned) (ne / 16), gy), s, d);
+        else launch_rows(cpu::exl3_k2(L.d_type), dim3((unsigned) (ne / 16), gy), s, d, two_words);
         launch_pdl(exl3_out_relu2_kernel, dim3((unsigned) (ne / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start,
                    n_groups, ent_dst, (const float*) dn, out, vec_off, ne, nf);
         check("exl3_expert_grouped relu2");
+        if (two_words) {
+            static thread_local bool reported = false;
+            if (!reported) basalt::log::info("basalt", "EXL3 core short enqueued (two-word up/down)");
+            reported = true;
+        }
         return;
     }
 

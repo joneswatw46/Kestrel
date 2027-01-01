@@ -1,6 +1,7 @@
 // Exercise the real uniform prompt path, including sort, trellis reconstruction,
 // activation and destination scatter. Only the layer inputs are synthetic.
 #include "exl3_prompt_case.hpp"
+#include "exl3_core_ab.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/platform/cublas_library.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -166,8 +167,8 @@ struct Exl3SessionFixture {
                     rows, width, std::sqrt(error / energy), times[0][3], times[1][3]);
     }
 
-    bool run(int rows, int active, bool skew, bool profile, int hot = 0,
-             const char* scenario = nullptr, const std::vector<int>& runs = {}) {
+    exl3_ab::ShortRefs prepare(int rows, const std::vector<float>* inputs = nullptr) {
+        exl3_ab::ShortRefs refs;
         auto& g = m.pack_.geo;
         g = exl3_case::geometry(false);
         g.n_moe = 1;
@@ -180,7 +181,6 @@ struct Exl3SessionFixture {
         m.local_geo_ = g;
         m.tier_ = std::make_unique<core::ExpertTier>(core::ExpertTierSpec{});
         check(cudaStreamCreate(&m.stream_[0]));
-        const auto st = m.stream();
         m.prompt_ = std::make_unique<PromptPath>(m);
         auto& path = m.prompt();
         std::string err;
@@ -203,9 +203,264 @@ struct Exl3SessionFixture {
                 seed = seed * 1664525u + 1013904223u;
                 blob[i] = uint16_t(seed >> 16);
             }
+            if (inputs && e % exl3_ab::expert_stride == 0 && e / exl3_ab::expert_stride < int(refs.size()))
+                refs[e / exl3_ab::expert_stride] = exl3_ab::reference(blob, *inputs);
             path.up_h_.push_back(upload(blob));
         }
         check(cudaMemcpy(path.up_ptrs_, path.up_h_.data(), g.n_expert * sizeof(void*), cudaMemcpyHostToDevice));
+        return refs;
+    }
+
+    void core_ab() {
+        namespace ab = exl3_ab;
+        constexpr int d = 768, f = 4096, max_rows = 2049;
+        mode(nullptr);
+        ab::select(nullptr);
+        std::vector<float> x(max_rows * d);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (int(i % 127) - 63) / 128.f;
+        const auto refs = prepare(max_rows, &x);
+        const auto& g = m.geo();
+        auto& path = m.prompt();
+        const auto st = m.stream();
+        const float* lat = upload(x);
+        std::vector<unsigned long long> experts;
+        for (size_t i = 0; i < refs.size(); ++i) {
+            const auto ptr = (unsigned long long) path.up_h_.at(i * ab::expert_stride);
+            ab::require(ptr && std::find(experts.begin(), experts.end(), ptr) == experts.end(), "duplicate expert");
+            ab::require(refs[i].size() == 24 * d, "missing FP64 expert");
+            experts.push_back(ptr);
+        }
+        auto* storage = static_cast<float*>(m.device_buf(
+            (max_rows * g.n_used * d + 2 * ab::Output::guard) * sizeof(float)));
+        ab::require(storage, "core output allocation");
+        const auto layout = expert_layout_for(g);
+
+        // Same grouped PDL chain as decode. One group selects a single
+        // band twice, ten selects paired up and single down.
+        for (int rows : {1, 2, 4, 5, 8, 9, 17, 24}) {
+            for (int groups : {1, 10}) {
+                const int pairs = rows * groups;
+                std::vector<int32_t> starts(groups + 1), tokens(pairs), dst(pairs);
+                const std::vector<unsigned long long> ptrs(experts.begin(), experts.begin() + groups);
+                for (int i = 0; i <= groups; ++i) starts[i] = i * rows;
+                std::vector<double> oracle(pairs * d);
+                for (int i = 0; i < pairs; ++i) {
+                    tokens[i] = rows - 1 - i % rows;
+                    dst[i] = pairs - 1 - i;
+                    // The group selects the matrix before the destination permutation.
+                    std::copy_n(refs.at(i / rows).data() + tokens[i] * d, d, oracle.data() + dst[i] * d);
+                }
+                const auto tab = upload(ptrs);
+                const auto bounds = upload(starts), tok = upload(tokens), scatter = upload(dst);
+                const auto ng = upload(std::vector<int32_t>{groups});
+                const ab::Output out{storage, size_t(pairs) * d, st};
+                auto invoke = [&] {
+                    kernels::native_expert_grouped(layout, tab, bounds, ng, scatter, tok, groups, pairs,
+                                                    lat, path.exl3_scr_, out.data(), st);
+                };
+                // The two FP16 input planes and FP32 inverse scales precede
+                // the raw, unactivated up projection in grouped scratch.
+                const size_t offset = 2 * pairs * d * 2 + ((pairs * (d / 128) * 4 + 255) & ~255);
+                const auto* up = static_cast<uint8_t*>(path.exl3_scr_) + offset;
+                std::vector<float> baseline, up_ref;
+                for (int k = 0; k < 5; ++k) {
+                    ab::select(ab::modes[k]);
+                    out.poison();
+                    check(cudaMemsetAsync(path.exl3_scr_, 0xff, kernels::native_expert_scratch_bytes(layout, pairs), st));
+                    ab::Trace trace;
+                    invoke();
+                    const auto y = out.read();
+                    trace.verify(k, groups == 1 ? 1 : 2, 1, 0);
+                    std::vector<float> raw(pairs * f);
+                    check(cudaMemcpy(raw.data(), up, raw.size() * sizeof(float), cudaMemcpyDeviceToHost));
+                    for (float v : raw) ab::require(std::isfinite(v), "missing up element");
+                    if (!k) {
+                        baseline = y;
+                        up_ref = raw;
+                    }
+                    std::printf("EXL3 compact groups=%d rows=%d requested=%s oracle=cpu-fp64 rel_l2=%g\n",
+                                groups, rows, k ? ab::modes[k] : "unset", ab::l2(oracle, y));
+                    ab::identical(baseline, y);
+                    ab::identical(up_ref, raw);
+                }
+                if (groups == 10 && rows == 1) {
+                    ab::select("short");
+                    cudaGraph_t graph{};
+                    cudaGraphExec_t exec{};
+                    {
+                        ab::DecodeCapture capture;
+                        check(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+                        invoke();
+                        check(cudaStreamEndCapture(st, &graph));
+                        capture.verify();
+                    }
+                    check(cudaGraphInstantiate(&exec, graph, 0));
+                    ab::select(nullptr);
+                    out.poison();
+                    check(cudaGraphLaunch(exec, st));
+                    ab::identical(baseline, out.read());
+                    check(cudaGraphExecDestroy(exec));
+                    check(cudaGraphDestroy(graph));
+                    std::puts("EXL3 graph captured=short up_bands=2 down_bands=1 replay_env=unset oracle=default-bitwise");
+                }
+                ab::bench(groups == 1 ? "single" : "decode-groups", rows, out, invoke, baseline);
+            }
+        }
+
+        // Run the two real 321-row checks outside launch accounting.
+        for (int k : {0, 2}) {
+            ab::select(ab::modes[k]);
+            bool swizzle = false;
+            ab::require(path.verify_exl3_pipeline(st, &swizzle) && swizzle == (k == 2), "321-row verification");
+        }
+        ab::require(path.pipeline_verified_.value_or(false) && path.swizzle_verified_.value_or(false),
+                    "missing independent verification");
+        auto prompt = [&](int rows, std::array<int, 10> prefix, unsigned buckets) {
+            // Each top-k slot owns two experts. No duplicate within a token.
+            std::vector<int32_t> ids(rows * g.n_used);
+            int counts[20]{};
+            for (size_t i = 0; i < ids.size(); ++i) {
+                const int slot = i % 10;
+                const int e = slot + (int(i / 10) < prefix[slot] ? 0 : 10);
+                ++counts[e];
+                ids[i] = e * ab::expert_stride;
+            }
+            int small = 0, groups = 0, pipe = 0, hot = 0, legacy = 0;
+            for (int n : counts) {
+                if (n <= 24) { small += n; groups += n > 0; }
+                else if (n >= 2048) hot += n;
+                else { pipe += n; if (n <= 320) legacy += n; }
+            }
+            const unsigned up = !small ? 0 : rows <= 256 || groups >= 2 ? 2 : 1;
+            const unsigned down = !small ? 0 : rows <= 256 ? 2 : 1;
+            const auto choices = upload(ids);
+            const ab::Output out{storage, ids.size() * d, st};
+            auto invoke = [&] { path.experts(0, lat, choices, rows, out.data(), st); };
+            ab::select(nullptr);
+            // A short chunk ignores "gemm". Even in long GEMM mode, runs
+            // of <=24 stay grouped. Check these independently by token/slot.
+            std::vector<double> short_ref;
+            std::vector<size_t> short_pairs;
+            short_ref.reserve(size_t(small) * d);
+            short_pairs.reserve(small);
+            for (size_t i = 0; i < ids.size(); ++i) {
+                const int e = ids[i] / ab::expert_stride;
+                if (counts[e] > 24) continue;
+                const size_t token = i / g.n_used;
+                ab::require(token < 24 && e < int(refs.size()), "missing short prompt oracle");
+                const auto first = refs[e].begin() + token * d;
+                short_ref.insert(short_ref.end(), first, first + d);
+                short_pairs.push_back(i);
+            }
+            ab::require(int(short_pairs.size()) == small, "short oracle coverage");
+            std::vector<float> gemm;
+            if (!prompt_exl3_short_chunk(rows)) {
+                mode("gemm");
+                out.poison();
+                PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [](PrefillStage) {});
+                invoke();
+                gemm = out.read();
+                ab::require(!clock.tile_rows && clock.small_rows == small &&
+                            clock.gemm_rows - clock.padding_rows == pipe + hot && pipe + hot > 0, "GEMM oracle coverage");
+                mode(nullptr);
+            } else {
+                ab::require(small == int(ids.size()), "incomplete FP64 prompt oracle");
+            }
+            std::vector<float> baseline;
+            // Sorted rows belonging to GEMM/small experts must remain poisoned.
+            const size_t hidden_bytes = ids.size() * f * sizeof(uint16_t);
+            std::vector<uint16_t> hidden_ref;
+            auto check_hidden = [&] {
+                if (!pipe) return;
+                std::vector<uint16_t> hidden(ids.size() * f);
+                check(cudaMemcpy(hidden.data(), path.exl3_prefill_hid_, hidden_bytes, cudaMemcpyDeviceToHost));
+                if (!hidden_ref.empty()) {
+                    ab::require(hidden == hidden_ref, "pipeline up bitwise mismatch");
+                    return;
+                }
+                size_t at = 0;
+                for (int n : counts) {
+                    const bool tiled = n > 24 && n < 2048;
+                    for (int i = 0; i < n * f; ++i) {
+                        const auto bits = hidden.at(at++);
+                        ab::require(tiled ? (bits & 0x7c00) != 0x7c00 : bits == 0xffff, "hidden row coverage");
+                    }
+                }
+                hidden_ref = std::move(hidden);
+            };
+            for (int k = 0; k < 5; ++k) {
+                ab::select(ab::modes[k]);
+                ab::Trace trace;
+                out.poison();
+                if (pipe) check(cudaMemsetAsync(path.exl3_prefill_hid_, 0xff, hidden_bytes, st));
+                invoke();
+                const auto y = out.read();
+                check_hidden();
+                trace.verify(k, up, down, buckets);
+                if (!k) baseline = y;
+                ab::identical(baseline, y);
+                trace.reset();
+                out.poison();
+                if (pipe) check(cudaMemsetAsync(path.exl3_prefill_hid_, 0xff, hidden_bytes, st));
+                PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st, true});
+                invoke();
+                const auto times = clock.finish();
+                ab::require(clock.small_rows == small && clock.tile_rows == pipe &&
+                            clock.pipeline_layers == int(pipe > 0) && clock.gemm_rows - clock.padding_rows == hot &&
+                            path.read_tile_timing().covers(pipe) && times.total > 0, "timed route coverage");
+                ab::identical(baseline, out.read());
+                check_hidden();
+                trace.verify(k, up, down, buckets);
+                std::printf("EXL3 core rows=%d requested=%s launch_masks(up/down) original=%x/%x candidate=%x/%x "
+                            "small=%d pipeline=%d gemm=%d", rows, k ? ab::modes[k] : "unset",
+                            trace.mask[0][1], trace.mask[0][0], trace.mask[1][1], trace.mask[1][0], small, pipe, hot);
+                if (!gemm.empty())
+                    std::printf(" oracle=%s rel_l2=%g", small ? "gemm+original-small" : "gemm", ab::l2(gemm, y));
+                if (small) {
+                    std::vector<float> got;
+                    got.reserve(short_ref.size());
+                    for (size_t i : short_pairs)
+                        got.insert(got.end(), y.begin() + i * d, y.begin() + (i + 1) * d);
+                    std::printf(" small_oracle=cpu-fp64 small_rel_l2=%g", ab::l2(short_ref, got));
+                }
+                std::puts("");
+            }
+            ab::bench("prompt", rows, out, invoke, baseline);
+            if (rows == max_rows) {
+                // A failed candidate must not reuse the positive control cache.
+                path.swizzle_verified_ = false;
+                ab::select("pipeline");
+                ab::Trace trace;
+                out.poison();
+                PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [](PrefillStage) {});
+                invoke();
+                ab::l2(gemm, out.read());
+                trace.verify(0, up, down, 0);
+                ab::require(!clock.pipeline_layers && !clock.vector_activations && clock.tile_rows == legacy &&
+                            clock.gemm_rows - clock.padding_rows == hot + pipe - legacy, "failed self-check fallback");
+                ab::select(nullptr);
+                ab::require(path.verify_exl3_pipeline(st), "candidate poisoned control");
+            }
+        };
+        for (int rows : {1, 2, 4, 5, 8, 9, 17, 24}) {
+            std::array<int, 10> prefix;
+            prefix.fill(rows);  // use the same ten experts in token-major order
+            prompt(rows, prefix, 0);
+        }
+        // Bits 2..6 cover 64/128/192/256/320 including the 321 split.
+        prompt(321, {25, 64, 65, 128, 129, 192, 193, 256, 257, 321}, 0x7c);
+        prompt(2048, {}, 0);
+        prompt(2049, {1, 24, 25, 65, 129, 193, 257, 320, 321, 2049}, 0x7c);
+    }
+
+    bool run(int rows, int active, bool skew, bool profile, int hot = 0,
+             const char* scenario = nullptr, const std::vector<int>& runs = {}) {
+        prepare(rows);
+        const auto& g = m.geo();
+        const int d = g.n_latent, f = g.n_ff_exp, type = g.ex_gu_type;
+        auto& path = m.prompt();
+        const auto st = m.stream();
+        const size_t codes = (g.ex_blob_bytes - kernels::cpu::exl3_gateless_vec_bytes(d, f)) / 2;
         std::vector<int32_t> ids(rows * g.n_used);
         for (size_t i = 0; i < ids.size(); ++i) {
             if (scenario) {
@@ -333,7 +588,8 @@ struct Exl3SessionFixture {
             return y;
         };
         const auto ref = result("gemm", 0);
-        if (path.pipeline_verified_.has_value()) throw std::runtime_error("legacy GEMM ran pipeline verification");
+        if (path.pipeline_verified_.has_value() || path.swizzle_verified_.has_value())
+            throw std::runtime_error("legacy GEMM ran pipeline verification");
         auto compare_to = [&](const std::vector<float>& reference, const std::vector<float>& got) {
             double abs_max = 0, rel_max = 0, peak = 0, error = 0, energy = 0;
             if (reference.size() != got.size()) throw std::runtime_error("pair output size");
@@ -381,7 +637,8 @@ struct Exl3SessionFixture {
         compare(result("strided-scalar", hot ? -1 : 2 * fixed));
         compare(result("tile", hot ? -1 : skew ? 64 : active == 17 ? 8 : 0, tiled[0], pairs[0]));
         compare(result(nullptr, 2 * pitched, tiled[2], pairs[2]));
-        if (!path.pipeline_verified_.value_or(false) || !path.verify_exl3_pipeline(st))
+        auto& verified = kernels::exl3_core::requested().swizzle ? path.swizzle_verified_ : path.pipeline_verified_;
+        if (!verified.value_or(false) || !path.verify_exl3_pipeline(st))
             throw std::runtime_error("321-row GPU self-check failed");
         compare(result("pipeline", 0, tiled[1], pairs[1]));
 
@@ -664,7 +921,7 @@ struct Exl3SessionFixture {
 
             // Simulate a cached negative self-check after validating the
             // real one above. No pipeline or vector wave may escape fallback.
-            path.pipeline_verified_ = false;
+            verified = false;
             mode(nullptr);
             check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
             PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [](PrefillStage) {});
@@ -704,8 +961,9 @@ static void occupancy() {
 int main(int argc, char** argv) {
     using namespace basalt::models::mistral5;
     try {
+        const bool core_ab = argc == 2 && std::string(argv[1]) == "--core-ab";
         bool require = false, profile = false;
-        for (int i = 1; i < argc; ++i) {
+        for (int i = 1; !core_ab && i < argc; ++i) {
             const std::string arg(argv[i]);
             if (arg == "--require-speedup") require = true;
             else if (arg == "--profile") profile = true;
@@ -720,6 +978,10 @@ int main(int argc, char** argv) {
         check(cudaGetDevice(&device));
         check(cudaGetDeviceProperties(&props, device));
         if (props.major != 12 || props.minor != 0) return 77;
+        if (core_ab) {
+            Exl3SessionFixture{}.core_ab();
+            return 0;
+        }
         if (profile) occupancy();
         bool fast = true;
         auto run = [&](int rows, int active, bool skew = false) {

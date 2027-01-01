@@ -22,21 +22,35 @@ namespace {
 
 #define EXL3_RATES(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(10) X(12) X(14) X(16)
 #define EXL3_ROWS_FALLBACK_RATES(X) X(2) X(3) X(4) X(5) X(10) X(12) X(14) X(16)
+template<int NWARP, bool TwoWords>
+void launch_k6(dim3 grid, bool pair, cudaStream_t s, const RowsArgs& a) {
+    auto kernel = pair ? exl3_mul1_bands_kernel<6, NWARP, 2, TwoWords>
+                       : exl3_mul1_bands_kernel<6, NWARP, 1, TwoWords>;
+    launch_pdl(kernel, grid, dim3(32 * NWARP), 0, s, a);
+    if (exl3_core::observe)
+        exl3_core::observe(reinterpret_cast<const void*>(kernel), TwoWords, a.n_in == 768, pair ? 2 : 1, 0, 0);
+}
+
 // a band's warps: five where the input's 128-value blocks split evenly over them, six for a 768-wide input (nb == 6), else eight
 template<int NWARP>
-void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
+void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a, bool two_words) {
     if (k2 == 6 || k2 == 7 || k2 == 8) {
         const int pbands_total = a.n_mat * (a.n_out / 32);
         const bool use_bp = (a.n_out % 32 == 0) && ((long long) pbands_total * grid.y >= 256) &&
                             (pbands_total >= 64 || (long long) pbands_total * grid.y >= 512);
         const dim3 g2(use_bp ? (unsigned) pbands_total : grid.x, grid.y);
+        if (k2 == 6) {
+            if constexpr (NWARP == 6 || NWARP == 8)
+                if (two_words) return launch_k6<NWARP, true>(g2, use_bp, s, a);
+            return launch_k6<NWARP, false>(g2, use_bp, s, a);
+        }
         switch (k2) {
 #define XM(K2)                                                                                               \
     case K2:                                                                                                 \
         if (use_bp) launch_pdl(exl3_mul1_bands_kernel<K2, NWARP, 2>, g2, dim3(32 * NWARP), 0, s, a);        \
         else launch_pdl(exl3_mul1_bands_kernel<K2, NWARP, 1>, g2, dim3(32 * NWARP), 0, s, a);               \
         break;
-            XM(6) XM(7) XM(8)
+            XM(7) XM(8)
 #undef XM
         }
         return;
@@ -49,12 +63,12 @@ void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
     }
 }
 
-void launch_rows(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
+void launch_rows(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a, bool two_words = false) {
     const int nb = a.n_in / kHad;
-    if (nb % 5 == 0) launch_rows_w<5>(k2, grid, s, a);
-    else if (nb % 8 == 0) launch_rows_w<8>(k2, grid, s, a);
-    else if (nb == 6) launch_rows_w<6>(k2, grid, s, a);
-    else launch_rows_w<8>(k2, grid, s, a);
+    if (nb % 5 == 0) launch_rows_w<5>(k2, grid, s, a, two_words);
+    else if (nb % 8 == 0) launch_rows_w<8>(k2, grid, s, a, two_words);
+    else if (nb == 6) launch_rows_w<6>(k2, grid, s, a, two_words);
+    else launch_rows_w<8>(k2, grid, s, a, two_words);
 }
 
 int pair_v8_warps(int n_in) {

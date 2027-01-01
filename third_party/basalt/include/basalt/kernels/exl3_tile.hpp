@@ -143,6 +143,8 @@ struct Resources {
 
 bool pipeline_ready();
 void pipeline_project(const Product& p, const Schedule& schedule, bool up, void* stream);
+bool swizzled_ready();
+void swizzled_project(const Product& p, const Schedule& schedule, bool up, void* stream);
 // Run-time occupancy limit for the exact instantiation, not achieved occupancy.
 Resources resources(bool pipeline, bool up, int rows);
 

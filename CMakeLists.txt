@@ -384,6 +384,11 @@ if(BUILD_TESTING)
   target_compile_features(kestrel-exl3-prefill-ref-test PRIVATE cxx_std_20)
   add_test(NAME exl3-prefill-ref COMMAND kestrel-exl3-prefill-ref-test)
   set_tests_properties(exl3-prefill-ref PROPERTIES LABELS "tp1")
+  add_executable(kestrel-exl3-core-test tests/exl3_core.cpp)
+  target_include_directories(kestrel-exl3-core-test PRIVATE third_party/basalt/include)
+  target_compile_features(kestrel-exl3-core-test PRIVATE cxx_std_20)
+  add_test(NAME exl3-core COMMAND kestrel-exl3-core-test)
+  set_tests_properties(exl3-core PROPERTIES LABELS "tp1")
   add_executable(kestrel-exl3-strided-test tests/exl3_strided.cpp)
   target_include_directories(kestrel-exl3-strided-test PRIVATE
                              ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include
@@ -404,6 +409,8 @@ if(BUILD_TESTING)
     target_link_libraries(kestrel-exl3-strided-gpu-test PRIVATE model_mistral5 CUDA::cudart cublas_library)
     set_target_properties(kestrel-exl3-strided-gpu-test PROPERTIES CUDA_ARCHITECTURES 120-real
                           CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    add_test(NAME sm120-exl3-core COMMAND kestrel-exl3-strided-gpu-test --core-ab)
+    set_tests_properties(sm120-exl3-core PROPERTIES LABELS "sm120" SKIP_RETURN_CODE 77 TIMEOUT 600)
     add_test(NAME sm120-exl3-strided COMMAND kestrel-exl3-strided-gpu-test)
     set_tests_properties(sm120-exl3-strided PROPERTIES LABELS "sm120" SKIP_RETURN_CODE 77 TIMEOUT 600)
 
