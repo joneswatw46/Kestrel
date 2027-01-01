@@ -181,8 +181,8 @@ inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
 /// Short uniform-EXL3 prompt chunks stay on the fused trellis kernel. The fused
 /// rows kernel re-decodes each expert every 8 tokens, which is the right trade
 /// when a chunk has only a few hundred rows. Longer chunks default to
-/// reconstruct-then-GEMM. The tiled trellis prefill kernel runs only when
-/// KESTREL_EXL3_PREFILL=fused.
+/// reconstruct-then-GEMM with strided expert batches. KESTREL_EXL3_PREFILL=gemm
+/// selects the original compact path. Fused trellis kernels remain opt-in.
 inline constexpr int kExl3PromptShortRows = 256;
 inline constexpr int kExl3PromptFusedRows = 24;
 inline constexpr int kExl3PromptGemmTile = 2048;
@@ -198,8 +198,13 @@ inline bool prompt_exl3_use_fused_prefill() {
     return env && (std::strcmp(env, "fused") == 0 || std::strcmp(env, "fused2") == 0);
 }
 
-/// Only the uniform expert GEMMs opt in. Dense projections keep their default path.
+/// Explicit mode token, independent of the default and the legacy grouped switch.
 inline bool prompt_exl3_strided(const char* mode) { return mode && std::strcmp(mode, "strided") == 0; }
+
+inline bool prompt_exl3_use_strided(const char* mode, bool grouped) {
+    if (!mode || !*mode) return !grouped;
+    return prompt_exl3_strided(mode);
+}
 
 /// Sort before dequantization so similarly sized runs occupy consecutive matrix
 /// slots and experts with a second tile always form a prefix of the batch.
@@ -241,6 +246,20 @@ inline PromptExl3WavePlan prompt_exl3_gemm_wave(const int32_t* bounds, const int
         for (int j = 0; j < p.live; ++j) p.offset[j] = longest * j;
     }
     return p;
+}
+
+/// Check both sides of the mapping before any gather or scatter. Use
+/// subtraction for the upper bounds so an invalid start cannot wrap.
+inline bool prompt_exl3_wave_fits(const PromptExl3WavePlan& p, int count, int pairs, int capacity) {
+    if (count < 1 || count > kExl3PromptDq || pairs < 1 || p.packed < 1 || p.packed > capacity) return false;
+    for (int j = 0; j < count; ++j) {
+        const int n = p.wave.rows[j], start = p.wave.start[j];
+        if (!n) continue;
+        if (n < 0 || n > kExl3PromptGemmTile || start < 0 || start > pairs - n ||
+            p.offset[j] < 0 || p.offset[j] > p.packed - n)
+            return false;
+    }
+    return true;
 }
 
 /// Host tile plan for the fused long-chunk kernel: expert-major runs of at most
@@ -369,16 +388,17 @@ inline bool prompt_exl3_uniform_fits(const Geometry& g, int rows, const int32_t*
         why = "expert bounds do not cover every pair";
         return false;
     }
-    std::vector<int> fused, gemm;
-    prompt_exl3_split(bounds, g.n_expert, fused, gemm);
-    int64_t fused_pairs = 0;
-    int max_gemm = 0;
+    // Check monotonicity before computing any run lengths.
     for (int e = 0; e < g.n_expert; ++e) {
         if (bounds[e + 1] < bounds[e]) {
             why = "expert bounds are not monotonic";
             return false;
         }
     }
+    std::vector<int> fused, gemm;
+    prompt_exl3_split(bounds, g.n_expert, fused, gemm);
+    int64_t fused_pairs = 0;
+    int max_gemm = 0;
     for (int e : fused) fused_pairs += bounds[e + 1] - bounds[e];
     for (int e : gemm) max_gemm = std::max(max_gemm, bounds[e + 1] - bounds[e]);
     if (fused_pairs > bufs.fuse_pairs) {

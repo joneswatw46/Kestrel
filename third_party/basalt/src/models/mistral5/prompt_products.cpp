@@ -450,7 +450,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
     std::vector<int> fused, gemm;
     prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
-    const bool strided = prompt_exl3_strided(std::getenv("KESTREL_EXL3_PREFILL"));
+    const bool grouped_requested = prompt_exl3_use_grouped_gemm();
+    const bool strided = prompt_exl3_use_strided(std::getenv("KESTREL_EXL3_PREFILL"), grouped_requested);
     if (strided) prompt_exl3_order_by_rows(exl3_bounds_h_, gemm);
 
     const auto h = (cublasHandle_t) blas_;
@@ -486,15 +487,19 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             up[j] = exl3_up_f16_ + (size_t) j * matrix;
             down[j] = exl3_dn_f16_ + (size_t) j * matrix;
         }
-        bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st);
-        bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st);
+        auto dequant_down = [&] {
+            bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st, strided);
+        };
+        bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st, strided);
+        if (!strided) dequant_down();
         mark(PrefillStage::Dequant);
 
         for (int skip = 0; ; skip += tile) {
             const auto plan = prompt_exl3_gemm_wave(exl3_bounds_h_, gemm.data() + i, count, skip, strided);
             const int live = plan.live, packed = plan.packed, pitch = plan.pitch;
             if (!live) break;
-            if (packed > wave_cap) throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM wave exceeds its scratch");
+            if (!prompt_exl3_wave_fits(plan, count, pairs, wave_cap))
+                throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM wave exceeds its buffers");
             const auto& wave = plan.wave;
             const auto& nr_of = wave.rows;
             const auto& tok_of = wave.start;
@@ -517,12 +522,22 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                     // packed inputs, so the down stride uses F instead of LT.
                     const float one = 1.f, zero = 0.f;
                     const uint16_t* w = up_proj ? up[0] : down[0];
-                    if (cublasGemmStridedBatchedEx(
+                    const auto status = cublasGemmStridedBatchedEx(
                             h, CUBLAS_OP_T, CUBLAS_OP_N, m, pitch, kdim, &one, w, CUDA_R_16F, kdim, (long long) matrix,
                             exl3_gemm_act_, CUDA_R_16F, kdim, (long long) pitch * kdim, &zero,
                             exl3_gemm_prod_, CUDA_R_32F, m, (long long) pitch * m, live,
-                            CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
+                            CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    if (status == CUBLAS_STATUS_SUCCESS) {
+                        if (timing) ++timing->strided_gemms;
+                        return;
+                    }
+                    if (status != CUBLAS_STATUS_NOT_SUPPORTED)
                         throw std::runtime_error("mistral5: uniform EXL3 strided prompt GEMM");
+                    // The gathered layout is padded. Compute every row, including
+                    // the zeros consumed by the activation and down projection.
+                    for (int j = 0; j < live; ++j)
+                        gemm_one(w + j * matrix, m, kdim, exl3_gemm_act_ + (size_t) pack_of[j] * kdim,
+                                 pitch, exl3_gemm_prod_ + (size_t) pack_of[j] * m);
                     return;
                 }
                 if (live == 1) {
@@ -564,7 +579,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                     ++g;
                 }
                 cublasStatus_t grouped = CUBLAS_STATUS_NOT_SUPPORTED;
-                if (prompt_exl3_use_grouped_gemm() && basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
+                if (grouped_requested && basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
                     if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
                                         cudaMemcpyHostToDevice, st) != cudaSuccess ||
                         cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)
@@ -586,8 +601,17 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
             run_group(true);
             mark(PrefillStage::Up);
-            expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
+            if (pitch)
+                expert_wave_activation(exl3_gemm_prod_, exl3_gemm_act_, packed, F, g.clamp, st);
+            else
+                expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
             mark(PrefillStage::Activation);
+            if (strided && skip == 0) {
+                // Keep the down bank out of the up product's working set. The
+                // reconstructed weights remain valid for all subsequent tiles.
+                dequant_down();
+                mark(PrefillStage::Dequant);
+            }
             run_group(false);
             mark(PrefillStage::Down);
             if (pitch) {

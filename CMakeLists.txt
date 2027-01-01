@@ -372,6 +372,13 @@ if(BUILD_TESTING)
   target_compile_features(kestrel-exl3-strided-test PRIVATE cxx_std_20)
   add_test(NAME exl3-strided COMMAND kestrel-exl3-strided-test)
   set_tests_properties(exl3-strided PROPERTIES LABELS "tp1")
+  add_executable(kestrel-exl3-wave-equivalence-test tests/exl3_wave_equivalence.cpp)
+  target_include_directories(kestrel-exl3-wave-equivalence-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include
+                             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
+  target_compile_features(kestrel-exl3-wave-equivalence-test PRIVATE cxx_std_20)
+  add_test(NAME exl3-wave-equivalence COMMAND kestrel-exl3-wave-equivalence-test)
+  set_tests_properties(exl3-wave-equivalence PROPERTIES LABELS "tp1")
   if(KESTREL_BASALT AND TARGET kernels)
     add_executable(kestrel-exl3-strided-gpu-test tests/exl3_strided.cu)
     target_include_directories(kestrel-exl3-strided-gpu-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)

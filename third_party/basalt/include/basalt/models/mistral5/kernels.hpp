@@ -166,6 +166,8 @@ struct Exl3PromptWave {
 };
 void expert_wave_gather(const float* lat, const int32_t* tok, uint16_t* act, Exl3PromptWave wave,
                         int live, int pitch, int width, void* stream);
+/// Contiguous FP32 products to FP16 hidden rows, with the same BF16 round as expert_half.
+void expert_wave_activation(const float* product, uint16_t* act, int rows, int width, float cap, void* stream);
 void expert_wave_scatter(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave,
                          int live, int pitch, int width, void* stream);
 

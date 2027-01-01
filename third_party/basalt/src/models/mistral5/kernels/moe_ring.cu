@@ -298,6 +298,25 @@ __global__ void wave_gather_kernel(const float* lat, const int32_t* tok, __half*
         act[packed * width + c] = __float2half(valid ? lat[(size_t) src * width + c] : 0.f);
 }
 
+__device__ __forceinline__ float wave_relu2(float v, float cap) {
+    const float c = __bfloat162float(__float2bfloat16(cap * tanhf(v / cap)));
+    return c > 0.f ? c * c : 0.f;
+}
+
+// Four independent activations per lane. Keep both the 16-byte loads and
+// 8-byte stores contiguous across a warp, and split long rows across CTAs.
+struct alignas(8) WaveHalf4 {
+    __half2 lo, hi;
+};
+
+__global__ void wave_activation_kernel(const float4* product, WaveHalf4* act, size_t vectors, float cap) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= vectors) return;
+    const float4 v = product[i];
+    act[i] = WaveHalf4{__floats2half2_rn(wave_relu2(v.x, cap), wave_relu2(v.y, cap)),
+                       __floats2half2_rn(wave_relu2(v.z, cap), wave_relu2(v.w, cap))};
+}
+
 __global__ void wave_scatter_kernel(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave, int width) {
     const int j = blockIdx.y, r = blockIdx.x;
     if (r >= wave.rows[j]) return;
@@ -331,6 +350,16 @@ void expert_wave_gather(const float* lat, const int32_t* tok, uint16_t* act, Exl
                         int live, int pitch, int width, void* stream) {
     wave_gather_kernel<<<dim3(pitch, live), 256, 0, (cudaStream_t) stream>>>(lat, tok, (__half*) act, wave, width);
     check("expert wave gather");
+}
+
+void expert_wave_activation(const float* product, uint16_t* act, int rows, int width, float cap, void* stream) {
+    if (rows <= 0 || width <= 0) return;
+    if (width % 4 || (uintptr_t) product % alignof(float4) || (uintptr_t) act % alignof(WaveHalf4))
+        return expert_half(product, nullptr, act, rows, width, cap, stream);
+    const size_t vectors = (size_t) rows * width / 4;
+    wave_activation_kernel<<<(unsigned) ((vectors + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
+        (const float4*) product, (WaveHalf4*) act, vectors, cap);
+    check("expert wave activation");
 }
 
 void expert_wave_scatter(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave,

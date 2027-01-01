@@ -17,9 +17,10 @@ static void check(cudaError_t status) {
 
 static void mode(const char* value) {
 #ifdef _WIN32
-    if (_putenv_s("KESTREL_EXL3_PREFILL", value) || _putenv_s("KESTREL_EXL3_GROUPED_GEMM", "0"))
+    if (_putenv_s("KESTREL_EXL3_PREFILL", value ? value : "") || _putenv_s("KESTREL_EXL3_GROUPED_GEMM", "0"))
 #else
-    if (setenv("KESTREL_EXL3_PREFILL", value, 1) || setenv("KESTREL_EXL3_GROUPED_GEMM", "0", 1))
+    const int rc = value ? setenv("KESTREL_EXL3_PREFILL", value, 1) : unsetenv("KESTREL_EXL3_PREFILL");
+    if (rc || setenv("KESTREL_EXL3_GROUPED_GEMM", "0", 1))
 #endif
         throw std::runtime_error("cannot select expert GEMM mode");
 }
@@ -34,6 +35,25 @@ struct Exl3SessionFixture {
         if (!p) throw std::runtime_error("allocation failed");
         check(cudaMemcpy(p, src.data(), bytes, cudaMemcpyHostToDevice));
         return p;
+    }
+
+    // Isolate the vectorized cast from any change in cuBLAS reduction order.
+    void check_activation(PromptPath& path, cudaStream_t st, int width) {
+        constexpr int rows = 41;
+        std::vector<float> x(rows * width);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (int(i % 65537) - 32768) / 1024.f;
+        const float* input = upload(x);
+        std::vector<uint16_t> ref(x.size()), got(x.size());
+        for (float cap : {16.f, 7.5f}) {
+            expert_half(input, nullptr, path.exl3_gemm_act_, rows, width, cap, st);
+            check(cudaStreamSynchronize(st));
+            check(cudaMemcpy(ref.data(), path.exl3_gemm_act_, ref.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+            check(cudaMemsetAsync(path.exl3_gemm_act_, 0xff, got.size() * sizeof(uint16_t), st));
+            expert_wave_activation(input, path.exl3_gemm_act_, rows, width, cap, st);
+            check(cudaStreamSynchronize(st));
+            check(cudaMemcpy(got.data(), path.exl3_gemm_act_, got.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+            if (ref != got) throw std::runtime_error("activation differs from expert_half");
+        }
     }
 
     float run(int rows, int active) {
@@ -88,17 +108,24 @@ struct Exl3SessionFixture {
         auto* out = static_cast<float*>(m.device_buf(n * sizeof(float)));
         if (!out) throw std::runtime_error("output allocation failed");
         auto invoke = [&] { path.experts(0, lat, choices, rows, out, st); };
-        auto result = [&](const char* name) {
+        auto result = [&](const char* name, int expected_gemms) {
             mode(name);
             check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
+            PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [](PrefillStage) {});
             invoke();
             check(cudaStreamSynchronize(st));
+            std::printf("rows=%d active=%d mode=%s strided-gemms=%d expected=%d\n",
+                        rows, active, name ? name : "default", clock.strided_gemms, expected_gemms);
+            if (clock.strided_gemms != expected_gemms) throw std::runtime_error("unexpected strided dispatch");
             std::vector<float> y(n);
             check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
             return y;
         };
-        const auto ref = result("gemm");
-        const auto got = result("strided");
+        const auto ref = result("gemm", 0);
+        // 17 hot experts have two full batches with two tiles each plus
+        // one singleton. The other fixtures have one tile per expert.
+        const int waves = active == 17 ? 4 : (active + 7) / 8;
+        const auto got = result(nullptr, 2 * waves);
         double abs_max = 0, rel_max = 0, peak = 0;
         for (size_t i = 0; i < n; ++i) {
             if (!std::isfinite(ref[i]) || !std::isfinite(got[i])) throw std::runtime_error("non-finite pair");
@@ -110,18 +137,23 @@ struct Exl3SessionFixture {
         std::printf("rows=%d active=%d peak=%g max_abs=%g max_rel=%g\n", rows, active, peak, abs_max, rel_max);
         if (peak == 0 || (abs_max > 2e-2 && rel_max > 2e-2)) throw std::runtime_error("GEMM mismatch");
         if (rows == 258 && active == 63) {
-            // 60 runs of 41, three of 40. The final slot's last row is padding.
+            // 60 runs of 41, three of 40. After seven full batches the
+            // remaining seven slots are [41,41,41,41,40,40,40]. No slot 7.
             std::vector<float> pad(d);
-            check(cudaMemcpy(pad.data(), path.exl3_gemm_prod_ + (7 * 41 - 1) * d,
-                             d * sizeof(float), cudaMemcpyDeviceToHost));
-            for (float v : pad) if (v != 0.f) throw std::runtime_error("expected zero strided padding");
+            for (int slot : {4, 5, 6}) {
+                const int padded_row = slot * 41 + 40;
+                check(cudaMemcpy(pad.data(), path.exl3_gemm_prod_ + padded_row * d,
+                                 d * sizeof(float), cudaMemcpyDeviceToHost));
+                for (float v : pad) if (v != 0.f) throw std::runtime_error("expected zero strided padding");
+            }
+            check_activation(path, st, f);
         }
 
         cudaEvent_t start{}, end{};
         check(cudaEventCreate(&start));
         check(cudaEventCreate(&end));
         // Both paths were warmed by the comparisons. Alternate their order.
-        const char* names[] = {"gemm", "strided"};
+        const char* names[] = {"gemm", nullptr};
         float ms[2][7];
         for (int i = 0; i < 7; ++i) {
             for (int j = 0; j < 2; ++j) {
@@ -138,7 +170,7 @@ struct Exl3SessionFixture {
         check(cudaEventDestroy(end));
         for (auto& samples : ms) std::sort(samples, samples + 7);
         const float ratio = ms[1][3] / ms[0][3];
-        std::printf("EXL3 expert microbench rows=%d active=%d median_ms gemm=%.4f strided=%.4f ratio=%.4f\n",
+        std::printf("EXL3 expert microbench rows=%d active=%d median_ms gemm=%.4f default=%.4f ratio=%.4f\n",
                     rows, active, ms[0][3], ms[1][3], ratio);
         return ratio;
     }
