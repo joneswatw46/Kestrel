@@ -8,8 +8,8 @@
 
 namespace basalt::core {
 
-// Called by the reader landing the last piece of each layer. Prepare/pin
-// disjoint spans concurrently. A worker drains only the contiguous ready
+// Called after the last piece of each layer lands, inline or by the
+// completion worker. A worker drains only the contiguous ready
 // prefix, so no reader waits for a missing piece and slot stamps stay in
 // layer order. No work outlives the loader's worker join, even on I/O error.
 class LayerPipeline {

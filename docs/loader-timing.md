@@ -16,7 +16,7 @@ On Linux, `start_us` is a system monotonic timestamp in microseconds shared acro
 | `native_open` | Inclusive native verification, parsing and recipe binding, before GPU planning |
 | `native_verify`, `native_parse_bind` | Verification and subsequent indexing and binding within the open. Binding identifies Nano MXFP4, unpinned Nano, Muse, uniform EXL3 or mixed EXL3. |
 | `dense_cache`, `expert_cache` | Native image preparation, with `build` or `reuse` |
-| `file_reads` | Startup read round through worker stream synchronization. The mode is `direct`, `buffered` or `mixed` based on actual fallback bytes. |
+| `file_reads` | Startup read round through worker stream synchronization and completion drain. The mode is `direct`, `buffered` or `mixed` based on actual fallback bytes. |
 | `dense_read`, `expert_ram_read`, `expert_vram_read` | Wall intervals from first worker task to last placement or copy enqueue for each destination. Mirrored reads count in both expert intervals. |
 | `parallel_read` | Wall interval from the first split host read to the last half landing. Included in `file_reads`, even when a direct read falls back to buffered I/O. |
 | `w_down_permute`, `vram_seed` | Preparing sparse MXFP4 down projections and seeding expert slots from RAM |
@@ -25,18 +25,27 @@ Only stages that run produce events. For example, Muse has no expert tier. Devic
 
 ### Layer pipeline
 
-On Linux the native loader can place a complete private RAM layer and seed
-VRAM copies while other workers read subsequent layers. Registration and
-seeding still require every piece of the layer. Seeding is serialized in
-layer order on the tier's copy stream and includes synchronization. Bounded
-registration, shared mappings and mixed RAM/device homes retain their existing
-barriers. Muse has no experts. EXL3 can seed complete layers without a down
-transform.
+On Linux, a hit on the private column layout lets the loader hand off a
+complete RAM layer to one worker for parallel SHA-256 verification, repair
+if needed, registration and ordered seeding. The queue holds callbacks for
+already allocated layers. If the worker cannot start, the last reader runs
+the callback inline. A miss keeps the concurrent inline conversion and write
+path. Seeding on the tier's copy stream includes synchronization.
+
+For direct reads, the existing three early RAM readers may continue into
+independent cache hits while the other readers finish dense device transfers.
+They stop at the first intervening dependent or buffered host range. The
+loader still selects the file descriptors and handles short reads as before.
+Layers needing registration alone (including native EXL3) register as they
+land, then seed in one batch at attach. Bounded registration, shared mappings
+and mixed RAM/device homes retain their barriers. Muse has no expert tier.
 
 | Stage | Interval |
 | --- | --- |
 | `w_down_cache` | Selecting the native engine layout for the tier. `reuse` is provisional until verification. |
 | `w_down_verify` | Checking the SHA-256 of each landed expert before registration. `build` indicates a mismatch. |
+| `expert_pin` | An inline or background attempt to register a completed RAM layer. |
+| `layer_drain` | Time from the last reader joining until the completion worker joins, including any remaining verification, registration and seed work. |
 | `w_down_repair` | Regenerating a failed layer from the verified source tensors. |
 | `w_down_permute` | CPU conversion on a miss (`build`) or a `reuse` marker without conversion. |
 | `w_down_write` | Hashing a completed layer and writing its final bytes into the private temporary. |
@@ -46,9 +55,11 @@ transform.
 | `vram_seed` | One per pipelined layer, otherwise the original whole-tier interval. |
 
 Use the union of repeated intervals for wall time. Intersect those intervals
-with `expert_ram_read` to see work done during the read sweep. The last
-layer's tail is visible past the end of that sweep. `file_reads` includes
-the worker join and nested completion work. All work finishes before READY.
+with `expert_ram_read` to see work done during the read sweep. An earlier
+start for expert reads can lengthen that window while overlapping `dense_read`.
+Compare the union and `file_reads`, including `layer_drain`, before attributing
+a change to storage or to layer work. Even on a read error, all queued work
+joins before returning. Publication and attach finish before READY.
 
 The native MXFP4 engine cache holds one image per content ID. Its v2
 mapping records the packing rules, geometry, row or column layout, file

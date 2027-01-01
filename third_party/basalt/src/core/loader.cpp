@@ -17,9 +17,11 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -186,7 +188,7 @@ void LoadPlan::add(LoadItem it) {
         const bool same_dst = p.host != nullptr && it.host != nullptr && p.host + out == it.host;
         const bool same_src = p.from == nullptr && it.from == nullptr && p.file == it.file && p.off + p.bytes == it.off;
         if (same_src && same_dst && p.expert == it.expert && p.conv == it.conv && p.part == it.part &&
-            p.span == it.span && p.ready == it.ready) {
+            p.span == it.span && p.ready == it.ready && p.independent == it.independent) {
             p.bytes += it.bytes;
             p.count += it.count;
             return;
@@ -305,6 +307,62 @@ struct Task {
     std::atomic<size_t>* remaining = nullptr;
 };
 
+// At most one entry per completion group, borrowing callbacks from the plan.
+// One consumer bounds the number of concurrent hash teams and keeps copy
+// stream waits off the readers. Never hold the queue mutex across a callback.
+class CompletionWorker {
+public:
+    explicit CompletionWorker(size_t groups) {
+        if (!groups) return;
+        queue_.reserve(groups);
+        try {
+            worker_ = std::thread([this] {
+                size_t next = 0;
+                std::unique_lock lock(mutex_);
+                for (;;) {
+                    changed_.wait(lock, [&] { return closed_ || next < queue_.size(); });
+                    if (next == queue_.size()) return;
+                    const auto* callback = queue_[next++];
+                    lock.unlock();
+                    (*callback)();
+                    lock.lock();
+                }
+            });
+        } catch (const std::system_error&) {
+            // Thread quota exhausted. Run completions on the last reader.
+        }
+    }
+
+    void submit(const LoadItem::Completion& ready) {
+        if (!worker_.joinable()) return (*ready)();
+        {
+            std::lock_guard lock(mutex_);
+            queue_.push_back(ready.get());
+        }
+        changed_.notify_one();
+    }
+
+    // All producers have joined, including on a failed or partial read.
+    ~CompletionWorker() {
+        if (!worker_.joinable()) return;
+        const kestrel::startup::Stage tail{"layer_drain"};
+        {
+            std::lock_guard lock(mutex_);
+            closed_ = true;
+        }
+        changed_.notify_one();
+        worker_.join();
+        tail.finish();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::vector<const std::function<void()>*> queue_;
+    bool closed_ = false;
+    std::thread worker_;
+};
+
 // A host range may be a run of whole device reads. Share their staging buffers
 // only when they cover it exactly. Partial hits keep the original host read.
 struct Mirror {
@@ -324,7 +382,9 @@ std::vector<Mirror> mirrors(const std::vector<LoadItem>& items) {
             gpu.emplace(std::make_pair(it.file, it.off), i);
             continue;
         }
-        if (it.count != it.bytes || it.span) continue;   // a span may not be backed yet when the device read lands
+        // A span may not be backed when the device read lands. Independent
+        // groups need every host task accounted for by their own completion.
+        if (it.count != it.bytes || it.span || it.independent) continue;
         run.clear();
         uint64_t offset = 0;
         while (offset < it.bytes) {
@@ -651,6 +711,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
     for (size_t i = 0; i < items.size(); ++i)
         if (items[i].from == nullptr && items[i].dev != nullptr) last_card_item = i;
     size_t early_ram = 0;        // the tasks of those RAM reads, the first of host_reads
+    bool handoff = false;
     for (size_t i = 0; i < items.size(); ++i) {
         if (items[i].host && mirror[i].dst) continue;   // its device tasks place and count this range
         // a converted range is read in smaller pieces: its staging holds the raw bytes and what they become
@@ -659,13 +720,20 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
         auto* pending = items[i].ready && from_file && items[i].host ? &remaining[items[i].ready.get()] : nullptr;
         if (from_file && items[i].dev != nullptr) device_bytes += items[i].bytes;
         std::vector<Task>& tasks = !from_file ? rounds[1] : items[i].dev != nullptr ? rounds[0] : host_reads;
+        const bool independent = startup && pending && items[i].independent;
+        handoff |= independent;
+        // Extend only the contiguous early prefix. Never pull an intervening
+        // host dependency forward, or compete with buffered readahead.
+        const bool early = &tasks == &host_reads &&
+            (i < last_card_item || (early_ram == host_reads.size() && independent &&
+                                     handles[items[i].file]->direct >= 0));
         for (uint64_t off = 0; off < items[i].bytes; off += step) {
             tasks.push_back(Task{(uint32_t) i, off, std::min<uint64_t>(step, items[i].bytes - off), pending});
             if (pending) ++*pending;
-            if (&tasks == &host_reads && i < last_card_item) early_ram = host_reads.size();
             piece = std::max(piece, tasks.back().len);
             if (items[i].conv != Conv::Copy) out_piece = std::max(out_piece, conv_out_bytes(items[i].conv, tasks.back().len));
         }
+        if (early) early_ram = host_reads.size();
     }
     // one card after the other, in the engine's card order (the main card, the current device, then the others by
     // ordinal), so each card's share is complete before the next begins: the drive is slower than any card's link
@@ -761,7 +829,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
     // workers (kRamFirst, of a pool at least twice that) read those from the start: RAM reads land in fresh pages and
     // run below the drive's speed on their own, so beside the card reads the drive stays busy and the pass takes no
     // longer than the plan's order would, while the cards' share still completes sooner than in that order.  RAM reads
-    // queued after every card read (a RAM copy planned after the cards) wait for the cards.
+    // queued after every card read wait for the cards unless explicitly independent and direct.
     constexpr int kRamFirst = 3;
     const size_t early_end = device_tasks + early_ram;
     auto take_ram = [&](bool early_only) -> size_t {   // the next RAM task, or none (rounds[0].size())
@@ -789,7 +857,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
 
     std::vector<ReadTimes> times(startup ? n_workers : 0);
     const auto buffered_before = m.buffered_bytes.load();
-    auto work = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next) {
+    auto work = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next, CompletionWorker& completions) {
         Worker& w = *m.workers[(size_t) wi];
         ReadTimes local;
         const bool timing = startup && &tasks == &rounds[0];
@@ -886,7 +954,10 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
             }
             if (timing) local.include(it, mirror[t.item].dst != nullptr, begin, kestrel::startup::now_us());
             // Stop the read interval before the last piece triggers layer work.
-            if (t.remaining && t.remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) (*it.ready)();
+            if (t.remaining && t.remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                if (it.independent) completions.submit(it.ready);
+                else (*it.ready)();
+            }
             LoadProgress::placed(scaled(it.count, t.off + t.len, it.bytes) - scaled(it.count, t.off, it.bytes),
                                  share_of[t.item]);
             if (&tasks == &rounds[0] && ti < device_tasks) {
@@ -913,10 +984,20 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
         if (tasks.empty() || failed.load()) continue;
         std::atomic<size_t> next{0};
         const int n = (int) std::min<size_t>((size_t) n_workers, tasks.size());
-        std::vector<std::thread> pool;
-        for (int i = 1; i < n; ++i) pool.emplace_back(work, i, std::cref(tasks), std::ref(next));
-        work(0, tasks, next);
-        for (auto& t : pool) t.join();
+        {
+            CompletionWorker completions(handoff && &tasks == &rounds[0] ? remaining.size() : 0);
+            std::vector<std::thread> pool;
+            pool.reserve(n - 1);
+            try {
+                for (int i = 1; i < n; ++i)
+                    pool.emplace_back(work, i, std::cref(tasks), std::ref(next), std::ref(completions));
+            } catch (const std::system_error&) {
+                // The completion worker may have used the last thread.
+                // The caller and any started readers can drain both queues.
+            }
+            work(0, tasks, next, completions);
+            for (auto& t : pool) t.join();
+        }
         if (startup && &tasks == &rounds[0] && !failed.load()) {
             ReadTimes all;
             for (const auto& worker : times) all.merge(worker);

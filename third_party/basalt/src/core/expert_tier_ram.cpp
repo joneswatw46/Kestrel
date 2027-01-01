@@ -332,18 +332,16 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     const bool pipeline = device_known && cover_ > 0 && !platform::kBoundHostRegistration && huge;
     if (pipeline) ram_pins_.resize(ram_allocations_.size());
 #ifdef KESTREL_DOWN_CACHE
-    // Never seed row-major bytes if an attach-time transform remains.
-    const bool seed = complete_ram && pipeline && (down || !s_.sparse_down);
+    // Registration alone stays on the reader. Leave the copies for one
+    // bulk seed at attach unless the layer already needs preparation.
+    const bool seed = down && pipeline;
     std::shared_ptr<LayerPipeline> stages;
-    if (down || seed) {
+    if (down) {
         stages = std::make_shared<LayerPipeline>(n_layers_, seed);
-        plan.after_reads([this, stages, down, seed, bind](std::string& error) {
-            if (!stages->finish(error)) return false;
-            if (down) {
-                if (!s_.native_image->finish(error)) return false;
-                bind();
-                mark_sparse_down();
-            }
+        plan.after_reads([this, stages, seed, bind](std::string& error) {
+            if (!stages->finish(error) || !s_.native_image->finish(error)) return false;
+            bind();
+            mark_sparse_down();
             seeded_on_read_ = seed;
             return true;
         });
@@ -355,17 +353,19 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
             ready = std::make_shared<std::function<void()>>([this, l, main_device] {
                 auto& pin = ram_pins_[(size_t) l];
                 if (pin.registered_bytes || !pin.refused.empty()) return;
+                const kestrel::startup::Stage timer{"expert_pin"};
                 if (cudaSetDevice(main_device) == cudaSuccess)
                     pin = core::pin_ram(ram_allocations_[(size_t) l], {}, false);
                 else
                     (void) cudaGetLastError();   // retry on the owning thread at land_ram
+                timer.finish();
             });
         }
 #ifdef KESTREL_DOWN_CACHE
         if (stages) {
-            ready = std::make_shared<std::function<void()>>([this, stages, l, down, pin = ready, main_device] {
+            ready = std::make_shared<std::function<void()>>([this, stages, l, pin = ready, main_device] {
                 stages->complete(l, [&] {
-                    if (down && !s_.native_image->prepare(l, ram_[l], kernels::cpu::mxfp4_permute_down_colmajor))
+                    if (!s_.native_image->prepare(l, ram_[l], kernels::cpu::mxfp4_permute_down_colmajor))
                         return false;
                     if (pin) (*pin)();
                     return true;
@@ -394,8 +394,14 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                 it.host = ram_ptr(l, e);
                 it.span = layers[(size_t) l].span;
                 it.ready = ready;
+#ifdef KESTREL_DOWN_CACHE
+                // A hit needs only the landed private span. Keep concurrent
+                // conversion and temporary writes on the existing miss path.
+                it.independent = down && s_.native_image->reused();
+#endif
                 plan.add(it);
                 it.ready.reset();
+                it.independent = false;
                 it.host = nullptr;
                 it.span = nullptr;
             }
