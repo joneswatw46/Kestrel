@@ -188,9 +188,6 @@ inline constexpr int kExl3PromptFusedRows = 24;
 inline constexpr int kExl3PromptGemmTile = 2048;
 inline constexpr int kExl3PrefillTileRows = 64;
 inline constexpr int kExl3PrefillTileRowsMin = 32;
-/// Uniform long-chunk dequant and grouped GEMM cover this many experts at once.
-/// Mixed-rate v8 keeps its own batch of four.
-inline constexpr int kExl3PromptDq = 8;
 inline bool prompt_exl3_short_chunk(int rows) { return rows <= kExl3PromptShortRows; }
 inline bool prompt_exl3_expert_gemm(int expert_rows) { return expert_rows > kExl3PromptFusedRows; }
 inline bool prompt_exl3_long_chunk(int rows) { return rows > kExl3PromptShortRows; }
@@ -199,6 +196,51 @@ inline bool prompt_exl3_long_chunk(int rows) { return rows > kExl3PromptShortRow
 inline bool prompt_exl3_use_fused_prefill() {
     const char* env = std::getenv("KESTREL_EXL3_PREFILL");
     return env && (std::strcmp(env, "fused") == 0 || std::strcmp(env, "fused2") == 0);
+}
+
+/// Only the uniform expert GEMMs opt in. Dense projections keep their default path.
+inline bool prompt_exl3_strided(const char* mode) { return mode && std::strcmp(mode, "strided") == 0; }
+
+/// Sort before dequantization so similarly sized runs occupy consecutive matrix
+/// slots and experts with a second tile always form a prefix of the batch.
+inline void prompt_exl3_order_by_rows(const int32_t* bounds, std::vector<int>& experts) {
+    std::stable_sort(experts.begin(), experts.end(), [bounds](int a, int b) {
+        return bounds[a + 1] - bounds[a] > bounds[b + 1] - bounds[b];
+    });
+}
+
+struct PromptExl3WavePlan {
+    Exl3PromptWave wave{};
+    int offset[kExl3PromptDq]{};
+    int live = 0, packed = 0, pitch = 0;
+};
+
+/// Given validated bounds and up to kExl3PromptDq matrix slots, take the
+/// next tile of each run. A zero pitch keeps the original compact layout.
+inline PromptExl3WavePlan prompt_exl3_gemm_wave(const int32_t* bounds, const int* experts, int count, int skip,
+                                               bool strided) {
+    PromptExl3WavePlan p;
+    int longest = 0;
+    for (int j = 0; j < count; ++j) {
+        const int e = experts[j];
+        const int left = bounds[e + 1] - bounds[e] - skip;
+        if (left <= 0) continue;
+        const int nr = std::min(kExl3PromptGemmTile, left);
+        p.wave.start[j] = bounds[e] + skip;
+        p.wave.rows[j] = nr;
+        p.offset[j] = p.packed;
+        p.packed += nr;
+        longest = std::max(longest, nr);
+        if (p.live != j) strided = false;  // a hole in the matrix slots
+        ++p.live;
+    }
+    // Limit extra GEMM and activation rows to 1/16 of useful work.
+    if (strided && p.live >= 2 && longest * p.live - p.packed <= p.packed / 16) {
+        p.pitch = longest;
+        p.packed = longest * p.live;
+        for (int j = 0; j < p.live; ++j) p.offset[j] = longest * j;
+    }
+    return p;
 }
 
 /// Host tile plan for the fused long-chunk kernel: expert-major runs of at most

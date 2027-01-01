@@ -287,6 +287,26 @@ __global__ void half_kernel(const float* x, const int32_t* tok, __half* out, int
     }
 }
 
+// grid.y follows dequantized matrix slots. Padded rows have no token or
+// destination, but must be initialized before the strided up product.
+__global__ void wave_gather_kernel(const float* lat, const int32_t* tok, __half* act, Exl3PromptWave wave, int width) {
+    const int j = blockIdx.y, r = blockIdx.x;
+    const bool valid = r < wave.rows[j];
+    const int src = valid ? tok[wave.start[j] + r] : 0;
+    const size_t packed = (size_t) j * gridDim.x + r;
+    for (int c = threadIdx.x; c < width; c += blockDim.x)
+        act[packed * width + c] = __float2half(valid ? lat[(size_t) src * width + c] : 0.f);
+}
+
+__global__ void wave_scatter_kernel(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave, int width) {
+    const int j = blockIdx.y, r = blockIdx.x;
+    if (r >= wave.rows[j]) return;
+    const int target = dst[wave.start[j] + r];
+    const size_t packed = (size_t) j * gridDim.x + r;
+    for (int c = threadIdx.x; c < width; c += blockDim.x)
+        out[(size_t) target * width + c] = product[packed * width + c];
+}
+
 __global__ void scatter_kernel(const float* x, const int32_t* dst, float* out, int width) {
     const int r = blockIdx.x;
     for (int i = threadIdx.x; i < width; i += blockDim.x)
@@ -305,6 +325,18 @@ void expert_scatter(const float* x, const int32_t* dst, float* out, int rows, in
     if (rows <= 0) return;
     scatter_kernel<<<rows, 256, 0, (cudaStream_t) stream>>>(x, dst, out, width);
     check("expert scatter");
+}
+
+void expert_wave_gather(const float* lat, const int32_t* tok, uint16_t* act, Exl3PromptWave wave,
+                        int live, int pitch, int width, void* stream) {
+    wave_gather_kernel<<<dim3(pitch, live), 256, 0, (cudaStream_t) stream>>>(lat, tok, (__half*) act, wave, width);
+    check("expert wave gather");
+}
+
+void expert_wave_scatter(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave,
+                         int live, int pitch, int width, void* stream) {
+    wave_scatter_kernel<<<dim3(pitch, live), 256, 0, (cudaStream_t) stream>>>(product, dst, out, wave, width);
+    check("expert wave scatter");
 }
 
 __global__ void fuse_compact_kernel(const int32_t* tok, const int32_t* dst, const int32_t* bounds, const int32_t* fuse_e,

@@ -157,6 +157,18 @@ void peer_return(const PeerChain& c, const float* out, float* rows, const int32_
 /// The relu path rounds the capped tanh to BF16 before squaring, matching the EXL3 v8 decode and CPU experts.
 void expert_half(const float* x, const int32_t* tok, uint16_t* out, int rows, int width, float cap, void* stream);
 void expert_scatter(const float* x, const int32_t* dst, float* out, int rows, int width, void* stream);
+/// One sorted-pair range per dequantized expert. Passed by value to both
+/// kernels so no pointer upload or device plan allocation is needed.
+inline constexpr int kExl3PromptDq = 8;
+struct Exl3PromptWave {
+    int start[kExl3PromptDq];
+    int rows[kExl3PromptDq];
+};
+void expert_wave_gather(const float* lat, const int32_t* tok, uint16_t* act, Exl3PromptWave wave,
+                        int live, int pitch, int width, void* stream);
+void expert_wave_scatter(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave,
+                         int live, int pitch, int width, void* stream);
+
 /// Copy each fused expert's sorted token and destination ids into a compact plan. `fuse_e` and `fuse_start` are device arrays.
 void expert_fuse_compact(const int32_t* tok, const int32_t* dst, const int32_t* bounds, const int32_t* fuse_e,
                          const int32_t* fuse_start, int32_t* out_tok, int32_t* out_dst, int fused, void* stream);
