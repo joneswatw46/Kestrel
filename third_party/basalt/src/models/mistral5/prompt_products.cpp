@@ -410,12 +410,12 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         const unsigned long long* tab = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
         bk::exl3_prefill_plan(eb_.bounds, NE, exl3_prefill_tiles_, exl3_prefill_ntiles_, exl3_prefill_max_tiles_, st);
         bk::exl3_prefill_moe(layer.gu_type, LT, F, 0, vec, vec + 2 * (size_t) LT, tab, exl3_prefill_tiles_,
-                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, lat, nullptr, eb_.tok, nullptr, LT, nullptr,
-                             exl3_prefill_hid_, F, g.clamp, st);
+                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, pairs, lat, nullptr, eb_.tok, nullptr, LT,
+                             nullptr, exl3_prefill_hid_, F, g.clamp, st);
         bk::exl3_prefill_moe(layer.d_type, F, LT, up_bytes, vec + 2 * (size_t) (LT + F),
                              vec + 2 * (size_t) (LT + F) + 2 * (size_t) F, tab, exl3_prefill_tiles_,
-                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, nullptr, exl3_prefill_hid_, nullptr, eb_.dst,
-                             F, out, nullptr, LT, 0.f, st);
+                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, pairs, nullptr, exl3_prefill_hid_, nullptr,
+                             eb_.dst, F, out, nullptr, LT, 0.f, st);
         return;
     }
 

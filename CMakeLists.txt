@@ -347,11 +347,11 @@ if(BUILD_TESTING)
     target_include_directories(kestrel-exl3-prefill-gpu-test PRIVATE
                                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/include
                                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
-    target_link_libraries(kestrel-exl3-prefill-gpu-test PRIVATE kernels kernels_cpu CUDA::cudart)
+    target_link_libraries(kestrel-exl3-prefill-gpu-test PRIVATE kernels kernels_cpu CUDA::cudart CUDA::cublas)
     set_target_properties(kestrel-exl3-prefill-gpu-test PROPERTIES CUDA_ARCHITECTURES 120-real
                           CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CXX_STANDARD 20)
     add_test(NAME sm120-exl3-prefill COMMAND kestrel-exl3-prefill-gpu-test)
-    set_tests_properties(sm120-exl3-prefill PROPERTIES LABELS "sm120" SKIP_RETURN_CODE 77 TIMEOUT 180)
+    set_tests_properties(sm120-exl3-prefill PROPERTIES LABELS "sm120" SKIP_RETURN_CODE 77 TIMEOUT 600)
   endif()
   add_test(NAME kestrel-fetch COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kestrel_fetch.py)

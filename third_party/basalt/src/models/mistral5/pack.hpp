@@ -194,10 +194,11 @@ inline constexpr int kExl3PromptDq = 8;
 inline bool prompt_exl3_short_chunk(int rows) { return rows <= kExl3PromptShortRows; }
 inline bool prompt_exl3_expert_gemm(int expert_rows) { return expert_rows > kExl3PromptFusedRows; }
 inline bool prompt_exl3_long_chunk(int rows) { return rows > kExl3PromptShortRows; }
-/// Long uniform chunks use reconstruct-then-GEMM unless the fused kernel is requested.
+/// Long uniform chunks use reconstruct-then-GEMM unless a fused kernel is requested.
+/// `fused` is the shared-memory reconstruct kernel. `fused2` is the register-decode kernel.
 inline bool prompt_exl3_use_fused_prefill() {
     const char* env = std::getenv("KESTREL_EXL3_PREFILL");
-    return env && std::strcmp(env, "fused") == 0;
+    return env && (std::strcmp(env, "fused") == 0 || std::strcmp(env, "fused2") == 0);
 }
 
 /// Host tile plan for the fused long-chunk kernel: expert-major runs of at most

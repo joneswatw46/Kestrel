@@ -112,6 +112,7 @@ if(BASALT_PEER_ARCH_FLAGS)
     src/kernels/cuda/exl3_kernels.cu
     src/kernels/cuda/exl3_dense.cu
     src/kernels/cuda/exl3_prefill.cu
+    src/kernels/cuda/exl3_prefill_fused2.cu
     src/kernels/cuda/exl3_pair_rates.cu
     src/kernels/cuda/exl3_pair_w4.cu
     src/kernels/cuda/exl3_pair_w5.cu
@@ -166,6 +167,7 @@ add_library(kernels STATIC src/kernels/cuda/quantize_act.cu
                         src/kernels/cuda/exl3_kernels.cu
                         src/kernels/cuda/exl3_dense.cu
                         src/kernels/cuda/exl3_prefill.cu
+    src/kernels/cuda/exl3_prefill_fused2.cu
                         src/kernels/cuda/exl3_pair_rates.cu
                         src/kernels/cuda/exl3_pair_w4.cu
                         src/kernels/cuda/exl3_pair_w5.cu
