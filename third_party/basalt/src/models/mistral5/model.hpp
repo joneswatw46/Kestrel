@@ -167,6 +167,7 @@ public:
     uint64_t stage_slot() const { return stage_slot_; }
     bool experts_off() const;
     bool has_exl3_dense() const { return has_exl3_dense_; }
+    bool decode_uniform() const { return decode_uniform_; }
     const basalt::kernels::Exl3GatelessDesc* exl3_descs(int l) const {
         return (size_t) l < exl3_descs_.size() ? exl3_descs_[(size_t) l] : nullptr;
     }
@@ -337,6 +338,7 @@ private:
     bool prompt_peer_windows_ = false;
     uint64_t prompt_reserve_bytes_ = 0, tier_ram_room_ = 0, kv_host_bytes_ = 0;
     std::unique_ptr<core::ExpertTier> tier_;
+    bool decode_uniform_ = false;
     std::vector<const basalt::kernels::Exl3GatelessDesc*> exl3_descs_;   // v8 mixed-rate per-layer device descriptors
     bool has_exl3_dense_ = false;
     std::unique_ptr<TierExperts> experts_;

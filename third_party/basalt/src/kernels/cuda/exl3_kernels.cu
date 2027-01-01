@@ -421,7 +421,18 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
                                          const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries,
                                          const float* x, void* scratch, float* out, void* stream,
                                          int64_t grid_groups, float relu2_cap) {
-    if (cap_groups <= 0 || cap_entries <= 0) return;
+    exl3_expert_grouped_gateless_v8_dev(n_in, n_out, expert_descs, ent_expert_ids, grp_ptr, grp_start, n_groups,
+                                        ent_dst, ent_tok, cap_groups, cap_entries, x, scratch, out, stream,
+                                        grid_groups, relu2_cap, {}, false);
+}
+
+bool exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3GatelessDesc* expert_descs,
+                                         const int32_t* ent_expert_ids, const unsigned long long* grp_ptr,
+                                         const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
+                                         const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries,
+                                         const float* x, void* scratch, float* out, void* stream,
+                                         int64_t grid_groups, float relu2_cap, exl3_core::Mode mode, bool uniform) {
+    if (cap_groups <= 0 || cap_entries <= 0) return false;
     if (n_in <= 0 || n_out <= 0 || n_in % kHad != 0 || n_out % kHad != 0 || cap_entries > 65535 ||
         cap_groups > 65535 || !expert_descs || !ent_expert_ids) {
         basalt::log::error("basalt", "exl3_expert_grouped_gateless_v8_dev: bad geometry %lld x %lld, groups %lld, entries %lld",
@@ -448,10 +459,14 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
         grp_ptr, grp_start, n_groups, ent_tok, ent_dst, ent_expert_ids, expert_descs, x, xa,
         (int) n_in, (int) n_out, (long long) cap_entries);
     PdlScope pdl(true);
+    bool fixed = false;
+    const void *up_fn = nullptr, *down_fn = nullptr;
     {
         int dev = 0, sms = 0;
         (void) cudaGetDevice(&dev);
         (void) cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+        fixed = mode.two_words && uniform && exl3_core::decode(mode, exl3_core::current_sm(), sms, uniform,
+                                                                       n_in, n_out, relu2_cap);
         const bool small_sm_smem = sms > 0 && sms <= 64 && n_in == 768 && (n_out % 64) == 0 && (n_out / 128) <= 64;
         const Mul1V8DevArgs u{grp_ptr, grp_start, n_groups, ent_dst, ent_expert_ids, expert_descs, xa, up,
                               (int) n_in, (int) n_out, 0};
@@ -469,8 +484,11 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
             const dim3 grid((unsigned) (n_out / 16), gg);
             const int nb = (int) (n_in / kHad);
             if (nb % 4 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<4>, grid, dim3(32 * 4), 0, s, u);
-            else if (nb % 6 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<6>, grid, dim3(32 * 6), 0, s, u);
-            else if (nb % 5 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<5>, grid, dim3(32 * 5), 0, s, u);
+            else if (nb % 6 == 0) {
+                auto fn = fixed ? exl3_mul1_rows_v8_dev_kernel<6, true, false> : exl3_mul1_rows_v8_dev_kernel<6>;
+                launch_pdl(fn, grid, dim3(32 * 6), 0, s, u);
+                up_fn = reinterpret_cast<const void*>(fn);
+            } else if (nb % 5 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<5>, grid, dim3(32 * 5), 0, s, u);
             else launch_pdl(exl3_mul1_rows_v8_dev_kernel<8>, grid, dim3(32 * 8), 0, s, u);
         }
     }
@@ -494,8 +512,11 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
             launch_pdl(exl3_down_smem_kernel<8, 2>, dim3((unsigned) (n_in / 16), gg), dim3(32 * 8), 32768, s, d);
         } else {
             const dim3 grid((unsigned) (n_in / 16), gg);
-            if (nb % 4 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<4>, grid, dim3(32 * 4), 0, s, d);
-            else if (nb % 6 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<6>, grid, dim3(32 * 6), 0, s, d);
+            if (nb % 4 == 0) {
+                auto fn = fixed ? exl3_mul1_rows_v8_dev_kernel<4, true, true> : exl3_mul1_rows_v8_dev_kernel<4>;
+                launch_pdl(fn, grid, dim3(32 * 4), 0, s, d);
+                down_fn = reinterpret_cast<const void*>(fn);
+            } else if (nb % 6 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<6>, grid, dim3(32 * 6), 0, s, d);
             else if (nb % 5 == 0) launch_pdl(exl3_mul1_rows_v8_dev_kernel<5>, grid, dim3(32 * 5), 0, s, d);
             else launch_pdl(exl3_mul1_rows_v8_dev_kernel<8>, grid, dim3(32 * 8), 0, s, d);
         }
@@ -504,6 +525,11 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
                grp_ptr, grp_start, n_groups, ent_dst, ent_expert_ids, expert_descs, (const float*) down, out,
                (int) n_in, (int) n_out);
     check("exl3_expert_grouped_gateless_v8_dev");
+    if (exl3_core::observe && up_fn && down_fn) {
+        exl3_core::observe(up_fn, fixed, true, 6, 0, 0);
+        exl3_core::observe(down_fn, fixed, false, 4, 0, 0);
+    }
+    return fixed && up_fn && down_fn;
 }
 
 void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t mat_off, size_t suh_off, size_t svh_off,

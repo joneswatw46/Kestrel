@@ -2,6 +2,8 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -24,6 +26,36 @@ inline Mode select(Mode mode, int sm, bool uniform, int up_k2, int down_k2,
     if (sm != 120 || !uniform || up_k2 != 6 || down_k2 != 6 ||
         latent != 768 || hidden != 4096 || !(cap > 0.f)) return {};
     return mode;
+}
+
+// Native gateless blobs are tightly packed [up, down, four half vectors].
+inline constexpr size_t matrix_bytes = 768 * 4096 * 3 / 8;
+inline constexpr size_t blob_bytes = 2 * matrix_bytes + 4 * (768 + 4096);
+
+template<class Layer, class Table>
+inline bool decode_layout(const Layer& l, const Table& table, size_t count) {
+    if (!count || table.size() != count || l.gu_type != 166 || l.d_type != 166 ||
+        l.blob_bytes != blob_bytes || l.expert_bytes.size() != count || l.expert_off.size() != count ||
+        l.expert_gu_type.size() != count || l.expert_up_type.size() != count || l.expert_d_type.size() != count)
+        return false;
+    for (size_t e = 0; e < count; ++e) {
+        const auto& d = table[e];
+        if (l.expert_gu_type[e] != 166 || l.expert_up_type[e] != 166 || l.expert_d_type[e] != 166 ||
+            l.expert_bytes[e] != blob_bytes || l.expert_off[e] != e * blob_bytes ||
+            d.up_k2 != 6 || d.down_k2 != 6 || d.down_off != matrix_bytes || d.vec_off != 2 * matrix_bytes)
+            return false;
+    }
+    return true;
+}
+
+// Small-SM v8 uses a different shared-memory reduction. Never replace it with rows.
+inline bool decode(Mode mode, int sm, int sms, bool compatible, int64_t latent, int64_t hidden, float cap) {
+    return sms > 64 && std::isfinite(cap) && select(mode, sm, compatible, 6, 6, latent, hidden, cap).two_words;
+}
+
+inline bool trace_enabled() {
+    const char* value = std::getenv("KESTREL_EXL3_CORE_TRACE");
+    return value && !std::strcmp(value, "1");
 }
 
 int current_sm();
@@ -78,8 +110,10 @@ struct TwoWordWindow {
 };
 
 template<bool Swizzle>
-EXL3_CORE_HD int physical_col(int col) {
-    return Swizzle ? col ^ ((col >> 2) & 1) : col;
+EXL3_CORE_HD int physical_row(int col, int row) {
+    // One lane-dependent row adjustment for all 16 writes. Readers
+    // share the same adjustment across each four-column warp.
+    return Swizzle ? row ^ ((col & 4) << 1) : row;
 }
 
 #undef EXL3_CORE_HD

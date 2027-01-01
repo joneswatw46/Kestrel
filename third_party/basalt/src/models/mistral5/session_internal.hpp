@@ -82,6 +82,13 @@ struct PromptBuffers;
 uint64_t prompt_work_bytes(const Geometry& g, int R, int64_t context, bool share);
 bool work_layout(Work& w, const Geometry& g, int R, int64_t context, PromptBuffers& bufs);
 
+// Keep submitted projection pairs with the exact graph that owns them.
+struct WindowGraph : core::CapturedGraph {
+    explicit WindowGraph(core::CapturedGraph&& g, int pairs = 0)
+        : core::CapturedGraph(std::move(g)), decode_pairs(pairs) {}
+    int decode_pairs;
+};
+
 /// The MTP block's chain: its scratch (one row), its inputs and its graphs by draft count.
 struct Drafts {
     Work w;
@@ -95,7 +102,7 @@ struct Drafts {
     int32_t* io = nullptr;      // [0] the first step's position, [1] its token, [2..] each draft
     int32_t* io_h = nullptr;    // pinned
     float* lp_h = nullptr;      // pinned
-    std::map<uint64_t, core::CapturedGraph> graphs;
+    std::map<uint64_t, WindowGraph> graphs;
     std::set<uint64_t> direct;
     int pending = 0;
 };
@@ -439,7 +446,7 @@ private:
         float *logits = nullptr, *tap = nullptr, *h_last = nullptr;
         int32_t* pick = nullptr;
         Drafts ds;
-        std::map<uint64_t, core::CapturedGraph> graphs;
+        std::map<uint64_t, WindowGraph> graphs;
         std::map<uint64_t, core::CapturedGraph> settle_graphs;
     };
     bool init_tp2(std::string& err);
@@ -536,7 +543,14 @@ private:
     float *gs_ = nullptr, *gs_win_ = nullptr, *gconv_ = nullptr;
     float *rec_in_ = nullptr, *rec_conv_ = nullptr, *rec_ab_ = nullptr;
     size_t gs_floats_ = 0;
-    std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: keys' bound, head rows, rows
+    // Immutable for the session and all its captured shapes.
+    const kernels::exl3_core::Mode decode_mode_ = kernels::exl3_core::requested();
+    const bool decode_trace_ = kernels::exl3_core::trace_enabled();
+    bool decode_reported_ = false;
+    int decode_pairs_ = 0;
+    const char* decode_run_ = "direct";
+    void report_decode(const char* kind, int64_t pos, int rows);
+    std::map<uint64_t, WindowGraph> graphs_;   // by window shape: keys' bound, head rows, rows
     std::set<uint64_t> direct_;
     std::set<uint64_t> nocapture_;   // shapes whose graph found no device memory: they run direct
     float* logits_ = nullptr;                // [w_.R][V]

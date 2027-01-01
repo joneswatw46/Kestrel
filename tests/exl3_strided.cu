@@ -211,6 +211,142 @@ struct Exl3SessionFixture {
         return refs;
     }
 
+    void decode_ab(const std::vector<unsigned long long>& experts, const exl3_ab::ShortRefs& refs,
+                   const std::vector<float>& x, const float* lat, float* storage) {
+        namespace ab = exl3_ab;
+        namespace ec = kernels::exl3_core;
+        constexpr int d = 768, f = 4096, groups = 10;
+        const auto st = m.stream();
+        auto* scratch = static_cast<uint8_t*>(m.prompt().exl3_scr_);
+        const auto layout = expert_layout_for(m.geo());
+        for (bool mixed : {false, true}) {
+            ExpertLayer layer;
+            layer.gu_type = layer.d_type = 166;
+            layer.blob_bytes = ec::blob_bytes;
+            std::vector<kernels::Exl3GatelessDesc> table;
+            size_t bytes = 0;
+            for (int e = 0; e < m.geo().n_expert; ++e) {
+                const int type = mixed && e == ab::expert_stride ? 164 : 166;
+                layer.expert_gu_type.push_back(type);
+                layer.expert_up_type.push_back(type);
+                layer.expert_d_type.push_back(166);
+                layer.expert_off.push_back(bytes);
+                layer.expert_bytes.push_back(kernels::cpu::exl3_gateless_blob_bytes(type, 166, d, f));
+                bytes += layer.expert_bytes.back();
+                table.push_back(kernels::exl3_gateless_desc(type, 166, d, f));
+            }
+            const bool uniform = ec::decode_layout(layer, table, m.geo().n_expert);
+            ab::require(uniform == !mixed, "v8 metadata");
+            const auto desc = upload(table);
+            auto ptrs = experts;
+            std::vector<double> alt;
+            if (mixed) {
+                // A real 2-bit up / 3-bit down blob, with shifted vectors.
+                std::vector<uint16_t> blob(layer.expert_bytes[ab::expert_stride] / 2);
+                const auto* src = reinterpret_cast<const uint8_t*>(experts[1]) + ec::blob_bytes - blob.size() * 2;
+                check(cudaMemcpy(blob.data(), src, blob.size() * 2, cudaMemcpyDeviceToHost));
+                alt = ab::reference(blob, x, 164);
+                ptrs[1] = reinterpret_cast<unsigned long long>(upload(blob));
+            }
+            for (int rows : {1, 2, 4, 5, 8, 9, 17}) {
+                const int pairs = groups * rows;
+                std::vector<int32_t> ids(pairs), dst(pairs), tokens(pairs), starts;
+                std::vector<double> oracle(size_t(pairs) * d);
+                for (int e = 0; e < groups; ++e) {
+                    starts.push_back(e * rows);
+                    const auto& ref = mixed && e == 1 ? alt : refs[e];
+                    for (int r = 0; r < rows; ++r) {
+                        const int j = e * rows + r;
+                        tokens[j] = rows - 1 - r;
+                        dst[j] = tokens[j] * groups + groups - 1 - e;
+                        ids[dst[j]] = e * ab::expert_stride;
+                        std::copy_n(ref.data() + tokens[j] * d, d, oracle.data() + dst[j] * d);
+                    }
+                }
+                starts.push_back(pairs);
+                auto addresses = ptrs;
+                if (rows == 17) {
+                    starts.insert(starts.begin() + 3, starts[3]);
+                    addresses.insert(addresses.begin() + 3, 0ull);
+                }
+                const int ng = int(addresses.size());
+                const auto tab = upload(addresses);
+                const auto bounds = upload(starts), tok = upload(tokens), scatter = upload(dst);
+                const auto count = upload(std::vector<int32_t>{ng}), expert_ids = upload(ids);
+                const ab::Output out{storage, size_t(pairs) * d, st};
+                ec::Mode mode{};
+                auto invoke = [&] {
+                    return kernels::exl3_expert_grouped_gateless_v8_dev(
+                        d, f, desc, expert_ids, tab, bounds, count, scatter, tok, ng, pairs, lat, scratch,
+                        out.data(), st, rows == 17 ? 3 : 0, 16.f, mode, uniform);
+                };
+                const auto plane = [=](size_t n) {
+                    return pairs * n * 4 + ((pairs * (n / 128) * 4 + 255) & ~size_t(255));
+                };
+                const size_t up = plane(d), down = up + pairs * f * 4 + plane(f);
+                const size_t size = kernels::native_expert_scratch_bytes(layout, pairs);
+                ab::require(down + pairs * d * 4 <= size, "v8 scratch");
+                std::vector<float> baseline, projections;
+                auto poison = [&] {
+                    out.poison();
+                    check(cudaMemsetAsync(scratch, 0xff, size, st));
+                };
+                auto compare = [&](bool first) {
+                    auto y = out.read();
+                    std::vector<float> raw(pairs * (f + d));
+                    check(cudaMemcpy(raw.data(), scratch + up, pairs * f * 4, cudaMemcpyDeviceToHost));
+                    check(cudaMemcpy(raw.data() + pairs * f, scratch + down, pairs * d * 4, cudaMemcpyDeviceToHost));
+                    for (float v : raw) ab::require(std::isfinite(v), "v8 projection hole");
+                    if (first) {
+                        projections = raw;
+                        baseline = y;
+                        std::printf("EXL3 v8 rows=%d mixed=%d oracle=cpu-fp64 rel_l2=%g\n", rows, int(mixed), ab::l2(oracle, y));
+                    }
+                    ab::identical(projections, raw);
+                    ab::identical(baseline, y);
+                };
+                for (int k = 0; k < 5; ++k) {
+                    mode = ec::parse(ab::modes[k]);
+                    const bool fixed = !mixed && (k == 1 || k == 3);
+                    poison();
+                    ab::V8Trace trace(fixed);
+                    if (!k) {
+                        // The original descriptor-table entry point is the control.
+                        kernels::exl3_expert_grouped_gateless_v8_dev(
+                            d, f, desc, expert_ids, tab, bounds, count, scatter, tok, ng, pairs, lat, scratch,
+                            out.data(), st, rows == 17 ? 3 : 0, 16.f);
+                    } else ab::require(invoke() == fixed, "v8 selector");
+                    trace.verify();
+                    compare(!k);
+                }
+                for (int k : {1, 3}) {
+                    mode = ec::parse(ab::modes[k]);
+                    cudaGraph_t graph{};
+                    cudaGraphExec_t exec{};
+                    {
+                        ab::V8Trace trace(!mixed);
+                        check(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+                        invoke();
+                        check(cudaStreamEndCapture(st, &graph));
+                        trace.verify();
+                    }
+                    check(cudaGraphInstantiate(&exec, graph, 0));
+                    mode = {};
+                    for (int j = 0; j < 2; ++j) {
+                        poison();
+                        check(cudaGraphLaunch(exec, st));
+                        compare(false);
+                    }
+                    check(cudaGraphExecDestroy(exec));
+                    check(cudaGraphDestroy(graph));
+                    std::printf("EXL3 v8 graph rows=%d mixed=%d capture=%s fixed=%d replays=2\n",
+                                rows, int(mixed), ab::modes[k], int(!mixed));
+                }
+                ab::bench(mixed ? "v8-mixed" : "v8-decode", rows, out, invoke, baseline, &mode);
+            }
+        }
+    }
+
     void core_ab() {
         namespace ab = exl3_ab;
         constexpr int d = 768, f = 4096, max_rows = 2049;
@@ -235,7 +371,13 @@ struct Exl3SessionFixture {
         ab::require(storage, "core output allocation");
         const auto layout = expert_layout_for(g);
 
-        // Same grouped PDL chain as decode. One group selects a single
+        int device = 0, sms = 0;
+        check(cudaGetDevice(&device));
+        check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+        if (sms > 64) decode_ab(experts, refs, x, lat, storage);
+        else std::puts("EXL3 v8 rows unavailable: small-SM shared reduction");
+
+        // Legacy descriptor-free grouped PDL chain. One group selects a single
         // band twice, ten selects paired up and single down.
         for (int rows : {1, 2, 4, 5, 8, 9, 17, 24}) {
             for (int groups : {1, 10}) {

@@ -152,6 +152,8 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
     batch_logits_ = nullptr;
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
+    decode_pairs_ = 0;
+    decode_run_ = "direct";
     stage(w_, tokens, rows, pos0);
     const int64_t keys = keys_of(pos0 + rows - 1);
     bool ok = true;
@@ -165,6 +167,8 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
             auto it = graphs_.find(key);
             if (it != graphs_.end()) {
                 ok = it->second.launch(stream_, err);
+                decode_pairs_ = it->second.decode_pairs;
+                decode_run_ = "replay";
             } else if (direct_.insert(key).second || nocapture_.count(key) != 0 ||
                        std::getenv("KESTREL_NATIVE_DUMP")) {   // a shape's first window runs direct, as does one whose graph found no device memory
                 embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
@@ -184,13 +188,15 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                     ok = gr.end(stream_, err, Priority::Captured) && gr.launch(stream_, err);
                 }
                 if (ok) {
-                    graphs_.emplace(key, std::move(gr));
+                    graphs_.try_emplace(key, std::move(gr), decode_pairs_);
+                    decode_run_ = "capture_launch";
                 } else if (gr.status() == cudaErrorMemoryAllocation) {   // the graph found no device memory and nothing ran: run the window direct
                     (void) cudaGetLastError();
                     err.clear();
                     (void) cudaStreamSynchronize(stream_);
                     evict_graphs();
                     nocapture_.insert(key);
+                    decode_pairs_ = 0;
                     embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
                     body(w_, rows, head, keys, true, -1, vhead);
                     ok = true;
@@ -950,15 +956,23 @@ const int32_t* Session::moe_route(Work& w, const MoeWeights& mw, const float* x,
     return ids;
 }
 
+void Session::report_decode(const char* kind, int64_t pos, int rows) {
+    if (!decode_pairs_ || (!decode_trace_ && decode_reported_)) return;
+    basalt::log::info("basalt", "EXL3 core decode kernel=v8_k6_2word mode=%s kind=%s run=%s pos=%lld rows=%d projection_pairs=%d",
+                      decode_mode_.swizzle ? "both" : "short", kind, decode_run_, (long long) pos, rows, decode_pairs_);
+    decode_reported_ = true;
+}
+
 void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t* ids) {
     const int LT = g_.n_latent, k = g_.n_used;
     TierExperts& ex = *m_.experts();
     if (const auto* descs = m_.exl3_descs(mw.layer)) {
         const int pairs = rows * k;
         bk::moe_plan(ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
-        bk::exl3_expert_grouped_gateless_v8_dev(
+        if (bk::exl3_expert_grouped_gateless_v8_dev(
             LT, g_.n_ff_exp, descs, ids, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok,
-            std::min(pairs, g_.n_expert), pairs, w.lat, w.ex_scr, w.ex_rows, stream_, 0, g_.clamp);
+            std::min(pairs, g_.n_expert), pairs, w.lat, w.ex_scr, w.ex_rows, stream_, 0, g_.clamp,
+            decode_mode_, m_.decode_uniform())) ++decode_pairs_;
         return;
     }
     bk::NativeExpertLayout L = expert_layout_for(g_);

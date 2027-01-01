@@ -2,6 +2,7 @@
 // memory, the context sized from what they leave, then the routed experts to core::ExpertTier, which keeps on the card as
 // many as the rest of it holds and the others in RAM.
 #include "models/mistral5/model.hpp"
+#include "basalt/kernels/exl3_core.hpp"
 #include "models/mistral5/residency.hpp"
 
 #include "models/mistral5/experts.hpp"
@@ -650,6 +651,10 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     desc_.n_expert_shared = 1;
     desc_.context_length = g.context_length;
     exl3_descs_.clear();
+    decode_uniform_ = pack_.native_mode && !g.exl3_v8 && !pack_.experts.empty() &&
+                      g.ex_gu_type == 166 && g.ex_d_type == 166 &&
+                      g.ex_blob_bytes == kernels::exl3_core::blob_bytes;
+    uint64_t layer_offset = 0;
     for (const ExpertLayer& e : pack_.experts) {
         desc_.expert_gate_up_type.push_back(e.gu_type);
         desc_.expert_down_type.push_back(e.d_type);
@@ -657,12 +662,16 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
             std::vector<kernels::Exl3GatelessDesc> descs((size_t) g.n_expert);
             for (int i = 0; i < g.n_expert; ++i)
                 descs[(size_t) i] = kernels::exl3_gateless_desc(e.gu_type_of(i), e.d_type_of(i), g.n_latent, g.n_ff_exp);
+            decode_uniform_ = decode_uniform_ && e.offset == layer_offset &&
+                              kernels::exl3_core::decode_layout(e, descs, g.n_expert);
+            layer_offset += kernels::exl3_core::blob_bytes * g.n_expert;
             const size_t dbytes = descs.size() * sizeof(kernels::Exl3GatelessDesc);
             auto* ddev = static_cast<kernels::Exl3GatelessDesc*>(device_buf(dbytes));
             if (!ddev || cudaMemcpy(ddev, descs.data(), dbytes, cudaMemcpyHostToDevice) != cudaSuccess)
                 return fail("cannot upload EXL3 v8 expert descriptors");
             exl3_descs_.push_back(ddev);
         } else {
+            decode_uniform_ = false;
             exl3_descs_.push_back(nullptr);
         }
     }

@@ -98,6 +98,42 @@ struct DecodeCapture {
     void verify() const { require(matched && launches == 2, "wrong short graph capture"); }
 };
 
+// No CUDA queries inside capture. Compare actual launch stubs after
+// EndCapture, including both directions of the dynamic v8 control.
+struct V8Trace {
+    static inline const void* known[2][2]{};
+    static inline const void* seen[2]{};
+    static inline int count;
+    static inline bool valid, expected;
+
+    static void record(const void* fn, bool candidate, bool up, int warps, int rows, int dynamic) noexcept {
+        valid &= count++ == (up ? 0 : 1) && expected == candidate && fn &&
+                 warps == (up ? 6 : 4) && !rows && !dynamic;
+        seen[up] = fn;
+    }
+    explicit V8Trace(bool fixed) {
+        expected = fixed;
+        count = 0;
+        valid = true;
+        exp::observe = record;
+    }
+    ~V8Trace() { exp::observe = nullptr; }
+    void verify() const {
+        require(valid && count == 2 && seen[0] != seen[1], "v8 launch order");
+        for (int up : {1, 0}) {
+            auto& fn = known[expected][up];
+            require(seen[up] != known[!expected][up] && (!fn || fn == seen[up]), "v8 kernel identity");
+            if (fn) continue;
+            fn = seen[up];
+            cudaFuncAttributes a{};
+            check(cudaFuncGetAttributes(&a, fn));
+            std::printf("EXL3 core kernel=v8 candidate=%d projection=%s warps=%d fn=%p regs=%d local_B=%zu "
+                        "static_B=%zu dynamic_B=0\n", int(expected), up ? "up" : "down", up ? 6 : 4,
+                        fn, a.numRegs, a.localSizeBytes, a.sharedSizeBytes);
+        }
+    }
+};
+
 inline void identical(const std::vector<float>& a, const std::vector<float>& b) {
     require(a.size() == b.size() && !std::memcmp(a.data(), b.data(), a.size() * sizeof(float)), "bitwise mismatch");
 }
@@ -120,14 +156,14 @@ inline double l2(const std::vector<T>& ref, const std::vector<float>& got) {
 // are temporary and released before the next expert is generated.
 using ShortRefs = std::array<std::vector<double>, 10>;
 inline constexpr int expert_stride = 23;
-inline std::vector<double> reference(const std::vector<uint16_t>& blob, const std::vector<float>& x) {
+inline std::vector<double> reference(const std::vector<uint16_t>& blob, const std::vector<float>& x, int up_type = 166) {
     constexpr int d = 768, f = 4096;
     const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
     const auto* scales = bytes + 2 * blob.size() - 4 * (d + f);
     std::vector<float> a(d * f), b(d * f);
     std::vector<double> result(24 * d);
-    bk::cpu::exl3_dequant_inner(166, bytes, d, f, a.data());
-    bk::cpu::exl3_dequant_inner(166, bytes + (scales - bytes) / 2, f, d, b.data());
+    bk::cpu::exl3_dequant_inner(up_type, bytes, d, f, a.data());
+    bk::cpu::exl3_dequant_inner(166, scales - d * f * 3 / 8, f, d, b.data());
     std::vector<double> input(d), hidden(f), out(d);
     for (int t = 0; t < 24; ++t) {
         std::copy_n(x.data() + t * d, d, input.data());
@@ -166,7 +202,8 @@ struct Output {
 inline constexpr const char* modes[] = {nullptr, "short", "pipeline", "both", "unknown"};
 
 template<class Invoke>
-void bench(const char* label, int rows, const Output& out, Invoke invoke, const std::vector<float>& baseline) {
+void bench(const char* label, int rows, const Output& out, Invoke invoke, const std::vector<float>& baseline,
+           exp::Mode* session_mode = nullptr) {
     // Correctness and all warm-ups already ran. No observers, transfers
     // or mode changes inside the event interval.
     cudaEvent_t start{}, end{};
@@ -177,6 +214,7 @@ void bench(const char* label, int rows, const Output& out, Invoke invoke, const 
         for (int i = 0; i < 4; ++i) {
             const int k = (round + i) % 4;
             select(modes[k]);
+            if (session_mode) *session_mode = exp::requested();
             out.poison();
             check(cudaEventRecord(start, out.st));
             invoke();

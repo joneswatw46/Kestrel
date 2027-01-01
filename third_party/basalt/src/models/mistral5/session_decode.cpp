@@ -158,6 +158,10 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
             if (!p || core::window_sync::host_sync(stream_) != cudaSuccess)
                 return {model::Status::Error, "mistral5: the pick failed"};
         }
+        // generate sets output_remaining only in its generation loop.
+        // Exclude prompt's last draw and diagnostic token-at-a-time prefill.
+        if (r.output_remaining > 0 && decode_pairs_)
+            report_decode(r.row_tokens ? "verify" : (n == 1 ? "single" : "window"), r.pos + t0, n);
         if (r.row_tokens) std::copy(p, p + n, r.row_tokens + t0);
         if (last && r.next_token) *r.next_token = p[head - 1];
         if (last && r.logits &&

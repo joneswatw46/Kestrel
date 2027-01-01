@@ -689,7 +689,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             mark(PrefillStage::TileDown);
             if (pipeline && swizzle) {
                 static thread_local bool reported = false;
-                if (!reported) basalt::log::info("basalt", "EXL3 core pipeline enqueued (swizzled up/down)");
+                if (!reported) basalt::log::info("basalt", "EXL3 core pipeline enqueued (packed-scale up/down)");
                 reported = true;
             }
             if (measure) timing->end_group();
