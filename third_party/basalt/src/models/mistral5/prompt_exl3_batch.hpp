@@ -1,6 +1,8 @@
 // Host-only policy for long, uniform EXL3 expert runs.
 #pragma once
 
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/kernels/exl3_tile.hpp"
 #include "models/mistral5/pack.hpp"
 
 namespace basalt::models::mistral5 {
@@ -14,45 +16,49 @@ inline Exl3Grouped prompt_exl3_grouped(const char* value) {
 
 struct Exl3BatchPolicy {
     bool strided;
-    bool reuse;
+    bool tile;
     bool grouped;
+    bool vector_activation;
 };
 
 inline Exl3BatchPolicy prompt_exl3_batch_policy(const char* mode, Exl3Grouped grouped) {
     // Explicit strided reproduces the fixed eight-slot, vector-activation path.
     // A standalone grouped opt-in still selects the original compact layout.
     const bool force_grouped = grouped == Exl3Grouped::On;
-    const bool reuse = (!mode || !*mode) && !force_grouped;
-    return {prompt_exl3_use_strided(mode, force_grouped), reuse,
-            force_grouped || (reuse && grouped == Exl3Grouped::Auto)};
+    const bool tile = (!mode || !*mode) && !force_grouped;
+    // Isolate the old scalar activation on identical waves, without
+    // attributing fused epilogue work to a zero standalone interval.
+    const bool scalar = mode && std::strcmp(mode, "strided-scalar") == 0;
+    return {scalar || prompt_exl3_use_strided(mode, force_grouped), tile,
+            force_grouped || (tile && grouped == Exl3Grouped::Auto), prompt_exl3_strided(mode)};
 }
 
-struct Exl3Batch {
-    int count;
-    bool overwrite_up;
+inline bool prompt_exl3_tile_supported(const Geometry& g, int gu, int dn) {
+    return !g.exl3_v8 && kernels::cpu::exl3_k2(gu) == 6 && gu == dn && g.n_latent == 768 && g.n_ff_exp == 4096 &&
+           g.n_expert > 0 && g.n_expert <= 65535;
+}
+
+struct Exl3TilePlan {
+    int small = 0, large = 0, rows = 0;
 };
 
-// The reuse path consumes runs in descending length order. All up weights
-// must survive a second tile, so keep both banks for a multi-tile batch.
-inline Exl3Batch prompt_exl3_batch(const Geometry& g, const int32_t* bounds, const int* experts,
-                                    int remaining, bool reuse) {
-    const int limit = std::min(remaining, kExl3PromptDq);
-    if (!reuse) return {limit, false};
-    int longest = 0;
-    for (int j = 0; j < limit; ++j) {
-        const int e = experts[j];
-        longest = std::max(longest, bounds[e + 1] - bounds[e]);
-    }
-    if (longest > kExl3PromptGemmTile) return {limit, false};
-
-    // Target 64 MiB of frequently reused scratch. One FP16 weight bank,
-    // one FP16 activation and one FP32 product, including any pitch padding.
-    // A pair is the smallest useful strided group even if it exceeds budget.
-    constexpr uint64_t budget = 64ull << 20;
-    const uint64_t bytes = 2ull * g.n_latent * g.n_ff_exp + 6ull * longest * std::max(g.n_latent, g.n_ff_exp);
-    int count = std::min(limit, std::max(2, int(budget / std::max<uint64_t>(1, bytes))));
-    if (count > 2 && remaining == count + 1) --count;  // leave a pair
-    return {count, true};
+// The kernels select the same runs from device bounds. Preserve descending
+// length order and the fixed eight-slot batches for all remaining experts.
+inline Exl3TilePlan prompt_exl3_tiles(const int32_t* bounds, std::vector<int>& gemm) {
+    namespace tile = basalt::kernels::exl3_tile;
+    static_assert(tile::capacity(kExl3PromptFusedRows) == 0 && tile::capacity(kExl3PromptFusedRows + 1));
+    Exl3TilePlan plan;
+    auto take = [&](int e) {
+        const int n = bounds[e + 1] - bounds[e];
+        const int cap = tile::capacity(n);
+        if (!cap) return false;
+        if (cap == tile::kShort) ++plan.small;
+        else ++plan.large;
+        plan.rows += n;
+        return true;
+    };
+    gemm.erase(std::remove_if(gemm.begin(), gemm.end(), take), gemm.end());
+    return plan;
 }
 
 }  // namespace basalt::models::mistral5

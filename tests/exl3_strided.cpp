@@ -14,11 +14,11 @@ static void require(bool ok, const char* why) {
 }
 
 struct Counts {
-    int calls = 0, padding = 0, reused = 0, compact = 0;
+    int calls = 0, padding = 0, compact = 0;
+    nano::Exl3TilePlan tiles;
 };
 
-static Counts check(const std::vector<int>& lengths, bool strided, bool reuse = false) {
-    const auto g = exl3_case::geometry(false);
+static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = false) {
     std::vector<int32_t> bounds{0};
     for (int n : lengths) bounds.push_back(bounds.back() + n);
     std::vector<int> small, gemm;
@@ -31,19 +31,21 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool reuse = 
     }
     Counts result;
     constexpr int batch = nano::kExl3PromptDq, tile = nano::kExl3PromptGemmTile;
-    for (int i = 0; i < (int) gemm.size();) {
-        const int remaining = (int) gemm.size() - i;
-        const auto group = nano::prompt_exl3_batch(g, bounds.data(), gemm.data() + i, remaining, reuse);
-        const int count = group.count;
-        require(count >= 1 && count <= std::min(batch, remaining), "bad batch size");
-        if (group.overwrite_up) {
-            ++result.reused;
-            require(reuse && strided, "unsafe bank reuse");
-            for (int j = 0; j < count; ++j)
-                require(lengths[gemm[i + j]] <= tile, "overwrote next tile's weights");
-        } else {
-            require(count == std::min(batch, remaining), "legacy batch size");
+    if (tiled) {
+        result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm);
+        int short_runs = 0, long_runs = 0, rows = 0;
+        for (int e = 0; e < (int) lengths.size(); ++e) {
+            if (lengths[e] < 25 || lengths[e] > 320) continue;
+            if (lengths[e] <= 128) ++short_runs;
+            else ++long_runs;
+            rows += lengths[e];
+            for (int i = bounds[e]; i < bounds[e + 1]; ++i) ++seen[i];
         }
+        require(result.tiles.small == short_runs && result.tiles.large == long_runs && result.tiles.rows == rows,
+                "whole-run tile selection");
+    }
+    for (int i = 0; i < (int) gemm.size(); i += batch) {
+        const int count = std::min(batch, (int) gemm.size() - i);
         for (int skip = 0; ; skip += tile) {
             const auto p = nano::prompt_exl3_gemm_wave(bounds.data(), gemm.data() + i, count, skip, strided);
             require(p.packed <= batch * tile, "wave exceeds scratch");
@@ -64,31 +66,79 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool reuse = 
             }
             require(live == p.live && p.packed == (p.pitch ? live * p.pitch : useful), "wave size");
             require(16 * (p.packed - useful) <= useful, "padding budget exceeded");
-            if (group.overwrite_up && count > 2)
-                require(6ll * (1 << 20) * count + 6ll * p.packed * g.n_ff_exp <= (64ll << 20), "scratch budget");
             if (!p.pitch && live > 1) ++result.compact;
             result.calls += p.pitch ? 1 : live;
             result.padding += p.packed - useful;
         }
-        i += count;
     }
     for (int hits : seen) require(hits == 1, "missing or duplicate pair");
     return result;
 }
 
+// Reconstruct the PTX ldmatrix.x4 lane mapping independently of the
+// production address functions. Every accumulator has one output owner.
+static void check_layout(int rows) {
+    namespace t = basalt::kernels::exl3_tile;
+    std::vector<int> output(rows * 128);
+    for (int warp = 0; warp < 16; ++warp) {
+        for (int lane = 0; lane < 32; ++lane) {
+            for (int strip = 0; strip < rows / 64; ++strip) {
+                const int r = t::row_base(warp, strip), c = t::col_base(warp);
+                for (int j = 0; j < 4; ++j) {
+                    for (int u = 0; u < 4; ++u) {
+                        const int row = r + lane / 4 + 8 * (u / 2);
+                        const int col = c + 8 * j + 2 * (lane % 4) + u % 2;
+                        require(row < rows && col < 128, "MMA accumulator coordinate");
+                        ++output[row * 128 + col];
+                    }
+                    const int supplier = 8 * j + lane / 4;
+                    for (int k = 0; k < 64; k += 16) {
+                        for (int e = 0; e < 2; ++e) {
+                            const int offset = 2 * (lane % 4) + e;
+                            const int a = t::a_address(r, k, supplier) + offset;
+                            require(a < rows * 64 && a == t::activation(r + 8 * (j % 2) + lane / 4,
+                                    k + 8 * (j / 2) + offset), "A lane permutation");
+                            for (int n : {c, c + 16}) {
+                                const int b = t::b_address(n, k, supplier) + offset;
+                                const int out = n + 8 * (j / 2) + lane / 4;
+                                const int rot = (out % 16 + 2 * (out / 16)) % 16;
+                                require(b == (out / 16 * 16 + rot) * 72 + k + 8 * (j % 2) + offset,
+                                        "B lane permutation");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (int hits : output) require(hits == 1, "missing or duplicate MMA output");
+}
+
 int main() {
+    check_layout(128);
+    check_layout(320);
+    auto g = exl3_case::geometry(false);
+    require(nano::prompt_exl3_tile_supported(g, 166, 166), "Nano K2=6");
+    require(!nano::prompt_exl3_tile_supported(g, 166, 164) &&
+            !nano::prompt_exl3_tile_supported(g, 168, 166) &&
+            !nano::prompt_exl3_tile_supported(exl3_case::geometry(true), 166, 166), "unsupported EXL3 rate");
+    g.n_latent = 1024;
+    require(!nano::prompt_exl3_tile_supported(g, 166, 166), "unsupported geometry");
     auto policy = [](const char* mode, const char* grouped) {
         return nano::prompt_exl3_batch_policy(mode, nano::prompt_exl3_grouped(grouped));
     };
     auto def = policy(nullptr, nullptr);
-    require(def.strided && def.reuse && def.grouped, "default hybrid dispatch");
-    require(policy("", "").reuse && policy("", "").grouped, "empty default");
-    require(policy(nullptr, "0").reuse && !policy(nullptr, "0").grouped, "disable grouped fallback");
-    require(!policy(nullptr, "1").strided && !policy(nullptr, "1").reuse && policy(nullptr, "on").grouped,
+    require(def.strided && def.tile && def.grouped && !def.vector_activation, "default hybrid dispatch");
+    require(policy("", "").tile && policy("", "").grouped, "empty default");
+    require(policy(nullptr, "0").tile && !policy(nullptr, "0").grouped, "disable grouped fallback");
+    require(!policy(nullptr, "1").strided && !policy(nullptr, "1").tile && policy(nullptr, "on").grouped,
             "legacy compact grouped");
-    require(policy("strided", nullptr).strided && !policy("strided", nullptr).reuse &&
+    require(policy("strided", nullptr).strided && !policy("strided", nullptr).tile &&
             !policy("strided", nullptr).grouped && policy("strided", "1").grouped, "fixed strided rollback");
-    require(!policy("gemm", nullptr).reuse && !policy("gemm", nullptr).grouped, "GEMM rollback");
+    const auto scalar = policy("strided-scalar", nullptr);
+    require(scalar.strided && !scalar.tile && !scalar.grouped && !scalar.vector_activation &&
+            policy("strided", nullptr).vector_activation, "isolate scalar activation");
+    require(!policy("gemm", nullptr).tile && !policy("gemm", nullptr).grouped, "GEMM rollback");
     require(nano::prompt_exl3_strided("strided"), "opt-in");
     require(!nano::prompt_exl3_strided(nullptr), "default changed");
     for (auto mode : {"", "gemm", "fused", "fused2", "strided2"})
@@ -122,21 +172,23 @@ int main() {
     require(ragged.calls == 64 && ragged.padding == 1792, "ragged batching");
     std::printf("ragged rows=16384 calls/projection=%d padding=%d\n", ragged.calls, ragged.padding);
 
-    const auto cached = check(skew, true, true);
-    require(cached.calls == 123 && cached.reused == 123 && cached.padding == 914, "16K adaptive waves");
-    std::printf("adaptive rows=16384 calls/projection=%d padding=%d reused=%d\n",
-                cached.calls, cached.padding, cached.reused);
-    require(check(std::vector<int>(512, 320), true, true).reused == 128, "balanced 16K");
-    require(check(std::vector<int>(512, 80), true, true).reused == 64, "balanced 4K");
-    std::vector<int> uneven(64, 80);
-    for (int i = 0; i < 4; ++i) {
-        uneven[i] = 110;
-        uneven[i + 32] = 50;
+    const auto hybrid = check(skew, true, true);
+    require(hybrid.calls == 32 && hybrid.padding == 896 && hybrid.tiles.rows == 49024, "16K mixed dispatch");
+    std::printf("16K skew calls/projection=%d padding=%d tiled=%d pairs=%d\n",
+                hybrid.calls, hybrid.padding, hybrid.tiles.large + hybrid.tiles.small, hybrid.tiles.rows);
+    const auto balanced = check(std::vector<int>(512, 320), true, true);
+    require(!balanced.calls && balanced.tiles.large == 512 && balanced.tiles.rows == 163840, "16K whole run");
+    require(check(std::vector<int>(512, 80), true, true).tiles.small == 512, "4K whole run");
+    check({0, 1, 24, 25, 64, 127, 128, 129, 255, 319, 320, 321, 2048, 2049, 16384}, true, true);
+    std::vector<int> uneven(128, 320);
+    for (int e = 0; e < 8; ++e) {
+        const int move = e < 4 ? 100 : 1;
+        uneven[e] -= move;
+        uneven[e + 64] += move;
     }
-    const auto hybrid = check(uneven, true, true);
-    require(hybrid.compact == 2 && hybrid.reused == 9 && hybrid.padding == 0, "hybrid fallback");
-    require(check({2048, 2048}, true, true).reused == 1, "last allowed overwrite");
-    require(check({2049, 2048, 25}, true, true).reused == 0, "preserve long runs");
+    const auto mixed = check(uneven, true, true);
+    require(mixed.compact == 1 && mixed.tiles.rows == 37996 && mixed.padding == 0, "compact fallback");
+    require(check(uneven, true).compact == 2, "fixed compact batches");
     std::mt19937 rng(167);
     for (int trial = 0; trial < 512; ++trial) {
         std::vector<int> runs(1 + rng() % 64);

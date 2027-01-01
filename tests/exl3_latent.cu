@@ -173,17 +173,20 @@ static void layer(int n, int capacity, bool mixed) {
                 require(started && !combined && gathers == scatters);
                 ++gathers;
                 intact();
-            } else if (stage == Stage::Scatter) {
+            } else if (stage == Stage::TileUp) {
+                require(!combined && gathers == scatters + 1);
+                intact();
+            } else if (stage == Stage::Scatter || stage == Stage::TileDown) {
                 require(!combined && gathers == scatters + 1);
                 ++scatters;
             } else if (stage == Stage::Combine) {
-                // Ten equal runs. At 258 rows five slots fit. At 512
-                // rows three fit (3+3+2+2). Longer fixtures span tiles.
+                // Ten equal runs. Whole-run tiles share the cast, while
+                // the cuBLAS path processes two batches per Kestrel chunk.
                 const int tile = mixed ? 256 : nano::kExl3PromptGemmTile;
                 const int batch = mixed ? 1 : nano::kExl3PromptDq;
                 const auto policy = nano::prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"),
                         nano::prompt_exl3_grouped(std::getenv("KESTREL_EXL3_GROUPED_GEMM")));
-                const int waves = !mixed && policy.reuse && n == 512 ? 4 :
+                const int waves = !mixed && policy.tile && basalt::kernels::exl3_tile::capacity(n) ? 1 :
                         ((g.n_used + batch - 1) / batch) * ((n + tile - 1) / tile);
                 require(!combined && gathers == waves && scatters == waves);
                 combined = true;

@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace basalt::kernels {
 namespace {
@@ -128,14 +129,17 @@ static_assert(8 * kDqHalfK * sizeof(__half) <= kDqSmem, "the fp16 staging layout
 // 2. Each thread reads 16 rows of one input column, runs the outputs' stages 1..4 in registers and 5..7 in three
 //    shuffles, scales, and stores fp16 into the shared staging layout.
 // 3. Consecutive lanes read 8 halfs each (one uint4) of four rows and write them with 16-byte stores.
-template<class Codes>
-__device__ void exl3_dequant_stage(const Codes& codes, const DqMat& M, int kb, int nb, float* __restrict__ sm) {
+template<class Codes, class Consumer = void>
+__device__ __forceinline__ void exl3_dequant_stage(const Codes& codes, const DqMat& M, int kb, int nb,
+                                                    float* __restrict__ sm, Consumer* product = nullptr) {
     const uint32_t* __restrict__ w = M.w;
     const __half* __restrict__ suh = M.suh;
     const __half* __restrict__ svh = M.svh;
     uint16_t* __restrict__ dst = M.dst;
     const int n_in = M.n_in, row_mul = M.row_mul, row_add = M.row_add;
-    const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    int t = threadIdx.x;
+    if constexpr (!std::is_void_v<Consumer>) t = Consumer::tid();
+    const int warp = t >> 5, lane = t & 31;
     const int kt_n = n_in / 16;
     const int n8 = warp >> 1, b = warp & 1, g = lane >> 2, p = lane & 3;
     float v[8][2][2];   // [kt][8-wide half][pair element]: a row's stages 1..4 of the input transform
@@ -200,6 +204,7 @@ __device__ void exl3_dequant_stage(const Codes& codes, const DqMat& M, int kb, i
     __half* __restrict__ sh = (__half*) sm;
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
+        if constexpr (!std::is_void_v<Consumer>) product->prefetch(kb * kHad + 64 * h);
         // the half's 64 input columns as floats: [column][row group][row]
         const int wrow = n8 * kDqRowGrp + 8 * b + g;
 #pragma unroll
@@ -238,21 +243,26 @@ __device__ void exl3_dequant_stage(const Codes& codes, const DqMat& M, int kb, i
             const int rp = (r + 2 * kr) & 15;
             sh[kr * kDqHalfK + rp * kDqHalfRow + cr] = __float2half(x[r]);
         }
-        __syncthreads();
+        if constexpr (!std::is_void_v<Consumer>) {
+            // The consumer synchronizes the weight and activation producers.
+            product->consume(sh, h);
+        } else {
+            __syncthreads();
 #pragma unroll
-        for (int it = 0; it < 2; ++it) {
-            const int R = 4 * (warp + 16 * it) + (lane >> 3);
-            const int k = R >> 4, r = R & 15, q = lane & 7;
-            const int rp = (r + 2 * k) & 15;
-            const size_t roff = (size_t) (((nb * kHad + R) * row_mul + row_add)) * n_in;
-            const int col = kb * kHad + 64 * h + 8 * q;
-            const uint4 val = *(const uint4*) (sh + k * kDqHalfK + rp * kDqHalfRow + 8 * q);
-            if (vec) {
-                *(uint4*) (dst + roff + col) = val;
-            } else {
-                const __half* hv = (const __half*) &val;
+            for (int it = 0; it < 2; ++it) {
+                const int R = 4 * (warp + 16 * it) + (lane >> 3);
+                const int k = R >> 4, r = R & 15, q = lane & 7;
+                const int rp = (r + 2 * k) & 15;
+                const size_t roff = (size_t) (((nb * kHad + R) * row_mul + row_add)) * n_in;
+                const int col = kb * kHad + 64 * h + 8 * q;
+                const uint4 val = *(const uint4*) (sh + k * kDqHalfK + rp * kDqHalfRow + 8 * q);
+                if (vec) {
+                    *(uint4*) (dst + roff + col) = val;
+                } else {
+                    const __half* hv = (const __half*) &val;
 #pragma unroll
-                for (int j = 0; j < 8; ++j) dst[roff + col + j] = __half_as_ushort(hv[j]);
+                    for (int j = 0; j < 8; ++j) dst[roff + col + j] = __half_as_ushort(hv[j]);
+                }
             }
         }
         if (h == 0) __syncthreads();

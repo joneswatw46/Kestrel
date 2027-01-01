@@ -474,14 +474,33 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                          CUDA_R_32F, m, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
             throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
     };
+    Exl3TilePlan tiles;
+    if (policy.tile && !gemm.empty() && prompt_exl3_tile_supported(g, gu, dn_type) &&
+        rows <= wave_cap && up_ptrs_ && exl3_prefill_hid_ && bk::exl3_tile::ready()) {
+        for (int e : gemm)
+            if (!prompt_exl3_host_blob(up_h_, l, e, NE))
+                throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
+        tiles = prompt_exl3_tiles(exl3_bounds_h_, gemm);
+    }
     mark(PrefillStage::Plan);
-    for (int i = 0; i < (int) gemm.size();) {
-        const auto group = prompt_exl3_batch(g, exl3_bounds_h_, gemm.data() + i, (int) gemm.size() - i, policy.reuse);
-        const int count = group.count;
-        // The down reconstruction runs after activation on the same stream.
-        // Only a final tile may overwrite the up projection's weights.
-        uint16_t* down_bank = group.overwrite_up ? exl3_up_f16_ : exl3_dn_f16_;
-        if (timing && group.overwrite_up) ++timing->reused_banks;
+    if (tiles.rows) {
+        // Cast each token once. Both products finish before cuBLAS reuses
+        // the activation scratch. Hidden rows use the sorted pair index.
+        bk::exl3_f32_to_f16(lat, exl3_gemm_act_, (int64_t) rows * LT, st);
+        mark(PrefillStage::Gather);
+        const bk::exl3_tile::Product product{up_ptrs_ + (size_t) l * NE, eb_.bounds, eb_.tok, eb_.dst,
+                                            exl3_gemm_act_, exl3_prefill_hid_, out, up_bytes, vec, g.clamp};
+        bk::exl3_tile::project(product, NE, true, tiles.small != 0, tiles.large != 0, st);
+        mark(PrefillStage::TileUp);
+        bk::exl3_tile::project(product, NE, false, tiles.small != 0, tiles.large != 0, st);
+        mark(PrefillStage::TileDown);
+        if (timing) {
+            timing->tile_experts += tiles.small + tiles.large;
+            timing->tile_rows += tiles.rows;
+        }
+    }
+    for (int i = 0; i < (int) gemm.size(); i += batch) {
+        const int count = std::min(batch, (int) gemm.size() - i);
         const void* blobs[kExl3PromptDq];
         uint16_t *up[kExl3PromptDq], *down[kExl3PromptDq];
         for (int j = 0; j < count; ++j) {
@@ -490,7 +509,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             if (!blob) throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
             blobs[j] = blob;
             up[j] = exl3_up_f16_ + (size_t) j * matrix;
-            down[j] = down_bank + (size_t) j * matrix;
+            down[j] = exl3_dn_f16_ + (size_t) j * matrix;
         }
         auto dequant_down = [&] {
             bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st, strided);
@@ -600,7 +619,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
             run_group(true);
             mark(PrefillStage::Up);
-            if (pitch && !policy.reuse)
+            if (pitch && policy.vector_activation)
                 expert_wave_activation(exl3_gemm_prod_, exl3_gemm_act_, packed, F, g.clamp, st);
             else
                 expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
@@ -622,7 +641,6 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             }
             mark(PrefillStage::Scatter);
         }
-        i += count;
     }
 
     if (!fused.empty()) {

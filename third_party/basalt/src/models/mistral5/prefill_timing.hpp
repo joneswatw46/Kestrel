@@ -12,7 +12,7 @@ namespace basalt::models::mistral5 {
 enum class PrefillStage {
     Other, Attention, Finish,
     Experts, Route, Staging, Sort, Bounds, Plan, Dequant, Gather, Up, Activation, Down, Scatter, Small, Fused, Combine,
-    Count
+    TileUp, TileDown, Count
 };
 
 struct PrefillTimes {
@@ -45,7 +45,8 @@ public:
     int strided_gemms = 0;
     int grouped_attempts = 0;
     int grouped_gemms = 0;
-    int reused_banks = 0;
+    int tile_experts = 0;
+    int tile_rows = 0;
     PrefillStageClock(PrefillStageClock*& active, Events events) : active_(active), events_(events) {
         if (!events_.enabled()) return;
         mark(PrefillStage::Other);  // baseline
