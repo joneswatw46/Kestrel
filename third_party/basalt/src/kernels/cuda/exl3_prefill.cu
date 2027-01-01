@@ -15,6 +15,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdlib>
+#include <cstring>
 
 namespace basalt::kernels {
 namespace {
@@ -263,8 +264,17 @@ void exl3_prefill_plan(const int32_t* bounds, int n_expert, Exl3PrefillTile* til
     check("exl3 prefill plan");
 }
 
+static bool prefill_legacy_smem() {
+    const char* env = std::getenv("KESTREL_EXL3_PREFILL");
+    return env && std::strcmp(env, "fused") == 0;
+}
+
 void exl3_prefill_dense(int type, int n_in, int n_out, const void* trellis, const void* suh, const void* svh,
                         const uint16_t* x, int rows, float* y, int ld_y, void* stream) {
+    if (!prefill_legacy_smem()) {
+        exl3_prefill_dense_fused2(type, n_in, n_out, trellis, suh, svh, x, rows, y, ld_y, stream);
+        return;
+    }
     if (rows <= 0 || n_in <= 0 || n_out <= 0) return;
     if (!cpu::exl3_supported(type) || n_in % kHad || n_out % kHad) {
         basalt::log::error("basalt", "exl3_prefill_dense: type %d geometry %d x %d", type, n_in, n_out);
@@ -283,6 +293,11 @@ void exl3_prefill_moe(int type, int n_in, int n_out, size_t mat_off, size_t suh_
                       const unsigned long long* blobs, const Exl3PrefillTile* tiles, const int32_t* n_tiles,
                       int max_tiles, const float* x_f32, const uint16_t* x_f16, const int32_t* tok, const int32_t* dst,
                       int x_width, float* out_f32, uint16_t* out_f16, int out_width, float relu2_cap, void* stream) {
+    if (!prefill_legacy_smem()) {
+        exl3_prefill_moe_fused2(type, n_in, n_out, mat_off, suh_off, svh_off, blobs, tiles, n_tiles, max_tiles, x_f32,
+                                x_f16, tok, dst, x_width, out_f32, out_f16, out_width, relu2_cap, stream);
+        return;
+    }
     if (max_tiles <= 0) return;
     if (!cpu::exl3_supported(type) || n_in % kHad || n_out % kHad) {
         basalt::log::error("basalt", "exl3_prefill_moe: type %d geometry %d x %d", type, n_in, n_out);
