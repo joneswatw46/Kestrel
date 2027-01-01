@@ -13,6 +13,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
+#include "models/mistral5/work_scratch.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -23,11 +24,6 @@ namespace bk = basalt::kernels;
 namespace {
 
 size_t q8_bytes(int64_t rows, int64_t K) { return (size_t) rows * (size_t) (K / 32) * 36; }
-
-int64_t proj_width(const Geometry& g) {
-    return std::max<int64_t>({(int64_t) g.gdp.conv_cols() + g.gdp.out_cols(), (int64_t) g.n_head * g.head_dim + 2 * g.head_dim,
-                              2 * (int64_t) g.n_embd});   // the MTP block's concatenated input too
-}
 
 // The forward's scratch of `R` rows through `a` (bytes -> pointer). `context`: the keys an attention row reads at most.
 // `batch`: every row on the window kernels. `reuse` packs the allocated layout, not the tier's placement budget.
@@ -43,65 +39,40 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.prompt = chunk;
     // Changing the tier's budget would change which experts decode on the CPU after the prompt.
     const bool share = chunk && reuse;
-    const int64_t hidden = R * E;
-    const size_t proj = (size_t) R * proj_width(g) * sizeof(float);
     const size_t planes = chunk ? ExpertBufs::hidden_bytes(g, R) : 0;
-    // A block uses either DeltaProduct or sparse attention.
-    const int64_t att = (int64_t) R * g.n_head * g.head_dim, idx = (int64_t) R * g.idx_heads * g.idx_dim;
-    const int64_t out = std::max((int64_t) R * g.gdp.out_cols(), chunk ? idx : 0);
-    // The expert outputs, sparse attention outputs and final rows are live at different times.
-    // Only the convolution needs the whole projection at once.
-    const int64_t conv = (int64_t) R * g.gdp.conv_cols(), pairs = P * g.n_latent;
-    const int64_t prefix = std::max(att + (int64_t) 2 * R * g.head_dim, 2 * hidden);
-    const int64_t front = std::max((int64_t) ((planes + 255) / 256 * 64), prefix);
-    const int64_t tail = std::max({att, pairs, hidden});
-    const bool split = share && front % 64 == 0 && front + tail <= (int64_t) (proj / sizeof(float));
-    // The router and MLP finish reading their inputs before their products write the hidden planes.
-    // Keep xr beyond QKV and the MTP concat, before the final rows. The two indexer buffers then share xa.
-    const bool pack = split && prefix % 64 == 0 && prefix + hidden <= front && out % 64 == 0 && 2 * out <= hidden;
-    // Once the experts have been combined their rows can hold the update. Keep it past both
-    // the sparse attention output and the final rows, which can be live with the update.
-    const int64_t offset = std::max(att, hidden), history = g.gdp.history_floats(R);
-    const int64_t records = (int64_t) R * g.gdp.heads * (1 + g.gdp.n + g.gdp.rec_n());
-    const bool overlay = split && offset % 64 == 0 && offset + hidden <= tail && (hidden - records) % 64 == 0 &&
-                         std::max({history, out, hidden / 2}) + records <= hidden;
-    w.xa = f(hidden), w.xr = pack ? nullptr : f(hidden);
-    if (!share) w.xf = f(hidden);
-    w.upd = overlay ? nullptr : f(hidden), w.routed = f(hidden);
-    auto temp = [&](int64_t n, float* reuse_row) { return share && n <= hidden ? reuse_row : f(n); };
-    if (!share) w.hn = f(hidden);
-    w.proj = (float*) a(std::max(proj, planes));
-    if (pack && w.proj) w.xr = w.proj + prefix;
+    const WorkScratchPlan plan(g, R, chunk, share, planes);
+    w.xa = f(plan.hidden), w.xr = plan.pack ? nullptr : f(plan.hidden);
+    if (!share) w.xf = f(plan.hidden);
+    w.upd = plan.overlay ? nullptr : f(plan.hidden), w.routed = f(plan.hidden);
+    auto temp = [&](int64_t n, float* reuse_row) { return share && n <= plan.hidden ? reuse_row : f(n); };
+    if (!share) w.hn = f(plan.hidden);
+    w.proj = (float*) a(std::max(plan.proj, planes));
+    if (plan.pack && w.proj) w.xr = w.proj + plan.prefix;
     if (share) w.xf = w.xr;
     // The last read of xa is the decay projection. The convolution history dies before the scan writes go.
-    if (split) w.conv = temp(history, w.xa);
-    else w.conv = f(share ? std::max(history, tail) : std::max(conv, chunk ? att : 0));
-    float* scratch = split && w.proj ? w.proj + front : w.conv;
+    if (plan.split) w.conv = temp(plan.history, w.xa);
+    else w.conv = f(share ? std::max(plan.history, plan.tail) : std::max(plan.conv, chunk ? plan.att : 0));
+    float* scratch = plan.split && w.proj ? w.proj + plan.front : w.conv;
     if (share) w.hn = scratch;
-    if (overlay && scratch) w.upd = scratch + offset;
+    if (plan.overlay && scratch) w.upd = scratch + plan.offset;
     // Keep the decay records past the BF16 input in the first half of xa, the history and the scan output.
     // The MXFP8 input in the second half is dead by the time the decay product writes its records.
-    w.ab = overlay && w.xa ? w.xa + (hidden - records) : temp(records, w.upd);
-    w.go = temp(out, w.xa);
-    w.gn = f(out);
-    w.xln = share ? w.xr : f(hidden);
-    w.iq = chunk ? w.go : f(idx), w.kw = f((int64_t) R * 16 * ((g.idx_dim + g.idx_heads + 15) / 16));
-    w.qf = chunk ? (pack && w.xa ? w.xa + out : temp(out, w.xr)) : f(idx);
+    w.ab = plan.overlay && w.xa ? w.xa + (plan.hidden - plan.records) : temp(plan.records, w.upd);
+    w.go = temp(plan.out, w.xa);
+    w.gn = f(plan.out);
+    w.xln = share ? w.xr : f(plan.hidden);
+    w.iq = chunk ? w.go : f(plan.idx), w.kw = f((int64_t) R * 16 * ((g.idx_dim + g.idx_heads + 15) / 16));
+    w.qf = chunk ? (plan.pack && w.xa ? w.xa + plan.out : temp(plan.out, w.xr)) : f(plan.idx);
     w.qw = f((int64_t) R * kIdxMaxHeads);
-    w.att = chunk ? scratch : f(att);
-    const int64_t wide = std::max<int64_t>({g.n_ff, g.n_ff_exp, (int64_t) g.n_head * g.head_dim, 2 * E});
+    w.att = chunk ? scratch : f(plan.att);
     const int64_t RW = batch ? R : std::min(R, kRows);   // a window's rows
     // Native official prompt MLPs keep BF16 products in ffh for every chunk row.
-    w.ffh = f((chunk ? (int64_t) R : (int64_t) RW) * wide);
-    w.xq = a(q8_bytes(RW, wide));
-    w.xp = batch && R > kRows ? a(bk::native_mxfp8_packed_bytes((int) ((wide + 127) / 128 * 128), R)) : nullptr;
-    // The router and latent projection finish before the expert rows arrive. If those rows
-    // cover the update, combine into the spent router input instead.
-    const int64_t logits = (int64_t) R * g.n_expert, latent = (int64_t) R * g.n_latent;
-    const bool fit = share && logits + latent <= hidden && logits % 64 == 0;
-    w.rlog = fit ? w.upd : f(logits), w.rw = f(P);
-    w.lat = fit ? (w.upd ? w.upd + logits : nullptr) : f(latent);
-    w.latn = overlay && fit ? w.xr : share ? w.lat : f(latent);
+    w.ffh = f((chunk ? (int64_t) R : (int64_t) RW) * plan.wide);
+    w.xq = a(q8_bytes(RW, plan.wide));
+    w.xp = batch && R > kRows ? a(bk::native_mxfp8_packed_bytes((int) ((plan.wide + 127) / 128 * 128), R)) : nullptr;
+    w.rlog = plan.fit ? w.upd : f(plan.logits), w.rw = f(P);
+    w.lat = plan.fit ? plan.packed_latent(w.upd, w.ffh) : f(plan.latent);
+    w.latn = plan.overlay && plan.fit ? w.xr : share ? w.lat : f(plan.latent);
     w.ids = (int32_t*) a((size_t) P * 4);
     w.exq = a(q8_bytes(R, g.n_latent));
     w.ex_ptr = (unsigned long long*) a((size_t) P * 8);
@@ -116,9 +87,9 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     }
     if (!chunk && g.exl3_dense)
         w.exl3_dense_scr = a(bk::exl3_dense_scratch_bytes(
-            wide, std::max<int64_t>({(int64_t) g.n_vocab, g.gdp.conv_cols() + g.gdp.out_cols(), g.n_ff}),
+            plan.wide, std::max<int64_t>({(int64_t) g.n_vocab, g.gdp.conv_cols() + g.gdp.out_cols(), g.n_ff}),
             std::min<int>(R, 8), 4));
-    w.ex_rows = share ? scratch : f(pairs);
+    w.ex_rows = share ? scratch : f(plan.pairs);
     // a window's passes are its rows; a prompt slice's as many rows as 64 MiB of scores hold (up to 1,024)
     w.score_cap = std::max<int64_t>((int64_t) std::min(R, kRows) * context, chunk ? (int64_t) 1 << 24 : 0);
     w.pass = batch ? kRows : (int) std::min<int64_t>(R, std::max<int64_t>(kRows, std::min<int64_t>(1024, w.score_cap / g.top_k)));

@@ -234,6 +234,7 @@ public:
     void tp_recover_or_exit(int wait_ms);
 
 private:
+    friend struct Exl3SessionFixture;
     struct KSplitJob {
         uint64_t stage_off = 0;
         void* dst0 = nullptr;

@@ -1,7 +1,8 @@
 // CPU contract and numerics for the fused EXL3 prefill plan and tiled GEMM.
 #include "basalt/kernels/cpu/exl3_prefill_ref.hpp"
 #include "basalt/kernels/f16_bits.hpp"
-#include "models/mistral5/pack.hpp"
+#include "exl3_prompt_case.hpp"
+#include "models/mistral5/prefill_timing.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -28,7 +29,104 @@ static void fill_bytes(std::vector<uint8_t>& w, uint32_t seed) {
     }
 }
 
+struct FakeEvents {
+    using Event = int;
+    struct Counts {
+        int records = 0, waits = 0, reads = 0, destroys = 0;
+    };
+    Counts& count;
+    bool on;
+    bool enabled() const { return on; }
+    Event record() { return ++count.records; }
+    void destroy(Event) { ++count.destroys; }
+    void wait(Event e) {
+        require(e == count.records, "only wait on final event");
+        ++count.waits;
+    }
+    float elapsed(Event start, Event end) {
+        require(count.waits == 1, "read timing after pass wait");
+        ++count.reads;
+        return (float) (end - start);
+    }
+};
+
+static void check_timing() {
+    using Clock = nano::PrefillStageClock<FakeEvents>;
+    using S = nano::PrefillStage;
+    Clock* active = nullptr;
+    FakeEvents::Counts counts;
+    {
+        Clock pass(active, {counts, false});
+        require(!active && counts.records == 0, "disabled pass publishes no clock and records no events");
+    }
+    {
+        Clock pass(active, {counts, true});
+        require(active == &pass, "publish this pass only");
+        for (int chunk = 0; chunk < 2; ++chunk)
+            for (S s : {S::Route, S::Sort, S::Bounds, S::Plan, S::Dequant, S::Gather, S::Up, S::Activation,
+                        S::Down, S::Scatter, S::Small, S::Combine, S::Experts, S::Attention, S::Finish})
+                pass.mark(s);
+        require(counts.waits == 0 && counts.reads == 0, "no waits or reads between marks or chunks");
+        const auto t = pass.finish();
+        require(counts.waits == 1 && counts.reads == counts.records, "one wait, adjacent intervals and end-to-end");
+        require(t[S::Up] == 2 && t[S::Scatter] == 2 && t.experts() == 26, "both chunks contribute exactly once");
+        require(t.total == 31 && t.total == t.experts() + t[S::Attention] + t[S::Finish] + t[S::Other],
+                "coarse intervals plus pass overhead equal independently timed total");
+    }
+    require(!active && counts.records == counts.destroys, "release completed pass events");
+    {
+        Clock stopped(active, {counts, true});
+        stopped.mark(S::Gather);
+    }
+    require(!active && counts.waits == 1 && counts.records == counts.destroys, "release stopped pass without reporting");
+}
+
+static void check_live_ranges(int rows, bool mixed) {
+    auto g = exl3_case::geometry(mixed);
+    const size_t planes = exl3_case::planes(g, rows);
+    const nano::WorkScratchPlan plan(g, rows, true, true, planes);
+    require(plan.split && plan.overlay && plan.fit, "Nano prompt overlays the update on expert rows");
+    // Use FP32 offsets, placing the separate ffh allocation immediately after proj.
+    const int64_t out = plan.front, upd = out + plan.offset, ffh = plan.proj / sizeof(float);
+    const int64_t lat = plan.packed_latent(upd, ffh);
+    require(out + plan.pairs <= ffh, "expert outputs stay within proj");
+    require(lat + plan.latent <= out || out + plan.pairs <= lat, "FP32 latent survives all expert scatters");
+    require(lat == ffh && lat + plan.latent <= ffh + rows * plan.wide, "latent fits existing FFN scratch");
+    require(plan.overlay && plan.fit && (!plan.pack || plan.prefix + plan.latent <= out),
+            "combined latent in xr is separate from expert rows");
+
+    const int64_t old = upd + plan.logits;
+    require(old == out + 6LL * rows * g.n_latent && old + plan.latent == out + 7LL * rows * g.n_latent,
+            "old latent overlaps output rows [6R,7R)");
+    const auto ids = exl3_case::choices(g, rows);
+    std::vector<int32_t> bounds(g.n_expert + 1);
+    for (int e : ids) ++bounds[e + 1];
+    for (int e = 0; e < g.n_expert; ++e) {
+        require(bounds[e + 1] == rows * g.n_used / g.n_expert, "uniform expert hits");
+        bounds[e + 1] += bounds[e];
+    }
+    std::vector<int> small, gemm;
+    nano::prompt_exl3_split(bounds.data(), g.n_expert, small, gemm);
+    require(small.empty() && (int) gemm.size() == g.n_expert && gemm.front() == 0 &&
+                gemm[nano::kExl3PromptDq] == 8 && ids[6 * rows] == 0 && ids[8] == 8,
+            "expert 0 scatters over old token 0 before expert 8 gathers it");
+    if (rows == 16384)
+        require(6 * rows == 9830 * g.n_used + 4 && bounds[1] == 320, "16K destination 98304 and 320 hits");
+
+    require(!nano::WorkScratchPlan(g, rows, true, false, planes).fit, "tier budget remains disjoint");
+    require(!nano::WorkScratchPlan(g, 1, false, false, 0).fit, "decode and draft keep independent storage");
+    const auto separate = nano::WorkScratchPlan(g, rows, true, true, plan.proj);
+    require(!separate.overlay && separate.packed_latent(upd, ffh) == old, "separate update retains original packing");
+    g.ex_gu_type = g.ex_d_type = nano::kTypeMxfp4;
+    g.exl3_v8 = false;
+    require(nano::WorkScratchPlan(g, rows, true, true, planes).packed_latent(upd, ffh) == old,
+            "MXFP4 quantizes before scatter and keeps its layout");
+}
+
 int main() {
+    check_timing();
+    for (int rows : {4096, 16384})
+        for (bool mixed : {false, true}) check_live_ranges(rows, mixed);
     require(nano::prompt_exl3_short_chunk(256), "short chunk stays on the decode fused kernel");
     require(nano::prompt_exl3_long_chunk(257), "257-row chunk is a long uniform prefill");
     require(nano::prompt_exl3_long_chunk(4096), "a 4096-token prompt takes the long uniform prefill path");

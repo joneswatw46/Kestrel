@@ -76,6 +76,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
         return tokens ? tokens + (size_t) s * R : nullptr;
     };
     try {
+        PrefillStageClock<PrefillCudaEvents> clock(prompt_->timing, {stream_});
         for (int s = 0; s < S; ++s) {
             prompt_->use(s);
             prompt_->stage(tokens_of(s), n_of(s), at(s), stream_);
@@ -90,6 +91,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             }
         }
         prompt_->start(stream_);
+        prompt_->mark(PrefillStage::Other);
         // The next block starts after every chunk of the previous block. Count it once,
         // when the stream gets there, rather than when the host enqueues the work.
         const size_t blocks = m_.blocks().size();
@@ -159,6 +161,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             mtp_next_ = p0 + n - 1;
         }
         prompt_->use(0);
+        prompt_->report_timing(rows, S);
     } catch (const std::exception& e) {
         if (join_pending_) {
             cudaStreamSynchronize(side_);
