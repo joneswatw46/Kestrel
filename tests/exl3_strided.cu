@@ -2,6 +2,7 @@
 // activation and destination scatter. Only the layer inputs are synthetic.
 #include "exl3_prompt_case.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/platform/cublas_library.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <cmath>
@@ -17,10 +18,10 @@ static void check(cudaError_t status) {
 
 static void mode(const char* value) {
 #ifdef _WIN32
-    if (_putenv_s("KESTREL_EXL3_PREFILL", value ? value : "") || _putenv_s("KESTREL_EXL3_GROUPED_GEMM", "0"))
+    if (_putenv_s("KESTREL_EXL3_PREFILL", value ? value : "") || _putenv_s("KESTREL_EXL3_GROUPED_GEMM", ""))
 #else
     const int rc = value ? setenv("KESTREL_EXL3_PREFILL", value, 1) : unsetenv("KESTREL_EXL3_PREFILL");
-    if (rc || setenv("KESTREL_EXL3_GROUPED_GEMM", "0", 1))
+    if (rc || unsetenv("KESTREL_EXL3_GROUPED_GEMM"))
 #endif
         throw std::runtime_error("cannot select expert GEMM mode");
 }
@@ -39,7 +40,7 @@ struct Exl3SessionFixture {
 
     // Isolate the vectorized cast from any change in cuBLAS reduction order.
     void check_activation(PromptPath& path, cudaStream_t st, int width) {
-        constexpr int rows = 41;
+        constexpr int rows = 1280;  // four 320-row runs
         std::vector<float> x(rows * width);
         for (size_t i = 0; i < x.size(); ++i) x[i] = (int(i % 65537) - 32768) / 1024.f;
         const float* input = upload(x);
@@ -54,9 +55,28 @@ struct Exl3SessionFixture {
             check(cudaMemcpy(got.data(), path.exl3_gemm_act_, got.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
             if (ref != got) throw std::runtime_error("activation differs from expert_half");
         }
+        cudaEvent_t begin{}, end{};
+        check(cudaEventCreate(&begin));
+        check(cudaEventCreate(&end));
+        float ms[2][7];
+        for (int i = 0; i < 7; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                const int k = (i + j) % 2;
+                check(cudaEventRecord(begin, st));
+                if (k) expert_half(input, nullptr, path.exl3_gemm_act_, rows, width, 16.f, st);
+                else expert_wave_activation(input, path.exl3_gemm_act_, rows, width, 16.f, st);
+                check(cudaEventRecord(end, st));
+                check(cudaEventSynchronize(end));
+                check(cudaEventElapsedTime(&ms[k][i], begin, end));
+            }
+        }
+        check(cudaEventDestroy(begin));
+        check(cudaEventDestroy(end));
+        for (auto& samples : ms) std::sort(samples, samples + 7);
+        std::printf("EXL3 activation rows=%d median_ms vector=%.4f scalar=%.4f\n", rows, ms[0][3], ms[1][3]);
     }
 
-    float run(int rows, int active) {
+    float run(int rows, int active, bool skew = false) {
         auto& g = m.pack_.geo;
         g = exl3_case::geometry(false);
         g.n_moe = 1;
@@ -77,8 +97,14 @@ struct Exl3SessionFixture {
         check(path.alloc_all());
 
         // Distinct up/down matrices and distinct experts catch stride or permutation errors.
-        std::vector<uint16_t> blob(g.ex_blob_bytes / 2, kernels::f16_from_f32(0.25f));
+        std::vector<uint16_t> blob(g.ex_blob_bytes / 2);
         const size_t codes = blob.size() - kernels::cpu::exl3_gateless_vec_bytes(d, f) / 2;
+        // Vary both scale axes and signs. A constant cannot catch a
+        // transposed scale vector or an incorrect down offset.
+        for (size_t i = codes; i < blob.size(); ++i) {
+            const float v = 0.09375f + float(i % 13) / 256.f;
+            blob[i] = kernels::f16_from_f32(i % 5 ? v : -v);
+        }
         uint32_t seed = 23;
         for (int e = 0; e < g.n_expert; ++e) {
             for (size_t i = 0; i < codes; ++i) {
@@ -93,7 +119,12 @@ struct Exl3SessionFixture {
             int e = int(i % active);
             // Move 1..256 hits from each even expert to its odd partner,
             // outside that token's top ten. The 16K case spans 64..576 hits.
-            if (rows == 16384 && e % 2 == 0 && int(i / active) <= e / 2) e = (e + 257) % active;
+            if (skew && e % 2 == 0 && int(i / active) <= e / 2) e = (e + 257) % active;
+            // Cross both tile boundaries with the small-run path live.
+            constexpr int move[] = {56, 55, 48, 49};
+            if (active == 64 && e < 4 && int(i / active) < move[e]) e += 32;
+            // Leave a ragged batch of four 420s and four 321s for grouped GEMM.
+            if (active == 128 && e < 8 && int(i / active) < (e < 4 ? 100 : 1)) e += 64;
             ids[i] = (e * 37) % active;
         }
         if (active == 17) {
@@ -108,34 +139,51 @@ struct Exl3SessionFixture {
         auto* out = static_cast<float*>(m.device_buf(n * sizeof(float)));
         if (!out) throw std::runtime_error("output allocation failed");
         auto invoke = [&] { path.experts(0, lat, choices, rows, out, st); };
-        auto result = [&](const char* name, int expected_gemms) {
+        auto result = [&](const char* name, int expected_gemms, int tiled = 0, int pairs = 0) {
             mode(name);
             check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
-            PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [](PrefillStage) {});
+            int ups = 0, downs = 0;
+            PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [&](PrefillStage stage) {
+                if (stage == PrefillStage::TileUp) ++ups;
+                if (stage == PrefillStage::TileDown) ++downs;
+            });
             invoke();
             check(cudaStreamSynchronize(st));
-            std::printf("rows=%d active=%d mode=%s strided-gemms=%d expected=%d\n",
-                        rows, active, name ? name : "default", clock.strided_gemms, expected_gemms);
-            if (clock.strided_gemms != expected_gemms) throw std::runtime_error("unexpected strided dispatch");
+            std::printf("rows=%d active=%d mode=%s strided-gemms=%d grouped-gemms=%d "
+                        "grouped-attempts=%d tile-experts=%d tile-rows=%d\n",
+                        rows, active, name ? name : "default", clock.strided_gemms, clock.grouped_gemms,
+                        clock.grouped_attempts, clock.tile_experts, clock.tile_rows);
+            if (clock.strided_gemms != expected_gemms || clock.tile_experts != tiled ||
+                clock.tile_rows != pairs || ups != (tiled != 0) || downs != ups)
+                throw std::runtime_error("unexpected batch dispatch");
+            const bool grouped = !name && active == 128 && platform::cublas_gemm_grouped_batched_ex_available();
+            if (clock.grouped_attempts != (grouped ? 2 : 0))
+                throw std::runtime_error("unexpected compact dispatch");
             std::vector<float> y(n);
             check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
             return y;
         };
         const auto ref = result("gemm", 0);
-        // 17 hot experts have two full batches with two tiles each plus
-        // one singleton. The other fixtures have one tile per expert.
-        const int waves = active == 17 ? 4 : (active + 7) / 8;
-        const auto got = result(nullptr, 2 * waves);
-        double abs_max = 0, rel_max = 0, peak = 0;
-        for (size_t i = 0; i < n; ++i) {
-            if (!std::isfinite(ref[i]) || !std::isfinite(got[i])) throw std::runtime_error("non-finite pair");
-            const double delta = std::abs(double(ref[i]) - got[i]);
-            peak = std::max(peak, std::abs(double(ref[i])));
-            abs_max = std::max(abs_max, delta);
-            rel_max = std::max(rel_max, delta / std::max(1e-3, std::abs(double(ref[i]))));
-        }
-        std::printf("rows=%d active=%d peak=%g max_abs=%g max_rel=%g\n", rows, active, peak, abs_max, rel_max);
-        if (peak == 0 || (abs_max > 2e-2 && rel_max > 2e-2)) throw std::runtime_error("GEMM mismatch");
+        auto compare = [&](const std::vector<float>& got) {
+            double abs_max = 0, rel_max = 0, peak = 0, error = 0, energy = 0;
+            for (size_t i = 0; i < n; ++i) {
+                if (!std::isfinite(ref[i]) || !std::isfinite(got[i])) throw std::runtime_error("non-finite pair");
+                const double delta = std::abs(double(ref[i]) - got[i]);
+                error += delta * delta;
+                energy += double(ref[i]) * ref[i];
+                peak = std::max(peak, std::abs(double(ref[i])));
+                abs_max = std::max(abs_max, delta);
+                rel_max = std::max(rel_max, delta / std::max(1e-3, std::abs(double(ref[i]))));
+            }
+            const double rel_l2 = std::sqrt(error / std::max(1e-30, energy));
+            std::printf("rows=%d active=%d peak=%g max_abs=%g max_rel=%g rel_l2=%g\n",
+                        rows, active, peak, abs_max, rel_max, rel_l2);
+            if (peak == 0 || rel_l2 > 2e-3 || (abs_max > 2e-2 && rel_max > 2e-2))
+                throw std::runtime_error("GEMM mismatch");
+        };
+        // Both irregular fixtures have two compact waves on the old path.
+        const int fixed = active == 17 ? 4 : active == 64 ? 6 : active == 128 ? 14 : (active + 7) / 8;
+        compare(result("strided", 2 * fixed));
         if (rows == 258 && active == 63) {
             // 60 runs of 41, three of 40. After seven full batches the
             // remaining seven slots are [41,41,41,41,40,40,40]. No slot 7.
@@ -149,15 +197,22 @@ struct Exl3SessionFixture {
             check_activation(path, st, f);
         }
 
+        compare(result("strided-scalar", 2 * fixed));
+        if (skew) compare(result(nullptr, 64, 256, 49024));
+        else if (active == 17) compare(result(nullptr, 8));  // multi-tile + singleton + small
+        else if (active == 64) compare(result(nullptr, 0, 63, 5096));
+        else if (active == 128) compare(result(nullptr, 0, 120, 37996));
+        else compare(result(nullptr, 0, active, rows * g.n_used));
+
         cudaEvent_t start{}, end{};
         check(cudaEventCreate(&start));
         check(cudaEventCreate(&end));
-        // Both paths were warmed by the comparisons. Alternate their order.
-        const char* names[] = {"gemm", nullptr};
-        float ms[2][7];
+        // Rotate all three warmed paths. Require a gain over both baselines.
+        const char* names[] = {"gemm", "strided", nullptr};
+        float ms[3][7];
         for (int i = 0; i < 7; ++i) {
-            for (int j = 0; j < 2; ++j) {
-                const int k = (i + j) % 2;
+            for (int j = 0; j < 3; ++j) {
+                const int k = (i + j) % 3;
                 mode(names[k]);
                 check(cudaEventRecord(start, st));
                 invoke();
@@ -169,9 +224,9 @@ struct Exl3SessionFixture {
         check(cudaEventDestroy(start));
         check(cudaEventDestroy(end));
         for (auto& samples : ms) std::sort(samples, samples + 7);
-        const float ratio = ms[1][3] / ms[0][3];
-        std::printf("EXL3 expert microbench rows=%d active=%d median_ms gemm=%.4f default=%.4f ratio=%.4f\n",
-                    rows, active, ms[0][3], ms[1][3], ratio);
+        const float ratio = ms[2][3] / std::min(ms[0][3], ms[1][3]);
+        std::printf("EXL3 expert microbench rows=%d active=%d skew=%d median_ms gemm=%.4f strided=%.4f default=%.4f ratio_to_best_old=%.4f\n",
+                    rows, active, int(skew), ms[0][3], ms[1][3], ms[2][3], ratio);
         return ratio;
     }
 };
@@ -186,9 +241,12 @@ int main(int argc, char** argv) {
     try {
         check(status);
         for (int rows : {258, 512, 4096}) Exl3SessionFixture{}.run(rows, rows < 4096 ? 63 : 512);
+        Exl3SessionFixture{}.run(512, 64);
+        Exl3SessionFixture{}.run(4096, 128);
         Exl3SessionFixture{}.run(4096, 17);
-        const float ratio = Exl3SessionFixture{}.run(16384, 512);
-        if (argc == 2 && std::string(argv[1]) == "--require-speedup" && !(ratio <= 0.95f))
+        const float balanced = Exl3SessionFixture{}.run(16384, 512);
+        const float skew = Exl3SessionFixture{}.run(16384, 512, true);
+        if (argc == 2 && std::string(argv[1]) == "--require-speedup" && !(balanced <= 0.95f && skew <= 0.95f))
             throw std::runtime_error("16K expert median did not improve by 5%");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "EXL3 strided: %s\n", e.what());

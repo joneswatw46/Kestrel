@@ -64,13 +64,14 @@ static void check_timing() {
         require(active == &pass, "publish this pass only");
         for (int chunk = 0; chunk < 2; ++chunk)
             for (S s : {S::Route, S::Sort, S::Bounds, S::Plan, S::Dequant, S::Gather, S::Up, S::Activation,
-                        S::Down, S::Scatter, S::Small, S::Combine, S::Experts, S::Attention, S::Finish})
+                        S::Down, S::Scatter, S::TileUp, S::TileDown, S::Small, S::Combine, S::Experts, S::Attention, S::Finish})
                 pass.mark(s);
         require(counts.waits == 0 && counts.reads == 0, "no waits or reads between marks or chunks");
         const auto t = pass.finish();
         require(counts.waits == 1 && counts.reads == counts.records, "one wait, adjacent intervals and end-to-end");
-        require(t[S::Up] == 2 && t[S::Scatter] == 2 && t.experts() == 26, "both chunks contribute exactly once");
-        require(t.total == 31 && t.total == t.experts() + t[S::Attention] + t[S::Finish] + t[S::Other],
+        require(t[S::Up] == 2 && t[S::Scatter] == 2 && t[S::TileUp] == 2 && t[S::TileDown] == 2 &&
+                t.experts() == 30, "both chunks contribute exactly once");
+        require(t.total == 35 && t.total == t.experts() + t[S::Attention] + t[S::Finish] + t[S::Other],
                 "coarse intervals plus pass overhead equal independently timed total");
     }
     require(!active && counts.records == counts.destroys, "release completed pass events");

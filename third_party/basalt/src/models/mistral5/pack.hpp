@@ -180,9 +180,9 @@ inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
 
 /// Short uniform-EXL3 prompt chunks stay on the fused trellis kernel. The fused
 /// rows kernel re-decodes each expert every 8 tokens, which is the right trade
-/// when a chunk has only a few hundred rows. Longer chunks default to
-/// reconstruct-then-GEMM with strided expert batches. KESTREL_EXL3_PREFILL=gemm
-/// selects the original compact path. Fused trellis kernels remain opt-in.
+/// when a chunk has only a few hundred rows. Longer chunks use on-chip
+/// reconstruction for eligible whole runs and strided batches otherwise.
+/// KESTREL_EXL3_PREFILL=strided or gemm selects the legacy GEMM layouts.
 inline constexpr int kExl3PromptShortRows = 256;
 inline constexpr int kExl3PromptFusedRows = 24;
 inline constexpr int kExl3PromptGemmTile = 2048;
@@ -191,7 +191,7 @@ inline constexpr int kExl3PrefillTileRowsMin = 32;
 inline bool prompt_exl3_short_chunk(int rows) { return rows <= kExl3PromptShortRows; }
 inline bool prompt_exl3_expert_gemm(int expert_rows) { return expert_rows > kExl3PromptFusedRows; }
 inline bool prompt_exl3_long_chunk(int rows) { return rows > kExl3PromptShortRows; }
-/// Long uniform chunks use reconstruct-then-GEMM unless a fused kernel is requested.
+/// Select the older fused kernels for the entire chunk by explicit request.
 /// `fused` is the shared-memory reconstruct kernel. `fused2` is the register-decode kernel.
 inline bool prompt_exl3_use_fused_prefill() {
     const char* env = std::getenv("KESTREL_EXL3_PREFILL");
