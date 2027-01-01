@@ -149,6 +149,8 @@ struct ExpertTierSpec {
     /// Permute gateless MXFP4 down matrices column-major once in RAM before seeding card copies so CPU sparse down,
     /// GPU sparse down, and prefill W4A8 share one layout when every expert fits in RAM on an AVX2 + FMA or AVX-512 host.
     bool sparse_down = false;
+    /// Verified native engine image identity (including content id), empty for other sources.
+    std::string native_expert_identity;
     /// Target layers whose MXFP4 down planes may be packed in place when RAM and the main card each own experts.
     int mxfp4_sector_layers = 0;
     bool weight_home_copies = false;        ///< distribute elastic ext_ copy slots by layer_weights when homes_.main > 0

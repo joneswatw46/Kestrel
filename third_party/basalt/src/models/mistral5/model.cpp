@@ -914,6 +914,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     s.path = pack_.native_mode ? pack_.experts_range.path : req.paths.front();
     s.fd = expert_fd();
     s.range = pack_.experts_range;
+    if (pack_.native_mode) s.native_expert_identity = expert_cache_identity(pack_);
     s.gpus = req.gpus;
     s.diag_tier_ram = req.diag_tier_ram;
     s.diag_tier_vram = req.diag_tier_vram;

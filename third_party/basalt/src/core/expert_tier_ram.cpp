@@ -15,6 +15,10 @@
 #include "basalt/kernels/cpu/mxfp4_avx512.hpp"
 #include "basalt/log.hpp"
 #include "basalt/core/startup_timing.hpp"
+#ifdef KESTREL_DOWN_CACHE
+#include "down_image.hpp"
+#include "layer_pipeline.hpp"
+#endif
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "../kernels/cpu/sectors/async.hpp"
@@ -301,7 +305,31 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     // completed layer while the other workers are already reading the following layers.
     const bool pipeline = device_known && cover_ > 0 && !platform::kBoundHostRegistration && huge;
     if (pipeline) ram_pins_.resize(ram_allocations_.size());
+#ifdef KESTREL_DOWN_CACHE
+    // Only private, complete RAM layers with copy slots. Mixed home/device
+    // placements and shared mappings have their own attach-time barriers.
+    const bool complete_ram = !s_.native_expert_identity.empty() && !beside && !shared_held_ &&
+                              !split_stage() && !s_.shared_pool && !all_devices && peers_.empty() &&
+                              !homes_.main && !homes_.peer && !homes_.file && cover_ == n_expert_ &&
+                              s_.diag_tier_pin_layers < 0;
+    const bool down = complete_ram && sparse_down_eligible() &&
+                      std::all_of(fmt_.begin(), fmt_.end(), [](const auto& f) { return f.down_off * 2 == f.bytes; });
+    // Never seed row-major bytes if an attach-time transform remains.
+    const bool seed = complete_ram && pipeline && (down || !s_.sparse_down);
+    std::shared_ptr<LayerPipeline> stages;
+    if (down || seed) {
+        stages = std::make_shared<LayerPipeline>(n_layers_, seed);
+        plan.after_reads([this, stages, down, seed](std::string& error) {
+            if (!stages->finish(error)) return false;
+            if (down) mark_sparse_down();
+            seeded_on_read_ = seed;
+            return true;
+        });
+    }
+#endif
     for (int l = 0; l < n_layers_; ++l) {
+        int file = experts_file;
+        uint64_t origin = 0;
         core::LoadItem::Completion ready;
         if (pipeline) {
             ready = std::make_shared<std::function<void()>>([this, l, main_device] {
@@ -313,12 +341,43 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                     (void) cudaGetLastError();   // retry on the owning thread at land_ram
             });
         }
+#ifdef KESTREL_DOWN_CACHE
+        if (stages) {
+            std::shared_ptr<DownImage> image;
+            if (down) {
+                const uint64_t start = blob_off_at(l, 0);
+                image = std::make_shared<DownImage>(s_.path, s_.fd, s_.native_expert_identity, l, start,
+                                                    n_expert_, s_.n_embd, s_.n_ff, s_.layers[l].blob_bytes);
+                if (image->file()) {
+                    file = plan.file_fd(image->file()->fd(), image->file());
+                    origin = start;
+                }
+            }
+            ready = std::make_shared<std::function<void()>>([this, stages, l, image, pin = ready, main_device] {
+                stages->complete(l, [&] {
+                    if (image && !image->prepare(ram_[l])) return false;
+                    if (pin) (*pin)();
+                    return true;
+                }, [&](int layer) {
+                    if (cudaSetDevice(main_device) != cudaSuccess || !base_ready()) return false;
+                    try {
+                        seed_layer_enqueue(layer, base_n(layer));
+                        return finish_bulk();
+                    } catch (...) {
+                        // An allocation failure can follow an earlier submission.
+                        (void) cudaStreamSynchronize(copy_stream_);
+                        throw;
+                    }
+                });
+            });
+        }
+#endif
         for (int e = 0; e < n_expert_; ++e) {
             const size_t idx = (size_t) l * n_expert_ + (size_t) e;
             core::LoadItem it;
-            it.file = experts_file;
+            it.file = file;
             it.expert = true;
-            it.off = blob_off_at(l, e);
+            it.off = blob_off_at(l, e) - origin;
             it.bytes = blob_bytes_at(l, e);
             if (ram_idx_[idx] >= 0) {
                 it.host = ram_ptr(l, e);
@@ -420,12 +479,14 @@ bool ExpertTier::attach(std::string& err) {
     if (!land_ram(err)) return false;
     // Readers have finished. Convert private homes before plan_ext() can copy a RAM expert to the card.
     if (!shared_attach_transforms(err)) return false;
-    const kestrel::startup::Stage seed{"vram_seed"};
-    if (homes_.main == 0 && !seed_copies(0, /*base_shares=*/true)) {
-        err = s_.name + ": failed to seed the VRAM expert tier";
-        return false;
+    if (homes_.main == 0 && !seeded_on_read_) {
+        const kestrel::startup::Stage seed{"vram_seed"};
+        if (!seed_copies(0, /*base_shares=*/true)) {
+            err = s_.name + ": failed to seed the VRAM expert tier";
+            return false;
+        }
+        seed.finish();
     }
-    if (homes_.main == 0) seed.finish();
     promoted_ = 0;
     promoted_home_ = 0;
     if (!plan_ext(err) || !open_route(err)) return false;   // after the RAM tier is pinned: its registration takes VRAM too
@@ -435,21 +496,33 @@ bool ExpertTier::attach(std::string& err) {
     return true;
 }
 
-// Permute every RAM and main-card VRAM home expert's MXFP4 down matrix column-major once before seeding card copies
-// so CPU, GPU decode, GPU ext promotions, and prompt staging share one layout with no per-transfer unpermute.
-bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
+bool ExpertTier::sparse_down_eligible() const {
     namespace kc = kernels::cpu;
-    if (!s_.sparse_down || !(kc::cpu_avx512_novbmi_ok() || kc::cpu_avx2_ok()) || n_layers_ <= 0) return true;
-    if (homes_.file > 0 || !peers_.empty() || any_per_expert() || homes_.main + cover_ != n_expert_) return true;
-    if (!kc::mxfp4_sparse_down_fits(s_.n_embd, s_.n_ff)) return true;
+    if (!s_.sparse_down || !(kc::cpu_avx512_novbmi_ok() || kc::cpu_avx2_ok()) || n_layers_ <= 0) return false;
+    if (homes_.file > 0 || !peers_.empty() || any_per_expert() || homes_.main + cover_ != n_expert_) return false;
+    if (!kc::mxfp4_sparse_down_fits(s_.n_embd, s_.n_ff)) return false;
     const size_t down_bytes = (size_t) s_.n_embd * (size_t) (s_.n_ff / 32) * 17u;
     for (int l = 0; l < n_layers_; ++l) {
         const kc::NativeFmt& f = fmt_[(size_t) l];
         if (f.down_sectors || f.relu2_cap <= 0.f || f.up_type != GGML_TYPE_MXFP4 || f.d_type != GGML_TYPE_MXFP4 || f.tail != 0 ||
             f.n_embd != s_.n_embd || f.n_ff != s_.n_ff || f.bytes != f.down_off + down_bytes ||
             s_.layers[(size_t) l].blob_bytes != f.bytes)
-            return true;
+            return false;
     }
+    return true;
+}
+
+void ExpertTier::mark_sparse_down() {
+    sparse_down_ = true;
+    for (int l = 0; l < n_layers_; ++l) fmt_[(size_t) l].sparse_down = true;
+}
+
+// Permute every RAM and main-card VRAM home expert's MXFP4 down matrix column-major once before seeding card copies
+// so CPU, GPU decode, GPU ext promotions, and prompt staging share one layout with no per-transfer unpermute.
+bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
+    namespace kc = kernels::cpu;
+    if (sparse_down_ || !sparse_down_eligible()) return true;
+    const size_t down_bytes = (size_t) s_.n_embd * (size_t) (s_.n_ff / 32) * 17u;
     const auto t0 = std::chrono::steady_clock::now();
     const kestrel::startup::Stage down{"w_down_permute"};
     if (permute && homes_.main > 0) {
@@ -514,8 +587,7 @@ bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
         for (std::thread& w : workers) w.join();
     }
     down.finish(permute ? "build" : "reuse");
-    sparse_down_ = true;
-    for (int l = 0; l < n_layers_; ++l) fmt_[(size_t) l].sparse_down = true;
+    mark_sparse_down();
     if (!permute)
         basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %d layers x %d experts already permuted in the shared region",
                           n_layers_, n_expert_);
@@ -880,25 +952,30 @@ void ExpertTier::set_base(int64_t per_layer) {
     for (int l = 0; l < n_layers_; ++l) base_lo_[(size_t) l + 1] = base_lo_[(size_t) l] + n[(size_t) l];
 }
 
+int64_t ExpertTier::seed_layer_enqueue(int l, int64_t n) {
+    const bool sized = !base_cap_.empty() || !ext_cap_.empty();
+    const uint64_t top = lead_on_ ? tick_ + (uint64_t) std::max<int64_t>(n, 0) : 0;
+    if (lead_on_) tick_ = top;
+    int64_t placed = 0;
+    for (int64_t r = 0; r < n_expert_ && placed < n; ++r) {
+        const int e = ranked(l, (int) r);
+        if (!pinned(l, e) || res_[(size_t) l * n_expert_ + e] >= 0) continue;
+        const uint64_t stamp = lead_on_ ? core::policy::seed_stamp(top, placed) : 0;
+        if (!place_with_reloc(l, e, homes_.main == 0, stamp)) { if (sized) continue; break; }
+        ++placed;
+    }
+    return placed;
+}
+
 // Copies the most routed RAM tier experts the main card does not hold yet into `n` slots of each layer.
 void ExpertTier::seed_copies_enqueue(int64_t n_each, bool base_shares) {
     if (!base_ready()) return;
-    const bool sized = !base_cap_.empty() || !ext_cap_.empty();
     // Placement stamps each copy in profile order so prompt loans choose survivors by recency regardless of size;
     // a lead-copies tier stamps the hottest newest so a lend before any decode keeps them.
     int64_t want_all = 0, got_all = 0;
     for (int l = 0; l < n_layers_; ++l) {
         const int64_t n = base_shares ? base_n(l) : (ext_lo_.empty() ? n_each : ext_n(l));
-        const uint64_t top = lead_on_ ? tick_ + (uint64_t) std::max<int64_t>(n, 0) : 0;
-        if (lead_on_) tick_ = top;
-        int64_t placed = 0;
-        for (int64_t r = 0; r < n_expert_ && placed < n; ++r) {
-            const int e = ranked(l, (int) r);
-            if (!pinned(l, e) || res_[(size_t) l * n_expert_ + e] >= 0) continue;
-            const uint64_t stamp = lead_on_ ? core::policy::seed_stamp(top, placed) : 0;
-            if (!place_with_reloc(l, e, homes_.main == 0, stamp)) { if (sized) continue; break; }
-            ++placed;
-        }
+        const int64_t placed = seed_layer_enqueue(l, n);
         want_all += n, got_all += placed;
     }
     basalt::log::info(s_.area.c_str(), "VRAM expert tier seed: %lld of %lld copy slots filled from the %d experts a layer held in RAM",

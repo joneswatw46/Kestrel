@@ -25,8 +25,9 @@ from text.vision import concat_embeddings, decode_data_url, parse_enc_ok
 # model-provided names and other text that must stay off the service log.
 _STARTUP_EVENT = re.compile(
     r'kestrel-startup \{"stage":"(?:native_open|native_verify|native_parse_bind|dense_cache|expert_cache|'
-    r'dense_read|expert_ram_read|expert_vram_read|parallel_read|file_reads|w_down_permute|vram_seed)",'
-    r'"start_us":[0-9]+,"duration_us":[0-9]+,"detail":"(?:build|reuse|direct|buffered|mixed|'
+    r'dense_read|expert_ram_read|expert_vram_read|parallel_read|file_reads|w_down_permute|vram_seed|'
+    r'w_down_cache|w_down_verify|w_down_repair|w_down_write)",'
+    r'"start_us":[0-9]+,"duration_us":[0-9]+,"detail":"(?:build|reuse|failed|direct|buffered|mixed|'
     r'nano_mxfp4|nano_unpinned|exl3_uniform|exl3_mixed|muse)?"\}'
 )
 

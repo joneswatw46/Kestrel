@@ -22,3 +22,45 @@ On Linux, `start_us` is a system monotonic timestamp in microseconds shared acro
 | `w_down_permute`, `vram_seed` | Preparing sparse MXFP4 down projections and seeding expert slots from RAM |
 
 Only stages that run produce events. For example, Muse has no expert tier. Device reads can overlap RAM reads and seeding from RAM is separate from reading experts straight to a device. No additional synchronization is required for timing.
+
+### Layer pipeline
+
+On Linux the native loader can place a complete private RAM layer and seed
+VRAM copies while other workers read subsequent layers. Registration and
+seeding still require every piece of the layer. Seeding is serialized in
+layer order on the tier's copy stream and includes synchronization. Bounded
+registration, shared mappings and mixed RAM/device homes retain their existing
+barriers. Muse has no experts. EXL3 can seed complete layers without a down
+transform.
+
+| Stage | Interval |
+| --- | --- |
+| `w_down_cache` | Selecting the read source for a layer. `reuse` is provisional until verification. |
+| `w_down_verify` | Checking the SHA-256 of each landed expert before registration. `build` indicates a mismatch. |
+| `w_down_repair` | Rereading an entire failed layer from the canonical engine image. |
+| `w_down_permute` | CPU conversion on a miss (`build`) or a `reuse` marker without conversion. |
+| `w_down_write` | Hashing and atomically publishing a newly prepared layer and its receipt. `failed` keeps the computed RAM copy. |
+| `vram_seed` | One per pipelined layer, otherwise the original whole-tier interval. |
+
+Use the union of repeated intervals for wall time. Intersect those intervals
+with `expert_ram_read` to see work done during the read sweep. The last
+layer's tail is visible past the end of that sweep. `file_reads` includes
+the worker join and nested completion work. All work finishes before READY.
+
+The derived cache sits beside the native engine expert image. Each layer
+keeps both the up plane and the column-major down plane together so cache hits
+can issue the same aligned reads as misses. This costs one additional expert
+image plus a receipt per layer (32 bytes per expert plus metadata). The receipt
+binds the verified model identity, packing rules, layout version, geometry,
+layer, source and derived file identities to the ordered digests. As with
+other engine receipts, use a private, trusted cache directory. These checks
+do not authenticate a malicious replacement of both data and trust records
+by someone controlling the engine account. A temporary file or an image
+without a matching receipt is never a hit.
+
+For RTX comparisons keep the same model, placement, request and service
+options on both revisions. Record the one-time upgrade separately. With
+persistent images in place, run cold and warm starts for every raw and v2
+case. Measure from launch to the first successful health response and from
+the first identical streaming request to its first token. Also record
+launch-to-first-token and the stage intervals above.
