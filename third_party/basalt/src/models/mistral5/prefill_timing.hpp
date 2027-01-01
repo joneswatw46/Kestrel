@@ -47,6 +47,7 @@ public:
     int grouped_gemms = 0;
     int tile_experts = 0;
     int tile_rows = 0;
+    int pipeline_layers = 0;
     PrefillStageClock(PrefillStageClock*& active, Events events) : active_(active), events_(events) {
         if (!events_.enabled()) return;
         mark(PrefillStage::Other);  // baseline

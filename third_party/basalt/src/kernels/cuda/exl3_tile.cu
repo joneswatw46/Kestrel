@@ -1,6 +1,7 @@
 // Uniform Nano EXL3 prefill. Keep the dequantizer's original-basis FP16
 // tile on chip and consume it across the entire expert run before advancing K.
 #include "basalt/kernels/exl3_tile.hpp"
+#include <stdexcept>
 #include "basalt/kernels/mma_f16.cuh"
 #include "exl3_common.cuh"
 #include "exl3_dequant.cuh"
@@ -33,6 +34,14 @@ struct TileCodes : DqMul1<6> {
     }
 };
 
+// Recompute lane offsets at each phase instead of keeping them live
+// across the whole transform and MMA loop.
+__device__ __forceinline__ int lane_thread() {
+    int t;
+    asm volatile("mov.u32 %0, %%tid.x;" : "=r"(t));
+    return t;
+}
+
 // Sixteen warps share the 128x64 weight half-tile. A thread carries
 // 16 FP32 sums per 64-row strip across every K step.
 template<int Rows, bool Up>
@@ -43,13 +52,7 @@ struct Consumer {
     int start, count;
     float sums[Rows / 64][4][4];
 
-    // Recompute lane offsets at each phase instead of keeping them live
-    // across the whole transform and MMA loop.
-    __device__ __forceinline__ static int tid() {
-        int t;
-        asm volatile("mov.u32 %0, %%tid.x;" : "=r"(t));
-        return t;
-    }
+    __device__ __forceinline__ static int tid() { return lane_thread(); }
 
     // Each lane is its own sole reader. Interleave by thread for
     // conflict-free banks. Restore before the very first MMA of this K tile.
@@ -69,7 +72,7 @@ struct Consumer {
     // Overlap the input gather with the output-axis Hadamard transform.
     // Zero-fill the last strip without fetching an invalid pair or token.
     __device__ __forceinline__ void prefetch(int k) {
-        const int t = tid(), col = (t & 7) * 8;
+        const int t = lane_thread(), col = (t & 7) * 8;
 #pragma unroll 1
         for (int i = 0; i < Rows / 64; ++i) {
             const int r = i * 64 + t / 8;
@@ -83,28 +86,34 @@ struct Consumer {
         asm volatile("cp.async.commit_group;" ::: "memory");
     }
 
+    template<bool Bucketed>
+    __device__ __forceinline__ void step(const __half* w, int k, int t) {
+        const int warp = t / 32, lane = t % 32;
+        uint32_t b[2][4];
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int n = col_base(warp) + j * 16;
+            mma_f16::ldsm4(b[j], w + (Bucketed ? pipeline_b_address(n, k, lane) : b_address(n, k, lane)));
+        }
+#pragma unroll
+        for (int i = 0; i < Rows / 64; ++i) {
+            const int row = row_base(warp, i);
+            if ((!Bucketed || i == Rows / 64 - 1) && row >= count) break;  // uniform within a warp
+            uint32_t a[4];
+            mma_f16::ldsm4(a, act + a_address(row, k, lane));
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+                mma_f16::mma16816h(sums[i][j], a, b[j / 2][2 * (j % 2)], b[j / 2][2 * (j % 2) + 1]);
+        }
+    }
+
     __device__ __forceinline__ void consume(const __half* w, int half_index) {
         if (half_index == 0) park<false>();
         asm volatile("cp.async.wait_group 0;" ::: "memory");
         __syncthreads();
-        const int t = tid(), warp = t / 32, lane = t % 32;
+        const int t = lane_thread();
 #pragma unroll 1
-        for (int k = 0; k < kHalf; k += 16) {
-            uint32_t b[2][4];
-#pragma unroll
-            for (int j = 0; j < 2; ++j)
-                mma_f16::ldsm4(b[j], w + b_address(col_base(warp) + j * 16, k, lane));
-#pragma unroll
-            for (int i = 0; i < Rows / 64; ++i) {
-                const int row = row_base(warp, i);
-                if (row >= count) break;  // uniform within a warp
-                uint32_t a[4];
-                mma_f16::ldsm4(a, act + a_address(row, k, lane));
-#pragma unroll
-                for (int j = 0; j < 4; ++j)
-                    mma_f16::mma16816h(sums[i][j], a, b[j / 2][2 * (j % 2)], b[j / 2][2 * (j % 2) + 1]);
-            }
-        }
+        for (int k = 0; k < kHalf; k += 16) step<false>(w, k, t);
     }
 };
 
@@ -113,29 +122,150 @@ __device__ __forceinline__ float capped_square(float v, float cap) {
     return c > 0.f ? c * c : 0.f;
 }
 
-template<int Rows, bool Up>
-__global__ void __launch_bounds__(kThreads, 1) tile_product(Product p) {
-    const int expert = blockIdx.y, ob = blockIdx.x;
-    const int start = p.bounds[expert], count = p.bounds[expert + 1] - start;
-    if (capacity(count) != Rows) return;
-    constexpr int K = Up ? 768 : 4096;
-    const auto* blob = static_cast<const uint8_t*>(p.blobs[expert]);
-    DqMat m{};
-    m.w = reinterpret_cast<const uint32_t*>(blob + (Up ? 0 : p.down_offset));
-    m.suh = reinterpret_cast<const __half*>(blob + p.vector_offset) + (Up ? 0 : 768 + 4096);
-    m.svh = m.suh + K;
-    m.n_in = K;
-    extern __shared__ __align__(16) float sm[];
-    Consumer<Rows, Up> product{reinterpret_cast<const __half*>(Up ? p.latent : p.hidden),
-                               reinterpret_cast<__half*>(sm + kDqSmemF), p.tok, start, count, {}};
-#pragma unroll 1
-    for (int kb = 0; kb < K / kWidth; ++kb) {
-        product.template park<true>();
-        exl3_dequant_stage(TileCodes{}, m, kb, ob, sm, &product);
-        __syncthreads();  // last MMA readers before reuse of both shared buffers
+// One 6 KiB panel (8 output bands x 8 input tiles x 24 words).
+// Double buffer between registers (this panel's windows) and shared
+// memory (the next panel). Keeping two full shared panels would exceed
+// SM120's opt-in limit at 320 rows.
+constexpr int panel_words = 8 * 8 * tile_words<6, 0>();
+constexpr int stage_bytes = 8 * kDqHalfK * sizeof(__half);
+template<int Rows>
+constexpr size_t pipeline_bytes = kDqSmem + stage_bytes + panel_words * sizeof(uint32_t)
+                                + Rows * kHalf * sizeof(__half);
+static_assert(pipeline_bytes<kMax> == 98 * 1024);
+
+__device__ __forceinline__ void copy_codes(uint32_t* panel, const DqMat& m, int kb, int nb) {
+    const int t = lane_thread();
+    if (t < panel_words / 4) {
+        constexpr int band = panel_words / 8;
+        const auto* src = m.w + band_words<6, 0>(8 * nb + 4 * t / band, m.n_in / 16)
+                          + kb * band + 4 * t % band;
+        const auto sm = (uint32_t) __cvta_generic_to_shared(panel + 4 * t);
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(sm), "l"(src) : "memory");
+    }
+    asm volatile("cp.async.commit_group;" ::: "memory");
+}
+
+struct Windows {
+    uint32_t u[8];
+
+    __device__ __forceinline__ void read(const uint32_t* panel) {
+        const int t = lane_thread();
+        const int e = step_end(6, 8 * (t & 31) + 4 * ((t >> 5) & 1) + 3);
+        const int hi = (e - 1) >> 5, lo = hi == 0 ? 23 : hi - 1;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const auto* tile = panel + (8 * (t >> 6) + i) * 24;
+            u[i] = __funnelshift_r(tile[hi], tile[lo], 32 * (hi + 1) - e);
+        }
     }
 
-    const int t = product.tid(), warp = t / 32, lane = t % 32;
+    __device__ __forceinline__ void transform(float (&v)[8][2][2]) const {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const float a = mul1((u[i] >> (9 - 6 * j)) & 0xffffu);
+                const float b = mul1((u[i] >> (6 - 6 * j)) & 0xffffu);
+                v[i][j][0] = a + b;
+                v[i][j][1] = a - b;
+            }
+        }
+        dq_input_butterflies(v, threadIdx.x & 31);
+    }
+};
+
+template<int H>
+__device__ __forceinline__ void transpose(float* sm, const float (&v)[8][2][2]) {
+    const int t = lane_thread();
+    const int row = (t >> 6) * kDqRowGrp + ((t >> 2) & 15);
+#pragma unroll
+    for (int k = 0; k < 4; ++k)
+#pragma unroll
+        for (int j = 0; j < 2; ++j)
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+                sm[(16 * k + 8 * j + 2 * (t & 3) + i) * kDqColStride + row] = v[4 * H + k][j][i];
+}
+
+// All 16 warps participate in both products. Interleave independent
+// instructions of the second output transform with the first four MMA
+// steps. Consume the second half in a tight loop to limit live registers.
+template<int Rows, bool Up>
+__device__ __forceinline__ void pipeline_loop(Consumer<Rows, Up>& c, const DqMat& m, float* sm, int nb) {
+    constexpr int blocks = (Up ? 768 : 4096) / kWidth;
+    auto* w = reinterpret_cast<__half*>(sm + kDqSmemF);
+    auto* panel = reinterpret_cast<uint32_t*>(w + 8 * kDqHalfK);
+    Windows windows;
+    copy_codes(panel, m, 0, nb);
+    asm volatile("cp.async.wait_group 0;" ::: "memory");
+    __syncthreads();
+#pragma unroll 1
+    for (int kb = 0; kb < blocks; ++kb) {
+        // B is free during input FWHT. Park eight sums per lane there
+        // during the 320-row transform and restore before writing B.
+        constexpr int park = Rows == 320 ? 8 : 0;
+        auto* tail = reinterpret_cast<volatile float*>(w);
+#pragma unroll
+        for (int i = 0; i < park; ++i) tail[i * kThreads + threadIdx.x] = c.sums[0][i / 4][i % 4];
+        windows.read(panel);
+        c.prefetch(kb * kWidth);
+        float v[8][2][2];
+        windows.transform(v);
+        transpose<0>(sm, v);
+        __syncthreads();
+        if (kb + 1 < blocks) copy_codes(panel, m, kb + 1, nb);
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int t = lane_thread(), col = t / 8, group = t % 8;
+            const float* cp = sm + col * kDqColStride + group * kDqRowGrp;
+            float x[16];
+#pragma unroll
+            for (int r = 0; r < 16; ++r) x[r] = cp[r];
+
+            dq_bfly<16>(x);
+            if (h) c.template step<true>(w, 0, t);
+#pragma unroll 1
+            for (int stage = 1; stage <= 3; ++stage) {
+                const int bit = 1 << (stage - 1);
+#pragma unroll
+                for (int r = 0; r < 16; ++r) {
+                    const float o = __shfl_xor_sync(0xffffffffu, x[r], bit);
+                    x[r] = (group & bit) ? o - x[r] : x[r] + o;
+                }
+                if (h) c.template step<true>(w, 16 * stage, t);
+            }
+            const float sc = __half2float(m.suh[kb * kWidth + 64 * h + col]);
+#pragma unroll
+            for (int r = 0; r < 16; ++r)
+                x[r] = x[r] * 0.0078125f * sc * __half2float(m.svh[nb * kWidth + 16 * group + r]);
+
+            if (!h) {
+#pragma unroll
+                for (int i = 0; i < park; ++i) c.sums[0][i / 4][i % 4] = tail[i * kThreads + threadIdx.x];
+            }
+            __syncthreads(); // finish reads of transpose or previous A/B before reuse
+            if (!h) transpose<1>(sm, v);
+            else c.prefetch(kb * kWidth + kHalf);
+#pragma unroll
+            for (int r = 0; r < 16; ++r)
+                w[pipeline_weight(16 * group + r, col)] = __float2half(x[r]);
+            // A0 was committed before the speculative code copy. Let it
+            // stay in flight until A1 is needed. The final K has no lookahead.
+            if (!h && kb + 1 < blocks) asm volatile("cp.async.wait_group 1;" ::: "memory");
+            else asm volatile("cp.async.wait_group 0;" ::: "memory");
+            __syncthreads();
+        }
+        const int t = lane_thread();
+#pragma unroll 1
+        for (int k = 0; k < 64; k += 16) c.template step<true>(w, k, t);
+        __syncthreads();
+    }
+}
+
+template<int Rows, bool Up>
+__device__ __forceinline__ void store_product(Consumer<Rows, Up>& product, const Product& p, int ob,
+                                              int start, int count) {
+    const int t = lane_thread(), warp = t / 32, lane = t % 32;
 #pragma unroll
     for (int i = 0; i < Rows / 64; ++i) {
 #pragma unroll
@@ -159,6 +289,50 @@ __global__ void __launch_bounds__(kThreads, 1) tile_product(Product p) {
     }
 }
 
+template<bool Up>
+__device__ __forceinline__ DqMat matrix(const Product& p, int expert) {
+    constexpr int K = Up ? 768 : 4096;
+    const auto* blob = static_cast<const uint8_t*>(p.blobs[expert]);
+    DqMat m{};
+    m.w = reinterpret_cast<const uint32_t*>(blob + (Up ? 0 : p.down_offset));
+    m.suh = reinterpret_cast<const __half*>(blob + p.vector_offset) + (Up ? 0 : 768 + 4096);
+    m.svh = m.suh + K;
+    m.n_in = K;
+    return m;
+}
+
+template<int Rows, bool Up>
+__global__ void __launch_bounds__(kThreads, 1) pipelined_product(Product p, const __grid_constant__ Bucket bucket) {
+    const int expert = bucket.expert[blockIdx.y], ob = blockIdx.x;
+    const int start = p.bounds[expert], count = p.bounds[expert + 1] - start;
+    extern __shared__ __align__(16) float sm[];
+    auto* act = reinterpret_cast<__half*>(sm + (pipeline_bytes<Rows> - Rows * kHalf * sizeof(__half)) / sizeof(float));
+    Consumer<Rows, Up> product{reinterpret_cast<const __half*>(Up ? p.latent : p.hidden),
+                               act, p.tok, start, count, {}};
+    pipeline_loop(product, matrix<Up>(p, expert), sm, ob);
+    store_product(product, p, ob, start, count);
+}
+
+template<int Rows, bool Up>
+__global__ void __launch_bounds__(kThreads, 1) tile_product(Product p) {
+    const int expert = blockIdx.y, ob = blockIdx.x;
+    const int start = p.bounds[expert], count = p.bounds[expert + 1] - start;
+    if (capacity(count) != Rows) return;
+    constexpr int K = Up ? 768 : 4096;
+    const DqMat m = matrix<Up>(p, expert);
+    extern __shared__ __align__(16) float sm[];
+    Consumer<Rows, Up> product{reinterpret_cast<const __half*>(Up ? p.latent : p.hidden),
+                               reinterpret_cast<__half*>(sm + kDqSmemF), p.tok, start, count, {}};
+#pragma unroll 1
+    for (int kb = 0; kb < K / kWidth; ++kb) {
+        product.template park<true>();
+        exl3_dequant_stage(TileCodes{}, m, kb, ob, sm, &product);
+        __syncthreads();  // last MMA readers before reuse of both shared buffers
+    }
+
+    store_product(product, p, ob, start, count);
+}
+
 template<int Rows, bool Up>
 bool opt_in() {
     static mma_f16::MmaSmemCache cache;
@@ -178,7 +352,64 @@ void launch(const Product& p, int experts, bool small, bool large, cudaStream_t 
     }
 }
 
+template<int Rows, bool Up>
+bool pipeline_opt_in() {
+    static mma_f16::MmaSmemCache cache;
+    return mma_f16::mma_smem_ready(cache, pipelined_product<Rows, Up>, pipeline_bytes<Rows>);
+}
+
+template<int Rows>
+bool pipeline_available() {
+    if (!pipeline_opt_in<Rows, true>() || !pipeline_opt_in<Rows, false>()) return false;
+    if constexpr (Rows < kMax) return pipeline_available<Rows + kBucketRows>();
+    return true;
+}
+
+template<int Rows, bool Up>
+void dispatch(const Product& p, const Schedule& schedule, cudaStream_t st) {
+    const auto& b = schedule.buckets[Rows / kBucketRows - 1];
+    if (b.size) {
+        const dim3 grid((Up ? 4096 : 768) / kWidth, b.size);
+        pipelined_product<Rows, Up><<<grid, kThreads, pipeline_bytes<Rows>, st>>>(p, b);
+        check("EXL3 pipelined product");
+    }
+    if constexpr (Rows < kMax) dispatch<Rows + kBucketRows, Up>(p, schedule, st);
+}
+
+template<class Kernel>
+Resources query(Kernel fn, int shared) {
+    int device, threads, active;
+    cudaFuncAttributes a{};
+    if (cudaGetDevice(&device) != cudaSuccess ||
+        cudaDeviceGetAttribute(&threads, cudaDevAttrMaxThreadsPerMultiProcessor, device) != cudaSuccess ||
+        cudaFuncGetAttributes(&a, fn) != cudaSuccess ||
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active, fn, kThreads, shared) != cudaSuccess)
+        throw std::runtime_error("EXL3 occupancy query failed");
+    return {a.numRegs, (int)a.localSizeBytes, shared, active, threads / 32};
+}
+
+template<int Rows, bool Up>
+Resources describe(bool pipeline, int count) {
+    if (pipeline && count <= Rows) return query(pipelined_product<Rows, Up>, pipeline_bytes<Rows>);
+    if constexpr (Rows == kShort || Rows == kMax)
+        if (!pipeline && count <= Rows) return query(tile_product<Rows, Up>, shared_bytes<Rows, Up>);
+    if constexpr (Rows < kMax) return describe<Rows + kBucketRows, Up>(pipeline, count);
+    throw std::runtime_error("invalid EXL3 tile size");
+}
+
 }  // namespace
+
+bool pipeline_ready() { return pipeline_available<kBucketRows>(); }
+
+void pipeline_project(const Product& p, const Schedule& schedule, bool up, void* stream) {
+    if (up) dispatch<kBucketRows, true>(p, schedule, (cudaStream_t) stream);
+    else dispatch<kBucketRows, false>(p, schedule, (cudaStream_t) stream);
+}
+
+Resources resources(bool pipeline, bool up, int rows) {
+    if (!(pipeline ? pipeline_ready() : ready())) throw std::runtime_error("EXL3 tile unavailable");
+    return up ? describe<kBucketRows, true>(pipeline, rows) : describe<kBucketRows, false>(pipeline, rows);
+}
 
 bool ready() {
     return opt_in<kShort, true>() && opt_in<kShort, false>() && opt_in<kMax, true>() && opt_in<kMax, false>();

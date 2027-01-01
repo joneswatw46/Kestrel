@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 
@@ -51,6 +52,22 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
     p.blk_off = blk1_;
     p.blocks = mx::max_blocks(rows, 1);
     return p;
+}
+
+// Only the full GPU speed gate publishes this build-local receipt. Read
+// once per process. A missing receipt (including standalone Basalt) keeps
+// the established hybrid and does not run benchmarks during inference.
+bool prompt_exl3_pipeline_qualified() {
+#ifdef KESTREL_EXL3_RECEIPT
+    static const bool passed = [] {
+        std::ifstream in(KESTREL_EXL3_RECEIPT);
+        std::string line;
+        return std::getline(in, line) && line == "sm120-pass";
+    }();
+    return passed;
+#else
+    return false;
+#endif
 }
 
 namespace {
@@ -450,7 +467,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
     std::vector<int> fused, gemm;
     prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
-    const auto policy = prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"), prompt_exl3_use_grouped_gemm());
+    const auto policy = prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"), prompt_exl3_use_grouped_gemm(),
+                                                 prompt_exl3_pipeline_qualified());
     const bool strided = policy.strided;
     if (strided) prompt_exl3_order_by_rows(exl3_bounds_h_, gemm);
 
@@ -475,12 +493,19 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM");
     };
     Exl3TilePlan tiles;
+    bk::exl3_tile::Schedule schedule;
+    bool pipeline = false;
     if (policy.tile && !gemm.empty() && prompt_exl3_tile_supported(g, gu, dn_type) &&
         rows <= wave_cap && up_ptrs_ && exl3_prefill_hid_ && bk::exl3_tile::ready()) {
-        for (int e : gemm)
-            if (!prompt_exl3_host_blob(up_h_, l, e, NE))
+        pipeline = policy.pipeline && NE <= bk::exl3_tile::kExperts && bk::exl3_tile::pipeline_ready();
+        for (int e : gemm) {
+            const auto* blob = prompt_exl3_host_blob(up_h_, l, e, NE);
+            if (reinterpret_cast<uintptr_t>(blob) % 16) pipeline = false;
+            if (!blob)
                 throw std::runtime_error("mistral5: uniform EXL3 prompt expert blob is missing");
-        tiles = prompt_exl3_tiles(exl3_bounds_h_, gemm);
+        }
+        tiles = prompt_exl3_tiles(exl3_bounds_h_, gemm, pipeline ? &schedule : nullptr);
+        if (timing && pipeline) ++timing->pipeline_layers;
     }
     mark(PrefillStage::Plan);
     if (tiles.rows) {
@@ -490,17 +515,23 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         mark(PrefillStage::Gather);
         const bk::exl3_tile::Product product{up_ptrs_ + (size_t) l * NE, eb_.bounds, eb_.tok, eb_.dst,
                                             exl3_gemm_act_, exl3_prefill_hid_, out, up_bytes, vec, g.clamp};
-        bk::exl3_tile::project(product, NE, true, tiles.small != 0, tiles.large != 0, st);
+        auto project = [&](bool up) {
+            if (pipeline) bk::exl3_tile::pipeline_project(product, schedule, up, st);
+            else bk::exl3_tile::project(product, NE, up, tiles.small != 0, tiles.large != 0, st);
+        };
+        project(true);
         mark(PrefillStage::TileUp);
-        bk::exl3_tile::project(product, NE, false, tiles.small != 0, tiles.large != 0, st);
+        project(false);
         mark(PrefillStage::TileDown);
         if (timing) {
             timing->tile_experts += tiles.small + tiles.large;
             timing->tile_rows += tiles.rows;
         }
     }
-    for (int i = 0; i < (int) gemm.size(); i += batch) {
-        const int count = std::min(batch, (int) gemm.size() - i);
+    for (int i = 0; i < (int) gemm.size(); ) {
+        const int first = gemm[i];
+        const int slots = prompt_exl3_slots(pipeline, exl3_bounds_h_[first + 1] - exl3_bounds_h_[first]);
+        const int count = std::min(slots, (int) gemm.size() - i);
         const void* blobs[kExl3PromptDq];
         uint16_t *up[kExl3PromptDq], *down[kExl3PromptDq];
         for (int j = 0; j < count; ++j) {
@@ -515,7 +546,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             bk::exl3_dequant_mat_f16_multi(dn_type, F, LT, up_bytes, suh_d, svh_d, blobs, down, count, st, strided);
         };
         bk::exl3_dequant_mat_f16_multi(gu, LT, F, 0, suh_u, svh_u, blobs, up, count, st, strided);
-        if (!strided) dequant_down();
+        // Keep the activated wave hot between up and down. The two
+        // weight banks are disjoint, including on the final short batch.
+        if (!strided || pipeline) dequant_down();
         mark(PrefillStage::Dequant);
 
         for (int skip = 0; ; skip += tile) {
@@ -619,12 +652,14 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
             run_group(true);
             mark(PrefillStage::Up);
-            if (pitch && policy.vector_activation)
+            if (pipeline)
+                expert_pipeline_activation(exl3_gemm_prod_, exl3_gemm_act_, packed, F, g.clamp, st);
+            else if (pitch && policy.vector_activation)
                 expert_wave_activation(exl3_gemm_prod_, exl3_gemm_act_, packed, F, g.clamp, st);
             else
                 expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
             mark(PrefillStage::Activation);
-            if (strided && skip == 0) {
+            if (strided && !pipeline && skip == 0) {
                 // Reconstruct once per batch, including multi-tile batches.
                 dequant_down();
                 mark(PrefillStage::Dequant);
@@ -641,6 +676,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             }
             mark(PrefillStage::Scatter);
         }
+        i += count;
     }
 
     if (!fused.empty()) {

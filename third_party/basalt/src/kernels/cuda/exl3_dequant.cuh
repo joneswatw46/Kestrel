@@ -123,37 +123,7 @@ constexpr int kDqHalfRow = 72;         // halfs a staged row occupies (64 + 8 pa
 constexpr int kDqHalfK = 16 * kDqHalfRow;
 static_assert(8 * kDqHalfK * sizeof(__half) <= kDqSmem, "the fp16 staging layout must fit in the shared memory tile");
 
-// 1. Each warp owns all 8 kt of one (n8, output half): it decodes the tile's 64 trellis blocks with the inputs' stage
-//    1 folded into the codeword pair, runs the whole 128-point input transform in registers and warp shuffles (no
-//    shared memory, no barrier), then writes 64-input halves to shared memory.
-// 2. Each thread reads 16 rows of one input column, runs the outputs' stages 1..4 in registers and 5..7 in three
-//    shuffles, scales, and stores fp16 into the shared staging layout.
-// 3. Consecutive lanes read 8 halfs each (one uint4) of four rows and write them with 16-byte stores.
-template<class Codes, class Consumer = void>
-__device__ __forceinline__ void exl3_dequant_stage(const Codes& codes, const DqMat& M, int kb, int nb,
-                                                    float* __restrict__ sm, Consumer* product = nullptr) {
-    const uint32_t* __restrict__ w = M.w;
-    const __half* __restrict__ suh = M.suh;
-    const __half* __restrict__ svh = M.svh;
-    uint16_t* __restrict__ dst = M.dst;
-    const int n_in = M.n_in, row_mul = M.row_mul, row_add = M.row_add;
-    int t = threadIdx.x;
-    if constexpr (!std::is_void_v<Consumer>) t = Consumer::tid();
-    const int warp = t >> 5, lane = t & 31;
-    const int kt_n = n_in / 16;
-    const int n8 = warp >> 1, b = warp & 1, g = lane >> 2, p = lane & 3;
-    float v[8][2][2];   // [kt][8-wide half][pair element]: a row's stages 1..4 of the input transform
-#pragma unroll
-    for (int kt = 0; kt < 8; ++kt) {
-        const uint32_t* tp = w + codes.band(8 * nb + n8, kt_n) + (size_t) (8 * kb + kt) * codes.stride();
-        float a[2], c[2];
-        codes.weights(tp, lane, b, a, c);
-#pragma unroll
-        for (int h8 = 0; h8 < 2; ++h8) {
-            v[kt][h8][0] = a[h8] + c[h8];
-            v[kt][h8][1] = a[h8] - c[h8];
-        }
-    }
+__device__ __forceinline__ void dq_input_butterflies(float (&v)[8][2][2], int lane) {
     // input stages 2 (pairs at distance 1) and 4 (distance 2): lanes of the same output row shuffle
 #pragma unroll
     for (int kt = 0; kt < 8; ++kt)
@@ -199,6 +169,40 @@ __device__ __forceinline__ void exl3_dequant_stage(const Codes& codes, const DqM
                         v[m + h][h8][e] = a - c;
                     }
             }
+}
+
+// 1. Each warp owns all 8 kt of one (n8, output half): it decodes the tile's 64 trellis blocks with the inputs' stage
+//    1 folded into the codeword pair, runs the whole 128-point input transform in registers and warp shuffles (no
+//    shared memory, no barrier), then writes 64-input halves to shared memory.
+// 2. Each thread reads 16 rows of one input column, runs the outputs' stages 1..4 in registers and 5..7 in three
+//    shuffles, scales, and stores fp16 into the shared staging layout.
+// 3. Consecutive lanes read 8 halfs each (one uint4) of four rows and write them with 16-byte stores.
+template<class Codes, class Consumer = void>
+__device__ __forceinline__ void exl3_dequant_stage(const Codes& codes, const DqMat& M, int kb, int nb,
+                                                    float* __restrict__ sm, Consumer* product = nullptr) {
+    const uint32_t* __restrict__ w = M.w;
+    const __half* __restrict__ suh = M.suh;
+    const __half* __restrict__ svh = M.svh;
+    uint16_t* __restrict__ dst = M.dst;
+    const int n_in = M.n_in, row_mul = M.row_mul, row_add = M.row_add;
+    int t = threadIdx.x;
+    if constexpr (!std::is_void_v<Consumer>) t = Consumer::tid();
+    const int warp = t >> 5, lane = t & 31;
+    const int kt_n = n_in / 16;
+    const int n8 = warp >> 1, b = warp & 1, g = lane >> 2, p = lane & 3;
+    float v[8][2][2];   // [kt][8-wide half][pair element]: a row's stages 1..4 of the input transform
+#pragma unroll
+    for (int kt = 0; kt < 8; ++kt) {
+        const uint32_t* tp = w + codes.band(8 * nb + n8, kt_n) + (size_t) (8 * kb + kt) * codes.stride();
+        float a[2], c[2];
+        codes.weights(tp, lane, b, a, c);
+#pragma unroll
+        for (int h8 = 0; h8 < 2; ++h8) {
+            v[kt][h8][0] = a[h8] + c[h8];
+            v[kt][h8][1] = a[h8] - c[h8];
+        }
+    }
+    dq_input_butterflies(v, lane);
 
     const bool vec = (((uintptr_t) dst & 15u) == 0) && ((n_in & 127) == 0);
     __half* __restrict__ sh = (__half*) sm;

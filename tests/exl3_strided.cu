@@ -4,8 +4,11 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/platform/cublas_library.hpp"
 #include "models/mistral5/prompt.hpp"
+#include "models/mistral5/prompt_exl3_batch.hpp"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -54,16 +57,22 @@ struct Exl3SessionFixture {
             check(cudaStreamSynchronize(st));
             check(cudaMemcpy(got.data(), path.exl3_gemm_act_, got.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
             if (ref != got) throw std::runtime_error("activation differs from expert_half");
+            check(cudaMemsetAsync(path.exl3_gemm_act_, 0xff, got.size() * sizeof(uint16_t), st));
+            expert_pipeline_activation(input, path.exl3_gemm_act_, rows, width, cap, st);
+            check(cudaStreamSynchronize(st));
+            check(cudaMemcpy(got.data(), path.exl3_gemm_act_, got.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+            if (ref != got) throw std::runtime_error("pipeline activation differs from expert_half");
         }
         cudaEvent_t begin{}, end{};
         check(cudaEventCreate(&begin));
         check(cudaEventCreate(&end));
-        float ms[2][7];
+        float ms[3][7];
         for (int i = 0; i < 7; ++i) {
-            for (int j = 0; j < 2; ++j) {
-                const int k = (i + j) % 2;
+            for (int j = 0; j < 3; ++j) {
+                const int k = (i + j) % 3;
                 check(cudaEventRecord(begin, st));
-                if (k) expert_half(input, nullptr, path.exl3_gemm_act_, rows, width, 16.f, st);
+                if (k == 2) expert_pipeline_activation(input, path.exl3_gemm_act_, rows, width, 16.f, st);
+                else if (k) expert_half(input, nullptr, path.exl3_gemm_act_, rows, width, 16.f, st);
                 else expert_wave_activation(input, path.exl3_gemm_act_, rows, width, 16.f, st);
                 check(cudaEventRecord(end, st));
                 check(cudaEventSynchronize(end));
@@ -73,10 +82,10 @@ struct Exl3SessionFixture {
         check(cudaEventDestroy(begin));
         check(cudaEventDestroy(end));
         for (auto& samples : ms) std::sort(samples, samples + 7);
-        std::printf("EXL3 activation rows=%d median_ms vector=%.4f scalar=%.4f\n", rows, ms[0][3], ms[1][3]);
+        std::printf("EXL3 activation rows=%d median_ms vector=%.4f scalar=%.4f pipeline=%.4f\n", rows, ms[0][3], ms[1][3], ms[2][3]);
     }
 
-    float run(int rows, int active, bool skew = false) {
+    bool run(int rows, int active, bool skew, bool profile) {
         auto& g = m.pack_.geo;
         g = exl3_case::geometry(false);
         g.n_moe = 1;
@@ -156,7 +165,10 @@ struct Exl3SessionFixture {
             if (clock.strided_gemms != expected_gemms || clock.tile_experts != tiled ||
                 clock.tile_rows != pairs || ups != (tiled != 0) || downs != ups)
                 throw std::runtime_error("unexpected batch dispatch");
-            const bool grouped = !name && active == 128 && platform::cublas_gemm_grouped_batched_ex_available();
+            const bool pipeline = name ? std::string(name) == "pipeline" : prompt_exl3_pipeline_qualified();
+            if (clock.pipeline_layers != int(pipeline)) throw std::runtime_error("pipeline fallback");
+            const bool hybrid = pipeline || !name || std::string(name) == "tile";
+            const bool grouped = hybrid && active == 128 && platform::cublas_gemm_grouped_batched_ex_available();
             if (clock.grouped_attempts != (grouped ? 2 : 0))
                 throw std::runtime_error("unexpected compact dispatch");
             std::vector<float> y(n);
@@ -198,21 +210,25 @@ struct Exl3SessionFixture {
         }
 
         compare(result("strided-scalar", 2 * fixed));
-        if (skew) compare(result(nullptr, 64, 256, 49024));
-        else if (active == 17) compare(result(nullptr, 8));  // multi-tile + singleton + small
-        else if (active == 64) compare(result(nullptr, 0, 63, 5096));
-        else if (active == 128) compare(result(nullptr, 0, 120, 37996));
-        else compare(result(nullptr, 0, active, rows * g.n_used));
+        const int tiled = skew ? 256 : active == 17 ? 0 : active == 64 ? 63 : active == 128 ? 120 : active;
+        const int pairs = skew ? 49024 : active == 17 ? 0 : active == 64 ? 5096 :
+                          active == 128 ? 37996 : rows * g.n_used;
+        for (const char* name : std::vector<const char*>{"tile", "pipeline", nullptr}) {
+            const bool pipeline = name ? std::string(name) == "pipeline" : prompt_exl3_pipeline_qualified();
+            // 17 long runs: two 2048-row waves per batch including a short tail.
+            const int calls = skew ? 64 : active == 17 ? (pipeline ? 32 : 8) : 0;
+            compare(result(name, calls, tiled, pairs));
+        }
 
         cudaEvent_t start{}, end{};
         check(cudaEventCreate(&start));
         check(cudaEventCreate(&end));
-        // Rotate all three warmed paths. Require a gain over both baselines.
-        const char* names[] = {"gemm", "strided", nullptr};
-        float ms[3][7];
+        // Keep the end-to-end gate free of profiling events.
+        const char* names[] = {"gemm", "strided", "tile", "pipeline"};
+        float ms[4][7];
         for (int i = 0; i < 7; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                const int k = (i + j) % 3;
+            for (int j = 0; j < 4; ++j) {
+                const int k = (i + j) % 4;
                 mode(names[k]);
                 check(cudaEventRecord(start, st));
                 invoke();
@@ -224,30 +240,127 @@ struct Exl3SessionFixture {
         check(cudaEventDestroy(start));
         check(cudaEventDestroy(end));
         for (auto& samples : ms) std::sort(samples, samples + 7);
-        const float ratio = ms[2][3] / std::min(ms[0][3], ms[1][3]);
-        std::printf("EXL3 expert microbench rows=%d active=%d skew=%d median_ms gemm=%.4f strided=%.4f default=%.4f ratio_to_best_old=%.4f\n",
-                    rows, active, int(skew), ms[0][3], ms[1][3], ms[2][3], ratio);
-        return ratio;
+        const float old = std::min(ms[0][3], ms[1][3]);
+        const bool pass = ms[3][3] > 0 && ms[3][3] <= 0.95f * ms[2][3] &&
+                          (rows != 16384 || ms[3][3] <= 0.95f * old);
+        std::printf("EXL3 expert microbench rows=%d active=%d skew=%d median_ms gemm=%.4f strided=%.4f "
+                    "tile=%.4f pipeline=%.4f ratio_to_tile=%.4f ratio_to_best_old=%.4f speed_gate=%s\n",
+                    rows, active, int(skew), ms[0][3], ms[1][3], ms[2][3], ms[3][3],
+                    ms[3][3] / ms[2][3], ms[3][3] / old, pass ? "pass" : "fail");
+
+        if (profile && pairs) {
+            // Record just the whole-run projections. Mixed cases must not
+            // credit cuBLAS or small-run rows to either fused kernel.
+            cudaEvent_t a{}, b{}, c{};
+            check(cudaEventCreate(&a));
+            check(cudaEventCreate(&b));
+            check(cudaEventCreate(&c));
+            float times[2][3][7];
+            for (int i = 0; i < 7; ++i) {
+                for (int j = 0; j < 2; ++j) {
+                    const int k = (i + j) % 2;
+                    mode(names[k + 2]);
+                    bool started = false;
+                    PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st}, [&](PrefillStage stage) {
+                        if (!started && stage == PrefillStage::Gather) {
+                            check(cudaEventRecord(a, st));
+                            started = true;
+                        }
+                        if (stage == PrefillStage::TileUp) check(cudaEventRecord(b, st));
+                        if (stage == PrefillStage::TileDown) check(cudaEventRecord(c, st));
+                    });
+                    invoke();
+                    check(cudaStreamSynchronize(st));
+                    if (clock.tile_rows != pairs || clock.pipeline_layers != k)
+                        throw std::runtime_error("profile dispatch changed");
+                    check(cudaEventElapsedTime(&times[k][0][i], a, b));
+                    check(cudaEventElapsedTime(&times[k][1][i], b, c));
+                    check(cudaEventElapsedTime(&times[k][2][i], a, c));
+                }
+            }
+            check(cudaEventDestroy(a));
+            check(cudaEventDestroy(b));
+            check(cudaEventDestroy(c));
+            for (int k = 0; k < 2; ++k) {
+                for (auto& values : times[k]) std::sort(values, values + 7);
+                const double flops = 2.0 * pairs * d * f / 1e9;
+                const double tflops = 2 * flops / times[k][2][3];
+                std::printf("EXL3 profile mode=%s rows=%d active=%d skew=%d tiled_pairs=%d "
+                            "up_ms=%.4f down_ms=%.4f up_TFLOP/s=%.2f down_TFLOP/s=%.2f "
+                            "combined_TFLOP/s=%.2f target155=%s\n", names[k + 2], rows, active, int(skew),
+                            pairs, times[k][0][3], times[k][1][3], flops / times[k][0][3],
+                            flops / times[k][1][3], tflops, tflops >= 155 ? "pass" : "fail");
+            }
+        }
+        return pass;
     }
 };
+
+static void occupancy() {
+    namespace tile = basalt::kernels::exl3_tile;
+    for (bool pipeline : {false, true})
+        for (bool up : {true, false})
+            for (int rows = 64; rows <= 320; rows += 64) {
+                if (!pipeline && rows != 128 && rows != 320) continue;
+                const auto r = tile::resources(pipeline, up, rows);
+                std::printf("EXL3 occupancy mode=%s projection=%s capacity=%d regs/thread=%d local_B/thread=%d "
+                            "dynamic_smem_B=%d blocks/SM=%d theoretical_occupancy=%.3f\n",
+                            pipeline ? "pipeline" : "tile", up ? "up" : "down", rows, r.registers, r.local_bytes,
+                            r.shared_bytes, r.active_blocks, double(r.active_blocks * tile::kThreads / 32) / r.max_warps);
+            }
+}
 
 }  // namespace basalt::models::mistral5
 
 int main(int argc, char** argv) {
     using namespace basalt::models::mistral5;
-    int count = 0;
-    const auto status = cudaGetDeviceCount(&count);
-    if (status == cudaErrorNoDevice || (status == cudaSuccess && !count)) return 77;
     try {
+        bool require = false, profile = false;
+        for (int i = 1; i < argc; ++i) {
+            const std::string arg(argv[i]);
+            if (arg == "--require-speedup") require = true;
+            else if (arg == "--profile") profile = true;
+            else throw std::runtime_error("expected --profile or --require-speedup");
+        }
+#ifdef KESTREL_EXL3_RECEIPT
+        // An interrupted, skipped or failed requalification cannot leave
+        // a previous success enabled for a subsequent engine process.
+        if (require) std::filesystem::remove(KESTREL_EXL3_RECEIPT);
+#endif
+        int count = 0;
+        const auto status = cudaGetDeviceCount(&count);
+        if (status == cudaErrorNoDevice || (status == cudaSuccess && !count)) return 77;
         check(status);
-        for (int rows : {258, 512, 4096}) Exl3SessionFixture{}.run(rows, rows < 4096 ? 63 : 512);
-        Exl3SessionFixture{}.run(512, 64);
-        Exl3SessionFixture{}.run(4096, 128);
-        Exl3SessionFixture{}.run(4096, 17);
-        const float balanced = Exl3SessionFixture{}.run(16384, 512);
-        const float skew = Exl3SessionFixture{}.run(16384, 512, true);
-        if (argc == 2 && std::string(argv[1]) == "--require-speedup" && !(balanced <= 0.95f && skew <= 0.95f))
-            throw std::runtime_error("16K expert median did not improve by 5%");
+        int device = 0;
+        cudaDeviceProp props{};
+        check(cudaGetDevice(&device));
+        check(cudaGetDeviceProperties(&props, device));
+        if (props.major != 12 || props.minor != 0) return 77;
+        if (profile) occupancy();
+        bool fast = true;
+        auto run = [&](int rows, int active, bool skew = false) {
+            if (!Exl3SessionFixture{}.run(rows, active, skew, profile)) fast = false;
+        };
+        run(258, 63);
+        run(512, 63);
+        run(4096, 512);
+        run(512, 64);
+        run(4096, 128);
+        run(4096, 17);
+        run(16384, 512);
+        run(16384, 512, true);
+        // Exactly M hits at each expert. Probe both ends of every bucket.
+        if (profile || require)
+            for (int m : {25, 64, 65, 128, 129, 192, 193, 256, 257, 320}) run(51 * m, 510);
+        if (require && !fast) throw std::runtime_error("one or more expert medians missed the 5% gate");
+#ifdef KESTREL_EXL3_RECEIPT
+        if (require) {
+            std::ofstream receipt(KESTREL_EXL3_RECEIPT);
+            receipt << "sm120-pass\n";
+            receipt.close();
+            if (!receipt) throw std::runtime_error("could not record GPU qualification");
+        }
+#endif
     } catch (const std::exception& e) {
         std::fprintf(stderr, "EXL3 strided: %s\n", e.what());
         return 1;

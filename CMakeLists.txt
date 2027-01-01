@@ -404,6 +404,26 @@ if(BUILD_TESTING)
     target_link_libraries(kestrel-exl3-strided-gpu-test PRIVATE model_mistral5 CUDA::cudart cublas_library)
     set_target_properties(kestrel-exl3-strided-gpu-test PROPERTIES CUDA_ARCHITECTURES 120-real
                           CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    # A new configuration or change to the qualification inputs invalidates
+    # the previous GPU verdict. No tests run at build or inference time.
+    if(TARGET model_mistral5)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        tests/exl3_strided.cu tests/exl3_prompt_case.hpp
+        third_party/basalt/src/models/mistral5/prompt_products.cpp
+        third_party/basalt/src/models/mistral5/prompt_exl3_batch.hpp
+        third_party/basalt/src/models/mistral5/pack.hpp
+        third_party/basalt/src/models/mistral5/kernels/moe_ring.cu
+        third_party/basalt/include/basalt/kernels/exl3_tile.hpp
+        third_party/basalt/include/basalt/kernels/mma_f16.cuh
+        third_party/basalt/src/kernels/cuda/exl3_tile.cu
+        third_party/basalt/src/kernels/cuda/exl3_codes.cuh
+        third_party/basalt/src/kernels/cuda/exl3_dequant.cuh)
+      string(RANDOM LENGTH 24 _qualification)
+      set(_receipt "KESTREL_EXL3_RECEIPT=\"${CMAKE_CURRENT_BINARY_DIR}/exl3-$<CONFIG>-${_qualification}.pass\"")
+      set_property(SOURCE third_party/basalt/src/models/mistral5/prompt_products.cpp
+        TARGET_DIRECTORY model_mistral5 APPEND PROPERTY COMPILE_DEFINITIONS "${_receipt}")
+      target_compile_definitions(kestrel-exl3-strided-gpu-test PRIVATE "${_receipt}")
+    endif()
     add_test(NAME sm120-exl3-strided COMMAND kestrel-exl3-strided-gpu-test)
     set_tests_properties(sm120-exl3-strided PROPERTIES LABELS "sm120" SKIP_RETURN_CODE 77 TIMEOUT 600)
 

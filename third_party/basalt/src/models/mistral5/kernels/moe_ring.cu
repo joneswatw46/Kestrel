@@ -317,6 +317,16 @@ __global__ void wave_activation_kernel(const float4* product, WaveHalf4* act, si
                        __floats2half2_rn(wave_relu2(v.z, cap), wave_relu2(v.w, cap))};
 }
 
+// Nano's common power-of-two clamp permits constant division. Keep
+// tanhf, the intermediate BF16 round, and the FP32 square in that order.
+// Two products per thread give a single packed FP16 store.
+__global__ void activation16_kernel(const float2* product, __half2* act, size_t pairs) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pairs) return;
+    const float2 v = product[i];
+    act[i] = __floats2half2_rn(wave_relu2(v.x, 16.f), wave_relu2(v.y, 16.f));
+}
+
 __global__ void wave_scatter_kernel(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave, int width) {
     const int j = blockIdx.y, r = blockIdx.x;
     if (r >= wave.rows[j]) return;
@@ -360,6 +370,16 @@ void expert_wave_activation(const float* product, uint16_t* act, int rows, int w
     wave_activation_kernel<<<(unsigned) ((vectors + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
         (const float4*) product, (WaveHalf4*) act, vectors, cap);
     check("expert wave activation");
+}
+
+void expert_pipeline_activation(const float* product, uint16_t* act, int rows, int width, float cap, void* stream) {
+    if (rows <= 0 || width <= 0) return;
+    if (cap != 16.f || width % 2 || (uintptr_t) product % alignof(float2) || (uintptr_t) act % alignof(__half2))
+        return expert_half(product, nullptr, act, rows, width, cap, stream);
+    const size_t pairs = (size_t) rows * width / 2;
+    activation16_kernel<<<(unsigned) ((pairs + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
+        (const float2*) product, (__half2*) act, pairs);
+    check("expert pipeline activation");
 }
 
 void expert_wave_scatter(const float* product, const int32_t* dst, float* out, Exl3PromptWave wave,
