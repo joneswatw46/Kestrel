@@ -117,6 +117,13 @@ int main(int argc, char** argv) {
     }
     if (argc != 3) return 2;
     std::string err;
+    // Exercise the snapshot in isolation from Muse's own drafter policy.
+    if (std::string(argv[2]) == "--watch") {
+        auto unchanged = kestrel::watch_native_inputs(argv[1], err);
+        if (unchanged && unchanged(err)) return 0;
+        std::cerr << err << '\n';
+        return 1;
+    }
     const bool ok = muse::is_official_dir(argv[1]) ? run<muse::Pack>(argv[1], argv[2], err)
                                                    : run<nano::Pack>(argv[1], argv[2], err);
     if (!ok) std::cerr << err << '\n';

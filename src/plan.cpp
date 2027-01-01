@@ -1570,13 +1570,24 @@ NativeInputCheck watch_native_inputs(const fs::path& root, std::string& err) {
     // Muse may also discover an adjacent assistant without an explicit
     // launch option. The pack walk covers embedded assistants, but an
     // explicit assistant can still provide the DFlash config externally.
-    auto inputs = [root, assistant](std::vector<FileIdentity>& out, std::string& error) {
+    auto inputs = [root, assistant](std::vector<FileIdentity>& out, std::string& config_hash,
+                                    std::string& error) {
         if (!refuse_basalt(root, error) || !collect_process_identities(root, out, error)) return false;
         if (is_kestrel_pack(root) && !assistant.empty() && is_muse_nvfp4_dir(root)) {
-            FileIdentity identity;
-            if (!refuse_basalt(assistant, error) ||
-                !file_identity(fs::path(assistant) / "config.json", identity, error)) return false;
-            out.push_back(identity);
+            if (!refuse_basalt(assistant, error)) return false;
+            // Only the opener decides whether a drafter config is required.
+            // Pack verification does not cover an external config, so compare
+            // its contents even when stat cannot distinguish two writes.
+            const fs::path config = fs::path(assistant) / "config.json";
+            std::error_code ec;
+            if (fs::is_regular_file(config, ec)) {
+                FileIdentity identity;
+                if (!file_identity(config, identity, error) ||
+                    !sha256_file(config, config_hash, error)) return false;
+                out.push_back(identity);
+            } else if (ec && ec != std::errc::no_such_file_or_directory) {
+                return fail(error, "cannot inspect assistant configuration");
+            }
         }
         if (assistant.empty() && !is_kestrel_pack(root) && is_muse_nvfp4_dir(root) &&
             fs::is_directory(root / "assistant")) {
@@ -1590,17 +1601,23 @@ NativeInputCheck watch_native_inputs(const fs::path& root, std::string& err) {
         return true;
     };
     std::vector<FileIdentity> sources, plans;
-    if (!inputs(sources, err)) return {};
+    std::string config_hash;
+    if (!inputs(sources, config_hash, err)) return {};
     const fs::path plan = find_plan_dir(root, cache, err);
     if (plan.empty() || !collect_plan_identities(plan, plans, err)) return {};
     return [=](std::string& error) {
         std::vector<FileIdentity> current, current_plans;
+        std::string current_config_hash;
         if (!refuse_basalt(plan, error) ||
             (!cache.empty() && !refuse_basalt(cache, error)) ||
             (!assistant.empty() && !refuse_basalt(assistant, error))) return false;
         if (default_plan_cache() != cache || process_assistant_key() != assistant ||
             unpinned_weights_env() != unpinned || find_plan_dir(root, cache, error) != plan ||
-            !inputs(current, error) || !same_identity_list(sources, current) ||
+            !inputs(current, current_config_hash, error))
+            return fail(error, "source changed during native startup");
+        if (current_config_hash != config_hash)
+            return fail(error, "source changed during native startup: assistant configuration");
+        if (!same_identity_list(sources, current) ||
             !collect_plan_identities(plan, current_plans, error) || !same_identity_list(plans, current_plans))
             return fail(error, "source changed during native startup");
         // An official plan can appear in the other directory without

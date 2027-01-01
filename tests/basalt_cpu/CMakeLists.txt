@@ -35,6 +35,10 @@ add_test(NAME native-start COMMAND Python3::Interpreter -B
          ${CMAKE_CURRENT_SOURCE_DIR}/test_native_start.py
          $<TARGET_FILE:kestrel-inspect> $<TARGET_FILE:kestrel-native-start>)
 set_tests_properties(native-start PROPERTIES LABELS "tp1" TIMEOUT 180)
+add_test(NAME native-assistant-handoff COMMAND Python3::Interpreter -B
+         ${CMAKE_CURRENT_SOURCE_DIR}/test_native_assistant.py
+         $<TARGET_FILE:kestrel-inspect> $<TARGET_FILE:kestrel-native-start>)
+set_tests_properties(native-assistant-handoff PROPERTIES LABELS "tp1" TIMEOUT 60)
 add_test(NAME basalt-native-abi COMMAND kestrel-basalt-contract)
 add_test(NAME basalt-native-draft COMMAND Python3::Interpreter -B ${PROJECT_SOURCE_DIR}/tests/test_native_draft.py)
 add_test(NAME basalt-wiring COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/test_wiring.py)
