@@ -6,13 +6,23 @@ The official or source directory is optional after a verified conversion. `.kest
 
 ## What a pack contains
 
-- realized weight images: `native-dense.bin` plus `native-experts.bin` for Nano, or `muse-native-dense.bin` for Muse, and `native-assistant.bin` when an assistant is packed
+Format version 2 stores converted weights only. The original safetensors shards and their index files are not copied.
+
+- realized weight images: `native-dense.bin` plus `native-experts.bin` for Nano, or `muse-native-dense.bin` for Muse, and `native-assistant.bin` when an assistant is packed. Each image has a `kestrel-weights-v2` index with tensor name, offset, size, dtype, and shape
 - plan files: `model.lock`, `model.kir`, `execution.kplan`, and `hash.receipt`
 - tokenizer, config, and chat-template files copied from the source
-- vision settings, processor config, and MTP tensors when the source has them
+- vision settings and processor config when the source has them. Vision and MTP tensors live in the realized images
 - `generation_config.json` copied verbatim when the source has that file
-- packed Muse assistant files under `assistant/` when conversion was given `--assistant`
+- packed Muse assistant config under `assistant/` when conversion was given `--assistant`. Assistant tensors live in `native-assistant.bin`
 - `kestrel.manifest` with format version, source identity (original file hashes recorded at conversion), content hashes of every pack file, and a normalized `sampling` section
+
+The engine indexes those realized images and reads tensor bytes from them. Load does not need the original-format shards.
+
+Expected pack size is about the source weight size, because each tensor is stored once. Owner measurements of the previous double-size packs were Nano 59G to 118G, Muse 17G to 36G, and EXL3 38G to 76G. A version 2 pack should land near 59G, 17G, and 38G plus the small config, tokenizer, plan, and manifest files.
+
+## Older double-size packs
+
+Format version 1 packs copied the original shards and also wrote realized images, so they are about twice the source size. Those packs still load. `--model-dir DIR.kestrel` verifies the version 1 manifest and hashes, and the engine keeps indexing the copied shards. To get the smaller pack, convert again from the original source into a new `.kestrel` directory. A version 1 pack is not rewritten in place.
 
 The `sampling` section records the source file name and content hash. Defaults are copied only from official files. If the source has `generation_config.json`, that file is kept verbatim. If it does not, the converter looks for `kestrel-source.json`, a sidecar that records the upstream official repo chain and official sampling params with provenance, and writes those official values into the package as `generation_config.json`. If neither file exists, or the files contain no sampling values, sampling is recorded as absent and serve keeps the current family defaults. The converter never invents values. Documented thinking / non-thinking presets are copied only when a README or chat template actually names those values.
 
@@ -52,6 +62,8 @@ After the first conversion, the original weights directory is no longer needed.
 4. Corrupt one pack file and confirm load fails before GPU.
 
 CPU acceptance covers this gate with a tiny fixture: convert, delete the source, encode a chat turn from the packed tokenizer and template, serve a mock request with packed sampling defaults, then tamper one file and refuse the load.
+
+The same CPU test also checks three pack requirements. The manifest and the file listing contain no `.safetensors` file and no safetensors index. Packed weight image bytes stay within 1.1 times the converted tensor bytes, and each tensor occupies one non-overlapping range. Load with `--model-dir DIR.kestrel --check` succeeds after the original model directory is deleted.
 
 ## Delete originals safely
 

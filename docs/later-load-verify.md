@@ -2,7 +2,7 @@
 
 Later `--check`, CLI ready, and HTTP ready reuse a stored hash when the official files are unchanged. The same process verifies once. Fail-closed identity and layout checks stay in place.
 
-A `.kestrel` pack verifies `kestrel.manifest` and the recorded content hashes the same way. Later pack loads reuse `hash.receipt` when pack file identity is unchanged. A missing file, tampered file, wrong format version, or hash mismatch fails closed before GPU. If the original source directory is still present, its hashes must still match the source identity recorded at conversion.
+A `.kestrel` pack verifies `kestrel.manifest` and the recorded content hashes the same way. Format version 2 packs contain converted weight images and no original safetensors; the loader indexes those images. Format version 1 packs still load and keep their copied shards. Later pack loads reuse `hash.receipt` when pack file identity is unchanged. A missing file, tampered file, wrong format version, or hash mismatch fails closed before GPU. If the original source directory is still present, its hashes must still match the source identity recorded at conversion.
 
 ## Receipt reuse
 

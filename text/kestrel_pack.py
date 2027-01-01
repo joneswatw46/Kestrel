@@ -1,8 +1,9 @@
 """Standalone, self-verifying .kestrel model directories.
 
-A .kestrel pack keeps official precision (no MXFP8 rewrite). Conversion copies
-the source files, writes realized dense/expert images, records source identity
-and content hashes, and publishes only when the pack is complete.
+A .kestrel pack keeps official precision (no MXFP8 rewrite). Conversion writes
+realized dense/expert images plus config, tokenizer, sampling, and plan files.
+It does not copy the original safetensors shards. Source identity and content
+hashes are recorded, and the pack is published only when complete.
 """
 from __future__ import annotations
 
@@ -27,7 +28,9 @@ if str(_TOOLS) not in sys.path:
 import muse_nvfp4  # noqa: E402
 
 FORMAT_NAME = "kestrel"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+LEGACY_FORMAT_VERSION = 1
+WEIGHTS_INDEX_MAGIC = "kestrel-weights-v2"
 MANIFEST_NAME = "kestrel.manifest"
 RECEIPT_NAME = "hash.receipt"
 PLAN_FILES = ("model.lock", "model.kir", "execution.kplan")
@@ -58,6 +61,10 @@ SIDECAR_NAMES = (
     "model.safetensors.index.json",
     "kestrel-source.json",
 )
+WEIGHT_INDEX_NAMES = {
+    "consolidated.safetensors.index.json",
+    "model.safetensors.index.json",
+}
 
 SAMPLING_VALUE_KEYS = (
     "temperature",
@@ -204,7 +211,17 @@ def _iter_shard_tensors(root: Path, shard_name: str):
         if not isinstance(offsets, list) or len(offsets) < 2:
             raise KestrelPackError(f"missing data_offsets: {name}")
         start, end = int(offsets[0]), int(offsets[1])
-        yield name, path, base + start, end - start
+        dtype = entry.get("dtype")
+        shape = entry.get("shape")
+        if not isinstance(dtype, str) or not isinstance(shape, list):
+            raise KestrelPackError(f"missing dtype or shape: {name}")
+        yield name, path, base + start, end - start, dtype, [int(dim) for dim in shape]
+
+
+def _shape_text(shape: list[int]) -> str:
+    if not shape:
+        return "-"
+    return ",".join(str(dim) for dim in shape)
 
 
 def _weight_shards(root: Path, family: str) -> list[str]:
@@ -222,14 +239,16 @@ def _is_expert_tensor(name: str) -> bool:
     return ".experts." in name or name.startswith("experts.")
 
 
-def _write_image(dest: Path, rows: list[tuple[str, Path, int, int]], identity: str) -> None:
+def _write_image(dest: Path, rows: list[tuple[str, Path, int, int, str, list[int]]], identity: str) -> None:
     tmp = dest.with_name(dest.name + ".tmp")
     idx_path = Path(str(dest) + ".idx")
     mapping_path = Path(str(dest) + ".mapping")
     offset = 0
-    index_lines = [f"identity {identity}"]
+    index_lines = [f"{WEIGHTS_INDEX_MAGIC} {dest.name}"]
     with tmp.open("wb") as out:
-        for name, shard, start, size in rows:
+        for name, shard, start, size, dtype, shape in rows:
+            if " " in name or " " in dtype:
+                raise KestrelPackError(f"tensor name cannot be packed: {name}")
             with shard.open("rb") as handle:
                 handle.seek(start)
                 remaining = size
@@ -239,7 +258,7 @@ def _write_image(dest: Path, rows: list[tuple[str, Path, int, int]], identity: s
                         raise KestrelPackError(f"short read while realizing {name}")
                     out.write(chunk)
                     remaining -= len(chunk)
-            index_lines.append(f"{name} {offset} {size}")
+            index_lines.append(f"{name} {offset} {size} {dtype} {_shape_text(shape)}")
             offset += size
         out.flush()
         os.fsync(out.fileno())
@@ -253,63 +272,125 @@ def _write_image(dest: Path, rows: list[tuple[str, Path, int, int]], identity: s
 def realize_weight_images(root: Path, family: str, content_id: str,
                           assistant: Path | None = None) -> list[str]:
     """Write realized dense/expert images from official-precision source tensors."""
+    dest_root = root
+    return _realize_weight_images(root, dest_root, family, content_id, assistant)
+
+
+def _realize_weight_images(source: Path, dest_root: Path, family: str, content_id: str,
+                           assistant: Path | None = None) -> list[str]:
     written: list[str] = []
-    dense_rows: list[tuple[str, Path, int, int]] = []
-    expert_rows: list[tuple[str, Path, int, int]] = []
-    for shard in _weight_shards(root, family):
-        path = root / shard
-        if not path.is_file() or path.stat().st_size < 8:
-            continue
-        try:
-            tensors = list(_iter_shard_tensors(root, shard))
-        except KestrelPackError:
-            # Unreadable fixture shards still travel as copied source files.
-            continue
-        for name, shard_path, start, size in tensors:
-            row = (name, shard_path, start, size)
+    dense_rows: list[tuple[str, Path, int, int, str, list[int]]] = []
+    expert_rows: list[tuple[str, Path, int, int, str, list[int]]] = []
+    for shard in _weight_shards(source, family):
+        path = source / shard
+        if not path.is_file():
+            raise KestrelPackError(f"missing source file: {shard}")
+        for name, shard_path, start, size, dtype, shape in _iter_shard_tensors(source, shard):
+            row = (name, shard_path, start, size, dtype, shape)
             if family != "muse-nvfp4" and _is_expert_tensor(name):
                 expert_rows.append(row)
             else:
                 dense_rows.append(row)
+    if not dense_rows and not expert_rows:
+        raise KestrelPackError("source shards contain no tensors")
     dense_name = MUSE_DENSE_IMAGE if family == "muse-nvfp4" else DENSE_IMAGE
-    identity = f"kestrel-realized-v1\n{family}\n{content_id}\n"
-    if dense_rows:
-        _write_image(root / dense_name, dense_rows, identity)
-        written.extend([dense_name, dense_name + ".idx", dense_name + ".mapping"])
-    else:
-        # Keep a present realized image even when a fixture shard is not parseable.
-        payload = b"kestrel-realized-empty\n" + content_id.encode()
-        (root / dense_name).write_bytes(payload)
-        (root / (dense_name + ".idx")).write_text(f"identity {content_id}\n", encoding="utf-8")
-        (root / (dense_name + ".mapping")).write_text(identity, encoding="utf-8")
-        written.extend([dense_name, dense_name + ".idx", dense_name + ".mapping"])
+    identity = f"kestrel-realized-v2\n{family}\n{content_id}\n"
+    if not dense_rows:
+        raise KestrelPackError("source shards contain no dense tensors")
+    _write_image(dest_root / dense_name, dense_rows, identity)
+    written.extend([dense_name, dense_name + ".idx", dense_name + ".mapping"])
     if family != "muse-nvfp4":
-        if expert_rows:
-            _write_image(root / EXPERT_IMAGE, expert_rows, identity)
-        else:
-            payload = b"kestrel-realized-empty\n" + content_id.encode()
-            (root / EXPERT_IMAGE).write_bytes(payload)
-            (root / (EXPERT_IMAGE + ".mapping")).write_text(identity, encoding="utf-8")
-        written.extend([EXPERT_IMAGE, EXPERT_IMAGE + ".mapping"])
-        if expert_rows:
-            written.append(EXPERT_IMAGE + ".idx")
+        if not expert_rows:
+            raise KestrelPackError("source shards contain no expert tensors")
+        _write_image(dest_root / EXPERT_IMAGE, expert_rows, identity)
+        written.extend([EXPERT_IMAGE, EXPERT_IMAGE + ".idx", EXPERT_IMAGE + ".mapping"])
     if assistant is not None:
-        assistant_rows: list[tuple[str, Path, int, int]] = []
         shard = assistant / "model.safetensors"
-        if shard.is_file() and shard.stat().st_size >= 8:
-            try:
-                assistant_rows = list(_iter_shard_tensors(assistant, "model.safetensors"))
-            except KestrelPackError:
-                assistant_rows = []
-        if assistant_rows:
-            _write_image(root / ASSISTANT_IMAGE, assistant_rows, identity + "assistant\n")
-            written.extend([ASSISTANT_IMAGE, ASSISTANT_IMAGE + ".idx", ASSISTANT_IMAGE + ".mapping"])
-        else:
-            payload = b"kestrel-realized-assistant\n" + content_id.encode()
-            (root / ASSISTANT_IMAGE).write_bytes(payload)
-            (root / (ASSISTANT_IMAGE + ".mapping")).write_text(identity + "assistant\n", encoding="utf-8")
-            written.extend([ASSISTANT_IMAGE, ASSISTANT_IMAGE + ".mapping"])
+        if not shard.is_file():
+            raise KestrelPackError("missing assistant file: model.safetensors")
+        assistant_rows = list(_iter_shard_tensors(assistant, "model.safetensors"))
+        if not assistant_rows:
+            raise KestrelPackError("assistant shard contains no tensors")
+        _write_image(dest_root / ASSISTANT_IMAGE, assistant_rows, identity + "assistant\n")
+        written.extend([ASSISTANT_IMAGE, ASSISTANT_IMAGE + ".idx", ASSISTANT_IMAGE + ".mapping"])
     return written
+
+
+def pack_metadata_names(root: Path, family: str) -> list[str]:
+    """Source files that stay in a converted-only pack. Weight shards stay out."""
+    names = []
+    for name in source_file_names(root, family):
+        if name.endswith(".safetensors") or name in WEIGHT_INDEX_NAMES:
+            continue
+        names.append(name)
+    return names
+
+
+def assistant_metadata_names(assistant: Path) -> list[str]:
+    names = []
+    for name in assistant_file_names(assistant):
+        if name.endswith(".safetensors") or name in WEIGHT_INDEX_NAMES:
+            continue
+        names.append(name)
+    if "config.json" not in names:
+        raise KestrelPackError("missing assistant file: config.json")
+    return names
+
+
+def read_packed_index(pack: Path, image: str) -> dict[str, dict]:
+    path = pack / (image + ".idx")
+    image_path = pack / image
+    if not path.is_file() or not image_path.is_file():
+        raise KestrelPackError(f"incomplete .kestrel pack: missing {image}")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != f"{WEIGHTS_INDEX_MAGIC} {image}":
+        raise KestrelPackError(f"packed weight index is not {WEIGHTS_INDEX_MAGIC}: {image}")
+    size = image_path.stat().st_size
+    tensors = {}
+    for line in lines[1:]:
+        parts = line.split()
+        if len(parts) != 5:
+            raise KestrelPackError(f"packed weight index is invalid: {image}")
+        name, offset_s, bytes_s, dtype, shape_s = parts
+        offset, nbytes = int(offset_s), int(bytes_s)
+        if offset < 0 or nbytes < 0 or offset + nbytes > size:
+            raise KestrelPackError(f"packed weight index is out of range: {name}")
+        shape = [] if shape_s == "-" else [int(dim) for dim in shape_s.split(",")]
+        if name in tensors:
+            raise KestrelPackError(f"packed weight index repeats {name}")
+        tensors[name] = dict(image=image, offset=offset, bytes=nbytes, dtype=dtype, shape=shape)
+    if not tensors:
+        raise KestrelPackError(f"packed weight index is empty: {image}")
+    return tensors
+
+
+def read_packed_tensor(pack: Path, record: dict) -> bytes:
+    path = pack / record["image"]
+    with path.open("rb") as handle:
+        handle.seek(record["offset"])
+        data = handle.read(record["bytes"])
+    if len(data) != record["bytes"]:
+        raise KestrelPackError(f"short read of packed tensor in {record['image']}")
+    return data
+
+
+def load_packed_tensors(pack: str | Path) -> dict[str, dict]:
+    """Index converted-only pack tensors. Does not open original safetensors."""
+    root = Path(pack)
+    manifest = read_manifest(root)
+    family = manifest.get("family")
+    tensors: dict[str, dict] = {}
+    if family == "muse-nvfp4":
+        tensors.update(read_packed_index(root, MUSE_DENSE_IMAGE))
+    else:
+        tensors.update(read_packed_index(root, DENSE_IMAGE))
+        tensors.update(read_packed_index(root, EXPERT_IMAGE))
+    if manifest.get("assistant"):
+        for name, record in read_packed_index(root, ASSISTANT_IMAGE).items():
+            if name in tensors:
+                raise KestrelPackError(f"packed weight index repeats {name}")
+            tensors[name] = record
+    return tensors
 
 
 def _copy_file(src: Path, dest: Path) -> None:
@@ -599,23 +680,31 @@ def verify_kestrel_pack(pack_dir: str | Path, *, source_dir: str | Path | None =
         if manifest.get("format") != FORMAT_NAME:
             raise KestrelPackError("wrong .kestrel format")
         version = manifest.get("format_version")
-        if version != FORMAT_VERSION:
+        if version not in (LEGACY_FORMAT_VERSION, FORMAT_VERSION):
             raise KestrelPackError(f"wrong .kestrel format version: {version}")
         if manifest.get("rewrite") != "none" or manifest.get("precision") != "official":
             raise KestrelPackError(".kestrel pack must keep official precision")
         files = manifest.get("files")
         if not isinstance(files, dict) or not files:
             raise KestrelPackError("kestrel.manifest missing content hashes")
-        required = list(PLAN_FILES) + [DENSE_IMAGE if manifest.get("family") != "muse-nvfp4"
-                                       else MUSE_DENSE_IMAGE]
+        dense_name = DENSE_IMAGE if manifest.get("family") != "muse-nvfp4" else MUSE_DENSE_IMAGE
+        required = list(PLAN_FILES) + [dense_name]
         if manifest.get("family") != "muse-nvfp4":
             required.append(EXPERT_IMAGE)
         if manifest.get("assistant"):
             required.append(ASSISTANT_IMAGE)
+        if version == FORMAT_VERSION:
+            required.extend(name + ".idx" for name in list(required) if name.endswith(".bin"))
         for name in required:
             if name not in files:
                 raise KestrelPackError(f"incomplete .kestrel pack: missing {name}")
         live_names = _content_names(root)
+        if version == FORMAT_VERSION:
+            for name in live_names:
+                if name.endswith(".safetensors") or Path(name).name in WEIGHT_INDEX_NAMES:
+                    raise KestrelPackError(
+                        "converted-only .kestrel pack must not contain original weight files")
+            load_packed_tensors(root)
         if set(live_names) != set(files):
             missing = sorted(set(files) - set(live_names))
             extra = sorted(set(live_names) - set(files))
@@ -770,21 +859,32 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
 
     staging = dest.with_name(dest.name + PARTIAL_SUFFIX)
     expected_id = digest(encode({"source": source_hashes, "assistant": assistant_hashes}))
+    metadata_names = pack_metadata_names(source, family)
+    assistant_meta = assistant_metadata_names(assistant) if assistant is not None else []
     resume = False
     if staging.is_dir():
         marker = staging / ".source-id"
         copied = staging / ".copy-complete"
-        if (marker.is_file() and copied.is_file()
+        realized = staging / ".realize-complete"
+        if (marker.is_file() and copied.is_file() and realized.is_file()
                 and marker.read_text(encoding="utf-8").strip() == expected_id):
-            missing = [name for name in source_names if not (staging / name).is_file()]
+            missing = [name for name in metadata_names if not (staging / name).is_file()]
             if assistant is not None:
                 missing.extend(
-                    f"{ASSISTANT_DIR}/{name}" for name in assistant_file_names(assistant)
+                    f"{ASSISTANT_DIR}/{name}" for name in assistant_meta
                     if not (staging / ASSISTANT_DIR / name).is_file())
-            if missing:
-                resume = False
-            else:
-                resume = True
+            dense_name = MUSE_DENSE_IMAGE if family == "muse-nvfp4" else DENSE_IMAGE
+            if not (staging / dense_name).is_file() or not (staging / (dense_name + ".idx")).is_file():
+                missing.append(dense_name)
+            if family != "muse-nvfp4" and (
+                    not (staging / EXPERT_IMAGE).is_file()
+                    or not (staging / (EXPERT_IMAGE + ".idx")).is_file()):
+                missing.append(EXPERT_IMAGE)
+            if assistant is not None and (
+                    not (staging / ASSISTANT_IMAGE).is_file()
+                    or not (staging / (ASSISTANT_IMAGE + ".idx")).is_file()):
+                missing.append(ASSISTANT_IMAGE)
+            resume = not missing
         elif marker.is_file() and marker.read_text(encoding="utf-8").strip() != expected_id:
             raise KestrelPackError("partial .kestrel output refused")
         else:
@@ -797,10 +897,10 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
         (staging / ".source-id").write_text(expected_id, encoding="utf-8")
-        for name in source_names:
+        for name in metadata_names:
             _copy_file(source / name, staging / name)
         if assistant is not None:
-            for name in assistant_file_names(assistant):
+            for name in assistant_meta:
                 _copy_file(assistant / name, staging / ASSISTANT_DIR / name)
         (staging / ".copy-complete").write_text("1\n", encoding="utf-8")
 
@@ -827,10 +927,12 @@ def convert_to_kestrel(source_dir: str | Path, dest_dir: str | Path, *,
     materialize_generation_config(staging)
     sampling = build_sampling_section(staging)
     content_seed = digest(encode(source_hashes))
-    realize_weight_images(staging, family, content_seed,
-                          staging / ASSISTANT_DIR if assistant is not None else None)
+    if not resume or not (staging / ".realize-complete").is_file():
+        _realize_weight_images(source, staging, family, content_seed, assistant)
+        (staging / ".realize-complete").write_text("1\n", encoding="utf-8")
     (staging / ".source-id").unlink(missing_ok=True)
     (staging / ".copy-complete").unlink(missing_ok=True)
+    (staging / ".realize-complete").unlink(missing_ok=True)
 
     files = _hash_tree(staging, _content_names(staging))
     source_block = {

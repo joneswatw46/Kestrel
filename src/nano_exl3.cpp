@@ -1,4 +1,5 @@
 #include "nano_exl3.hpp"
+#include "kestrel_weights.hpp"
 
 #include <fstream>
 #include <system_error>
@@ -9,6 +10,11 @@ namespace fs = std::filesystem;
 bool is_nano_exl3_dir(const fs::path& root) {
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return false;
+    if (is_converted_only_pack(root))
+        return kestrel_pack_family(root) == "nano-exl3" &&
+               fs::is_regular_file(root / "config.json", ec) &&
+               fs::is_regular_file(root / "quantization_config.json", ec) &&
+               fs::is_regular_file(root / "tekken.json", ec);
     if (!fs::is_regular_file(root / "config.json", ec)) return false;
     if (!fs::is_regular_file(root / "quantization_config.json", ec)) return false;
     if (!fs::is_regular_file(root / "model.safetensors.index.json", ec)) return false;

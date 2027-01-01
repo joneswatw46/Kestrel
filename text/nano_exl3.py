@@ -40,6 +40,13 @@ def looks_like_nano_exl3_dir(path: Path) -> bool:
     root = Path(path)
     if not root.is_dir():
         return False
+    manifest = root / "kestrel.manifest"
+    if manifest.is_file():
+        try:
+            packed = json.loads(manifest.read_text())
+        except (OSError, json.JSONDecodeError):
+            return False
+        return isinstance(packed, dict) and packed.get("family") == "nano-exl3"
     if (root / "params.json").is_file():
         return False
     if not all((root / name).is_file() for name in REQUIRED):
