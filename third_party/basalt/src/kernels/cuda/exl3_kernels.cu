@@ -78,7 +78,8 @@ void exl3_copy_rows(const float* x, float* y, int64_t n, void* stream) {
 void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start,
                          const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                          int64_t cap_entries, const float* x, void* scratch, float* out, void* stream,
-                         int64_t grid_groups, float swiglu_limit, float gate_softcap, float up_softcap) {
+                         int64_t grid_groups, float swiglu_limit, float gate_softcap, float up_softcap,
+                         Exl3MidObserver mid) {
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (!exl3_expert_supported(L.gu_type, L.d_type, L.n_embd, L.n_ff)) {
         basalt::log::error("basalt", "exl3_expert_grouped: types %d / %d at %lld x %lld", L.gu_type, L.d_type,
@@ -126,8 +127,10 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
             launch_pair_rate(cpu::stq_pair_n(L.gu_type), cpu::stq_pair_window(L.gu_type),
                              dim3((unsigned) (nf / 16), gy), s, a);
         else launch_rows(cpu::exl3_k2(L.gu_type), dim3((unsigned) (nf / 16), gy), s, a);
+        if (mid.mark) mid.mark(mid.context, false);
         launch_pdl(exl3_mid_relu2_kernel, dim3((unsigned) (nf / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start,
                    n_groups, (const float*) up, ha, vec_off, ne, nf, (long long) cap_entries, L.relu2_cap);
+        if (mid.mark) mid.mark(mid.context, true);
         RowsArgs d{grp_ptr, grp_start, n_groups, ha, dn, L.down_off, (size_t) 0, (long long) cap_entries, 1, nf, ne};
         if (cpu::stq_pair_supported(L.d_type))
             launch_pair_rate(cpu::stq_pair_n(L.d_type), cpu::stq_pair_window(L.d_type),

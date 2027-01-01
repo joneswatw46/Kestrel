@@ -36,7 +36,7 @@ namespace bk = basalt::kernels;
 
 bool PrefillCudaEvents::enabled() const {
     const char* env = std::getenv("KESTREL_PREFILL_TIMING");
-    return env && env[0] && env[0] != '0';
+    return force || (env && env[0] && env[0] != '0');
 }
 
 cudaEvent_t PrefillCudaEvents::record() const {
@@ -59,10 +59,23 @@ float PrefillCudaEvents::elapsed(Event a, Event b) const {
     return ms;
 }
 
+// Called only after finish() has waited for the pass. Every active CTA
+// contributed one sample per output band, including ragged final strips.
+bk::exl3_tile::UpTiming PromptPath::read_tile_timing() const {
+    bk::exl3_tile::UpTiming up{};
+    if (!timing || !timing->tile_rows) return up;
+    if (!exl3_meta_ || cudaMemcpy(&up, &exl3_meta_->up, sizeof(up), cudaMemcpyDeviceToHost) != cudaSuccess ||
+        !up.covers(timing->tile_rows))
+        throw std::runtime_error("mistral5: incomplete EXL3 tile activation timing");
+    return up;
+}
+
 void PromptPath::report_timing(int rows, int chunks) {
     if (!timing) return;
     using S = PrefillStage;
     const auto t = timing->finish();
+    const auto up = read_tile_timing();
+    const double tile_act = up.epilogue_ms(t[S::TileUp]);
     basalt::log::info("basalt mistral5",
                       "prefill timing rows=%d chunks=%d route+experts=%.3f ms attention/GDP=%.3f ms "
                       "moe-finish+ffn=%.3f ms other=%.3f ms total=%.3f ms",
@@ -73,12 +86,17 @@ void PromptPath::report_timing(int rows, int chunks) {
                           "plan=%.3f dequant=%.3f gather+cast=%.3f up-gemm=%.3f activation=%.3f down-gemm=%.3f "
                           "scatter=%.3f small-run=%.3f fused=%.3f combine=%.3f other=%.3f strided-gemms=%d "
                           "grouped-gemms=%d grouped-attempts=%d tile-up=%.3f tile-down=%.3f "
-                          "tile-experts=%d tile-rows=%d pipeline-layers=%d",
+                          "tile-experts=%d tile-rows=%d pipeline-layers=%d "
+                          "activation-gemm=%.3f activation-small=%.3f activation-tile-est=%.3f "
+                          "tile-active-cta-ms=%.3f tile-activation-cta-ms=%.3f "
+                          "activation-gemm-rows=%d activation-pad-rows=%d activation-small-rows=%d",
                           rows, t[S::Route], t[S::Staging], t[S::Sort], t[S::Bounds], t[S::Plan], t[S::Dequant],
-                          t[S::Gather], t[S::Up], t[S::Activation], t[S::Down], t[S::Scatter], t[S::Small],
+                          t[S::Gather], t[S::Up], t.activation(tile_act), t[S::Down], t[S::Scatter], t.small(),
                           t[S::Fused], t[S::Combine], t[S::Experts], timing->strided_gemms,
                           timing->grouped_gemms, timing->grouped_attempts, t[S::TileUp], t[S::TileDown],
-                          timing->tile_experts, timing->tile_rows, timing->pipeline_layers);
+                          timing->tile_experts, timing->tile_rows, timing->pipeline_layers,
+                          t[S::Activation], t[S::SmallActivation], tile_act, up.active_ns * 1e-6,
+                          up.epilogue_ns * 1e-6, timing->gemm_rows, timing->padding_rows, timing->small_rows);
 }
 
 // A call's tokens and positions (pos0..) to the card.

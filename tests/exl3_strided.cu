@@ -7,8 +7,6 @@
 #include "models/mistral5/prompt_exl3_batch.hpp"
 
 #include <cmath>
-#include <filesystem>
-#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -42,8 +40,7 @@ struct Exl3SessionFixture {
     }
 
     // Isolate the vectorized cast from any change in cuBLAS reduction order.
-    void check_activation(PromptPath& path, cudaStream_t st, int width) {
-        constexpr int rows = 1280;  // four 320-row runs
+    void check_activation(PromptPath& path, cudaStream_t st, int width, int rows) {
         std::vector<float> x(rows * width);
         for (size_t i = 0; i < x.size(); ++i) x[i] = (int(i % 65537) - 32768) / 1024.f;
         const float* input = upload(x);
@@ -137,7 +134,7 @@ struct Exl3SessionFixture {
             ids[i] = (e * 37) % active;
         }
         if (active == 17) {
-            // Two tiles per expert, a singleton last batch and a small run.
+            // Long runs, a singleton last batch and a small run.
             for (int t = 0; t < 12; ++t) ids[t * g.n_used] = g.n_expert - 1;
         }
         std::vector<float> x(rows * d);
@@ -165,9 +162,9 @@ struct Exl3SessionFixture {
             if (clock.strided_gemms != expected_gemms || clock.tile_experts != tiled ||
                 clock.tile_rows != pairs || ups != (tiled != 0) || downs != ups)
                 throw std::runtime_error("unexpected batch dispatch");
-            const bool pipeline = name ? std::string(name) == "pipeline" : prompt_exl3_pipeline_qualified();
+            const bool pipeline = !name || std::string(name) == "pipeline";
             if (clock.pipeline_layers != int(pipeline)) throw std::runtime_error("pipeline fallback");
-            const bool hybrid = pipeline || !name || std::string(name) == "tile";
+            const bool hybrid = pipeline || std::string(name) == "tile";
             const bool grouped = hybrid && active == 128 && platform::cublas_gemm_grouped_batched_ex_available();
             if (clock.grouped_attempts != (grouped ? 2 : 0))
                 throw std::runtime_error("unexpected compact dispatch");
@@ -206,7 +203,8 @@ struct Exl3SessionFixture {
                                  d * sizeof(float), cudaMemcpyDeviceToHost));
                 for (float v : pad) if (v != 0.f) throw std::runtime_error("expected zero strided padding");
             }
-            check_activation(path, st, f);
+            check_activation(path, st, f, 1280);
+            check_activation(path, st, f, 4818);  // two typical 4096/17 runs
         }
 
         compare(result("strided-scalar", 2 * fixed));
@@ -214,9 +212,9 @@ struct Exl3SessionFixture {
         const int pairs = skew ? 49024 : active == 17 ? 0 : active == 64 ? 5096 :
                           active == 128 ? 37996 : rows * g.n_used;
         for (const char* name : std::vector<const char*>{"tile", "pipeline", nullptr}) {
-            const bool pipeline = name ? std::string(name) == "pipeline" : prompt_exl3_pipeline_qualified();
-            // 17 long runs: two 2048-row waves per batch including a short tail.
-            const int calls = skew ? 64 : active == 17 ? (pipeline ? 32 : 8) : 0;
+            const bool pipeline = !name || std::string(name) == "pipeline";
+            // 17 long runs: eight pairs in one wave each vs two groups of eight in two waves.
+            const int calls = skew ? 64 : active == 17 ? (pipeline ? 16 : 8) : 0;
             compare(result(name, calls, tiled, pairs));
         }
 
@@ -224,7 +222,8 @@ struct Exl3SessionFixture {
         check(cudaEventCreate(&start));
         check(cudaEventCreate(&end));
         // Keep the end-to-end gate free of profiling events.
-        const char* names[] = {"gemm", "strided", "tile", "pipeline"};
+        // Time the actual unset mode, including the cuBLAS-only long-run case.
+        const char* names[] = {"gemm", "strided", "tile", nullptr};
         float ms[4][7];
         for (int i = 0; i < 7; ++i) {
             for (int j = 0; j < 4; ++j) {
@@ -247,6 +246,39 @@ struct Exl3SessionFixture {
                     "tile=%.4f pipeline=%.4f ratio_to_tile=%.4f ratio_to_best_old=%.4f speed_gate=%s\n",
                     rows, active, int(skew), ms[0][3], ms[1][3], ms[2][3], ms[3][3],
                     ms[3][3] / ms[2][3], ms[3][3] / old, pass ? "pass" : "fail");
+
+        if (profile) {
+            // Keep the instrumented pass separate from both speed and
+            // projection throughput. Account for every pair, even when
+            // 4096/17 sends no work to the tile kernels.
+            using S = PrefillStage;
+            for (int k = 0; k < 2; ++k) {
+                mode(names[k + 2]);
+                check(cudaMemsetAsync(out, 0xff, n * sizeof(float), st));
+                PrefillStageClock<PrefillCudaEvents> clock(path.timing, {st, true});
+                invoke();
+                const auto t = clock.finish();
+                const auto up = path.read_tile_timing();
+                const double epilogue = up.epilogue_ms(t[S::TileUp]);
+                const int useful = clock.gemm_rows - clock.padding_rows;
+                const int small = active == 17 ? 12 : active == 64 ? 24 : 0;
+                if (clock.pipeline_layers != k || clock.tile_rows != pairs || clock.small_rows != small ||
+                    useful + pairs + small != int(ids.size()) || !up.covers(pairs) ||
+                    (epilogue > 0) != (pairs > 0) || (t[S::Activation] > 0) != (useful > 0) ||
+                    (t[S::SmallActivation] > 0) != (small > 0))
+                    throw std::runtime_error("incomplete activation coverage");
+                std::printf("EXL3 profile mode=%s rows=%d active=%d skew=%d gemm_pairs=%d pad=%d "
+                            "small_pairs=%d tiled_pairs=%d activation_ms=%.4f gemm_act_ms=%.4f "
+                            "small_act_ms=%.4f tile_act_est_ms=%.4f up_gemm_ms=%.4f down_gemm_ms=%.4f "
+                            "dequant_ms=%.4f gather_ms=%.4f scatter_ms=%.4f\n",
+                            k ? "default" : "tile", rows, active, int(skew), useful, clock.padding_rows,
+                            small, pairs, t.activation(epilogue), t[S::Activation], t[S::SmallActivation],
+                            epilogue, t[S::Up], t[S::Down], t[S::Dequant], t[S::Gather], t[S::Scatter]);
+                std::vector<float> y(n);
+                check(cudaMemcpy(y.data(), out, n * sizeof(float), cudaMemcpyDeviceToHost));
+                compare(y);
+            }
+        }
 
         if (profile && pairs) {
             // Record just the whole-run projections. Mixed cases must not
@@ -287,7 +319,7 @@ struct Exl3SessionFixture {
                 const double tflops = 2 * flops / times[k][2][3];
                 std::printf("EXL3 profile mode=%s rows=%d active=%d skew=%d tiled_pairs=%d "
                             "up_ms=%.4f down_ms=%.4f up_TFLOP/s=%.2f down_TFLOP/s=%.2f "
-                            "combined_TFLOP/s=%.2f target155=%s\n", names[k + 2], rows, active, int(skew),
+                            "combined_TFLOP/s=%.2f target155=%s\n", k ? "default" : "tile", rows, active, int(skew),
                             pairs, times[k][0][3], times[k][1][3], flops / times[k][0][3],
                             flops / times[k][1][3], tflops, tflops >= 155 ? "pass" : "fail");
             }
@@ -322,11 +354,6 @@ int main(int argc, char** argv) {
             else if (arg == "--profile") profile = true;
             else throw std::runtime_error("expected --profile or --require-speedup");
         }
-#ifdef KESTREL_EXL3_RECEIPT
-        // An interrupted, skipped or failed requalification cannot leave
-        // a previous success enabled for a subsequent engine process.
-        if (require) std::filesystem::remove(KESTREL_EXL3_RECEIPT);
-#endif
         int count = 0;
         const auto status = cudaGetDeviceCount(&count);
         if (status == cudaErrorNoDevice || (status == cudaSuccess && !count)) return 77;
@@ -353,14 +380,6 @@ int main(int argc, char** argv) {
         if (profile || require)
             for (int m : {25, 64, 65, 128, 129, 192, 193, 256, 257, 320}) run(51 * m, 510);
         if (require && !fast) throw std::runtime_error("one or more expert medians missed the 5% gate");
-#ifdef KESTREL_EXL3_RECEIPT
-        if (require) {
-            std::ofstream receipt(KESTREL_EXL3_RECEIPT);
-            receipt << "sm120-pass\n";
-            receipt.close();
-            if (!receipt) throw std::runtime_error("could not record GPU qualification");
-        }
-#endif
     } catch (const std::exception& e) {
         std::fprintf(stderr, "EXL3 strided: %s\n", e.what());
         return 1;

@@ -22,25 +22,31 @@ struct Exl3BatchPolicy {
     bool pipeline;
 };
 
-bool prompt_exl3_pipeline_qualified();
-
-// Empty mode automatically follows the qualification result. "tile" is
-// the #168 hybrid, independent of qualification. "fused"/"fused2" already
-// name the older whole-chunk kernels.
-inline Exl3BatchPolicy prompt_exl3_batch_policy(const char* mode, Exl3Grouped grouped, bool qualified = false) {
+// Default to the pipeline in production and test builds alike. "tile"
+// selects the #168 hybrid. "fused"/"fused2" name older whole-chunk kernels.
+inline Exl3BatchPolicy prompt_exl3_batch_policy(const char* mode, Exl3Grouped grouped) {
     const bool force_grouped = grouped == Exl3Grouped::On;
-    const bool automatic = (!mode || !*mode) && !force_grouped;
-    const bool pipeline = (automatic && qualified) || (mode && std::strcmp(mode, "pipeline") == 0);
-    const bool tile = automatic || pipeline || (mode && std::strcmp(mode, "tile") == 0);
+    const bool pipeline = !mode || !*mode ? !force_grouped : std::strcmp(mode, "pipeline") == 0;
+    const bool tile = pipeline || (mode && std::strcmp(mode, "tile") == 0);
     const bool scalar = mode && std::strcmp(mode, "strided-scalar") == 0;
     return {tile || scalar || prompt_exl3_use_strided(mode, force_grouped), tile,
             force_grouped || (tile && grouped == Exl3Grouped::Auto), prompt_exl3_strided(mode), pipeline};
 }
 
+// Two long runs can each use 2,560 rows of the existing contiguous
+// 8 x 2,048 scratch. Avoid another gather/GEMM/activation/scatter for
+// a narrow tail when the entire run fits. Fallbacks retain 2,048.
+constexpr int kPipelineWaveRows = 5120;
+static_assert(kPipelineWaveRows <= kExl3PromptDq * kExl3PromptGemmTile);
+inline int prompt_exl3_tile_rows(bool pipeline, int longest) {
+    return pipeline && longest > kExl3PromptGemmTile && longest <= kPipelineWaveRows / 2
+           ? longest : kExl3PromptGemmTile;
+}
+
 // Keep a full-width FP32 up wave within 80 MiB for long runs. The
 // original eight slots remain available for the common 321..640 case.
 inline int prompt_exl3_slots(bool pipeline, int longest) {
-    return pipeline ? std::min(kExl3PromptDq, 5120 / std::clamp(longest, 1, kExl3PromptGemmTile)) : kExl3PromptDq;
+    return pipeline ? std::min(kExl3PromptDq, kPipelineWaveRows / std::clamp(longest, 1, kPipelineWaveRows / 2)) : kExl3PromptDq;
 }
 
 inline bool prompt_exl3_tile_supported(const Geometry& g, int gu, int dn) {

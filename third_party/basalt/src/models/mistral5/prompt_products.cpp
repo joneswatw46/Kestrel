@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <map>
 #include <stdexcept>
 
@@ -52,22 +51,6 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
     p.blk_off = blk1_;
     p.blocks = mx::max_blocks(rows, 1);
     return p;
-}
-
-// Only the full GPU speed gate publishes this build-local receipt. Read
-// once per process. A missing receipt (including standalone Basalt) keeps
-// the established hybrid and does not run benchmarks during inference.
-bool prompt_exl3_pipeline_qualified() {
-#ifdef KESTREL_EXL3_RECEIPT
-    static const bool passed = [] {
-        std::ifstream in(KESTREL_EXL3_RECEIPT);
-        std::string line;
-        return std::getline(in, line) && line == "sm120-pass";
-    }();
-    return passed;
-#else
-    return false;
-#endif
 }
 
 namespace {
@@ -407,6 +390,12 @@ void PromptPath::exl3_products(int l, const float* lat, const int32_t* ids, int 
 
 void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
     const Geometry& g = m_.geo();
+    bk::Exl3MidObserver mid;
+    if (timing && timing->measuring()) {
+        mid = {this, [](void* ctx, bool done) {
+            static_cast<PromptPath*>(ctx)->mark(done ? PrefillStage::SmallActivation : PrefillStage::Small);
+        }};
+    }
     if (prompt_exl3_short_chunk(rows)) {
         const bk::NativeExpertLayout L = expert_layout_for(g);
         const int k = g.n_used, slice = exl3_slice_rows(g), LT = g.n_latent, NE = g.n_expert;
@@ -417,7 +406,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             bk::moe_sort(ids + (size_t) r0 * k, nr, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
             mark(PrefillStage::Sort);
             bk::native_expert_grouped(L, tab, eb_.bounds, exl3_ng_, eb_.dst, eb_.tok, NE, pairs, lat + (size_t) r0 * LT,
-                                      exl3_scr_, out + (size_t) r0 * k * LT, st);
+                                      exl3_scr_, out + (size_t) r0 * k * LT, st, 0, mid);
+            if (timing) timing->small_rows += pairs;
             mark(PrefillStage::Small);
         }
         return;
@@ -431,19 +421,19 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
     mark(PrefillStage::Sort);
 
     if (!prompt_exl3_use_gemm_path()) {
-        if (!exl3_prefill_tiles_ || !exl3_prefill_ntiles_ || !exl3_prefill_hid_ || !up_ptrs_)
+        if (!exl3_prefill_tiles_ || !exl3_meta_ || !exl3_prefill_hid_ || !up_ptrs_)
             throw std::runtime_error("mistral5: uniform EXL3 fused prefill scratch is missing");
         const size_t blob_bytes = layer.has_per_expert() ? (size_t) layer.blob_size(0) : (size_t) layer.blob_bytes;
         const size_t vec = (blob_bytes ? blob_bytes : (size_t) g.ex_blob_bytes) - cpu::exl3_gateless_vec_bytes(LT, F);
         const size_t up_bytes = cpu::exl3_matrix_bytes(layer.gu_type, LT, F);
         const unsigned long long* tab = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
-        bk::exl3_prefill_plan(eb_.bounds, NE, exl3_prefill_tiles_, exl3_prefill_ntiles_, exl3_prefill_max_tiles_, st);
+        bk::exl3_prefill_plan(eb_.bounds, NE, exl3_prefill_tiles_, &exl3_meta_->ntiles, exl3_prefill_max_tiles_, st);
         bk::exl3_prefill_moe(layer.gu_type, LT, F, 0, vec, vec + 2 * (size_t) LT, tab, exl3_prefill_tiles_,
-                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, pairs, lat, nullptr, eb_.tok, nullptr, LT,
+                             &exl3_meta_->ntiles, exl3_prefill_max_tiles_, pairs, lat, nullptr, eb_.tok, nullptr, LT,
                              nullptr, exl3_prefill_hid_, F, g.clamp, st);
         bk::exl3_prefill_moe(layer.d_type, F, LT, up_bytes, vec + 2 * (size_t) (LT + F),
                              vec + 2 * (size_t) (LT + F) + 2 * (size_t) F, tab, exl3_prefill_tiles_,
-                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, pairs, nullptr, exl3_prefill_hid_, nullptr,
+                             &exl3_meta_->ntiles, exl3_prefill_max_tiles_, pairs, nullptr, exl3_prefill_hid_, nullptr,
                              eb_.dst, F, out, nullptr, LT, 0.f, st);
         mark(PrefillStage::Fused);
         return;
@@ -467,8 +457,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
 
     std::vector<int> fused, gemm;
     prompt_exl3_split(exl3_bounds_h_, NE, fused, gemm);
-    const auto policy = prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"), prompt_exl3_use_grouped_gemm(),
-                                                 prompt_exl3_pipeline_qualified());
+    const auto policy = prompt_exl3_batch_policy(std::getenv("KESTREL_EXL3_PREFILL"), prompt_exl3_use_grouped_gemm());
     const bool strided = policy.strided;
     if (strided) prompt_exl3_order_by_rows(exl3_bounds_h_, gemm);
 
@@ -507,6 +496,13 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         tiles = prompt_exl3_tiles(exl3_bounds_h_, gemm, pipeline ? &schedule : nullptr);
         if (timing && pipeline) ++timing->pipeline_layers;
     }
+    bk::exl3_tile::UpTiming* up_time = nullptr;
+    if (tiles.rows && timing && timing->measuring()) {
+        up_time = &exl3_meta_->up;
+        // Accumulate across layers and chunks of this pass on the prompt stream.
+        if (!timing->tile_rows && cudaMemsetAsync(up_time, 0, sizeof(*up_time), st) != cudaSuccess)
+            throw std::runtime_error("mistral5: reset EXL3 activation timing");
+    }
     mark(PrefillStage::Plan);
     if (tiles.rows) {
         // Cast each token once. Both products finish before cuBLAS reuses
@@ -514,7 +510,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         bk::exl3_f32_to_f16(lat, exl3_gemm_act_, (int64_t) rows * LT, st);
         mark(PrefillStage::Gather);
         const bk::exl3_tile::Product product{up_ptrs_ + (size_t) l * NE, eb_.bounds, eb_.tok, eb_.dst,
-                                            exl3_gemm_act_, exl3_prefill_hid_, out, up_bytes, vec, g.clamp};
+                                            exl3_gemm_act_, exl3_prefill_hid_, out, up_bytes, vec, g.clamp, up_time};
         auto project = [&](bool up) {
             if (pipeline) bk::exl3_tile::pipeline_project(product, schedule, up, st);
             else bk::exl3_tile::project(product, NE, up, tiles.small != 0, tiles.large != 0, st);
@@ -530,7 +526,9 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
     }
     for (int i = 0; i < (int) gemm.size(); ) {
         const int first = gemm[i];
-        const int slots = prompt_exl3_slots(pipeline, exl3_bounds_h_[first + 1] - exl3_bounds_h_[first]);
+        const int longest = exl3_bounds_h_[first + 1] - exl3_bounds_h_[first];
+        const int slots = prompt_exl3_slots(pipeline, longest);
+        const int wave_rows = prompt_exl3_tile_rows(pipeline, longest);
         const int count = std::min(slots, (int) gemm.size() - i);
         const void* blobs[kExl3PromptDq];
         uint16_t *up[kExl3PromptDq], *down[kExl3PromptDq];
@@ -551,11 +549,11 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         if (!strided || pipeline) dequant_down();
         mark(PrefillStage::Dequant);
 
-        for (int skip = 0; ; skip += tile) {
-            const auto plan = prompt_exl3_gemm_wave(exl3_bounds_h_, gemm.data() + i, count, skip, strided);
+        for (int skip = 0; ; skip += wave_rows) {
+            const auto plan = prompt_exl3_gemm_wave(exl3_bounds_h_, gemm.data() + i, count, skip, strided, wave_rows);
             const int live = plan.live, packed = plan.packed, pitch = plan.pitch;
             if (!live) break;
-            if (!prompt_exl3_wave_fits(plan, count, pairs, wave_cap))
+            if (!prompt_exl3_wave_fits(plan, count, pairs, wave_cap, wave_rows))
                 throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM wave exceeds its buffers");
             const auto& wave = plan.wave;
             const auto& nr_of = wave.rows;
@@ -659,6 +657,11 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
             else
                 expert_half(exl3_gemm_prod_, nullptr, exl3_gemm_act_, packed, F, g.clamp, st);
             mark(PrefillStage::Activation);
+            if (timing) {
+                timing->gemm_rows += packed;
+                for (int j = 0; j < live; ++j)
+                    if (pitch) timing->padding_rows += pitch - nr_of[j];
+            }
             if (strided && !pipeline && skip == 0) {
                 // Reconstruct once per batch, including multi-tile batches.
                 dequant_down();
@@ -711,7 +714,8 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                                 exl3_fuse_dst_, ng, st);
         const bk::NativeExpertLayout L = expert_layout_for(g);
         bk::native_expert_grouped(L, exl3_fuse_ptr_, exl3_fuse_start_, exl3_fuse_ng_, exl3_fuse_dst_, exl3_fuse_tok_, ng,
-                                  row, lat, exl3_scr_, out, st);
+                                  row, lat, exl3_scr_, out, st, 0, mid);
+        if (timing) timing->small_rows += row;
         mark(PrefillStage::Small);
     }
 }

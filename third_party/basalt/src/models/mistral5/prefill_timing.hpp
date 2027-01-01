@@ -12,13 +12,19 @@ namespace basalt::models::mistral5 {
 enum class PrefillStage {
     Other, Attention, Finish,
     Experts, Route, Staging, Sort, Bounds, Plan, Dequant, Gather, Up, Activation, Down, Scatter, Small, Fused, Combine,
-    TileUp, TileDown, Count
+    TileUp, TileDown, SmallActivation, Count
 };
 
 struct PrefillTimes {
     double ms[(size_t) PrefillStage::Count]{};
     double total = 0;
     double operator[](PrefillStage s) const { return ms[(size_t) s]; }
+    // These inclusive views overlap the raw tile/small stages. Sum only
+    // the disjoint event intervals in experts(), never the views.
+    double activation(double tile_epilogue_ms) const {
+        return (*this)[PrefillStage::Activation] + (*this)[PrefillStage::SmallActivation] + tile_epilogue_ms;
+    }
+    double small() const { return (*this)[PrefillStage::Small] + (*this)[PrefillStage::SmallActivation]; }
     double experts() const {
         double sum = 0;
         for (size_t i = (size_t) PrefillStage::Experts; i < (size_t) PrefillStage::Count; ++i) sum += ms[i];
@@ -48,6 +54,8 @@ public:
     int tile_experts = 0;
     int tile_rows = 0;
     int pipeline_layers = 0;
+    int gemm_rows = 0, padding_rows = 0, small_rows = 0;
+    bool measuring() const { return !stamps_.empty(); }
     PrefillStageClock(PrefillStageClock*& active, Events events) : active_(active), events_(events) {
         if (!events_.enabled()) return;
         mark(PrefillStage::Other);  // baseline

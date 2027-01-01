@@ -223,14 +223,14 @@ struct PromptExl3WavePlan {
 /// Given validated bounds and up to kExl3PromptDq matrix slots, take the
 /// next tile of each run. A zero pitch keeps the original compact layout.
 inline PromptExl3WavePlan prompt_exl3_gemm_wave(const int32_t* bounds, const int* experts, int count, int skip,
-                                               bool strided) {
+                                               bool strided, int tile = kExl3PromptGemmTile) {
     PromptExl3WavePlan p;
     int longest = 0;
     for (int j = 0; j < count; ++j) {
         const int e = experts[j];
         const int left = bounds[e + 1] - bounds[e] - skip;
         if (left <= 0) continue;
-        const int nr = std::min(kExl3PromptGemmTile, left);
+        const int nr = std::min(tile, left);
         p.wave.start[j] = bounds[e] + skip;
         p.wave.rows[j] = nr;
         p.offset[j] = p.packed;
@@ -250,12 +250,13 @@ inline PromptExl3WavePlan prompt_exl3_gemm_wave(const int32_t* bounds, const int
 
 /// Check both sides of the mapping before any gather or scatter. Use
 /// subtraction for the upper bounds so an invalid start cannot wrap.
-inline bool prompt_exl3_wave_fits(const PromptExl3WavePlan& p, int count, int pairs, int capacity) {
+inline bool prompt_exl3_wave_fits(const PromptExl3WavePlan& p, int count, int pairs, int capacity,
+                                  int tile = kExl3PromptGemmTile) {
     if (count < 1 || count > kExl3PromptDq || pairs < 1 || p.packed < 1 || p.packed > capacity) return false;
     for (int j = 0; j < count; ++j) {
         const int n = p.wave.rows[j], start = p.wave.start[j];
         if (!n) continue;
-        if (n < 0 || n > kExl3PromptGemmTile || start < 0 || start > pairs - n ||
+        if (n < 0 || n > tile || start < 0 || start > pairs - n ||
             p.offset[j] < 0 || p.offset[j] > p.packed - n)
             return false;
     }

@@ -60,6 +60,20 @@ EXL3_TILE_HD constexpr int pipeline_b_address(int col, int k, int lane) {
 
 #undef EXL3_TILE_HD
 
+// Only active up CTAs contribute. Durations are summed CTA work, not
+// elapsed stream time. Each routed row is counted once per output band.
+struct UpTiming {
+    unsigned long long active_ns, epilogue_ns, row_bands;
+
+    bool covers(int rows) const {
+        return row_bands == (unsigned long long) rows * (4096 / kWidth) &&
+               epilogue_ns <= active_ns && (rows == 0 ? active_ns == 0 : epilogue_ns != 0);
+    }
+    double epilogue_ms(double up_ms) const {
+        return active_ns ? up_ms * (double) epilogue_ns / (double) active_ns : 0;
+    }
+};
+
 // SM120 Nano K2=6 only. The same bounds and row predicate drive both
 // projections, so hidden rows of experts left to cuBLAS are never read.
 struct Product {
@@ -73,6 +87,7 @@ struct Product {
     size_t down_offset;
     size_t vector_offset;
     float cap;
+    UpTiming* timing = nullptr;
 };
 
 // Compact bucket arguments fit in kernel parameter space. The host owns the

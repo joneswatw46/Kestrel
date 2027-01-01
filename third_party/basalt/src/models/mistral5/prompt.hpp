@@ -23,6 +23,7 @@
 
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/exl3_prefill.hpp"
+#include "basalt/kernels/exl3_tile.hpp"
 #include "basalt/platform/clock.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "models/mistral5/prefill_timing.hpp"
@@ -82,6 +83,7 @@ inline uint64_t exl3_prompt_gemm_bytes(const Geometry& g) {
 struct PrefillCudaEvents {
     using Event = cudaEvent_t;
     cudaStream_t stream;
+    bool force = false;  // GPU microbench collects all stages without changing the environment.
     bool enabled() const;
     Event record() const;
     void destroy(Event e) const { if (e) cudaEventDestroy(e); }
@@ -167,6 +169,7 @@ public:
     PrefillStageClock<PrefillCudaEvents>* timing = nullptr;
     void mark(PrefillStage stage) { if (timing) timing->mark(stage); }
     void report_timing(int rows, int chunks);
+    kernels::exl3_tile::UpTiming read_tile_timing() const;
     /// y [rows][m.rows] = x [rows][m.K] . m^T on the FP8 tensor cores. Null x uses input_planes(); `planes`: where x is
     /// rounded to, in place of the path's own choice.
     void mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st, void* planes = nullptr);
@@ -309,7 +312,12 @@ private:
     int exl3_ptr_slot_ = 0;
     // Fused long-chunk trellis prefill: device tiles and FP16 hidden rows.
     basalt::kernels::Exl3PrefillTile* exl3_prefill_tiles_ = nullptr;
-    int32_t* exl3_prefill_ntiles_ = nullptr;
+    // Share one allocation granule with the whole-chunk plan counter.
+    struct Exl3Meta {
+        int32_t ntiles;
+        kernels::exl3_tile::UpTiming up;
+    };
+    Exl3Meta* exl3_meta_ = nullptr;
     uint16_t* exl3_prefill_hid_ = nullptr;
     int exl3_prefill_max_tiles_ = 0;
     void exl3_products(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);

@@ -262,7 +262,40 @@ __device__ __forceinline__ void pipeline_loop(Consumer<Rows, Up>& c, const DqMat
     }
 }
 
-template<int Rows, bool Up>
+// CUDA events cannot split the MMA and the in-register activation. Bracket
+// the complete epilogue, including BF16 rounding and the packed store, with
+// a common CTA boundary. No global scratch writes or extra barriers unless
+// timing was requested. Only compare timestamps from the same CTA.
+__device__ __forceinline__ unsigned long long timestamp_ns() {
+    unsigned long long ns;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(ns) :: "memory");
+    return ns;
+}
+
+struct UpClock {
+    unsigned long long begin, activation;
+
+    __device__ __forceinline__ void start() {
+        if (threadIdx.x == 0) begin = timestamp_ns();
+        __syncthreads();
+    }
+    __device__ __forceinline__ void before_store() {
+        __syncthreads();
+        if (threadIdx.x == 0) activation = timestamp_ns();
+        __syncthreads();
+    }
+    __device__ __forceinline__ void finish(UpTiming* total, int count) {
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            const auto end = timestamp_ns();
+            atomicAdd(&total->active_ns, end - begin);
+            atomicAdd(&total->epilogue_ns, end - activation);
+            atomicAdd(&total->row_bands, (unsigned long long) count);
+        }
+    }
+};
+
+template<bool Cap16 = false, int Rows, bool Up>
 __device__ __forceinline__ void store_product(Consumer<Rows, Up>& product, const Product& p, int ob,
                                               int start, int count) {
     const int t = lane_thread(), warp = t / 32, lane = t % 32;
@@ -279,7 +312,8 @@ __device__ __forceinline__ void store_product(Consumer<Rows, Up>& product, const
                 const float a = product.sums[i][j][2 * h], b = product.sums[i][j][2 * h + 1];
                 if constexpr (Up) {
                     auto* y = reinterpret_cast<__half2*>(p.hidden + (size_t) dst * 4096 + c);
-                    *y = __floats2half2_rn(capped_square(a, p.cap), capped_square(b, p.cap));
+                    const float cap = Cap16 ? 16.f : p.cap;
+                    *y = __floats2half2_rn(capped_square(a, cap), capped_square(b, cap));
                 } else {
                     auto* y = reinterpret_cast<float2*>(p.output + (size_t) dst * 768 + c);
                     *y = make_float2(a, b);
@@ -305,12 +339,19 @@ template<int Rows, bool Up>
 __global__ void __launch_bounds__(kThreads, 1) pipelined_product(Product p, const __grid_constant__ Bucket bucket) {
     const int expert = bucket.expert[blockIdx.y], ob = blockIdx.x;
     const int start = p.bounds[expert], count = p.bounds[expert + 1] - start;
+    __shared__ UpClock clock;
+    if constexpr (Up) if (p.timing) clock.start();
     extern __shared__ __align__(16) float sm[];
     auto* act = reinterpret_cast<__half*>(sm + (pipeline_bytes<Rows> - Rows * kHalf * sizeof(__half)) / sizeof(float));
     Consumer<Rows, Up> product{reinterpret_cast<const __half*>(Up ? p.latent : p.hidden),
                                act, p.tok, start, count, {}};
     pipeline_loop(product, matrix<Up>(p, expert), sm, ob);
-    store_product(product, p, ob, start, count);
+    if constexpr (Up) if (p.timing) clock.before_store();
+    // Preserve the exact quotient for every cap. The common power of
+    // two lets the compiler replace each per-element division by a scale.
+    if (Up && p.cap == 16.f) store_product<true>(product, p, ob, start, count);
+    else store_product(product, p, ob, start, count);
+    if constexpr (Up) if (p.timing) clock.finish(p.timing, count);
 }
 
 template<int Rows, bool Up>
@@ -320,6 +361,8 @@ __global__ void __launch_bounds__(kThreads, 1) tile_product(Product p) {
     if (capacity(count) != Rows) return;
     constexpr int K = Up ? 768 : 4096;
     const DqMat m = matrix<Up>(p, expert);
+    __shared__ UpClock clock;
+    if constexpr (Up) if (p.timing) clock.start();
     extern __shared__ __align__(16) float sm[];
     Consumer<Rows, Up> product{reinterpret_cast<const __half*>(Up ? p.latent : p.hidden),
                                reinterpret_cast<__half*>(sm + kDqSmemF), p.tok, start, count, {}};
@@ -330,7 +373,9 @@ __global__ void __launch_bounds__(kThreads, 1) tile_product(Product p) {
         __syncthreads();  // last MMA readers before reuse of both shared buffers
     }
 
+    if constexpr (Up) if (p.timing) clock.before_store();
     store_product(product, p, ob, start, count);
+    if constexpr (Up) if (p.timing) clock.finish(p.timing, count);
 }
 
 template<int Rows, bool Up>

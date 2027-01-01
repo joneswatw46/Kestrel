@@ -31,7 +31,7 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
         for (int i = bounds[e]; i < bounds[e + 1]; ++i) ++seen[i];
     }
     Counts result;
-    constexpr int batch = nano::kExl3PromptDq, tile = nano::kExl3PromptGemmTile;
+    constexpr int batch = nano::kExl3PromptDq, capacity = batch * nano::kExl3PromptGemmTile;
     if (tiled) {
         t::Schedule schedule;
         result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm, pipeline ? &schedule : nullptr);
@@ -60,13 +60,15 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
                 "whole-run tile selection");
     }
     for (int i = 0; i < (int) gemm.size(); ) {
+        const int tile = nano::prompt_exl3_tile_rows(pipeline, lengths[gemm[i]]);
         const int slots = nano::prompt_exl3_slots(pipeline, lengths[gemm[i]]);
         require(slots > 0 && slots <= batch, "invalid batch");
         const int count = std::min(slots, (int) gemm.size() - i);
         for (int skip = 0; ; skip += tile) {
-            const auto p = nano::prompt_exl3_gemm_wave(bounds.data(), gemm.data() + i, count, skip, strided);
-            require(p.packed <= batch * tile, "wave exceeds scratch");
+            const auto p = nano::prompt_exl3_gemm_wave(bounds.data(), gemm.data() + i, count, skip, strided, tile);
+            require(p.packed <= capacity, "wave exceeds scratch");
             if (!p.live) break;
+            require(nano::prompt_exl3_wave_fits(p, count, bounds.back(), capacity, tile), "wave bounds");
             require(!p.pitch || (strided && p.live >= 2 && p.pitch <= tile), "unexpected strided wave");
             int useful = 0, live = 0;
             for (int j = 0; j < count; ++j) {
@@ -152,7 +154,16 @@ int main() {
     for (int n = 0; n <= 321; ++n) lengths.push_back(n);
     check(lengths, true, true, true);
     check(std::vector<int>(512, 320), true, true, true);
-    require(check(std::vector<int>(17, 2409), true, true, true).calls == 18, "two-slot long waves");
+    // Replay the GPU 4096/17 fixture, including the twelve small-run hits.
+    std::vector<int> long_runs(512);
+    for (int i = 0; i < 4096 * 10; ++i)
+        ++long_runs[i < 120 && i % 10 == 0 ? 511 : (i * 37) % 17];
+    const auto current = check(long_runs, true, true, true), old = check(long_runs, true, true);
+    require(!current.tiles.rows && current.calls == 9, "eight long pairs and one singleton");
+    require(!old.tiles.rows && old.calls == 6, "legacy 8+8+1 batches with tail");
+    for (int n : {2048, 2049, 2409, 2560, 2561, 4096})
+        require(check({n, n}, true, true, true).calls == (n <= 2560 ? 1 : 2), "pipeline wave boundary");
+    check({2561, 2409, 2408, 2049, 2048, 641, 512, 320, 24}, true, true, true);
     require(nano::prompt_exl3_slots(false, 2409) == 8, "legacy slot count");
     auto g = exl3_case::geometry(false);
     require(nano::prompt_exl3_tile_supported(g, 166, 166), "Nano K2=6");
@@ -164,17 +175,13 @@ int main() {
     auto policy = [](const char* mode, const char* grouped) {
         return nano::prompt_exl3_batch_policy(mode, nano::prompt_exl3_grouped(grouped));
     };
-    auto qualified = [](const char* mode) {
-        return nano::prompt_exl3_batch_policy(mode, nano::Exl3Grouped::Auto, true);
-    };
-    require(!policy(nullptr, nullptr).pipeline && !policy("", nullptr).pipeline, "unqualified promotion");
-    require(qualified(nullptr).pipeline && qualified("").pipeline && policy("pipeline", nullptr).pipeline,
-            "automatic qualification or explicit pipeline");
-    require(qualified("tile").tile && !qualified("tile").pipeline && qualified("tile").strided,
-            "hybrid fallback");
+    require(policy(nullptr, nullptr).pipeline && policy("", "").pipeline && policy("pipeline", nullptr).pipeline,
+            "default and explicit pipeline");
+    const auto legacy = policy("tile", nullptr);
+    require(legacy.tile && !legacy.pipeline && legacy.strided && legacy.grouped, "hybrid fallback");
     for (const char* mode : {"strided", "gemm", "strided-scalar", "fused", "fused2"})
-        require(!qualified(mode).pipeline && !qualified(mode).tile, "qualification overrides rollback");
-    require(!nano::prompt_exl3_batch_policy(nullptr, nano::Exl3Grouped::On, true).pipeline, "grouped override");
+        require(!policy(mode, nullptr).pipeline && !policy(mode, nullptr).tile, "legacy rollback");
+    require(!policy(nullptr, "on").pipeline, "grouped override");
     auto def = policy(nullptr, nullptr);
     require(def.strided && def.tile && def.grouped && !def.vector_activation, "default hybrid dispatch");
     require(policy("", "").tile && policy("", "").grouped, "empty default");

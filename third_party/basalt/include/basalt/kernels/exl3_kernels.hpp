@@ -35,7 +35,7 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
                          const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                          int64_t cap_entries, const float* x, void* scratch, float* out, void* stream,
                          int64_t grid_groups, float swiglu_limit = 0.f,
-                         float gate_softcap = 0.f, float up_softcap = 0.f);
+                         float gate_softcap = 0.f, float up_softcap = 0.f, Exl3MidObserver mid = {});
 
 /// One rate bucket of a multi-rate v8 grouped call (`exl3_expert_grouped_v8`): `count` groups whose
 /// indices into `grp_ptr`/`grp_start` live at `grp_idx[off .. off + count)`.
