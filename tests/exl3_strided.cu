@@ -282,7 +282,8 @@ struct Exl3SessionFixture {
             }
         }
 
-        if (rows == 258 && active == 63) {
+        if ((rows == 258 || rows == 512) && active == 63) {
+            // Include a full 64-row tile as well as 32-row tiles and tails.
             // Whole-chunk fallbacks do not use the hybrid schedule. Compare
             // each instrumented execution with its own uninstrumented output
             // (fused2 uses a different transform and reduction order).

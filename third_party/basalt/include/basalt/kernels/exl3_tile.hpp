@@ -49,6 +49,12 @@ EXL3_TILE_HD constexpr int b_address(int col, int k, int lane) {
     return weight(col + (lane & 7) + (lane / 16) * 8, k + (lane & 8));
 }
 
+// Whole-chunk fused stores [output][K] with padding and no rotation.
+// Each adjacent register pair for mma.m16n8k16 must span both K halves.
+EXL3_TILE_HD constexpr int fused_b_address(int col, int k, int lane, int stride) {
+    return (col + (lane & 7) + (lane / 16) * 8) * stride + k + (lane & 8);
+}
+
 // Rotate by one row per group. The eight output groups of the
 // transpose store then land four banks apart instead of eight.
 EXL3_TILE_HD constexpr int pipeline_weight(int row, int col) {

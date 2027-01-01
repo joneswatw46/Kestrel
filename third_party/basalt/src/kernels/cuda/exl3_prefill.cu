@@ -164,8 +164,12 @@ __global__ void __launch_bounds__(kThreads, 1) prefill_mma_accum_kernel(
                 uint32_t a[4], b[4][4];
                 mma_f16::ldsm4(a, xsm + (rg * 16 + (id & 1) * 8 + r8) * kLd + kk * 16 + (id >> 1) * 8);
 #pragma unroll
-                for (int nb = 0; nb < 4; ++nb)
-                    mma_f16::ldsm4t(b[nb], wsm + (nh * 64 + nb * 16 + (id & 1) * 8 + r8) * kLd + kk * 16 + (id >> 1) * 8);
+                for (int nb = 0; nb < 4; ++nb) {
+                    // K is already contiguous in wsm. Transposing the
+                    // 8x8 fragments here would swap output and K.
+                    const int at = exl3_tile::fused_b_address(nh * 64 + nb * 16, kk * 16, lane, kLd);
+                    mma_f16::ldsm4(b[nb], wsm + at);
+                }
 #pragma unroll
                 for (int nb = 0; nb < 4; ++nb) {
                     mma_f16::mma16816h(acc[nb * 2], a, b[nb][0], b[nb][1]);

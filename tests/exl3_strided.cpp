@@ -139,7 +139,26 @@ static void check_layout(int rows) {
     for (int hits : output) require(hits == 1, "missing or duplicate MMA output");
 }
 
+// Decode the two half values delivered to each lane by each of the
+// four non-transposed 8x8 ldmatrix groups of the whole-chunk fallback.
+static void check_fused_layout() {
+    namespace t = basalt::kernels::exl3_tile;
+    constexpr int pitch = 136;
+    for (int n = 0; n < 128; n += 8)
+        for (int k = 0; k < 128; k += 16)
+            for (int lane = 0; lane < 32; ++lane)
+                for (int elem = 0; elem < 4; ++elem) {
+                    const int reg = (n % 16) / 8 * 2 + elem / 2;
+                    const int supplier = reg * 8 + lane / 4;
+                    const int base = t::fused_b_address(n / 16 * 16, k, supplier, pitch);
+                    const int at = base + 2 * (lane % 4) + elem % 2;
+                    const int out = n + lane / 4, in = k + 2 * (lane % 4) + (elem / 2) * 8 + elem % 2;
+                    require(at == out * pitch + in, "whole-chunk B fragment must read W[out][in]");
+                }
+}
+
 int main() {
+    check_fused_layout();
     namespace t = basalt::kernels::exl3_tile;
     for (int n = 64; n <= 320; n += 64) check_layout(n);
     for (int r = 0; r < 16; ++r) {
