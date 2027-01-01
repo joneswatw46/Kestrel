@@ -153,8 +153,19 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
         bounds[(size_t) e + 1] = (int32_t) ((int64_t) (e + 1) * pairs / pack.geo.n_expert);
     std::vector<int> fused, gemm;
     nano::prompt_exl3_split(bounds.data(), pack.geo.n_expert, fused, gemm);
-    require(fused.empty(), "uniform 32K EXL3 prefill sends every expert through the FP16 GEMM");
-    require((int) gemm.size() == pack.geo.n_expert, "every used expert is a GEMM expert at 32K");
+    require(fused.empty(), "uniform 32K EXL3 GEMM A/B path still sends every expert through the FP16 GEMM");
+    require((int) gemm.size() == pack.geo.n_expert, "every used expert is a GEMM expert at 32K on the A/B path");
+    require(nano::prompt_exl3_long_chunk(32768), "a 32K prompt takes the long uniform prefill path");
+    std::vector<nano::Exl3PrefillTileHost> tiles((size_t) nano::prompt_exl3_prefill_max_tiles(32768, pack.geo.n_used, pack.geo.n_expert));
+    const int nt = nano::prompt_exl3_prefill_plan(bounds.data(), pack.geo.n_expert, tiles.data(), (int) tiles.size());
+    require(nt > 0, "the fused prefill plan covers the 32K expert-major pairs");
+    int covered = 0;
+    for (int i = 0; i < nt; ++i) {
+        require(tiles[(size_t) i].count > 0 && tiles[(size_t) i].count <= nano::kExl3PrefillTileRows,
+                "prefill tiles stay within 64 rows");
+        covered += tiles[(size_t) i].count;
+    }
+    require(covered == pairs, "the fused prefill plan covers every 32K pair");
     const size_t up_bytes =
         basalt::kernels::cpu::exl3_matrix_bytes(pack.geo.ex_gu_type, pack.geo.n_latent, pack.geo.n_ff_exp);
     const size_t vec = basalt::kernels::cpu::exl3_gateless_vec_bytes(pack.geo.n_latent, pack.geo.n_ff_exp);

@@ -12,6 +12,7 @@
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
+#include "basalt/kernels/exl3_prefill.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/router.hpp"
@@ -27,6 +28,7 @@
 #include <cublas_v2.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -50,13 +52,31 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
     return p;
 }
 
+namespace {
+bool prompt_exl3_use_gemm_path() {
+    const char* env = std::getenv("KESTREL_EXL3_PREFILL");
+    return env && (std::strcmp(env, "gemm") == 0 || std::strcmp(env, "0") == 0);
+}
+bool prompt_exl3_use_grouped_gemm() {
+    const char* env = std::getenv("KESTREL_EXL3_GROUPED_GEMM");
+    return env && (std::strcmp(env, "1") == 0 || std::strcmp(env, "on") == 0);
+}
+}  // namespace
+
 void PromptPath::mx8_exl3_buf(const Mx8& m, const uint16_t* x16, int rows, float* y, int64_t ld_y,
                               uint16_t* dq_buf, size_t dq_bytes, cudaStream_t st) {
     int64_t col_off = 0;
+    const bool fused = prompt_exl3_long_chunk(rows) && !prompt_exl3_use_gemm_path();
     const int64_t chunk_out = std::max<int64_t>(
         128, ((int64_t) (dq_bytes / ((size_t) m.K * sizeof(uint16_t))) / 128) * 128);
     for (int si = 0; si < m.exl3_n; ++si) {
         const auto& sl = m.exl3[si];
+        if (fused && sl.n_out % 128 == 0 && m.K % 128 == 0) {
+            bk::exl3_prefill_dense(sl.type, (int) m.K, sl.n_out, sl.trellis, sl.suh, sl.svh, x16, rows,
+                                   y + col_off, (int) ld_y, st);
+            col_off += sl.n_out;
+            continue;
+        }
         const int k2 = cpu::exl3_k2(sl.type);
         for (int64_t r0 = 0; r0 < sl.n_out; r0 += chunk_out) {
             const int64_t sub = std::min<int64_t>(chunk_out, sl.n_out - r0);
@@ -74,6 +94,12 @@ void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStrea
         throw std::runtime_error("mistral5 native official prompt does not quantize MXFP8 activations");
     if (m.is_exl3()) {
         if (!x) throw std::runtime_error("mistral5 prompt exl3_dense: null activation");
+        if (prompt_exl3_long_chunk(rows) && !prompt_exl3_use_gemm_path() && exl3_act_ &&
+            (size_t) rows * (size_t) m.K <= exl3_act_u16_) {
+            bk::exl3_f32_to_f16(x, exl3_act_, (int64_t) rows * m.K, st);
+            mx8_exl3_buf(m, exl3_act_, rows, y, m.rows, dq_, dq_bytes_, st);
+            return;
+        }
         const int strip = std::max(1, (int) (exl3_act_u16_ / (size_t) m.K));
         for (int r0 = 0; r0 < rows; r0 += strip) {
             const int sr = std::min(strip, rows - r0);
@@ -371,19 +397,37 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
         }
         return;
     }
-    if (!exl3_up_f16_ || !exl3_dn_f16_ || !exl3_gemm_act_ || !exl3_gemm_prod_ || !exl3_bounds_h_ || !exl3_fuse_e_ ||
-        !exl3_fuse_e_h_ || !exl3_gemm_ptr_ || !exl3_gemm_ptr_h_ || !exl3_fuse_ptr_ || !exl3_fuse_start_ || !exl3_fuse_ng_ ||
-        !exl3_fuse_tok_ || !exl3_fuse_dst_)
-        throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM scratch is missing");
-
     const int NE = g.n_expert, LT = g.n_latent, F = g.n_ff_exp, k = g.n_used;
     const int pairs = rows * k;
     if (rows > rows_ || pairs > rows_ * k)
         throw std::runtime_error("mistral5: uniform EXL3 prompt chunk exceeds the open buffers");
-    if (up_h_.size() < (size_t) (l + 1) * (size_t) NE)
-        throw std::runtime_error("mistral5: uniform EXL3 prompt host expert table is missing");
     const ExpertLayer& layer = m_.pack().experts[(size_t) l];
     bk::moe_sort(ids, rows, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+
+    if (!prompt_exl3_use_gemm_path()) {
+        if (!exl3_prefill_tiles_ || !exl3_prefill_ntiles_ || !exl3_prefill_hid_ || !up_ptrs_)
+            throw std::runtime_error("mistral5: uniform EXL3 fused prefill scratch is missing");
+        const size_t blob_bytes = layer.has_per_expert() ? (size_t) layer.blob_size(0) : (size_t) layer.blob_bytes;
+        const size_t vec = (blob_bytes ? blob_bytes : (size_t) g.ex_blob_bytes) - cpu::exl3_gateless_vec_bytes(LT, F);
+        const size_t up_bytes = cpu::exl3_matrix_bytes(layer.gu_type, LT, F);
+        const unsigned long long* tab = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
+        bk::exl3_prefill_plan(eb_.bounds, NE, exl3_prefill_tiles_, exl3_prefill_ntiles_, exl3_prefill_max_tiles_, st);
+        bk::exl3_prefill_moe(layer.gu_type, LT, F, 0, vec, vec + 2 * (size_t) LT, tab, exl3_prefill_tiles_,
+                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, lat, nullptr, eb_.tok, nullptr, LT, nullptr,
+                             exl3_prefill_hid_, F, g.clamp, st);
+        bk::exl3_prefill_moe(layer.d_type, F, LT, up_bytes, vec + 2 * (size_t) (LT + F),
+                             vec + 2 * (size_t) (LT + F) + 2 * (size_t) F, tab, exl3_prefill_tiles_,
+                             exl3_prefill_ntiles_, exl3_prefill_max_tiles_, nullptr, exl3_prefill_hid_, nullptr, eb_.dst,
+                             F, out, nullptr, LT, 0.f, st);
+        return;
+    }
+
+    if (!exl3_up_f16_ || !exl3_dn_f16_ || !exl3_gemm_act_ || !exl3_gemm_prod_ || !exl3_bounds_h_ || !exl3_fuse_e_ ||
+        !exl3_fuse_e_h_ || !exl3_gemm_ptr_ || !exl3_gemm_ptr_h_ || !exl3_fuse_ptr_ || !exl3_fuse_start_ || !exl3_fuse_ng_ ||
+        !exl3_fuse_tok_ || !exl3_fuse_dst_)
+        throw std::runtime_error("mistral5: uniform EXL3 prompt GEMM scratch is missing");
+    if (up_h_.size() < (size_t) (l + 1) * (size_t) NE)
+        throw std::runtime_error("mistral5: uniform EXL3 prompt host expert table is missing");
     // Bounds decide the GEMM widths. Token and destination ids stay on the device.
     if (cudaMemcpyAsync(exl3_bounds_h_, eb_.bounds, (size_t) (NE + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost, st) !=
             cudaSuccess ||
@@ -501,7 +545,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                     ++g;
                 }
                 cublasStatus_t grouped = CUBLAS_STATUS_NOT_SUPPORTED;
-                if (basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
+                if (prompt_exl3_use_grouped_gemm() && basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
                     if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
                                         cudaMemcpyHostToDevice, st) != cudaSuccess ||
                         cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)

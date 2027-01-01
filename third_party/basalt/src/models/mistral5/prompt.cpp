@@ -211,6 +211,8 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, 
         const uint64_t small = std::min<uint64_t>((uint64_t) rows * (uint64_t) g.n_used,
                                                  (uint64_t) kExl3PromptFusedRows * (uint64_t) g.n_expert);
         sum += (uint64_t) g.n_expert * sizeof(unsigned long long) + (uint64_t) (g.n_expert + 2) * 4 + 2 * small * 4;
+        const uint64_t tiles = (uint64_t) prompt_exl3_prefill_max_tiles(rows, g.n_used, g.n_expert);
+        sum += tiles * sizeof(kernels::Exl3PrefillTile) + 4 + (uint64_t) rows * (uint64_t) g.n_used * (uint64_t) g.n_ff_exp * 2ull;
     }
     sum += kBlasWorkspace;
     // Native small-prompt BF16 window GEMM: split-K workspace for at most 64 slices of 64 rows.
@@ -352,6 +354,10 @@ cudaError_t PromptPath::alloc_all() {
         for (cudaEvent_t& ev : exl3_ptr_ev_) {
             if (ok && !ev && cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess) ok = false;
         }
+        exl3_prefill_max_tiles_ = (int) prompt_exl3_prefill_max_tiles(rows_, g.n_used, g.n_expert);
+        exl3_prefill_tiles_ = (kernels::Exl3PrefillTile*) a((size_t) exl3_prefill_max_tiles_ * sizeof(kernels::Exl3PrefillTile));
+        exl3_prefill_ntiles_ = (int32_t*) a(4);
+        exl3_prefill_hid_ = (uint16_t*) a((size_t) P * (size_t) g.n_ff_exp * sizeof(uint16_t));
     }
     blas_ws_ = a(kBlasWorkspace);
     if (m_.pack().native_mode) {
@@ -423,6 +429,10 @@ void PromptPath::free_all() {
     exl3_fuse_dst_ = nullptr;
     exl3_fuse_e_ = nullptr;
     exl3_gemm_ptr_ = nullptr;
+    exl3_prefill_tiles_ = nullptr;
+    exl3_prefill_ntiles_ = nullptr;
+    exl3_prefill_hid_ = nullptr;
+    exl3_prefill_max_tiles_ = 0;
     if (exl3_bounds_h_) cudaFreeHost(exl3_bounds_h_);
     if (exl3_tok_h_) cudaFreeHost(exl3_tok_h_);
     if (exl3_dst_h_) cudaFreeHost(exl3_dst_h_);

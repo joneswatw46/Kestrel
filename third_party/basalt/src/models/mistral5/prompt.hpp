@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "basalt/kernels/cpu/pool.hpp"
+#include "basalt/kernels/exl3_prefill.hpp"
 #include "basalt/platform/clock.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "models/mistral5/prompt_file_ring.hpp"
@@ -291,6 +292,11 @@ private:
     void** exl3_gemm_ptr_h_ = nullptr;
     cudaEvent_t exl3_ptr_ev_[2] = {nullptr, nullptr};
     int exl3_ptr_slot_ = 0;
+    // Fused long-chunk trellis prefill: device tiles and FP16 hidden rows.
+    basalt::kernels::Exl3PrefillTile* exl3_prefill_tiles_ = nullptr;
+    int32_t* exl3_prefill_ntiles_ = nullptr;
+    uint16_t* exl3_prefill_hid_ = nullptr;
+    int exl3_prefill_max_tiles_ = 0;
     void exl3_products(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     void exl3_uniform_prompt(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card

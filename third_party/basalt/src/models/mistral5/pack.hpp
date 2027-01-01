@@ -178,16 +178,57 @@ inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
 
 /// Short uniform-EXL3 prompt chunks stay on the fused trellis kernel. The fused
 /// rows kernel re-decodes each expert every 8 tokens, which is the right trade
-/// when a chunk has only a few hundred rows. Longer chunks dequant each expert
-/// once to FP16 and run a GEMM over that expert's tokens.
+/// when a chunk has only a few hundred rows. Longer chunks take the tiled
+/// trellis prefill kernel, which decodes a weight tile once and reuses it
+/// across 32 or 64 rows. The reconstruct-then-GEMM path stays available for A/B.
 inline constexpr int kExl3PromptShortRows = 256;
 inline constexpr int kExl3PromptFusedRows = 24;
 inline constexpr int kExl3PromptGemmTile = 2048;
+inline constexpr int kExl3PrefillTileRows = 64;
+inline constexpr int kExl3PrefillTileRowsMin = 32;
 /// Uniform long-chunk dequant and grouped GEMM cover this many experts at once.
 /// Mixed-rate v8 keeps its own batch of four.
 inline constexpr int kExl3PromptDq = 8;
 inline bool prompt_exl3_short_chunk(int rows) { return rows <= kExl3PromptShortRows; }
 inline bool prompt_exl3_expert_gemm(int expert_rows) { return expert_rows > kExl3PromptFusedRows; }
+inline bool prompt_exl3_long_chunk(int rows) { return rows > kExl3PromptShortRows; }
+
+/// Host tile plan for the fused long-chunk kernel: expert-major runs of at most
+/// 64 sorted pairs, with a 32-row tile when that is the whole remainder.
+struct Exl3PrefillTileHost {
+    int expert = 0;
+    int start = 0;
+    int count = 0;
+};
+inline int prompt_exl3_prefill_tile_rows(int left) {
+    if (left <= 0) return 0;
+    if (left >= kExl3PrefillTileRows) return kExl3PrefillTileRows;
+    if (left >= kExl3PrefillTileRowsMin) return kExl3PrefillTileRowsMin;
+    return left;
+}
+inline int prompt_exl3_prefill_plan(const int32_t* bounds, int n_expert, Exl3PrefillTileHost* tiles, int max_tiles) {
+    if (!bounds || n_expert <= 0 || max_tiles < 0) return -1;
+    int n = 0;
+    for (int e = 0; e < n_expert; ++e) {
+        int at = bounds[e];
+        const int end = bounds[e + 1];
+        if (end < at) return -1;
+        while (at < end) {
+            const int count = prompt_exl3_prefill_tile_rows(end - at);
+            if (tiles) {
+                if (n >= max_tiles) return -1;
+                tiles[n] = {e, at, count};
+            }
+            ++n;
+            at += count;
+        }
+    }
+    return n;
+}
+inline int64_t prompt_exl3_prefill_max_tiles(int rows, int n_used, int n_expert) {
+    const int64_t pairs = (int64_t) std::max(rows, 0) * std::max(n_used, 0);
+    return pairs / kExl3PrefillTileRowsMin + std::max(n_expert, 0);
+}
 
 /// Split a sorted expert plan into the fused remainder and the GEMM experts.
 inline void prompt_exl3_split(const int32_t* bounds, int n_expert, std::vector<int>& fused, std::vector<int>& gemm) {
