@@ -332,7 +332,11 @@ if(BUILD_TESTING)
   set_tests_properties(source-pack PROPERTIES LABELS "tp1")
   set(link_fixture_options -DKESTREL_BASALT=ON -DBUILD_TESTING=ON -DCMAKE_CUDA_ARCHITECTURES=120
       "-DCMAKE_PROJECT_Kestrel_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/tests/exl3_prefill_link/project.cmake"
-      "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-Dsimdjson_DIR=${simdjson_DIR}")
+      "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-Dsimdjson_DIR=${simdjson_DIR}"
+      "-DOPENSSL_INCLUDE_DIR:PATH=${OPENSSL_INCLUDE_DIR}"
+      "-DOPENSSL_CRYPTO_LIBRARY:FILEPATH=${OPENSSL_CRYPTO_LIBRARY}"
+      # A toolkit -I in inherited or cached flags outranks the fixture's -isystem stubs.
+      -DCMAKE_CXX_FLAGS:STRING= -DCMAKE_C_FLAGS:STRING= -DCMAKE_CUDA_FLAGS:STRING=)
   foreach(with_cublas IN ITEMS OFF ON)
     add_test(NAME exl3-prefill-link-${with_cublas}
       COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -354,6 +358,13 @@ if(BUILD_TESTING)
       set_tests_properties(cublas-targets-${with_cublas} PROPERTIES LABELS "tp1")
     endif()
   endforeach()
+  if(TEST cublas-targets-ON)
+    add_test(NAME link-fixture-isolation COMMAND Python3::Interpreter -B
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/exl3_prefill_link/test_isolation.py"
+             "${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}" "${CMAKE_GENERATOR}" "${CMAKE_CXX_COMPILER}"
+             "${simdjson_DIR}" "${OPENSSL_INCLUDE_DIR}" "${OPENSSL_CRYPTO_LIBRARY}")
+    set_tests_properties(link-fixture-isolation PROPERTIES LABELS "tp1")
+  endif()
   add_test(NAME cublas-loader COMMAND Python3::Interpreter -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cublas_loader.py)
   set_tests_properties(cublas-loader PROPERTIES LABELS "tp1")
