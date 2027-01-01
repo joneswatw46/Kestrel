@@ -77,6 +77,7 @@ def engine_command(binary, pack, ids, output_tokens, spec):
         tokens,
         "--max-new",
         str(output_tokens),
+        "--ignore-eos",
         "--greedy",
         "--spec",
         str(spec),
@@ -94,6 +95,7 @@ def product_command(binary, official_dir, ids, output_tokens):
         tokens,
         "--max-new",
         str(output_tokens),
+        "--ignore-eos",
         "--greedy",
         "--spec",
         "0",
@@ -117,6 +119,8 @@ def self_test():
     require(math.isclose(sample["decode_tok_s"], 210.0), "decode formula")
     engine = engine_command("basalt", "nano.basalt", [1, 2, 3], 64, 0)
     require(engine[engine.index("--spec") + 1] == "0", "spec off")
+    require("--ignore-eos" in engine, "decode bench keeps a fixed generated length")
+    require(engine[engine.index("--max-new") + 1] == "64", "decode bench max-new is the case length")
     try:
         product_command("kestrel", "nano.basalt", [1, 2, 3], 64)
     except ValueError:

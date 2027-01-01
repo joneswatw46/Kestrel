@@ -52,6 +52,8 @@
 "                       0:21504,1:3100): the memory of a running server the planned start replaces\n"
 "  --mtp-window N       the drafter attends to the last N cells (default 32768; 0 = every cell)\n"
 "  --stop-eos           stop when the model emits an end-of-turn token\n"
+"  --ignore-eos         keep generating through end-of-turn tokens so a decode bench uses a fixed length\n"
+"  --min-new N          keep generating until at least N tokens even if an end-of-turn token appears (default 0)\n"
 "  --eos-ids LIST       the end-of-turn token ids for --stop-eos (default the pack's); implies it\n"
 "  --prompt-cache-root N  --serve: checkpoint a prompt's first turn boundary when it is at least N tokens\n"
 "                       long (default 2048, 0 = never)\n"

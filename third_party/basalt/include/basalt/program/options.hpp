@@ -114,6 +114,10 @@ struct CommonOptions {
     bool pool_workers_given = false;     // --pool-workers on the command line
     /// Stop when the model emits an end-of-turn token (the pack's own, or --eos-ids).
     bool stop_eos = false;
+    /// --ignore-eos: never stop on an end-of-turn token. Decode benches use this with a fixed --max-new.
+    bool ignore_eos = false;
+    /// --min-new: keep generating until this many tokens even after an end-of-turn token.
+    int64_t min_new = 0;
     /// --ram-reserve-mib: the RAM left free for the rest of the system (platform::ram_reserve); 0 turns the guard off.
     int64_t ram_reserve_mib = model::flag_default::ram_reserve_mib;
     std::vector<int64_t> eos_ids;

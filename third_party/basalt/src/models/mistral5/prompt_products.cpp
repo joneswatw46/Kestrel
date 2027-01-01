@@ -57,6 +57,10 @@ bool prompt_exl3_use_gemm_path() {
     const char* env = std::getenv("KESTREL_EXL3_PREFILL");
     return env && (std::strcmp(env, "gemm") == 0 || std::strcmp(env, "0") == 0);
 }
+bool prompt_exl3_use_grouped_gemm() {
+    const char* env = std::getenv("KESTREL_EXL3_GROUPED_GEMM");
+    return env && (std::strcmp(env, "1") == 0 || std::strcmp(env, "on") == 0);
+}
 }  // namespace
 
 void PromptPath::mx8_exl3_buf(const Mx8& m, const uint16_t* x16, int rows, float* y, int64_t ld_y,
@@ -541,7 +545,7 @@ void PromptPath::exl3_uniform_prompt(int l, const float* lat, const int32_t* ids
                     ++g;
                 }
                 cublasStatus_t grouped = CUBLAS_STATUS_NOT_SUPPORTED;
-                if (basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
+                if (prompt_exl3_use_grouped_gemm() && basalt::platform::cublas_gemm_grouped_batched_ex_available()) {
                     if (cudaMemcpyAsync(exl3_gemm_ptr_, ptr_h, (size_t) 3 * (size_t) live * sizeof(void*),
                                         cudaMemcpyHostToDevice, st) != cudaSuccess ||
                         cudaEventRecord(exl3_ptr_ev_[slot], st) != cudaSuccess)

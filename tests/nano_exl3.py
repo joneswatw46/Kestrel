@@ -212,6 +212,8 @@ class NanoExl3Tests(unittest.TestCase):
         self.assertIn("prompt_exl3_uniform_fits", pack)
         self.assertIn("cublasGemmGroupedBatchedEx", source)
         self.assertIn("cublas_gemm_grouped_batched_ex_available", source)
+        self.assertIn("KESTREL_EXL3_GROUPED_GEMM", source)
+        self.assertIn("prompt_exl3_use_grouped_gemm()", source)
         loader = (ROOT / "third_party/basalt/src/platform/cublas_library.cpp").read_text()
         self.assertIn("cublasGemmGroupedBatchedEx", loader)
         self.assertIn("expert_fuse_compact", source)

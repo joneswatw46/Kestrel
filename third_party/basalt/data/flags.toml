@@ -100,6 +100,11 @@ mtp-window.help = "the drafter attends to the last N cells (default {default}; 0
 mtp-window.doc = {type = "cells", default = "32768 (`0` = all)", text = "Qwen3.8-Flash-Next and Qwen4-35B-A3B. The MTP drafter attends to the last N cells."}
 stop-eos.help = "stop when the model emits an end-of-turn token"
 stop-eos.doc = {binary = "CLI", default = "off", text = "Stop at an end-of-turn token."}
+ignore-eos.help = "keep generating through end-of-turn tokens so a decode bench uses a fixed length"
+ignore-eos.doc = {binary = "CLI", default = "off", text = "Ignore end-of-turn tokens. Decode benches use this with a fixed `--max-new` so two builds generate the same number of tokens."}
+min-new.flag = {value = "N", type = "i64", default = 0}
+min-new.help = "keep generating until at least N tokens even if an end-of-turn token appears (default {default})"
+min-new.doc = {binary = "CLI", default = "0", text = "Minimum generated tokens. With `--stop-eos`, generation continues past an end-of-turn token until this many tokens exist, then `--max-new` still caps the run."}
 eos-ids.flag = {value = "LIST", type = "custom"}
 eos-ids.help = "the end-of-turn token ids for --stop-eos (default the pack's); implies it"
 eos-ids.doc = {binary = "engine", default = "the pack's", text = "The end-of-turn tokens."}

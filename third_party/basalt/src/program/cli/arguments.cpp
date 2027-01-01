@@ -210,6 +210,8 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     }
     case Flag::trace_dir: basalt::core::diagnostic_names().trace_dir = text; break;
     case Flag::stop_eos: o.stop_eos = true; break;
+    case Flag::ignore_eos: o.ignore_eos = true; break;
+    case Flag::min_new: o.min_new = (int64_t) v.number; break;
     case Flag::serve: o.serve = true; break;
     case Flag::reproducible: o.reproducible = true; break;
     case Flag::vision: o.vision = true; o.vision_in_engine = true; break;
