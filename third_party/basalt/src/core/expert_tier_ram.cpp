@@ -353,12 +353,10 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
             ready = std::make_shared<std::function<void()>>([this, l, main_device] {
                 auto& pin = ram_pins_[(size_t) l];
                 if (pin.registered_bytes || !pin.refused.empty()) return;
-                const kestrel::startup::Stage timer{"expert_pin"};
                 if (cudaSetDevice(main_device) == cudaSuccess)
                     pin = core::pin_ram(ram_allocations_[(size_t) l], {}, false);
                 else
                     (void) cudaGetLastError();   // retry on the owning thread at land_ram
-                timer.finish();
             });
         }
 #ifdef KESTREL_DOWN_CACHE
@@ -394,14 +392,8 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                 it.host = ram_ptr(l, e);
                 it.span = layers[(size_t) l].span;
                 it.ready = ready;
-#ifdef KESTREL_DOWN_CACHE
-                // A hit needs only the landed private span. Keep concurrent
-                // conversion and temporary writes on the existing miss path.
-                it.independent = down && s_.native_image->reused();
-#endif
                 plan.add(it);
                 it.ready.reset();
-                it.independent = false;
                 it.host = nullptr;
                 it.span = nullptr;
             }

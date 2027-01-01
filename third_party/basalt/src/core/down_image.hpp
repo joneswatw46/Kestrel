@@ -37,7 +37,7 @@ public:
     const std::shared_ptr<const platform::OpenedFile>& file() const { return file_; }
     bool reused() const { return reused_; }
 
-    // One call per completed layer, before pinning. Only the joined loader
+    // One call per completed layer, before pinning. Only the joined reader
     // may publish, after all layer checks and ordered seeds have succeeded.
     bool prepare(int layer, uint8_t* data, Permute permute);
     bool finish(std::string& err);

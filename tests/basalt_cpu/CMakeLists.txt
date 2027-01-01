@@ -68,11 +68,4 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
            ${CMAKE_CURRENT_SOURCE_DIR}/test_layer_fixtures.py
            $<TARGET_FILE:kestrel-inspect> $<TARGET_FILE:kestrel-native-start> $<TARGET_FILE:kestrel-layer-pipeline>)
   set_tests_properties(layer-pipeline layer-fixtures PROPERTIES LABELS "tp1")
-
-  add_executable(kestrel-layer-handoff layer_handoff.cpp
-    ${host}/core/loader.cpp ${host}/core/load_progress.cpp)
-  target_include_directories(kestrel-layer-handoff BEFORE PRIVATE host_only)
-  target_link_libraries(kestrel-layer-handoff PRIVATE kestrel-native-host Threads::Threads)
-  add_test(NAME layer-handoff COMMAND kestrel-layer-handoff)
-  set_tests_properties(layer-handoff PROPERTIES LABELS "tp1")
 endif()

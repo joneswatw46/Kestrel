@@ -76,7 +76,7 @@ private:
 };
 
 struct LoadItem {
-    // The last piece of a group of host file reads triggers its completion once.
+    // Host file reads sharing a completion run it once on the worker landing their last piece.
     // Distinct groups can finish concurrently. The callback must not throw.
     using Completion = std::shared_ptr<const std::function<void()>>;
     static constexpr uint64_t kOut = ~0ull;   ///< `count`: what the item adds to the bar is its destination bytes
@@ -96,10 +96,6 @@ struct LoadItem {
     std::shared_ptr<const HostSpan> span{};   ///< what `host` is planned in, while another thread backs it
     Completion ready{};
     bool expert = false;             ///< distinguish expert reads in the startup timing trace
-    // Independent host ranges may start alongside device reads and hand off
-    // their completion to a worker joined before after_reads. All items in a
-    // group must agree. Never wait for another handed-off callback.
-    bool independent = false;
 };
 
 /// An ordered list of items over a set of files.
