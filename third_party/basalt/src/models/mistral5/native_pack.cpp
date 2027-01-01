@@ -4,6 +4,7 @@
 #include "models/mistral5/native_exl3.hpp"
 #include "models/mistral5/native_plan.hpp"
 #include "plan.hpp"
+#include "kestrel_weights.hpp"
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
@@ -199,7 +200,23 @@ bool fill_geometry(const core::Json& prm, Geometry& g, std::string& err) {
     return true;
 }
 
+bool index_packed_shards(const fs::path& root, NativeIndex& ix, std::string& err) {
+    std::map<std::string, kestrel::PackedTensor> packed;
+    if (!kestrel::index_converted_pack(root, "nano-mxfp4", packed, err)) return false;
+    for (auto& [name, rec] : packed) {
+        NativeTensor t;
+        t.shard = (root / rec.image).string();
+        t.dtype = rec.dtype;
+        t.shape = rec.shape;
+        t.offset = rec.offset;
+        t.bytes = rec.bytes;
+        ix.src.emplace(name, std::move(t));
+    }
+    return true;
+}
+
 bool index_shards(const fs::path& root, NativeIndex& ix, std::string& err) {
+    if (kestrel::is_converted_only_pack(root)) return index_packed_shards(root, ix, err);
     for (int i = 1; i <= 4; ++i) {
         char name[64];
         std::snprintf(name, sizeof name, "consolidated-%05d-of-00004.safetensors", i);
@@ -255,17 +272,23 @@ bool map_kir_tensors(const fs::path& root, NativeIndex& ix, const std::map<std::
             return false;
         }
         const NativeTensor& got = live->second;
+        const bool packed = kestrel::is_converted_only_pack(root);
         const std::string shard = fs::path(got.shard).filename().string();
-        if (shard != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape || got.offset != rec.offset ||
-            got.bytes != rec.size) {
+        if (packed) {
+            if (got.dtype != rec.dtype || got.shape != rec.shape || got.bytes != rec.size) {
+                err = "KIR tensor mismatch: " + name;
+                return false;
+            }
+        } else if (shard != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape ||
+                   got.offset != rec.offset || got.bytes != rec.size) {
             err = "KIR tensor mismatch: " + name;
             return false;
         }
         NativeTensor mapped_rec;
-        mapped_rec.shard = (root / rec.shard).string();
+        mapped_rec.shard = packed ? got.shard : (root / rec.shard).string();
         mapped_rec.dtype = rec.dtype;
         mapped_rec.shape = rec.shape;
-        mapped_rec.offset = rec.offset;
+        mapped_rec.offset = packed ? got.offset : rec.offset;
         mapped_rec.bytes = rec.size;
         mapped_rec.format = rec.format;
         mapped_rec.layout_path = rec.layout_path;
@@ -860,6 +883,10 @@ void native_fsync_dir(const std::string& dir) {
 bool is_official_dir(const std::string& path) {
     std::error_code ec;
     if (!fs::is_directory(path, ec)) return false;
+    if (kestrel::is_converted_only_pack(path) &&
+        kestrel::kestrel_pack_family(path) == "nano-mxfp4")
+        return fs::is_regular_file(fs::path(path) / "params.json", ec) &&
+               fs::is_regular_file(fs::path(path) / "tekken.json", ec);
     for (const char* name : kOfficial)
         if (!fs::is_regular_file(fs::path(path) / name, ec)) return false;
     return true;

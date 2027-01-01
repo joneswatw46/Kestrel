@@ -3,6 +3,7 @@
 #include "models/mistral5/native_exl3.hpp"
 #include "models/mistral5/native_pack.hpp"
 #include "plan.hpp"
+#include "kestrel_weights.hpp"
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -88,6 +89,25 @@ bool load_tensor(const NativeTensor& t, std::vector<uint8_t>& out, std::string& 
 }
 
 bool index_exl3_shards(const fs::path& root, NativeIndex& ix, std::string& err) {
+    if (kestrel::is_converted_only_pack(root)) {
+        std::map<std::string, kestrel::PackedTensor> packed;
+        if (!kestrel::index_converted_pack(root, "nano-exl3", packed, err)) return false;
+        for (auto& [key, rec] : packed) {
+            NativeTensor t;
+            t.shard = (root / rec.image).string();
+            t.dtype = rec.dtype;
+            t.shape = rec.shape;
+            t.offset = rec.offset;
+            t.bytes = rec.bytes;
+            if (key.size() > 8 && key.compare(key.size() - 8, 8, ".trellis") == 0) t.format = "EXL3-trellis";
+            else if (key.size() > 4 && (key.compare(key.size() - 4, 4, ".suh") == 0 ||
+                                        key.compare(key.size() - 4, 4, ".svh") == 0))
+                t.format = "EXL3-scale";
+            else t.format = t.dtype;
+            ix.src.emplace(key, std::move(t));
+        }
+        return true;
+    }
     std::string text;
     if (!read_file(root / "model.safetensors.index.json", text, err)) return false;
     core::Json idx;
@@ -883,6 +903,11 @@ bool is_exl3_dir(const std::string& path) {
     std::error_code ec;
     const fs::path root(path);
     if (!fs::is_directory(root, ec)) return false;
+    if (kestrel::is_converted_only_pack(root))
+        return kestrel::kestrel_pack_family(root) == "nano-exl3" &&
+               fs::is_regular_file(root / "config.json", ec) &&
+               fs::is_regular_file(root / "quantization_config.json", ec) &&
+               fs::is_regular_file(root / "tekken.json", ec);
     if (!fs::is_regular_file(root / "config.json", ec)) return false;
     if (!fs::is_regular_file(root / "quantization_config.json", ec)) return false;
     if (!fs::is_regular_file(root / "model.safetensors.index.json", ec)) return false;

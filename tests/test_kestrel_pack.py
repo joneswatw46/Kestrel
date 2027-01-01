@@ -21,11 +21,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import first_load_fixture as nano_fixture  # noqa: E402
 from muse_assistant_fixture import DFLASH_TARGET_LAYERS, write_assistant_fixture  # noqa: E402
-from nano_exl3 import _write_exl3_dir, _write_hf_exl3_dir  # noqa: E402
+from nano_exl3 import _exl3_matrix, _safetensors, _write_hf_exl3_dir  # noqa: E402
 from test_muse_nvfp4 import write_muse_fixture  # noqa: E402
 from text.engine import load_startup_sampling  # noqa: E402
 from text.kestrel_pack import (  # noqa: E402
-    KestrelPackError, convert_to_kestrel, verify_kestrel_pack,
+    KestrelPackError, convert_to_kestrel, load_packed_tensors, read_packed_tensor,
+    verify_kestrel_pack,
 )
 from text.plan import PlanError, verify_startup_plan  # noqa: E402
 from text.server import parse_sampling as server_parse_sampling  # noqa: E402
@@ -35,6 +36,7 @@ from test_text_service import write_tekken  # noqa: E402
 
 INSPECT = Path(sys.argv[1]).resolve()
 LAUNCH = Path(sys.argv[2]).resolve()
+WEIGHTS = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
 
 
 def run_launch(args, extra_env=None):
@@ -104,6 +106,97 @@ def run_standalone_serve(pack: Path) -> None:
             proc.communicate(timeout=2)
 
 
+def assert_converted_only(pack: Path, source_tensors: dict[str, bytes] | None = None,
+                         *, unpinned: bool = False) -> None:
+    leftovers = [path.relative_to(pack).as_posix() for path in pack.rglob("*")
+                 if path.is_file() and (path.name.endswith(".safetensors")
+                                        or path.name.endswith(".safetensors.index.json"))]
+    if leftovers:
+        raise SystemExit(f"converted-only pack still has original weights: {leftovers}")
+    manifest = verify_kestrel_pack(pack, pin_official=False, unpinned=unpinned)
+    if manifest.get("format_version") != 2:
+        raise SystemExit(f"new packs must be format version 2: {manifest.get('format_version')}")
+    packed = load_packed_tensors(pack)
+    if not packed:
+        raise SystemExit("converted-only pack has no tensors")
+    if source_tensors is not None:
+        missing = sorted(set(source_tensors) - set(packed))
+        if missing:
+            raise SystemExit(f"packed tensors missing {missing[0]}")
+        for name, payload in source_tensors.items():
+            got = read_packed_tensor(pack, packed[name])
+            if got != payload:
+                raise SystemExit(f"packed tensor bytes differ: {name}")
+    if WEIGHTS is not None:
+        name = next(iter(packed))
+        checked = subprocess.run([WEIGHTS, str(pack), name], text=True, capture_output=True)
+        if checked.returncode != 0:
+            raise SystemExit(f"C++ packed loader failed: {checked}")
+
+
+def _write_uniform_exl3_fixture(root: Path) -> None:
+    (root / "config.json").write_text(json.dumps({
+        "model_type": "nemochonk",
+        "text_config": {"hidden_size": 3072, "hybrid_layer_pattern": "M-"},
+        "vision_config": {"hidden_size": 2048},
+    }))
+    (root / "quantization_config.json").write_text(json.dumps({
+        "quant_method": "exl3", "bits": 3.12, "codebook": "mul1", "head_bits": 4,
+    }))
+    tensors = {}
+    _exl3_matrix(tensors, "lm_head", 256, 3072)
+    _exl3_matrix(tensors, "model.language_model.layers.0.ffn.experts.0.w1", 256, 256)
+    _exl3_matrix(tensors, "model.language_model.layers.0.ffn.experts.0.w2", 256, 256)
+    shard = "model-00001-of-00001.safetensors"
+    _safetensors(root / shard, tensors)
+    (root / "model.safetensors.index.json").write_text(json.dumps({
+        "weight_map": {name: shard for name in tensors},
+    }))
+    (root / "tekken.json").write_text("{}")
+
+
+def _write_mixed_exl3_fixture(root: Path) -> None:
+    _write_hf_exl3_dir(root)
+    shard = root / "model-00001-of-00001.safetensors"
+    raw = shard.read_bytes()
+    import struct
+    header_len = struct.unpack("<Q", raw[:8])[0]
+    header = json.loads(raw[8:8 + header_len])
+    base = 8 + header_len
+    tensors = {}
+    for name, entry in header.items():
+        if name == "__metadata__" or not isinstance(entry, dict):
+            continue
+        start, end = entry["data_offsets"]
+        tensors[name] = (entry["dtype"], entry["shape"], raw[base + start:base + end])
+    # Mixed-rate v8: one expert uses a different supported trellis width.
+    name = "model.language_model.layers.2.ffn.experts.1.w1.trellis"
+    dtype, shape, _payload = tensors[name]
+    mixed_shape = [shape[0], shape[1], 32]
+    tensors[name] = (dtype, mixed_shape, b"\0" * (shape[0] * shape[1] * 32 * 2))
+    _safetensors(shard, tensors)
+    (root / "quantization_config.json").write_text(json.dumps({
+        "quant_method": "exl3", "bits": 3.12, "codebook": "mul1", "head_bits": 4,
+    }))
+
+
+def source_tensor_bytes(root: Path, shards: list[str]) -> dict[str, bytes]:
+    import struct
+    found = {}
+    for shard in shards:
+        path = root / shard
+        raw = path.read_bytes()
+        header_len = struct.unpack("<Q", raw[:8])[0]
+        header = json.loads(raw[8:8 + header_len])
+        base = 8 + header_len
+        for name, entry in header.items():
+            if name == "__metadata__" or not isinstance(entry, dict):
+                continue
+            start, end = entry["data_offsets"]
+            found[name] = raw[base + start:base + end]
+    return found
+
+
 def convert(source, dest, **kwargs):
     os.environ["KESTREL_INSPECT"] = str(INSPECT)
     kwargs.setdefault("pin_official", False)
@@ -126,10 +219,12 @@ def main() -> None:
             "pad_token_id": 0, "max_new_tokens": 128,
         }))
         nano_pack = base / "nano.kestrel"
+        nano_bytes = source_tensor_bytes(nano, list(nano_fixture.SHARDS))
         convert(nano, nano_pack)
         manifest = verify_kestrel_pack(nano_pack)
-        if manifest["family"] != "nano-mxfp4" or manifest["format_version"] != 1:
+        if manifest["family"] != "nano-mxfp4" or manifest["format_version"] != 2:
             raise SystemExit(f"nano pack identity: {manifest}")
+        assert_converted_only(nano_pack, nano_bytes)
         if not (nano_pack / "native-dense.bin").is_file() or not (nano_pack / "native-experts.bin").is_file():
             raise SystemExit("nano pack must contain realized dense and expert images")
         if manifest["sampling"]["present"] is not True:
@@ -262,6 +357,7 @@ def main() -> None:
         unpinned_pack = base / "uncensored.kestrel"
         convert(unpinned, unpinned_pack, unpinned=True, pin_official=False,
                 require_inventory=False)
+        assert_converted_only(unpinned_pack, unpinned=True)
         shutil.rmtree(unpinned)
         unpinned_load = run_launch(["--model-dir", str(unpinned_pack), "--unpinned-weights",
                                     "--cache", str(unpinned_pack), "--mock-engine", "--check"])
@@ -288,10 +384,12 @@ def main() -> None:
 
         exl3 = base / "exl3"
         exl3.mkdir()
-        _write_exl3_dir(exl3)
+        _write_uniform_exl3_fixture(exl3)
         (exl3 / "generation_config.json").write_text(json.dumps({"temperature": 0.6, "top_p": 0.95}))
+        exl3_bytes = source_tensor_bytes(exl3, ["model-00001-of-00001.safetensors"])
         exl3_pack = base / "exl3.kestrel"
         convert(exl3, exl3_pack)
+        assert_converted_only(exl3_pack, exl3_bytes)
         shutil.rmtree(exl3)
         exl3_load = run_launch(["--model-dir", str(exl3_pack), "--mock-engine", "--check"])
         if exl3_load.returncode != 0:
@@ -302,7 +400,9 @@ def main() -> None:
         _write_hf_exl3_dir(hf_exl3)
         (hf_exl3 / "generation_config.json").write_text(json.dumps({"temperature": 0.6, "top_p": 0.95}))
         hf_pack = base / "hf-exl3.kestrel"
+        hf_bytes = source_tensor_bytes(hf_exl3, ["model-00001-of-00001.safetensors"])
         convert(hf_exl3, hf_pack)
+        assert_converted_only(hf_pack, hf_bytes)
         hf_manifest = verify_kestrel_pack(hf_pack, pin_official=False)
         if hf_manifest.get("family") != "nano-exl3":
             raise SystemExit(f"HF EXL3 pack family: {hf_manifest.get('family')}")
@@ -324,22 +424,76 @@ def main() -> None:
         if hf_cache.returncode != 0:
             raise SystemExit(f"HF EXL3 --cache .kestrel with no source dir must load: {hf_cache}")
 
+        mixed = base / "mixed-exl3"
+        mixed.mkdir()
+        _write_mixed_exl3_fixture(mixed)
+        mixed_bytes = source_tensor_bytes(mixed, ["model-00001-of-00001.safetensors"])
+        mixed_pack = base / "mixed-exl3.kestrel"
+        convert(mixed, mixed_pack)
+        assert_converted_only(mixed_pack, mixed_bytes)
+        mixed_idx = (mixed_pack / "native-experts.bin.idx").read_text()
+        if "ffn.experts.1.w1.trellis" not in mixed_idx or ",32" not in mixed_idx:
+            raise SystemExit("mixed-rate EXL3 pack must keep the per-expert trellis shape")
+        shutil.rmtree(mixed)
+        mixed_load = run_launch(["--model-dir", str(mixed_pack), "--mock-engine", "--check"])
+        if mixed_load.returncode != 0:
+            raise SystemExit(f"mixed-rate EXL3 .kestrel must load after source delete: {mixed_load}")
+
         muse = base / "muse"
         write_muse_fixture(muse, layers=DFLASH_TARGET_LAYERS)
         assistant = base / "assistant"
         write_assistant_fixture(assistant, target_layers=DFLASH_TARGET_LAYERS)
         muse_pack = base / "muse.kestrel"
+        muse_shards = sorted(path.name for path in muse.glob("model-*.safetensors"))
+        muse_bytes = source_tensor_bytes(muse, muse_shards)
+        muse_bytes.update(source_tensor_bytes(assistant, ["model.safetensors"]))
         convert(muse, muse_pack, assistant_dir=assistant)
         packed = verify_kestrel_pack(muse_pack)
         if not packed.get("assistant") or not (muse_pack / "assistant" / "config.json").is_file():
             raise SystemExit("Muse pack must include the assistant")
         if not (muse_pack / "native-assistant.bin").is_file():
             raise SystemExit("Muse pack must realize assistant tensors")
+        if (muse_pack / "assistant" / "model.safetensors").is_file():
+            raise SystemExit("Muse pack must not copy assistant safetensors")
+        assert_converted_only(muse_pack, muse_bytes)
         shutil.rmtree(muse)
         shutil.rmtree(assistant)
         muse_load = run_launch(["--model-dir", str(muse_pack), "--mock-engine", "--check"])
         if muse_load.returncode != 0:
             raise SystemExit(f"Muse .kestrel must load without --assistant: {muse_load}")
+
+        legacy_src = base / "legacy-src"
+        nano_fixture.write(legacy_src)
+        write_tekken(legacy_src / "tekken.json")
+        legacy = base / "legacy.kestrel"
+        convert(legacy_src, legacy)
+        for shard in nano_fixture.SHARDS:
+            shutil.copy2(legacy_src / shard, legacy / shard)
+        shutil.copy2(legacy_src / "consolidated.safetensors.index.json",
+                     legacy / "consolidated.safetensors.index.json")
+        from text.kestrel_pack import digest, encode, hash_file
+        legacy_manifest = json.loads((legacy / "kestrel.manifest").read_text())
+        legacy_manifest["format_version"] = 1
+        files = {path.relative_to(legacy).as_posix(): hash_file(path)
+                 for path in sorted(legacy.rglob("*"))
+                 if path.is_file() and path.name not in {"kestrel.manifest", "hash.receipt"}
+                 and not path.name.startswith(".")}
+        legacy_manifest["files"] = files
+        legacy_manifest["content_id"] = digest(encode({
+            "files": files, "source": legacy_manifest.get("source"),
+            "sampling": legacy_manifest.get("sampling"), "family": legacy_manifest.get("family"),
+        }))
+        (legacy / "kestrel.manifest").write_bytes(encode(legacy_manifest))
+        (legacy / "hash.receipt").unlink()
+        shutil.rmtree(legacy_src)
+        legacy_ok = verify_kestrel_pack(legacy, pin_official=False)
+        if legacy_ok.get("format_version") != 1:
+            raise SystemExit("version 1 packs must still verify")
+        if not (legacy / nano_fixture.SHARDS[0]).is_file():
+            raise SystemExit("version 1 fixture must keep the original shards")
+        legacy_load = run_launch(["--model-dir", str(legacy), "--mock-engine", "--check"])
+        if legacy_load.returncode != 0:
+            raise SystemExit(f"version 1 double-size pack must still load: {legacy_load}")
 
         basalt = base / "pack.basalt"
         basalt.mkdir()

@@ -33,7 +33,7 @@ Kestrel（紅隼）是 AI Lab 的 NVIDIA Blackwell 推論引擎。**現行 V1 �
 
 ## `.kestrel` 獨立包
 
-官方目錄不再是轉換後的唯一主副本。第一次從官方或來源目錄載入時，若 `--cache` 指向 `NAME.kestrel`，或明傳 `--convert-kestrel`，引擎寫出完整 `.kestrel`：實現後的 dense／expert 映像、計畫檔、tokenizer／config／chat template、vision 與 MTP、可選的 Muse assistant，以及帶格式版本、來源雜湊與內容雜湊的 manifest。精度保持官方 BF16 與來源量化，不做 MXFP8 改寫。
+官方目錄不再是轉換後的唯一主副本。第一次從官方或來源目錄載入時，若 `--cache` 指向 `NAME.kestrel`，或明傳 `--convert-kestrel`，引擎寫出完整 `.kestrel`：只保存轉換後的 dense／expert 映像，加上計畫檔、tokenizer／config／chat template、vision 設定、可選的 Muse assistant 設定，以及帶格式版本、來源雜湊與內容雜湊的 manifest。原始 safetensors 不複製進包。精度保持官方 BF16 與來源量化，不做 MXFP8 改寫。引擎直接從轉換後的映像讀張量。舊的雙倍大小 version 1 包仍可載入；要縮小體積需從來源重新轉換。
 
 ```sh
 # 轉換。完成前只寫 .partial，通過核對才發布

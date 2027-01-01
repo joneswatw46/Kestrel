@@ -1,6 +1,7 @@
 // Official Muse Glimmer NVFP4 directory index: read safetensors, honor KIR
 // records, and realize NVFP4_PLANES for the existing museglimmer kernels.
 #include "muse_native.hpp"
+#include "kestrel_weights.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -462,13 +463,41 @@ bool is_official_dir(const fs::path& path) {
     if (!fs::is_regular_file(path / "config.json", ec) ||
         !fs::is_regular_file(path / "hf_quant_config.json", ec))
         return false;
+    if (kestrel::is_converted_only_pack(path))
+        return kestrel::kestrel_pack_family(path) == "muse-nvfp4" &&
+               fs::is_regular_file(path / "tokenizer.json", ec) &&
+               fs::is_regular_file(path / "muse-native-dense.bin", ec);
     for (const char* name : kOfficial)
         if (!fs::is_regular_file(path / name, ec)) return false;
     return true;
 }
 
+bool index_packed_live(const fs::path& root, const std::string& image, const std::string& source,
+                       std::map<std::string, LiveTensor>& live, std::string& err) {
+    std::map<std::string, kestrel::PackedTensor> packed;
+    const bool ok = image == "native-assistant.bin"
+        ? kestrel::index_converted_assistant(root, packed, err)
+        : kestrel::read_packed_index(root, image, packed, err);
+    if (!ok) return false;
+    for (auto& [key, rec] : packed) {
+        LiveTensor t;
+        t.shard = rec.image;
+        t.dtype = rec.dtype;
+        t.shape = rec.shape;
+        t.offset = rec.offset;
+        t.size = rec.bytes;
+        t.root = root.string();
+        t.source = source;
+        if (!live.emplace(key, std::move(t)).second)
+            return fail(err, "duplicate official tensor: " + key);
+    }
+    return true;
+}
+
 bool index_shards(const fs::path& root, std::map<std::string, LiveTensor>& live, std::string& err) {
     live.clear();
+    if (kestrel::is_converted_only_pack(root))
+        return index_packed_live(root, "muse-native-dense.bin", "target", live, err);
     for (int i = 1; i <= 5; ++i) {
         char name[64];
         std::snprintf(name, sizeof name, "model-%05d-of-00005.safetensors", i);
@@ -527,6 +556,19 @@ bool index_shards(const fs::path& root, std::map<std::string, LiveTensor>& live,
 }
 
 bool index_assistant_shard(const fs::path& root, std::map<std::string, LiveTensor>& live, std::string& err) {
+    if (kestrel::is_converted_only_pack(root) ||
+        (!fs::is_regular_file(root / "model.safetensors") &&
+         fs::is_regular_file(root / "native-assistant.bin"))) {
+        const fs::path pack = fs::is_regular_file(root / "native-assistant.bin") ? root : root.parent_path();
+        std::map<std::string, LiveTensor> assistant;
+        if (!index_packed_live(pack, "native-assistant.bin", "assistant", assistant, err)) return false;
+        if (assistant.size() != 153) return fail(err, "assistant tensor count is not 153");
+        for (auto& [name, tensor] : assistant) {
+            if (!live.emplace(name, std::move(tensor)).second)
+                return fail(err, "duplicate official tensor: " + name);
+        }
+        return true;
+    }
     const fs::path path = root / "model.safetensors";
     std::uint8_t prefix[8];
     if (!pread_all(path.string(), 0, prefix, 8, err)) return false;
@@ -590,9 +632,14 @@ bool match_kir(const std::map<std::string, LiveTensor>& live, const std::map<std
         const auto it = live.find(name);
         if (it == live.end()) return fail(err, "KIR tensor missing from official shards: " + name);
         const LiveTensor& got = it->second;
-        if (got.shard != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape ||
-            got.offset != rec.offset || got.size != rec.size)
+        const bool packed = got.shard == "muse-native-dense.bin" || got.shard == "native-assistant.bin";
+        if (packed) {
+            if (got.dtype != rec.dtype || got.shape != rec.shape || got.size != rec.size)
+                return fail(err, "KIR tensor mismatch: " + name);
+        } else if (got.shard != rec.shard || got.dtype != rec.dtype || got.shape != rec.shape ||
+                   got.offset != rec.offset || got.size != rec.size) {
             return fail(err, "KIR tensor mismatch: " + name);
+        }
         if (!rec.source.empty() && !got.source.empty() && rec.source != got.source)
             return fail(err, "KIR tensor source mismatch: " + name);
         if (rec.format != "NVFP4" && rec.format != "W4A16_NVFP4" && rec.format != "MXFP8" &&
@@ -937,8 +984,9 @@ bool open_native_index(const fs::path& root, const fs::path& cache, NativeIndex&
     }
     if (!assistant_root.empty()) {
         if (!refuse_basalt(assistant_root, err)) return false;
-        if (!index_assistant_shard(assistant_root, ix.live, err)) return false;
-        ix.assistant_root = assistant_root.string();
+        const fs::path weight_root = kestrel::is_converted_only_pack(root) ? root : assistant_root;
+        if (!index_assistant_shard(weight_root, ix.live, err)) return false;
+        ix.assistant_root = weight_root.string();
     }
     if (!load_kir_tensors(root, cache_dir, ix.kir, err)) return false;
     if (!match_kir(ix.live, ix.kir, err)) return false;
