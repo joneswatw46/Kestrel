@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -178,9 +180,9 @@ inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
 
 /// Short uniform-EXL3 prompt chunks stay on the fused trellis kernel. The fused
 /// rows kernel re-decodes each expert every 8 tokens, which is the right trade
-/// when a chunk has only a few hundred rows. Longer chunks take the tiled
-/// trellis prefill kernel, which decodes a weight tile once and reuses it
-/// across 32 or 64 rows. The reconstruct-then-GEMM path stays available for A/B.
+/// when a chunk has only a few hundred rows. Longer chunks default to
+/// reconstruct-then-GEMM. The tiled trellis prefill kernel runs only when
+/// KESTREL_EXL3_PREFILL=fused.
 inline constexpr int kExl3PromptShortRows = 256;
 inline constexpr int kExl3PromptFusedRows = 24;
 inline constexpr int kExl3PromptGemmTile = 2048;
@@ -192,6 +194,11 @@ inline constexpr int kExl3PromptDq = 8;
 inline bool prompt_exl3_short_chunk(int rows) { return rows <= kExl3PromptShortRows; }
 inline bool prompt_exl3_expert_gemm(int expert_rows) { return expert_rows > kExl3PromptFusedRows; }
 inline bool prompt_exl3_long_chunk(int rows) { return rows > kExl3PromptShortRows; }
+/// Long uniform chunks use reconstruct-then-GEMM unless the fused kernel is requested.
+inline bool prompt_exl3_use_fused_prefill() {
+    const char* env = std::getenv("KESTREL_EXL3_PREFILL");
+    return env && std::strcmp(env, "fused") == 0;
+}
 
 /// Host tile plan for the fused long-chunk kernel: expert-major runs of at most
 /// 64 sorted pairs, with a 32-row tile when that is the whole remainder.

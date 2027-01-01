@@ -53,10 +53,7 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
 }
 
 namespace {
-bool prompt_exl3_use_gemm_path() {
-    const char* env = std::getenv("KESTREL_EXL3_PREFILL");
-    return env && (std::strcmp(env, "gemm") == 0 || std::strcmp(env, "0") == 0);
-}
+bool prompt_exl3_use_gemm_path() { return !prompt_exl3_use_fused_prefill(); }
 bool prompt_exl3_use_grouped_gemm() {
     const char* env = std::getenv("KESTREL_EXL3_GROUPED_GEMM");
     return env && (std::strcmp(env, "1") == 0 || std::strcmp(env, "on") == 0);
