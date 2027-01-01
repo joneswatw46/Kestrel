@@ -27,8 +27,8 @@ import layout
 
 # Captured with the same dump and realization routines linked to the host
 # objects at 63819716a0ce54512237c0a57e5ac93414b7630a. Raw and v2 bind
-# identically. Base cold Muse v2 tried the absent original shards, so its
-# dense reference is the base raw output. Sizes exclude the mutable receipt.
+# identically. Base cold Muse v2 tried the absent original shards, so the
+# base v2 comparison reused its raw dense image. Sizes exclude the mutable receipt.
 # Values are plan, dense, optional experts (SHA-256), v2 payload bytes.
 BASE = {
     "nano": (
@@ -222,7 +222,8 @@ def check_index_and_trace(binary):
     assert Name.comparisons < 10 * len(names)
     trace = subprocess.run([binary], capture_output=True, text=True, check=True).stderr
     # Forward only known machine events from the engine diagnostic pipe.
-    stream = io.StringIO(trace + trace.replace('"dense_read"', '"private/path"'))
+    rejected = trace.splitlines()[0].replace('"dense_read"', '"private/path"')
+    stream = io.StringIO(trace + rejected + "\n")
     engine = object.__new__(ProcessEngine)
     engine.proc = type("Proc", (), {"stderr": stream})()
     engine.pool_workers = None
@@ -231,8 +232,10 @@ def check_index_and_trace(binary):
     with contextlib.redirect_stderr(io.StringIO()) as log:
         engine._drain_stderr(engine.proc)
         startup_stage("ready", startup_us(), "muse")
-    read, ready = timing(log.getvalue())
+    read, ram, vram, ready = timing(log.getvalue())
     assert read == dict(stage="dense_read", start_us=10, duration_us=30, detail="")
+    assert ram == dict(stage="expert_ram_read", start_us=35, duration_us=45, detail="")
+    assert vram == dict(stage="expert_vram_read", start_us=20, duration_us=35, detail="")
     assert ready["stage"] == "ready" and ready["detail"] == "muse"
 
 

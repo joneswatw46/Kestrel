@@ -1568,9 +1568,16 @@ NativeInputCheck watch_native_inputs(const fs::path& root, std::string& err) {
     const auto assistant = process_assistant_key();
     const bool unpinned = unpinned_weights_env();
     // Muse may also discover an adjacent assistant without an explicit
-    // launch option. Packed assistants are already part of the pack walk.
+    // launch option. The pack walk covers embedded assistants, but an
+    // explicit assistant can still provide the DFlash config externally.
     auto inputs = [root, assistant](std::vector<FileIdentity>& out, std::string& error) {
         if (!refuse_basalt(root, error) || !collect_process_identities(root, out, error)) return false;
+        if (is_kestrel_pack(root) && !assistant.empty() && is_muse_nvfp4_dir(root)) {
+            FileIdentity identity;
+            if (!refuse_basalt(assistant, error) ||
+                !file_identity(fs::path(assistant) / "config.json", identity, error)) return false;
+            out.push_back(identity);
+        }
         if (assistant.empty() && !is_kestrel_pack(root) && is_muse_nvfp4_dir(root) &&
             fs::is_directory(root / "assistant")) {
             if (!refuse_basalt(root / "assistant", error)) return false;
@@ -1596,6 +1603,10 @@ NativeInputCheck watch_native_inputs(const fs::path& root, std::string& err) {
             !inputs(current, error) || !same_identity_list(sources, current) ||
             !collect_plan_identities(plan, current_plans, error) || !same_identity_list(plans, current_plans))
             return fail(error, "source changed during native startup");
+        // An official plan can appear in the other directory without
+        // changing the identities of the plan we actually opened.
+        if (unpinned && !is_kestrel_pack(root) &&
+            !refuse_unpinned_official_cache(root, cache, error)) return false;
         // Respect the verifier's conservative rule on coarse filesystems.
         if (std::any_of(sources.begin(), sources.end(), timestamps_are_coarse) ||
             std::any_of(plans.begin(), plans.end(), timestamps_are_coarse))

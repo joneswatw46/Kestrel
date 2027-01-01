@@ -1,6 +1,8 @@
 #include "models/mistral5/native_pack.hpp"
 #include "models/museglimmer/native_pack.hpp"
 
+#include "basalt/model/adapter.hpp"
+#include "core/load_timing.hpp"
 #include "load_order.hpp"
 #include "native_start.hpp"
 
@@ -24,20 +26,21 @@ bool run(const std::string& path, const std::string& dest, std::string& err) {
         return open_native(source, pack, error);
     };
     int64_t vocab = 0;
-    std::shared_ptr<kestrel::NativeStart> start;
-    if (!kestrel::prepare_native<Pack>(path, start, vocab, err, counted)) return false;
+    basalt::model::LoadRequest request;
+    request.paths.push_back(path);
+    if (!kestrel::prepare_native<Pack>(path, request.native_start, vocab, err, counted)) return false;
     if (dest == "--pause") {
         std::cout << "prepared" << std::endl;
         if (std::cin.get() != '\n') return false;
     }
-    const auto request_copy = start;
-    start.reset();
+    const auto copy = request;
+    request.native_start.reset();
     Pack p;
-    if (!kestrel::take_native(request_copy, path, p, err, counted)) return false;
+    if (!kestrel::take_native(copy.native_start, copy.paths.front(), p, err, counted)) return false;
     if (dest == "--pause") return true;
     std::string consumed;
     if (vocab <= 0 || p.geo.n_vocab != vocab ||
-        kestrel::take_native(request_copy, path, p, consumed, counted) || calls != 1) {
+        kestrel::take_native(copy.native_start, path, p, consumed, counted) || calls != 1) {
         err = "native pack was not transferred exactly once";
         return false;
     }
@@ -79,15 +82,27 @@ struct CountingHash {
     }
 };
 
+static void report_worker_times() {
+    uint8_t dst = 0;
+    basalt::core::LoadItem it;
+    it.dev = &dst;
+    basalt::core::ReadTimes a, b;
+    a.include(it, false, 10, 30);
+    b.include(it, false, 15, 40);
+    it.expert = true;
+    a.include(it, false, 20, 45);
+    b.include(it, true, 35, 55);
+    it.dev = nullptr;
+    it.host = &dst;
+    a.include(it, false, 50, 80);
+    a.merge(b);
+    a.report();
+}
+
 static bool linear_index() {
     constexpr size_t n = 100000;
     std::vector<std::string> names;
     for (size_t i = 0; i < n; ++i) names.push_back("tensor." + std::to_string(i));
-    kestrel::startup::Window a, b;
-    a.include(10, 30);
-    b.include(15, 40);
-    a.merge(b);
-    a.report("dense_read");
     const kestrel::BasicLoadOrderIndex<CountingHash> order(names);
     for (size_t i = 0; i < n; ++i)
         if (order.position(names[i]) != static_cast<int>(i)) return false;
@@ -96,7 +111,10 @@ static bool linear_index() {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 1) return linear_index() ? 0 : 1;
+    if (argc == 1) {
+        report_worker_times();
+        return linear_index() ? 0 : 1;
+    }
     if (argc != 3) return 2;
     std::string err;
     const bool ok = muse::is_official_dir(argv[1]) ? run<muse::Pack>(argv[1], argv[2], err)

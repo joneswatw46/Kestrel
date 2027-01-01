@@ -233,8 +233,11 @@ bool ExpertTier::load_shared_ram(core::LoadPlan& plan) {
         if (shared_owner_) {
             const int experts_file = plan.file_fd(s_.fd);
             for (int l = 0; l < n_layers_; ++l)
-                for (int e = 0; e < n_expert_; ++e)
-                    plan.add({experts_file, blob_off_at(l, e), blob_bytes_at(l, e), nullptr, -1, ram_ptr(l, e)});
+                for (int e = 0; e < n_expert_; ++e) {
+                    LoadItem it{experts_file, blob_off_at(l, e), blob_bytes_at(l, e), nullptr, -1, ram_ptr(l, e)};
+                    it.expert = true;
+                    plan.add(it);
+                }
         }
         basalt::log::info(s_.area.c_str(), "shared RAM expert tier: %s, %d experts per layer in the shared region",
                           shared_owner_ ? "owner populates every expert" : "attacher maps every expert", n_expert_);

@@ -1,6 +1,6 @@
 // src/core/loader.cpp - see loader.hpp.
 #include "basalt/core/loader.hpp"
-#include "basalt/core/startup_timing.hpp"
+#include "load_timing.hpp"
 
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/model_file.hpp"
@@ -805,9 +805,6 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
         failed.store(true);
     };
 
-    struct ReadTimes {
-        kestrel::startup::Window dense, expert_ram, expert_vram;
-    };
     std::vector<ReadTimes> times(startup ? n_workers : 0);
     const auto buffered_before = m.buffered_bytes.load();
     auto work = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next) {
@@ -902,14 +899,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
                     LoadProgress::placed(t.len, share_of[copy.item]);
                 }
             }
-            if (timing) {
-                const auto end = kestrel::startup::now_us();
-                if (!it.expert) local.dense.include(begin, end);
-                else {
-                    if (it.dev) local.expert_vram.include(begin, end);
-                    if (it.host || mirror[t.item].dst) local.expert_ram.include(begin, end);
-                }
-            }
+            if (timing) local.include(it, mirror[t.item].dst != nullptr, begin, kestrel::startup::now_us());
             LoadProgress::placed(scaled(it.count, t.off + t.len, it.bytes) - scaled(it.count, t.off, it.bytes),
                                  share_of[t.item]);
             if (&tasks == &rounds[0] && ti < device_tasks) {
@@ -942,14 +932,8 @@ bool Loader::run(const LoadPlan& plan, std::string& err, bool startup) {
         for (auto& t : pool) t.join();
         if (startup && &tasks == &rounds[0] && !failed.load()) {
             ReadTimes all;
-            for (const auto& worker : times) {
-                all.dense.merge(worker.dense);
-                all.expert_ram.merge(worker.expert_ram);
-                all.expert_vram.merge(worker.expert_vram);
-            }
-            all.dense.report("dense_read");
-            all.expert_ram.report("expert_ram_read");
-            all.expert_vram.report("expert_vram_read");
+            for (const auto& worker : times) all.merge(worker);
+            all.report();
             const uint64_t buffered = m.buffered_bytes.load() - buffered_before;
             const auto start = std::chrono::duration_cast<std::chrono::microseconds>(run_t0.time_since_epoch()).count();
             kestrel::startup::emit("file_reads", start, kestrel::startup::now_us(),
