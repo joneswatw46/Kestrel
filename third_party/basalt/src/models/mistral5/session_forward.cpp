@@ -97,6 +97,17 @@ void PromptPath::report_timing(int rows, int chunks) {
                           timing->tile_experts, timing->tile_rows, timing->pipeline_layers,
                           t[S::Activation], t[S::SmallActivation], tile_act, up.active_ns * 1e-6,
                           up.epilogue_ns * 1e-6, timing->gemm_rows, timing->padding_rows, timing->small_rows);
+    if (bk::cpu::exl3_supported(m_.geo().ex_gu_type)) {
+        using P = ExpertPath;
+        for (int i = 0; i < kExpertBins; ++i) {
+            const auto& b = t.bins[i];
+            basalt::log::info("basalt mistral5",
+                              "EXL3 expert histogram (ms) rows=%d run=%s pairs=%lld pipeline=%.3f tile=%.3f "
+                              "gemm=%.3f small=%.3f fused=%.3f apportioned=%d",
+                              rows, kExpertRanges[i], (long long) b.pairs, b[P::Pipeline], b[P::Tile],
+                              b[P::Gemm], b[P::Small], b[P::Fused], int(b.apportioned));
+        }
+    }
 }
 
 // A call's tokens and positions (pos0..) to the card.

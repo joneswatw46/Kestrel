@@ -89,6 +89,33 @@ static void check_timing() {
     }
     require(!active && counts.records == counts.destroys, "release completed pass events");
     {
+        FakeEvents::Counts c;
+        Clock pass(active, {c, true});
+        using Path = nano::ExpertPath;
+        const int lengths[] = {1,24,25,128,129,256,257,320,321,640,641,1024,1025,16384};
+        for (int i = 0; i < 14; ++i) require(nano::expert_bin(lengths[i]) == i / 2, "expert bin boundary");
+        const int32_t bounds[] = {0, 321, 961, 1985};
+        const int experts[] = {0, 1, 2};
+        require(pass.gemm_group(bounds, experts, 3) == 2, "stop GEMM batch at histogram boundary");
+        pass.mark(S::Up);
+        pass.mark(S::Down);
+        pass.end_group();
+        pass.mark(S::Plan);
+        pass.begin_group(Path::Pipeline, {0, 0, 0, 0, 0, 1024});
+        pass.mark(S::TileUp);
+        pass.mark(S::TileDown);
+        pass.end_group();
+        pass.begin_group(Path::Small, {10, 30});
+        pass.mark(S::Small);
+        pass.end_group();
+        const auto t = pass.finish();
+        require(t.bins[4].pairs == 961 && t.bins[4][Path::Gemm] == 2 && t.bins[5].pairs == 1024 &&
+                t.bins[5][Path::Pipeline] == 2 && !t.bins[5].apportioned && t.experts() == 6,
+                "time each group once without charging plan or inflating stage totals");
+        require(t.bins[0].pairs == 10 && t.bins[1].pairs == 30 && t.bins[1].apportioned &&
+                t.bins[0][Path::Small] == .25 && t.bins[1][Path::Small] == .75, "indivisible fused interval");
+    }
+    {
         Clock stopped(active, {counts, true});
         stopped.mark(S::Gather);
     }

@@ -33,37 +33,40 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
     Counts result;
     constexpr int batch = nano::kExl3PromptDq, capacity = batch * nano::kExl3PromptGemmTile;
     if (tiled) {
-        t::Schedule schedule;
-        result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm, pipeline ? &schedule : nullptr);
+        result.tiles = nano::prompt_exl3_tiles(bounds.data(), gemm, pipeline);
         if (pipeline) {
             std::vector<int> scheduled(lengths.size());
+            const auto& schedule = result.tiles.groups[0].schedule;
             for (int b = 0; b < t::kBuckets; ++b) {
-                const auto& bucket = schedule.buckets[b];
-                for (int j = 0; j < bucket.size; ++j) {
-                    const int e = bucket.expert[j];
-                    require(e < (int) lengths.size() && (lengths[e] - 1) / 64 == b, "wrong CTA bucket");
-                    ++scheduled[e];
+                for (const auto& page : schedule.buckets[b]) {
+                    require(page.size > 0 && page.size <= t::kPage, "invalid launch size");
+                    for (int j = 0; j < page.size; ++j) {
+                        const auto s = page.segments[j];
+                        const int e = s.expert;
+                        require(e < (int) lengths.size() && s.count && (s.count - 1) / 64 == b, "wrong CTA bucket");
+                        require(s.start >= bounds[e] && s.start + s.count <= bounds[e + 1], "cross-expert segment");
+                        for (int r = 0; r < s.count; ++r) ++seen[s.start + r];
+                        ++scheduled[e];
+                    }
                 }
             }
             for (size_t e = 0; e < lengths.size(); ++e)
-                require(scheduled[e] == int(lengths[e] >= 25 && lengths[e] <= 320), "missing or duplicate CTA");
+                require(scheduled[e] == (lengths[e] <= 24 ? 0 : (lengths[e] + 319) / 320), "segment count");
         }
         int short_runs = 0, long_runs = 0, rows = 0;
         for (int e = 0; e < (int) lengths.size(); ++e) {
-            if (lengths[e] < 25 || lengths[e] > 320) continue;
+            if (lengths[e] < 25 || (!pipeline && lengths[e] > 320)) continue;
             if (lengths[e] <= 128) ++short_runs;
             else ++long_runs;
             rows += lengths[e];
-            for (int i = bounds[e]; i < bounds[e + 1]; ++i) ++seen[i];
+            if (!pipeline) for (int i = bounds[e]; i < bounds[e + 1]; ++i) ++seen[i];
         }
         require(result.tiles.small == short_runs && result.tiles.large == long_runs && result.tiles.rows == rows,
                 "whole-run tile selection");
     }
     for (int i = 0; i < (int) gemm.size(); ) {
-        const int tile = nano::prompt_exl3_tile_rows(pipeline, lengths[gemm[i]]);
-        const int slots = nano::prompt_exl3_slots(pipeline, lengths[gemm[i]]);
-        require(slots > 0 && slots <= batch, "invalid batch");
-        const int count = std::min(slots, (int) gemm.size() - i);
+        const int tile = nano::kExl3PromptGemmTile;
+        const int count = std::min(batch, (int) gemm.size() - i);
         for (int skip = 0; ; skip += tile) {
             const auto p = nano::prompt_exl3_gemm_wave(bounds.data(), gemm.data() + i, count, skip, strided, tile);
             require(p.packed <= capacity, "wave exceeds scratch");
@@ -87,7 +90,6 @@ static Counts check(const std::vector<int>& lengths, bool strided, bool tiled = 
             require(16 * (p.packed - useful) <= useful, "padding budget exceeded");
             if (!p.pitch && live > 1) ++result.compact;
             result.calls += p.pitch ? 1 : live;
-            if (pipeline) require(p.packed <= 5120, "up wave exceeds activation budget");
             result.padding += p.packed - useful;
         }
         i += count;
@@ -159,13 +161,32 @@ int main() {
     for (int i = 0; i < 4096 * 10; ++i)
         ++long_runs[i < 120 && i % 10 == 0 ? 511 : (i * 37) % 17];
     const auto current = check(long_runs, true, true, true), old = check(long_runs, true, true);
-    require(!current.tiles.rows && current.calls == 9, "eight long pairs and one singleton");
+    require(current.tiles.rows == 40948 && !current.calls, "all 17 hot runs on pipeline");
     require(!old.tiles.rows && old.calls == 6, "legacy 8+8+1 batches with tail");
-    for (int n : {2048, 2049, 2409, 2560, 2561, 4096})
-        require(check({n, n}, true, true, true).calls == (n <= 2560 ? 1 : 2), "pipeline wave boundary");
+    for (int n : {321, 322, 383, 384, 511, 639, 640, 641, 1024, 1025, 2048, 2049, 2409, 4096, 4097, 16384})
+        require(check({n, n}, true, true, true).tiles.rows == 2 * n, "pipeline boundary");
+    check(std::vector<int>(256, 640), true, true, true); // multiple pages and offsets above 65535
     check({2561, 2409, 2408, 2049, 2048, 641, 512, 320, 24}, true, true, true);
-    require(nano::prompt_exl3_slots(false, 2409) == 8, "legacy slot count");
     auto g = exl3_case::geometry(false);
+    for (int capacity : {512, 4096, 16384}) {
+        for (int n : {1, 257, capacity - 1, capacity}) {
+            for (int width : {4096, 12288}) {
+                const auto plan = nano::prompt_exl3_ffn(g, capacity, n, 3072, width, 3072);
+                const size_t plane = (size_t) n * width;
+                require(plan && plan.hidden_offset == 2 * plane &&
+                        plan.hidden_offset + plane <= (size_t) capacity * 10 * 4096, "FFN hidden overlap");
+                require(plan.weight_bytes >= 2ull * 3072 * width && plan.weight_bytes <= 8ull * 2048 * 4096 * 4,
+                        "one full FFN reconstruction per projection fits expert product bank");
+            }
+        }
+    }
+    auto narrow = g;
+    narrow.n_used = 8;
+    require(!nano::prompt_exl3_ffn(narrow, 16384, 16384, 3072, 12288, 3072) &&
+            !nano::prompt_exl3_ffn(g, 512, 513, 3072, 4096, 3072) &&
+            !nano::prompt_exl3_ffn(g, 512, 512, 3072, 4096, 4096) &&
+            !nano::prompt_exl3_ffn(exl3_case::geometry(true), 512, 512, 3072, 4096, 3072),
+            "reject undersized, mixed-rate or incompatible FFN banks");
     require(nano::prompt_exl3_tile_supported(g, 166, 166), "Nano K2=6");
     require(!nano::prompt_exl3_tile_supported(g, 166, 164) &&
             !nano::prompt_exl3_tile_supported(g, 168, 166) &&
@@ -227,6 +248,9 @@ int main() {
     require(ragged.calls == 64 && ragged.padding == 1792, "ragged batching");
     std::printf("ragged rows=16384 calls/projection=%d padding=%d\n", ragged.calls, ragged.padding);
 
+    const auto segmented = check(skew, true, true, true);
+    require(!segmented.calls && segmented.tiles.rows == 163840 && segmented.tiles.large == 447,
+            "16K skew fully segmented");
     const auto hybrid = check(skew, true, true);
     require(hybrid.calls == 32 && hybrid.padding == 896 && hybrid.tiles.rows == 49024, "16K mixed dispatch");
     std::printf("16K skew calls/projection=%d padding=%d tiled=%d pairs=%d\n",

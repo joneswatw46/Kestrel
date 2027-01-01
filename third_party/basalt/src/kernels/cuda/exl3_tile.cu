@@ -1,5 +1,5 @@
 // Uniform Nano EXL3 prefill. Keep the dequantizer's original-basis FP16
-// tile on chip and consume it across the entire expert run before advancing K.
+// tile on chip and consume it across the segment owned by the CTA before advancing K.
 #include "basalt/kernels/exl3_tile.hpp"
 #include <stdexcept>
 #include "basalt/kernels/mma_f16.cuh"
@@ -337,8 +337,9 @@ __device__ __forceinline__ DqMat matrix(const Product& p, int expert) {
 
 template<int Rows, bool Up>
 __global__ void __launch_bounds__(kThreads, 1) pipelined_product(Product p, const __grid_constant__ Bucket bucket) {
-    const int expert = bucket.expert[blockIdx.y], ob = blockIdx.x;
-    const int start = p.bounds[expert], count = p.bounds[expert + 1] - start;
+    const auto segment = bucket.segments[blockIdx.y];
+    const int expert = segment.expert, ob = blockIdx.x;
+    const int start = segment.start, count = segment.count;
     __shared__ UpClock clock;
     if constexpr (Up) if (p.timing) clock.start();
     extern __shared__ __align__(16) float sm[];
@@ -358,7 +359,7 @@ template<int Rows, bool Up>
 __global__ void __launch_bounds__(kThreads, 1) tile_product(Product p) {
     const int expert = blockIdx.y, ob = blockIdx.x;
     const int start = p.bounds[expert], count = p.bounds[expert + 1] - start;
-    if (capacity(count) != Rows) return;
+    if (capacity(count) != Rows || count < p.min_rows || count > p.max_rows) return;
     constexpr int K = Up ? 768 : 4096;
     const DqMat m = matrix<Up>(p, expert);
     __shared__ UpClock clock;
@@ -412,8 +413,7 @@ bool pipeline_available() {
 
 template<int Rows, bool Up>
 void dispatch(const Product& p, const Schedule& schedule, cudaStream_t st) {
-    const auto& b = schedule.buckets[Rows / kBucketRows - 1];
-    if (b.size) {
+    for (const auto& b : schedule.buckets[Rows / kBucketRows - 1]) {
         const dim3 grid((Up ? 4096 : 768) / kWidth, b.size);
         pipelined_product<Rows, Up><<<grid, kThreads, pipeline_bytes<Rows>, st>>>(p, b);
         check("EXL3 pipelined product");

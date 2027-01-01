@@ -181,7 +181,7 @@ inline bool prompt_exl3_v8(const Pack& p) { return p.geo.exl3_v8; }
 /// Short uniform-EXL3 prompt chunks stay on the fused trellis kernel. The fused
 /// rows kernel re-decodes each expert every 8 tokens, which is the right trade
 /// when a chunk has only a few hundred rows. Longer chunks use on-chip
-/// reconstruction for eligible whole runs and strided batches otherwise.
+/// reconstruction for eligible segments and strided batches otherwise.
 /// KESTREL_EXL3_PREFILL=strided or gemm selects the legacy GEMM layouts.
 inline constexpr int kExl3PromptShortRows = 256;
 inline constexpr int kExl3PromptFusedRows = 24;
