@@ -32,6 +32,7 @@ int main() {
     require(nano::prompt_exl3_short_chunk(256), "short chunk stays on the decode fused kernel");
     require(nano::prompt_exl3_long_chunk(257), "257-row chunk is a long uniform prefill");
     require(nano::prompt_exl3_long_chunk(4096), "a 4096-token prompt takes the long uniform prefill path");
+    require(!nano::prompt_exl3_use_fused_prefill(), "the default long uniform path is reconstruct-then-GEMM");
     require(nano::kExl3PrefillTileRows == 64 && nano::kExl3PrefillTileRowsMin == 32, "prefill tiles are 32/64 rows");
 
     std::vector<int32_t> bounds = {0, 10, 42, 42, 107};

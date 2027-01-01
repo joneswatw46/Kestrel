@@ -146,6 +146,10 @@ static void require_uniform_exl3_prompt_path(const nano::Pack& pack) {
     // rows on the fused kernel. 258 tokens is the first 257-row long chunk.
     require(nano::prompt_exl3_short_chunk(257 - 1), "a 257-token request still prefills a short chunk");
     require(!nano::prompt_exl3_short_chunk(258 - 1), "a 258-token request prefills the long uniform path");
+    const char* prefill_env = std::getenv("KESTREL_EXL3_PREFILL");
+    require(!prefill_env || std::strcmp(prefill_env, "fused") != 0,
+            "this contract run expects the default GEMM dispatch");
+    require(!nano::prompt_exl3_use_fused_prefill(), "long uniform EXL3 chunks default to reconstruct-then-GEMM");
     // 32K tokens, top-10 of 512: about 640 rows per expert, well above the fused cutoff.
     std::vector<int32_t> bounds((size_t) pack.geo.n_expert + 1, 0);
     const int pairs = 32768 * pack.geo.n_used;
