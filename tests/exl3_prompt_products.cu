@@ -1,5 +1,6 @@
 // Synthetic prompt products through PromptPath, without a model or weight files.
 #include "exl3_core_ab.hpp"
+#include "exl3_report.hpp"
 #include "exl3_prompt_case.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -10,6 +11,7 @@ namespace basalt::models::mistral5 {
 namespace pc = kernels::exl3_core;
 using exl3_ab::require;
 using exl3_ab::check;
+using exl3_test::report;
 
 static void driver(CUresult rc) {
     require(rc == CUDA_SUCCESS, "driver graph inspection");
@@ -21,6 +23,8 @@ static void inspect(cudaGraph_t graph, const pc::PromptStats& a, int tiles) {
     std::vector<cudaGraphNode_t> nodes(n);
     check(cudaGraphGetNodes(graph, nodes.data(), &n));
     int dq = 0, act = 0;
+    std::vector<unsigned> grids;
+    constexpr int gdp_tiles = (3072 / 128) * (18432 / 128);
     for (auto node : nodes) {
         cudaGraphNodeType type;
         check(cudaGraphNodeGetType(node, &type));
@@ -32,6 +36,10 @@ static void inspect(cudaGraph_t graph, const pc::PromptStats& a, int tiles) {
         driver(cuFuncGetName(&name, p.func));
         if (std::strstr(name, "exl3_dequant_kernel")) {
             ++dq;
+            if (tiles == gdp_tiles) {
+                require(p.blockDimX == 512 && std::strstr(name, "ILi14E"), "GDP DQ kernel");
+                grids.push_back(p.gridDimX);
+            }
             if (a.batch) require(p.gridDimX == unsigned(tiles) && p.blockDimX == 512 &&
                                  std::strstr(name, "ILi14E"), "batch launch geometry");
         } else if (std::strstr(name, "exl3_prompt_relu2_half_kernel")) ++act;
@@ -40,8 +48,12 @@ static void inspect(cudaGraph_t graph, const pc::PromptStats& a, int tiles) {
         driver(cuFuncGetAttribute(&regs, CU_FUNC_ATTRIBUTE_NUM_REGS, p.func));
         driver(cuFuncGetAttribute(&local, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, p.func));
         driver(cuFuncGetAttribute(&shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, p.func));
-        std::printf("EXL3 products symbol=%s grid=%u regs=%d local_B=%d static_B=%d dynamic_B=%u\n",
+        report("EXL3 products symbol=%s grid=%u regs=%d local_B=%d static_B=%d dynamic_B=%u\n",
                     name, p.gridDimX, regs, local, shared, p.sharedMemBytes);
+    }
+    if (tiles == gdp_tiles) {
+        std::sort(grids.begin(), grids.end());
+        require(grids == std::vector<unsigned>{288, 576, 864, 1728}, "GDP per-slice geometry");
     }
     require(dq == a.single + a.batch && act == a.activated, "graph counters");
 }
@@ -110,7 +122,7 @@ struct Exl3SessionFixture {
             check(cudaMemcpy(a.data(), old, a.size() * 2, cudaMemcpyDeviceToHost));
             check(cudaMemcpy(b.data(), fused, b.size() * 2, cudaMemcpyDeviceToHost));
             require(a == b && b.front() == 0x5555 && b.back() == 0x5555, "activation tail");
-            std::printf("EXL3 products activation n=4099 cap=%g bits=ok guards=ok\n", cap);
+            report("EXL3 products activation n=4099 cap=%g bits=ok guards=ok\n", cap);
         }
     }
 
@@ -165,6 +177,18 @@ struct Exl3SessionFixture {
                 check(cudaMemcpy(restored.data() + start, path.dq_, 2 * n, cudaMemcpyDeviceToHost));
                 start += n;
             }
+            if (w.exl3_n == 4) {
+                // Keep the old full-group DQ bit test out of product dispatch.
+                check(cudaMemsetAsync(bank, 0x55, (elements + 128) * 2, st));
+                pc::prompt_dequant(w.exl3, 4, bank, st);
+                check(cudaStreamSynchronize(st));
+                std::vector<uint16_t> actual(elements + 128);
+                check(cudaMemcpy(actual.data(), bank, actual.size() * 2, cudaMemcpyDeviceToHost));
+                require(std::equal(restored.begin(), restored.end(), actual.begin()), "full GDP DQ bits");
+                require(std::all_of(actual.begin() + elements, actual.end(),
+                                    [](uint16_t v) { return v == 0x5555; }), "full GDP DQ guard");
+                report("EXL3 products legacy_gdp_dq rows=%d bits=ok guards=ok\n", rows);
+            }
         }
         const size_t size = size_t(rows) * (ffn ? 3072 : w.rows);
         std::vector<float> raw(size + 128), baseline;
@@ -190,7 +214,7 @@ struct Exl3SessionFixture {
                 if (!ffn) {
                     std::vector<float> sample;
                     for (auto off : offsets) sample.insert(sample.end(), got.begin() + off, got.begin() + off + 128);
-                    std::printf("EXL3 products case=%s fp64_l2=%g\n", label, exl3_ab::l2(ref, sample));
+                    report("EXL3 products case=%s fp64_l2=%g\n", label, exl3_ab::l2(ref, sample));
                 }
             } else exl3_ab::identical(baseline, got);
         };
@@ -200,7 +224,7 @@ struct Exl3SessionFixture {
         for (int i = 0; i < 5; ++i) {
             exl3_ab::select(modes[i]);
             const bool hit = i == 3 || i == (rows <= 256 ? 1 : 2);
-            const bool batch = hit && !ffn && !eh && !limited && !mixed;
+            const bool batch = hit && grouped && w.exl3_n == 3;
             const bool reuse = hit && eh && rows > 256 && !limited;
             auto submit = [&] {
                 path.products = {pc::requested(), st};
@@ -214,6 +238,7 @@ struct Exl3SessionFixture {
                 const int single = ffn ? (limited ? 5 : 2) : eh ? (limited ? 4 : rows <= 256 || reuse ? 1 : 2)
                                                                : batch ? 0 : w.exl3_n;
                 require(a.single == single, "single DQ");
+                require(a.gemms == single + a.slices + int(reuse), "GEMM submissions");
             };
             poison();
             verify(submit());
@@ -238,9 +263,9 @@ struct Exl3SessionFixture {
                 check(cudaGraphLaunch(exec[i], st));
                 read();
             }
-            std::printf("EXL3 products case=%s rows=%d mode=%s single_dq=%d batch_dq=%d batch_slices=%d "
-                        "reuse_skip=%d fused_act=%d direct=ok replay=2 bits=ok guards=ok\n",
-                        label, rows, i ? modes[i] : "off", a.single, a.batch, a.slices, a.reused, a.activated);
+            report("EXL3 products case=%s rows=%d mode=%s single_dq=%d batch_dq=%d batch_slices=%d "
+                        "reuse_skip=%d fused_act=%d gemms=%d direct=ok replay=2 bits=ok guards=ok\n",
+                        label, rows, i ? modes[i] : "off", a.single, a.batch, a.slices, a.reused, a.activated, a.gemms);
         }
         cudaEvent_t start, stop;
         check(cudaEventCreate(&start));
@@ -261,7 +286,7 @@ struct Exl3SessionFixture {
         check(cudaEventDestroy(start));
         check(cudaEventDestroy(stop));
         for (auto& t : times) std::sort(t, t + 7);
-        std::printf("EXL3 products timing case=%s rows=%d rounds=7 median_ms off=%g short=%g pipeline=%g both=%g unknown=%g\n",
+        report("EXL3 products timing case=%s rows=%d rounds=7 median_ms off=%g short=%g pipeline=%g both=%g unknown=%g\n",
                     label, rows, times[0][3], times[1][3], times[2][3], times[3][3], times[4][3]);
         exl3_ab::select(nullptr);
     }
@@ -296,7 +321,7 @@ int main() try {
     Exl3SessionFixture{}.run("eh_split", 511, 6144, {3072}, true);
     Exl3SessionFixture{}.run("shared", 256, 3072, {4096}, false, false, true);
     Exl3SessionFixture{}.run("early_strip", 512, 3072, {12288}, true, false, true);
-    std::puts("EXL3 products cases=13 modes=5 activation=3");
+    exl3_test::report("EXL3 products cases=13 modes=5 activation=3\n");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());

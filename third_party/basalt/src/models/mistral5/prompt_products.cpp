@@ -86,6 +86,7 @@ void PromptPath::mx8_exl3_buf(const Mx8& m, const uint16_t* x16, int rows, float
             bk::exl3_dequant_slice_f16(sl.type, m.K, sub, tr, sl.suh, svh, dq_buf, st);
             ++products.stats.single;
             gemm_xf16(dq_buf, sub, m.K, x16, rows, y + col_off + r0, ld_y, false, st);
+            ++products.stats.gemms;
         }
         col_off += sl.n_out;
     }
@@ -128,11 +129,13 @@ void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStrea
                 for (int i = 0; i < m.exl3_n; ++i) {
                     const int width = m.exl3[i].n_out;
                     gemm_xf16(bank + col * m.K, width, m.K, exl3_act_, sr, dst + col, m.rows, false, st);
+                    ++products.stats.gemms;
                     col += width;
                 }
             } else if (planned && r0) {
                 // The first strip populated dq_ with one complete eh matrix.
                 gemm_xf16(dq_, m.rows, m.K, exl3_act_, sr, dst, m.rows, false, st);
+                ++products.stats.gemms;
                 ++products.stats.reused;
             } else {
                 mx8_exl3_buf(m, exl3_act_, sr, dst, m.rows, dq_, dq_bytes_, st);
