@@ -2,6 +2,7 @@
 #include "basalt/kernels/exl3_prompt.hpp"
 #include <array>
 #include <stdexcept>
+#include <string>
 
 namespace pc = basalt::kernels::exl3_core;
 struct Nano : DenseNano {
