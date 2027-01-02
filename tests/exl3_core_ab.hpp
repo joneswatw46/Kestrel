@@ -3,6 +3,7 @@
 
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/exl3_core.hpp"
+#include "basalt/kernels/exl3_tile.hpp"
 #include "../third_party/basalt/tests/kernels/exl3_reference.hpp"
 
 #include <cuda_runtime.h>
@@ -40,11 +41,41 @@ inline void select(const char* name) {
 struct Trace {
     static inline const void* functions[2][2][7]{};
     static inline unsigned mask[2][2]{};
+    static inline int waves = 0;
+    static inline const void* wave_fn = nullptr;
+
+    static void wave(const void* fn, const bk::exl3_tile::Bucket& page, int x, int threads, int shared) {
+        unsigned coverage = 0;
+        int largest = 0;
+        for (int i = 0; i < page.size; ++i) {
+            const int rows = page.segments[i].count;
+            require(rows > 0 && rows <= 320, "mixed segment size");
+            const int strips = (rows + 63) / 64;
+            largest = std::max(largest, strips);
+            coverage |= 1u << (1 + strips);
+        }
+        require(fn && (!wave_fn || wave_fn == fn) && (coverage & (coverage - 1)) &&
+                x == 6 && threads == 512 && shared == 59392 + largest * 8192, "mixed grid");
+        if (!wave_fn) {
+            const char* name = nullptr;
+            cudaFuncAttributes a{};
+            check(cudaFuncGetName(&name, fn));
+            check(cudaFuncGetAttributes(&a, fn));
+            require(name && std::strstr(name, "wave_down") && a.numRegs <= 128, "mixed identity");
+            std::printf("EXL3 core kernel=wave_down symbol=%s regs=%d local_B=%zu static_B=%zu\n",
+                        name, a.numRegs, a.localSizeBytes, a.sharedSizeBytes);
+            wave_fn = fn;
+        }
+        ++waves;
+        mask[1][0] |= coverage;  // capacity coverage only, no homogeneous stubs recorded
+        std::printf("EXL3 core wave=%d grid=%dx%d threads=%d dynamic_B=%d coverage=%x\n",
+                    waves, x, page.size, threads, shared, coverage);
+    }
 
     static void record(const void* fn, bool candidate, bool up, int bands, int rows, int dynamic) {
         const int slot = bands ? bands - 1 : 1 + rows / 64;
         auto& prior = functions[candidate][up][slot];
-        require(fn && fn != functions[!candidate][up][slot] && (!prior || fn == prior), "wrong kernel identity");
+        require(fn && fn != wave_fn && fn != functions[!candidate][up][slot] && (!prior || fn == prior), "wrong kernel identity");
         mask[candidate][up] |= 1u << slot;
         if (!prior) {
             cudaFuncAttributes attr{};
@@ -58,12 +89,16 @@ struct Trace {
         }
     }
 
-    static void reset() { std::memset(mask, 0, sizeof(mask)); }
+    static void reset() { waves = 0; std::memset(mask, 0, sizeof(mask)); }
     Trace() {
         reset();
         exp::observe = record;
+        bk::exl3_tile::observe_wave = wave;
     }
-    ~Trace() { exp::observe = nullptr; }
+    ~Trace() {
+        exp::observe = nullptr;
+        bk::exl3_tile::observe_wave = nullptr;
+    }
 
     void verify(int mode, unsigned short_up, unsigned short_down, unsigned buckets) const {
         for (int up : {0, 1}) {

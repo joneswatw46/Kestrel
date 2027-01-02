@@ -137,6 +137,42 @@ struct Schedule {
     }
 };
 
+// Visit pages synchronously. Keep full pages in place and pack only tails,
+// largest capacity first. A single bit means use the original specialization.
+template<class Emit>
+bool down_pages(const Schedule& schedule, Emit emit) {
+    int tails = 0;
+    for (const auto& pages : schedule.buckets)
+        tails += !pages.empty() && pages.back().size < kPage;
+    if (tails < 2) return false;  // unchanged dispatch, including single-capacity schedules
+    Bucket packed;
+    unsigned mask = 0;
+    for (int i = kBuckets - 1; i >= 0; --i) {
+        const unsigned bit = 1u << i;
+        for (const auto& page : schedule.buckets[i]) {
+            if (page.size == kPage) {
+                emit(page, bit);
+                continue;
+            }
+            for (int j = 0; j < page.size; ++j) {
+                packed.segments[packed.size++] = page.segments[j];
+                mask |= bit;
+                if (packed.size == kPage) {
+                    emit(packed, mask);
+                    packed.size = 0;
+                    mask = 0;
+                }
+            }
+        }
+    }
+    if (mask) emit(packed, mask);
+    return true;
+}
+
+// Separate physical launch evidence. The page is valid only in this callback.
+using WaveObserver = void (*)(const void*, const Bucket&, int, int, int);
+inline thread_local WaveObserver observe_wave = nullptr;
+
 struct Resources {
     int registers, local_bytes, shared_bytes, active_blocks, max_warps;
 };

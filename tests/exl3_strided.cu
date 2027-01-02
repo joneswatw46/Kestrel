@@ -539,6 +539,8 @@ struct Exl3SessionFixture {
                 const auto y = out.read();
                 check_hidden();
                 trace.verify(k, up, down, buckets);
+                // Untimed fixtures have one schedule and fit in a single page.
+                ab::require(trace.waves == int((k & 2) && (buckets & (buckets - 1))), "mixed launch count");
                 if (!k) baseline = y;
                 ab::identical(baseline, y);
                 trace.reset();
