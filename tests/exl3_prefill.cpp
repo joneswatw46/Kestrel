@@ -61,7 +61,19 @@ int main() {
         }
         const size_t need = size_t(k) * out * 2;
         const size_t largest = size_t(k) * (count == 4 ? 9216 : widths[0]) * 2;
-        auto ok = [&] { return pc::prompt_projection(k, out, count, s, bank, need, largest); };
+        // Retain the full historical GDP layout checks even though the
+        // product must decline it, including when the bank has ample room.
+        auto ok = [&] {
+            const bool fits = pc::prompt_layout(k, out, count, s, bank, need, largest);
+            CHECK(pc::prompt_projection(k, out, count, s, bank, need, largest) == (fits && count != 4));
+            return fits;
+        };
+        CHECK(pc::prompt_projection(k, out, count, s, bank, 256u << 20, 54u << 20) == (count != 4));
+        CHECK(!pc::prompt_layout(k, out, count, s, bank, need - 1, largest));
+        CHECK(!pc::prompt_layout(k, out, count, s, bank, need, largest - 1));
+        CHECK(!pc::prompt_layout(k, out, count, s, w, need, largest));
+        CHECK(!pc::prompt_layout(k, out, count, s, w + 1, need, largest));
+        CHECK(!pc::prompt_layout(k, out + 1, count, s, bank, need, largest));
         CHECK(ok());
         CHECK(!pc::prompt_projection(k, out, count, s, bank, need - 1, largest));
         CHECK(!pc::prompt_projection(k, out, count, s, bank, need, largest - 1));

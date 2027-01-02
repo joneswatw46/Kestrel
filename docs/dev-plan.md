@@ -40,15 +40,21 @@ RTX5000 待驗 `ctest --test-dir build -R '^sm120-exl3-core$' -V`（`kestrel-exl
 
 正式 generate 每模式用新程序。診斷設 `KESTREL_EXL3_CORE_TRACE=1` 配合 `nsys profile --trace=cuda --cuda-graph-trace=node`。解析 `EXL3 core dense kernel=window mode=<short|both> kind=<single|verify|window> run=<direct|capture_launch|replay> pos=<位置> rows=<視窗列數> k14=<次數> k10=<次數> k8=<次數>`。各欄計該視窗成功提交的專用 GEMV 核心數，逐 K2 對照 `exl3_dense_window_kernel<14|10|8>` 節點。圖鍵以列碼 65～68 隔開 prompt 最後一抽，成功提交才保存計數，重播取原圖資料，取樣同步成功才報。未開 trace 僅首個命中視窗記一次。未設、未知、`pipeline` 不應出現專用 Dense 核心或此訊息。分開核對 v8、short、pipeline 和 MTP，正式計時關閉 trace 與 profiler。實機驗證和效能判定待 RTX5000 收據。
 
-**#176 後優先驗證原生 Nano 文字 Prefill（候選，尚未實機）**
+**原生 Nano 文字 Prefill 還原與消費（基線 #178，本次修正尚未實機）**
 
-基線 #176 `045804b75ef41980e61cb38a7d8eab55842725b8`。#175 的四份 512 列、spec 2 追蹤各有主模型 Dense FP16 還原 264 次，約 10.19 ms，另有兩次 K2=6 的 321 列安全自驗。32 組 GDP 與 8 組 SDSA 共 152 片，若全命中則變成 40 次提交，主模型合計預期 152 次。32 組 FFN 將 FP32 中間寫回和重讀合計約 640 MiB。這些是特定樣本與邏輯流量，不能外推其他長度或當成實測收益。
+唯一基線為 #178 `275e3f99b15b0959b7ab019897d82b1e4dd26fe0`。#175 四份 512 列、spec 2 主模型追蹤各有 264 次 Dense DQ（約 10.19 ms），另有兩次 321 列安全自驗。#178 已有 65/65 逐位與哨兵、182 個受檢節點、3 組極端活化與 11 組 FP64 參考收據。實卡 110 SM、96 MiB L2。512 列對照的 32 組 GDP 合批 DQ 全快，合計省 0.445 ms，隨後同形狀 GEMM 全慢，合計多 0.849 ms，31/32 整段退步。合成 256／257／512 列整段分別退步 6.49／4.04／4.77%，重跑退步 5.92／3.99／4.08%。四片共 108 MiB 超過 L2，還原到消費的間隔也變長。這支持工作集和消費時距的解釋，沒有量到 L2 miss。SDSA 8/8 變快，合成約 +5.5～7.8%，eh 重用約 +33%，FFN 融合約 +2～2.7%。
 
-只在單卡、原生 uniform 描述核實、SM120 超過 64 SM、預設策略的文字批次啟用。以每次產品分條前的列數判定，`KESTREL_EXL3_CORE=short` 到 256 列，`pipeline` 自 257 列，`both` 兩者。未設、未知、圖像、手選 prefill 或 grouped 及不相容配置維持原路徑。沿用既有 chunk、分流、321 自驗與失敗回退。K2=14 的 GDP／SDSA 在同一 stream 暫借已分配的 256 MiB expert product 區，分別用 108／27 MiB。完整檢查切片、容量、對齊、互不重疊和原 DQ 可一次容納每片後才合批。逐片保留 trellis、scale、原 GEMM 和 ld。MTP 歷史 eh 6144→3072 在 511 列範例仍切 256／255，僅同次呼叫重用完整 36 MiB，無跨次快取。FFN 直接從 FP32 依序做 cap × tanh、max、平方和 half 捨入。未改 v8、Dense Decode、投機流程和索引。
+只在單卡、原生 uniform 描述核實、SM120 超過 64 SM、預設策略的文字批次啟用。以每次產品分條前的列數判定，`KESTREL_EXL3_CORE=short` 到 256 列，`pipeline` 自 257 列，`both` 兩者。未設、未知、圖像、手選 prefill 或 grouped 及不相容配置維持原路徑。沿用既有 chunk、分流、321 自驗與失敗回退。GDP 3072→[3072,9216,4608,1536] 依序在既有 dq_ 還原 18／54／27／9 MiB，每片立即 GEMM。只有 K2=14 的 SDSA 3072→[4096,256,256] 合批，在同一 stream 暫借既有 expert product 區的 27 MiB。完整檢查切片、容量、對齊、互不重疊和原 DQ 可一次容納每片後才合批。逐片保留 trellis、scale、原 GEMM 和 ld。MTP 歷史 eh 6144→3072 在 511 列範例仍切 256／255，僅同次呼叫重用完整 36 MiB，無跨次快取。FFN 直接從 FP32 依序做 cap × tanh、max、平方和 half 捨入。未改 v8、Dense Decode、投機流程和索引。
 
-診斷用 `KESTREL_EXL3_CORE_TRACE=1`，每個文字 pass 成功提交後記 `EXL3 core prefill mode=<off|short|pipeline|both> pos=N rows=N chunks=N single_dq=N batch_dq=N batch_slices=N reuse_skip=N fused_act=N`。未知歸 off。依序為原逐片或分塊 DQ 次數、合批次數、合批片數、跨條省略次數與融合次數。含該 pass 的歷史投影，排除 expert 與 321 自驗。以 `nsys profile --trace=cuda --cuda-graph-trace=node` 對照 `exl3_dequant_kernel<14>` 的 grid.x 3456／864、eh 的 1152 和 `exl3_prompt_relu2_half_kernel`，勿以舊 short／pipeline 訊息推斷。正式計時關閉 trace 與 profiler。
+診斷用 `KESTREL_EXL3_CORE_TRACE=1`，解析 `EXL3 core prefill mode=... pos=... rows=... chunks=... single_dq=... batch_dq=... batch_slices=... reuse_skip=... fused_act=... gemms=...`。最後一欄只計該 pass 成功提交的 Dense EXL3 GEMM 呼叫，含歷史投影，排除 expert 與 321 自驗。上述 512 列、spec 2、both 預期依次為 241、9、27、1、32、269（241 + 27 + 1）。8 組主模型 SDSA 加一組歷史 SDSA。用 `nsys profile --trace=cuda --cuda-graph-trace=node` 核對 `exl3_dequant_kernel<14>` 的 GDP grid.x 依次為 576／1728／864／288，各接一次 GEMM，SDSA 為 864，eh 為 1152。另核對 `exl3_prompt_relu2_half_kernel`。不同長度與模式要個別核實。
 
-CPU `exl3-prefill` 驗模式和幾何。RTX5000 待跑 `ctest --test-dir build -R '^sm120-exl3-(prompt-products|core|dense)$' -V`。新增 `sm120-exl3-prompt-products` 13 組 × 5 模式，另 3 組極端尾端活化，保留 core 41 與 dense 42。讀 `EXL3 products` 的 symbol、grid、資源、逐位結果、哨兵、切片邊界 FP64 相對 L2 ≤ 0.002、直接與圖重播、七輪暖後交錯中位數。另以同版新程序分長度、相同輸入及 spec 比較命中、token、TTFT、prefill、decode 和端到端，依 §7 判定。
+**獨立 DQ 與整段對照**
+
+在授權的 RTX5000 驗收環境執行 `ctest --test-dir build -R '^sm120-exl3-(prompt-products|stream|core|dense)$' -V`。保留 prompt-products 13 組 × 5 模式、3 組極端活化、FP64 相對 L2 ≤ 0.002、直接與圖重播、七輪交錯中位數，另獨立逐位檢查舊 GDP 四片合批還原與哨兵。core 41、dense 42 不變。要保留獨立資料流，用 `build/kestrel-exl3-prompt-products-gpu-test >products.log 2>products.err` 和 `build/kestrel-exl3-stream-gpu-test >stream.log 2>stream.err`。
+
+`sm120-exl3-stream` 用完整合成 trellis 與兩段獨立 scale。每種形狀共用輸入和乘法，`immediate` 逐片、`full` 全組、`pairs` 依序兩片一組（SDSA 尾片單獨）、`fixed` 逐片專用 `stream_k14_3072`。後者用二維 grid 直接定位 128×128 tile，沿用相同 FP32 Hadamard、scale 和 half 捨入。GDP 四策略的最大同時還原量為 54／108／72／54 MiB。測試共用足夠容納全組的 bank，`scratch_B` 計實際使用範圍。新變體只在測試內執行。核對 `EXL3 stream kernel` 的實際圖節點、grid、暫存器和 shared，`dq_check` 與 `check` 的逐位和哨兵。兩種形狀各量一次純 DQ（rows=0），再量 32／256／257／512／4096／16384 列的輸入轉型、還原與全部 GEMM。暖後八輪交錯，`sample` 記錄次序與 ms，`timing` 記中位數與相對逐片的倍速。共 448 筆 sample、56 筆 timing。
+
+純 DQ 邏輯流量按每片 K×N×14/16 bytes trellis、2×(K+N) bytes scale 和 2×K×N bytes 寫回加總。GDP 162,852,864 B，SDSA 40,725,504 B。按雙向合計實測 1106.37 GB/s（規格 1344 GB/s），假設全走外部記憶體且各讀寫一次，純傳輸估算分別 147.20（121.17）與 36.81（30.30）µs。快取命中、重讀和運算會改變實際時間。有效 GB/s = dq_B / (ms × 10⁶)，整段有效 TFLOP/s = 2 × rows × K × ΣN / (ms × 10⁹)，分別只讀 dq 與 product 的時間。這些是邏輯指標。正式測速關閉 trace 與 profiler，以完整投影和 §7 同輸入分長度的產品回歸決定是否採用，單獨 DQ 變快不足以導入。
 
 ## 2. 產品邊界
 

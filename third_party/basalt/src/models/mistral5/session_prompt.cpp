@@ -188,8 +188,8 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             const char* mode = decode_mode_.two_words ? (decode_mode_.swizzle ? "both" : "short")
                                                        : (decode_mode_.swizzle ? "pipeline" : "off");
             basalt::log::info("basalt", "EXL3 core prefill mode=%s pos=%lld rows=%d chunks=%d single_dq=%d "
-                              "batch_dq=%d batch_slices=%d reuse_skip=%d fused_act=%d",
-                              mode, (long long) pos0, rows, S, a.single, a.batch, a.slices, a.reused, a.activated);
+                              "batch_dq=%d batch_slices=%d reuse_skip=%d fused_act=%d gemms=%d",
+                              mode, (long long) pos0, rows, S, a.single, a.batch, a.slices, a.reused, a.activated, a.gemms);
         }
     } catch (const std::exception& e) {
         if (join_pending_) {

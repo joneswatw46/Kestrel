@@ -5,7 +5,7 @@
 namespace basalt::kernels::exl3_core {
 
 struct PromptStats {
-    int single = 0, batch = 0, slices = 0, reused = 0, activated = 0;
+    int single = 0, batch = 0, slices = 0, reused = 0, activated = 0, gemms = 0;
 };
 
 inline bool prompt_rows(Mode mode, int rows) {
@@ -25,8 +25,8 @@ inline bool separate(const void* p, size_t bytes, const void* q, size_t other) {
     return a && b && (a <= b ? b - a >= bytes : a - b >= other);
 }
 
-inline bool prompt_projection(int64_t k, int64_t out, int count, const Exl3DenseSlice* s,
-                              const void* bank, size_t bytes, size_t dq_bytes) {
+inline bool prompt_layout(int64_t k, int64_t out, int count, const Exl3DenseSlice* s,
+                          const void* bank, size_t bytes, size_t dq_bytes) {
     constexpr int gdp[] = {3072, 9216, 4608, 1536}, sdsa[] = {4096, 256, 256}, eh[] = {3072};
     const int* widths = nullptr;
     if (k == 3072 && count == 4 && out == 18432) widths = gdp;
@@ -44,6 +44,14 @@ inline bool prompt_projection(int64_t k, int64_t out, int count, const Exl3Dense
             !separate(bank, need, a.suh, k * 2) || !separate(bank, need, a.svh, a.n_out * 2)) return false;
     }
     return true;
+}
+
+// Only SDSA (three slices, 27 MiB) benefits from batching. GDP's 108 MiB
+// group delays consumption, so it stays on the original per-slice dq_ path.
+// A single slice is the separate eh reuse plan, never a batched launch.
+inline bool prompt_projection(int64_t k, int64_t out, int count, const Exl3DenseSlice* s,
+                              const void* bank, size_t bytes, size_t dq_bytes) {
+    return (count == 3 || count == 1) && prompt_layout(k, out, count, s, bank, bytes, dq_bytes);
 }
 
 // Caller validates the complete group before submitting any work.
